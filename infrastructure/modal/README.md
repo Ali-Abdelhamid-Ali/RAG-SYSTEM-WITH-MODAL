@@ -4,64 +4,92 @@
 settings, `prepare2`, and the Modal Server read it. The committed policy is
 intentionally **not deployable**: the university must supply compute and routing
 regions, workspace, exact authenticated Modal URL, approved cloud classes,
-approval/deployment/policy versions, and approved image/template/policy digests.
-The image reference must end in `@sha256:<image_digest>`. Do not commit tokens.
+approval/deployment/policy versions, and reviewed build/template/policy digests.
+Registry mode requires `image_ref` ending in `@sha256:<image_digest>`. Do not commit tokens.
 
-Offline plan (no Modal SDK import, sockets, downloads, or GPU allocation):
+The default `image_source = "modal_build"` builds generation directly on Modal
+from `scr/gpu_modal/query_path_inference/Dockerfile`. No registry push, GHCR
+pull credential or owner GitHub Action is required. Fill the approvals, then:
 
 ```sh
+python -m scr.gpu_modal.prepare2 pin-image
+git add infrastructure/modal/manifest.toml
+git commit -m "chore(modal): pin reviewed generation build inputs"
 python -m scr.gpu_modal.prepare2 plan --json
-```
-
-An incomplete approval prints the plan and exits 2. Use
-`ASSISTANT_MODAL_MANIFEST=/absolute/path/manifest.toml` for an approved deployment
-copy. Then `python -m scr.gpu_modal.prepare2 run --yes` checks the active workspace
-before preparing anything. It downloads only the pinned MedMo artifact, deploys
-`university-assistant-generation-prod::Server`, and verifies that its resolved
-URL equals the approved URL before writing gateway wiring. Generated files live
-outside the repository, by default in `${XDG_STATE_HOME:-$HOME/.local/state}/makka-ai/modal`,
-with mode 0600. Override them with `--endpoints-file` and `--proxy-token-file`;
-paths inside the repository are refused. Mount these files explicitly into the
-gateway; the legacy compose env-file paths do not load them automatically.
-Deployment incurs a continuous warm-L4 cost;
-the preparation cost estimate does not bound the serving bill.
-
-The production pool is L4, min1/max4/buffer0, target/max concurrency 1. Concurrency
-2 or 4 requires a manifest change and capacity measurements. The explicit
-`ASSISTANT_MODAL_PROFILE=non-serving-test` profile allows min0 and **refuses
-inference**. The old `RAG_QUERY_ALLOW_SCALE_TO_ZERO=true` production path is
-refused. Legacy co-load diagnostics and unpinned requantization cannot deploy.
-
-Build the generation image from the repository root using
-`scr/gpu_modal/query_path_inference/Dockerfile`, record its digest, and set
-`image_ref` to that artifact. Deployment mounts the approved manifest without
-replacing image code. Before HTTP startup the complete checkpoint and tokenizer
-are verified against the hash-pinned content manifest. The public publisher's
-recorded hashes are pins, not evidence of a completed live verification.
-
-The image uses the approved SGLang amd64 base digest
-`1173f6a57ac63209b1bfb054e6a7366896fd3df5539c809bbd6d332694e91d15`,
-exact dependency versions in `requirements-generation.txt`, and UID 10001 (the
-gateway UID). It contains `query_path_inference`, the current `manifest.py`, the
-`gpu_modal` package marker, and only `shared/{__init__,model_files,server_process}.py`.
-Weights come exclusively from `medmo-model`; model loading is offline. The
-policy is mounted at `/app/infrastructure/modal/manifest.toml`. Modal 1.6.2's
-Server is registered with `include_source=False`, so SDK automount cannot
-replace the reviewed source. Build from a committed snapshot with the
-[`generation` release role](../../tools/release/README.md), then verify the
-remote registry digest and pull Secret before filling the image pins.
-
-For the **first deployment**, leave only `modal_url` empty after supplying all
-other approvals and pins. Keep Bridge `assistant_generation_enabled=false` and
-gateway generation non-strict/disabled throughout bootstrap. Run with the
-approved university deploy credentials and selected Modal environment:
-
-```sh
+# With only modal_url unresolved, plan intentionally exits 2.
 python -m scr.gpu_modal.prepare2 run --bootstrap --yes
-git diff -- infrastructure/modal/manifest.toml
+git add infrastructure/modal/manifest.toml
+git commit -m "chore(modal): pin SDK-resolved generation URL"
 python -m scr.gpu_modal.prepare2 plan --json
 python -m scr.gpu_modal.prepare2 run --yes
 ```
+
+`ASSISTANT_MODAL_MANIFEST=/absolute/path/manifest.toml` selects an approved copy.
+`pin-image` is offline, prints a unified diff, and changes only three input pins:
+
+- `dockerfile_sha256`: SHA256 of the reviewed Dockerfile bytes, including its
+  digest-pinned SGLang base image.
+- `requirements_sha256`: SHA256 of `requirements-generation.txt` bytes.
+- `build_context_sha256`: SHA256 of canonical JSON (`sort_keys=True`, separators
+  `(',', ':')`) for a list sorted by repository-relative POSIX path. Each record
+  contains `path`, integer permission `mode` (`stat.S_IMODE`) and file `sha256`.
+
+The allowlist in `query_path_inference/image_build.py` must equal the explicit
+Dockerfile COPY sources. It includes only regular serving files, the current
+policy loader and three shared helpers. Symlinks and any extra staged paths are
+refused. `prepare2 plan` and `run` stage only those files into a fresh temporary
+context, verify the digest against the pin, and clean up on success or failure.
+The separately staged Dockerfile is a build control, outside the context.
+Deployment rechecks the staged bytes and modes immediately before calling
+`modal.Image.from_dockerfile(recipe, context_dir=context, ignore=[])`.
+SDK 1.6.2 supports these arguments; explicit `ignore=[]` disables automatic
+checkout `.dockerignore` discovery. No repository-root context is uploaded.
+A new serving file requires an allowlist and Dockerfile review, then re-pinning.
+`image_ref`, `image_digest`, and `image_pull_secret` must all be empty in this mode.
+
+Only the non-secret policy file is mounted at `/app/infrastructure/modal/manifest.toml`;
+serving code is baked in and `include_source=False` prevents source automount.
+The image keeps UID 10001, offline model loading, the existing weights Volume,
+L4 min1/max4/buffer0 and target/max concurrency1. Weights are verified against
+the pinned model-content/tokenizer manifests. Production preparation reuses the
+existing verified Volume; do not force-download the adopted university weights.
+
+After deployment, SDK `Server.info(refresh=True).image_info.image_id` and the
+Server object ID are printed and stored beside the external endpoint file in
+`.modal-endpoints.runtime.image.json` (mode 0600). No runtime image ID is written
+to manifest.toml. `plan` reports matching stored evidence without contacting
+Modal, or null if none matches. Use `--endpoints-file` on both plan/run to select
+another external location. Endpoint and token files remain outside the repo,
+by default `${XDG_STATE_HOME:-$HOME/.local/state}/makka-ai/modal`; run also accepts
+`--proxy-token-file`. Mount these files explicitly into the gateway.
+
+A Modal image object ID is not a reproducible OCI digest. For native builds the
+existing signed inference `image_digest` wire field is `runtime_image_digest`:
+SHA256 of `b'university-modal-build-v1\0'` followed by compact JSON of
+`[dockerfile_sha256, requirements_sha256, build_context_sha256]`. Registry mode
+continues to use its OCI digest. The plan reports this identity. Propagate it to
+runner/Bridge/Vault pins, and collect the independent SDK image ID as runtime
+evidence. Do not fill the native manifest's empty registry `image_digest` with it.
+
+The [`generation` release role](../../tools/release/README.md) in
+`tools/release/build_images.py` remains an **optional local verification build**
+and OCI export, useful for registry mode. Native builds do not require Docker,
+an OCI archive, a registry digest, registry credentials or a registry upload.
+Both image paths preserve the reviewed SGLang base digest and exact requirements.
+SDK runtime dependencies are added by Modal; the three pins identify reviewed
+build inputs, while the recorded Modal image ID identifies the realized image.
+
+Deployment incurs continuous warm-L4 billing; preparation estimates do not bound
+the serving bill. `non-serving-test` alone permits min0 and refuses inference.
+Legacy production scale-to-zero/co-load diagnostic/requantization paths remain
+refused. Never enable canary generation before matching pins, readiness,
+synthetic and signed gateway checks; offline tests do not establish live GPU,
+account, region or model compatibility.
+
+For the **first deployment**, leave only `modal_url` empty after supplying all
+other approvals and pins. Keep Bridge `assistant_generation_enabled=false` and
+gateway generation non-strict/disabled throughout bootstrap. Use the operator
+sequence above with approved university credentials and the selected environment.
 
 `--bootstrap` requires `--yes` and refuses an already pinned URL. It validates
 every other approval, checks the active workspace, reuses/verifies the pinned
@@ -141,7 +169,9 @@ WP1 currently pins the inference `Deployment` concurrency fields to literal 1.
 The Server manifest supports 2/4, but generation correctly refuses a mismatched
 wire deployment until WP1 extends those literals and the snapshot is refreshed.
 
-Private registry image pulls (including GHCR) require a Modal Secret in the
+For the alternative **registry mode**, set `image_source = "registry"`, clear
+`dockerfile_sha256`, `requirements_sha256`, and `build_context_sha256`, then
+provide matching `image_ref`/`image_digest`. Private image pulls (including GHCR) require a Modal Secret in the
 approved university workspace and deployment environment. Activate that
 workspace/environment using the Modal CLI, then create the Secret locally:
 

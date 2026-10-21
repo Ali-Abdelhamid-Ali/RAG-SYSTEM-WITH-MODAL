@@ -1,4 +1,4 @@
-# University deployment approval must fill all four empty fields before serving.
+# Fill university approvals before serving. Pin reviewed source with prepare2 pin-image.
 app_name = "university-assistant-generation-prod"
 server_class = "Server"
 model_id = "medmo-8b-fp8"
@@ -25,6 +25,12 @@ approval_version = ""
 deployment_id = ""
 policy_version = ""
 policy_digest = ""
+# Default: Modal builds the reviewed Dockerfile; no registry or pull Secret.
+image_source = "modal_build"
+dockerfile_sha256 = ""
+requirements_sha256 = ""
+build_context_sha256 = ""
+# Registry alternative: image_source="registry", clear build pins and fill these.
 image_digest = ""
 template_digest = ""
 image_ref = ""

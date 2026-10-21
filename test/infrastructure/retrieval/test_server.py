@@ -249,7 +249,7 @@ def test_real_gateway_relays_all_three_json_contracts_without_reshaping(tmp_path
     from scr.gpu_modal.gateway.config import GatewaySettings
 
     # Supply the same explicit synthetic approval used by scoped gateway tests.
-    text = Path('infrastructure/modal/manifest.toml').read_text()
+    text = Path('infrastructure/modal/manifest.toml').read_text().replace('image_source = "modal_build"', 'image_source = "registry"')
     values = {'compute_region': 'eu-west', 'routing_region': 'eu-west', 'workspace': 'university',
               'modal_url': 'https://university--generation.modal.run', 'approved_data_classes': '["academic"]',
               'approval_version': 'approval-1', 'deployment_id': 'release-1', 'policy_version': 'policy-1',

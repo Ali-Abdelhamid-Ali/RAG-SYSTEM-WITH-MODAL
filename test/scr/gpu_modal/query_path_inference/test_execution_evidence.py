@@ -33,3 +33,20 @@ def test_missing_or_failed_audit_pipe_does_not_fabricate_an_execution_receipt(mo
     assert not module.emit(receipt())
     monkeypatch.setenv('ASSISTANT_EXECUTION_AUDIT_FD', '999999')
     assert not module.emit(receipt())
+
+
+def test_native_execution_metadata_uses_build_identity_not_empty_registry_digest():
+    from dataclasses import replace
+
+    from scr.gpu_modal.query_path_inference.image_build import image_pins
+
+    policy = replace(load_manifest(), image_source='modal_build', image_ref='', image_digest='', image_pull_secret='', **image_pins())
+    value = module.execution_receipt(policy, request_id='a' * 32, http_request_id='b' * 32, started_at_ms=1, completed_at_ms=2)
+    assert policy.image_digest == ''
+    assert value['deployment']['image_digest'] == policy.runtime_image_digest
+    read_fd, write_fd = os.pipe()
+    os.write(write_fd, json.dumps(value).encode() + b'\n')
+    os.close(write_fd)
+    observed = []
+    module.relay(read_fd, policy, sink=lambda text, **kw: observed.append(json.loads(text)))
+    assert observed == [value]

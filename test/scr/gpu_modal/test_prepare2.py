@@ -728,3 +728,179 @@ def test_changed_sdk_url_after_pinned_redeploy_never_writes_runtime_wiring(monke
     assert code == module.EXIT_FAILED and module.load_manifest().modal_url.endswith('--first.modal.run')
     assert not (tmp_path / '.modal-endpoints.runtime.env').exists()
     assert not any(c[0] == 'create_proxy_token' for c in ops.calls)
+
+
+def _native_policy(module, path):
+    text = path.read_text().replace('image_source = "registry"', 'image_source = "modal_build"')
+    for field in ('image_ref', 'image_digest', 'image_pull_secret'):
+        import re
+        text = re.sub(r'^' + field + r' = .*$', field + ' = ""', text, flags=re.M)
+    for field, value in module.image_pins().items():
+        text = text.replace(field + ' = ""', field + ' = "' + value + '"')
+    path.write_text(text)
+
+
+def test_pin_image_prints_diff_and_preserves_approvals_offline(monkeypatch, isolated_modules, tmp_path, approved_manifest):
+    module, _ = _load(monkeypatch)
+    _native_policy(module, approved_manifest)
+    for field in module.PIN_FIELDS:
+        approved_manifest.write_text(approved_manifest.read_text().replace(
+            field + ' = "' + module.image_pins()[field] + '"', field + ' = ""'))
+    before = module.load_manifest().plan()
+    code, output = _run(module, monkeypatch, tmp_path, ['pin-image'], _forbidden(module))
+    assert code == module.EXIT_OK
+    manifest = module.load_manifest()
+    for field, value in module.image_pins().items():
+        assert getattr(manifest, field) == value
+        assert '+' + field + ' = "' + value + '"' in output
+    assert {k: v for k, v in before.items() if k not in module.PIN_FIELDS} == {
+        k: v for k, v in manifest.plan().items() if k not in module.PIN_FIELDS}
+    assert 'review and commit' in output
+    assert stat.S_IMODE(approved_manifest.stat().st_mode) == 0o644
+    code, output = _run(module, monkeypatch, tmp_path, ['plan', '--json'], _forbidden(module))
+    assert code == module.EXIT_OK
+    assert json.loads(output)['runtime_image_digest'] == manifest.runtime_image_digest
+
+
+def test_pin_image_refuses_registry_without_changing_it(monkeypatch, isolated_modules, tmp_path, approved_manifest):
+    module, _ = _load(monkeypatch)
+    before = approved_manifest.read_bytes()
+    code, output = _run(module, monkeypatch, tmp_path, ['pin-image'], _forbidden(module))
+    assert code == module.EXIT_REFUSED and 'requires image_source' in output
+    assert approved_manifest.read_bytes() == before
+
+
+@pytest.mark.parametrize('command', [['plan', '--json'], ['run', '--yes'], ['run', '--bootstrap', '--yes']])
+def test_native_stale_context_pin_refuses_before_any_operations(monkeypatch, isolated_modules, tmp_path, approved_manifest, command):
+    module, _ = _load(monkeypatch)
+    _native_policy(module, approved_manifest)
+    import re
+    text = re.sub(r'^build_context_sha256 = .*$', 'build_context_sha256 = "' + 'e' * 64 + '"', approved_manifest.read_text(), flags=re.M)
+    if '--bootstrap' in command:
+        text = text.replace('modal_url = "https://university--generation.modal.run"', 'modal_url = ""')
+    approved_manifest.write_text(text)
+    code, output = _run(module, monkeypatch, tmp_path, command, _forbidden(module))
+    assert code == module.EXIT_REFUSED and 'pins mismatch' in output
+
+
+@pytest.mark.parametrize('bootstrap', [False, True])
+def test_native_run_stages_context_cleans_up_and_records_sdk_image(monkeypatch, isolated_modules, tmp_path, approved_manifest, bootstrap):
+    module, _ = _load(monkeypatch)
+    from scr.gpu_modal.query_path_inference.image_build import COPY_FILES, verify_context
+    _native_policy(module, approved_manifest)
+    if bootstrap:
+        approved_manifest.write_text(approved_manifest.read_text().replace(
+            'modal_url = "https://university--generation.modal.run"', 'modal_url = ""'))
+    ops = FakeOps()
+    contexts = []
+    def deploy(serving, environment):
+        context, recipe = Path(environment[module.CONTEXT_ENV]), Path(environment[module.DOCKERFILE_ENV])
+        contexts.append(context)
+        assert context != REPOSITORY
+        assert {p.relative_to(context).as_posix() for p in context.rglob('*') if p.is_file()} == COPY_FILES
+        verify_context(module.load_manifest(), context, recipe)
+        if bootstrap and len(contexts) == 1:
+            assert environment['ASSISTANT_MODAL_BOOTSTRAP'] == '1'
+        else:
+            assert 'ASSISTANT_MODAL_BOOTSTRAP' not in environment
+        return 0
+    operations = ops.operations(module)
+    operations.deploy = deploy
+    operations.image_info = lambda *a: {'modal_image_id': 'im-Synthetic123', 'modal_server_id': 'fu-Synthetic456'}
+    argv = ['run', '--yes'] + (['--bootstrap'] if bootstrap else [])
+    code, output = _run(module, monkeypatch, tmp_path, argv, operations)
+    assert code == module.EXIT_OK
+    assert len(contexts) == (2 if bootstrap else 1)
+    assert len(set(contexts)) == 1 and all(not context.exists() for context in contexts)
+    for field in module.PIN_FIELDS:
+        assert f'{field}: {getattr(module.load_manifest(), field)}' in output
+    assert 'im-Synthetic123' in output
+    evidence_path = (tmp_path / '.modal-endpoints.runtime.env').with_suffix('.image.json')
+    evidence = json.loads(evidence_path.read_text())
+    assert evidence['modal_image_id'] == 'im-Synthetic123'
+    assert evidence['runtime_image_digest'] == module.load_manifest().runtime_image_digest
+    assert stat.S_IMODE(evidence_path.stat().st_mode) == 0o600
+    assert 'modal_image_id' not in approved_manifest.read_text()
+    code, output = _run(module, monkeypatch, tmp_path, ['plan', '--json'], _forbidden(module))
+    assert code == module.EXIT_OK and json.loads(output)['image_evidence'] == evidence
+
+
+@pytest.mark.parametrize('metadata', [{}, {'modal_image_id': None, 'modal_server_id': 'fu-Test'},
+    {'modal_image_id': 'im-Test', 'modal_server_id': 'fu-Test', 'extra': 'never print synthetic canary'}])
+def test_native_metadata_failure_preserves_runtime_wiring(monkeypatch, isolated_modules, tmp_path, approved_manifest, metadata):
+    module, _ = _load(monkeypatch)
+    _native_policy(module, approved_manifest)
+    ops = FakeOps().operations(module)
+    ops.image_info = lambda *a: metadata
+    endpoint = tmp_path / '.modal-endpoints.runtime.env'
+    endpoint.write_text('previous wiring')
+    code, output = _run(module, monkeypatch, tmp_path, ['run', '--yes'], ops)
+    assert code == module.EXIT_FAILED
+    assert endpoint.read_text() == 'previous wiring'
+    assert 'never print synthetic canary' not in output
+    assert not endpoint.with_suffix('.image.json').exists()
+
+
+def test_real_image_metadata_uses_public_sdk_info(monkeypatch, isolated_modules):
+    module, _ = _load(monkeypatch)
+    calls = []
+    class Server:
+        object_id = 'fu-Reported'
+        def info(self, *, refresh):
+            assert refresh is True
+            return types.SimpleNamespace(image_info=types.SimpleNamespace(image_id='im-Reported'))
+    sys.modules['modal'].Server = types.SimpleNamespace(from_name=lambda *args: calls.append(args) or Server())
+    assert module._real_image_info('app', 'Server') == {'modal_image_id': 'im-Reported', 'modal_server_id': 'fu-Reported'}
+    assert calls == [('app', 'Server')]
+
+
+def test_pin_image_preserves_concurrent_operator_changes(monkeypatch, isolated_modules, tmp_path, approved_manifest):
+    module, _ = _load(monkeypatch)
+    _native_policy(module, approved_manifest)
+    original = module.image_pins
+    def changed_tree():
+        approved_manifest.write_text(approved_manifest.read_text() + '\n# concurrent operator change\n')
+        return original()
+    monkeypatch.setattr(module, 'image_pins', changed_tree)
+    code, output = _run(module, monkeypatch, tmp_path, ['pin-image'], _forbidden(module))
+    assert code == module.EXIT_REFUSED and 'changed while pinning' in output
+    assert approved_manifest.read_text().endswith('# concurrent operator change\n')
+
+
+def test_native_staging_is_immutable_when_checkout_changes_after_preparation(monkeypatch, isolated_modules, tmp_path, approved_manifest):
+    module, _ = _load(monkeypatch)
+    from scr.gpu_modal.query_path_inference import image_build
+    _native_policy(module, approved_manifest)
+    operations = FakeOps().operations(module)
+    staged = []
+    def prepare(*args):
+        # Model preparation occurs after staging; changing the source loader
+        # now must neither add a new upload nor change staged bytes.
+        monkeypatch.setattr(image_build, '_read', lambda *a: pytest.fail('must use the already-staged snapshot'))
+        return []
+    def deploy(serving, environment):
+        context = Path(environment[module.CONTEXT_ENV])
+        staged.append(context)
+        assert (context / image_build.REQUIREMENTS).read_bytes() == (image_build.ROOT / image_build.REQUIREMENTS).read_bytes()
+        return 0
+    operations.prepare, operations.deploy = prepare, deploy
+    operations.image_info = lambda *a: {'modal_image_id': 'im-Synthetic', 'modal_server_id': 'fu-Synthetic'}
+    code, _ = _run(module, monkeypatch, tmp_path, ['run', '--yes'], operations)
+    assert code == module.EXIT_OK and len(staged) == 1
+    assert not staged[0].exists()
+
+
+def test_plan_refuses_stale_or_extra_image_evidence_without_echo(monkeypatch, isolated_modules, tmp_path, approved_manifest):
+    module, _ = _load(monkeypatch)
+    _native_policy(module, approved_manifest)
+    operations = FakeOps().operations(module)
+    operations.image_info = lambda *a: {'modal_image_id': 'im-Synthetic', 'modal_server_id': 'fu-Synthetic'}
+    code, _ = _run(module, monkeypatch, tmp_path, ['run', '--yes'], operations)
+    assert code == module.EXIT_OK
+    evidence_path = (tmp_path / '.modal-endpoints.runtime.env').with_suffix('.image.json')
+    value = json.loads(evidence_path.read_text())
+    for field, replacement in [('extra', 'synthetic private canary'), ('build_context_sha256', 'e' * 64)]:
+        evidence_path.write_text(json.dumps({**value, field: replacement}))
+        code, output = _run(module, monkeypatch, tmp_path, ['plan', '--json'], _forbidden(module))
+        assert code == module.EXIT_OK and json.loads(output)['image_evidence'] is None
+        assert 'synthetic private canary' not in output

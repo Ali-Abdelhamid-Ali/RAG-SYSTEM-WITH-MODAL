@@ -26,7 +26,7 @@ def execution_receipt(manifest, *, request_id, http_request_id, started_at_ms, c
         return None
     return {'schema': 'university-generation-execution-v1', 'request_id': request_id, 'http_request_id': http_request_id,
         'execution_id': 'exec-' + uuid4().hex, 'started_at_ms': started_at_ms, 'completed_at_ms': completed_at_ms,
-        'deployment': {key: getattr(manifest, key) for key in DEPLOYMENT_KEYS}}
+        'deployment': {key: (manifest.runtime_image_digest if key == 'image_digest' else getattr(manifest, key)) for key in DEPLOYMENT_KEYS}}
 
 
 def emit(receipt):
@@ -56,7 +56,7 @@ def relay(fd, expected, sink=print):
             try:
                 value = json.loads(raw)
                 valid = (set(value) == KEYS and value['schema'] == 'university-generation-execution-v1'
-                    and value['deployment'] == {key: getattr(expected, key) for key in DEPLOYMENT_KEYS}
+                    and value['deployment'] == {key: (expected.runtime_image_digest if key == 'image_digest' else getattr(expected, key)) for key in DEPLOYMENT_KEYS}
                     and all(IDENTIFIER.fullmatch(value[key]) for key in ('request_id', 'http_request_id'))
                     and re.fullmatch('exec-[0-9a-f]{32}', value['execution_id'])
                     and all(type(value[key]) is int for key in ('started_at_ms', 'completed_at_ms'))
