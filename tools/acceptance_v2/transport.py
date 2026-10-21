@@ -10,7 +10,7 @@ import ssl
 from dataclasses import dataclass
 from http.client import HTTPException
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, unquote, urlencode, urlsplit
 from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
 from contracts.assistant_v2.models import PromptManifest
@@ -32,6 +32,74 @@ def unique_object(pairs):
 
 class Refused(Exception):
     """Messages are fixed local codes; never propagate remote exception text."""
+
+
+
+def delete_capability(body, context):
+    feature = body.get('delete_completion')
+    return (isinstance(context.get('site'), str) and bool(context['site'])
+        and re.fullmatch('[0-9a-f]{40}', context.get('release_commit', '')) is not None
+        and re.fullmatch('[0-9a-f]{32}', context.get('run_id', '')) is not None
+        and isinstance(feature, dict) and feature.get('signed') is True
+        and isinstance(body.get('hooks'), list) and type(body.get('schema_version')) is int
+        and body.get('schema') == 'acceptance-v2-evidence' and body.get('schema_version') == 2
+        and body.get('release_commit') == context.get('release_commit') and body.get('content_free') is True
+        and body.get('operator_required') == [] and {'delete', 'purge'}.issubset(body.get('hooks', []))
+        and feature == {'revision': 'delete-completion-v1', 'route': '/v2/acceptance/native_delete',
+            'intent_route': '/v2/acceptance/cleanup_intent', 'selectors': ['run_id', 'doctype', 'name'],
+            'resources': ['File', 'LMS Enrollment'], 'signed': True})
+
+
+def validate_cleanup_proof(proof, *, doctype, name, kind):
+    request = proof.get('request', {})
+    resource = proof.get('resource', {})
+    keys = {'site', 'run_id', 'doctype', 'name'} | ({'owner_pseudonym', 'course_id'} if doctype == 'LMS Enrollment' else set())
+    if (doctype not in {'File', 'LMS Enrollment'} or set(resource) != keys or resource.get('doctype') != doctype
+        or resource.get('name') != name or request.get('target') != 'evidence' or request.get('method') != 'GET'
+        or request.get('path') != '/v2/acceptance/' + kind
+        or request.get('params') != {k: resource[k] for k in ('run_id', 'doctype', 'name')}
+        or not resource.get('site') or not resource.get('run_id') or not resource.get('name')):
+        raise Refused('native_cleanup_contract_required')
+    if doctype == 'LMS Enrollment' and (not resource.get('course_id') or not resource.get('owner_pseudonym')
+        or request.get('claims', {}).get('owner_pseudonym') != resource['owner_pseudonym']
+        or not request.get('claims', {}).get('channel_id')):
+        raise Refused('native_cleanup_principal_required')
+
+
+def validate_delete_plan(plan):
+    """Validate EVERY future action before the first live mutation, including cleanup."""
+    context = plan['context']
+    if (not re.fullmatch('[0-9a-f]{32}', context.get('run_id', ''))
+        or not re.fullmatch('[0-9a-f]{64}', context.get('cleanup_course_id', ''))):
+        raise Refused('cleanup_plan_bindings_required')
+    for group in ('canary', 'revoke', 'restore_enrollment', 'cleanup'):
+        for action in plan[group]:
+            request = action['request']
+            parts = unquote(request['path']).split('/')
+            doctype = parts[3]
+            method = request['method']
+            if method == 'DELETE':
+                if len(parts) != 5:
+                    raise Refused('native_cleanup_contract_required')
+                validate_cleanup_proof(action.get('delete_evidence', {}), doctype=doctype, name=parts[4], kind='native_delete')
+            elif method == 'POST' and doctype in {'File', 'LMS Enrollment'}:
+                captures = [key for key, path in action.get('capture', {}).items() if path == 'data.name']
+                if len(captures) != 1:
+                    raise Refused('creation_cleanup_capture_required')
+                validate_cleanup_proof(action.get('cleanup_intent', {}), doctype=doctype,
+                    name='${' + captures[0] + '}', kind='cleanup_intent')
+            else:
+                continue
+            proof = action['delete_evidence'] if method == 'DELETE' else action['cleanup_intent']
+            bound = expand({k: v for k, v in proof['resource'].items() if k != 'name'}, context)
+            claims = expand(proof['request'].get('claims', {}), context)
+            if bound['site'] != context['site'] or bound['run_id'] != context['run_id']:
+                raise Refused('cleanup_plan_bindings_required')
+            owner = bound.get('owner_pseudonym', context['owner_a'])
+            channels = {context['owner_a']: context['channel_a'], context['owner_b']: context['channel_b']}
+            if (owner not in channels or claims != {'owner_pseudonym': owner, 'channel_id': channels[owner]}
+                or doctype == 'LMS Enrollment' and bound['course_id'] != context['cleanup_course_id']):
+                raise Refused('native_cleanup_principal_required')
 
 
 @dataclass
@@ -130,6 +198,7 @@ class Live:
         self.targets = targets
         self.clients = {}
         self.response_replay = ResponseReplay()
+        self.delete_release = None
         self.opener = build_opener(ProxyHandler({}), NoRedirect(), HTTPSHandler(context=ssl.create_default_context(cafile=os.getenv("SSL_CERT_FILE"))))
 
     def send(self, spec, context):
@@ -142,9 +211,13 @@ class Live:
                 or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
             raise Refused("invalid_https_origin")
         path, method = spec["path"], spec["method"]
+        if path == "/v2/bridge/evidence/capabilities":
+            self.delete_release = None
         if not path.startswith("/") or path.startswith("//") or "?" in path or "#" in path or ".." in path:
             raise Refused("invalid_request_path")
         if target in {"admin", "student_a", "student_b"}:
+            if method != 'GET' and self.delete_release != (context.get('site'), context.get('release_commit'), context.get('run_id')):
+                raise Refused('delete_capability_required_before_mutation')
             if target not in self.clients:
                 self.clients[target] = NativeClient(origin, load_token(config["token_env"], config.get("token_file")))
             try:
@@ -161,7 +234,7 @@ class Live:
             auth = ServiceAuthSettings.from_keyring_file(environment="production", authority=parsed.netloc,
                 keyring_file=config["keyring_file"], replay_redis_url="redis://unused.invalid/0")
             purpose = ServicePurpose(config["purpose"])
-            if path.startswith('/v2/bridge/evidence') and purpose != ServicePurpose.EVIDENCE:
+            if path.startswith(('/v2/bridge/evidence', '/v2/acceptance/')) and purpose != ServicePurpose.EVIDENCE:
                 raise Refused('dedicated_evidence_purpose_required')
             facts = ServiceAuthRequest("GET", "https", parsed.netloc, path, query, {}, b"")
             claims = spec.get('claims', config)
@@ -209,6 +282,9 @@ class Live:
             raise Refused("invalid_response_json") from None
         if not isinstance(body, dict):
             raise Refused("invalid_response_shape")
+        if path == '/v2/bridge/evidence/capabilities':
+            self.delete_release = ((context.get('site'), context.get('release_commit'), context.get('run_id'))
+                if status == 200 and response_auth is not None and delete_capability(body, context) else None)
         return Reply(status, body)
 
     def finish(self):

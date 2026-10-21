@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import time
 from dataclasses import replace
 
 from fastapi import APIRouter, Request
@@ -14,6 +15,7 @@ from contracts.assistant_v2.models import CONTROL_BYTES, ErrorCode, FilePart, Fi
 from contracts.assistant_v2.rules import ContractRefusal, canonical_json, sha256, validate_control_bytes
 from scr.exchange.collector_store import CollectorStore
 from scr.exchange.evidence import EvidenceReader, capabilities
+from scr.exchange.observations import read_delete_completion
 from scr.shared.service_auth import ServicePurpose, http_sfv, sign_http_request, signed_body_limit
 from scr.shared.v2_http import refusal_response
 
@@ -100,6 +102,7 @@ async def evidence_capabilities(request: Request):
 
 
 COLLECTOR_SELECTORS = {
+    'native_delete': {'run_id', 'doctype', 'name'}, 'cleanup_intent': {'run_id', 'doctype', 'name'},
     'index': {'run_id'}, 'purge': {'run_id'}, 'hygiene': {'run_id'}, 'error_log': {'run_id'},
     'modal_execution': {'run_id', 'request_id'}, 'failure': {'run_id', 'source_id'},
     'lifecycle': {'run_id', 'source_id', 'source_revision'},
@@ -116,7 +119,7 @@ async def collector_evidence(request: Request, kind: str):
     values = dict(pairs)
     for key, value in values.items():
         pattern = '[0-9a-f]{32}' if key == 'run_id' else '[1-9][0-9]{0,18}' if key == 'source_revision' else '[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}'
-        if not re.fullmatch(pattern, value):
+        if (key == 'doctype' and value not in ('File', 'LMS Enrollment')) or (key != 'doctype' and not re.fullmatch(pattern, value)):
             return signed_response(request, code=ErrorCode.INVALID_CONTRACT)
     if 'source_revision' in values:
         values['source_revision'] = int(values['source_revision'])
@@ -124,7 +127,12 @@ async def collector_evidence(request: Request, kind: str):
         collectors = CollectorStore.configured()
         if collectors is None:
             raise ContractRefusal(ErrorCode.UNAVAILABLE)
-        observed = await run_in_threadpool(collectors.read, kind, request.state.raven_service_auth_principal, values)
+        principal = request.state.raven_service_auth_principal
+        if kind == 'native_delete':
+            observed = await run_in_threadpool(read_delete_completion, store=collectors, principal=principal,
+                selectors=values, now_ms=time.time_ns() // 1_000_000)
+        else:
+            observed = await run_in_threadpool(collectors.read, kind, principal, values)
         return signed_response(request, observed)
     except (ContractRefusal, FileNotFoundError):
         response = signed_response(request, {'state': 'pending'})

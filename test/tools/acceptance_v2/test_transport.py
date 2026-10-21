@@ -115,7 +115,7 @@ def test_hmac_uses_exact_get_target_and_new_nonce(monkeypatch):
     monkeypatch.setattr(transport, "verify_http_request", verify)
     instance = client(Response(json.dumps({"schema": "evidence"}).encode()), {"origin": "https://audit.example.invalid",
         "keyring_file": "/run/secrets/audit.json", "response_keyring_file": "/run/secrets/responses.json",
-        "purpose": "chat-metadata", "owner_pseudonym": "audit-owner", "channel_id": "audit-channel"})
+        "purpose": "evidence", "owner_pseudonym": "audit-owner", "channel_id": "audit-channel"})
     spec = {"target": "api", "method": "GET", "path": "/v2/acceptance/chain", "params": {"source_id": "a&b"}}
     for _ in range(2):
         instance.send(spec, {"site": "motc.albasarcamp.org"})
@@ -140,3 +140,13 @@ def test_evidence_signs_reviewed_source_owner_and_channel_with_dedicated_purpose
         'claims': {'owner_pseudonym': '${native_owner}', 'channel_id': '${native_channel}'}},
         {'site': 'motc.albasarcamp.org', 'native_owner': 'owner-a', 'native_channel': 'channel-a'})
     assert captured[0]['owner_user_id'] == 'owner-a' and captured[0]['channel_id'] == 'channel-a'
+
+
+@pytest.mark.parametrize('purpose', ['jobs', 'chat-metadata', 'library-admin'])
+def test_acceptance_observers_refuse_legacy_other_purpose_credentials_before_sending(monkeypatch, purpose):
+    monkeypatch.setattr(transport.ServiceAuthSettings, 'from_keyring_file', lambda **_kw: SimpleNamespace())
+    instance = client(Response(b'{}'), {'origin': 'https://audit.example.invalid', 'keyring_file': '/request',
+        'response_keyring_file': '/response', 'purpose': purpose, 'owner_pseudonym': 'owner-a', 'channel_id': 'channel-a'})
+    with pytest.raises(Refused, match='dedicated_evidence_purpose_required'):
+        instance.send({'target': 'api', 'method': 'GET', 'path': '/v2/acceptance/native_delete'}, {'site': 'university.invalid'})
+    assert not instance.opener.calls

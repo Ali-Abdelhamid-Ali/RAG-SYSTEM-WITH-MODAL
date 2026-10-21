@@ -76,7 +76,7 @@ observations require exact site/owner/channel claims.
   remain available, with `/capabilities` advertising schema version 2.
 - `/v2/acceptance/{kind}` serves only `index`, `modal_execution`,
   `revocation_barrier`, `failure`, `lifecycle`, `hygiene`, `error_log`, `purge`,
-  with the exact selector sets in `scr/exchange/http.py`.
+  `cleanup_intent`, `native_delete`, with the exact selector sets in `scr/exchange/http.py`.
 - Unknown/uncollected records return signed 202; malformed selectors fail.
 - The CLI requires `response_keyring_file` for every signed target and verifies
   response bytes/target/site/owner/channel/freshness and per-run response nonce.
@@ -192,3 +192,103 @@ independently signs the actual network-namespace conntrack window. The executabl
 `python -m tools.acceptance_v2.deploy.commission --dry-run` exercises all five
 adapters using synthetic sources and verifies 12/12 against the real capability
 projection. It cannot commission or accept a production release.
+
+## Per-resource DELETE completion (`delete-completion-v1`)
+
+The additive `delete` commissioning hook enables signed GETs at
+`/v2/acceptance/cleanup_intent` and `/v2/acceptance/native_delete`. Both require
+exact, single selectors `run_id`, `doctype`, `name`; `doctype` is only `File` or
+`LMS Enrollment` (URL-encode the space). Existing purge GETs keep their exact
+academic tuple contract. The capability index exposes `delete_completion` only
+when both `delete` and `purge` are explicitly commissioned for its release.
+The original twelve mandatory hooks and `operator_required` remain unchanged;
+commissioning all twelve plus `delete` leaves `operator_required=[]`.
+
+Native resource identities are **not** academic tuples:
+
+```json
+{"site":"university.invalid","run_id":"<32 hex>","doctype":"File","name":"<native File ID>"}
+```
+
+An enrollment has the same four fields with `doctype="LMS Enrollment"`, plus
+`owner_pseudonym` and `course_id` from native identity derivation. An enrollment
+proof must use that student's signed owner/channel claims, including student B.
+File proofs use the approved run's A owner/channel. No member email, File path,
+PDF bytes, prompt or chunk belongs in these observations.
+
+Before the run, mount a **dedicated** native HMAC keyring at
+`assistant_cleanup_intent_keyring_file` (`active_key_id`, `keys` of base64
+32-byte keys), and the existing collector public key map at
+`assistant_acceptance_observer_public_key_file` (including `writer`). Keep
+historical intent keys through their run window; do not reuse transport,
+identity, Vault or card keys. Set native run approval `release_commit` to the
+actual collector/API release. After the immutable `begin_run`, invoke bench-only
+`commissioning.commission_delete(run_id)` and commit its two initial enrollment
+bindings before any DELETE. It is idempotent; it never resets the baseline.
+
+`File` and `LMS Enrollment` after-insert hooks bind new cleanup intents in the
+creation transaction. Files must be private, attached to the approved lesson,
+created inside the run and named `acceptance-<run_id>.pdf`; set approved native
+run `cleanup_file_name` for another exact harness filename. Enrollment bindings
+accept only the approved course and A/B members. Multiple matching runs refuse.
+A missing key/signature blocks a matching creation; missing/changed intent blocks
+a matching deletion. Other native resources are outside this acceptance scope.
+The intent binds the exact run approval/window and expires at its exclusive end;
+changing the configuration cannot extend it. Consumed identities cannot be
+re-created. Document hooks only write bounded metadata, with no enqueue, HTTP,
+file hashing, commit or background cleanup in the native transaction.
+
+Native reader mapping preserves the frozen public endpoint signature:
+`commissioning.acceptance_chain(kind="cleanup_intent"|"native_delete",
+run_id=…, source_id=<native name>, source_revision=<closed doctype>)`.
+The operator relay signs the returned intent as CollectorStore `cleanup_intent`.
+GET never creates/consumes an intent. Deletion consumes it in the native DELETE
+transaction, but an observer requires both committed consumption and fresh
+primary absence before returning a tombstone observation.
+
+The operator's fixed authority-host cleanup adapter performs these steps:
+
+1. Read the native tombstone snapshot after DELETE commits. Its `resource`,
+   `run_id`, `intent_id`, `intent_sha256`, `tombstone_id`, `deleted_at_ms` and
+   `expires_at_ms` are immutable join keys. Its `resources` contains **every**
+   catalog tuple for that File, including retired/failed versions; early setup
+   without a catalog has an empty list. An enrollment has no shared academic
+   purge scope: never delete a shared course index for an enrollment removal.
+   Its exact `job_ids` inventory binds the run's explicitly held canary jobs to cleanup;
+   the writer must echo and independently fence/drain that whole set. Baseline
+   grounded/general answers used by later lifecycle checks retain their separate
+   identities and remain subject to fresh native authorization and final purge.
+2. The writer authority performs the applicable cleanup and drain/readback,
+   then publishes a `delete_writer` record with those join keys and the exact
+   `resources` and `job_ids` lists, `writer_receipt_id`, `writer_cleanup_at_ms`,
+   `writer_fenced=true`, `producers_drained=true`, `readback_verified=true` and
+   integer zero `vector_count`/`text_count`. These must be actual observations;
+   empty scope alone, a SQL state, lease expiry or an HTTP202 cannot supply them.
+   Enrollment cleanup must fence/drain its scoped jobs/derivatives without
+   purging other students' shared resources. An uncertain producer stays pending.
+3. Pass that **complete signed CollectorStore frame** to bench-only
+   `commissioning.purge_delete_vaults(run_id, doctype, name, writer_evidence)`.
+   Native verifies the existing writer Ed25519 key, release, principal/channel,
+   exact identity/intent/tombstone/scopes, expiry and cleanup ordering before
+   erasing Vault derivatives. File catalog tombstones must exist. It records
+   the accepted writer receipt and job inventory once; repeated cleanup preserves
+   the first time and excludes new jobs created after enrollment restoration.
+   Original Raven messages remain. Publish the fresh returned projection as
+   `delete_native` using the existing native observer authority.
+4. The API independently verifies **both** authority records on every
+   `native_delete` GET and joins them with
+   `observations.read_delete_completion`. It signs the response with its existing
+   result-write response key. A native-signed self-declaration of completion is
+   insufficient. Wrong/missing/expired evidence returns signed202/pending;
+   malformed selectors refuse. Neither API nor GET executes a cleanup callback.
+
+Completion has `state="purged"`, the exact native `resource`, immutable intent
+and tombstone keys, writer receipt, ordered writer/native cleanup timestamps,
+and verified zero vector/text/Vault counts. The existing harness DELETE verifier
+already accepts this shape. Publisher TTLs must not exceed the signed intent's
+run end; native refuses a writer receipt from another release/run/resource or
+from after expiry. Native intent/consumption/cleanup rows join the existing
+30-day metadata retention sweep. The native/writer producer watchers and live preflight guards are implemented in
+`deploy/runtime.py`, `operator_collectors.py`, `harness.py` and `transport.py`.
+Follow the deployment README for exact plan keys, mounts and pins. No production
+key mounts, new hook, watcher or live outcome is claimed commissioned.
