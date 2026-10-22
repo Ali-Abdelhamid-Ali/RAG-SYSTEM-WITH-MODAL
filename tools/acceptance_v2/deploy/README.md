@@ -89,9 +89,20 @@ Each private operator `config.json` supplies:
 - `gateway_configuration`, `gateway_journal`: paths described above.
 - `native`: `origin` and `token_file` for an existing System Manager REST token.
 - `bench_prefix`: fixed argv ending in `bench --site <site>`, or an approved
-  SSH/docker-exec prefix ending in that command on the native authority host.
+  SSH wrapper/docker-exec prefix ending in that command on the native authority host.
   No shell evaluation. Only five bench methods can be dispatched:
   `release_fault`, `release_recording`, `bind_resource`, `redeliver`, `purge_vaults`.
+  `DeleteBench` additionally permits `commission_delete` and `purge_delete_vaults`.
+  All use the same validated Python-literal `--kwargs` serializer: Frappe
+  evaluates this argument as Python, so JSON `true`/`false`/`null` are invalid.
+  Only exact built-in dicts with string keys, lists, strings, finite numbers,
+  booleans and `None` are accepted; custom types, cycles and nesting beyond
+  64 levels fail closed before execution. The literal is one argv element;
+  do not add shell quotes to it. Remote wrappers must preserve argv boundaries
+  (a raw SSH prefix joins arguments through a remote shell and is unsuitable;
+  use an approved wrapper that quotes each argument at that shell boundary).
+  This fix needs an operator/native-helper runtime rebuild only, with fresh
+  commissioning and a new live run; it requires no Bridge or backend rebuild.
 - `writer_command`: argv ending `python -m tools.acceptance_v2.deploy.readback`
   on the writer authority host; `scope_file`: private exact singleton TupleFilter.
   It requires normal RAG SQL and read-only Qdrant settings, a retrieval manifest
