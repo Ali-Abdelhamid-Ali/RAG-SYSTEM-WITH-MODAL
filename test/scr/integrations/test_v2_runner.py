@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from contracts.assistant_v2.models import AcademicTuple, Binding, CheckpointRequest, Decision, EncryptedResult, ErrorCode, GenerationProvenance, PromptDependency, Receipt, ScopeSnapshot, StagePermit
 from contracts.assistant_v2.rules import canonical_json, result_aad, sha256, validate_result_digests
-from scr.DB.crud.jobs import RagChatJobRepository, bound_job, db_now
+from scr.DB.crud.jobs import RagChatJobRepository, bound_job, db_now, millis
 from scr.DB.models.assistant_v2 import Dependency, DerivativeText, Permit, Result
 from scr.permits.service import PermitService
 from scr.runner.dispatcher import Dispatcher
@@ -19,7 +19,7 @@ from test.scr.v2_support import academic, binding, deployment, envelope, event_f
 
 
 async def run_world(world, *, deny_stage=None, bad_candidate=False, omit_consume=False, expired_admission=False, provenance=False, runner_pins=None,
-                    job_envelope=None, plaintext=b"TEST answer canary", missing_evidence=None, generation_requests=None):
+                    job_envelope=None, plaintext=b"TEST answer canary", missing_evidence=None, generation_requests=None, rerank_empty=False):
     calls = []
     chunk = b"TEST chunk canary with protected course content"
     candidate = PromptDependency(dependency_id="chunk-a", kind="chunk", digest=sha256(chunk), version=1,
@@ -40,7 +40,7 @@ async def run_world(world, *, deny_stage=None, bad_candidate=False, omit_consume
         def rerank(self, *, question, texts):
             calls.append("rerank")
             assert texts == {candidate.dependency_id: chunk}
-            return [candidate.dependency_id]
+            return [] if rerank_empty else [candidate.dependency_id]
     class Text:
         def read(self, *, permit, manifest, scope):
             calls.append("text")
@@ -50,6 +50,9 @@ async def run_world(world, *, deny_stage=None, bad_candidate=False, omit_consume
     class Gateway:
         expired = False
         def generate(self, req):
+            with world.sessions() as session:
+                current = bound_job(session, req.manifest.binding)
+                assert req.deadline_ms <= millis(min(current.lease_expires_at, current.deadline_at, current.expires_at))
             if generation_requests is not None:
                 generation_requests.append(req)
             if expired_admission and not self.expired:

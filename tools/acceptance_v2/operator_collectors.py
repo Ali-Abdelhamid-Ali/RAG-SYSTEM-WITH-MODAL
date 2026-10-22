@@ -16,7 +16,7 @@ from sqlalchemy import delete, select
 
 from contracts.assistant_v2.models import Binding, TupleFilter
 from contracts.assistant_v2.rules import canonical_json, sha256
-from scr.DB.models.assistant_v2 import Checkpoint, Dependency, Result
+from scr.DB.models.assistant_v2 import Checkpoint, Dependency, Permit, Result
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.rag_library import RagLibraryJob
 from scr.exchange import observations
@@ -308,6 +308,17 @@ def delete_writer_payload(*, snapshot, principal, sessions, evidence, generation
                 if job.envelope_json:
                     observations.require(job.envelope_json.get('course_id') == resource['course_id'])
             results = session.scalars(select(Result).where(Result.site == principal.site, Result.job_id == job_id).with_for_update()).all()
+            checkpoints = session.scalars(select(Checkpoint).where(Checkpoint.site == principal.site,
+                Checkpoint.job_id == job_id).with_for_update()).all()
+            # Native records acceptance.decided() in the same transaction as
+            # its deny/receipt outbox. Preserve the exchange inputs until that
+            # transaction reaches Host3. Cancellation is never a native deny.
+            consumed = set(session.scalars(select(Permit.checkpoint_id).where(Permit.site == principal.site,
+                Permit.job_id == job_id, Permit.consumed_at.is_not(None))))
+            observations.require(all(cp.state not in {'pending', 'allowed'} or cp.checkpoint_id in consumed for cp in checkpoints))
+            observations.require(all(row.state != 'pending' and row.receipted_at is not None for row in results)
+                or job.state == 'cancelled' and (job.ack_json or {}).get('delete_completion_ended') is True
+                and all(not row.ciphertext for row in results))
             # A durable complete result proves generation ended; cancelled jobs
             # with erased results are an idempotent retry. Unknown sends refuse.
             if job.generation_started_at is not None or job.state == 'uncertain':
@@ -324,7 +335,7 @@ def delete_writer_payload(*, snapshot, principal, sessions, evidence, generation
             job.envelope_json = job.question = job.answer_content = job.rag_library_selection_json = None
             for row in results:
                 row.ciphertext, row.manifest_json, row.state = b'', {}, 'expired'
-            for row in session.scalars(select(Checkpoint).where(Checkpoint.site == principal.site, Checkpoint.job_id == job_id)):
+            for row in checkpoints:
                 if row.state in {'pending', 'allowed'}:
                     row.state = 'cancelled'
                 row.dependencies_json = []

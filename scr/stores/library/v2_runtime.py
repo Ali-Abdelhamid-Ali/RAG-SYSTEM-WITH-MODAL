@@ -63,6 +63,15 @@ def build_ports(*, session_factory, permit_consumer, pins, writable=False, regis
     engine = session_factory.kw["bind"]
     store = EncryptedTextStore(repository=SQLChunkRepository(engine.begin), keys=lookup.decrypt_keys(site), active_key_id=key_id,
         permits=permit_consumer, permit_digest=lambda manifest: stage_hash(manifest.binding, "text-rerank", manifest.pins.policy_version, manifest.dependencies), register=register)
-    retrieval = RunnerRetrieval(boundary=boundary, embeddings=embeddings, reranker=reranker)
+    relevance = configuration.get('relevance', {})
+    if not isinstance(relevance, dict) or not set(relevance).issubset({'min_dense_score', 'min_rerank_score'}):
+        raise RetrievalRefused('relevance_threshold_invalid')
+    # The canonical manifest parser forbids JSON fractional numbers. Decimal
+    # strings keep configuration compatible without loosening wire contracts.
+    try:
+        relevance = {key: float(value) if isinstance(value, str) else value for key, value in relevance.items()}
+    except ValueError:
+        raise RetrievalRefused('relevance_threshold_invalid') from None
+    retrieval = RunnerRetrieval(boundary=boundary, embeddings=embeddings, reranker=reranker, **relevance)
     retrieval.manifest_sha256 = hashlib.sha256(configuration_bytes).hexdigest()
     return {"retrieval": retrieval, "text_store": store, "boundary": boundary, "embeddings": embeddings}

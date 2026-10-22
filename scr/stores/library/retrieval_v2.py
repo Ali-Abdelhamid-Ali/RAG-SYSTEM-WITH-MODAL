@@ -162,8 +162,14 @@ class RunnerRetrieval:
     The index returns metadata only. Text/rerank and generation each require
     separate checkpoints; no index result or numeric cache is an access grant.
     """
-    def __init__(self, *, boundary, embeddings, reranker):
+    def __init__(self, *, boundary, embeddings, reranker, min_dense_score=0.425, min_rerank_score=0.5):
+        # Dense cosine is available before plaintext. Sigmoid reranker scores are
+        # available only after the separate text-rerank authorization.
+        if (any(type(value) not in {int, float} or not math.isfinite(value) for value in (min_dense_score, min_rerank_score))
+                or not -1 <= min_dense_score <= 1 or not 0 <= min_rerank_score <= 1):
+            raise RetrievalRefused('relevance_threshold_invalid')
         self.boundary, self.embeddings, self.reranker = boundary, embeddings, reranker
+        self.min_dense_score, self.min_rerank_score = min_dense_score, min_rerank_score
 
     def search(self, *, question, scope):
         scope = checked_scope(scope)
@@ -176,7 +182,8 @@ class RunnerRetrieval:
             if resources:
                 subset = TupleFilter(site=scope.site, owner_pseudonym=scope.owner_pseudonym, any_of=resources)
                 found.extend(self.boundary.search(collection=self.boundary.schema.collection(kind), scope=subset, dense=vector, limit=cap))
-        return [candidate_dependency(item) for item in sorted(found, key=lambda c: (-c.score, c.chunk_id))[:cap]]
+        relevant = [item for item in found if item.score >= self.min_dense_score]
+        return [candidate_dependency(item) for item in sorted(relevant, key=lambda c: (-c.score, c.chunk_id))[:cap]]
 
     def rerank(self, *, question, texts):
         if len(texts) > rerank_cap():
@@ -185,4 +192,5 @@ class RunnerRetrieval:
         scores = self.reranker.score(question, [texts[key].decode("utf-8") for key in ids], priority="interactive")
         if len(scores) != len(ids) or any(type(score) not in {int, float} or not math.isfinite(score) for score in scores):
             raise RetrievalRefused('rerank_scores_invalid')
-        return [ids[index] for index in sorted(range(len(ids)), key=lambda index: (-scores[index], ids[index]))]
+        return [ids[index] for index in sorted(range(len(ids)), key=lambda index: (-scores[index], ids[index]))
+                if scores[index] >= self.min_rerank_score]

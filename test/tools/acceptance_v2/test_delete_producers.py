@@ -1,6 +1,8 @@
 # ruff: noqa: F811 -- imported native fixtures
 """Real native intent + independent signatures + SQL cleanup; no network/inference."""
 import copy
+import importlib
+import json
 import secrets
 from datetime import timedelta
 from types import SimpleNamespace
@@ -12,14 +14,16 @@ from bridge.tests.test_acceptance_collectors import RUN
 from bridge.tests.test_delete_completion import cleanup as cleanup
 from bridge.tests.v2_double import A, B
 from bridge.tests.v2_double import site as site
-from contracts.assistant_v2.models import Binding, ScopeSnapshot
-from contracts.assistant_v2.rules import ContractRefusal
+from contracts.assistant_v2.models import Binding, CheckpointRequest, ControlRequest, DecisionEvent, PromptDependency, ScopeSnapshot
+from contracts.assistant_v2.rules import ContractRefusal, canonical_json
 from scr.DB.clock import db_now
 from scr.DB.crud.jobs import JobLeaseLost, RagChatJobRepository, binding_fields
 from scr.DB.models.assistant_v2 import Checkpoint, Dependency, Result
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.exchange.collector_store import CollectorStore
 from scr.exchange.observations import read_delete_completion
+from scr.permits.service import PermitService
+from scr.shared.service_auth import ServicePurpose
 from test.scr.v2_support import World, academic, envelope, now_ms
 from tools.acceptance_v2.operator_collectors import OperatorRun, delete_writer_payload
 
@@ -182,11 +186,88 @@ def test_completed_result_and_dependencies_are_erased_before_receipt(site, produ
             policy_version='1', state='pending', event_id='checkpoint-event', stream_sequence=1,
             created_at=now, deadline_at=now + timedelta(seconds=10)))
     remove(site, p); p.tick()
+    with pytest.raises(ContractRefusal):
+        p.operators['writer'].delete_writer(selectors=p.selectors, sessions=p.world.sessions, evidence=lambda scope: None)
+    # Delivery refusal, independently recorded by the native consumer, must
+    # arrive before erasing the result that prompts its current gate.
+    with p.world.sessions.begin() as session:
+        result = session.scalar(select(Result))
+        result.state, result.receipted_at = 'refused', db_now(session)
+        cp = session.scalar(select(Checkpoint))
+        cp.state, cp.decided_at, cp.refusal_code = 'denied', db_now(session), 'not_authorized'
     p.operators['writer'].delete_writer(selectors=p.selectors, sessions=p.world.sessions, evidence=lambda scope: None)
     with p.world.sessions() as session:
         result = session.scalar(select(Result))
         assert result.ciphertext == b'' and result.manifest_json == {} and result.state == 'expired'
         assert session.scalar(select(Dependency)) is None
         cp = session.scalar(select(Checkpoint))
-        assert cp.dependencies_json == [] and cp.state == 'cancelled'
+        assert cp.dependencies_json == [] and cp.state == 'denied' and cp.decided_at is not None
+    assert p.tick()['completed'] == 1
+
+
+def test_delete_waits_for_real_native_held_checkpoint_refusal_before_cancellation(site, producer):
+    p = producer
+    del site.rows[site.storage.INBOX]['hold-a']
+    for ordinal in (1, 2):
+        name = 'prior-' + str(ordinal)
+        site.storage.insert(site.storage.INBOX, name, site=p.principal.site, record_kind='acceptance-source',
+            event_id=name, cursor=RUN, stream_owner=p.principal.owner_user_id, fence=ordinal)
+    site.rows['Raven Message']['q-a']['modified'] = site.storage.utc(site.storage.now_ms())
+    p.binding['source_revision'] = site.storage.microseconds(site.rows['Raven Message']['q-a']['modified'])
+    bound = Binding.model_validate(p.binding)
+    with p.world.sessions.begin() as session:
+        job = session.scalar(select(RagChatJob).where(RagChatJob.wire_job_id == bound.job_id))
+        job.source_revision = bound.source_revision
+        job.envelope_json = {**job.envelope_json, 'binding': bound.model_dump(mode='json')}
+    assert p.native.bind(bound)['stage'] == 'scope'
+    with p.world.sessions.begin() as session:
+        claim = RagChatJobRepository(session).claim_next_generation()
+    cp = PermitService(p.world.sessions).request(claim, stage='scope', digest='a' * 64,
+        dependencies=[PromptDependency(dependency_id='q-a', kind='question', digest='a' * 64, version=1)], policy_version='policy-a')
+    control = importlib.import_module('raven_chat_bridge.control')
+    native_cp = importlib.import_module('raven_chat_bridge.v2_models').CheckpointRequest.model_validate(cp.model_dump(mode='json'))
+    site.storage.insert(site.storage.OUTBOX, 'native-job', site=p.principal.site, event_type='submit',
+        job_id=bound.job_id, source_id=bound.source_id, source_revision=bound.source_revision,
+        native_owner=A, channel_id=bound.channel_id, payload_json='{}')
+    # Seed an already-held row. The independent P0 source/result UNIQUE bug
+    # concerns hold creation; this regression exercises deletion of a hold.
+    hold_id = site.storage.identity('acceptance-hold', bound.job_id, 'scope')
+    site.storage.insert(site.storage.INBOX, hold_id, site=bound.site, record_kind='acceptance-hold', event_id=hold_id,
+        job_id=bound.job_id, source_revision=bound.source_revision, stream_owner=bound.owner_pseudonym,
+        stream_channel=bound.channel_id, checkpoint_id=cp.checkpoint_id, stage='scope', refusal_code='grounded',
+        cursor=RUN, outcome='held', fence=0, committed_at=site.storage.utc(site.storage.now_ms()))
+    control.checkpoint_event(native_cp)
+    site.f.db.commit()
+    assert p.native.barrier(bound, 'scope', 'grounded')['decided_at_ms'] is None
+    p.native.mutation(site.f.get_doc('LMS Enrollment', 'enrollment-a'), 'on_trash')
+    remove(site, p)
+    site.state['enrolled'] = False
+    p.tick()
+    with pytest.raises(ContractRefusal):
+        p.operators['writer'].delete_writer(selectors=p.selectors, sessions=p.world.sessions, evidence=lambda scope: None)
+    principal = SimpleNamespace(**vars(p.principal), purpose=ServicePurpose.CHAT_METADATA)
+    def poll(events=()):
+        query = ControlRequest(contract='assistant-v2', site=principal.site, purpose='chat-metadata',
+            poll_nonce=secrets.token_hex(16), events=list(events))
+        p.world.clear_rate()
+        return p.world.exchange.exchange(query, principal=principal, request_body=canonical_json(query.model_dump(mode='json')))
+    assert any(isinstance(event, CheckpointRequest) and event.checkpoint_id == cp.checkpoint_id for event in poll().events)
+    # The ordinary native gate observes the missing enrollment. It records the
+    # hold's decision and queues the deny in one native transaction.
+    control.checkpoint_event(native_cp)
+    site.f.db.commit()
+    refused = p.native.barrier(bound, 'scope', 'grounded')
+    assert refused['next_release'] == 'refused' and refused['decided_at_ms'] >= refused['revoked_at_ms']
+    evidence = p.native.acceptance_revocation_state(bound.source_id, str(bound.source_revision),
+        stage='scope', answer_mode='grounded', run_id=RUN).get_json()['message']
+    assert evidence == refused
+    row = next(row for row in site.rows[site.storage.OUTBOX].values() if row.get('event_type') == 'decision')
+    decision = DecisionEvent.model_validate(json.loads(row['payload_json']))
+    assert poll([decision]).acks[0].outcome == 'accepted'
+    p.operators['writer'].delete_writer(selectors=p.selectors, sessions=p.world.sessions, evidence=lambda scope: None)
+    with p.world.sessions() as session:
+        checkpoint = session.get(Checkpoint, (principal.site, cp.checkpoint_id))
+        assert checkpoint.state == 'denied' and checkpoint.decided_at is not None
+        assert session.scalar(select(RagChatJob).where(RagChatJob.wire_job_id == bound.job_id)).state == 'cancelled'
+    assert p.native.barrier(bound, 'scope', 'grounded') == refused
     assert p.tick()['completed'] == 1

@@ -24,6 +24,9 @@ def test_signed_exact_binding_fault_enters_transport_after_permit_without_changi
     app = create_app(_gateway_settings(), transport=httpx.MockTransport(upstream), permit_consumer=consumer, result_sealer=SyntheticResultSealer())
     with TestClient(app) as client:
         before = {pool: (breaker.state, breaker.consecutive_failures) for pool, breaker in app.state.breakers.items()}
+        # App startup precedes authorization; retain the real one-second grant.
+        body = inference_body()
+        assert body['manifest']['binding'] == binding
         result = client.post('/v1/chat/completions', headers=_auth_headers(), json=body)
         assert result.status_code == 502
         assert 'x-rag-dispatch-state' not in result.headers

@@ -400,7 +400,9 @@ def test_a_pathological_body_at_the_limit_is_linear(unit, body_format):
     if unit == "<li>x</li>":
         body = "<ol>" + _at_the_limit(unit)[: MAX_LESSON_BODY_BYTES - 10] + "</ol>"
 
-    started = time.perf_counter()
+    # This guards algorithmic work, independent of other processes scheduling
+    # this CPU-only parser out. Keep the same five-second computation budget.
+    started = time.process_time()
     lesson_body_to_text(body, body_format)
 
-    assert time.perf_counter() - started < 5.0
+    assert time.process_time() - started < 5.0

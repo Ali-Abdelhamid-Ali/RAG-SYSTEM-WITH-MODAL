@@ -27,7 +27,8 @@ class HttpGenerationGateway:
         self.endpoint = endpoint
         self.parsed = parsed
         self.auth = auth_settings
-        self.client = httpx.Client(verify=ssl.create_default_context(cafile=os.getenv("SSL_CERT_FILE")), trust_env=False, follow_redirects=False, timeout=25, transport=transport)
+        self.client = httpx.Client(verify=ssl.create_default_context(cafile=os.getenv("SSL_CERT_FILE")), trust_env=False, follow_redirects=False,
+                                   timeout=httpx.Timeout(25, connect=2), transport=transport)
 
     def readiness(self, *, site):
         # Opt-in callers require a separately mounted purpose-specific key.
@@ -60,6 +61,9 @@ class HttpGenerationGateway:
             raise ContractRefusal(ErrorCode.UNAVAILABLE) from None
 
     def generate(self, request):
+        remaining = (request.deadline_ms - time.time_ns() // 1_000_000) / 1000
+        if remaining <= 0:
+            raise ContractRefusal(ErrorCode.DEADLINE_EXCEEDED)
         body = canonical_json(request.model_dump(mode="json"))
         validate_inference_bytes(body)
         p = self.parsed
@@ -70,7 +74,8 @@ class HttpGenerationGateway:
         # Stream transport bytes into a bounded buffer; never accept an
         # unbounded JSON/error response or log its potentially sensitive text.
         try:
-            with self.client.stream("POST", self.endpoint, content=body, headers={**headers, "content-type": "application/json"}) as response:
+            with self.client.stream("POST", self.endpoint, content=body, headers={**headers, "content-type": "application/json"},
+                                    timeout=httpx.Timeout(remaining, connect=min(2, remaining))) as response:
                 if response.headers.get("content-encoding"):
                     raise ContractRefusal(ErrorCode.UNAVAILABLE)
                 chunks, total = [], 0
