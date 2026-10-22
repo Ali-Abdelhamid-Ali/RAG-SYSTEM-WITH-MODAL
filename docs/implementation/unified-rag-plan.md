@@ -306,3 +306,32 @@ Latest local merge checkpoint: API v7 deployed with252 matching source hashes, r
 - Correctly rendered Arabic PDF diagnostics demonstrate clinically relevant Arabic-Indic number reversal in current text extraction. Cached Docling and OCR do not reliably fix it. No blanket Arabic normalization or automatic extractor replacement was enabled; acceptance remains blocked for the affected path. See [extraction evidence](extraction-quality-20261004.md).
 - User decision `اعمل سكيب لجزء OCR`: OCR implementation, experiments, and OCR quality acceptance are deferred for this round (`user_requested_skip`), not passed. Existing OCR code, historical evidence, and regression tests remain retained. The text-PDF Arabic quality gate and MedMo image understanding remain in scope and are not closed by this decision.
 - Latest source changes are not automatically the running image. Do not reuse earlier image, model, broad-suite or browser receipts as evidence for this source revision. Paid allocation remains unapproved; no model-quality closure is claimed.
+
+
+## Acceptance File byte reads (2026-10-22)
+
+Canary evidence reads private, lesson-bound Files with
+`File.get_content(encodings=[])`. Frappe's default accessor can decode an
+ASCII PDF to `str`; hashing a re-encoded string would not establish the
+original file's digest. The canary keeps its strict `bytes` check and 1 MiB
+bound. A non-bytes accessor result refuses with `file_content_not_bytes`;
+check the deployed bridge version and binary accessor compatibility rather
+than converting the result back to bytes.
+
+The bridge audit found no other default `File.get_content()` reads. Native
+attachment digests (`lms_read._sha256_file`), catalog PDF metadata parsing and
+hashing (`files.reconcile`), and resumable uploads (`files._snapshot_part`)
+already read binary streams. Text extraction runs downstream of the bridge;
+the bench only probes PDF page metadata in an isolated process and uploads
+the original bytes.
+
+Regression cases cover a valid PDF that decodes as UTF-8, a valid binary PDF,
+UTF-8 text, and a large file. Canary evidence, native SHA-256 and upload bytes
+must match the original disk content. Non-bytes payloads and canaries over
+1 MiB remain refused. These are offline tests with a disk-backed Frappe
+accessor double; production acceptance must be rerun after deployment.
+
+Press redeploy required: yes. No database patch or file rewrite is expected.
+Before another GPU-backed acceptance run, call the commissioned
+`acceptance_chain(kind=canary)` endpoint and verify HTTP 200 and the original
+PDF SHA-256 with the existing authorization and scope checks intact.

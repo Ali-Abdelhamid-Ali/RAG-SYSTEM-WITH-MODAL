@@ -7,6 +7,8 @@ import types
 
 import pytest
 
+from bridge.tests.file_byte_fixtures import disk_content
+from bridge.tests.file_byte_fixtures import file_payload as file_payload
 from bridge.tests.test_v2_runtime import sealed
 from bridge.tests.v2_double import A, B
 from bridge.tests.v2_double import site as site
@@ -107,15 +109,18 @@ def test_status_uses_actual_publication_after_commit_and_authorized_reconnect(si
     assert data['status_evidence'] == status
 
 
-def test_canary_approval_hashes_the_actual_private_pdf_and_error_logs_are_classified_locally(site, monkeypatch):
+def test_canary_approval_hashes_the_actual_private_pdf_and_error_logs_are_classified_locally(site, monkeypatch, tmp_path, file_payload):
     observer = arm(site)
-    content = b'%PDF approved canary'
+    content = file_payload
+    path = tmp_path / 'canary.pdf'
+    path.write_bytes(content)
     site.rows['File']['PDF']['file_name'] = 'acceptance-' + RUN + '.pdf'
     site.rows['File']['PDF']['is_private'] = 1
     original = site.f.get_doc
     def get_doc(*args, **kwargs):
         obj = original(*args, **kwargs)
-        if args[:2] == ('File', 'PDF'): obj.get_content = lambda: content
+        if args[:2] == ('File', 'PDF'):
+            obj.get_content = lambda **kw: disk_content(path, **kw)
         return obj
     monkeypatch.setattr(site.f, 'get_doc', get_doc)
     site.f.session.user = 'operator'
@@ -137,6 +142,27 @@ def test_canary_approval_hashes_the_actual_private_pdf_and_error_logs_are_classi
     assert A not in json.dumps(data) and B not in json.dumps(data)
     site.f.session.user = A
     with pytest.raises(PermissionError): commissioning.acceptance_chain(run_id=RUN, kind='error_log')
+
+
+@pytest.mark.parametrize('content,reason', [('decoded PDF', 'file_content_not_bytes'), (b'x' * 1_048_577, 'not authorized')],
+                         ids=['non_bytes', 'oversized'])
+def test_canary_refuses_non_bytes_and_oversized_content(site, monkeypatch, content, reason):
+    observer = arm(site)
+    site.rows['File']['PDF'].update(file_name='acceptance-' + RUN + '.pdf', is_private=1)
+    original = site.f.get_doc
+    def get_doc(*args, **kwargs):
+        obj = original(*args, **kwargs)
+        if args[:2] == ('File', 'PDF'):
+            def get_content(*, encodings):
+                assert encodings == []
+                return content
+            obj.get_content = get_content
+        return obj
+    monkeypatch.setattr(site.f, 'get_doc', get_doc)
+    site.f.session.user = 'operator'
+    site.f.db.commit()
+    with pytest.raises(PermissionError, match=reason):
+        observer.acceptance_chain(run_id=RUN, kind='canary')
 
 
 def test_delivery_hold_prevents_vault_and_view_hold_prevents_decryption(site, tmp_path):

@@ -459,8 +459,12 @@ def canary(run_id):
         'attached_to_doctype': 'Course Lesson', 'attached_to_name': value['lesson']}, fields=['name'], limit_page_length=2)
     if len(files) != 1:
         policy.deny()
-    content = frappe.get_doc('File', files[0]['name']).get_content()
-    if not isinstance(content, bytes) or len(content) > 1048576:
+    # Frappe's default accessor decodes text-like PDFs to str. Evidence must
+    # hash the original bytes, never a decode/encode round trip.
+    content = frappe.get_doc('File', files[0]['name']).get_content(encodings=[])
+    if not isinstance(content, bytes):
+        raise frappe.PermissionError('file_content_not_bytes: binary File accessor required')
+    if len(content) > 1048576:
         policy.deny()
     return {'run_id': run_id, 'approved': True, 'owner_approval_sha256': value['owner_approval_sha256'],
         'pdf_sha256': hashlib.sha256(content).hexdigest(),
