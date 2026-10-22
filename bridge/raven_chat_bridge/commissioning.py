@@ -990,6 +990,20 @@ def cleanup_created(doc, method=None):  # noqa: ARG001 - tiny native after_inser
         _bind_cleanup(run_id, doc)
 
 
+def _delete_receipt(run_id, intent, kind, *, lock=False):
+    receipt = storage.row(storage.INBOX, storage.identity(kind, intent['name']), lock=lock)
+    if receipt:
+        result_ids = {intent['name'] + ':' + kind.removeprefix('acceptance-')}
+        # Preserve consumed pre-fix intents without rewriting their audit rows.
+        if kind == 'acceptance-delete':
+            result_ids.add(intent['name'])
+        if (receipt['site'] != config.site() or receipt['record_kind'] != kind
+                or receipt['event_id'] != receipt['name'] or receipt['cursor'] != run_id
+                or receipt['payload_digest'] != intent['payload_digest'] or receipt['result_id'] not in result_ids):
+            policy.deny()
+    return receipt
+
+
 def cleanup_deleting(doc, method=None):  # noqa: ARG001 - tiny on_trash hook, same native TX
     for run_id, value in runs().items():
         row = _cleanup_row(run_id, doc.doctype, doc.name, lock=True)
@@ -999,9 +1013,9 @@ def cleanup_deleting(doc, method=None):  # noqa: ARG001 - tiny on_trash hook, sa
         if snapshot['resource'] != _cleanup_resource(run_id, doc):
             policy.deny()
         name = storage.identity('acceptance-delete', row['name'])
-        if not storage.row(storage.INBOX, name, lock=True):
+        if not _delete_receipt(run_id, row, 'acceptance-delete', lock=True):
             storage.insert(storage.INBOX, name, site=config.site(), record_kind='acceptance-delete', event_id=name,
-                cursor=run_id, result_id=row['name'], payload_digest=row['payload_digest'], fence=0,
+                cursor=run_id, result_id=row['name'] + ':delete', payload_digest=row['payload_digest'], fence=0,
                 committed_at=storage.utc(storage.now_ms()))
 
 
@@ -1038,15 +1052,14 @@ def native_delete(run_id, doctype, name):
     joins it to separately writer-signed cleanup; this alone is NOT completion.
     """
     row, snapshot = _verify_cleanup(run_id, doctype, name)
-    consumed = storage.row(storage.INBOX, storage.identity('acceptance-delete', row['name']))
-    if (not consumed or consumed['payload_digest'] != row['payload_digest']
-            or consumed['result_id'] != row['name'] or storage.row(doctype, name, lock=True)):
+    consumed = _delete_receipt(run_id, row, 'acceptance-delete')
+    if not consumed or storage.row(doctype, name, lock=True):
         policy.deny()
     resources = _delete_catalogs(doctype, name)
     # Enrollment removal is permission revocation, not deletion of every answer
     # this principal ever owned. Only the explicit held canary jobs belong to
     # this drill's derivative cleanup; baseline lifecycle receipts remain.
-    cleaned = storage.row(storage.INBOX, storage.identity('acceptance-cleaned', row['name']))
+    cleaned = _delete_receipt(run_id, row, 'acceptance-cleaned')
     job_ids = (json.loads(cleaned['creation_metadata_json'])['job_ids'] if cleaned else
         sorted({r['job_id'] for r in rows('acceptance-hold', cursor=run_id)
                if doctype == 'LMS Enrollment' and r['stream_owner'] == snapshot['resource']['owner_pseudonym']}))
@@ -1078,7 +1091,7 @@ def purge_delete_vaults(run_id, doctype, name, writer_evidence):
         policy.deny()
     if not saved:
         storage.insert(storage.INBOX, cleaned, site=config.site(), record_kind='acceptance-cleaned', event_id=cleaned,
-            cursor=run_id, result_id=observed['intent_id'], checkpoint_id=writer['writer_receipt_id'],
+            cursor=run_id, result_id=observed['intent_id'] + ':cleaned', checkpoint_id=writer['writer_receipt_id'],
             payload_digest=observed['intent_sha256'], creation_metadata_json=cleanup_bytes({'job_ids': observed['job_ids']}).decode(),
             fence=0, committed_at=storage.utc(storage.now_ms()))
     frappe.db.commit()
