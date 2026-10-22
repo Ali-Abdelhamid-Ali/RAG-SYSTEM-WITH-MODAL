@@ -704,3 +704,96 @@ def test_direct_plan_script_dry_run_without_pythonpath(tmp_path):
     result = subprocess.run([sys.executable, "-I", str(script), "--dry-run", "--fixture", str(FIXTURES / "a0.json")], cwd=tmp_path, capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {"dry_run": True, "changes": [], "blockers": []}
+
+
+def question_card(api, owner='a', *, status='ready', mode='general'):
+    """Render the native publisher's terminal shape with synthetic evidence."""
+    row = next(row for row in api.documents['Raven Message'] if row['name'] == 'message-' + owner)
+    source = next(row for row in api.documents['Raven Message'] if row['name'] == 'source-' + owner)
+    source['modified'] = '2026-10-19 00:00:00.000001'
+    card = {'type': 'assistant_question_reference', 'job_id': 'b71c1d10-0000-4000-8000-000000000001',
+            'channel_id': row['channel_id'], 'source_id': source['name'], 'source_revision': 1792368000000001,
+            'sequence': 4, 'status': status, 'card_id': row['name'],
+            'answer_id': 'a71c1d10-0000-4000-8000-000000000001' if status == 'ready' else None,
+            'answer_mode': mode}
+    if mode == 'general':
+        card['warning'] = 'إجابة عامة غير مستندة إلى مواد الجامعة'
+    update_card(row, card)
+    metadata = row['assistant_creation_metadata']
+    metadata['answer_mode'] = mode if status == 'ready' else 'refusal'
+    metadata['flags'].update(assistant_generation_enabled=True, assistant_general_answer_enabled=mode == 'general')
+    return row, card
+
+
+def update_card(row, card):
+    row['text'] = json.dumps(card, ensure_ascii=False)
+    row['assistant_creation_metadata']['text_digest'] = hashlib.sha256(row['text'].encode()).hexdigest()
+
+
+def test_general_ready_and_not_authorized_student_b_are_valid_together(api):
+    question_card(api)
+    question_card(api, 'b', status='refused', mode='grounded')
+    assert verify_pair(api) == []
+    assert api.writes == []
+
+
+@pytest.mark.parametrize('mode', ['grounded', 'general', 'refusal'])
+@pytest.mark.parametrize('generation', [False, True])
+def test_signed_refusal_is_valid_independent_of_generation_flag(api, mode, generation):
+    row, _ = question_card(api, 'b', status='refused', mode=mode)
+    row['assistant_creation_metadata']['flags']['assistant_generation_enabled'] = generation
+    assert verify_pair(api) == []
+
+
+@pytest.mark.parametrize('field,value', [
+    ('status', 'received'), ('status', 'searching'), ('status', 'generating'), ('status', 'deferred'),
+    ('status', 'not_authorized'), ('status', 'unavailable'),
+    ('warning', 'arbitrary private text'), ('warning', None), ('answer_mode', 'grounded'),
+    ('answer_id', None), ('answer_id', 'plaintext'), ('job_id', 'not-a-uuid'),
+    ('source_revision', True), ('source_revision', 0), ('source_revision', 1792368000000002),
+    ('sequence', True), ('sequence', 0), ('source_id', 'source-b'),
+    ('channel_id', 'dm-b'), ('card_id', 'message-b'), ('extra', 'private answer'),
+])
+def test_general_card_invalid_shape_or_source_binding_is_refused(api, field, value):
+    row, card = question_card(api)
+    card[field] = value
+    update_card(row, card)  # Even an intact native text digest cannot authorize this shape.
+    assert 'student_1_plaintext_or_invalid_reference_card' in verify_pair(api)
+
+
+@pytest.mark.parametrize('field,value', [('modified', None), ('modified', 'invalid'), ('is_bot_message', 1)])
+def test_question_card_requires_current_native_student_source(api, field, value):
+    question_card(api)
+    next(row for row in api.documents['Raven Message'] if row['name'] == 'source-a')[field] = value
+    assert 'student_1_plaintext_or_invalid_reference_card' in verify_pair(api)
+
+
+@pytest.mark.parametrize('field,value', [('answer_mode', 'grounded'), ('answer_mode', 'refusal'),
+    ('assistant_generation_enabled', False), ('assistant_general_answer_enabled', False)])
+def test_general_requires_matching_creation_mode_and_both_flags(api, field, value):
+    row, _ = question_card(api)
+    metadata = row['assistant_creation_metadata']
+    (metadata if field == 'answer_mode' else metadata['flags'])[field] = value
+    assert 'student_1_plaintext_or_invalid_reference_card' in verify_pair(api)
+
+
+@pytest.mark.parametrize('status', ['ready', 'refused'])
+def test_question_cards_without_native_creation_provenance_are_refused(api, status):
+    row, _ = question_card(api, status=status)
+    del row['assistant_creation_metadata']
+    failures = verify_pair(api)
+    assert 'student_1_card_creation_metadata_missing' in failures
+    assert 'student_1_plaintext_or_invalid_reference_card' in failures
+
+
+def test_refusal_cannot_carry_an_answer_reference(api):
+    row, card = question_card(api, 'b', status='refused', mode='grounded')
+    card['answer_id'] = 'a71c1d10-0000-4000-8000-000000000001'
+    update_card(row, card)
+    assert 'student_2_plaintext_or_invalid_reference_card' in verify_pair(api)
+
+
+def test_refusal_requires_terminal_creation_mode(api):
+    row, _ = question_card(api, 'b', status='refused', mode='grounded')
+    row['assistant_creation_metadata']['answer_mode'] = 'grounded'
+    assert 'student_2_plaintext_or_invalid_reference_card' in verify_pair(api)
