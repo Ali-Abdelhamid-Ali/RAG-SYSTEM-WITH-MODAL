@@ -27,7 +27,7 @@ def indexed(world, state='complete'):
 
 
 async def general_world(world, *, empty_course=False, search_error=None, result_value=(), enabled=True,
-                        deny_stage=None, gateway_error=None):
+                        deny_stage=None, gateway_error=None, retrieval=None):
     calls, checkpoints, statuses = [], [], []
     policy = 'general-v1' if enabled else None
     job = envelope(general_answer_policy=policy, status_protocol='question-card-v1')
@@ -60,7 +60,7 @@ async def general_world(world, *, empty_course=False, search_error=None, result_
             return world.sealer.seal(result_id=invocation.request_id, manifest=invocation.manifest,
                                      plaintext=b'TEST general answer', now_ms=now_ms())
     configured = pins()
-    dispatcher = Dispatcher(world.sessions, retrieval=Retrieval(), text_store=Text(), gateway=Gateway(), pins=configured, deployment=deployment())
+    dispatcher = Dispatcher(world.sessions, retrieval=retrieval or Retrieval(), text_store=Text(), gateway=Gateway(), pins=configured, deployment=deployment())
     world.exchange_direct(request([event_for(job)]))
     task = asyncio.create_task(dispatcher.run_once())
     seen = set()
@@ -158,3 +158,51 @@ def test_general_capability_still_selects_grounded_when_authorized_evidence_exis
     assert result.manifest.answer_mode == 'grounded' and result.manifest.no_evidence_reason is None
     assert result.manifest.decision_policy_version == 'general-v1' and result.manifest.course_id == job.course_id
     validate_result_digests(result)
+
+
+def test_unrelated_question_on_nonempty_qdrant_index_is_general_before_text_access(world):
+    from types import SimpleNamespace
+
+    from contracts.assistant_v2.models import TupleFilter
+    from scr.stores.library.qdrant_boundary import IndexPoint
+    from scr.stores.library.retrieval_v2 import RunnerRetrieval
+    from scr.stores.library.tuple_schema import chunk_id, chunk_payload
+    from test.scr.stores.library.v2_support import SCHEMA, VECTOR, index
+
+    indexed(world)
+    boundary, client = index()
+    scope = TupleFilter(site=academic().site, owner_pseudonym=envelope().binding.owner_pseudonym, any_of=[academic()])
+    point = IndexPoint(id=chunk_id(academic(), 0), dense=VECTOR, payload=chunk_payload(academic(), chunk_index=0, chunk_digest='a' * 64))
+    boundary.upsert_readback(collection=SCHEMA.collection('academic'), scope=scope, points=[point])
+    embeddings = SimpleNamespace(embed_texts=lambda *_args, **_kwargs: [tuple(-v for v in VECTOR)])
+    retrieval = RunnerRetrieval(boundary=boundary, embeddings=embeddings, reranker=None)
+    try:
+        # There IS an exact-scope nearest neighbor, but cosine=-1. It must not
+        # authorize a text read or force a grounded template/dependency.
+        assert len(boundary.search(collection=SCHEMA.collection('academic'), scope=scope, dense=VECTOR)) == 1
+        calls, checkpoints, _ = asyncio.run(general_world(world, retrieval=retrieval))
+        assert calls == ['gateway']
+        assert [cp.stage for cp in checkpoints] == ['scope', 'generation']
+        result = next(e for e in world.exchange_direct(request([], purpose='chat-metadata')).events if isinstance(e, EncryptedResult))
+        assert result.manifest.answer_mode == 'general' and result.manifest.no_evidence_reason == 'search_no_evidence'
+        assert [dep.kind for dep in result.manifest.dependencies] == ['question']
+        validate_result_digests(result)
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize('enabled', [True, False])
+def test_no_relevant_reranked_evidence_selects_general_only_when_negotiated(world, enabled):
+    from test.scr.integrations.test_v2_runner import run_world
+
+    indexed(world)
+    job = envelope(general_answer_policy='general-v1' if enabled else None)
+    calls = asyncio.run(run_world(world, job_envelope=job, rerank_empty=True))
+    assert calls == ['search', 'text', 'rerank'] + (['gateway'] if enabled else [])
+    with world.sessions() as session:
+        result = session.scalar(select(Result))
+        if enabled:
+            assert result.manifest_json['answer_mode'] == 'general'
+            assert [dep['kind'] for dep in result.manifest_json['dependencies']] == ['question']
+        else:
+            assert result is None

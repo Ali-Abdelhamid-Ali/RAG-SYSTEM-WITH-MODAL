@@ -171,3 +171,20 @@ def test_oversized_rerank_refused_before_text_or_model():
     runner = RunnerRetrieval(boundary=None, embeddings=None, reranker=fake)
     with pytest.raises(RetrievalRefused, match='rerank_cap_exceeded'):
         runner.rerank(question='query', texts={str(i): b'synthetic' for i in range(11)})
+
+
+@pytest.mark.parametrize('dense,rerank', [(True, 0), (float('nan'), 0), (1.1, 0), (0.4, float('inf')), (0.4, '0'), (0.4, -0.1), (0.4, 1.1)])
+def test_runner_refuses_invalid_relevance_configuration(dense, rerank):
+    from scr.stores.library.retrieval_v2 import RunnerRetrieval
+
+    with pytest.raises(RetrievalRefused, match='relevance_threshold_invalid'):
+        RunnerRetrieval(boundary=None, embeddings=None, reranker=None, min_dense_score=dense, min_rerank_score=rerank)
+
+
+@pytest.mark.parametrize('threshold,expected', [(0.5, ['b', 'c']), (0.8, ['b']), (1.0, [])])
+def test_runner_reranker_applies_explicit_sigmoid_score_cutoff(threshold, expected):
+    from scr.stores.library.retrieval_v2 import RunnerRetrieval
+
+    reranker = SimpleNamespace(score=lambda *_args, **_kwargs: [-100., .9, .5])
+    runner = RunnerRetrieval(boundary=None, embeddings=None, reranker=reranker, min_rerank_score=threshold)
+    assert runner.rerank(question='query', texts={'a': b'a', 'b': b'b', 'c': b'c'}) == expected

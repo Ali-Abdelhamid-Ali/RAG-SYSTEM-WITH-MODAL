@@ -225,8 +225,17 @@ class Dispatcher:
                     raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
                 self.observe(claim, rerank_requests=1)
                 selected = await self._bounded_call(claim, self.retrieval.rerank, question=envelope.question, texts=texts)
-                if not selected or len(selected) != len(set(selected)) or not set(selected).issubset(texts):
+                if not isinstance(selected, list) or len(selected) != len(set(selected)) or not set(selected).issubset(texts):
                     raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
+                if not selected:
+                    if envelope.general_answer_policy is None:
+                        raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
+                    require_index_ready(self.sessions, scope)
+                    mode, reason = 'general', 'search_no_evidence'
+                    candidates, texts, dependencies = [], {}, [question]
+                    pins = pins.model_copy(update={'template_version': GENERAL_TEMPLATE_VERSION, 'template_digest': GENERAL_TEMPLATE_DIGEST})
+                    manifest = manifest.model_copy(update={'dependencies': dependencies, 'pins': pins,
+                        'answer_mode': mode, 'no_evidence_reason': reason})
             prompt = assemble(envelope.question, texts, selected, answer_mode=mode, template_version=pins.template_version)
             manifest = manifest.model_copy(update={"assembled_prompt_digest": sha256(prompt.encode())})
             digest = dependency_hash(manifest)
@@ -267,9 +276,12 @@ class Dispatcher:
                 # existing authoritative unconsumed-PERMIT_EXPIRED recovery is
                 # allowed; 503/timeout never enters the cold retry loop.
                 permit = await self.checkpoint(claim, stage="generation", dependencies=dependencies, digest=digest)
+                with self.sessions() as session:
+                    job = RagChatJobRepository(session).fenced(b, claim.fence)
+                    generation_deadline = millis(min(job.deadline_at, job.lease_expires_at, job.expires_at))
                 request = InferenceRequest(contract="assistant-v2", request_id=stable_id("inference", b.job_id, claim.fence, admission_attempt),
                     manifest=manifest, dependency_hash=digest, permit=permit, prompt=prompt, prompt_digest=sha256(prompt.encode()),
-                    deadline_ms=envelope.deadline_ms)
+                    deadline_ms=min(envelope.deadline_ms, generation_deadline))
                 validate_inference_bytes(canonical_json(request.model_dump(mode="json")))
                 try:
                     result = await self._bounded_call(claim, self.gateway.generate, request)

@@ -335,3 +335,65 @@ Press redeploy required: yes. No database patch or file rewrite is expected.
 Before another GPU-backed acceptance run, call the commissioned
 `acceptance_chain(kind=canary)` endpoint and verify HTTP 200 and the original
 PDF SHA-256 with the existing authorization and scope checks intact.
+
+## Live path P1 corrections
+
+Generation uses the earlier of the current SQL lease, job deadline and retention
+expiry as its signed request deadline. The HTTP client's read/write/pool timeout
+uses the remaining deadline budget; connect remains at most two seconds. The
+dispatcher's total wall clock bound still applies (including trickled responses).
+The existing 30-second claim lease is not extended by this change. A request that
+may have started generation remains uncertain after a timeout and is never
+automatically sent again. No real provider latency or capacity is claimed here.
+
+The retrieval manifest at `ASSISTANT_RETRIEVAL_MANIFEST_FILE` accepts an optional
+`relevance` object:
+
+```json
+{"relevance": {"min_dense_score": "0.425", "min_rerank_score": "0.5"}}
+```
+
+Decimal strings preserve compatibility with the canonical manifest parser, which
+forbids fractional JSON numbers. These values are also the defaults for existing
+manifests. Dense is raw cosine,
+validated within [-1, 1]; reranker is sigmoid relevance within [0, 1], as emitted
+by both the local service and university gateway backend. Invalid types,
+non-finite values and unknown relevance
+keys refuse startup. Values at the cutoff are retained. The defaults come from
+the existing synthetic development fixtures in
+`test/scr/stores/library/test_evaluation_calibration.py` (cosine 0.425) and
+`test_reranker_calibration.py` (sigmoid 0.5); they are not production calibration.
+The manifest SHA already recorded on each job identifies any configured change.
+
+Dense relevance is decided on metadata before text access. A successful search
+with no retained candidates selects the negotiated general template, question-only
+dependencies and fresh scope/generation gates on an index whose SQL readiness is
+confirmed. An unrelated query on an actual non-empty in-memory Qdrant index tests
+this path without a text read or reranker call. For dense survivors, the native
+text-rerank gate remains mandatory. If reranking removes every candidate, final
+mode selection also becomes general; those authorized text/rerank operations
+remain honestly counted. Rerank relevance cannot be computed before reading its
+input text. Missing general negotiation, unavailable indexes and retrieval errors
+remain refusals rather than general answers.
+
+DELETE cleanup waits while any checkpoint is pending, any allowed checkpoint is
+unconsumed, or any result lacks a native delivery receipt. The ordinary native
+worker must record its held refusal (`decided_at_ms`, observed through
+`acceptance_revocation_state`) and commit its deny/receipt outbox first. Only
+after that decision reaches the SQL ledger can the writer fence/cancel jobs and
+erase result/dependency material. Native held decision evidence and SQL denied
+checkpoint timestamps survive cleanup. The regression exercises the actual native
+checkpoint handler, SQL exchange and writer in that order; cleanup cannot mint
+a refused outcome. If the normal native decision cannot complete, cleanup stays
+pending for operator reconciliation, with no cleanup receipt asserting success.
+
+Deploy the RAG runner and operator collector from this revision. RAG roll required:
+yes. Press redeploy required: no (this work package changes no Frappe app files).
+
+Local full-suite checks exposed unrelated timing assumptions under contention.
+The HTML linear-work test retains a five-second CPU budget, rather than counting
+time the process is descheduled. The extraction timeout test captures the real
+child PID in the parent, retaining its 0.3-second deadline and actual reaping
+assertion. The gateway fault test now issues its one-second permit after app
+startup. Authorization windows, production timeouts and refusal assertions remain
+unchanged; these fixture changes neither skip nor remove security tests.
