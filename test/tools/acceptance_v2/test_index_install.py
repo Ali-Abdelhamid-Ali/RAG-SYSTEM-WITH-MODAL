@@ -1,3 +1,4 @@
+# ruff: noqa: F811 -- imported pytest fixture
 """Install/catalog races with durable restart and signed hook refusal evidence."""
 import json
 from types import SimpleNamespace
@@ -5,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from scr.gpu_modal.gateway.acceptance import AdapterRefused, Journal, now_ms
+from test.scr.integrations.test_evidence import evidence_world as evidence_world
 from test.tools.acceptance_v2.test_deployment_adapters import RESOURCE, RUN, B, Setup
 from tools.acceptance_v2.deploy.adapters import DeploymentAdapters
 from tools.acceptance_v2.deploy.install import InstallController, InstallRefused, index_reply
@@ -163,3 +165,123 @@ def test_hook_cannot_report_success_before_install_finished():
     proof = {'state': 'index-ready', 'readback_verified': True}
     assert index_reply({'state': 'waiting'}, proof) == (202, {'state': 'pending'})
     assert index_reply({'state': 'finished'}, proof) == (200, proof)
+
+
+@pytest.mark.parametrize('reason', ['rpc_unavailable', 'kwargs_json_required'])
+def test_no_dispatch_rpc_failure_retries_within_same_durable_budget(rig, reason):
+    from tools.acceptance_v2.deploy.kwargs_contract import TransportFailure
+    calls = []
+    def call(*args, **kwargs):
+        calls.append(kwargs)
+        if rig.clock.elapsed < 2:
+            raise TransportFailure(reason, side_effects='none')
+        return rig.call(*args, **kwargs)
+    assert rig.controller(bench=SimpleNamespace(call=call)).install(DATA)['resource'] == RESOURCE
+    assert len(calls) == 3 and task(rig)['attempts'] == 3
+    assert len({json.dumps(kw, sort_keys=True) for kw in calls}) == 3  # Only per-attempt timeout shrinks.
+    assert all(kw['file_id'] == DATA['file_id'] for kw in calls)
+
+
+@pytest.mark.parametrize('reason', ['rpc_unavailable', 'kwargs_json_required'])
+def test_persistent_no_dispatch_failure_expires_with_real_closed_reason(rig, reason):
+    from tools.acceptance_v2.deploy.kwargs_contract import TransportFailure
+    def call(*_args, **_kwargs):
+        raise TransportFailure(reason, side_effects='none')
+    expected = 'kwargs_json_required' if reason.startswith('kwargs_') else 'install_transport_failed'
+    with pytest.raises(InstallRefused, match=expected):
+        rig.controller(bench=SimpleNamespace(call=call), timeout=2).install(DATA)
+    assert rig.clock.elapsed == 2 and task(rig)['attempts'] == 2
+    assert index_reply(task(rig)) == (200, {'state': 'refused-' + expected})
+    with pytest.raises(InstallRefused, match=expected): rig.controller(timeout=900).install(DATA)
+    assert task(rig)['attempts'] == 2
+
+
+def test_no_dispatch_retry_survives_restart_without_extending_expiry(rig):
+    from tools.acceptance_v2.deploy.kwargs_contract import TransportFailure
+    def call(*_args, **_kwargs):
+        raise TransportFailure('rpc_unavailable', side_effects='none')
+    def interrupted(_seconds):
+        raise InterruptedError()
+    with pytest.raises(InterruptedError):
+        rig.controller(bench=SimpleNamespace(call=call), sleep=interrupted).install(DATA)
+    assert task(rig)['retryable'] is True
+    deadline = task(rig)['deadline_ms']
+    rig.clock.elapsed = 2
+    assert rig.controller().install(DATA)['resource'] == RESOURCE
+    assert task(rig)['deadline_ms'] == deadline
+
+
+@pytest.mark.parametrize('reason', ['rpc_failed', 'rpc_response_invalid'])
+def test_ambiguous_rpc_failure_requires_reconciliation_and_is_never_replayed(rig, reason):
+    from tools.acceptance_v2.deploy.kwargs_contract import TransportFailure
+    def call(*_args, **_kwargs):
+        raise TransportFailure(reason)
+    with pytest.raises(InstallRefused, match='install_outcome_unknown'):
+        rig.controller(bench=SimpleNamespace(call=call)).install(DATA)
+    with pytest.raises(InstallRefused, match='install_outcome_unknown'): rig.controller().install(DATA)
+    assert task(rig)['attempts'] == 1 and not rig.calls
+
+
+def test_native_approval_denial_is_terminal_even_without_side_effects(rig):
+    from tools.acceptance_v2.deploy.kwargs_contract import TransportFailure
+    def call(*_args, **_kwargs):
+        raise TransportFailure('native_approval_refused', side_effects='none')
+    with pytest.raises(InstallRefused, match='install_refused'):
+        rig.controller(bench=SimpleNamespace(call=call)).install(DATA)
+    assert task(rig)['attempts'] == 1
+
+
+@pytest.mark.parametrize('appears_at', [117, 240])
+def test_catalog_wait_allows_real_assistant_files_latency(rig, appears_at):
+    from tools.acceptance_v2.deploy.install import wait_catalog
+    assert wait_catalog(lambda: RESOURCE if rig.clock.elapsed >= appears_at else None,
+        expires_at_ms=rig.clock.wall() + 600000, clock=rig.clock.monotonic,
+        sleep=rig.clock.sleep, wall=rig.clock.wall) == RESOURCE
+    assert rig.clock.elapsed == appears_at
+
+
+def test_catalog_wait_and_install_default_are_300_seconds_and_expiry_bounded(rig):
+    from tools.acceptance_v2.deploy.install import DEFAULT_WAIT_SECONDS, wait_catalog
+    assert DEFAULT_WAIT_SECONDS >= 300
+    controller = InstallController(approval=rig.approval, bench=SimpleNamespace(call=rig.call),
+        journal=Journal(rig.setup.dirs['journal']), state_directory=rig.setup.dirs['state'])
+    assert controller.timeout == DEFAULT_WAIT_SECONDS
+    with pytest.raises(InstallRefused, match='catalog_not_ready'):
+        wait_catalog(lambda: None, expires_at_ms=rig.clock.wall() + 2300,
+            clock=rig.clock.monotonic, sleep=rig.clock.sleep, wall=rig.clock.wall)
+    assert rig.clock.elapsed == 2.3
+    with pytest.raises(AdapterRefused): wait_catalog(lambda: RESOURCE, expires_at_ms=rig.clock.wall() + 999999, timeout=120)
+
+
+@pytest.mark.parametrize('reason', ['install_transport_failed', 'kwargs_json_required', 'install_outcome_unknown'])
+def test_terminal_transport_failure_has_signed_index_http200_with_real_reason(rig, monkeypatch, evidence_world, reason):
+    from scr.exchange.collector_store import CollectorStore
+    from test.scr.integrations.test_evidence import get
+    monkeypatch.setattr(CollectorStore, 'configured', lambda: rig.setup.store)
+    # Use the real adapter catch/publication path; the durable controller's
+    # negative result is signed by the writer authority before the API read.
+    adapter = DeploymentAdapters(rig.setup.run, {'run_id': RUN, 'binding': B,
+        'audit_directory': str(rig.setup.dirs['journal']), 'state_directory': str(rig.setup.dirs['state'])}, 'unused')
+    monkeypatch.setattr(adapter, 'approval', lambda _operation: rig.approval)
+    monkeypatch.setattr(adapter, 'bench', lambda: None)
+    def refused(_data):
+        raise InstallRefused(reason)
+    monkeypatch.setattr('tools.acceptance_v2.deploy.adapters.InstallController', lambda **_kw: SimpleNamespace(install=refused))
+    with pytest.raises(InstallRefused): adapter.bind_file(DATA)
+    response = get(evidence_world, path='/v2/acceptance/index', query='run_id=' + RUN)
+    assert response.status_code == 200 and response.json() == {'state': 'refused-' + reason}
+    assert 'signature' in response.headers and response.headers['cache-control'] == 'no-store'
+
+
+@pytest.mark.parametrize('contract', [None, 'auto'])
+def test_missing_transport_declaration_publishes_precise_refusal_before_rpc(rig, monkeypatch, contract):
+    config = {'run_id': RUN, 'binding': B, 'bench_prefix': ['must-not-run'],
+        'audit_directory': str(rig.setup.dirs['journal']), 'state_directory': str(rig.setup.dirs['state'])}
+    if contract is not None:
+        config['bench_kwargs_format'] = contract
+    adapter = DeploymentAdapters(rig.setup.run, config, 'unused')
+    monkeypatch.setattr(adapter, 'approval', lambda _operation: rig.approval)
+    with pytest.raises(InstallRefused, match='kwargs_contract_required'):
+        adapter.bind_file(DATA)
+    assert rig.setup.store.read('index', rig.setup.principal, {'run_id': RUN}) == {'state': 'refused-kwargs_contract_required'}
+    assert not list(rig.setup.dirs['state'].glob('install-*.json'))

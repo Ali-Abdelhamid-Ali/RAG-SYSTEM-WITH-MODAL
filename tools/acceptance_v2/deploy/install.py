@@ -1,7 +1,7 @@
 """Bounded, resumable native install; metadata only, no catalog provisioning.
 
-Only an explicit native catalog_not_ready response is safe to retry. Unknown
-command failures remain terminal; native bind_resource itself is idempotent.
+Explicit catalog refusals and RPC failures attesting no dispatch are retryable.
+Ambiguous command outcomes require reconciliation; no mutation is replayed.
 """
 from __future__ import annotations
 
@@ -15,8 +15,28 @@ import time
 from contracts.assistant_v2.models import AcademicTuple
 from contracts.assistant_v2.rules import canonical_json
 from scr.gpu_modal.gateway.acceptance import AdapterRefused, now_ms, private_bytes, private_directory, require
+from tools.acceptance_v2.deploy.kwargs_contract import RPC_REASONS, TransportFailure
 
-REASONS = frozenset({'catalog_not_ready', 'install_refused', 'install_outcome_unknown', 'install_approval_expired'})
+DEFAULT_WAIT_SECONDS = 300
+
+TRANSPORT_REASONS = frozenset(reason for reason in RPC_REASONS if reason.startswith('kwargs_')) | {'install_transport_failed'}
+REASONS = TRANSPORT_REASONS | {'catalog_not_ready', 'install_refused', 'install_outcome_unknown', 'install_approval_expired'}
+
+
+def wait_catalog(read, *, expires_at_ms, timeout=DEFAULT_WAIT_SECONDS, interval=1,
+                 clock=time.monotonic, sleep=time.sleep, wall=now_ms):
+    """Pre-bind native catalog wait; normal assistant_files work owns creation."""
+    require(type(timeout) in (int, float) and DEFAULT_WAIT_SECONDS <= timeout <= 900)
+    require(type(interval) in (int, float) and 0 < interval <= 5)
+    deadline = clock() + min(timeout, max(0, (expires_at_ms - wall()) / 1000))
+    while clock() < deadline and wall() < expires_at_ms:
+        selected = read()
+        if clock() >= deadline or wall() >= expires_at_ms:
+            break
+        if selected is not None:
+            return selected
+        sleep(min(interval, max(0, deadline - clock())))
+    raise InstallRefused('catalog_not_ready')
 
 
 class InstallRefused(AdapterRefused):
@@ -49,7 +69,7 @@ def index_reply(task, evidence=None):
 
 
 class InstallController:
-    def __init__(self, *, approval, bench, journal, state_directory, timeout=120, interval=1,
+    def __init__(self, *, approval, bench, journal, state_directory, timeout=DEFAULT_WAIT_SECONDS, interval=1,
                  clock=time.monotonic, sleep=time.sleep, wall=now_ms):
         require(approval.operation == 'install')
         require(type(timeout) in (int, float) and 0 < timeout <= 900)
@@ -108,19 +128,20 @@ class InstallController:
                 # independent reconciliation instead of silently replaying it.
                 task.update(state='refused', reason='install_outcome_unknown', retryable=False)
                 self._save(path, task)
-            if task['state'] == 'refused' and not (task.get('reason') == 'catalog_not_ready'
+            if task['state'] == 'refused' and not (task.get('reason') in TRANSPORT_REASONS | {'catalog_not_ready'}
                                                     and task.get('retryable') is True):
                 raise InstallRefused(task['reason'])
             deadline = self.clock() + min(self.timeout, max(0, (task['deadline_ms'] - self.wall()) / 1000))
             while True:
                 if self.clock() >= deadline or self.wall() >= task['deadline_ms']:
-                    self._refuse(path, task, 'catalog_not_ready')
+                    self._refuse(path, task, task.get('reason') or 'catalog_not_ready')
                 try:
                     self.approval.check()
                 except AdapterRefused:
                     self._refuse(path, task, 'install_approval_expired')
                 task.update(state='binding', attempts=task['attempts'] + 1, retryable=False)
                 self._save(path, task)
+                retry_reason = 'catalog_not_ready'
                 try:
                     result = self.bench.call('bind_resource', timeout=min(45, max(0.001, deadline - self.clock())), **source)
                     self.approval.check()
@@ -136,9 +157,16 @@ class InstallController:
                         self._save(path, task)
                         self._observe(task)
                         return result
+                except TransportFailure as exc:
+                    if exc.side_effects != 'none':
+                        self._refuse(path, task, 'install_outcome_unknown')
+                    if exc.reason == 'native_approval_refused':
+                        self._refuse(path, task, 'install_refused')
+                    retry_reason = exc.reason if exc.reason in TRANSPORT_REASONS else 'install_transport_failed'
                 except Exception:  # noqa: BLE001 -- never persist remote/native exception text
                     self._refuse(path, task, 'install_refused')
-                task.update(state='refused', reason='catalog_not_ready', retryable=True, catalog_state='missing')
+                task.update(state='refused', reason=retry_reason, retryable=True,
+                    catalog_state='missing' if retry_reason == 'catalog_not_ready' else None)
                 self._save(path, task)
                 self._observe(task)
                 self.sleep(min(self.interval, max(0, deadline - self.clock())))

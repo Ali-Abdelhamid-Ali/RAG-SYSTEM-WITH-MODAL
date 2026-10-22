@@ -25,12 +25,37 @@ from scr.exchange.collector_store import AUTHORITIES, CollectorStore
 from scr.exchange.evidence import capabilities
 from scr.exchange.observations import HOOKS
 from scr.gpu_modal.gateway.acceptance import DOMAIN, GatewayAcceptance, Journal, now_ms, require
-from tools.acceptance_v2.deploy.controllers import Approval, FaultController, ProcessController, PurgeController, guarded_main
+from tools.acceptance_v2.deploy.controllers import Approval, Bench, FaultController, ProcessController, PurgeController, guarded_main
+from tools.acceptance_v2.deploy.kwargs_contract import JSON, PYTHON_LITERAL, decode
+from tools.acceptance_v2.deploy.native_approval_relay import bench_tail
+from tools.acceptance_v2.deploy.relays import TRANSPORTS
+from tools.acceptance_v2.deploy.runtime import DeleteBench
 from tools.acceptance_v2.deploy.sources import COMPONENTS, GatewayNetwork, ModalAdapter, NineComponentSampler
 from tools.acceptance_v2.operator_collectors import OperatorRun
 
 BINDING = {'site': 'university.test', 'owner_pseudonym': 'owner-a', 'channel_id': 'channel-a',
     'source_id': 'source-a', 'source_revision': 1, 'job_id': 'job-a'}
+
+
+def smoke_transports():
+    """Offline commissioning smoke: real sender and receivers, synthetic data."""
+    nested = {'verified': True, 'pending': False, 'absent': None, 'rows': [{'labels': ['عربي', True, None]}]}
+    payload = {'run_id': 'a' * 32, 'file_id': 'synthetic-file', 'pdf_sha256': 'b' * 64,
+        'resource': {'site': 'university.test', 'probe': nested}}
+    action = {'operation': 'install', 'parameters': {'pdf_sha256': payload['pdf_sha256'], 'lesson': 'lesson-a'}}
+    config = {'run_id': payload['run_id'], 'site': 'university.test', 'lesson': 'lesson-a'}
+    results = {}
+    for transport, contract in TRANSPORTS.items():
+        def invoke(argv, contract=contract):
+            if contract == JSON:
+                argv = bench_tail(argv, action=action, config=config)
+            return json.dumps(decode(argv[-1], contract=PYTHON_LITERAL)).encode()
+        adapter = DeleteBench if transport == 'delete-bench-execute' else Bench
+        result = adapter([], kwargs_format=contract, invoke=invoke).call('bind_resource', **payload)
+        if result != payload:
+            raise RuntimeError('kwargs_round_trip_failed')
+        results[transport] = True
+    return results
 
 
 def write(path, value):
@@ -149,6 +174,7 @@ def dry_run(root):
         actual = capabilities()
         require(set(HOOKS).issubset(actual['hooks']) and actual['operator_required'] == [])
         return {'mode': 'fixture', 'production_accepted': False, 'commissioned_hooks': list(HOOKS), 'capabilities': actual,
+            'transport_smokes': smoke_transports(),
             'adapter_smokes': dict.fromkeys(('modal_execution', 'failure', 'lifecycle', 'hygiene', 'purge'), True)}
     finally:
         for key, value in old.items():

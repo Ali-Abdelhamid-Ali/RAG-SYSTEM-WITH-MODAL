@@ -104,7 +104,7 @@ def test_executable_composition_drives_real_writer_and_native_cleanup(site, prod
     result = writer.writer()
     assert result['completed'] == 1 and result['pending'] == 0
     native = adapter(setup, p.operators['native'], p.binding)
-    native.config.update(native={'origin': 'https://native.invalid', 'token_file': '/synthetic'}, bench_prefix=['bench'])
+    native.config.update(native={'origin': 'https://native.invalid', 'token_file': '/synthetic'}, bench_prefix=['bench'], bench_kwargs_format='python-literal-v1')
     monkeypatch.setattr(runtime, 'load_token', lambda *_a: 'synthetic')
     monkeypatch.setattr(runtime, 'Client', lambda *_a: SimpleNamespace(request=lambda _verb, _path, params:
         p.native.acceptance_chain(**params).get_json()))

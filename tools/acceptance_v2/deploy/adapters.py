@@ -8,7 +8,8 @@ import time
 from scr.gpu_modal.gateway.acceptance import GatewayAcceptance, Journal, action_name, exclusive_json, now_ms, private_bytes, require
 from tools.acceptance_v2.deploy.controllers import Approval, Bench, FaultController, ProcessController, PurgeController, command
 from tools.acceptance_v2.deploy.flow import verify_window
-from tools.acceptance_v2.deploy.install import InstallController, InstallRefused, index_reply
+from tools.acceptance_v2.deploy.install import REASONS, InstallController, InstallRefused, index_reply
+from tools.acceptance_v2.deploy.kwargs_contract import FORMATS, TransportFailure
 from tools.acceptance_v2.deploy.sources import GatewayNetwork, ModalAdapter, NineComponentSampler
 from tools.raven_linkage.client import Client, load_token
 
@@ -42,7 +43,9 @@ class DeploymentAdapters:
         return self.native().request('GET', path, params=params)
 
     def bench(self):
-        return Bench(self.config['bench_prefix'])
+        if self.config.get('bench_kwargs_format') not in FORMATS:
+            raise TransportFailure('kwargs_contract_required', side_effects='none')
+        return Bench(self.config['bench_prefix'], kwargs_format=self.config['bench_kwargs_format'])
 
     def writer(self):
         return CommandWriter(self.config['writer_command'], self.config['scope_file'])
@@ -146,10 +149,13 @@ class DeploymentAdapters:
     def bind_file(self, data):
         try:
             return InstallController(approval=self.approval('install'), bench=self.bench(), journal=self.journal,
-                state_directory=self.config['state_directory'], timeout=self.config.get('install_timeout_seconds', 120)).install(data)
-        except InstallRefused as exc:
+                state_directory=self.config['state_directory'], timeout=self.config.get('install_timeout_seconds', 300)).install(data)
+        except (InstallRefused, TransportFailure) as exc:
             # Existing writer-signed index handoff accepts a closed state string;
             # no API/schema widening or unsigned controller-health read required.
-            _, payload = index_reply({'state': 'refused', 'reason': exc.reason})
+            reason = exc.reason if exc.reason in REASONS else 'install_transport_failed'
+            _, payload = index_reply({'state': 'refused', 'reason': reason})
             self.operator.save('index', {'run_id': self.operator.run_id}, payload)
+            if isinstance(exc, TransportFailure):
+                raise InstallRefused(reason) from None
             raise

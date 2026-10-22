@@ -17,6 +17,7 @@ from pathlib import Path
 
 from contracts.assistant_v2.models import AcademicTuple, Binding
 from tools.acceptance_v2.assertions import DETAILS, RELEASES, general_retrieval, general_view, manifest_evidence, reference_card, status_sequence
+from tools.acceptance_v2.deploy.install import REASONS as INSTALL_REASONS
 from tools.acceptance_v2.error_log import classify_error_logs
 from tools.acceptance_v2.policy import egress_dry_run
 from tools.acceptance_v2.transport import TRANSPORT_ERRORS, Refused, delete_capability, expand, validate_cleanup_proof, validate_delete_plan
@@ -221,8 +222,7 @@ class Harness:
                 if isinstance(state, str) and (state == 'refused' or state.startswith('refused-')):
                     reason = reply.body.get('reason', state.removeprefix('refused-'))
                     # Only closed local codes may enter the durable report.
-                    raise Refused(reason if reason in {'catalog_not_ready', 'install_refused',
-                        'install_outcome_unknown', 'install_approval_expired'} else 'install_refused')
+                    raise Refused(reason if reason in INSTALL_REASONS else 'install_refused')
             if reply.status == 202 and poll:
                 if self.clock() >= deadline:
                     raise Refused("poll_timeout")
@@ -800,8 +800,7 @@ class Harness:
         except Stop:
             pass
         except TRANSPORT_ERRORS as exc:
-            code = str(exc) if isinstance(exc, Refused) and str(exc) in {'catalog_not_ready', 'install_refused',
-                'install_outcome_unknown', 'install_approval_expired'} else 'missing_or_invalid_evidence'
+            code = str(exc) if isinstance(exc, Refused) and str(exc) in INSTALL_REASONS else 'missing_or_invalid_evidence'
             self.journal.check("execution", False, code)
         finally:
             self.flow_mode = "grounded"
