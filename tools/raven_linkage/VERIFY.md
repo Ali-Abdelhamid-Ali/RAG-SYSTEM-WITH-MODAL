@@ -21,7 +21,15 @@ Cards are evaluated using their native `assistant_creation_metadata` projection,
 never the generation flag returned by today's `linkage_status`. The fixed Arabic
 unavailable card requires `answer_mode=refusal` and creation-time generation OFF,
 including Raven's duplicate `content` field only when it exactly equals the
-fixed text. Grounded references require creation-time generation ON. Attachments
+fixed text. Grounded references require creation-time generation ON. General-ready cards
+require creation-time generation and general-answer flags ON, matching
+`answer_mode=general`, a UUID answer reference, and the exact fixed warning
+`إجابة عامة غير مستندة إلى مواد الجامعة`. Native question-reference refusals
+(`status=refused`, including `not_authorized` decisions) require signed creation
+mode `refusal` and a null answer ID; generation may be ON or OFF. The card
+retains the attempted grounded/general mode while its metadata records refusal.
+A general refusal retains the same fixed general warning. Intermediate states
+and arbitrary JSON statuses are not successful terminal observations. Attachments
 and arbitrary content still fail. Changing today's flags cannot invalidate a
 historical refusal or authorize a previously invalid card.
 
@@ -34,6 +42,18 @@ the pins; IDs must match the owner-read message. No metadata from samples is
 accepted. Missing metadata fails with `student_N_card_creation_metadata_missing`;
 malformed or mismatched metadata fails with `student_N_card_creation_metadata_invalid`.
 No historical flags or pins are inferred or backfilled from current configuration.
+
+Question-reference cards have an exact allowlist of keys: `type`, `job_id`,
+`channel_id`, `source_id`, `source_revision`, `sequence`, `status`, `card_id`,
+`answer_id`, `answer_mode`, plus `warning` only for general mode. Channel/card
+IDs must match the owner-read message. Source ID/channel must match the sampled
+owner-read student message; its native `modified` timestamp must match the
+microsecond revision in the card. Revisions and sequences must be positive
+integers (booleans fail). This rejects unrelated or edited-source observations.
+The deployed four-key grounded card and fixed legacy unavailable text carry
+no explicit source fields; their source/job binding remains protected by the
+native signed ledger, and the sampled source remains a required positive control.
+No new signature keys or private ledger access are needed by the local tool.
 
 The bridge persists the native projection together with an immutable HMAC-signed
 snapshot in its private Inbox ledger. The signature binds the site, job/source
@@ -89,3 +109,9 @@ job-scoped Modal-off and the Error Log classifier. Linkage verification alone
 never sets `production_accepted=true`. Missing collectors fail before canary
 writes; a synthetic PASS is not production evidence. No live acceptance was
 run from the network-isolated WP-ACCEPT worktree.
+
+WP9 verifier mode correction is local tooling only: **no redeploy required**.
+The deployment/migration prerequisites above describe the existing signed native
+metadata mechanism, not an additional deployment introduced by this correction.
+Fresh-only acceptance policy remains unchanged; this verifier does not introduce
+a timestamp cutoff or make historical/unprovenanced cards acceptance evidence.

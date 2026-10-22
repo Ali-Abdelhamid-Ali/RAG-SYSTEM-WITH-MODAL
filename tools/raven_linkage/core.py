@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from uuid import UUID
 
 from tools.raven_linkage.client import LinkageError, RestError
@@ -212,18 +213,73 @@ def verify_config(state: State, bot_name: str, status: dict) -> list[str]:
     return sorted(set(failures))
 
 
+GENERAL_WARNING = 'إجابة عامة غير مستندة إلى مواد الجامعة'
+QUESTION_KEYS = {'type', 'job_id', 'channel_id', 'source_id', 'source_revision',
+                 'sequence', 'status', 'card_id', 'answer_id', 'answer_mode'}
+
+
 def is_reference_card(message: dict) -> bool:
+    """Recognize only native terminal reference shapes; no arbitrary payloads."""
     if any(message.get(key) for key in ("file", "content", "image", "link_preview")):
         return False
     try:
         card = json.loads(message.get("text", ""))
-        if not isinstance(card, dict) or set(card) != {"type", "answer_id", "job_id", "status"}:
+        if not isinstance(card, dict):
             return False
-        if card["type"] != "assistant_answer_reference" or card["status"] != "ready":
+        if set(card) == {"type", "answer_id", "job_id", "status"}:
+            return (card['type'] == 'assistant_answer_reference' and card['status'] == 'ready'
+                    and all(str(UUID(card[key])) == card[key] for key in ('answer_id', 'job_id')))
+        general = card.get('answer_mode') == 'general'
+        if (set(card) != QUESTION_KEYS | ({'warning'} if general else set())
+                or card['type'] != 'assistant_question_reference'
+                or card['card_id'] != message.get('name') or card['channel_id'] != message.get('channel_id')
+                or not isinstance(card['source_id'], str) or not card['source_id']
+                or any(type(card[key]) is not int or card[key] < 1 for key in ('source_revision', 'sequence'))
+                or str(UUID(card['job_id'])) != card['job_id']
+                or card['answer_mode'] not in ('grounded', 'general', 'refusal')
+                or (general and card['warning'] != GENERAL_WARNING)):
             return False
-        return all(str(UUID(card[key])) == card[key] for key in ("answer_id", "job_id"))
-    except (TypeError, ValueError, AttributeError):
+        if card['status'] == 'ready':
+            return general and str(UUID(card['answer_id'])) == card['answer_id']
+        return card['status'] == 'refused' and card['answer_id'] is None
+    except (TypeError, ValueError, AttributeError, KeyError):
         return False
+
+
+def terminal_card_valid(message: dict, metadata: dict | None, source: dict | None) -> bool:
+    """Classify using the signature-checked native projection and owner source."""
+    if metadata is None:
+        return False
+    if message.get('text') == 'المساعد غير متاح حاليًا':
+        return (metadata['answer_mode'] == 'refusal'
+                and metadata['flags']['assistant_generation_enabled'] is False
+                and message.get('content') in (None, '', message['text'])
+                and not any(message.get(key) for key in ('file', 'image', 'link_preview')))
+    if not is_reference_card(message):
+        return False
+    card = json.loads(message['text'])
+    if card['type'] == 'assistant_question_reference':
+        if (source is None or source.get('name') != card['source_id']
+                or source.get('channel_id') != card['channel_id'] or source.get('is_bot_message') != 0):
+            return False
+        try:
+            modified = datetime.fromisoformat(source['modified'].replace('Z', '+00:00'))
+            if modified.tzinfo is None:
+                modified = modified.replace(tzinfo=UTC)
+            delta = modified.astimezone(UTC) - datetime(1970, 1, 1, tzinfo=UTC)
+            revision = max(1, (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds)
+            if card['source_revision'] != revision:
+                return False
+        except (KeyError, ValueError, TypeError, AttributeError):
+            return False
+    if card['status'] == 'refused':
+        # Native not_authorized refusals may occur while generation is enabled.
+        # The attempted mode in the card can be grounded/general; the signed
+        # creation projection records the terminal mode as refusal.
+        return metadata['answer_mode'] == 'refusal'
+    mode = card.get('answer_mode', 'grounded')
+    return (metadata['answer_mode'] == mode and metadata['flags']['assistant_generation_enabled'] is True
+            and (mode != 'general' or metadata['flags']['assistant_general_answer_enabled'] is True))
 
 
 def creation_policy(message: dict) -> tuple[dict | None, str | None]:
@@ -352,16 +408,9 @@ def verify_students(admin, students: list, samples: list[dict], bot: dict, allow
             metadata, reason = creation_policy(message)
             if reason:
                 failures.append(label + '_' + reason)
-            unavailable = (metadata is not None and metadata['answer_mode'] == 'refusal'
-                and metadata['flags']['assistant_generation_enabled'] is False
-                and message.get('text') == 'المساعد غير متاح حاليًا'
-                and message.get('content') in (None, '', 'المساعد غير متاح حاليًا')
-                and not any(message.get(key) for key in ('file', 'image', 'link_preview')))
-            reference = (metadata is not None and metadata['answer_mode'] == 'grounded'
-                and metadata['flags']['assistant_generation_enabled'] is True and is_reference_card(message))
             if (message.get("bot") != bot["raven_user"] or message.get("is_bot_message") != 1
                     or message.get('name') != latest[0]['name']
-                    or message.get("channel_id") != sample["channel"] or not (reference or unavailable)):
+                    or message.get("channel_id") != sample["channel"] or not terminal_card_valid(message, metadata, own_message)):
                 failures.append(label + "_plaintext_or_invalid_reference_card")
         # The positive owner read above proves this negative control exists.
         if own_message is not None and own_message.get("name") != sample["message"]:
