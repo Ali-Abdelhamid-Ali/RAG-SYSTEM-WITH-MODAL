@@ -93,16 +93,29 @@ Each private operator `config.json` supplies:
   No shell evaluation. Only five bench methods can be dispatched:
   `release_fault`, `release_recording`, `bind_resource`, `redeliver`, `purge_vaults`.
   `DeleteBench` additionally permits `commission_delete` and `purge_delete_vaults`.
-  All use the same validated Python-literal `--kwargs` serializer: Frappe
-  evaluates this argument as Python, so JSON `true`/`false`/`null` are invalid.
-  Only exact built-in dicts with string keys, lists, strings, finite numbers,
-  booleans and `None` are accepted; custom types, cycles and nesting beyond
-  64 levels fail closed before execution. The literal is one argv element;
-  do not add shell quotes to it. Remote wrappers must preserve argv boundaries
-  (a raw SSH prefix joins arguments through a remote shell and is unsuitable;
-  use an approved wrapper that quotes each argument at that shell boundary).
-  This fix needs an operator/native-helper runtime rebuild only, with fresh
-  commissioning and a new live run; it requires no Bridge or backend rebuild.
+  Declare `bench_kwargs_format` explicitly; missing/unknown contracts fail closed.
+
+  | Fixed transport | `bench_kwargs_format` | Consumer |
+  | --- | --- | --- |
+  | `bench-execute` | `python-literal-v1` | Frappe `bench execute --kwargs` |
+  | `delete-bench-execute` | `python-literal-v1` | Frappe, including nested signed DELETE receipts |
+  | `native-approval-rpc` | `json-v1` | RPC client/server and `native_approval_relay` |
+
+  `deploy.relays.configuration(prefix, transport=...)` supplies the declaration;
+  `approval_configuration(root=..., action=..., python=...)` supplies the fixed
+  RPC module prefix and JSON declaration. The approval relay verifies the signed
+  action, decodes JSON once, checks the method/action/binding, then re-encodes the
+  object as a Python literal for Frappe. It never forwards JSON to Frappe or
+  guesses a format. The opposite encoding is refused with `kwargs_json_required`
+  or `kwargs_python_literal_required`; double-encoded objects are refused with
+  `kwargs_object_required`. Values valid in both grammars (e.g. `{}`) naturally
+  overlap; receivers still use only their declared parser.
+
+  Exact built-in dicts with string keys, lists, strings, finite numbers,
+  booleans and `None` are accepted. Custom repr hooks, cycles, non-finite numbers,
+  and nesting beyond 64 levels fail before invocation. Each payload occupies
+  one argv element; subprocesses use argv arrays without shell evaluation.
+
 - `writer_command`: argv ending `python -m tools.acceptance_v2.deploy.readback`
   on the writer authority host; `scope_file`: private exact singleton TupleFilter.
   It requires normal RAG SQL and read-only Qdrant settings, a retrieval manifest
@@ -173,13 +186,17 @@ python -m tools.acceptance_v2.deploy.runtime --config /secure/config.json \
   persists an immutable run binding in its ledger; no Press config rewrite.
   Catalog hashing and page probing remain on `assistant_files`. A missing
   catalog is an explicit non-mutating `catalog_not_ready` refusal. The adapter
-  waits/retries only that response, rechecking approval on every attempt.
-  `install_timeout_seconds` defaults to 120 (maximum 900); set it within the
+  retries that response and closed RPC failures that explicitly attest
+  `side_effects=none`, rechecking approval on every attempt. Native authorization
+  denials remain terminal. Nonzero exits without that attestation, timeouts,
+  malformed/lost replies and interrupted calls require reconciliation as
+  `install_outcome_unknown`; they never trigger an automatic mutation replay.
+  `install_timeout_seconds` defaults to **300 seconds** (maximum 900); set it within the
   harness index timeout, including controller/transport overhead. The first
   deadline is persisted under `state_directory/install-<source hash>.json` and
   bounded by signed expiry. Restart/resume uses the same run/File/digest/tuple
   and deadline. Never delete the task marker or mint a new run to extend it.
-  A prior explicit readiness refusal can resume; a crash during a native call
+  A prior explicit readiness/no-dispatch refusal can resume; a crash during a native call
   or an unrelated refusal requires independent reconciliation and fails closed.
   Raise any outer controller subprocess timeout above the configured install
   budget plus shutdown overhead (the old fixed 125-second launcher cannot
@@ -189,6 +206,8 @@ python -m tools.acceptance_v2.deploy.runtime --config /secure/config.json \
   The harness stops on that signed refusal at once and records its precise code;
   it never waits the rest of the index timeout for impossible evidence. Operator
   hooks composing task/evidence directly can use `deploy.install.index_reply`;
+  transport exhaustion preserves `install_transport_failed` or the precise
+  closed `kwargs_*` reason in the signed state and the harness report schema;
   consult terminal task state before returning old evidence or empty pending.
   `fresh_file()` is also available for independent commissioning drills; it
   uses normal REST create, binds the catalog, and deletes in finally, including
@@ -586,3 +605,54 @@ tracked. Preserve #51's rollout-owned observation volume, config inode/lease,
 source bind validation and reload guards; attach these producers to that same
 approved store rather than replacing another run's state. No secret values,
 keys, production plan edits, model starts or deployment are performed here.
+
+
+### Relay contract rollout (round-8 INSTALL RPC regression)
+
+The former commissioning helper sent `repr(dict)` to a JSON argv consumer,
+then forwarded the same bytes to Bench. The reviewed sender now chooses an
+explicit format, and the JSON relay translates at the Bench boundary. The
+native relay consumer lives under `tools/acceptance_v2/deploy`, outside Bridge;
+this change requires an operator image rebuild and native operator relay refresh,
+with no RAG application/gateway roll or Press app redeploy.
+
+1. Build the operator from this reviewed source. Replace the inherited private
+   copies of `native_approval_relay.py`, `native_rpc_client.py`, and
+   `native_rpc_server.py` with the complete `deploy.relays.native_bundle()`.
+   Install its `files` with private permissions, preserve package paths, and
+   verify every installed byte against its `sha256` map. It contains standard
+   library code only; the native machine's OpenSSL verifies Ed25519 approvals.
+   Preserve existing keys, ledgers, claim markers, expiry timers and baselines.
+2. Use `approval_configuration` for **all five** approval-controlled operations
+   and duplicate redelivery. Direct native DELETE watchers use
+   `configuration(..., transport='delete-bench-execute')`. Do not keep private
+   wrappers that replace JSON failure frames with generic exit text. Every
+   wrapper must pass stdout/returncode through unchanged, including on failure.
+3. Keep the ERP-initiated SSH connection and the existing remote Unix socket
+   proxy. Run the native `native_rpc_server --config <private config>` module on
+   its native stdio side. Its config has `local_root`, `registration_file`,
+   `run_id`, `expires_at_ms`, and optional fixed `python`. Registration retains
+   the signed approval/public-key pins, Bench/supervisor prefixes, native site,
+   owner/channel/lesson, temporary/state directories and approved pin bundle.
+   For log sampling, set the explicitly inspected `bench_container`. No RAG
+   service obtains native credentials or initiates a connection to Frappe.
+4. Replace the inherited pre-bind `+120` catalog deadline with
+   `deploy.install.wait_catalog(read, expires_at_ms=run_expiry)` (300 seconds,
+   or a larger budget up to 900). The read callback returns the exact fresh
+   File/digest tuple or `None`; it never provisions catalog rows. Bound the
+   whole wait by run expiry. Set outer controller/harness timeouts above the
+   catalog/install budget plus shutdown overhead; the old 125-second launcher
+   cannot contain it. Retain the first durable install deadline on resume.
+5. Run `python -m tools.acceptance_v2.deploy.commission --dry-run`. Its
+   `transport_smokes` must contain all three declared pairs with real nested
+   bool/None/dict/list/unicode data. Run `test_relay_contract.py` against the
+   install bundle; it covers the sender, Unix RPC client, stdio dispatcher,
+   signed approval consumer and final eval-compatible Bench argv. Check the
+   installed source hashes as well: local source smokes alone do not verify
+   an old deployed relay. These offline checks make no acceptance claim.
+6. On terminal INSTALL failure, retain the durable task and publish its
+   `index_reply` through `DeploymentAdapters.bind_file`'s writer-signed handoff
+   before any independent index-ready poll. Do not swallow that exception or
+   substitute unsigned HTTP 503. `/v2/acceptance/index` then returns signed HTTP
+   200 with `state=refused-<closed reason>`; the harness stops after one read.
+   Never manufacture ready evidence or reset a claim to retry an ambiguous call.

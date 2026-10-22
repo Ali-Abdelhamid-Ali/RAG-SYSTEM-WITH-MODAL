@@ -8,7 +8,6 @@ from __future__ import annotations
 import base64
 import fcntl
 import json
-import math
 import os
 import re
 import selectors
@@ -21,6 +20,7 @@ from urllib.parse import quote
 
 from contracts.assistant_v2.models import TupleFilter
 from scr.gpu_modal.gateway.acceptance import (
+    AdapterRefused,
     GatewayAcceptance,
     action_name,
     exclusive_json,
@@ -31,6 +31,7 @@ from scr.gpu_modal.gateway.acceptance import (
     verify_action,
 )
 from tools.acceptance_v2.deploy.install import InstallController
+from tools.acceptance_v2.deploy.kwargs_contract import FORMATS, PYTHON_LITERAL, KwargsRefused, TransportFailure, encode, rpc_failure, validate
 
 
 class Approval:
@@ -66,7 +67,10 @@ def guarded_main(main):
 
 def bounded_process(argv, *, timeout=45, include_stderr=False, maximum=4 * 1024 * 1024):
     require(isinstance(argv, list) and bool(argv) and all(isinstance(s, str) and s and '\0' not in s for s in argv))
-    process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError:
+        raise TransportFailure('rpc_unavailable', side_effects='none') from None
     deadline = time.monotonic() + timeout
     output = bytearray()
     total = 0
@@ -107,41 +111,52 @@ def command(argv, *, timeout=45):
 
 
 def bench_kwargs(value, *, depth=0):
-    """Validate plain JSON-shaped data before producing Frappe's Python literal.
+    """Compatibility helper for the direct Frappe Python-literal transport."""
+    try:
+        validate(value, depth=depth)
+        return encode(value, contract=PYTHON_LITERAL)
+    except KwargsRefused:
+        require(False)
 
-    Exact types prevent custom repr hooks from becoming code in bench's eval.
-    The depth bound also refuses cycles before repr can emit non-literal `...`.
-    """
-    require(depth <= 64)
-    kind = type(value)
-    require(any(kind is plain for plain in (dict, list, str, int, float, bool, type(None))))
-    if kind is dict:
-        for key, item in value.items():
-            require(type(key) is str)
-            bench_kwargs(item, depth=depth + 1)
-    elif kind is list:
-        for item in value:
-            bench_kwargs(item, depth=depth + 1)
-    elif kind is float:
-        require(math.isfinite(value))
-    return repr(value)
+
+def bench_command(argv, *, timeout=45):
+    try:
+        status, output = bounded_process(argv, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired, AdapterRefused):
+        raise TransportFailure('rpc_failed') from None
+    if status:
+        try:
+            rpc_failure(json.loads(output))
+        except (ValueError, UnicodeError):
+            pass
+        # A nonzero exit alone does not prove that the native method never ran.
+        raise TransportFailure('rpc_failed')
+    return output
 
 
 class Bench:
     """Run on the native authority host via bench/Press's approved exec prefix."""
     METHODS = {'bind_resource', 'purge_vaults', 'redeliver', 'release_fault', 'release_recording'}
 
-    def __init__(self, prefix, invoke=command):
-        self.prefix, self.invoke = prefix, invoke
+    def __init__(self, prefix, *, kwargs_format, invoke=bench_command):
+        require(kwargs_format in FORMATS)
+        self.prefix, self.invoke, self.kwargs_format = prefix, invoke, kwargs_format
 
     def call(self, method, *, timeout=None, **kwargs):
         require(method in self.METHODS)
+        try:
+            payload = encode(kwargs, contract=self.kwargs_format)
+        except KwargsRefused:
+            require(False)
         argv = [*self.prefix, 'execute', 'raven_chat_bridge.commissioning.' + method,
-            '--kwargs', bench_kwargs(kwargs)]
+            '--kwargs', payload]
         raw = self.invoke(argv, timeout=timeout) if timeout is not None else self.invoke(argv)
         # bench execute prints the return value as JSON. No eval/last-line
         # guessing: extra stdout is a commissioning failure.
-        return json.loads(raw) if raw.strip() else None
+        try:
+            return rpc_failure(json.loads(raw)) if raw.strip() else None
+        except (ValueError, UnicodeError):
+            raise TransportFailure('rpc_response_invalid') from None
 
 
 class FaultController:
@@ -275,7 +290,7 @@ class PurgeController:
 
 
 @contextmanager
-def fresh_file(*, approval, native, bench, pdf, lesson, resource, journal, state_directory, timeout=120):
+def fresh_file(*, approval, native, bench, pdf, lesson, resource, journal, state_directory, timeout=300):
     """Normal operator REST creation; reconcile ambiguous writes, never retry.
 
     The harness may own creation instead: call bind_resource after its File

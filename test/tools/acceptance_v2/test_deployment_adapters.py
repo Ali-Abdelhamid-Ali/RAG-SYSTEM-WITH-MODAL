@@ -191,7 +191,7 @@ def test_fresh_file_uses_normal_api_binds_fresh_catalog_and_cleans_in_finally(se
         calls.append(('bench', argv))
         return json.dumps({'run_id': RUN, 'resource': RESOURCE, 'pdf_sha256': hashlib.sha256(pdf).hexdigest(),
             'catalog_state': 'pending'}).encode()
-    bench = Bench(['/opt/bench', '--site', 'university.test'], invoke=invoke)
+    bench = Bench(['/opt/bench', '--site', 'university.test'], kwargs_format='python-literal-v1', invoke=invoke)
     with pytest.raises(RuntimeError):
         with fresh_file(approval=approval, native=SimpleNamespace(request=request), bench=bench, pdf=pdf, lesson='L1',
                 resource=lambda *args: RESOURCE, journal=Journal(setup.dirs['journal']), state_directory=setup.dirs['state']):
@@ -412,6 +412,7 @@ def test_commissioning_executable_dry_run_exercises_five_sources_and_real_capabi
     from tools.acceptance_v2.deploy.commission import dry_run
     result = dry_run(tmp_path)
     assert len(result['commissioned_hooks']) == 12 and result['capabilities']['operator_required'] == []
+    assert result['transport_smokes'] == {'bench-execute': True, 'delete-bench-execute': True, 'native-approval-rpc': True}
     assert set(HOOKS).issubset(result['capabilities']['hooks'])
     assert len(result['adapter_smokes']) == 5 and all(result['adapter_smokes'].values())
     assert result['mode'] == 'fixture' and result['production_accepted'] is False

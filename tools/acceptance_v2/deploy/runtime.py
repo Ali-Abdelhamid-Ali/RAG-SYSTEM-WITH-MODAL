@@ -86,7 +86,7 @@ class DeleteRuntime:
         # Native transport/credentials exist only in this native authority process.
         cfg = self.config['native']
         client = Client(cfg['origin'], load_token('', cfg['token_file']))
-        bench = DeleteBench(self.config['bench_prefix'])
+        bench = DeleteBench(self.config['bench_prefix'], kwargs_format=self.config['bench_kwargs_format'])
         return self.operator.delete_native(read=lambda path, params: client.request('GET', path, params=params),
             cleanup=lambda **kwargs: bench.call('purge_delete_vaults', **kwargs))
 

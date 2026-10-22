@@ -282,6 +282,8 @@ def test_poll_deadline_does_not_spin_forever(scenario, tmp_path):
 
 @pytest.mark.parametrize('status,body,code', [
     (200, {'state': 'refused-catalog_not_ready'}, 'catalog_not_ready'),
+    (200, {'state': 'refused-install_transport_failed'}, 'install_transport_failed'),
+    (200, {'state': 'refused-kwargs_json_required'}, 'kwargs_json_required'),
     (409, {'state': 'refused', 'reason': 'catalog_not_ready'}, 'catalog_not_ready'),
     (202, {'state': 'refused', 'reason': 'install_refused'}, 'install_refused'),
     (202, {'state': 'refused-AssertionError'}, 'install_refused'),
