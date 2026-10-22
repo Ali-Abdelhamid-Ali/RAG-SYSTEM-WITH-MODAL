@@ -9,6 +9,8 @@ from types import SimpleNamespace
 import pytest
 from pypdf import PdfWriter
 
+from bridge.tests.file_byte_fixtures import disk_content
+from bridge.tests.file_byte_fixtures import file_payload as file_payload
 from bridge.tests.v2_double import site as site  # noqa: F401
 from infrastructure.production.dr import journal_state
 
@@ -35,6 +37,25 @@ def test_catalog_has_exact_pseudonymous_tuple_no_file_names_or_urls(site, monkey
     assert 'lecture.pdf' not in raw and '/private/' not in raw and 'student-a@' not in raw
     assert event.catalog.part_count == 1 and event.catalog.page_count == 1
     assert event.catalog.resource == site.policy.resources(None, 'C')[0][0]
+
+
+def test_native_hash_and_upload_preserve_file_bytes(site, tmp_path, file_payload):
+    files = importlib.import_module('raven_chat_bridge.files')
+    read = importlib.import_module('raven_chat_bridge.lms_read')
+    path = tmp_path / 'source'
+    path.write_bytes(file_payload)
+    content = disk_content(path, encodings=[])
+    assert isinstance(content, bytes) and content == file_payload
+    digest = files.sha256(file_payload)
+    assert read._sha256_file(str(path), len(file_payload)) == digest
+    version = SimpleNamespace(byte_length=len(file_payload), source_digest=digest)
+    uploaded = files._snapshot_part(path, version, 0)
+    assert isinstance(uploaded, bytes) and uploaded == file_payload
+    assert files.sha256(uploaded) == digest
+    if file_payload.startswith(b'%PDF'):
+        # The isolated parser consumes the same binary stream as catalog hashing.
+        with path.open('rb') as stream:
+            assert files._page_count(stream) == 1
 
 
 def test_file_retry_resumes_part_and_rechecks_full_tuple(site, monkeypatch, tmp_path):
