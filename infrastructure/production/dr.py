@@ -339,6 +339,97 @@ def approve(directory: Path, receipt: Path):
     os.replace(temporary, directory / 'readers-ready.json')
 
 
+PIN_TRANSITION_FORMAT = 'RAG-PIN-TRANSITION/1'
+
+
+def transition_key(path: Path):
+    """A dedicated operator key; never reuse backup, inference or permit keys."""
+    raw = private_file(path).strip()
+    if not re.fullmatch(b'[0-9a-f]{64}', raw):
+        raise Refused('invalid_transition_key')
+    return bytes.fromhex(raw.decode())
+
+
+def transition_mac(value, key):
+    raw = json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
+    return hmac.new(key, b'RAG-PIN-TRANSITION/1\0' + raw, hashlib.sha256).hexdigest()
+
+
+def transition_journal(directory: Path, key: bytes):
+    """Independent append-only DR audit; deletion replay never consumes declarations."""
+    path = directory / 'pin-transitions.jsonl'
+    if directory.is_symlink() or not directory.is_dir():
+        raise Refused('invalid_transition_directory')
+    records = []
+    previous = '0' * 64
+    if not path.exists():
+        return records
+    raw = private_file(path)
+    if raw and not raw.endswith(b'\n'):
+        raise Refused('invalid_transition_journal')
+    for line in raw.splitlines():
+        envelope = json.loads(line)
+        value, signature = envelope['declaration'], envelope['signature']
+        if (value.get('format') != PIN_TRANSITION_FORMAT or type(value.get('sequence')) is not int or value.get('sequence') != len(records) + 1
+                or value.get('previous_sha256') != previous or not isinstance(signature, str)
+                or not hmac.compare_digest(signature, transition_mac(value, key))):
+            raise Refused('invalid_transition_journal')
+        records.append(envelope)
+        previous = hashlib.sha256(line).hexdigest()
+    return records
+
+
+def declare_pin_transition(directory: Path, key: bytes, declaration):
+    with coordination_lock(directory):
+        return _append_pin_transition(directory, key, declaration)
+
+
+def _append_pin_transition(directory: Path, key: bytes, declaration):
+    records = transition_journal(directory, key)
+    if any(record['declaration']['roll_id'] == declaration['roll_id']
+           and record['declaration'].get('phase', 'attested') == declaration.get('phase', 'attested') for record in records):
+        raise Refused('transition_already_declared')
+    path = directory / 'pin-transitions.jsonl'
+    previous = hashlib.sha256(private_file(path).splitlines()[-1]).hexdigest() if records else '0' * 64
+    value = {**declaration, 'format': PIN_TRANSITION_FORMAT, 'sequence': len(records) + 1, 'previous_sha256': previous}
+    envelope = {'declaration': value, 'signature': transition_mac(value, key)}
+    raw = json.dumps(envelope, sort_keys=True, separators=(',', ':')).encode() + b'\n'
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode) or os.fstat(descriptor).st_mode & 0o077:
+            raise Refused('invalid_transition_journal')
+        with os.fdopen(descriptor, 'ab', closefd=False) as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        sync_directory(directory)
+    finally:
+        os.close(descriptor)
+    return envelope
+
+
+def approve_pin_transition(directory: Path, marker: Path, expected_pins, proof, *, baseline_marker=None):
+    """Only a stopped-target attestation may create an isolated candidate marker.
+
+    No tombstones change in a pin-only reload. The existing approved marker is
+    the reconciliation receipt; attest independently rechecks schema and drain.
+    The authoritative journal stays live and shared by both bundles.
+    """
+    baseline = json.loads(private_file(baseline_marker or directory / 'readers-ready.json'))
+    state = journal_state(directory)
+    if (marker.exists() or marker.is_symlink() or marker.parent == directory
+            or baseline.get('format') != READINESS_FORMAT or baseline.get('schema_revision') != SCHEMA_REVISION
+            or any(baseline.get(k) != v or proof.get(k) != v for k, v in state.items())
+            or proof.get('format') != READINESS_FORMAT or proof.get('schema_revision') != SCHEMA_REVISION
+            or set(expected_pins) != {'ASSISTANT_PIN_MANIFEST_FILE', 'ASSISTANT_RETRIEVAL_MANIFEST_FILE'}
+            or proof.get('pins') != expected_pins
+            or any(not re.fullmatch('[0-9a-f]{64}', v) for v in expected_pins.values())
+            or baseline.get('pins', {}).get('ASSISTANT_RETRIEVAL_MANIFEST_FILE') != expected_pins['ASSISTANT_RETRIEVAL_MANIFEST_FILE']):
+        raise Refused('pin_transition_attestation_invalid')
+    atomic_json(marker, proof)
+    return baseline
+
+
 def synthetic_tombstone_proof(*, sessions, client, schema, library, writer, directory):
     """Disposable delta recovery test. Caller must supply isolated scratch ports.
 

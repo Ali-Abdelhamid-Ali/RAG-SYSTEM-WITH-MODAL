@@ -909,3 +909,121 @@ Durable replay/fence checks currently remain at that SQL consumption boundary:
 pre-readiness durable replay refusal needs a non-consuming validation method on
 `PermitService` and its `GatewayPermitAdapter` (backend WP ownership).
 A gateway image rebuild is required to deploy this ordering change.
+
+## Operator-approved pin transition (ROLL-PIN-TRANSITION)
+
+Use `pin-transition` when only the approved Modal manifest and canonical pin
+files change. This is a config-only operation: images, environment, endpoint,
+credentials, retrieval pins, commands, networks and data volumes stay identical.
+It does not start/deploy Modal, mint permits, run inference, enable native
+features or constitute live acceptance. Keep generation/general OFF throughout.
+The `--from`/`--to` values are **runtime image identities**, not TOML file hashes
+and not the paired probe identities. `--approval` must equal the candidate
+manifest **and** canonical deployment approval. `--operator` is the authenticated
+operator's audit identifier; running the command is the explicit approval.
+
+Provision a **dedicated** private 0600 key containing 64 lowercase hex characters
+(32 random bytes); escrow it independently. Do not reuse backup/permit/token
+keys or put key contents in arguments. The operator-held key authenticates
+HMAC-SHA256 declarations, domain-separated as `RAG-PIN-TRANSITION/1`. Key holders
+are trusted operators; this is not a third-party signature/nonrepudiation claim.
+The independent 0700 DR audit directory contains an fsynced, chained,
+append-only `pin-transitions.jsonl`; replicate it and the key separately.
+Declarations never enter the deletion replay `tombstones.jsonl`.
+
+Prepare immutable resolved baseline/candidate JSON using the normal roll
+procedure above. Both initially use the **currently approved marker**, possibly
+an earlier transition's file overlay, and the same live `/run/rag-dr` bind.
+Only manifest **regular file** sources may differ; do not overwrite old files.
+All dispatcher/gateway/mediated-writer services must be running and included in
+`roles` in that order. Include other application services in the bundles: all
+application readers/writers are stopped during attestation, and previously
+running services are restored before the normal roll gates. Review/install the
+existing local, strict-refusal, watchdog and alert adapters. The strict adapter
+must prove expired permits fail locally even when Modal returns 503.
+
+Add this object to a fresh private plan (with a new `state` path). The marker's
+parent must be an existing private **new release directory**; the marker and
+`candidate-attested.json` must not exist. Keep audit/marker files outside the
+live DR directory and outside baseline bind directories, so the baseline bundle
+fingerprint cannot change when they are written. Existing application UID/GID
+and marker mode are retained on the new marker.
+
+```json
+"pin_transition": {
+  "roll_id": "pin-align-56cfbae-1",
+  "dr_directory": "/srv/rag/dr-state",
+  "journal_directory": "/srv/rag/dr-pin-transitions",
+  "signing_key": "/srv/rag/secrets/ops/pin-transition.key",
+  "marker": "/srv/rag/releases/pin-align-56cfbae-attested/readers-ready.json"
+}
+```
+
+Use the actual authoritative DR directory from the resolved baseline, rather
+than assuming the example path. Before running, resolve PA-01's acceptance
+volume **declaration** mismatch against actual storage and the preserved,
+disarmed ledger using the acceptance volume runbook. Do not rename/copy/rewind
+state, invent a new acceptance window, or change volume validation to seal it.
+The new transition path retains all existing acceptance storage checks.
+
+Exact command sequence on the RAG host, after those reviewed inputs and the
+independent watchdog are installed (no manual marker edit or preliminary
+candidate `seal`):
+
+```sh
+umask 077
+# Install reviewed tools/release/roll.py and infrastructure/production/dr.py
+# together in the operator checkout. Existing application images are retained:
+# their existing packaged dr attest and RAG-READY/3 guard are sufficient.
+# Review plan.json, both resolved bundles, file digests, operator key provenance,
+# and recovery supervisor. The watchdog calls recover with this same plan.
+python3 -m tools.release.roll pin-transition \
+  --plan /srv/rag/releases/pin-align-56cfbae/plan.json \
+  --from a013ee5e37996ec65f84e1f3eb968318fdc75f2ca5f4b9cf6a621b222e0ca016 \
+  --to a813931c20f4451c227e3cb2f3ea4ca24582b93909a9ed84b4c1456d1b528638 \
+  --approval 2026-10-21-owner-gpu-fallback \
+  --operator reviewed-operator-id
+# Independent supervisor on controller exit/loss, after acquiring the same lock:
+python3 -m tools.release.roll recover \
+  --plan /srv/rag/releases/pin-align-56cfbae/plan.json
+```
+
+The command seals baseline recovery information, appends a signed `requested`
+declaration and records `ROLLBACK_REQUIRED` **before** stopping services. It uses the candidate
+mediated-writer image's existing `dr attest` against the stopped target to check
+schema head, drained producers, compatible pins and the unchanged authoritative
+tombstone journal. A currently valid baseline marker supplies the prior
+reconciliation evidence; a changed journal refuses instead of skipping replay.
+Only that proof can issue the isolated candidate `RAG-READY/3` marker. No shared
+marker or deletion journal is rewritten. The candidate gets an explicit
+read-only marker-file overlay; the baseline remains independently startable.
+
+After attestation, a second signed `attested` declaration references the signed
+request; failed attestations retain their signed request. The declaration binds old/new pin-file hashes, runtime identities,
+exact probe identities, approval, operator, roll/state, sealed bundles and
+marker/attestation hashes. The plan is atomically updated to the new immutable
+`candidate-attested.json` and declaration signature. Then the baseline restarts
+and the standard config-only roll runs both packaged guard dry-runs, consecutive
+baseline observations, local checks and strict permit refusal checks. Only the
+exact declared probe change, after **gateway** recreation, is accepted. Every
+other change refuses. Actual recreated gateway/dispatcher/writer containers
+must load the new identity/approval; worker pin bytes must match the attestation.
+Every bundle check revalidates declaration, marker and current journal equality.
+The roll state includes the declaration signature for the audit join.
+
+503 upstream is allowed only with complete unchanged retrieval/pin evidence
+and strict local refusals; auth/TLS/partial evidence still fails. Controller
+failure or interrupt restores the sealed baseline; independent recovery needs
+only that baseline, even if candidate/key/audit files are damaged. Failed
+restoration retains `ROLLBACK_REQUIRED`. A failed attempt consumes its state/
+roll ID; investigate it and prepare a fresh ID/directory rather than rewriting
+or deleting audit evidence. No live host test is implied by offline tests.
+
+For an intentional rollback after a completed transition, prepare a **new**
+plan/state/roll ID and marker directory. Use the deployed attested candidate as
+its baseline; prepare a candidate retaining that marker overlay and current
+journal but restoring the previously retained old manifest/pin file sources.
+Run `pin-transition` with `--from a813931c... --to a013ee5e...` (full identities)
+and `--approval 2026-10-20-owner`, with the reviewed operator ID. This obtains a
+fresh stopped-target attestation and a **new signed reverse declaration**;
+never edit an old declaration, marker, consumed state or current tombstones.
