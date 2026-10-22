@@ -10,7 +10,20 @@ import math
 from dataclasses import dataclass
 from typing import Mapping
 
-from qdrant_client.models import Distance, FilterSelector, HasIdCondition, KeywordIndexParams, PayloadSchemaType, PointStruct, SparseVector, SparseVectorParams, VectorParams
+from qdrant_client.models import (
+    Distance,
+    FieldCondition,
+    Filter,
+    FilterSelector,
+    HasIdCondition,
+    KeywordIndexParams,
+    MatchValue,
+    PayloadSchemaType,
+    PointStruct,
+    SparseVector,
+    SparseVectorParams,
+    VectorParams,
+)
 
 from contracts.assistant_v2.models import ResourceTuple, TupleFilter
 
@@ -177,6 +190,23 @@ class QdrantBoundary:
         scope = checked_scope(scope)
         self.schema.validate_collection(collection, scope, hybrid=hybrid)
         return self.__transport.count(collection_name=collection, count_filter=mandatory_filter(scope), exact=True).count
+
+    def absence_count(self, *, collection: str, scope: TupleFilter = None, hybrid=False):
+        """Metadata-only DELETE proof across kinds/versions; never reads content.
+
+        Normal count/search/scroll retain their complete tuple filters. Absence
+        must also detect orphan points in the other kind or an older version.
+        """
+        scope = checked_scope(scope)
+        if len(scope.any_of) != 1 or collection not in {self.schema.collection(kind, hybrid=hybrid) for kind in ('academic', 'private')}:
+            raise RetrievalRefused('absence_scope_invalid')
+        resource = scope.any_of[0]
+        result = self.__transport.count(collection_name=collection, exact=True, count_filter=Filter(must=[
+            FieldCondition(key='tenant', match=MatchValue(value=scope.site)),
+            FieldCondition(key='resource_id', match=MatchValue(value=resource.resource_id))])).count
+        if type(result) is not int or result < 0:
+            raise RetrievalRefused('absence_count_invalid')
+        return result
 
     def neighbors(self, *, seed: Candidate, scope: TupleFilter = None, hybrid=False):
         scope = checked_scope(scope)

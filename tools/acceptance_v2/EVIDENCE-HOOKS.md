@@ -246,6 +246,36 @@ GET never creates/consumes an intent. Deletion consumes it in the native DELETE
 transaction, but an observer requires both committed consumption and fresh
 primary absence before returning a tombstone observation.
 
+A retired native catalog can have **no host3 binding** when indexing never
+started. It remains in `resources`. The writer treats that case as verified
+absence only after read-only checks find zero catalog rows, library jobs of
+every kind, resource text across versions, encrypted chunks, in-flight/unknown
+writers, and vectors in **every** registered academic/private dense/hybrid
+collection. Vector counts cover all versions/placements of the resource. Chunk
+metadata has only a tuple hash; any unattributable orphan chunk for the tenant
+also prevents absence proof. SQL is observed before and after vector readback;
+a changing snapshot, a missing/unreachable store or any nonzero count refuses.
+No synthetic catalog binding, purge, or content-reader exception is involved.
+
+This branch adds `absence_verified: true` and `absence_evidence` to the writer
+receipt and final `delete-completion-v1` response. Each evidence entry contains
+the exact `resource` tuple and `counts`: `catalog_count`, `job_count`,
+`text_count`, `encrypted_chunk_count`, `in_flight_writers`, `unknown_writers`,
+and `vector_counts` (collection name to zero count). Both the receipt digest
+and writer signature cover this block; the final response signature covers it
+as well. Bound resources continue to require their existing purged/drained proof.
+
+After a roll, resume the existing native/writer DELETE watchers with the same
+approved, unexpired run and intent keys. `cleanup_inventory` discovers consumed
+intents even when the File is already absent. Operator-only
+`commissioning.bind_cleanup(run_id, "File", name)` also returns that original
+intent after verifying its signature, committed consumption and current native
+absence. It does not load/re-create the File, rewrite audit rows, extend expiry,
+or remove retired catalogs to manufacture an empty resource inventory. Keep the
+run's original window/approval; an expired intent still refuses and requires a
+separately reviewed recovery procedure. Pin collectors/native configuration to
+the rolled release as usual. Do not POST a replacement File or repeat DELETE.
+
 The operator's fixed authority-host cleanup adapter performs these steps:
 
 1. Read the native tombstone snapshot after DELETE commits. Its `resource`,
