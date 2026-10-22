@@ -87,7 +87,7 @@ def _journal(tombstone):
 
 
 def _tombstone(old):
-    key = idempotency_key(site=config.site(), purpose='library-admin', event_type='tombstone', identity=old.resource.resource_id, revision=old.resource.resource_version)
+    key = idempotency_key(site=config.site(), purpose='library-admin', event_type='tombstone', identity=old.resource.resource_id, revision=old.generation + 1)
     if frappe.db.exists(storage.OUTBOX, key):
         return
     tombstone = Tombstone(resource_id=old.resource.resource_id, resource_version=old.resource.resource_version,
@@ -103,6 +103,33 @@ def _tombstone(old):
     old_key = idempotency_key(site=config.site(), purpose='library-admin', event_type='catalog', identity=old.catalog_id, revision=old.catalog_version)
     if frappe.db.exists(storage.OUTBOX, old_key):
         storage.update(storage.OUTBOX, old_key, {'state': 'retired'})
+
+
+def _repair_tombstone(row, event):
+    """Requeue the legacy version-keyed event without changing its deletion fence.
+
+    A refused backend event is immutable. Give the corrected event its canonical
+    identity and retain the original row and native tombstone for audit/retries.
+    """
+    tombstone = event.tombstone
+    key = idempotency_key(site=config.site(), purpose='library-admin', event_type='tombstone',
+        identity=tombstone.resource_id, revision=tombstone.generation)
+    if event.idempotency_key == key:
+        return False
+    legacy = idempotency_key(site=config.site(), purpose='library-admin', event_type='tombstone',
+        identity=tombstone.resource_id, revision=tombstone.resource_version)
+    if (event.idempotency_key != legacy or event.event_id != legacy or row['name'] != legacy
+            or not frappe.db.exists(storage.TOMBSTONE, {'site': config.site(), 'scope_id': tombstone.resource_id,
+                'resource_version': tombstone.resource_version, 'generation': tombstone.generation,
+                'catalog_version': tombstone.catalog_version})):
+        policy.deny()
+    replacement = TombstoneEvent(event_id=key, idempotency_key=key, tombstone=tombstone)
+    existing = storage.row(storage.OUTBOX, key)
+    if existing and existing['payload_digest'] != sha256(canonical_json(replacement.model_dump(mode='json'))):
+        policy.deny()
+    _queue(replacement)
+    storage.update(storage.OUTBOX, row['name'], {'state': 'retired', 'last_code': 'idempotency_conflict'})
+    return True
 
 
 def reconcile():
@@ -265,19 +292,31 @@ def pump():
         # Lease is 35s; files invocation ends before it even with one HTTP wait.
         deadline = time.monotonic() + 12
         rows = frappe.get_all(storage.OUTBOX, filters={'site': config.site(), 'purpose': 'library-admin', 'event_type': ['in', ['catalog', 'tombstone']],
-            'state': ['in', ['pending', 'accepted']]}, fields=['name'], order_by='creation asc', limit_page_length=25)
+            'state': ['in', ['pending', 'accepted']], 'next_attempt_at': ['<=', storage.utc(storage.now_ms())]},
+            fields=['name'], order_by='next_attempt_at asc, creation asc', limit_page_length=25)
         for item in rows:
             if time.monotonic() >= deadline:
                 break
-            row = storage.row(storage.OUTBOX, item['name'], lock=True)
-            event = CatalogEvent.model_validate_json(row['payload_json']) if row['event_type'] == 'catalog' else TombstoneEvent.model_validate_json(row['payload_json'])
-            if row['state'] == 'pending':
-                _ack(event)
+            try:
                 control._check_fence(stream, leader)
-                storage.update(storage.OUTBOX, row['name'], {'state': 'accepted' if event.type == 'catalog' else 'complete'})
+                row = storage.row(storage.OUTBOX, item['name'], lock=True)
+                event = CatalogEvent.model_validate_json(row['payload_json']) if row['event_type'] == 'catalog' else TombstoneEvent.model_validate_json(row['payload_json'])
+                if event.type == 'tombstone' and _repair_tombstone(row, event):
+                    frappe.db.commit()
+                    continue
+                if row['state'] == 'pending':
+                    _ack(event)
+                    control._check_fence(stream, leader)
+                    storage.update(storage.OUTBOX, row['name'], {'state': 'accepted' if event.type == 'catalog' else 'complete', 'last_code': None})
+                    frappe.db.commit()
+                if event.type == 'catalog':
+                    _upload(row, event, stream, leader, deadline)
+            except Exception:  # noqa: BLE001 - isolate durable retries, never log provider/body/exception text
+                storage.begin_fresh()
+                control._check_fence(stream, leader)
+                storage.update(storage.OUTBOX, item['name'], {'last_code': 'unavailable',
+                    'next_attempt_at': storage.utc(storage.now_ms() + 60_000)})
                 frappe.db.commit()
-            if event.type == 'catalog':
-                _upload(row, event, stream, leader, deadline)
         control._check_fence(stream, leader)
         storage.update(storage.INBOX, stream[0], {'leadership_owner': None, 'leadership_until': None})
         frappe.db.commit()
