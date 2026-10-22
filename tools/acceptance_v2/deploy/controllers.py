@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import fcntl
 import json
+import math
 import os
 import re
 import selectors
@@ -104,6 +105,27 @@ def command(argv, *, timeout=45):
     return output
 
 
+def bench_kwargs(value, *, depth=0):
+    """Validate plain JSON-shaped data before producing Frappe's Python literal.
+
+    Exact types prevent custom repr hooks from becoming code in bench's eval.
+    The depth bound also refuses cycles before repr can emit non-literal `...`.
+    """
+    require(depth <= 64)
+    kind = type(value)
+    require(any(kind is plain for plain in (dict, list, str, int, float, bool, type(None))))
+    if kind is dict:
+        for key, item in value.items():
+            require(type(key) is str)
+            bench_kwargs(item, depth=depth + 1)
+    elif kind is list:
+        for item in value:
+            bench_kwargs(item, depth=depth + 1)
+    elif kind is float:
+        require(math.isfinite(value))
+    return repr(value)
+
+
 class Bench:
     """Run on the native authority host via bench/Press's approved exec prefix."""
     METHODS = {'bind_resource', 'purge_vaults', 'redeliver', 'release_fault', 'release_recording'}
@@ -114,7 +136,7 @@ class Bench:
     def call(self, method, **kwargs):
         require(method in self.METHODS)
         raw = self.invoke([*self.prefix, 'execute', 'raven_chat_bridge.commissioning.' + method,
-            '--kwargs', json.dumps(kwargs, separators=(',', ':'))])
+            '--kwargs', bench_kwargs(kwargs)])
         # bench execute prints the return value as JSON. No eval/last-line
         # guessing: extra stdout is a commissioning failure.
         return json.loads(raw) if raw.strip() else None
