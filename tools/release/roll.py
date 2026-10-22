@@ -75,6 +75,109 @@ print(json.dumps(result))
 '''
 
 
+# Use the identical identity algorithm as the live probe, without any HTTP.
+PIN_EVIDENCE = PROBE.split('with httpx.Client', 1)[0] + r'''
+result.update(deployment=_deployment_evidence()['deployment'])
+print(json.dumps(result))
+'''
+WORKER_PINS = r'''
+import hashlib, json, os
+from pathlib import Path
+from contracts.assistant_v2.models import VersionPins, Deployment
+p = Path(os.environ['ASSISTANT_PIN_MANIFEST_FILE'])
+v = json.loads(p.read_bytes())
+pins = VersionPins.model_validate(v['pins'])
+d = Deployment.model_validate(v['deployment'])
+print(json.dumps({'image_digest': pins.image_digest,
+                  'approval_version': d.approval_version, 'sha256': hashlib.sha256(p.read_bytes()).hexdigest()}))
+'''
+MARKER_TARGET = '/run/rag-dr/readers-ready.json'
+PIN_NAMES = ('ASSISTANT_PIN_MANIFEST_FILE', 'ASSISTANT_RETRIEVAL_MANIFEST_FILE')
+
+
+def host_file(service, target):
+    """Resolve only reviewed read-only binds, including a marker file overlay."""
+    matches = []
+    for mount in service.get('volumes', []):
+        root = Path(mount['target'])
+        if Path(target).is_relative_to(root):
+            if mount['type'] != 'bind' or mount.get('read_only') is not True:
+                raise Refused('pin_transition_requires_readonly_binds')
+            matches.append((len(root.parts), Path(mount['source']) / Path(target).relative_to(root)))
+    if not matches:
+        raise Refused('pin_transition_mount_missing')
+    matches.sort(reverse=True)
+    if len(matches) > 1 and matches[0][0] == matches[1][0]:
+        raise Refused('pin_transition_mount_ambiguous')
+    source = matches[0][1]
+    if not source.is_absolute() or any(p.is_symlink() for p in (source, *source.parents)):
+        raise Refused('pin_transition_mount_unsafe')
+    return source
+
+
+def transition_shape(baseline, candidate, roles, marker):
+    """Pin transition changes only manifest sources and the attested marker."""
+    before, after = copy.deepcopy(baseline), copy.deepcopy(candidate)
+    for role in roles:
+        left, right = before['services'][role], after['services'][role]
+        environment = left.get('environment', {})
+        allowed = {environment[name] for name in (*PIN_NAMES, 'ASSISTANT_MODAL_MANIFEST') if name in environment}
+        # A single overlay is the sole exception to config-only's mount shape.
+        for service in (left, right):
+            overlays = [m for m in service.get('volumes', []) if m['target'] == MARKER_TARGET]
+            if len(overlays) > 1:
+                raise Refused('pin_transition_marker_ambiguous')
+            for mount in overlays:
+                if mount['type'] != 'bind' or mount.get('read_only') is not True:
+                    raise Refused('pin_transition_marker_unsafe')
+                if service is right and Path(mount['source']) != marker:
+                    raise Refused('pin_transition_marker_mismatch')
+                service['volumes'].remove(mount)
+        if len(left.get('volumes', [])) != len(right.get('volumes', [])):
+            raise Refused('pin_transition_bundle_change')
+        for old, new in zip(left.get('volumes', []), right.get('volumes', []), strict=True):
+            if old.get('source') != new.get('source'):
+                if old['target'] not in allowed or old['target'] == environment.get('ASSISTANT_RETRIEVAL_MANIFEST_FILE'):
+                    raise Refused('pin_transition_unrelated_config_change')
+                for mount in (old, new):
+                    if mount['type'] != 'bind' or mount.get('read_only') is not True or not Path(mount['source']).is_file():
+                        raise Refused('pin_transition_requires_files')
+                    mount['source'] = '<approved-pin-file>'
+    if before != after:
+        raise Refused('pin_transition_bundle_change')
+
+
+def declared_transition(plan, configs):
+    settings = plan['pin_transition']
+    key = dr.transition_key(Path(settings['signing_key']))
+    records = dr.transition_journal(Path(settings['journal_directory']), key)
+    matches = [r for r in records if r['signature'] == settings.get('signature')]
+    if len(matches) != 1:
+        raise Refused('pin_transition_not_declared')
+    declaration = matches[0]['declaration']
+    requests = [r for r in records if r['signature'] == declaration.get('request_signature')]
+    if (declaration.get('phase') != 'attested' or len(requests) != 1
+            or requests[0]['declaration'].get('phase') != 'requested'
+            or any(requests[0]['declaration'].get(k) != declaration.get(k) for k in
+                   ('roll_id', 'state', 'from_identity', 'to_identity', 'from_probe_identity', 'to_probe_identity',
+                    'approval', 'operator', 'from_pin_hashes', 'to_pin_hashes'))):
+        raise Refused('pin_transition_request_mismatch')
+    if (declaration['roll_id'] != settings['roll_id'] or declaration['state'] != plan['state']
+            or declaration['bundle_sha256'] != plan['bundle_sha256']
+            or declaration['approval'] != settings['approval'] or declaration['operator'] != settings['operator']
+            or declaration['from_identity'] != settings['from_identity'] or declaration['to_identity'] != settings['to_identity']):
+        raise Refused('pin_transition_declaration_mismatch')
+    marker = Path(settings['marker'])
+    transition_shape(configs['baseline'], configs['candidate'], plan['roles'], marker)
+    if dr.digest_file(marker) != declaration['marker_sha256']:
+        raise Refused('pin_transition_marker_changed')
+    proof = json.loads(marker.read_bytes())
+    if (proof != declaration['attestation'] or proof['pins'] != declaration['to_pin_hashes']
+            or dr.journal_state(Path(settings['dr_directory'])) != {k: proof[k] for k in ('journal_sha256', 'sequence')}):
+        raise Refused('pin_transition_journal_changed')
+    return declaration
+
+
 class Refused(ValueError):
     """Only literal, metadata-only reason codes belong in this exception."""
 
@@ -153,6 +256,7 @@ def roll(backend, budgets=None, *, require_upstream_ready=False):
     outage_seen = False
     allow_outage = not require_upstream_ready
     baseline_kind = None
+    transition = getattr(backend, 'transition', None)
     reason = 'gateway_local_failure'
     backend.record('PREFLIGHT', changed)
     try:
@@ -164,6 +268,9 @@ def roll(backend, budgets=None, *, require_upstream_ready=False):
         if observed is None or kind not in ({'ready', 'upstream_unavailable'} if allow_outage else {'ready'}):
             backend.record('REFUSED', changed, reason=kind)
             return 78
+        if transition and baseline.get('identity') != transition['from_probe_identity']:
+            raise Refused('pin_transition_baseline_mismatch')
+        expected_identity = baseline['identity']
         baseline_kind = kind
         outage_seen = kind == 'upstream_unavailable'
         backend.strict_check(kind, budgets.strict)
@@ -174,10 +281,10 @@ def roll(backend, budgets=None, *, require_upstream_ready=False):
             backend.verify_bundles()
             if backend.clock() - observed >= budgets.max_age:
                 kind, fresh, observed = wait_probe(backend, budgets, before=True, allow_outage=allow_outage)
-                if observed is None or fresh.get('identity') != baseline.get('identity'):
+                if observed is None or fresh.get('identity') != expected_identity:
                     if changed:
                         # Settle only with current, complete shared-failure evidence.
-                        return settle_upstream(backend, changed, fresh, baseline, budgets)
+                        return settle_upstream(backend, changed, fresh, {**baseline, 'identity': expected_identity}, budgets)
                     backend.record('REFUSED', changed, reason='upstream_unavailable')
                     return 78
                 outage_seen |= kind == 'upstream_unavailable'
@@ -188,16 +295,21 @@ def roll(backend, budgets=None, *, require_upstream_ready=False):
             backend.recreate(role, budgets.local)
             backend.local_check()
             kind, post, post_observed = wait_probe(backend, budgets, before=False, allow_outage=allow_outage)
-            if post.get('identity') != baseline.get('identity'):
+            if transition and role == 'gateway':
+                expected_identity = transition['to_probe_identity']
+            if post.get('identity') != expected_identity:
+                reason = 'upstream_identity_changed'
                 raise Refused('upstream_identity_changed')
             if kind == 'upstream_unavailable':
                 if not allow_outage or post_observed is None:
-                    return settle_upstream(backend, changed, post, baseline, budgets)
+                    return settle_upstream(backend, changed, post, {**baseline, 'identity': expected_identity}, budgets)
                 outage_seen = True
                 backend.strict_check(kind, budgets.strict)
             elif kind != 'ready':
                 reason = kind
                 raise Refused('gateway_local_failure')
+        if transition:
+            backend.verify_pin_consumers()
         backend.strict_check(kind, budgets.strict)
         backend.record('DEPLOYED', changed, mode='config-only' if config_only else 'image-roll',
                        baseline_upstream_class=baseline_kind,
@@ -435,7 +547,12 @@ class ComposeBackend:
             self.configs[name] = config
         if not recovery and self.configs['baseline']['name'] != self.configs['candidate']['name']:
             raise Refused('compose_project_changed')
-        if self.config_only and not recovery:
+        self.transition = None
+        if plan.get('pin_transition') and not recovery:
+            if not self.config_only or not {'dispatcher', 'gateway', 'mediated-writer'} <= set(self.roles):
+                raise Refused('pin_transition_roles_required')
+            self.transition = declared_transition(plan, self.configs)
+        if self.config_only and not recovery and not self.transition:
             config_reload_only(self.configs['baseline'], self.configs['candidate'], self.roles)
         self.fingerprints = {name: fingerprint(config, enforce_window=not recovery) for name, config in self.configs.items()}
         if any(plan['bundle_sha256'].get(name) != value for name, value in self.fingerprints.items()):
@@ -451,7 +568,12 @@ class ComposeBackend:
         return command(['docker', 'compose', '-f', str(self.paths[bundle]), *args], timeout=timeout, data=data)
 
     def record(self, status, changed, **metadata):
-        dr.atomic_json(self.state, {'status': status, 'changed_roles': changed, 'mutated': bool(changed),
+        if self.transition:
+            metadata['pin_transition_signature'] = self.plan['pin_transition']['signature']
+        if self.plan.get('attestation_running_roles'):
+            metadata['attestation_restarted_roles'] = self.plan['attestation_running_roles']
+        dr.atomic_json(self.state, {'status': status, 'changed_roles': changed,
+                                  'mutated': bool(changed) or bool(self.plan.get('attestation_running_roles')),
                                   'observed_at_utc': datetime.now(UTC).isoformat(),
                                   'bundle_sha256': self.fingerprints, **metadata})
 
@@ -460,6 +582,8 @@ class ComposeBackend:
             if fingerprint(config) != self.fingerprints[name]:
                 raise Refused('runtime_bundle_changed')
         self.check_acceptance_volumes()
+        if self.transition:
+            declared_transition(self.plan, self.configs)
 
     def check_acceptance_volumes(self, *, enforce_window=True, baseline_only=False):
         """Check actual Docker storage, not merely claimed Compose metadata."""
@@ -534,6 +658,36 @@ class ComposeBackend:
         except (Refused, ValueError):
             return {}
 
+    def cpu_evidence(self, bundle, role, script):
+        isolated = copy.deepcopy(self.configs[bundle])
+        service = isolated['services'][role]
+        for field in ('networks', 'ports', 'depends_on'):
+            service.pop(field, None)
+        service.update(network_mode='none', read_only=True, restart='no', user='10001:10001')
+        for mount in service.get('volumes', []):
+            mount['read_only'] = True
+        path = self.scratch / (bundle + '-' + role + '-evidence.json')
+        path.write_text(json.dumps(isolated).replace('$', '$$'))
+        path.chmod(0o600)
+        return json.loads(command(['docker', 'compose', '-f', str(path), 'run', '--rm', '--no-deps', '-T',
+                                   '--pull', 'never', '--entrypoint', 'python', role, '-c', script]))
+
+    def verify_pin_consumers(self):
+        """Read the actual recreated containers, using their production loaders."""
+        declaration = self.transition
+        live = json.loads(self.dc('candidate', 'exec', '-T', 'gateway', 'python', '-c', PIN_EVIDENCE))
+        if (live['identity'] != declaration['to_probe_identity']
+                or live['deployment']['image_digest'] != declaration['to_identity']
+                or live['deployment']['approval_version'] != declaration['approval']):
+            raise Refused('pin_transition_gateway_not_loaded')
+        for role in ('dispatcher', 'mediated-writer'):
+            value = json.loads(self.dc('candidate', 'exec', '-T', role, 'python', '-c', WORKER_PINS))
+            if (value['image_digest'] != declaration['to_identity']
+                    or value['approval_version'] != declaration['approval']
+                    or value['sha256'] != declaration['to_pin_hashes']['ASSISTANT_PIN_MANIFEST_FILE']):
+                raise Refused('pin_transition_worker_not_loaded')
+        self.verify_bundles()
+
     def recreate(self, role, timeout):
         self.dc('candidate', 'up', '-d', '--no-deps', '--pull', 'never', '--wait', '--wait-timeout', str(timeout), role, timeout=timeout + 10)
 
@@ -543,7 +697,10 @@ class ComposeBackend:
         if fingerprint(self.configs['baseline'], enforce_window=False) != self.fingerprints['baseline']:
             raise Refused('rollback_bundle_changed')
         self.check_acceptance_volumes(enforce_window=False, baseline_only=True)
-        for role in self.roles:
+        restore_roles = self.plan.get('attestation_running_roles', self.roles)
+        if not set(restore_roles) <= set(ROLES) & set(self.configs['baseline']['services']):
+            raise Refused('invalid_attestation_restore_roles')
+        for role in sorted(set(self.roles) | set(restore_roles), key=ROLES.index):
             self.dc('baseline', 'up', '-d', '--no-deps', '--pull', 'never', '--wait', '--wait-timeout', str(timeout), role, timeout=timeout + 10)
         self.local_check()
 
@@ -564,10 +721,160 @@ def recover(backend, budgets):
     return 0
 
 
+def prepare_pin_transition(plan, plan_path, args, scratch):
+    """Under the backup lock, make a recoverable stopped-target declaration.
+
+    Publish baseline recovery information BEFORE stopping anything. Candidate
+    marker creation never edits the old marker or copies the tombstone ledger.
+    """
+    settings = plan['pin_transition']
+    if plan.get('mode') != 'config-only' or not {'dispatcher', 'gateway', 'mediated-writer'} <= set(plan['roles']):
+        raise Refused('pin_transition_requires_config_only_roles')
+    for value in (args.from_identity, args.to_identity):
+        if not isinstance(value, str) or not re.fullmatch('[0-9a-f]{64}', value):
+            raise Refused('pin_transition_identity_required')
+    for value in (args.approval, args.operator, settings['roll_id']):
+        if not isinstance(value, str) or not re.fullmatch('[A-Za-z0-9_.@-]{1,128}', value):
+            raise Refused('pin_transition_operator_approval_required')
+    if args.from_identity == args.to_identity or settings.get('signature'):
+        raise Refused('pin_transition_requires_new_declaration')
+    key = dr.transition_key(Path(settings['signing_key']))
+    records = dr.transition_journal(Path(settings['journal_directory']), key)
+    if any(r['declaration']['roll_id'] == settings['roll_id'] for r in records):
+        raise Refused('transition_already_declared')
+    configs = {name: json.loads(Path(plan[name]).read_bytes()) for name in ('baseline', 'candidate')}
+    # Before attestation the ordinary config-only shape must already pass.
+    config_reload_only(configs['baseline'], configs['candidate'], plan['roles'])
+    marker = Path(settings['marker'])
+    if (not marker.is_absolute() or marker.exists() or any(p.is_symlink() for p in (marker, *marker.parents))
+            or not marker.parent.is_dir() or marker.parent == Path(settings['dr_directory'])
+            or marker.is_relative_to(Path(settings['dr_directory']))
+            or Path(settings['journal_directory']).is_relative_to(Path(settings['dr_directory']))
+            or marker.parent == Path(settings['journal_directory'])):
+        raise Refused('pin_transition_requires_new_isolated_marker')
+    baseline_marker = host_file(configs['baseline']['services']['mediated-writer'], MARKER_TARGET)
+    old_marker = json.loads(dr.private_file(baseline_marker))
+    expected = {}
+    for name, config in configs.items():
+        for role in plan['roles']:
+            service = config['services'][role]
+            if host_file(service, MARKER_TARGET) != baseline_marker:
+                raise Refused('pin_transition_shared_journal_required')
+            if host_file(service, '/run/rag-dr/tombstones.jsonl') != Path(settings['dr_directory']) / 'tombstones.jsonl':
+                raise Refused('pin_transition_shared_journal_required')
+        worker = config['services']['mediated-writer']
+        expected[name] = {key: dr.digest_file(host_file(worker, worker['environment'][key])) for key in PIN_NAMES}
+        for role in ('dispatcher', 'mediated-writer'):
+            worker = config['services'][role]
+            if {key: dr.digest_file(host_file(worker, worker['environment'][key])) for key in PIN_NAMES} != expected[name]:
+                raise Refused('pin_transition_worker_pins_disagree')
+            value = json.loads(host_file(worker, worker['environment'][PIN_NAMES[0]]).read_bytes())
+            identity = args.from_identity if name == 'baseline' else args.to_identity
+            if (value['pins']['image_digest'] != identity
+                    or (name == 'candidate' and value['deployment']['approval_version'] != args.approval)):
+                raise Refused('pin_transition_approval_or_identity_mismatch')
+    if old_marker.get('pins') != expected['baseline']:
+        raise Refused('pin_transition_baseline_marker_mismatch')
+    # No unrelated runtime config, endpoint, token, image, or retrieval change.
+    transition_shape(configs['baseline'], configs['candidate'], plan['roles'], baseline_marker)
+    if expected['baseline'][PIN_NAMES[1]] != expected['candidate'][PIN_NAMES[1]]:
+        raise Refused('pin_transition_retrieval_changed')
+    settings.update(from_identity=args.from_identity, to_identity=args.to_identity,
+                    approval=args.approval, operator=args.operator)
+    plan['bundle_sha256'] = {'baseline': fingerprint(configs['baseline'])}
+    dr.atomic_json(plan_path, plan)
+    state = Path(plan['state'])
+    baseline = ComposeBackend(plan, state, scratch, recovery=True)
+    baseline.preflight()
+    baseline.guard_dry_runs()
+    baseline.local_check()
+    # Offline metadata uses the exact live probe identity algorithm.
+    baseline.configs['candidate'] = configs['candidate']
+    candidate_path = scratch / 'candidate-before-attestation.json'
+    candidate_path.write_text(json.dumps(configs['candidate']).replace('$', '$$'))
+    candidate_path.chmod(0o600)
+    baseline.paths['candidate'] = candidate_path
+    evidence = {name: baseline.cpu_evidence(name, 'gateway', PIN_EVIDENCE) for name in configs}
+    for name, identity in (('baseline', args.from_identity), ('candidate', args.to_identity)):
+        value = evidence[name]
+        if (not re.fullmatch('[0-9a-f]{64}', value['identity']) or value['deployment']['image_digest'] != identity
+                or (name == 'candidate' and value['deployment']['approval_version'] != args.approval)):
+            raise Refused('pin_transition_gateway_approval_mismatch')
+    for config in configs.values():
+        fingerprint(config)  # Validate candidate binds/images before stopping readers.
+    running = baseline.dc('baseline', 'ps', '--status', 'running', '--services').splitlines()
+    if not set(plan['roles']) <= set(running):
+        raise Refused('pin_transition_baseline_not_running')
+    plan['attestation_running_roles'] = sorted(set(running) & set(ROLES), key=ROLES.index)
+    dr.atomic_json(plan_path, plan)
+    request = {
+        'phase': 'requested', 'roll_id': settings['roll_id'], 'state': plan['state'],
+        'from_identity': args.from_identity, 'to_identity': args.to_identity,
+        'from_probe_identity': evidence['baseline']['identity'], 'to_probe_identity': evidence['candidate']['identity'],
+        'approval': args.approval, 'operator': args.operator, 'observed_at_utc': datetime.now(UTC).isoformat(),
+        'from_pin_hashes': expected['baseline'], 'to_pin_hashes': expected['candidate'],
+        'baseline_sha256': plan['bundle_sha256']['baseline'], 'initial_candidate_sha256': fingerprint(configs['candidate']),
+    }
+    requested = dr.declare_pin_transition(Path(settings['journal_directory']), key, request)
+    # Recovery validates only baseline; candidate is not yet approved/sealed.
+    baseline.configs.pop('candidate')
+    baseline.record('ROLLBACK_REQUIRED', plan['attestation_running_roles'], reason='pin_transition_attestation')
+    try:
+        targets = [role for role in ROLES if role in configs['baseline']['services']]
+        baseline.dc('baseline', 'stop', *targets)
+        if set(baseline.dc('baseline', 'ps', '--status', 'running', '--services').splitlines()) & set(ROLES):
+            raise Refused('pin_transition_readers_running')
+        proof = json.loads(baseline.dc('candidate', 'run', '--rm', '--no-deps', '-T', '--pull', 'never',
+                                      '--entrypoint', 'python', 'mediated-writer',
+                                      '-m', 'infrastructure.production.dr', 'attest', '/run/rag-dr'))
+        dr.approve_pin_transition(Path(settings['dr_directory']), marker, expected['candidate'], proof, baseline_marker=baseline_marker)
+        info = baseline_marker.stat()
+        os.chown(marker, info.st_uid, info.st_gid)
+        marker.chmod(stat.S_IMODE(info.st_mode))
+        if (fingerprint(configs['baseline']) != plan['bundle_sha256']['baseline']
+                or fingerprint(configs['candidate']) != request['initial_candidate_sha256']):
+            raise Refused('pin_transition_bundle_changed_during_attestation')
+        attested = copy.deepcopy(configs['candidate'])
+        for role in plan['roles']:
+            mounts = attested['services'][role].setdefault('volumes', [])
+            mounts[:] = [m for m in mounts if m['target'] != MARKER_TARGET]
+            mounts.append({'type': 'bind', 'source': str(marker), 'target': MARKER_TARGET, 'read_only': True,
+                           'bind': {'create_host_path': False}})
+        transition_shape(configs['baseline'], attested, plan['roles'], marker)
+        candidate = marker.parent / 'candidate-attested.json'
+        if candidate.exists():
+            raise Refused('pin_transition_candidate_exists')
+        dr.atomic_json(candidate, attested)
+        plan['candidate'] = str(candidate)
+        plan['bundle_sha256']['candidate'] = fingerprint(attested)
+        declaration = {
+            'phase': 'attested', 'request_signature': requested['signature'],
+            'roll_id': settings['roll_id'], 'state': plan['state'],
+            'from_identity': args.from_identity, 'to_identity': args.to_identity,
+            'from_probe_identity': evidence['baseline']['identity'], 'to_probe_identity': evidence['candidate']['identity'],
+            'approval': args.approval, 'operator': args.operator, 'observed_at_utc': datetime.now(UTC).isoformat(),
+            'from_pin_hashes': expected['baseline'], 'to_pin_hashes': expected['candidate'],
+            'bundle_sha256': plan['bundle_sha256'], 'marker_sha256': dr.digest_file(marker), 'attestation': proof,
+        }
+        envelope = dr.declare_pin_transition(Path(settings['journal_directory']), key, declaration)
+        settings['signature'] = envelope['signature']
+        dr.atomic_json(plan_path, plan)
+    except BaseException:  # noqa: BLE001 -- durable recovery survives attestation failure/interrupt
+        baseline.rollback(Budgets(**plan.get('budgets', {})).local)
+        baseline.record('ROLLED_BACK', plan['attestation_running_roles'], reason='pin_transition_attestation_failed')
+        raise
+    baseline.rollback(Budgets(**plan.get('budgets', {})).local)
+    return plan
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('seal', 'roll', 'recover'))
+    parser.add_argument('action', choices=('seal', 'roll', 'recover', 'pin-transition'))
     parser.add_argument('--plan', type=Path, required=True)
+    parser.add_argument('--from', dest='from_identity')
+    parser.add_argument('--to', dest='to_identity')
+    parser.add_argument('--approval')
+    parser.add_argument('--operator')
     parser.add_argument('--require-upstream-ready', action='store_true',
                         help='require fresh ready upstream before mutation (e.g. canary enablement)')
     parser.add_argument('--strict-probe-timeout', type=float,
@@ -576,7 +883,10 @@ def main(argv=None):
     try:
         plan = json.loads(args.plan.read_text())
         if args.action == 'seal':
-            if plan.get('mode') == 'config-only':
+            if plan.get('pin_transition'):
+                configs = {name: json.loads(Path(plan[name]).read_bytes()) for name in ('baseline', 'candidate')}
+                declared_transition(plan, configs)
+            elif plan.get('mode') == 'config-only':
                 config_reload_only(json.loads(Path(plan['baseline']).read_text()),
                                    json.loads(Path(plan['candidate']).read_text()), plan['roles'])
             plan['bundle_sha256'] = {name: fingerprint(json.loads(Path(plan[name]).read_text()))
@@ -588,15 +898,17 @@ def main(argv=None):
             budget_values['strict'] = args.strict_probe_timeout
         budgets = Budgets(**budget_values)
         state = Path(plan['state'])
-        if state.exists() and args.action == 'roll':
+        if state.exists() and args.action in {'roll', 'pin-transition'}:
             raise Refused('state_exists_use_new_roll_id')
         with dr.coordination_lock(Path(plan['backup_root'])):
-            if state.exists() and args.action == 'roll':
+            if state.exists() and args.action in {'roll', 'pin-transition'}:
                 raise Refused('state_exists_use_new_roll_id')
             # An isolated, private directory; resolved env may contain secrets.
             with tempfile.TemporaryDirectory(prefix='rag-roll-', dir=plan['scratch_root']) as temporary:
+                if args.action == 'pin-transition':
+                    plan = prepare_pin_transition(plan, args.plan, args, Path(temporary))
                 backend = ComposeBackend(plan, state, Path(temporary), recovery=args.action == 'recover')
-                result = roll(backend, budgets, require_upstream_ready=args.require_upstream_ready) if args.action == 'roll' else recover(backend, budgets)
+                result = roll(backend, budgets, require_upstream_ready=args.require_upstream_ready) if args.action in {'roll', 'pin-transition'} else recover(backend, budgets)
                 state_value = json.loads(state.read_text())
                 report = {'status': 'BLOCKED' if result == 78 else state_value['status'],
                           'reason': state_value.get('reason'), 'mutated': state_value.get('mutated', False)}
