@@ -21,12 +21,12 @@ def question_outbox(site):
     return next(iter(site.rows[site.storage.OUTBOX].values()))
 
 
-def sealed(site, tmp_path, *, capacity=None):
+def sealed(site, tmp_path, *, capacity=None, job=None, result_id='result-1', checkpoint_id='generation-1'):
     control = importlib.import_module('raven_chat_bridge.control')
     models = importlib.import_module('raven_chat_bridge.v2_models')
     rules = importlib.import_module('raven_chat_bridge.v2_rules')
     vault = importlib.import_module('raven_chat_bridge.vault')
-    job = question_outbox(site)
+    job = job or question_outbox(site)
     binding = control.binding_for(job)
     resource = site.policy.resources(A, 'C')[0][0]
     pins = dict(model_id='medmo-8b-fp8', **{k: 'a' * 64 for k in ['model_digest', 'tokenizer_digest', 'image_digest',
@@ -41,7 +41,7 @@ def sealed(site, tmp_path, *, capacity=None):
         models.PromptDependency(dependency_id='chunk-1', kind='chunk', digest='b' * 64, version=1, resource=resource)], pins=pins, deployment=deployment, assembled_prompt_digest='c' * 64)
     site.f.conf['assistant_manifest_pins'] = {'pins': manifest.pins.model_dump(mode='json'), 'deployment': manifest.deployment.model_dump(mode='json')}
     now = site.storage.now_ms()
-    result = models.EncryptedResult(contract='assistant-v2', event_id='result-event', result_id='result-1', binding=binding,
+    result = models.EncryptedResult(contract='assistant-v2', event_id='result-event', result_id=result_id, binding=binding,
         manifest=manifest, dependency_hash=rules.dependency_hash(manifest), key_id='vault-key', nonce_b64=base64.b64encode(secrets.token_bytes(12)).decode(),
         ciphertext_b64=base64.b64encode(b'0' * 16).decode(), ciphertext_digest='d' * 64, aad_digest='e' * 64, created_at_ms=now, expires_at_ms=now + 3600000)
     key = secrets.token_bytes(32)
@@ -50,7 +50,7 @@ def sealed(site, tmp_path, *, capacity=None):
     aad = rules.result_aad(result)
     cipher = AESGCM(key).encrypt(base64.b64decode(result.nonce_b64), b'ANSWER CANARY <script>private</script>', aad)
     result = result.model_copy(update={'ciphertext_b64': base64.b64encode(cipher).decode(), 'ciphertext_digest': rules.sha256(cipher), 'aad_digest': rules.sha256(aad)})
-    checkpoint = models.CheckpointRequest(event_id='checkpoint-event', checkpoint_id='generation-1', binding=binding,
+    checkpoint = models.CheckpointRequest(event_id='checkpoint-event', checkpoint_id=checkpoint_id, binding=binding,
         stage='generation', dependency_hash=result.dependency_hash, dependencies=manifest.dependencies, requested_at_ms=now, deadline_ms=now + 10000)
     permit = control.decision(checkpoint)
     assert permit.outcome == 'allow'
