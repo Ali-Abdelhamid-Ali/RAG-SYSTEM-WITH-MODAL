@@ -19,6 +19,8 @@
     "stream_channel",
     "event_id",
     "job_id",
+    "native_source_id",
+    "catalog_outbox_id",
     "source_revision",
     "payload_digest",
     "checkpoint_id",
@@ -93,6 +95,26 @@
     {
       "fieldname": "job_id",
       "label": "Job Id",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "native_source_id",
+      "label": "Native Source Id",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "catalog_outbox_id",
+      "label": "Catalog Outbox Id",
       "fieldtype": "Data",
       "reqd": 0,
       "read_only": 1,

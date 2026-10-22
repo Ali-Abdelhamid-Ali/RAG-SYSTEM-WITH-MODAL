@@ -351,6 +351,32 @@ def ensure_assistant():
             'raven_path': '/raven/dm-channel/' + quote(channel, safe='')}
 
 
+def migrate_inbox_identifiers():
+    """Post-model-sync patch: keep result IDs exclusive to actual receipts.
+
+    Keep the existing unique indexes. Each move and NULL assignment is atomic;
+    retries leave migrated rows and real delivery/delete/cleaned receipts alone.
+    No Raven content, commissioning approval or runtime switch is consulted.
+    """
+    for field, kinds in (
+        ('native_source_id', ('acceptance-source', 'acceptance-status', 'acceptance-hold')),
+        ('catalog_outbox_id', ('acceptance-resource',)),
+    ):
+        placeholders = ', '.join('%s' for _ in kinds)
+        where = f'record_kind IN ({placeholders}) AND result_id IS NOT NULL'
+        conflicts = frappe.db.sql(
+            f'SELECT name FROM `tab{storage.INBOX}` WHERE {where} '
+            f"AND `{field}` IS NOT NULL AND `{field}` != '' AND `{field}` != result_id LIMIT 1",
+            kinds,
+        )
+        if conflicts:
+            raise frappe.ValidationError('Assistant Inbox identifier conflict')
+        frappe.db.sql(
+            f'UPDATE `tab{storage.INBOX}` SET `{field}`=result_id, result_id=NULL WHERE {where}',
+            kinds,
+        )
+
+
 def provision_lifecycle_schema():
     """Schema/index changes run only on install/migrate with runtime switches off."""
     lms_compatibility.assert_native_compatibility()

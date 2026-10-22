@@ -267,7 +267,8 @@ def run(run_id):
 
 def rows(kind, **filters):
     result = frappe.get_all(storage.INBOX, filters={'site': config.site(), 'record_kind': kind, **filters},
-        fields=['name', 'job_id', 'source_revision', 'stream_owner', 'stream_channel', 'result_id', 'checkpoint_id',
+        fields=['name', 'job_id', 'source_revision', 'stream_owner', 'stream_channel', 'native_source_id', 'result_id',
+            'catalog_outbox_id', 'checkpoint_id',
             'stage', 'outcome', 'refusal_code', 'committed_at', 'permit_consumed_at', 'vault_id', 'card_id', 'fence', 'cursor'],
         limit_page_length=1001)
     if len(result) > 1000:
@@ -316,7 +317,7 @@ def bind(binding):
             stage = 'fault-generation'
         storage.insert(storage.INBOX, name, site=config.site(), record_kind='acceptance-source', event_id=name,
             job_id=b['job_id'], source_revision=b['source_revision'], stream_owner=owner, stream_channel=b['channel_id'],
-            result_id=b['source_id'], stage=stage, refusal_code=mode, cursor=run_id, fence=ordinal,
+            native_source_id=b['source_id'], stage=stage, refusal_code=mode, cursor=run_id, fence=ordinal,
             committed_at=storage.utc(storage.now_ms()))
         counter = storage.identity('acceptance-stale', run_id, b['job_id'])
         storage.insert(storage.INBOX, counter, site=config.site(), record_kind='acceptance-stale', event_id=counter,
@@ -359,7 +360,7 @@ def hold(binding, stage, checkpoint_id, *, mode=None):
     if saved is None:
         storage.insert(storage.INBOX, name, site=config.site(), record_kind='acceptance-hold', event_id=name,
             job_id=binding.job_id, source_revision=binding.source_revision, stream_owner=binding.owner_pseudonym,
-            stream_channel=binding.channel_id, result_id=binding.source_id, checkpoint_id=checkpoint_id,
+            stream_channel=binding.channel_id, native_source_id=binding.source_id, checkpoint_id=checkpoint_id,
             stage=stage, refusal_code=bound['refusal_code'], cursor=bound['cursor'], outcome='held', fence=0,
             committed_at=storage.utc(storage.now_ms()))
         saved = storage.row(storage.INBOX, name)
@@ -403,7 +404,7 @@ def publish(binding, owner, payload, *, cause):
     name = storage.identity('acceptance-status', binding.job_id, payload['sequence'])
     storage.insert(storage.INBOX, name, site=config.site(), record_kind='acceptance-status', event_id=name,
         job_id=binding.job_id, source_revision=binding.source_revision, stream_owner=binding.owner_pseudonym,
-        stream_channel=binding.channel_id, result_id=binding.source_id, checkpoint_id=cause,
+        stream_channel=binding.channel_id, native_source_id=binding.source_id, checkpoint_id=cause,
         stage=payload['answer_mode'], outcome=payload['status'], card_id=payload['card_id'], vault_id=payload['answer_id'],
         cursor='scheduled', fence=payload['sequence'], committed_at=storage.utc(storage.now_ms()))
     def after_commit():
@@ -422,7 +423,7 @@ def status(binding):
     for row in found:
         if row['cursor'] != 'published' or not row['permit_consumed_at']:
             policy.deny()
-        events.append({'payload': {'job_id': row['job_id'], 'channel_id': row['stream_channel'], 'source_id': row['result_id'],
+        events.append({'payload': {'job_id': row['job_id'], 'channel_id': row['stream_channel'], 'source_id': row['native_source_id'],
             'source_revision': row['source_revision'], 'sequence': row['fence'], 'status': row['outcome'],
             'card_id': row['card_id'], 'answer_id': row['vault_id'], 'answer_mode': row['stage']},
             'cause': row['checkpoint_id'], 'committed_at_ms': storage.milliseconds(row['committed_at'])})
@@ -602,7 +603,7 @@ def installed_resource(run_id):
     saved = storage.row(storage.INBOX, storage.identity('acceptance-resource', run_id))
     if not saved:
         return value.get('resource')
-    catalog = storage.row(storage.OUTBOX, saved['result_id'])
+    catalog = storage.row(storage.OUTBOX, saved['catalog_outbox_id'])
     if not catalog or catalog['site'] != config.site():
         policy.deny()
     event = CatalogEvent.model_validate_json(catalog['payload_json'])
@@ -646,11 +647,11 @@ def bind_resource(run_id, file_id, pdf_sha256, resource):
             policy.deny()
         name = storage.identity('acceptance-resource', run_id)
         saved = storage.row(storage.INBOX, name, lock=True)
-        if saved and (saved['result_id'], saved['payload_digest']) != (matches[0]['name'], pdf_sha256):
+        if saved and (saved['catalog_outbox_id'], saved['payload_digest']) != (matches[0]['name'], pdf_sha256):
             policy.deny()
         if not saved:
             storage.insert(storage.INBOX, name, site=config.site(), record_kind='acceptance-resource', event_id=name,
-                result_id=matches[0]['name'], payload_digest=pdf_sha256, cursor=run_id, fence=0,
+                catalog_outbox_id=matches[0]['name'], payload_digest=pdf_sha256, cursor=run_id, fence=0,
                 committed_at=storage.utc(storage.now_ms()))
     frappe.db.commit()
     return {'run_id': run_id, 'resource': installed_resource(run_id), 'pdf_sha256': pdf_sha256,

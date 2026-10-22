@@ -1,3 +1,39 @@
+# Inbox identifier migration (INBOX-STATUS-RESULT-ID)
+
+`Assistant Inbox Receipt.result_id` is reserved for delivery and cleanup
+receipts; `UNIQUE(site, result_id)` remains enforced. Commissioning source
+bindings, holds and status publications now store the Raven Message ID in
+`native_source_id`. Resource bindings use `catalog_outbox_id` for the catalog
+Outbox row name. These rows leave `result_id` SQL NULL.
+
+Jobs already derive their identity from site/source/revision. Status events keep
+their deterministic job/sequence identity; edits create a different job and a
+separate sequence. Backend `accepted`/`claimed` (queued) states project to
+`received` without duplicate publications.
+
+**Press redeploy required: yes. Site bench migrate required: yes.** Model sync
+adds the two nullable hidden fields, then the new `post_model_sync` patch
+`provisioning.migrate_inbox_identifiers` moves existing commissioning identifiers
+and clears their former `result_id` values atomically per update. Use the normal
+Press site migration with assistant workers quiesced for deployment/migration;
+deploying Python files alone is insufficient. No backend deployment or index
+replacement is needed.
+
+The patch can run again safely, independently of commissioning configuration.
+It preserves delivery/delete/cleaned receipts and unrelated record kinds and
+refuses conflicting populated destination fields with a metadata-only error.
+It performs no network calls, commits, deletion, logging, or native message
+changes. Keep the added fields on rollback; old commissioning code would
+reintroduce the collision and must remain off.
+
+`bridge/tests/test_inbox_identifiers.py` first reproduced the original
+`control.submit()` → `received` uniqueness failure. Using SQLite with actual
+DocType fields and production provisioning indexes, it now covers queued
+states, ready delivery, holds, edits, signed native cleanup, migration retries
+and duplicate-receipt rejection. This is offline regression evidence;
+production Frappe/MariaDB migration and a live student question remain rollout
+acceptance checks.
+
 # WP2 A0 implementation and handoff
 
 No commit, deployment, dependency installation, external HTTP or production mutation was performed.
