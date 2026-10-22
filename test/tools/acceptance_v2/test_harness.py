@@ -280,6 +280,24 @@ def test_poll_deadline_does_not_spin_forever(scenario, tmp_path):
     assert len(transport.attempts) < 30
 
 
+@pytest.mark.parametrize('status,body,code', [
+    (200, {'state': 'refused-catalog_not_ready'}, 'catalog_not_ready'),
+    (409, {'state': 'refused', 'reason': 'catalog_not_ready'}, 'catalog_not_ready'),
+    (202, {'state': 'refused', 'reason': 'install_refused'}, 'install_refused'),
+    (202, {'state': 'refused-AssertionError'}, 'install_refused'),
+    (409, {'state': 'refused', 'reason': 'SECRET remote traceback'}, 'install_refused'),
+])
+def test_index_terminal_refusal_stops_poll_immediately_and_preserves_safe_reason(scenario, tmp_path, status, body, code):
+    rows = [r for r in scenario['records'] if r['request']['path'].endswith('/index')]
+    for row in rows:
+        row.update(status=status, body=body)
+    report, transport, _ = execute(scenario, tmp_path, timeout=900)
+    assert report['production_accepted'] is False
+    assert any(r['assertion'] == 'execution' and r['code'] == code for r in report['assertions'])
+    assert len([r for r in transport.attempts if r['path'].endswith('/index')]) == 1
+    assert 'SECRET' not in json.dumps(report)
+
+
 def test_real_gateway_egress_validator_no_network_and_no_environment_drift(monkeypatch):
     monkeypatch.setenv("ASSISTANT_MODAL_MANIFEST", "original-path")
     monkeypatch.setenv("ASSISTANT_MODAL_PROFILE", "non-serving-test")

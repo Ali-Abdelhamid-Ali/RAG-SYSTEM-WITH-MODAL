@@ -216,10 +216,17 @@ class Harness:
             reply = self.transport.send(spec, self.context)
             if allow_denial:
                 return reply
+            if name == 'index' and isinstance(reply.body, dict):
+                state = reply.body.get('state', '')
+                if isinstance(state, str) and (state == 'refused' or state.startswith('refused-')):
+                    reason = reply.body.get('reason', state.removeprefix('refused-'))
+                    # Only closed local codes may enter the durable report.
+                    raise Refused(reason if reason in {'catalog_not_ready', 'install_refused',
+                        'install_outcome_unknown', 'install_approval_expired'} else 'install_refused')
             if reply.status == 202 and poll:
                 if self.clock() >= deadline:
                     raise Refused("poll_timeout")
-                self.sleep(self.interval)
+                self.sleep(min(self.interval, max(0, deadline - self.clock())))
                 continue
             if reply.status not in (200, 201):
                 raise Refused("required_hook_or_request_unavailable")
@@ -792,8 +799,10 @@ class Harness:
             self.hygiene()
         except Stop:
             pass
-        except TRANSPORT_ERRORS:
-            self.journal.check("execution", False, "missing_or_invalid_evidence")
+        except TRANSPORT_ERRORS as exc:
+            code = str(exc) if isinstance(exc, Refused) and str(exc) in {'catalog_not_ready', 'install_refused',
+                'install_outcome_unknown', 'install_approval_expired'} else 'missing_or_invalid_evidence'
+            self.journal.check("execution", False, code)
         finally:
             self.flow_mode = "grounded"
             if self.touched:

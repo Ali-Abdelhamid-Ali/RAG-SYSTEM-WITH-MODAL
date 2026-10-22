@@ -20,6 +20,7 @@ from scr.gpu_modal.gateway.acceptance import AdapterRefused, Journal, private_by
 from scr.stores.library.tuple_schema import RetrievalRefused
 from tools.acceptance_v2.deploy.adapters import DeploymentAdapters
 from tools.acceptance_v2.deploy.controllers import Approval, Bench
+from tools.acceptance_v2.deploy.install import InstallRefused
 from tools.acceptance_v2.deploy.readback import evidence as vector_evidence
 from tools.acceptance_v2.operator_collectors import OperatorRun
 from tools.raven_linkage.client import Client, load_token
@@ -189,6 +190,9 @@ def main():
         # Hygiene inputs include raw nonces/identities, but results are already
         # minimized by OperatorRun. Never print the input or private config.
         print(json.dumps(result))
+    except InstallRefused as exc:
+        print(json.dumps({'state': 'refused', 'reason': exc.reason, 'retryable': False}))
+        return 1
     except Exception:  # noqa: BLE001 -- operator boundary must suppress provider/SQL/command diagnostics
         print('acceptance_adapter_refused', file=sys.stderr)
         return 1

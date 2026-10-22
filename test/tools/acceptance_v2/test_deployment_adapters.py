@@ -187,7 +187,11 @@ def test_fresh_file_uses_normal_api_binds_fresh_catalog_and_cleans_in_finally(se
     def request(method, path, **kwargs):
         calls.append((method, path, kwargs))
         return {'data': [] if method == 'GET' else {'name': 'file-fresh'}}
-    bench = Bench(['/opt/bench', '--site', 'university.test'], invoke=lambda argv: calls.append(('bench', argv)) or b'{}')
+    def invoke(argv, **_kwargs):
+        calls.append(('bench', argv))
+        return json.dumps({'run_id': RUN, 'resource': RESOURCE, 'pdf_sha256': hashlib.sha256(pdf).hexdigest(),
+            'catalog_state': 'pending'}).encode()
+    bench = Bench(['/opt/bench', '--site', 'university.test'], invoke=invoke)
     with pytest.raises(RuntimeError):
         with fresh_file(approval=approval, native=SimpleNamespace(request=request), bench=bench, pdf=pdf, lesson='L1',
                 resource=lambda *args: RESOURCE, journal=Journal(setup.dirs['journal']), state_directory=setup.dirs['state']):

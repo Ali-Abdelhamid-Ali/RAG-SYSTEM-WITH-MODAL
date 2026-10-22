@@ -30,6 +30,7 @@ from scr.gpu_modal.gateway.acceptance import (
     require,
     verify_action,
 )
+from tools.acceptance_v2.deploy.install import InstallController
 
 
 class Approval:
@@ -133,10 +134,11 @@ class Bench:
     def __init__(self, prefix, invoke=command):
         self.prefix, self.invoke = prefix, invoke
 
-    def call(self, method, **kwargs):
+    def call(self, method, *, timeout=None, **kwargs):
         require(method in self.METHODS)
-        raw = self.invoke([*self.prefix, 'execute', 'raven_chat_bridge.commissioning.' + method,
-            '--kwargs', bench_kwargs(kwargs)])
+        argv = [*self.prefix, 'execute', 'raven_chat_bridge.commissioning.' + method,
+            '--kwargs', bench_kwargs(kwargs)]
+        raw = self.invoke(argv, timeout=timeout) if timeout is not None else self.invoke(argv)
         # bench execute prints the return value as JSON. No eval/last-line
         # guessing: extra stdout is a commissioning failure.
         return json.loads(raw) if raw.strip() else None
@@ -273,7 +275,7 @@ class PurgeController:
 
 
 @contextmanager
-def fresh_file(*, approval, native, bench, pdf, lesson, resource, journal, state_directory):
+def fresh_file(*, approval, native, bench, pdf, lesson, resource, journal, state_directory, timeout=120):
     """Normal operator REST creation; reconcile ambiguous writes, never retry.
 
     The harness may own creation instead: call bind_resource after its File
@@ -296,7 +298,9 @@ def fresh_file(*, approval, native, bench, pdf, lesson, resource, journal, state
         # resource is a fixed catalog reader, not a caller-selected native RPC.
         selected = resource(created, action['parameters']['pdf_sha256'])
         approval.check()
-        bench.call('bind_resource', run_id=approval.run_id, file_id=created, pdf_sha256=action['parameters']['pdf_sha256'], resource=selected)
+        InstallController(approval=approval, bench=bench, journal=journal, state_directory=state_directory,
+            timeout=timeout).install({'file_id': created, 'pdf_sha256': action['parameters']['pdf_sha256'],
+                'lesson': lesson, 'resource': selected})
         yield selected
     finally:
         # If POST timed out, find exactly the run-named attachment before any
