@@ -454,6 +454,29 @@ publishes the final native readback. Subsequent ticks recover committed cleanup
 by readback and preserve the original receipt/time; they do not repeat bench
 mutations. The API independently joins both signatures on every completion GET.
 
+Native receipt IDs respect the existing `Assistant Inbox Receipt`
+`UNIQUE(site, result_id)` constraint: `acceptance-delete.result_id` is
+`intent_id + ':delete'`, and `acceptance-cleaned.result_id` is
+`intent_id + ':cleaned'`. Their document/event names remain
+`storage.identity(record_kind, intent_id)`. Repeating a kind reuses its committed
+receipt and timestamp; a second row with the same site/result ID is refused.
+Native readers validate kind, site, run, event, intent digest and result ID.
+They also accept the pre-fix delete receipt's bare `intent_id`, so an already
+consumed intent can finish without modifying or removing its audit row. New
+cleanup receipts always use `:cleaned`. The intent ID, tombstone ID and external
+`delete-completion-v1` contract are unchanged; collectors join those identities
+and the independent writer receipt, never the two native `result_id` values.
+
+This fix changes native Python only: no DocType/schema/index change, Frappe
+patch, data rewrite, dependency change or API image rebuild is required. It is
+eligible for the existing code-only update gate, subject to frozen app-export
+provenance, the actual deployed-to-candidate diff and the rollout runbook's
+staging/backup checks. Deploy the reviewed native source before recommissioning.
+Preserve consumed ledgers and immutable baselines. Reverify a real native
+DELETE through the watcher, requiring both `writer_receipt_id` and
+`native_cleanup_at_ms` before asserting completion or readiness; portable
+constraint/collector tests do not establish live acceptance.
+
 Commission `delete` alongside the existing twelve hooks only after both watcher
 attachments have passed real readiness checks. `commissioned_hooks` accepts the
 additional smoke entry; it refuses a missing/false entry. The capability index

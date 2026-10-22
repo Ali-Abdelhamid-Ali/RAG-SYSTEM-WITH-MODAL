@@ -6,6 +6,8 @@ import importlib
 import json
 import runpy
 import secrets
+import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -16,8 +18,50 @@ from bridge.tests.v2_double import A, B
 from bridge.tests.v2_double import site as site
 
 
+def _constrained_inbox(site, monkeypatch):
+    """Execute the installed doctype's actual unique-index specs in SQLite.
+
+    The portable Frappe double alone enforces only primary keys. No MariaDB or
+    installed Frappe is available here; use real SQL uniqueness, including NULLs.
+    """
+    provisioning = importlib.import_module('raven_chat_bridge.provisioning')
+    schema = json.loads((Path(provisioning.__file__).parent / 'raven_chat_bridge/doctype/assistant_inbox_receipt/assistant_inbox_receipt.json').read_text())
+    columns = ['name', *[field['fieldname'] for field in schema['fields']]]
+    db = sqlite3.connect(':memory:')
+    db.execute('CREATE TABLE inbox (' + ','.join('"' + col + '" TEXT' for col in columns) + ', PRIMARY KEY(name))')
+    indexes = []
+    def add_unique(doctype, fields, name):
+        if doctype == site.storage.INBOX:
+            db.execute('CREATE UNIQUE INDEX "' + name + '" ON inbox (' + ','.join('"' + col + '"' for col in fields) + ')')
+            indexes.append(tuple(fields))
+    original_get_doc = site.f.get_doc
+    def get_doc(value, name=None):
+        if isinstance(value, dict) and value['doctype'] == 'Custom Field':
+            value = {'name': value['dt'] + '-' + value['fieldname'], **value}
+        return original_get_doc(value, name)
+    monkeypatch.setattr(provisioning.lms_compatibility, 'assert_native_compatibility', lambda: None)
+    monkeypatch.setattr(site.f, 'get_doc', get_doc)
+    monkeypatch.setattr(site.f.db, 'add_unique', add_unique)
+    provisioning.provision_lifecycle_schema()
+    assert ('site', 'result_id') in indexes
+    original_insert = site.Doc.insert
+    def insert(doc, **kwargs):
+        if doc.doctype == site.storage.INBOX:
+            db.execute('INSERT INTO inbox VALUES (' + ','.join('?' for _ in columns) + ')',
+                       [value.isoformat() if isinstance(value := getattr(doc, col, None), datetime) else value for col in columns])
+        return original_insert(doc, **kwargs)
+    monkeypatch.setattr(site.Doc, 'insert', insert)
+    return db
+
+
 @pytest.fixture
-def cleanup(site, tmp_path):
+def constrained_inbox(site, cleanup):  # noqa: ARG001 -- cleanup installs the constraint-backed ledger
+    return site.delete_receipt_db
+
+
+@pytest.fixture
+def cleanup(site, tmp_path, monkeypatch):
+    site.delete_receipt_db = _constrained_inbox(site, monkeypatch)
     observer = arm(site)
     now = site.storage.now_ms()
     site.f.conf['assistant_acceptance_runs'][RUN].update(started_at_ms=now - 1000, release_commit='a' * 40)
@@ -33,7 +77,10 @@ def cleanup(site, tmp_path):
     site.f.session.user = 'operator'
     site.put('File', 'temporary', file_name='acceptance-' + RUN + '.pdf', is_private=1,
         attached_to_doctype='Course Lesson', attached_to_name='L1', creation=site.storage.utc(now), modified=site.storage.utc(now))
-    return observer, signer
+    try:
+        yield observer, signer
+    finally:
+        site.delete_receipt_db.close()
 
 
 def bind_delete(site, observer, doctype, name):
@@ -95,7 +142,7 @@ def test_missing_intent_and_uncommitted_or_absent_consumption_refuse(site, clean
 
 
 @pytest.mark.parametrize('doctype,name', [('File', 'temporary'), ('LMS Enrollment', 'enrollment-a'), ('LMS Enrollment', 'enrollment-b')])
-def test_exact_deletion_requires_signed_writer_before_native_cleanup_and_is_idempotent(site, cleanup, monkeypatch, doctype, name):
+def test_exact_deletion_requires_signed_writer_before_native_cleanup_and_is_idempotent(site, cleanup, constrained_inbox, monkeypatch, doctype, name):
     observer, signer = cleanup
     doc = site.f.get_doc(doctype, name)
     observed = bind_delete(site, observer, doctype, name)
@@ -111,9 +158,66 @@ def test_exact_deletion_requires_signed_writer_before_native_cleanup_and_is_idem
     repeated = observer.purge_delete_vaults(RUN, doctype, name, frame)
     assert repeated['tombstone_id'] == observed['tombstone_id'] and set(site.rows[site.storage.INBOX]) == names
     assert repeated['native_cleanup_at_ms'] == completed['native_cleanup_at_ms']
+    intent = observed['intent_id']
+    receipts = list(constrained_inbox.execute('SELECT record_kind, result_id FROM inbox WHERE result_id IS NOT NULL ORDER BY record_kind'))
+    assert receipts == [('acceptance-cleaned', intent + ':cleaned'), ('acceptance-delete', intent + ':delete')]
+    inventory = observer.cleanup_inventory(RUN)['intents'][0]['deletion']
+    assert inventory['intent_id'] == intent and inventory['writer_receipt_id'] == completed['writer_receipt_id']
+    assert inventory['native_cleanup_at_ms'] == completed['native_cleanup_at_ms']
+    # Even a different document/event name cannot consume either result twice.
+    for kind, _result_id in receipts:
+        duplicate = dict(site.rows[site.storage.INBOX][site.storage.identity(kind, intent)])
+        duplicate.update(name='duplicate-' + kind, event_id='duplicate-' + kind)
+        with pytest.raises(sqlite3.IntegrityError, match='inbox.site, inbox.result_id'):
+            site.f.get_doc(duplicate).insert()
     assert site.rows['Raven Message']['q-a']['text'] == '<p>question a</p>'
     site.rows[doctype][name] = vars(doc)
     with pytest.raises(PermissionError): observer.bind_cleanup(RUN, doctype, name)
+
+
+def test_legacy_consumed_intent_can_finish_without_rewriting_delete_receipt(site, cleanup, constrained_inbox):
+    observer, signer = cleanup
+    observer.bind_cleanup(RUN, 'LMS Enrollment', 'enrollment-a')
+    intent = observer.cleanup_intent(RUN, 'LMS Enrollment', 'enrollment-a')
+    receipt_id = site.storage.identity('acceptance-delete', intent['intent_id'])
+    site.storage.insert(site.storage.INBOX, receipt_id, site='university.invalid', record_kind='acceptance-delete',
+        event_id=receipt_id, cursor=RUN, result_id=intent['intent_id'], payload_digest=intent['intent_sha256'],
+        fence=0, committed_at=site.storage.utc(site.storage.now_ms()))
+    del site.rows['LMS Enrollment']['enrollment-a']
+    site.f.db.commit()
+    before = dict(site.rows[site.storage.INBOX][receipt_id])
+    observed = observer.native_delete(RUN, 'LMS Enrollment', 'enrollment-a')
+    completed = observer.purge_delete_vaults(RUN, 'LMS Enrollment', 'enrollment-a', writer_frame(site, observer, signer, observed))
+    assert completed['writer_receipt_id'] == 'writer-receipt'
+    assert site.rows[site.storage.INBOX][receipt_id] == before
+    assert constrained_inbox.execute('SELECT COUNT(*) FROM inbox WHERE result_id IS NOT NULL').fetchone()[0] == 2
+
+
+@pytest.mark.parametrize('kind', ['acceptance-delete', 'acceptance-cleaned'])
+@pytest.mark.parametrize('field,value', [('result_id', 'foreign'), ('payload_digest', '0' * 64),
+    ('site', 'foreign.invalid'), ('cursor', 'c' * 32), ('record_kind', 'receipt'), ('event_id', 'foreign')])
+def test_receipt_binding_tampering_refuses_readback_and_repeat_cleanup(site, cleanup, kind, field, value):
+    observer, signer = cleanup
+    observed = bind_delete(site, observer, 'LMS Enrollment', 'enrollment-a')
+    frame = writer_frame(site, observer, signer, observed)
+    observer.purge_delete_vaults(RUN, 'LMS Enrollment', 'enrollment-a', frame)
+    receipt = site.rows[site.storage.INBOX][site.storage.identity(kind, observed['intent_id'])]
+    receipt[field] = value
+    with pytest.raises(PermissionError): observer.native_delete(RUN, 'LMS Enrollment', 'enrollment-a')
+    with pytest.raises(PermissionError): observer.purge_delete_vaults(RUN, 'LMS Enrollment', 'enrollment-a', frame)
+
+
+def test_repeat_cleanup_refuses_a_different_signed_writer_receipt(site, cleanup):
+    observer, signer = cleanup
+    observed = bind_delete(site, observer, 'LMS Enrollment', 'enrollment-a')
+    frame = writer_frame(site, observer, signer, observed)
+    completed = observer.purge_delete_vaults(RUN, 'LMS Enrollment', 'enrollment-a', frame)
+    frame['observation']['payload']['writer_receipt_id'] = 'other-writer-receipt'
+    frame['signature'] = base64.b64encode(signer.sign(b'acceptance-observation-v2\0' + observer.cleanup_bytes(frame['observation']))).decode()
+    with pytest.raises(PermissionError): observer.purge_delete_vaults(RUN, 'LMS Enrollment', 'enrollment-a', frame)
+    readback = observer.native_delete(RUN, 'LMS Enrollment', 'enrollment-a')
+    assert readback['writer_receipt_id'] == completed['writer_receipt_id']
+    assert readback['native_cleanup_at_ms'] == completed['native_cleanup_at_ms']
 
 
 @pytest.mark.parametrize('change', ['snapshot', 'digest', 'owner', 'window', 'expired'])
