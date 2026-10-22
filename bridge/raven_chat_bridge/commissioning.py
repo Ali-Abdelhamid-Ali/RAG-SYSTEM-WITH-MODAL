@@ -979,7 +979,14 @@ def bind_cleanup(run_id, doctype, name):
     """
     require_operator()
     run(run_id)
-    _cleanup_row(run_id, doctype, name)  # Validate closed selectors before get_doc.
+    previous = _cleanup_row(run_id, doctype, name)  # Validate closed selectors before get_doc.
+    if previous and not storage.row(doctype, name, lock=True):
+        # Resume committed cleanup, including pre-roll intents. Never recreate
+        # a File or rewrite its signed window/consumption to finish a receipt.
+        row, _ = _verify_cleanup(run_id, doctype, name, lock=True)
+        if not _delete_receipt(run_id, row, 'acceptance-delete', lock=True):
+            policy.deny()
+        return cleanup_intent(run_id, doctype, name)
     doc = frappe.get_doc(doctype, name)
     _bind_cleanup(run_id, doc)
     return cleanup_intent(run_id, doctype, name)
@@ -1029,6 +1036,7 @@ def cleanup_intent(run_id, doctype, name):
 
 
 def _delete_catalogs(doctype, name):
+    """Include retired/never-sent versions: absence still needs writer proof."""
     if doctype != 'File':
         return []
     candidates = frappe.get_all(storage.OUTBOX, filters={'site': config.site(), 'event_type': 'catalog', 'source_id': name},
@@ -1139,6 +1147,19 @@ def _verify_delete_writer(run_id, observed, evidence):
                 or type(writer.get('writer_cleanup_at_ms')) is not int
                 or not observed['deleted_at_ms'] <= writer['writer_cleanup_at_ms'] <= frame['observed_at_ms']):
             policy.deny()
+        if 'absence_verified' in writer or 'absence_evidence' in writer:
+            blocks = writer.get('absence_evidence')
+            if writer.get('absence_verified') is not True or not isinstance(blocks, list) or not 0 < len(blocks) <= 100:
+                policy.deny()
+            count_keys = {'catalog_count', 'job_count', 'text_count', 'encrypted_chunk_count', 'in_flight_writers', 'unknown_writers'}
+            for block in blocks:
+                counts = block['counts']
+                if (set(block) != {'resource', 'counts'} or block['resource'] not in observed['resources']
+                        or set(counts) != count_keys | {'vector_counts'}
+                        or any(type(counts[k]) is not int or counts[k] != 0 for k in count_keys)
+                        or not isinstance(counts['vector_counts'], dict) or not counts['vector_counts']
+                        or any(not isinstance(k, str) or not k or type(v) is not int or v != 0 for k, v in counts['vector_counts'].items())):
+                    policy.deny()
         return writer
     except (KeyError, TypeError, ValueError, InvalidSignature):
         policy.deny()

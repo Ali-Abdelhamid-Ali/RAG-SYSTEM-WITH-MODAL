@@ -11,7 +11,7 @@ from scr.stores.library.tuple_schema import PAYLOAD_FIELDS, RetrievalRefused, tu
 from test.scr.stores.library.v2_support import SCHEMA, VECTOR, index, point, resource, scope
 
 
-@pytest.mark.parametrize("method", ["search", "scroll", "count"])
+@pytest.mark.parametrize("method", ["search", "scroll", "count", "absence_count"])
 @pytest.mark.parametrize("bad_scope", [None, {}, {"resource_id": "resource-one"}, object()])
 def test_every_content_read_refuses_missing_or_partial_tuple_before_transport(method, bad_scope):
     boundary = QdrantBoundary(client=object(), schema=SCHEMA)

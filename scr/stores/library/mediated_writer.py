@@ -101,18 +101,38 @@ class MediatedWriter:
         """Observe every registered vector schema and SQL fence without writes."""
         scope = checked_scope(scope)
         before = self._ledger.evidence(scope=scope)
+        if not before:
+            raise RetrievalRefused('catalog_binding_unavailable')
         resources = [version['resource'] for item in before for version in item['versions']]
-        complete_scope = TupleFilter(site=scope.site, owner_pseudonym=scope.owner_pseudonym, any_of=resources)
+        complete_scope = TupleFilter(site=scope.site, owner_pseudonym=scope.owner_pseudonym, any_of=resources) if resources else None
         count = 0
+        absences = {}
+        for item in before:
+            if item.get('binding_absent') is not True:
+                continue
+            requested = next(resource for resource in scope.any_of if resource.resource_id == item['resource_id'])
+            subset = TupleFilter(site=scope.site, owner_pseudonym=scope.owner_pseudonym, any_of=[requested])
+            collections = {}
+            for boundary in self._purge_boundaries:
+                for hybrid in (False, True):
+                    for kind in ('academic', 'private'):
+                        collection = boundary.schema.collection(kind, hybrid=hybrid)
+                        collections[collection] = boundary.absence_count(collection=collection, scope=subset, hybrid=hybrid)
+            if any(value != 0 for value in collections.values()):
+                raise RetrievalRefused('catalog_absence_not_verified')
+            absences[item['resource_id']] = {**item['absence_counts'], 'vector_counts': collections}
         for boundary in self._purge_boundaries:
             for hybrid in (False, True):
                 for kind in ('academic', 'private'):
-                    subset = [resource for resource in complete_scope.any_of if resource.kind == kind]
+                    subset = [resource for resource in complete_scope.any_of if resource.kind == kind] if complete_scope else []
                     if subset:
                         count += boundary.count(collection=boundary.schema.collection(kind, hybrid=hybrid),
                             scope=TupleFilter(site=scope.site, owner_pseudonym=scope.owner_pseudonym, any_of=subset), hybrid=hybrid)
         after = self._ledger.evidence(scope=scope)
         if before != after:
             raise RetrievalRefused('evidence_snapshot_changed')
+        after = [{**item, 'absence_verified': True, 'absence_evidence': absences[item['resource_id']]}
+                 if item.get('binding_absent') is True else item for item in after]
         return {'resources': after, 'vector_count': count,
-                'readback_verified': count == 0 and all(item['writer_fenced'] and item['producers_drained'] for item in after)}
+                'readback_verified': count == 0 and all(item.get('absence_verified') is True
+                    or item['writer_fenced'] and item['producers_drained'] for item in after)}

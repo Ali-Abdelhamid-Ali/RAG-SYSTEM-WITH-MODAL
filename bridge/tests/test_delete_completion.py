@@ -193,6 +193,23 @@ def test_legacy_consumed_intent_can_finish_without_rewriting_delete_receipt(site
     assert constrained_inbox.execute('SELECT COUNT(*) FROM inbox WHERE result_id IS NOT NULL').fetchone()[0] == 2
 
 
+def test_resume_missing_file_requires_verified_consumption_and_unexpired_intent(site, cleanup, monkeypatch):
+    observer, _ = cleanup
+    observer.bind_cleanup(RUN, 'File', 'temporary')
+    doc = site.f.get_doc('File', 'temporary')
+    del site.rows['File']['temporary']
+    with pytest.raises(PermissionError): observer.bind_cleanup(RUN, 'File', 'temporary')
+    observer.cleanup_deleting(doc)
+    site.f.db.commit()
+    original_get_doc = site.f.get_doc
+    monkeypatch.setattr(site.f, 'get_doc', lambda *args, **kw: pytest.fail('resume recreated or loaded File')
+        if args[:2] == ('File', 'temporary') else original_get_doc(*args, **kw))
+    intent = observer.bind_cleanup(RUN, 'File', 'temporary')
+    assert intent['resource']['name'] == 'temporary'
+    monkeypatch.setattr(site.storage, 'now_ms', lambda: intent['expires_at_ms'])
+    with pytest.raises(PermissionError): observer.bind_cleanup(RUN, 'File', 'temporary')
+
+
 @pytest.mark.parametrize('kind', ['acceptance-delete', 'acceptance-cleaned'])
 @pytest.mark.parametrize('field,value', [('result_id', 'foreign'), ('payload_digest', '0' * 64),
     ('site', 'foreign.invalid'), ('cursor', 'c' * 32), ('record_kind', 'receipt'), ('event_id', 'foreign')])

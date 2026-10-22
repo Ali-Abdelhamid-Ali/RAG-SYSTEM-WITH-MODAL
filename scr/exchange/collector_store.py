@@ -48,15 +48,17 @@ producers_drained vector_count text_count vault_count duplicate edit restart eve
 receipt_count card_count upstream_dispatches vault_id previous_binding previous_release stale_events_applied instance_before instance_after
 sequence_before sequence_after cursor_before cursor_after durable_snapshot destination_allowed evidence_sha256 doctype name resources job_ids intent_id intent_sha256 owner_approval_sha256
 created_at_ms expires_at_ms deleted_at_ms observed_at_ms native_absent native_cleanup_at_ms writer_cleanup_at_ms
-site_timezone started_at_utc finished_at_utc'''.split())
+site_timezone started_at_utc finished_at_utc absence_verified absence_evidence counts
+catalog_count encrypted_chunk_count in_flight_writers unknown_writers vector_counts'''.split())
 MAX_BYTES = 98304
 COUNTS = set('''source_revision resource_version sequence released_bytes_after_revoke general_fallback_requests fallback_requests
 records forbidden_matches backend_to_frappe_connections error_count_before error_count_after n vector_count text_count vault_count
 submissions_observed job_count receipt_count card_count upstream_dispatches stale_events_applied sequence_before sequence_after
-cursor_before cursor_after min_containers max_containers buffer_containers target_concurrency max_concurrency'''.split())
+cursor_before cursor_after min_containers max_containers buffer_containers target_concurrency max_concurrency
+catalog_count encrypted_chunk_count in_flight_writers unknown_writers'''.split())
 FLAGS = set('''readback_verified account_verified network_destination_verified held_before_release held_before_view enrolled
 hold_released authorised upstream_attempted plaintext_logged card_plaintext fault_restored terminal fallback_used complete
-collected writer_fenced producers_drained destination_allowed native_absent'''.split())
+collected writer_fenced producers_drained destination_allowed native_absent absence_verified'''.split())
 
 
 def refused():
@@ -106,6 +108,14 @@ def metadata(value, depth=0):
             refused()
         native_window(value)
         for key, item in value.items():
+            if key == 'vector_counts':
+                # Dynamic keys are allowed ONLY for content-free collection
+                # counters, never as a new arbitrary nested metadata tunnel.
+                if (not isinstance(item, dict) or not 1 <= len(item) <= 1000
+                        or any(not isinstance(k, str) or re.fullmatch(r'assistant_(?:academic|private)_(?:dense|hybrid)_v2_[0-9a-f]{64}', k) is None
+                            or type(v) is not int or v < 0 for k, v in item.items())):
+                    refused()
+                continue
             if key in {'site_timezone', 'started_at_utc', 'finished_at_utc'}:
                 continue  # Validated together above, including their exact types.
             if item is not None and (key in COUNTS or key.endswith('_at_ms')) and (type(item) is not int or item < 0):

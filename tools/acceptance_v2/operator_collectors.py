@@ -263,17 +263,30 @@ def delete_writer_payload(*, snapshot, principal, sessions, evidence, generation
     else:
         observations.require(resource['doctype'] == 'File' and not snapshot['job_ids'])
     vector_count, text_count = 0, 0
+    absences = []
     for raw in scopes:
         scope = TupleFilter(site=principal.site, owner_pseudonym=principal.owner_user_id, any_of=[raw])
         proof = evidence(scope)
         entries = proof['resources']
         observations.require(proof['readback_verified'] is True and type(proof['vector_count']) is int
             and proof['vector_count'] == 0 and bool(entries))
+        if any(row.get('absence_verified') is True for row in entries):
+            observations.require(len(entries) == 1 and entries[0]['versions'] == []
+                and entries[0]['site'] == principal.site and entries[0]['resource_id'] == raw['resource_id']
+                and entries[0]['state'] == 'absent' and entries[0]['binding_absent'] is True
+                and entries[0]['producers_drained'] is True
+                and all(type(entries[0][k]) is int and entries[0][k] == 0 for k in ('text_count', 'encrypted_chunk_count')))
+            absences.append({'resource': raw, 'counts': entries[0]['absence_evidence']})
+            continue
         observations.require(any(v['resource'] == raw for row in entries for v in row['versions']))
         observations.require(all(row['state'] == 'purged' and row['writer_fenced'] is True and row['producers_drained'] is True
             and all(type(row[k]) is int and row[k] == 0 for k in ('text_count', 'encrypted_chunk_count')) for row in entries))
         vector_count += proof['vector_count']
         text_count += sum(row['text_count'] + row['encrypted_chunk_count'] for row in entries)
+    value = {key: snapshot[key] for key in (*observations.DELETE_KEYS, 'resources', 'job_ids')}
+    if absences:
+        value.update(absence_verified=True, absence_evidence=absences)
+        observations.delete_absence(value)
     requested = snapshot['job_ids']
     observations.require(isinstance(requested, list) and len(requested) <= 1000 and len(set(requested)) == len(requested))
     resource_ids = {row['resource_id'] for row in scopes}
@@ -321,7 +334,6 @@ def delete_writer_payload(*, snapshot, principal, sessions, evidence, generation
             Dependency.job_id.in_(jobs)).limit(1)))
         for row in session.scalars(select(Result).where(Result.site == principal.site, Result.job_id.in_(jobs))):
             observations.require(not row.ciphertext and row.manifest_json == {} and row.state == 'expired')
-    value = {key: snapshot[key] for key in (*observations.DELETE_KEYS, 'resources', 'job_ids')}
     # Receipt identity is independent of timestamps/lease increments and cannot
     # acknowledge a different enrollment, intent, File version or held job set.
     receipt = sha256(canonical_json(value))

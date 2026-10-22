@@ -176,6 +176,27 @@ def delete_identity(payload, selectors, principal):
     require(type(payload.get('expires_at_ms')) is int)
 
 
+def delete_absence(writer):
+    """Validate the optional, writer-signed never-bound resource zero counts."""
+    if 'absence_verified' not in writer and 'absence_evidence' not in writer:
+        return {}
+    require(writer.get('absence_verified') is True)
+    blocks = writer.get('absence_evidence')
+    require(isinstance(blocks, list) and 0 < len(blocks) <= 100)
+    counts_keys = {'catalog_count', 'job_count', 'text_count', 'encrypted_chunk_count',
+                   'in_flight_writers', 'unknown_writers', 'vector_counts'}
+    for block in blocks:
+        require(isinstance(block, dict) and set(block) == {'resource', 'counts'})
+        require(block['resource'] in writer['resources'])
+        counts = block['counts']
+        require(isinstance(counts, dict) and set(counts) == counts_keys)
+        require(all(type(counts[k]) is int and counts[k] == 0 for k in counts_keys - {'vector_counts'}))
+        vectors = counts['vector_counts']
+        require(isinstance(vectors, dict) and bool(vectors)
+            and all(isinstance(k, str) and bool(k) and type(v) is int and v == 0 for k, v in vectors.items()))
+    return {'absence_verified': True, 'absence_evidence': blocks}
+
+
 def delete_completion(*, native, writer, now_ms):
     """Join independent signed native and writer snapshots, in cleanup order.
 
@@ -196,7 +217,8 @@ def delete_completion(*, native, writer, now_ms):
     return {**{key: native[key] for key in DELETE_KEYS}, 'state': 'purged', 'native_absent': True,
         'writer_fenced': True, 'producers_drained': True, 'readback_verified': True,
         'writer_receipt_id': writer['writer_receipt_id'], 'writer_cleanup_at_ms': writer['writer_cleanup_at_ms'],
-        'native_cleanup_at_ms': native['native_cleanup_at_ms'], 'vector_count': 0, 'text_count': 0, 'vault_count': 0}
+        'native_cleanup_at_ms': native['native_cleanup_at_ms'], 'vector_count': 0, 'text_count': 0, 'vault_count': 0,
+        **delete_absence(writer)}
 
 
 def collect_delete_completion(*, store, principal, selectors, now_ms):

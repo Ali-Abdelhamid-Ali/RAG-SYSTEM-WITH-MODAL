@@ -20,7 +20,8 @@ class SQLWriterLedger:
 
     def evidence(self, *, scope):
         scope = checked_scope(scope)
-        return [resource_evidence(self.sessions, site=scope.site, resource_id=resource_id)
+        return [resource_evidence(self.sessions, site=scope.site, resource_id=resource_id,
+                    absent_resources=[resource for resource in scope.any_of if resource.resource_id == resource_id])
                 for resource_id in sorted({resource.resource_id for resource in scope.any_of})]
 
     @staticmethod
@@ -161,7 +162,7 @@ def register_texts(sessions, *, resource, rows):
                 created_at=at(row.created_at_ms), expires_at=at(row.expires_at_ms)))
 
 
-def resource_evidence(sessions, *, site, resource_id):
+def resource_evidence(sessions, *, site, resource_id, absent_resources=()):
     """Bounded read-only drain/tombstone counters; SQL never invents vector counts.
 
     Tuple catalog active != index-ready. A separate writer readback is required
@@ -179,7 +180,33 @@ def resource_evidence(sessions, *, site, resource_id):
             raise RetrievalRefused('evidence_limit')
         relevant = [row for row in tuples if row.resource_json['resource_id'] == resource_id]
         if not relevant:
-            raise RetrievalRefused('catalog_binding_unavailable')
+            if not absent_resources or any(resource.site != site or resource.resource_id != resource_id for resource in absent_resources):
+                raise RetrievalRefused('catalog_binding_unavailable')
+            # A missing binding is NOT a purge receipt. Count every resource
+            # job/version and producer, including orphaned rows, before the
+            # mediated writer independently checks all vector collections.
+            jobs_count = session.scalar(select(func.count()).select_from(RagLibraryJob).where(
+                RagLibraryJob.v2_site == site, RagLibraryJob.v2_resource_id == resource_id))
+            active = [slot for slot in slots if any(resource.resource_id == resource_id
+                for resource in checked_scope(TupleFilter.model_validate(slot.scope_json)).any_of)]
+            tags = {tuple_tag(resource) for resource in absent_resources}
+            known_tags = {row.tuple_tag for row in tuples}
+            # Chunk rows carry only a tuple hash. An orphan hash cannot be
+            # attributed safely, so any orphan for this tenant blocks absence.
+            chunk_count = session.scalar(select(func.count()).select_from(EncryptedChunkRow).where(
+                EncryptedChunkRow.tenant == site,
+                (EncryptedChunkRow.tuple_tag.in_(tags)) | (~EncryptedChunkRow.tuple_tag.in_(known_tags))))
+            counts = {'catalog_count': 0, 'job_count': jobs_count,
+                'text_count': sum(resource.get('resource_id') == resource_id for resource in texts),
+                'encrypted_chunk_count': chunk_count,
+                'in_flight_writers': sum(slot.state == 'in-flight' for slot in active),
+                'unknown_writers': sum(slot.state == 'unknown' for slot in active)}
+            if any(type(count) is not int or count != 0 for count in counts.values()):
+                raise RetrievalRefused('catalog_absence_not_verified')
+            return {'content_free': True, 'site': site, 'resource_id': resource_id,
+                'versions': [], 'index_jobs': [], 'state': 'absent', 'binding_absent': True,
+                'absence_counts': counts, 'writer_fenced': False, 'producers_drained': True,
+                'text_count': 0, 'encrypted_chunk_count': 0, 'vector_count': None, 'readback_verified': False}
         try:
             resources = [(AcademicTuple if row.resource_json.get('kind') == 'academic' else PrivateTuple)
                          .model_validate(row.resource_json).model_dump(mode='json') for row in relevant]
