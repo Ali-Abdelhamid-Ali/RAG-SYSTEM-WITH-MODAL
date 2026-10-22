@@ -265,9 +265,26 @@ def test_fresh_resource_binding_is_native_catalog_verified_immutable_and_retaine
     catalog = models.CatalogVersion(catalog_id='fresh-catalog', catalog_version=selected.resource_version,
         resource=selected, source_digest=digest, byte_length=100, page_count=1, upload_id='fresh-upload', part_count=1, generation=1)
     event = models.CatalogEvent(event_id='fresh-event', idempotency_key='b' * 64, catalog=catalog)
-    site.storage.insert(site.storage.OUTBOX, 'fresh-catalog-row', site='university.invalid', event_type='catalog', payload_json=event.model_dump_json())
+    site.storage.insert(site.storage.OUTBOX, 'fresh-catalog-row', site='university.invalid', event_type='catalog',
+        source_id='PDF', state='pending', payload_json=event.model_dump_json())
     site.f.db.commit()
     raw = selected.model_dump(mode='json')
+    row = site.rows[site.storage.OUTBOX].pop('fresh-catalog-row')
+    site.f.db.commit()
+    refused = observer.bind_resource(RUN, 'PDF', digest, raw)
+    assert refused == {'run_id': RUN, 'file_id': 'PDF', 'resource': raw, 'pdf_sha256': digest,
+        'state': 'refused', 'reason': 'catalog_not_ready', 'retryable': True, 'catalog_state': 'missing'}
+    assert not any(r.get('record_kind') == 'acceptance-resource' for r in site.rows[site.storage.INBOX].values())
+    # A different File's otherwise identical catalog cannot satisfy readiness.
+    site.rows[site.storage.OUTBOX]['fresh-catalog-row'] = {**row, 'source_id': 'foreign'}
+    site.f.db.commit()
+    assert observer.bind_resource(RUN, 'PDF', digest, raw) == refused
+    site.rows[site.storage.OUTBOX]['fresh-catalog-row'] = {**row, 'state': 'retired'}
+    site.f.db.commit()
+    with pytest.raises(PermissionError):
+        observer.bind_resource(RUN, 'PDF', digest, raw)
+    site.rows[site.storage.OUTBOX]['fresh-catalog-row'] = row
+    site.f.db.commit()
     installed = observer.bind_resource(RUN, 'PDF', digest, raw)
     assert installed['resource'] == raw
     site.f.conf['assistant_acceptance_runs'][RUN]['resource'] = {**raw, 'resource_id': 'old-bootstrap'}

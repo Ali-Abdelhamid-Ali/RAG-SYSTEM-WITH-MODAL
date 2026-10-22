@@ -167,10 +167,29 @@ python -m tools.acceptance_v2.deploy.runtime --config /secure/config.json \
   submissions and gateway dispatch journal via `lifecycle_sources`. Record both
   original and edited dispatches using separate exact recording approvals.
 - **purge**: the harness creates its fresh private File through normal native
-  REST. After its catalog exists, run `bind-file` with an `install` approval and
+  REST. Immediately run `bind-file` with an `install` approval and
   input `file_id`, `pdf_sha256`, `lesson`, `resource`. Native `bind_resource`
   verifies File freshness, bytes digest, current tuple and exact catalog, then
   persists an immutable run binding in its ledger; no Press config rewrite.
+  Catalog hashing and page probing remain on `assistant_files`. A missing
+  catalog is an explicit non-mutating `catalog_not_ready` refusal. The adapter
+  waits/retries only that response, rechecking approval on every attempt.
+  `install_timeout_seconds` defaults to 120 (maximum 900); set it within the
+  harness index timeout, including controller/transport overhead. The first
+  deadline is persisted under `state_directory/install-<source hash>.json` and
+  bounded by signed expiry. Restart/resume uses the same run/File/digest/tuple
+  and deadline. Never delete the task marker or mint a new run to extend it.
+  A prior explicit readiness refusal can resume; a crash during a native call
+  or an unrelated refusal requires independent reconciliation and fails closed.
+  Raise any outer controller subprocess timeout above the configured install
+  budget plus shutdown overhead (the old fixed 125-second launcher cannot
+  contain a 900-second install). Retain the state volume across restarts.
+  Terminal failures publish `state=refused-<closed reason>` through the existing
+  writer-signed index handoff, then exit nonzero with a content-free JSON reason.
+  The harness stops on that signed refusal at once and records its precise code;
+  it never waits the rest of the index timeout for impossible evidence. Operator
+  hooks composing task/evidence directly can use `deploy.install.index_reply`;
+  consult terminal task state before returning old evidence or empty pending.
   `fresh_file()` is also available for independent commissioning drills; it
   uses normal REST create, binds the catalog, and deletes in finally, including
   reconciling an ambiguous create. Delete the harness File normally. Wait for

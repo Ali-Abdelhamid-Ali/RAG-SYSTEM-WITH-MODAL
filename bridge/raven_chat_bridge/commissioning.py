@@ -619,6 +619,7 @@ def bind_resource(run_id, file_id, pdf_sha256, resource):
     exists. A bootstrap resource in site_config cannot override this binding.
     """
     require_operator()
+    storage.begin_fresh()
     value = run(run_id)
     selected = AcademicTuple.model_validate(resource)
     snapshot = canary(run_id)
@@ -629,13 +630,19 @@ def bind_resource(run_id, file_id, pdf_sha256, resource):
     with policy.gate():
         if not any(r == selected and name == file_id for r, name, _ in policy.resources(None, value['course'])):
             policy.deny()
-        candidates = frappe.get_all(storage.OUTBOX, filters={'site': config.site(), 'event_type': 'catalog'},
-            fields=['name', 'payload_json'], limit_page_length=801)
+        candidates = frappe.get_all(storage.OUTBOX, filters={'site': config.site(), 'event_type': 'catalog', 'source_id': file_id},
+            fields=['name', 'payload_json', 'state'], limit_page_length=801)
         if len(candidates) > 800:
             policy.deny()
         matches = [row for row in candidates if (event := CatalogEvent.model_validate_json(row['payload_json'])).catalog.resource == selected
             and event.catalog.source_digest == pdf_sha256]
-        if len(matches) != 1:
+        if not matches:
+            # This is a non-mutating, retryable precondition failure. Catalog
+            # hashing/page probing stays on assistant_files, never in a hook.
+            return {'run_id': run_id, 'file_id': file_id, 'resource': selected.model_dump(mode='json'),
+                'pdf_sha256': pdf_sha256, 'state': 'refused', 'reason': 'catalog_not_ready',
+                'retryable': True, 'catalog_state': 'missing'}
+        if len(matches) != 1 or matches[0]['state'] not in {'pending', 'accepted', 'complete'}:
             policy.deny()
         name = storage.identity('acceptance-resource', run_id)
         saved = storage.row(storage.INBOX, name, lock=True)
@@ -646,7 +653,8 @@ def bind_resource(run_id, file_id, pdf_sha256, resource):
                 result_id=matches[0]['name'], payload_digest=pdf_sha256, cursor=run_id, fence=0,
                 committed_at=storage.utc(storage.now_ms()))
     frappe.db.commit()
-    return {'run_id': run_id, 'resource': installed_resource(run_id), 'pdf_sha256': pdf_sha256}
+    return {'run_id': run_id, 'resource': installed_resource(run_id), 'pdf_sha256': pdf_sha256,
+        'catalog_state': matches[0]['state']}
 
 
 def vault_cleanup(run_id):

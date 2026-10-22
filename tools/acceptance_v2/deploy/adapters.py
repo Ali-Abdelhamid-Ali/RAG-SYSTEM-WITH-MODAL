@@ -8,6 +8,7 @@ import time
 from scr.gpu_modal.gateway.acceptance import GatewayAcceptance, Journal, action_name, exclusive_json, now_ms, private_bytes, require
 from tools.acceptance_v2.deploy.controllers import Approval, Bench, FaultController, ProcessController, PurgeController, command
 from tools.acceptance_v2.deploy.flow import verify_window
+from tools.acceptance_v2.deploy.install import InstallController, InstallRefused, index_reply
 from tools.acceptance_v2.deploy.sources import GatewayNetwork, ModalAdapter, NineComponentSampler
 from tools.raven_linkage.client import Client, load_token
 
@@ -143,7 +144,12 @@ class DeploymentAdapters:
         return controller.collect(self.operator, json.loads(private_bytes(self.config['scope_file'])))
 
     def bind_file(self, data):
-        action = self.approval('install').check()
-        require(action['parameters'] == {'pdf_sha256': data['pdf_sha256'], 'lesson': data['lesson']})
-        return self.bench().call('bind_resource', run_id=self.operator.run_id,
-            **{key: data[key] for key in ('file_id', 'pdf_sha256', 'resource')})
+        try:
+            return InstallController(approval=self.approval('install'), bench=self.bench(), journal=self.journal,
+                state_directory=self.config['state_directory'], timeout=self.config.get('install_timeout_seconds', 120)).install(data)
+        except InstallRefused as exc:
+            # Existing writer-signed index handoff accepts a closed state string;
+            # no API/schema widening or unsigned controller-health read required.
+            _, payload = index_reply({'state': 'refused', 'reason': exc.reason})
+            self.operator.save('index', {'run_id': self.operator.run_id}, payload)
+            raise
