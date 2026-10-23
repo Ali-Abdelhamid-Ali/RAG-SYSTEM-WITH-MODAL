@@ -159,14 +159,14 @@ class Replay:
 
 class NativeClient(Client):
     """Keep native HTTP status, including Frappe's DELETE 202/message envelope."""
-    def request_reply(self, method, path, *, params=None, data=None):
+    def request_reply(self, method, path, *, params=None, data=None, timeout=20):
         if not path.startswith("/api/") or "?" in path or "#" in path:
             raise Refused("invalid_rest_path")
         url = self.site + path + ("?" + urlencode(params) if params else "")
         request = Request(url, method=method, data=None if data is None else json.dumps(data).encode(), headers={
             "Authorization": "token " + self._token, "Accept": "application/json", "Content-Type": "application/json"})
         try:
-            with self._opener.open(request, timeout=20) as response:
+            with self._opener.open(request, timeout=timeout) as response:
                 status = response.status
                 allowed = (200, 202, 204) if method == "DELETE" else (200, 201)
                 if status not in allowed:
@@ -194,14 +194,40 @@ class NativeClient(Client):
 
 
 class Live:
-    def __init__(self, targets):
+    def __init__(self, targets, *, timeout=20):
         self.targets = targets
+        self.timeout = timeout
         self.clients = {}
         self.response_replay = ResponseReplay()
         self.delete_release = None
+        self.session_binding = None
         self.opener = build_opener(ProxyHandler({}), NoRedirect(), HTTPSHandler(context=ssl.create_default_context(cafile=os.getenv("SSL_CERT_FILE"))))
 
+    def start_session(self, context):
+        """Capabilities are the mandatory first request of each bound live session."""
+        binding = (context.get('site'), context.get('release_commit'), context.get('run_id'))
+        if self.session_binding == binding:
+            return
+        if self.session_binding is not None:
+            raise Refused('delete_capability_required_before_mutation')
+        if 'evidence' not in self.targets:
+            raise Refused('delete_capability_required_before_mutation')
+        self.session_binding = binding
+        try:
+            self.send({'target': 'evidence', 'method': 'GET', 'path': '/v2/bridge/evidence/capabilities'}, context)
+            if self.delete_release != binding:
+                raise Refused('delete_capability_required_before_mutation')
+        except Exception:
+            self.session_binding = None
+            self.delete_release = None
+            raise
+
     def send(self, spec, context):
+        # Health-only clients lack a run binding. Every bound session with an
+        # evidence target starts with the signed capability, including probes.
+        if ('evidence' in self.targets and all(context.get(k) for k in ('site', 'release_commit', 'run_id'))
+            and spec.get('path') != '/v2/bridge/evidence/capabilities'):
+            self.start_session(context)
         spec = expand(spec, context)
         target = spec["target"]
         config = self.targets[target]
@@ -247,7 +273,7 @@ class Live:
         elif target not in {"api", "gateway", "retrieval"} or path not in {"/readyz", "/v1/health/ready"}:
             raise Refused("evidence_hmac_required")
         try:
-            with self.opener.open(Request(url, headers=headers, method="GET"), timeout=20) as response:
+            with self.opener.open(Request(url, headers=headers, method="GET"), timeout=self.timeout) as response:
                 if response.headers.get("Content-Encoding"):
                     raise Refused("compressed_response_refused")
                 raw = response.read(MAX_BYTES + 1)
@@ -285,6 +311,7 @@ class Live:
         if path == '/v2/bridge/evidence/capabilities':
             self.delete_release = ((context.get('site'), context.get('release_commit'), context.get('run_id'))
                 if status == 200 and response_auth is not None and delete_capability(body, context) else None)
+            self.session_binding = self.delete_release
         return Reply(status, body)
 
     def finish(self):

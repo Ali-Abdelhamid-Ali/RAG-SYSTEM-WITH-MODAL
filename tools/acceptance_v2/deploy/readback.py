@@ -17,6 +17,7 @@ from scr.stores.library.mediated_writer import MediatedWriter
 from scr.stores.library.qdrant_boundary import QdrantBoundary
 from scr.stores.library.sql_v2 import SQLDerivativePurger, SQLWriterLedger
 from scr.stores.library.tuple_schema import EmbeddingSchema
+from tools.acceptance_v2.deploy.completion import WaitBudget, wait_job
 from tools.acceptance_v2.deploy.controllers import guarded_main
 
 
@@ -45,6 +46,9 @@ def main():
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument('--scope-file', type=Path)
     group.add_argument('--binding-file', type=Path)
+    parser.add_argument('--snapshot', action='store_true', help='One observation for fault/negative collectors')
+    parser.add_argument('--deadline-ms', type=int, help='Signed run expiry; never extended by the 120s floor')
+    parser.add_argument('--timeout', type=float, default=120)
     args = parser.parse_args()
     if args.scope_file:
         print(json.dumps(evidence(json.loads(private_bytes(args.scope_file)))))
@@ -53,7 +57,12 @@ def main():
         sessions = create_session_factory()
         try:
             principal = SimpleNamespace(site=binding['site'], owner_user_id=binding['owner_pseudonym'], channel_id=binding['channel_id'])
-            value = EvidenceReader(sessions).job(principal, job_id=binding['job_id'])
+            reader = EvidenceReader(sessions)
+            def snapshot():
+                # EvidenceReader opens/closes a fresh SQL session on every read.
+                return reader.job(principal, job_id=binding['job_id'])
+            value = (snapshot() if args.snapshot else wait_job(snapshot, binding=binding,
+                budget=WaitBudget(expires_at_ms=args.deadline_ms, timeout=args.timeout)))
             require(value['binding'] == binding)
             print(json.dumps(value))
         finally:

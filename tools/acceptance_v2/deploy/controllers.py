@@ -14,6 +14,7 @@ import selectors
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from urllib.parse import quote
@@ -30,6 +31,7 @@ from scr.gpu_modal.gateway.acceptance import (
     require,
     verify_action,
 )
+from tools.acceptance_v2.deploy.completion import failure_envelope
 from tools.acceptance_v2.deploy.install import InstallController
 from tools.acceptance_v2.deploy.kwargs_contract import FORMATS, PYTHON_LITERAL, KwargsRefused, TransportFailure, encode, rpc_failure, validate
 
@@ -60,15 +62,22 @@ def guarded_main(main):
     try:
         result = main()
         return 0 if result is None else result
-    except Exception:  # noqa: BLE001 -- fixed diagnostic at the operator CLI boundary
-        print('acceptance_adapter_refused', file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 -- closed metadata at the operator CLI boundary
+        print(json.dumps(failure_envelope(exc)), file=sys.stderr)
         return 1
 
 
-def bounded_process(argv, *, timeout=45, include_stderr=False, maximum=4 * 1024 * 1024):
+def bounded_process(argv, *, timeout=45, include_stderr=False, maximum=4 * 1024 * 1024, input_bytes=None):
     require(isinstance(argv, list) and bool(argv) and all(isinstance(s, str) and s and '\0' not in s for s in argv))
     try:
-        process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        # A private anonymous file avoids blocking writes to a child stdin pipe.
+        with tempfile.TemporaryFile() as incoming:
+            if input_bytes is not None:
+                require(isinstance(input_bytes, bytes) and len(input_bytes) <= maximum)
+                incoming.write(input_bytes)
+                incoming.seek(0)
+            process = subprocess.Popen(argv, stdin=incoming if input_bytes is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError:
         raise TransportFailure('rpc_unavailable', side_effects='none') from None
     deadline = time.monotonic() + timeout

@@ -122,7 +122,11 @@ Each private operator `config.json` supplies:
   with **all** `index_schemas`, and refuses unknown physical collections.
 - `backend_command` / `lifecycle_backend_command`: fixed argv ending in that
   readback module with `--binding-file <private binding JSON>` for the fault job
-  / original lifecycle revision. It reads real EvidenceReader SQL metadata.
+  / original lifecycle revision. Add **`--snapshot` for the fault job**: fault
+  evidence observes a terminal failure rather than waiting for positive completion.
+  The default binding read now polls real EvidenceReader SQL metadata until both
+  `completed_at_ms` and matching result/gateway execution IDs exist. Every poll
+  opens/closes its own SQL session; no transaction spans a sleep or a command.
 - `failure_sample_command`: fixed argv reading the retained gateway log window.
 - `process`: `restart_command` and `ensure_command`, exact three-argument argv
   for the inspected Press supervisor `ai_chat` program, e.g.
@@ -133,6 +137,84 @@ Each private operator `config.json` supplies:
   verifies/starts the same program even when restart/redelivery fails.
 
 ## Per-hook execution
+
+### Completion readback (commission25 replacement)
+
+Rebuild the **operator image only** from this change. No Bridge/scr changes,
+gateway/API/dispatcher roll or Press redeploy are required. The checked-in relay
+uses the existing dispatcher's `EvidenceReader.job` as a fresh snapshot source;
+polling and the completion join run in the new operator image. Do not copy the
+private commission25 runner/relay unchanged into the next operator image.
+
+Replace private `controller_runner.launch` with
+`tools.acceptance_v2.deploy.controller_runner.launch`. It preserves the closed
+`acceptance-readback-failure-v1` envelope across subprocess boundaries, including
+safe inner exception type/message, stage and budget. Arbitrary SQL/provider
+messages and tracebacks are redacted. Known local assertion codes are retained.
+
+Replace the private `readback_relay.py` invocation with this reviewed entrypoint:
+
+```sh
+python -m tools.acceptance_v2.deploy.readback_relay \
+  --binding-file /secure/binding.json --deadline-ms <signed-run-expiry-ms> \
+  -- /usr/bin/docker exec -i --workdir /app <inspected-dispatcher> python
+```
+
+The exec prefix is inspected local configuration, never supplied by source data.
+Bindings/scopes cross stdin; neither selects code or a command. The relay limits
+stdout/stderr, closes private input files, kills timed-out children, and emits
+only closed failure metadata. Use `--snapshot` for fault/negative collectors and
+for the `backend_command` used by the completion join. Keep scope readbacks as
+single observations under their existing writer wait.
+
+After **one** `record` call returns its HTTP200 transport metadata, replace the
+private `record_source` read-once/assert/retry block with:
+
+```sh
+python -m tools.acceptance_v2.deploy.runtime --config /secure/join.json \
+  --action /secure/same-modal-action.json --operation complete-recording \
+  --input /secure/recorded-transport-metadata.json
+```
+
+The join config adds `backend_command` (the relay with `--snapshot`),
+`evidence_target` (the normal dedicated evidence-purpose request keyring,
+response keyring and exact owner/channel), `completion_timeout_seconds`
+(default120, maximum900), `network_command` and `modal_command`. Each observer
+command is a fixed argv prefix for the existing runtime `network` or `modal`
+operation, with its **own** authority config and the same action. The join appends
+`--input <private temporary metadata file>` and unlinks that file in finally.
+Do not combine Network and Modal signing keys in the join process. Existing
+native, Modal deployment, state-directory, approval and release bindings apply.
+
+The join uses one budget: `min(max(configured_timeout,120s), signed expiry-now)`;
+the floor never extends signed approval. Outer `launch` must receive that
+remaining budget plus process teardown allowance, replacing the private relay's
+45s/50s ceilings. Every backend snapshot is limited to20s; HTTP reads use the
+lesser of20s and remaining budget. Observer commands inherit the remaining budget.
+The join never retries recording, dispatch or student POST. It collects:
+
+1. Persisted job completion and matching execution receipt metadata.
+2. Independent Network/Modal observations, then verified signed
+   `/v2/acceptance/modal_execution` HTTP200 (202 remains pending).
+3. Native v2 Vault presence, result ID/AAD/ciphertext digests and live allow gate.
+4. Exactly one reference card/receipt and native-verified creation metadata for WP9.
+
+The result contains metadata only; it does not decrypt the Vault or collect
+answer text. Native v2 metadata does not expose the Vault key ID, so this join
+does **not** assert a particular encryption key name. The existing authorized
+Vault-view acceptance check remains necessary to prove decryption.
+
+`not_yet_complete` is pending until the shared budget expires; its failure frame
+includes stage and budget seconds. `terminal_failure` (refused/failed/cancelled/
+expired/uncertain) fails immediately. `controller_refused` identifies an invalid
+binding, transport or evidence contract. None authorizes READY. A later read
+cannot retroactively turn a timed-out commissioning run into accepted evidence.
+
+For all operator probes, call `Live.start_session(context)` before setup. Bound
+`Live.send` sessions also do this automatically: their first request reads and
+verifies capabilities using that same transport, before any native mutation.
+Missing/invalid/unsigned capabilities still refuse mutation; changing the run
+requires a new transport. Explicit failed refresh disarms the session.
 
 All commands below use:
 

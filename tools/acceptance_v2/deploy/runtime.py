@@ -19,6 +19,7 @@ from scr.exchange.observations import HOOKS
 from scr.gpu_modal.gateway.acceptance import AdapterRefused, Journal, private_bytes, require
 from scr.stores.library.tuple_schema import RetrievalRefused
 from tools.acceptance_v2.deploy.adapters import DeploymentAdapters
+from tools.acceptance_v2.deploy.completion import CompletionRefused, failure_envelope
 from tools.acceptance_v2.deploy.controllers import Approval, Bench
 from tools.acceptance_v2.deploy.install import InstallRefused
 from tools.acceptance_v2.deploy.readback import evidence as vector_evidence
@@ -163,7 +164,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', required=True)
     parser.add_argument('--action', required=True)
-    parser.add_argument('--operation', required=True, choices=['record', 'network', 'modal', 'fault', 'restart', 'hygiene', 'purge', 'bind-file', 'delete-native', 'delete-writer'])
+    parser.add_argument('--operation', required=True, choices=['record', 'complete-recording', 'network', 'modal', 'fault', 'restart', 'hygiene', 'purge', 'bind-file', 'delete-native', 'delete-writer'])
     parser.add_argument('--watch', action='store_true', help='Poll the two DELETE producers only, until signed expiry')
     parser.add_argument('--input')
     args = parser.parse_args()
@@ -183,13 +184,17 @@ def main():
         require(not args.watch)
         adapter = DeploymentAdapters(operator, config, args.action)
         data = json.loads(private_bytes(args.input)) if args.input else {}
-        if args.operation in {'modal', 'network', 'hygiene', 'bind-file', 'fault'}:
-            result = {'modal': adapter.modal, 'network': adapter.network, 'hygiene': adapter.hygiene, 'bind-file': adapter.bind_file, 'fault': adapter.fault}[args.operation](data)
+        if args.operation in {'modal', 'network', 'hygiene', 'bind-file', 'fault', 'complete-recording'}:
+            result = {'modal': adapter.modal, 'network': adapter.network, 'hygiene': adapter.hygiene, 'bind-file': adapter.bind_file,
+                'fault': adapter.fault, 'complete-recording': adapter.complete_recording}[args.operation](data)
         else:
             result = {'record': adapter.record, 'restart': adapter.restart, 'purge': adapter.purge}[args.operation]()
         # Hygiene inputs include raw nonces/identities, but results are already
         # minimized by OperatorRun. Never print the input or private config.
         print(json.dumps(result))
+    except CompletionRefused as exc:
+        print(json.dumps(failure_envelope(exc)))
+        return 1
     except InstallRefused as exc:
         print(json.dumps({'state': 'refused', 'reason': exc.reason, 'retryable': False}))
         return 1
