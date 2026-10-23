@@ -82,7 +82,24 @@ Reproduce Phase-2 vectors with
 
 `StagePermit` binds site/owner/channel/source/job/revision, checkpoint, stage,
 policy version, dependency hash, consumer and `[issued_at_ms,start_before_ms)`;
-window is >0 and ≤1000ms with **no clock-skew grace**. Check+consume is one SQL
+window is >0 and ≤`RUNNER_PERMIT_TTL_MS` (30,000ms) for scope/text-rerank;
+generation/delivery/view retain `OPERATION_PERMIT_TTL_MS` (1,000ms). All readers
+validate these stage-specific ceilings. The bridge clamps grants to the signed
+job and checkpoint deadlines. A 12s pump work budget plus 1s successor delay
+allows a busy 13s interval; 30s covers two intervals plus 4s margin. c26 native
+issuance took 2.625s, but no decision reached the backend in its 1s validity
+window (c25 consumption followed issuance by 442ms). This bounds the in-flight native
+authorization decision; every following stage, delivery and view still gates live.
+
+The backend keeps one checkpoint pending for `CHECKPOINT_WAIT_MS` (65,000ms:
+a minute watchdog plus 5s margin), bounded by the original job deadline/retention.
+The current fenced waiter renews its 30s SQL lease before expiry; no dead lease
+is revived. The pump normally chains with a 1s idle delay and 12s work budget on
+ai_chat; minute scheduler ticks recover it. A received expired permit triggers
+at most one new checkpoint/native authorization, never a local extension. Denial
+retains its native refusal code. Bounded future native issuance (≤1,000ms) can
+enter the ledger, but the runner waits for issued_at: **no clock-skew grace at
+consumption** and no extension after expiry. Check+consume is one SQL
 CAS under current job fence; unavailable/stale state denies. Pre-start revoke
 forces later gates to deny; an operation already started under a valid permit
 may finish. This is not an exactly-once GPU or instantaneous cancellation claim.
