@@ -326,6 +326,50 @@ def test_recording_handshake_failure_restores_signed_arm(setup, monkeypatch):
     assert any(r['event'] == 'recording-restored' and r['action_id'] == approval.item['action']['action_id'] for r in setup.gateway.journal.read())
 
 
+def test_record_budget_derives_from_job_deadline_permits_margin_and_signed_expiry(setup, monkeypatch):
+    import tools.acceptance_v2.deploy.adapters as module
+    now = now_ms()
+    monkeypatch.setattr(module, 'now_ms', lambda: now)
+    setup.run.expires_at_ms = now + 900_000
+    adapter = module.DeploymentAdapters(setup.run, {'binding': B, 'run_id': RUN,
+        'audit_directory': str(setup.dirs['journal']), 'record_job_deadline_ms': now + 120_000}, 'unused')
+    action = {'expires_at_ms': now + 900_000}
+    assert adapter.record_timeout(action) == 246  # 120 + 30 + 30 + 1 + 65
+    assert adapter.record_timeout(action, timeout=90) == 246
+    adapter.config['record_job_deadline_ms'] -= 20_000
+    assert adapter.record_timeout(action) == 226
+    adapter.config['record_cold_start_budget_ms'] = 600_000
+    assert adapter.record_timeout(action) == 826
+    assert adapter.record_timeout({'expires_at_ms': now + 99_000}) == 99
+    setup.run.expires_at_ms = now + 50_000
+    assert adapter.record_timeout(action) == 50
+
+
+def test_record_legitimate_115_second_progress_is_not_cut_off_at_90(setup, monkeypatch):
+    import tools.acceptance_v2.deploy.adapters as module
+    now = now_ms()
+    setup.run.expires_at_ms = now + 600_000
+    approval = setup.approve('modal_execution', expires_at_ms=setup.run.expires_at_ms)
+    config = {'binding': B, 'run_id': RUN, 'public_key_file': setup.public_file, 'audit_directory': str(setup.dirs['journal']),
+        'state_directory': str(setup.dirs['state']), 'gateway_configuration': setup.config_file,
+        'record_job_deadline_ms': now + 120_000}
+    adapter = module.DeploymentAdapters(setup.run, config, str(setup.root / 'approval-modal_execution.json'))
+    elapsed, released = [0], []
+    monkeypatch.setattr(module.time, 'monotonic', lambda: elapsed[0])
+    monkeypatch.setattr(module, 'now_ms', lambda: now + int(elapsed[0] * 1000))
+    def sleep(seconds):
+        elapsed[0] += seconds
+        if elapsed[0] == 115:
+            setup.gateway.journal.append({'event': 'transport-completed', 'run_id': RUN, 'binding': B,
+                'action_id': approval.item['action']['action_id'], 'request_id': 'request-a', 'http_request_id': 'http-a',
+                'execution_id': 'execution-a', 'started_at_ms': now, 'completed_at_ms': now + 115_000})
+    monkeypatch.setattr(module.time, 'sleep', sleep)
+    monkeypatch.setattr(adapter, 'bench', lambda: SimpleNamespace(call=lambda *a, **kw: released.append(a)))
+    assert adapter.record()['execution_id'] == 'execution-a'
+    assert elapsed[0] == 115 and released == [('release_recording',)]
+    assert not list(setup.dirs['actions'].iterdir())
+
+
 def test_bounded_operator_commands_kill_oversized_and_timed_out_sources():
     import sys
 

@@ -4,13 +4,14 @@ from __future__ import annotations
 import logging
 from datetime import timedelta
 
-from sqlalchemy import select, text, update
+from sqlalchemy import and_, exists, or_, select, text, update
 
 from contracts.assistant_v2.models import PERMIT_CLOCK_SKEW_MS, CheckpointRequest, Decision, ErrorCode, PromptDependency, PromptManifest, StagePermit
-from contracts.assistant_v2.rules import ContractRefusal, dependency_hash, validate_start
-from scr.DB.crud.jobs import RagChatJobRepository, at, binding_fields, bound_job, db_now, millis, stream_record
+from contracts.assistant_v2.rules import ContractRefusal, canonical_json, dependency_hash, sha256, validate_start
+from scr.DB.crud.jobs import RagChatJobRepository, at, binding_fields, bound_job, db_now, millis, record, stream_record
 from scr.DB.models.assistant_v2 import Checkpoint, Permit
 from scr.DB.models.permit_window import validate_permit_schema
+from scr.DB.models.rag_chat_job import RagChatJob
 from scr.shared.assistant_v2 import stable_id
 
 # Minute scheduler watchdog + 5s transport margin; healthy pumps normally
@@ -18,6 +19,7 @@ from scr.shared.assistant_v2 import stable_id
 CHECKPOINT_WAIT_MS = 65_000
 CHECKPOINT_LEASE_SECONDS = 30
 CHECKPOINT_RENEW_BEFORE_SECONDS = 10
+TERMINAL_JOBS = frozenset({'failed', 'unavailable', 'cancelled', 'expired', 'uncertain'})
 
 
 class PolicyVersionMismatch(ContractRefusal):
@@ -53,6 +55,55 @@ class PermitService:
         self.sessions = session_factory
         with self.sessions() as session:
             validate_permit_schema(session.connection())
+
+    @staticmethod
+    def void_terminal(session, job):
+        """Caller holds the job lock, shared with decide/consume. No grant issued.
+
+        Keep consumed permits as historical evidence. Unstarted checkpoints get
+        one immutable, content-free ledger decision in the same transaction.
+        A terminal generation still needs independent drain proof for deletion.
+        """
+        now = db_now(session)
+        expired = job.deadline_at <= now or job.expires_at <= now
+        if job.state not in TERMINAL_JOBS:
+            if not expired or job.state not in {'pending', 'processing', 'waiting', 'generating'}:
+                return []
+            job.state = 'uncertain' if job.generation_started_at else 'expired'
+            job.failure_kind = ErrorCode.DEADLINE_EXCEEDED.value
+            job.lease_fence += 1
+        rows = session.scalars(select(Checkpoint).where(Checkpoint.site == job.v2_site,
+            Checkpoint.job_id == job.wire_job_id, Checkpoint.state.in_(('pending', 'allowed', 'cancelled')),
+            ~exists(select(Permit.permit_id).where(Permit.site == Checkpoint.site,
+                Permit.checkpoint_id == Checkpoint.checkpoint_id, Permit.consumed_at.is_not(None))))
+            .order_by(Checkpoint.checkpoint_id).with_for_update()).all()
+        for cp in rows:
+            cp.state, cp.decided_at, cp.refusal_code = 'voided', now, 'job_terminal'
+            decision = dict(checkpoint_id=cp.checkpoint_id, job_id=cp.job_id, job_fence=cp.job_fence,
+                stage=cp.stage, dependency_hash=cp.dependency_hash, outcome='void', reason='job_terminal',
+                decided_at_ms=millis(now))
+            session.add(record(kind='checkpoint-void', identity=cp.checkpoint_id, site=cp.site,
+                owner=cp.owner_pseudonym, channel=cp.channel_id, ack_json=decision,
+                payload_digest=sha256(canonical_json(decision)), expires_at=now + timedelta(days=30)))
+        session.flush()
+        return rows
+
+    @staticmethod
+    def reconcile_terminal(session, *, site=None, owner=None, channel=None):
+        """Bounded recovery for pre-upgrade rows and a dispatcher lost mid-flight."""
+        now = db_now(session)
+        query = select(RagChatJob).where(RagChatJob.record_kind == 'job',
+            or_(RagChatJob.state.in_(TERMINAL_JOBS), and_(RagChatJob.state.in_(('pending', 'processing', 'waiting', 'generating')),
+                or_(RagChatJob.deadline_at <= now, RagChatJob.expires_at <= now))),
+            exists(select(Checkpoint.checkpoint_id).where(Checkpoint.site == RagChatJob.v2_site,
+                Checkpoint.job_id == RagChatJob.wire_job_id, Checkpoint.state.in_(('pending', 'allowed', 'cancelled')),
+                ~exists(select(Permit.permit_id).where(Permit.site == Checkpoint.site,
+                    Permit.checkpoint_id == Checkpoint.checkpoint_id, Permit.consumed_at.is_not(None))))))
+        for column, value in ((RagChatJob.v2_site, site), (RagChatJob.v2_owner, owner), (RagChatJob.v2_channel, channel)):
+            if value is not None:
+                query = query.where(column == value)
+        for job in session.scalars(query.order_by(RagChatJob.id).with_for_update(skip_locked=True).limit(100)):
+            PermitService.void_terminal(session, job)
 
     def request(self, claim, *, stage, digest, dependencies, policy_version):
         b = claim.envelope.binding
@@ -121,6 +172,7 @@ class PermitService:
             job.state = "failed"
             job.failure_kind = decision.code.value
             job.lease_fence += 1
+            PermitService.void_terminal(session, job)
             return
         p = decision.permit
         if cp.stage == "generation" and job.rag_library_selection_digest != cp.dependency_hash:
@@ -152,7 +204,7 @@ class PermitService:
                 raise ContractRefusal(ErrorCode.UNAVAILABLE)
             if cp.state == "denied":
                 raise ContractRefusal(ErrorCode(cp.refusal_code))
-            if cp.state == "cancelled":
+            if cp.state in {"cancelled", "voided"}:
                 raise ContractRefusal(ErrorCode.STALE_REVISION)
             if cp.deadline_at <= db_now(session):
                 return None
