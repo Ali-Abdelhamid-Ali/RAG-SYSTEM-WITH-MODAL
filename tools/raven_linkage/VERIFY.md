@@ -182,9 +182,9 @@ Using `/Users/ibrahimabosham/Developer/Makka college AI/repo/.venv312/bin/python
   3 xfailed, 1 xpassed, 4 subtests passed. The non-timing failure is
   `test/boundaries/test_tracked_inputs.py::test_no_tracked_file_matches_an_ignore_pattern`:
   `docs/implementation/checkpoint-terminal-void.md` is tracked in base `a03ffac`
-  while `.gitignore:262` ignores it. This is outside WP9's edit scope. The release
-  owner must remove that note from the index (keeping the ignored local file)
-  before merge. This failure is not classified as a flake; the supplied land-fast
-  policy blocks merge. No full-suite rerun was performed.
+  while `.gitignore:262` ignores it. With explicit owner authorization, the note
+  was moved intact to `tools/acceptance_v2/CHECKPOINT-TERMINAL-VOID.md`. The isolated
+  hygiene test now passes. This failure was not classified as a flake; no
+  full-suite rerun was performed, following the supplied land-fast policy.
 - Ruff on both changed Python files: passed; `make lint-ratchet`: 105/105;
   `git diff --check`: passed.
