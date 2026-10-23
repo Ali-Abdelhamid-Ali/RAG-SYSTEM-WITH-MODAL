@@ -217,15 +217,22 @@ class Harness:
             reply = self.transport.send(spec, self.context)
             if allow_denial:
                 return reply
+            if poll and name != 'index' and isinstance(reply.body, dict):
+                state = reply.body.get('state')
+                if state in {'failed', 'refused', 'cancelled', 'expired', 'uncertain', 'terminal_failure'}:
+                    raise Refused('terminal_failure')
+                if state == 'controller_refused':
+                    raise Refused('controller_refused')
             if name == 'index' and isinstance(reply.body, dict):
                 state = reply.body.get('state', '')
                 if isinstance(state, str) and (state == 'refused' or state.startswith('refused-')):
                     reason = reply.body.get('reason', state.removeprefix('refused-'))
                     # Only closed local codes may enter the durable report.
                     raise Refused(reason if reason in INSTALL_REASONS else 'install_refused')
-            if reply.status == 202 and poll:
+            if poll and (reply.status == 202 or reply.body.get('state') == 'not_yet_complete'):
                 if self.clock() >= deadline:
-                    raise Refused("poll_timeout")
+                    reason = 'not_yet_complete_timeout' if name in {'chain', 'native_chain', 'modal_execution', 'card_a'} else 'poll_timeout'
+                    raise Refused(reason)
                 self.sleep(min(self.interval, max(0, deadline - self.clock())))
                 continue
             if reply.status not in (200, 201):
@@ -800,7 +807,8 @@ class Harness:
         except Stop:
             pass
         except TRANSPORT_ERRORS as exc:
-            code = str(exc) if isinstance(exc, Refused) and str(exc) in INSTALL_REASONS else 'missing_or_invalid_evidence'
+            codes = INSTALL_REASONS | {'terminal_failure', 'controller_refused', 'not_yet_complete_timeout'}
+            code = str(exc) if isinstance(exc, Refused) and str(exc) in codes else 'missing_or_invalid_evidence'
             self.journal.check("execution", False, code)
         finally:
             self.flow_mode = "grounded"

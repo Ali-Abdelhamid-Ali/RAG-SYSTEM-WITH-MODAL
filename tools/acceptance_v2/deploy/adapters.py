@@ -3,14 +3,20 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import tempfile
 import time
+from pathlib import Path
 
-from scr.gpu_modal.gateway.acceptance import GatewayAcceptance, Journal, action_name, exclusive_json, now_ms, private_bytes, require
+from scr.gpu_modal.gateway.acceptance import GatewayAcceptance, Journal, action_name, exclusive_json, now_ms, private_bytes, private_directory, require
+from tools.acceptance_v2.deploy.completion import CompletionRefused, WaitBudget
+from tools.acceptance_v2.deploy.controller_runner import launch, record_source
 from tools.acceptance_v2.deploy.controllers import Approval, Bench, FaultController, ProcessController, PurgeController, command
 from tools.acceptance_v2.deploy.flow import verify_window
 from tools.acceptance_v2.deploy.install import REASONS, InstallController, InstallRefused, index_reply
 from tools.acceptance_v2.deploy.kwargs_contract import FORMATS, TransportFailure
 from tools.acceptance_v2.deploy.sources import GatewayNetwork, ModalAdapter, NineComponentSampler
+from tools.acceptance_v2.transport import Live, NativeClient
 from tools.raven_linkage.client import Client, load_token
 
 
@@ -78,6 +84,54 @@ class DeploymentAdapters:
 
     def modal(self, data):
         return ModalAdapter(self.config['modal']).collect(operator=self.operator, approval=self.approval('modal_execution'), **data)
+
+    def complete_recording(self, data):
+        """Post-record handoff. This operation never releases another generation."""
+        approval = self.approval('modal_execution')
+        action = approval.check()
+        budget = WaitBudget(expires_at_ms=min(action['expires_at_ms'], self.operator.expires_at_ms),
+            timeout=self.config.get('completion_timeout_seconds', 120))
+        if budget.remaining() <= 0:
+            raise CompletionRefused('not_yet_complete')
+        transport = Live({'evidence': self.config['evidence_target']}, timeout=min(20, budget.remaining()))
+        context = {'site': self.binding['site'], 'release_commit': self.operator.store.release_commit,
+            'run_id': self.operator.run_id}
+        transport.start_session(context)
+        def window(gateway):
+            approval.check()
+            return {'gateway': gateway, 'started_at_ms': action['starts_at_ms'], 'finished_at_ms': now_ms()}
+        def observe(operation, payload, remaining):
+            # Each prefix has its own authority config/key mount. The joining
+            # process must never acquire both NETWORK and MODAL signing keys.
+            fd, path = tempfile.mkstemp(prefix='.completion-', dir=private_directory(self.config['state_directory']))
+            try:
+                with os.fdopen(fd, 'w') as stream:
+                    json.dump(payload, stream)
+                return launch([*self.config[operation + '_command'], '--input', path], timeout=remaining)
+            finally:
+                Path(path).unlink(missing_ok=True)
+        def read_modal(remaining):
+            transport.timeout = min(20, remaining)
+            return transport.send({'target': 'evidence', 'method': 'GET',
+                'path': '/v2/acceptance/modal_execution',
+                'params': {'run_id': self.operator.run_id, 'request_id': data['request_id']}}, context)
+        native_config = self.config['native']
+        native_client = NativeClient(native_config['origin'], load_token('', native_config['token_file']))
+        def read_native(remaining):
+            reply = native_client.request_reply('GET', '/api/method/raven_chat_bridge.commissioning.acceptance_chain',
+                params={'source_id': self.binding['source_id'], 'source_revision': self.binding['source_revision']},
+                timeout=min(20, remaining))
+            if reply.status != 200 or not isinstance(reply.body.get('message'), dict):
+                raise CompletionRefused('controller_refused', stage='vault')
+            return reply.body['message']
+        return record_source(binding=self.binding, recording=data, budget=budget,
+            expires_at_ms=action['expires_at_ms'],
+            read_backend=lambda remaining: launch(self.config['backend_command'], timeout=min(20, remaining)),
+            collect_network=lambda gateway, remaining: observe('network', {**window(gateway),
+                'approved_url': self.config['modal']['approved_url'],
+                'deployment_id': self.config['modal']['deployment']['deployment_id']}, remaining),
+            collect_modal=lambda gateway, remaining: observe('modal', window(gateway), remaining),
+            read_modal=read_modal, read_native=read_native)
 
     def network(self, data):
         return GatewayNetwork(self.config['gateway_journal']).collect(operator=self.operator,
