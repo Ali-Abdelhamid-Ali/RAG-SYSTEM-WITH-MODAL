@@ -174,7 +174,7 @@
     ],
     "Raven Message": [
       {
-        "name": "message-a",
+        "name": "bd72e74b12f5bed1fba1f07c3cdcf4cb18f40bc0f8f24300602fee9cb4238ac6",
         "channel_id": "dm-a",
         "is_bot_message": 1,
         "bot": "service-bot",
@@ -200,13 +200,13 @@
             "assistant_general_answer_enabled": false
           },
           "answer_mode": "grounded",
-          "card_id": "message-a",
+          "card_id": "bd72e74b12f5bed1fba1f07c3cdcf4cb18f40bc0f8f24300602fee9cb4238ac6",
           "channel_id": "dm-a",
           "text_digest": "71bcac9ecdfe47c03a7cc0d8531b3819d14d4d1a1912dff7607241d5d7e17969"
         }
       },
       {
-        "name": "message-b",
+        "name": "e1e7eb5bf92a6dbc69f006104d7ffe84a1ebdc72c9d76ba5f3bc2bab5ea9595b",
         "channel_id": "dm-b",
         "is_bot_message": 1,
         "bot": "service-bot",
@@ -232,7 +232,7 @@
             "assistant_general_answer_enabled": false
           },
           "answer_mode": "grounded",
-          "card_id": "message-b",
+          "card_id": "e1e7eb5bf92a6dbc69f006104d7ffe84a1ebdc72c9d76ba5f3bc2bab5ea9595b",
           "channel_id": "dm-b",
           "text_digest": "71bcac9ecdfe47c03a7cc0d8531b3819d14d4d1a1912dff7607241d5d7e17969"
         }
@@ -241,13 +241,15 @@
         "name": "source-a",
         "channel_id": "dm-a",
         "is_bot_message": 0,
-        "text": "Synthetic source question"
+        "text": "Synthetic source question",
+        "modified": "2026-10-19 00:00:00.000001"
       },
       {
         "name": "source-b",
         "channel_id": "dm-b",
         "is_bot_message": 0,
-        "text": "Synthetic source question"
+        "text": "Synthetic source question",
+        "modified": "2026-10-19 00:00:00.000002"
       }
     ],
     "Raven Channel Member": [

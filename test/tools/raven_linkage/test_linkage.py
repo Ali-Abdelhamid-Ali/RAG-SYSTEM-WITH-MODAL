@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 from copy import deepcopy
 from pathlib import Path
@@ -12,11 +13,13 @@ import pytest
 
 from tools.raven_linkage.cli import main
 from tools.raven_linkage.client import MAX_BYTES, Client, LinkageError, NoRedirect, RestError, load_token, read_json, resource
-from tools.raven_linkage.core import STATUS_METHOD, apply, collect, is_reference_card, plan, snapshot, verify_config, verify_students
+from tools.raven_linkage.core import STATUS_METHOD, apply, collect, creation_policy, is_reference_card, plan, snapshot, terminal_card_valid, verify_config, verify_students
 from tools.raven_linkage.fixtures import FixtureClient
 
 FIXTURES = Path(__file__).with_name("fixtures")
 BOT = "University Study Assistant"
+CARD_A = 'bd72e74b12f5bed1fba1f07c3cdcf4cb18f40bc0f8f24300602fee9cb4238ac6'
+CARD_B = 'e1e7eb5bf92a6dbc69f006104d7ffe84a1ebdc72c9d76ba5f3bc2bab5ea9595b'
 
 
 @pytest.fixture
@@ -227,7 +230,7 @@ def test_single_owner_member_row_does_not_prove_private_service_bot_dm(api, fiel
 def test_single_owner_member_row_still_requires_service_bot_message(api):
     samples = read_json(FIXTURES / "samples.json")
     samples["students"][0].pop("bot_message")
-    api.documents["Raven Message"] = [row for row in api.documents["Raven Message"] if row["name"] != "message-a"]
+    api.documents["Raven Message"] = [row for row in api.documents["Raven Message"] if row["name"] != CARD_A]
     assert verify_students(api, students(api), samples["students"], api.documents["Raven Bot"][0],
                            samples["student_roles"]) == ["student_1_bot_message_missing"]
 
@@ -286,7 +289,7 @@ def test_explicit_denied_student_silence_is_pending_under_either_current_flag(ap
     samples = read_json(FIXTURES / 'samples.json')
     samples['students'][1].pop('bot_message')
     samples['students'][1]['expect_bot_message'] = False
-    api.documents['Raven Message'] = [row for row in api.documents['Raven Message'] if row['name'] != 'message-b']
+    api.documents['Raven Message'] = [row for row in api.documents['Raven Message'] if row['name'] != CARD_B]
     pending = []
     failures = verify_students(api, students(api), samples['students'], api.documents['Raven Bot'][0], samples['student_roles'],
         generation_enabled=generation_enabled, pending=pending)
@@ -297,7 +300,7 @@ def test_explicit_denied_student_silence_is_pending_under_either_current_flag(ap
 def test_default_still_requires_a_bot_card_when_generation_is_off(api):
     samples = read_json(FIXTURES / 'samples.json')
     samples['students'][1].pop('bot_message')
-    api.documents['Raven Message'] = [row for row in api.documents['Raven Message'] if row['name'] != 'message-b']
+    api.documents['Raven Message'] = [row for row in api.documents['Raven Message'] if row['name'] != CARD_B]
     failures = verify_students(api, students(api), samples['students'], api.documents['Raven Bot'][0], samples['student_roles'],
         generation_enabled=False)
     assert 'student_2_bot_message_missing' in failures
@@ -311,7 +314,7 @@ def test_missing_card_is_pending_and_only_explicit_requirement_fails(api, expect
     sample.pop('expect_bot_message')
     if expectation is not None:
         sample['expect_bot_message'] = expectation
-    api.documents['Raven Message'] = [row for row in api.documents['Raven Message'] if row['name'] != 'message-b']
+    api.documents['Raven Message'] = [row for row in api.documents['Raven Message'] if row['name'] != CARD_B]
     pending = []
     failures = verify_students(api, students(api), samples['students'], api.documents['Raven Bot'][0],
                                samples['student_roles'], pending=pending)
@@ -346,7 +349,7 @@ def test_missing_creation_metadata_fails_with_reason_even_for_fixed_refusal(api,
 @pytest.mark.parametrize('field,value', [
     ('schema_version', True), ('policy_version', 'different'), ('pins', {}),
     ('flags', {'assistant_generation_enabled': 0, 'assistant_general_answer_enabled': False}),
-    ('card_id', 'message-b'), ('channel_id', 'dm-b'), ('text_digest', '0' * 64),
+    ('card_id', CARD_B), ('channel_id', 'dm-b'), ('text_digest', '0' * 64),
     ('answer_mode', 'unknown'),
 ])
 def test_tampered_creation_metadata_fails_closed(api, field, value):
@@ -510,7 +513,7 @@ def test_verify_cli_reports_pending_separately_and_required_card_failure(api, mo
     samples = read_json(FIXTURES / 'samples.json')
     samples['students'][1].pop('bot_message')
     samples['students'][1]['expect_bot_message'] = required
-    api.documents['Raven Message'] = [row for row in api.documents['Raven Message'] if row['name'] != 'message-b']
+    api.documents['Raven Message'] = [row for row in api.documents['Raven Message'] if row['name'] != CARD_B]
     clients = iter([api, *students(api)])
     monkeypatch.setattr('tools.raven_linkage.cli.Client', lambda *_: next(clients))
     monkeypatch.setattr('tools.raven_linkage.cli.load_token', lambda *_: 'synthetic:token')
@@ -708,7 +711,7 @@ def test_direct_plan_script_dry_run_without_pythonpath(tmp_path):
 
 def question_card(api, owner='a', *, status='ready', mode='general'):
     """Render the native publisher's terminal shape with synthetic evidence."""
-    row = next(row for row in api.documents['Raven Message'] if row['name'] == 'message-' + owner)
+    row = next(row for row in api.documents['Raven Message'] if row['channel_id'] == 'dm-' + owner and row.get('is_bot_message') == 1)
     source = next(row for row in api.documents['Raven Message'] if row['name'] == 'source-' + owner)
     source['modified'] = '2026-10-19 00:00:00.000001'
     card = {'type': 'assistant_question_reference', 'job_id': 'b71c1d10-0000-4000-8000-000000000001',
@@ -752,7 +755,7 @@ def test_signed_refusal_is_valid_independent_of_generation_flag(api, mode, gener
     ('answer_id', None), ('answer_id', 'plaintext'), ('job_id', 'not-a-uuid'),
     ('source_revision', True), ('source_revision', 0), ('source_revision', 1792368000000002),
     ('sequence', True), ('sequence', 0), ('source_id', 'source-b'),
-    ('channel_id', 'dm-b'), ('card_id', 'message-b'), ('extra', 'private answer'),
+    ('channel_id', 'dm-b'), ('card_id', CARD_B), ('extra', 'private answer'),
 ])
 def test_general_card_invalid_shape_or_source_binding_is_refused(api, field, value):
     row, card = question_card(api)
@@ -797,3 +800,168 @@ def test_refusal_requires_terminal_creation_mode(api):
     row, _ = question_card(api, 'b', status='refused', mode='grounded')
     row['assistant_creation_metadata']['answer_mode'] = 'grounded'
     assert 'student_2_plaintext_or_invalid_reference_card' in verify_pair(api)
+
+
+@pytest.fixture
+def production_card():
+    return read_json(FIXTURES / 'commission29-reference.json')
+
+
+def test_commission29_digest_proves_reference_text_and_duplicate_content_is_safe(production_card):
+    message = production_card['message']
+    metadata, reason = creation_policy(message)
+    assert reason is None
+    assert hashlib.sha256(message['text'].encode()).hexdigest() == metadata['text_digest']
+    assert set(json.loads(message['text'])) == {'type', 'answer_id', 'job_id', 'status'}
+    # The original is_reference_card guard unconditionally rejected this field.
+    assert message['content'] == message['text']
+    assert any(message.get(key) for key in ('file', 'content', 'image', 'link_preview'))
+    assert is_reference_card(message)
+    assert terminal_card_valid(message, metadata, production_card['source'])
+
+
+def install_production_card(api, evidence):
+    """Keep fixture identities synthetic; use the preserved card/binding bytes."""
+    message, source = evidence['message'], evidence['source']
+    api.documents['Raven Message'][:1] = [message]
+    api.documents['Raven Message'][2] = source
+    for rows in api.documents.values():
+        for row in rows:
+            for key in ('channel_id', 'name'):
+                if row.get(key) == 'dm-a':
+                    row[key] = message['channel_id']
+    samples = read_json(FIXTURES / 'samples.json')
+    samples['students'][0].update(channel=message['channel_id'], message=source['name'], bot_message=message['name'])
+    clients = students(api)
+    clients[0].channel = message['channel_id']
+    return samples, clients
+
+
+def test_commission29_reference_passes_student_verification_with_current_flags_off(api, production_card):
+    samples, clients = install_production_card(api, production_card)
+    assert verify_students(api, clients, samples['students'], api.documents['Raven Bot'][0],
+                           samples['student_roles'], generation_enabled=False) == []
+    assert api.writes == []
+
+
+@pytest.mark.parametrize('field,value', [
+    ('content', 'SYNTHETIC PRIVATE ANSWER'), ('content', {'answer': 'private'}),
+    ('file', '/private/files/answer.txt'), ('image', 'private'), ('link_preview', 'private'),
+])
+def test_production_reference_still_refuses_other_payloads(production_card, field, value):
+    production_card['message'][field] = value
+    message = production_card['message']
+    assert not is_reference_card(message)
+    assert not terminal_card_valid(message, message['assistant_creation_metadata'], production_card['source'])
+
+
+@pytest.mark.parametrize('field', ['text', 'answer', 'answer_text', 'source_name', 'sources', 'citations'])
+def test_even_rehashed_reference_with_answer_or_source_names_is_refused(production_card, field):
+    message = production_card['message']
+    card = json.loads(message['text'])
+    card[field] = 'SYNTHETIC PRIVATE ANSWER OR SOURCE'
+    update_card(message, card)
+    message['content'] = message['text']
+    metadata, reason = creation_policy(message)
+    assert reason is None
+    assert not terminal_card_valid(message, metadata, production_card['source'])
+
+
+@pytest.mark.parametrize('content', [None, '', 'duplicate'])
+@pytest.mark.parametrize('mode,status', [('grounded', 'ready'), ('general', 'ready'),
+                                       ('grounded', 'refused'), ('general', 'refused'), ('refusal', 'refused')])
+def test_native_question_modes_accept_only_exact_duplicate_content(api, content, mode, status):
+    message, _ = question_card(api, mode=mode, status=status)
+    message['content'] = message['text'] if content == 'duplicate' else content
+    assert verify_pair(api) == []
+
+
+@pytest.mark.parametrize('change', ['revision', 'channel', 'bot', 'job', 'missing_source'])
+def test_compact_grounded_reference_requires_current_source_binding(production_card, change):
+    message, source = production_card['message'], production_card['source']
+    if change == 'revision':
+        source['modified'] = '2026-10-23 07:37:05.128306'
+    elif change == 'channel':
+        source['channel_id'] = 'foreign-channel'
+    elif change == 'bot':
+        source['is_bot_message'] = 1
+    elif change == 'job':
+        card = json.loads(message['text'])
+        card['job_id'] = 'b71c1d10-0000-4000-8000-000000000001'
+        update_card(message, card)
+        message['content'] = message['text']
+    else:
+        source = None
+    assert not terminal_card_valid(message, message['assistant_creation_metadata'], source)
+
+
+def sealed_production_snapshot(evidence):
+    """Synthetic HMAC envelope over preserved public metadata; no live key."""
+    projection = evidence['message']['assistant_creation_metadata']
+    value = {'algorithm': 'hmac-sha256', 'key_id': 'test-metadata-v1', 'snapshot': {
+        'site': evidence['binding']['site'], 'binding': deepcopy(evidence['binding']),
+        'projection': deepcopy(projection), 'authorization_mode': 'fresh_reads',
+        'deployment': evidence['deployment'], 'created_at_ms': 1792733844970, 'provenance_status': 'proven',
+        **{key: projection[key] for key in ('card_id', 'channel_id', 'text_digest')},
+    }}
+    keys = {'test-metadata-v1': bytes(range(32))}  # Public, test-only key.
+    canonical = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
+    value['signature'] = hmac.new(keys[value['key_id']], b'assistant-card-creation-v1\x00' + canonical.encode(),
+                                  hashlib.sha256).hexdigest()
+    return value, keys
+
+
+@pytest.mark.parametrize('with_key', [True, False])
+def test_optional_private_snapshot_uses_native_hmac_scheme(production_card, with_key):
+    sealed, keys = sealed_production_snapshot(production_card)
+    metadata, reason = creation_policy(production_card['message'], sealed_metadata=json.dumps(sealed),
+        metadata_keys=keys if with_key else None, source=production_card['source'])
+    assert reason is None
+    assert metadata == production_card['message']['assistant_creation_metadata']
+
+
+@pytest.mark.parametrize('change', ['missing', 'signature', 'key_id', 'algorithm', 'mode', 'flags',
+    'source', 'revision', 'timestamp', 'legacy', 'projection_missing', 'site', 'job'])
+def test_invalid_or_unsigned_private_snapshot_fails_closed(production_card, change):
+    sealed, keys = sealed_production_snapshot(production_card)
+    if change == 'missing': sealed = None
+    elif change == 'signature': sealed['signature'] = '0' * 64
+    elif change == 'key_id': sealed['key_id'] = 'unknown'
+    elif change == 'algorithm': sealed['algorithm'] = 'sha256'
+    elif change == 'mode': sealed['snapshot']['projection']['answer_mode'] = 'general'
+    elif change == 'flags': sealed['snapshot']['projection']['flags']['assistant_generation_enabled'] = False
+    elif change == 'source': sealed['snapshot']['binding']['source_id'] = 'foreign-source'
+    elif change == 'revision': sealed['snapshot']['binding']['source_revision'] += 1
+    elif change == 'timestamp': sealed['snapshot']['created_at_ms'] = True
+    elif change == 'legacy': sealed['snapshot']['provenance_status'] = 'legacy_unprovenanced'
+    elif change == 'projection_missing': del sealed['snapshot']['projection']
+    elif change == 'site': sealed['snapshot']['binding']['site'] = 'foreign.invalid'
+    elif change == 'job': sealed['snapshot']['binding']['job_id'] = 'b71c1d10-0000-4000-8000-000000000001'
+    metadata, reason = creation_policy(production_card['message'], sealed_metadata=sealed,
+                                      metadata_keys=keys, source=production_card['source'])
+    assert metadata is None and reason == 'card_creation_metadata_invalid'
+
+
+@pytest.mark.parametrize('field,value', [('created_at_ms', True), ('created_at_ms', 0),
+    ('provenance_status', 'legacy_unprovenanced'), ('authorization_mode', 'cached')])
+def test_snapshot_structure_remains_required_without_operator_key(production_card, field, value):
+    sealed, _ = sealed_production_snapshot(production_card)
+    sealed['snapshot'][field] = value
+    assert creation_policy(production_card['message'], sealed_metadata=sealed,
+        source=production_card['source']) == (None, 'card_creation_metadata_invalid')
+
+
+def test_operator_keys_require_snapshot_and_verify_students_checks_hmac(api, production_card):
+    samples, clients = install_production_card(api, production_card)
+    sealed, keys = sealed_production_snapshot(production_card)
+    args = (api, clients, samples['students'], api.documents['Raven Bot'][0], samples['student_roles'])
+    snapshots = {production_card['message']['name']: sealed}
+    # Student B also needs a private snapshot when keys are explicitly supplied.
+    assert 'student_1_card_creation_metadata_invalid' not in verify_students(*args,
+        creation_snapshots=snapshots, metadata_keys=keys)
+    assert 'student_2_card_creation_metadata_invalid' in verify_students(*args,
+        creation_snapshots=snapshots, metadata_keys=keys)
+    sealed['signature'] = '0' * 64
+    failures = verify_students(*args, creation_snapshots=snapshots, metadata_keys=keys)
+    assert 'student_1_card_creation_metadata_invalid' in failures
+    assert 'student_1_plaintext_or_invalid_reference_card' in failures

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import re
 from dataclasses import dataclass, field
@@ -220,7 +221,10 @@ QUESTION_KEYS = {'type', 'job_id', 'channel_id', 'source_id', 'source_revision',
 
 def is_reference_card(message: dict) -> bool:
     """Recognize only native terminal reference shapes; no arbitrary payloads."""
-    if any(message.get(key) for key in ("file", "content", "image", "link_preview")):
+    # Raven may expose the stored text again as content. Only an exact copy of
+    # the independently allowlisted reference is safe, never arbitrary content.
+    if (message.get('content') not in (None, '', message.get('text'))
+            or any(message.get(key) for key in ("file", "image", "link_preview"))):
         return False
     try:
         card = json.loads(message.get("text", ""))
@@ -240,10 +244,18 @@ def is_reference_card(message: dict) -> bool:
                 or (general and card['warning'] != GENERAL_WARNING)):
             return False
         if card['status'] == 'ready':
-            return general and str(UUID(card['answer_id'])) == card['answer_id']
+            return card['answer_mode'] in ('grounded', 'general') and str(UUID(card['answer_id'])) == card['answer_id']
         return card['status'] == 'refused' and card['answer_id'] is None
     except (TypeError, ValueError, AttributeError, KeyError):
         return False
+
+
+def source_revision(source: dict) -> int:
+    modified = datetime.fromisoformat(source['modified'].replace('Z', '+00:00'))
+    if modified.tzinfo is None:
+        modified = modified.replace(tzinfo=UTC)
+    delta = modified.astimezone(UTC) - datetime(1970, 1, 1, tzinfo=UTC)
+    return max(1, (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds)
 
 
 def terminal_card_valid(message: dict, metadata: dict | None, source: dict | None) -> bool:
@@ -258,19 +270,24 @@ def terminal_card_valid(message: dict, metadata: dict | None, source: dict | Non
     if not is_reference_card(message):
         return False
     card = json.loads(message['text'])
+    if (source is None or source.get('channel_id') != message.get('channel_id')
+            or source.get('is_bot_message') != 0):
+        return False
+    try:
+        revision = source_revision(source)
+        if card['type'] == 'assistant_answer_reference':
+            # ui_actions.publish uses storage.identity('card', job, revision).
+            # This also binds the compact rendering to the current question.
+            identity = json.dumps(('card', card['job_id'], revision), ensure_ascii=False, separators=(',', ':'))
+            if message.get('name') != hashlib.sha256(identity.encode()).hexdigest():
+                return False
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return False
     if card['type'] == 'assistant_question_reference':
         if (source is None or source.get('name') != card['source_id']
                 or source.get('channel_id') != card['channel_id'] or source.get('is_bot_message') != 0):
             return False
-        try:
-            modified = datetime.fromisoformat(source['modified'].replace('Z', '+00:00'))
-            if modified.tzinfo is None:
-                modified = modified.replace(tzinfo=UTC)
-            delta = modified.astimezone(UTC) - datetime(1970, 1, 1, tzinfo=UTC)
-            revision = max(1, (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds)
-            if card['source_revision'] != revision:
-                return False
-        except (KeyError, ValueError, TypeError, AttributeError):
+        if card['source_revision'] != revision:
             return False
     if card['status'] == 'refused':
         # Native not_authorized refusals may occur while generation is enabled.
@@ -282,11 +299,51 @@ def terminal_card_valid(message: dict, metadata: dict | None, source: dict | Non
             and (mode != 'general' or metadata['flags']['assistant_general_answer_enabled'] is True))
 
 
-def creation_policy(message: dict) -> tuple[dict | None, str | None]:
+def verify_creation_snapshot(message, metadata, sealed, keys, source):
+    """Optional private ledger evidence; keys are dedicated metadata key bytes."""
+    value = json.loads(sealed) if isinstance(sealed, str) else sealed
+    if (not isinstance(value, dict) or set(value) != {'algorithm', 'key_id', 'snapshot', 'signature'}
+            or value['algorithm'] != 'hmac-sha256'
+            or not isinstance(value['key_id'], str) or not value['key_id']
+            or not isinstance(value['signature'], str) or not re.fullmatch('[0-9a-f]{64}', value['signature'])):
+        raise ValueError
+    if keys is not None:
+        key = keys[value['key_id']]
+        if not isinstance(key, bytes) or len(key) != 32:
+            raise ValueError
+        signed = {name: value[name] for name in ('algorithm', 'key_id', 'snapshot')}
+        canonical = json.dumps(signed, sort_keys=True, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+        expected = hmac.new(key, b'assistant-card-creation-v1\x00' + canonical.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, value['signature']):
+            raise ValueError
+    saved = value['snapshot']
+    if (not isinstance(saved, dict) or set(saved) != {'site', 'binding', 'projection', 'authorization_mode',
+            'deployment', 'created_at_ms', 'provenance_status', 'card_id', 'channel_id', 'text_digest'}
+            or saved['projection'] != metadata or saved['provenance_status'] != 'proven'
+            or saved['authorization_mode'] not in ('fresh_reads', 'policy_locks')
+            or type(saved['created_at_ms']) is not int or saved['created_at_ms'] <= 0
+            or not isinstance(saved['deployment'], dict) or not saved['deployment']
+            or any(saved[name] != metadata[name] for name in ('card_id', 'channel_id', 'text_digest'))):
+        raise ValueError
+    binding = saved['binding']
+    if (not isinstance(binding, dict) or set(binding) != {'site', 'owner_pseudonym', 'channel_id',
+            'source_id', 'source_revision', 'job_id'}
+            or not isinstance(saved['site'], str) or not saved['site'] or binding['site'] != saved['site']
+            or binding['channel_id'] != message['channel_id']
+            or not isinstance(binding['owner_pseudonym'], str) or not re.fullmatch('[0-9a-f]{64}', binding['owner_pseudonym'])
+            or source is None or binding['source_id'] != source['name']
+            or type(binding['source_revision']) is not int or binding['source_revision'] != source_revision(source)
+            or str(UUID(binding['job_id'])) != binding['job_id']
+            or (message['text'] != 'المساعد غير متاح حاليًا'
+                and binding['job_id'] != json.loads(message['text'])['job_id'])):
+        raise ValueError
+
+
+def creation_policy(message: dict, *, sealed_metadata=None, metadata_keys=None, source=None) -> tuple[dict | None, str | None]:
     """Read native creation evidence, never sample-supplied or current flags.
 
-    This is an integrity/binding check of an authenticated native projection,
-    not a signature verifier or a replacement for live Vault authorization.
+    Native GET already verifies the private signed ledger. Operators with its
+    snapshot and dedicated keys can additionally verify the HMAC locally.
     """
     metadata = message.get('assistant_creation_metadata')
     if metadata in (None, ''):
@@ -318,13 +375,16 @@ def creation_policy(message: dict) -> tuple[dict | None, str | None]:
                 or metadata['card_id'] != message['name'] or metadata['channel_id'] != message['channel_id']
                 or metadata['text_digest'] != hashlib.sha256(message['text'].encode()).hexdigest()):
             raise ValueError
+        if sealed_metadata is not None or metadata_keys is not None:
+            verify_creation_snapshot(message, metadata, sealed_metadata, metadata_keys, source)
         return metadata, None
     except (ValueError, TypeError, KeyError, AttributeError):
         return None, 'card_creation_metadata_invalid'
 
 
 def verify_students(admin, students: list, samples: list[dict], bot: dict, allowed_roles: list[str], *,
-                    generation_enabled=True, pending: list[str] | None = None) -> list[str]:
+                    generation_enabled=True, pending: list[str] | None = None,
+                    creation_snapshots: dict | None = None, metadata_keys: dict | None = None) -> list[str]:
     # Retain the keyword for callers; present-day flags never classify old cards.
     del generation_enabled
     if len(students) != 2 or len(samples) != 2 or not allowed_roles or len({s.get("user") for s in samples}) != 2 or len({s.get("channel") for s in samples}) != 2:
@@ -405,7 +465,8 @@ def verify_students(admin, students: list, samples: list[dict], bot: dict, allow
             if own_message is None:
                 failures.append(label + '_source_message_sample_required')
             message = api.get("Raven Message", latest[0]["name"])
-            metadata, reason = creation_policy(message)
+            metadata, reason = creation_policy(message, source=own_message, metadata_keys=metadata_keys,
+                sealed_metadata=(creation_snapshots or {}).get(message.get('name')))
             if reason:
                 failures.append(label + '_' + reason)
             if (message.get("bot") != bot["raven_user"] or message.get("is_bot_message") != 1

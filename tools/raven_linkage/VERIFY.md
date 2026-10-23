@@ -30,8 +30,11 @@ mode `refusal` and a null answer ID; generation may be ON or OFF. The card
 retains the attempted grounded/general mode while its metadata records refusal.
 A general refusal retains the same fixed general warning. Intermediate states
 and arbitrary JSON statuses are not successful terminal observations. Attachments
-and arbitrary content still fail. Changing today's flags cannot invalidate a
-historical refusal or authorize a previously invalid card.
+and arbitrary content still fail. Raven may expose `content` as an exact copy of
+the allowlisted `text` reference; that duplicate is permitted for all terminal
+modes. A duplicate plaintext answer still fails the reference-key allowlist.
+Grounded-ready question references are also valid with matching creation mode. Changing today's flags cannot invalidate a historical
+refusal or authorize a previously invalid card.
 
 The native metadata field is an object or JSON object string with exactly:
 `schema_version` (integer 1), `policy_version`, `pins` (the complete assistant-v2
@@ -50,10 +53,12 @@ IDs must match the owner-read message. Source ID/channel must match the sampled
 owner-read student message; its native `modified` timestamp must match the
 microsecond revision in the card. Revisions and sequences must be positive
 integers (booleans fail). This rejects unrelated or edited-source observations.
-The deployed four-key grounded card and fixed legacy unavailable text carry
-no explicit source fields; their source/job binding remains protected by the
-native signed ledger, and the sampled source remains a required positive control.
-No new signature keys or private ledger access are needed by the local tool.
+The deployed four-key grounded card carries no explicit source fields. Its
+message name must equal the native deterministic card ID: SHA256 of compact
+UTF-8 JSON `["card", job_id, source_revision]`, using the sampled source modified
+time in microseconds. An edited revision, different job, foreign channel or
+bot source fails. The fixed unavailable text retains its existing signed-ledger
+binding and source positive control. No new keys or ledger access are required.
 
 The bridge persists the native projection together with an immutable HMAC-signed
 snapshot in its private Inbox ledger. The signature binds the site, job/source
@@ -63,11 +68,12 @@ for that rendering; earlier snapshots are never rewritten. Ready snapshots use
 the validated Vault manifest pins, including the general template pair. Native
 document reads verify the signature and projection before existing Raven ACLs
 can allow access; this adds no operator DM membership or answer access. The
-nine-field projection contains no answer, prompt, question or private source text.
+eight-field projection contains no answer, prompt, question or private source text.
 Operators can read the same verified object through the existing System Manager
 `commissioning.acceptance_chain` response, without reading or joining student DMs.
-The verifier's digest check alone is not a signature verifier or deployment
-attestation. Live Vault scope/hash/pin/revocation checks remain independent.
+Without private ledger evidence, the local digest check relies on the
+authenticated native GET, which verifies the HMAC before allowing the read.
+It is not an independent signature verification or deployment attestation. Live Vault scope/hash/pin/revocation checks remain independent.
 Generation switches stop new generation permits; an already-permitted result
 may still be delivered after a switch is turned off. Its card records the actual
 creation-time flags. Use fresh scenarios with the required flags on for acceptance;
@@ -115,3 +121,70 @@ The deployment/migration prerequisites above describe the existing signed native
 metadata mechanism, not an additional deployment introduced by this correction.
 Fresh-only acceptance policy remains unchanged; this verifier does not introduce
 a timestamp cutoff or make historical/unprovenanced cards acceptance evidence.
+
+
+Commissioning 29 production-shape correction (local verifier only)
+
+`fixtures/commission29-reference.json` preserves the eight-field creation
+projection, binding and deployment from the private `synthetic-native-chain.json`.
+It contains no question, answer or source labels. The compact four-key text was
+rehydrated from `ui_actions.publish`; its exact bytes match the preserved digest
+`39970423871c5e7c4a6e02878dbda0a95ea64007aeac2ed597fb95bfeb82eb2c`.
+The native Vault diagnostic separately recorded `metadata_signature_verified=true`
+and the receipt `reference_only=true`. Ready/grounded naming and metadata keys
+already match the verifier; there is no evidence of a mode or HMAC scheme mismatch.
+
+Evidence limit: the preserved owner GET body and private HMAC envelope are absent;
+`wp9-native-card-shape-diagnosis.json` reports `already_cleaned=true`. The fixture's
+`content=text` models Raven's duplicate field; it is not an observed field from
+that deleted card. On this projection the original rejecting predicate is
+`any(message.get(key) for key in ("file", "content", "image", "link_preview"))`
+in `is_reference_card`, propagated through `not terminal_card_valid(...)` in
+`verify_students` (original line 413). It rejects any nonempty `content`, including
+a byte-identical reference. Without `content` the digest-proven rendering passes
+the old shape check. Therefore the duplicate-content explanation is reproducible
+but remains an inference about the original owner GET; this patch does not claim
+an independently observed production re-verification or READY.
+
+Operators who have private signed snapshots may call
+`verify_students(..., creation_snapshots={card_id: sealed_envelope},
+metadata_keys={key_id: decoded_32_byte_key})`. These are trusted operator inputs,
+never student samples or fields supplied by the model. The existing CLI keeps
+using the native verified projection. `creation_policy` accepts the corresponding
+`sealed_metadata`, `metadata_keys` and owner-read `source` keyword arguments for
+single-card checks. HMAC-SHA256 covers the canonical sorted compact UTF-8 JSON
+`{algorithm,key_id,snapshot}`, prefixed by `assistant-card-creation-v1\x00`,
+matching `ui_actions._seal`; comparison is constant-time. Keys are purpose-specific
+metadata keys, with historical key IDs supported. Never print or persist key bytes.
+Providing keys requires a snapshot for every observed card; missing envelopes,
+unknown keys, wrong signatures, unprovenanced snapshots and binding mismatches
+fail closed. Without keys an optional envelope still requires the native exact
+structure, provenance, positive integer creation timestamp, projection/digest and
+source/revision/job/site/channel binding; this is not cryptographic attestation.
+Unsigned native cards (missing/legacy/invalid creation projection) still fail.
+Fresh-only selection and the operator's native-clock cutoff remain unchanged.
+
+Deployment: bridge changed: **no**; Press redeploy required: **no**;
+RAG roll required: **no**; operator image rebuild: **yes**. The preserved
+`prepare-runtime-remote.py` builds the operator image with
+`COPY --chown=10001:10001 source/ /operator/src/`; that source includes
+`tools/raven_linkage`. `tools/acceptance_v2/deploy/{adapters,runtime}.py` also
+imports the linkage client. Refresh the reviewed operator checkout/native
+operator relay using this core; no serving image or production configuration
+was changed by this work package.
+
+WP9 local verification (2026-10-23)
+
+Using `/Users/ibrahimabosham/Developer/Makka college AI/repo/.venv312/bin/python`:
+- Targeted production/HMAC/mode regressions: 57 passed, 191 deselected.
+- `-m pytest test/tools/raven_linkage -q`: 248 passed.
+- `-m pytest -q` (one complete run): 6946 passed, 1 failed, 282 skipped,
+  3 xfailed, 1 xpassed, 4 subtests passed. The non-timing failure is
+  `test/boundaries/test_tracked_inputs.py::test_no_tracked_file_matches_an_ignore_pattern`:
+  `docs/implementation/checkpoint-terminal-void.md` is tracked in base `a03ffac`
+  while `.gitignore:262` ignores it. With explicit owner authorization, the note
+  was moved intact to `tools/acceptance_v2/CHECKPOINT-TERMINAL-VOID.md`. The isolated
+  hygiene test now passes. This failure was not classified as a flake; no
+  full-suite rerun was performed, following the supplied land-fast policy.
+- Ruff on both changed Python files: passed; `make lint-ratchet`: 105/105;
+  `git diff --check`: passed.
