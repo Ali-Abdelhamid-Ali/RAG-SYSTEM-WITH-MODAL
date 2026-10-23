@@ -1,0 +1,965 @@
+{
+  "collected_at_utc": "2026-10-23T03:42:47.162003+00:00",
+  "production_mutations": 0,
+  "university_db_queries": 0,
+  "modal_requests": 0,
+  "bench": "bench-0004-000052-erp",
+  "job_id": "d9e23fd1-e1d6-5848-8584-e27dbd8bd3d5",
+  "worker": {
+    "worker_log_sha256": "54615a10986843a92ccbdf8b725f47cd94c7f49705523ca528d17eb75ea52188",
+    "window_jobs": [
+      {
+        "at_utc": "2026-10-23T03:03:50.427Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.252524s"
+      },
+      {
+        "at_utc": "2026-10-23T03:03:50.452Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:03:52.775Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.311698s"
+      },
+      {
+        "at_utc": "2026-10-23T03:03:52.805Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:03:55.094Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.273778s"
+      },
+      {
+        "at_utc": "2026-10-23T03:03:55.119Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:03:58.348Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:03.216456s"
+      },
+      {
+        "at_utc": "2026-10-23T03:03:58.371Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:03.204Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:04.818803s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:03.272Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:07.712Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:04.406092s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:07.751Z",
+        "method": "raven_chat_bridge.vault.expire",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:09.113Z",
+        "method": "raven_chat_bridge.vault.expire",
+        "phase": "end",
+        "duration": "0:00:01.337080s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:09.134Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:11.381Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.229781s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:11.406Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:13.657Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.238443s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:13.677Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:15.974Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.284358s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:16.000Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:18.282Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.266565s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:18.311Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:20.668Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.343038s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:20.689Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:22.833Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.133626s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:22.853Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:25.074Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.209881s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:25.093Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:27.392Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.287995s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:27.413Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:29.630Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.204387s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:29.654Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:31.833Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.166054s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:31.856Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:34.462Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.594414s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:34.481Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:37.035Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.541293s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:37.060Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:39.278Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.206656s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:39.304Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:41.583Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.263335s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:41.610Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:43.864Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.238971s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:43.885Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:46.073Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.176111s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:46.093Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:48.278Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.173985s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:48.297Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:50.495Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.184568s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:50.519Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:52.662Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.130702s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:52.690Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:54.935Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.231851s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:54.959Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:57.117Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.146546s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:57.138Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:04:59.317Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.166042s"
+      },
+      {
+        "at_utc": "2026-10-23T03:04:59.349Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:05:02.210Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.837869s"
+      },
+      {
+        "at_utc": "2026-10-23T03:05:02.483Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:05:06.706Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:04.136144s"
+      },
+      {
+        "at_utc": "2026-10-23T03:05:06.746Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:05:10.166Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:03.401105s"
+      },
+      {
+        "at_utc": "2026-10-23T03:05:10.217Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:05:13.085Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.850258s"
+      },
+      {
+        "at_utc": "2026-10-23T03:05:13.111Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:05:15.415Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.288154s"
+      },
+      {
+        "at_utc": "2026-10-23T03:05:15.455Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:05:17.721Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.245156s"
+      },
+      {
+        "at_utc": "2026-10-23T03:05:17.754Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:05:19.984Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.217212s"
+      },
+      {
+        "at_utc": "2026-10-23T03:05:20.009Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:05:22.226Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.204073s"
+      },
+      {
+        "at_utc": "2026-10-23T03:05:22.248Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:05:24.457Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.197905s"
+      },
+      {
+        "at_utc": "2026-10-23T03:05:24.480Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:05:26.688Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.194351s"
+      },
+      {
+        "at_utc": "2026-10-23T03:05:26.709Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:05:28.925Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.205607s"
+      },
+      {
+        "at_utc": "2026-10-23T03:05:28.950Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:05:31.198Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.235444s"
+      },
+      {
+        "at_utc": "2026-10-23T03:05:31.223Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:05:33.440Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.203067s"
+      },
+      {
+        "at_utc": "2026-10-23T03:05:33.464Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:05:35.678Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.200877s"
+      },
+      {
+        "at_utc": "2026-10-23T03:05:35.701Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:05:37.909Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.194630s"
+      },
+      {
+        "at_utc": "2026-10-23T03:05:37.926Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:05:40.078Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.139541s"
+      },
+      {
+        "at_utc": "2026-10-23T03:05:40.101Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:05:42.360Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.245486s"
+      },
+      {
+        "at_utc": "2026-10-23T03:05:42.384Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:05:45.220Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.824798s"
+      },
+      {
+        "at_utc": "2026-10-23T03:05:45.246Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:05:47.517Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.256277s"
+      },
+      {
+        "at_utc": "2026-10-23T03:05:47.538Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:05:50.307Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.753526s"
+      },
+      {
+        "at_utc": "2026-10-23T03:05:50.334Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:05:52.581Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.233161s"
+      },
+      {
+        "at_utc": "2026-10-23T03:05:52.609Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:05:54.863Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.240857s"
+      },
+      {
+        "at_utc": "2026-10-23T03:05:54.888Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:05:57.138Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.236085s"
+      },
+      {
+        "at_utc": "2026-10-23T03:05:57.160Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:05:59.448Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.274256s"
+      },
+      {
+        "at_utc": "2026-10-23T03:05:59.472Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:06:02.065Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.578988s"
+      },
+      {
+        "at_utc": "2026-10-23T03:06:02.107Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:06:04.832Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.710317s"
+      },
+      {
+        "at_utc": "2026-10-23T03:06:04.880Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:06:07.382Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.486848s"
+      },
+      {
+        "at_utc": "2026-10-23T03:06:07.406Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:06:09.652Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.228357s"
+      },
+      {
+        "at_utc": "2026-10-23T03:06:09.677Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:06:11.890Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.198987s"
+      },
+      {
+        "at_utc": "2026-10-23T03:06:11.913Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      },
+      {
+        "at_utc": "2026-10-23T03:06:14.094Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "end",
+        "duration": "0:00:02.166747s"
+      },
+      {
+        "at_utc": "2026-10-23T03:06:14.118Z",
+        "method": "raven_chat_bridge.control.pump",
+        "phase": "start",
+        "duration": null
+      }
+    ],
+    "other_logs_bytes": {
+      "ai_chat.error.log": 0,
+      "scheduler.log": 0,
+      "schedule.log": 0,
+      "schedule.error.log": 0
+    },
+    "rq_snapshot": [
+      {
+        "key": "rq:job:motc.albasarcamp.org||assistant-control|motc.albasarcamp.org|1",
+        "metadata": {
+          "created_at": "2026-10-23T03:42:42.337980Z",
+          "enqueued_at": "2026-10-23T03:42:42.338374Z",
+          "started_at": "2026-10-23T03:42:42.384951Z",
+          "ended_at": "2026-10-23T03:42:44.434819Z",
+          "status": "finished",
+          "origin": "home-frappe-frappe-bench:ai_chat"
+        }
+      },
+      {
+        "key": "rq:job:motc.albasarcamp.org||assistant-control|motc.albasarcamp.org|0",
+        "metadata": {
+          "created_at": "2026-10-23T03:42:44.426584Z",
+          "enqueued_at": "2026-10-23T03:42:44.426912Z",
+          "started_at": "2026-10-23T03:42:44.462829Z",
+          "ended_at": "",
+          "status": "started",
+          "origin": "home-frappe-frappe-bench:ai_chat"
+        }
+      }
+    ],
+    "installed_control_sha256": "1d5a273e1694b1bad8947af97248ed55b29054dc17054978a018d3a72ecd6744"
+  },
+  "backend_ledger": {
+    "jobs_columns": [
+      "job_id",
+      "source_id",
+      "source_revision",
+      "state",
+      "accepted_at_utc",
+      "completed_at_utc"
+    ],
+    "jobs": [
+      [
+        "d9e23fd1-e1d6-5848-8584-e27dbd8bd3d5",
+        "74g33mkgrg",
+        1792731833836992,
+        "failed",
+        "2026-10-23 03:03:57.082370",
+        null
+      ],
+      [
+        "be9b644f-e710-50a2-9317-b2bbbb246c4f",
+        "dcatk5fmdg",
+        1792722806097070,
+        "failed",
+        "2026-10-23 00:33:28.017165",
+        null
+      ],
+      [
+        "e1ed444d-df86-54ba-ac0b-2647b2ce6d2a",
+        "ee63h3lmet",
+        1792719718639624,
+        "cancelled",
+        "2026-10-22 23:42:01.406817",
+        "2026-10-22 23:42:15.828000"
+      ],
+      [
+        "60c1ec4e-ae90-5a97-81a4-1bbd5e6d302f",
+        "7qh59lmi8q",
+        1792386749331355,
+        "failed",
+        "2026-10-19 03:12:31.211726",
+        null
+      ],
+      [
+        "c5eb6665-ccc9-52ad-b0bd-4f58b90f8b1e",
+        "bemr71s1gi",
+        1792385538727057,
+        "failed",
+        "2026-10-19 02:52:19.745209",
+        null
+      ],
+      [
+        "67f34af8-ca9b-5778-85d3-de545aa6c1a5",
+        "5bd0pgoifi",
+        1792385199942057,
+        "failed",
+        "2026-10-19 02:48:28.624707",
+        null
+      ]
+    ],
+    "checkpoints_columns": [
+      "job_id",
+      "checkpoint_id",
+      "stage",
+      "state",
+      "created_at_utc",
+      "decided_at_utc",
+      "stream_sequence"
+    ],
+    "checkpoints": [
+      [
+        "d9e23fd1-e1d6-5848-8584-e27dbd8bd3d5",
+        "0343c272-5a84-525b-aade-e431e2f39fe5",
+        "generation",
+        "pending",
+        "2026-10-23 03:05:49.268000",
+        null,
+        17
+      ],
+      [
+        "d9e23fd1-e1d6-5848-8584-e27dbd8bd3d5",
+        "611d49ef-748d-56af-92b9-2c9f236b19bb",
+        "scope",
+        "allowed",
+        "2026-10-23 03:05:02.282000",
+        "2026-10-23 03:05:11.632000",
+        15
+      ],
+      [
+        "d9e23fd1-e1d6-5848-8584-e27dbd8bd3d5",
+        "71490a7d-5c22-5825-a1cd-54438d945a46",
+        "text-rerank",
+        "allowed",
+        "2026-10-23 03:05:12.002000",
+        "2026-10-23 03:05:49",
+        16
+      ],
+      [
+        "d9e23fd1-e1d6-5848-8584-e27dbd8bd3d5",
+        "9d5a259c-ac9a-51d8-82ce-9ffb09fcb827",
+        "scope",
+        "cancelled",
+        "2026-10-23 03:03:57.188000",
+        null,
+        14
+      ]
+    ]
+  },
+  "commissioning25_native_cleanup": {
+    "source_id": "ee63h3lmet",
+    "job_id": "e1ed444d-df86-54ba-ac0b-2647b2ce6d2a",
+    "messages_remaining": 0,
+    "cards_remaining": 0,
+    "Vault_rows_remaining": 0,
+    "native_generation_receipts_remaining": 0,
+    "temporary_sources_remaining": 0,
+    "deleted_native_records": {
+      "inbox": 26,
+      "outbox": 6,
+      "cards": 1,
+      "message": 1
+    },
+    "native_document_api": true,
+    "manual_SQL": 0,
+    "immutable_delete_evidence_retained": true,
+    "baseline_preserved": true,
+    "error_window": {
+      "run_id": "28a0dc0160e012dad7d6fc35c5a0a5ec",
+      "started_at_ms": 1792711718559,
+      "finished_at_ms": 1792712695839,
+      "site_timezone": "Africa/Khartoum",
+      "started_at_utc": "2026-10-22T23:28:38.559000+00:00",
+      "finished_at_utc": "2026-10-22T23:44:55.839000+00:00",
+      "error_count_before": 1004,
+      "error_count_after": 1004,
+      "error_groups": []
+    }
+  },
+  "commissioning27_decisions": [
+    {
+      "name": "e4f05b64488082e75caf950e4be0685e4135afdc7dfea81c0f303b4124cc918b",
+      "state": "accepted",
+      "last_code": null,
+      "attempt_count": 1,
+      "creation": "2026-10-23 05:05:44.009841",
+      "modified": "2026-10-23 05:05:44.009841",
+      "checkpoint_id": "71490a7d-5c22-5825-a1cd-54438d945a46",
+      "stage": "text-rerank",
+      "outcome": "allow",
+      "code": null,
+      "issued_at_ms": 1792724743995,
+      "start_before_ms": 1792724756678,
+      "TTL_ms": 12683
+    },
+    {
+      "name": "b7cb9e4133707f08ad4e634317d50047484b03c686117a68c6bfb14546ae1cc2",
+      "state": "accepted",
+      "last_code": null,
+      "attempt_count": 1,
+      "creation": "2026-10-23 05:05:08.860476",
+      "modified": "2026-10-23 05:05:08.860476",
+      "checkpoint_id": "611d49ef-748d-56af-92b9-2c9f236b19bb",
+      "stage": "scope",
+      "outcome": "allow",
+      "code": null,
+      "issued_at_ms": 1792724708836,
+      "start_before_ms": 1792724738836,
+      "TTL_ms": 30000
+    },
+    {
+      "name": "953b466c70f5ce3e2aab55e35d47675fb6fb13ff23fdcdea2eb844324d0a4986",
+      "state": "expired",
+      "last_code": "permit_expired",
+      "attempt_count": 0,
+      "creation": "2026-10-23 05:04:00.726294",
+      "modified": "2026-10-23 05:04:00.726294",
+      "checkpoint_id": "9d5a259c-ac9a-51d8-82ce-9ffb09fcb827",
+      "stage": "scope",
+      "outcome": "allow",
+      "code": null,
+      "issued_at_ms": 1792724640706,
+      "start_before_ms": 1792724670706,
+      "TTL_ms": 30000
+    }
+  ],
+  "saved_evidence_fingerprints": [
+    {
+      "commissioning": 27,
+      "file": "native-decision-outbox-windows.json",
+      "sha256": "c1e3d17ee8853d933d84984e1d8cf5d3f4063f02ffc2996338d636753fd59640"
+    },
+    {
+      "commissioning": 27,
+      "file": "synthetic-decision-transport-diagnostic.json",
+      "sha256": "394627a3c05bab5bdcacc8fbbfa638a6b7b8df7fbb7df272ed48b823011a965d"
+    },
+    {
+      "commissioning": 27,
+      "file": "synthetic-stage-progress.json",
+      "sha256": "2cb2d492e2f6b285e8c17a3ebdc956eec6e2f62899a03c6cc247b1dc59a2e0d7"
+    },
+    {
+      "commissioning": 27,
+      "file": "synthetic-native-chain.json",
+      "sha256": "13c4d564f8f4f43ac405aee561456806588d615855309cc2b413de1d409b36de"
+    },
+    {
+      "commissioning": 25,
+      "file": "synthetic-native-cleanup.json",
+      "sha256": "e1b37ae92849168d7d0e50243873bbd6f800d6733b4c895fbda20536dc8fed4f"
+    }
+  ],
+  "historical_leadership_fence_values_available": false,
+  "installed_control_matches_base_6b570e9": true
+}

@@ -156,6 +156,7 @@ def checkpoint_event(checkpoint):
 
     Never extend a permit. A new checkpoint ID is required for fresh recovery.
     """
+    received = storage.now_ms()
     name = storage.identity('checkpoint', config.site(), checkpoint.checkpoint_id)
     existing = storage.row(storage.INBOX, name, lock=True)
     digest = sha256(canonical_json(checkpoint.model_dump(mode='json')))
@@ -182,7 +183,10 @@ def checkpoint_event(checkpoint):
         payload_json=event.model_dump_json(), state='pending', attempt_count=0, next_attempt_at=storage.utc(storage.now_ms()), fence=0)
     if not existing:
         storage.insert(storage.INBOX, name, site=config.site(), record_kind='event', event_id=checkpoint.checkpoint_id,
-            job_id=checkpoint.binding.job_id, payload_digest=digest, checkpoint_id=checkpoint.checkpoint_id, fence=0)
+            job_id=checkpoint.binding.job_id, source_revision=checkpoint.binding.source_revision,
+            payload_digest=digest, checkpoint_id=checkpoint.checkpoint_id, stage=checkpoint.stage, fence=0,
+            creation_metadata_json=canonical_json({'requested_at_ms': checkpoint.requested_at_ms,
+                'received_at_ms': received, 'decided_at_ms': storage.now_ms()}).decode())
     return answer.outcome == 'allow'
 
 
@@ -223,14 +227,102 @@ def _status_event(event, job):
             return False  # Session/channel/source revision was revoked or replaced.
 
 
+def _release_stream(stream, leader):
+    """Release only our fence, including after a caught transport/event failure.
+
+    A crashed worker still waits for lease expiry. A live worker that has stopped
+    using the stream must not impose that crash-recovery delay on fresh permits.
+    """
+    row = storage.row(storage.INBOX, stream[0], lock=True)
+    if row and (row['fence'], row['leadership_owner']) == (stream[1], leader):
+        storage.update(storage.INBOX, stream[0], {'leadership_owner': None, 'leadership_until': None})
+    frappe.db.commit()
+
+
+def _dispatch_observation(event, phase):
+    if not isinstance(event, dict) or event.get('type') != 'decision':
+        return
+    decision = event['decision']
+    name = storage.identity('checkpoint', config.site(), decision['checkpoint_id'])
+    row = storage.row(storage.INBOX, name, lock=True)
+    if not row:
+        return
+    times = json.loads(row.get('creation_metadata_json') or '{}')
+    times.setdefault(phase + '_at_ms', storage.now_ms())
+    if 'received_at_ms' in times and 'requested_at_ms' in times:
+        times['checkpoint_wait_ms'] = times['received_at_ms'] - times['requested_at_ms']
+        times['native_decision_ms'] = times['decided_at_ms'] - times['received_at_ms']
+    if 'dispatch_at_ms' in times and 'decided_at_ms' in times:
+        times['decision_to_dispatch_ms'] = times['dispatch_at_ms'] - times['decided_at_ms']
+    if 'ack_at_ms' in times and 'dispatch_at_ms' in times:
+        times['dispatch_ack_ms'] = times['ack_at_ms'] - times['dispatch_at_ms']
+    storage.update(storage.INBOX, name, {'creation_metadata_json': canonical_json(times).decode()})
+    frappe.logger('assistant_control', allow_site=True).info(canonical_json({
+        'event': 'control_dispatch', 'job_id': decision['binding']['job_id'],
+        'checkpoint_id': decision['checkpoint_id'], 'stage': decision['stage'], 'phase': phase, **times}).decode())
+
+
+def _exchange(stream, leader, *, purpose, events_out, owner, channel):
+    # Bound control to four exchanges/s even when the peer returns immediately.
+    # No native locks/connection span this delay or HTTPS. Decision flushes pay
+    # only this 250ms spacing, never the pump's remaining twelve-second budget.
+    storage.release_connection()
+    time.sleep(0.25)
+    storage.begin_fresh()
+    _check_fence(stream, leader)
+    live = []
+    for event in events_out:
+        permit = event.get('decision', {}).get('permit') if isinstance(event, dict) else None
+        if permit and permit['start_before_ms'] <= storage.now_ms():
+            storage.update(storage.OUTBOX, event['event_id'], {'state': 'expired', 'last_code': 'permit_expired'})
+            continue
+        live.append(event)
+        _dispatch_observation(event, 'dispatch')
+    frappe.db.commit()
+    response = transport.exchange(purpose=purpose, events=live, owner=owner, channel=channel, cursor=stream[2])
+    _check_fence(stream, leader)
+    sent = {event.event_id if hasattr(event, 'event_id') else event['event_id']: event for event in live}
+    for ack in response.acks:
+        row = storage.row(storage.OUTBOX, ack.event_id, lock=True)
+        if ack.event_id not in sent or not row or row['idempotency_key'] != ack.idempotency_key:
+            policy.deny()
+        _dispatch_observation(sent[ack.event_id], 'ack')
+        storage.update(storage.OUTBOX, row['name'], {'state': 'refused' if ack.outcome == 'refused' else 'accepted',
+            'last_code': ack.code, 'attempt_count': row['attempt_count'] + 1})
+        if row['event_type'] == 'submit' and ack.outcome == 'refused':
+            try:
+                status.publish(binding_for(row), row['native_owner'], 'refused')
+            except frappe.PermissionError:
+                pass
+        if row['event_type'] == 'receipt' and ack.outcome in ('accepted', 'duplicate'):
+            sources = frappe.get_all(storage.OUTBOX, filters={'job_id': row['job_id'], 'event_type': 'submit'}, fields=['name'], limit_page_length=2)
+            for source in sources:
+                storage.update(storage.OUTBOX, source['name'], {'state': 'complete'})
+    frappe.db.commit()
+    return response
+
+
 def _send(owner, channel, purpose, leader):
     stream = _stream(owner, channel, purpose, leader)
     if stream is None:
         frappe.db.rollback()
         return
+    try:
+        return _send_stream(owner, channel, purpose, leader, stream)
+    finally:
+        # Roll back only uncommitted processing; committed outbox/permits remain
+        # durable. Never advance the cursor on a failed batch or steal a fence.
+        frappe.db.rollback()
+        _release_stream(stream, leader)
+
+
+def _outgoing(owner, channel, purpose, leader, stream, *, only_event=None):
     events_out = []
-    rows = frappe.get_all(storage.OUTBOX, filters={'site': config.site(), 'purpose': purpose, 'channel_id': channel, 'state': 'pending',
-        'next_attempt_at': ['<=', storage.utc(storage.now_ms())]}, fields=['name'], order_by='creation asc', limit_page_length=25)
+    filters = {'site': config.site(), 'purpose': purpose, 'channel_id': channel, 'state': 'pending',
+        'next_attempt_at': ['<=', storage.utc(storage.now_ms())]}
+    if only_event is not None:
+        filters['name'] = only_event
+    rows = frappe.get_all(storage.OUTBOX, filters=filters, fields=['name'], order_by='creation asc', limit_page_length=25)
     for item in rows:
         _check_fence(stream, leader)
         row = storage.row(storage.OUTBOX, item['name'], lock=True)
@@ -258,27 +350,40 @@ def _send(owner, channel, purpose, leader):
         # End each submission gate before the next one. Keep only serialized
         # metadata in memory; no enrollment/publication lock spans HTTP.
         frappe.db.commit()
-    response = transport.exchange(purpose=purpose, events=events_out, owner=owner, channel=channel, cursor=stream[2])
-    _check_fence(stream, leader)
-    for ack in response.acks:
-        row = storage.row(storage.OUTBOX, ack.event_id, lock=True)
-        if not row or row['idempotency_key'] != ack.idempotency_key:
-            policy.deny()
-        storage.update(storage.OUTBOX, row['name'], {'state': 'refused' if ack.outcome == 'refused' else 'accepted',
-            'last_code': ack.code, 'attempt_count': row['attempt_count'] + 1})
-        if row['event_type'] == 'submit' and ack.outcome == 'refused':
-            try:
-                status.publish(binding_for(row), row['native_owner'], 'refused')
-            except frappe.PermissionError:
-                pass
-        if row['event_type'] == 'receipt' and ack.outcome in ('accepted', 'duplicate'):
-            sources = frappe.get_all(storage.OUTBOX, filters={'job_id': row['job_id'], 'event_type': 'submit'}, fields=['name'], limit_page_length=2)
-            for source in sources:
-                storage.update(storage.OUTBOX, source['name'], {'state': 'complete'})
+    return events_out
+
+
+def _flush_decisions(owner, channel, leader, checkpoint, stream):
+    key = idempotency_key(site=config.site(), purpose='chat-metadata', event_type='decision',
+        identity=checkpoint.checkpoint_id, revision=checkpoint.binding.source_revision)
+    outgoing = _outgoing(owner, channel, 'chat-metadata', leader, stream, only_event=key)
+    if outgoing:
+        _exchange(stream, leader, purpose='chat-metadata', events_out=outgoing, owner=owner, channel=channel)
+    # Deliberately don't apply this flush's response: pending checkpoints and
+    # unreceipted results replay independently of cursor acknowledgement. Mint
+    # the next permit only when ready to dispatch it, without recursive polling.
+
+
+def _send_stream(owner, channel, purpose, leader, stream):
+    events_out = _outgoing(owner, channel, purpose, leader, stream)
+    response = _exchange(stream, leader, purpose=purpose, events_out=events_out, owner=owner, channel=channel)
     # Actual dispatch metadata must be published before the result's ready card.
     for event in sorted(response.events, key=lambda item: item.type == 'result'):
         _check_fence(stream, leader)
-        job = local_job(event.binding)
+        if event.type == 'checkpoint' and purpose != 'chat-metadata':
+            # A busy/lost metadata leader must not strand a newly minted permit
+            # behind its lease. Pending checkpoints replay on the metadata poll.
+            continue
+        try:
+            job = local_job(event.binding)
+        except frappe.PermissionError:
+            # The peer repeats terminal statuses after native retention/cleanup.
+            # Refuse each unbound event without letting it poison this channel's
+            # live checkpoint batch. No gate, permit, result or card is created.
+            frappe.logger('assistant_control', allow_site=True).info(canonical_json({
+                'event': 'control_event_refused', 'job_id': event.binding.job_id,
+                'event_id': event.event_id, 'code': 'not_authorized'}).decode())
+            continue
         if event.type == 'checkpoint':
             applied = checkpoint_event(event)
         elif event.type == 'result':
@@ -295,62 +400,79 @@ def _send(owner, channel, purpose, leader):
         # Gate + its ledger/card writes form one short native transaction.
         # A crash before cursor advancement replays idempotent local writes.
         frappe.db.commit()
+        if event.type == 'checkpoint':
+            _flush_decisions(owner, channel, leader, event, stream)
     _check_fence(stream, leader)
     storage.update(storage.INBOX, stream[0], {'cursor': response.cursor, 'leadership_owner': None, 'leadership_until': None})
     frappe.db.commit()
     return bool(events_out or response.events or response.more)
 
 
-def pump(slot=0):
+def pump(slot=0, event_wake=False):
     """RQ queue ai_chat only, bounded to 30s, no web-worker network dependency."""
     if not config.dispatch_enabled():
         return
     config.queue()
-    storage.begin_fresh()
-    acceptance.refresh_views()
-    acceptance.process_tick()
-    wake_pump()
-    start = time.monotonic()
-    leader = secrets.token_hex(16)
-    # Includes accepted jobs, so a lost receipt/result is polled after restart.
-    rows = frappe.get_all(storage.OUTBOX, filters={'site': config.site(), 'event_type': 'submit', 'state': ['in', ['pending', 'accepted']]},
-        fields=['name', 'native_owner', 'channel_id'], order_by='modified asc', limit_page_length=100)
-    streams = sorted({(row['native_owner'], row['channel_id']) for row in rows})
-    for native_owner, channel in streams:
-        if time.monotonic() - start > 12:
-            break
-        try:
-            owner = policy.opaque('owner', native_owner)
-            _send(owner, channel, 'jobs', leader)
-            progressed = True
-            while progressed and time.monotonic() - start < 12:
-                progressed = _send(owner, channel, 'chat-metadata', leader)
-        except Exception:  # noqa: BLE001 - retry unchanged durable work, no data logged
-            frappe.db.rollback()
-            # Leave lease until expiry. Publish only a durable deferred status;
-            # backend outage cannot activate a native or external fallback.
-            for source in rows:
-                if (source['native_owner'], source['channel_id']) == (native_owner, channel):
-                    try:
-                        job = storage.row(storage.OUTBOX, source['name'], lock=True)
-                        status.publish(binding_for(job), native_owner, 'deferred')
-                    except frappe.PermissionError:
-                        pass
-            frappe.db.commit()
-            continue
-    storage.release_connection()
-    # Keep a healthy pump alive between minute watchdog ticks. Two alternating
-    # deterministic RQ IDs bound the successor backlog even if watchdog races.
-    # No DB transaction/connection is retained during the bounded idle delay.
-    time.sleep(1)
-    if config.dispatch_enabled():
-        next_slot = 1 - int(bool(slot))
-        frappe.enqueue('raven_chat_bridge.control.pump', slot=next_slot, queue=config.queue(), timeout=45,
-            job_id=f'assistant-control:{config.site()}:{next_slot}', deduplicate=True)
+    active = False
+    try:
+        storage.begin_fresh()
+        acceptance.refresh_views()
+        acceptance.process_tick()
+        frappe.db.commit()
+        start = time.monotonic()
+        leader = secrets.token_hex(16)
+        # Pending decisions/receipts always precede submission/status polling.
+        pending = frappe.get_all(storage.OUTBOX, filters={'site': config.site(), 'purpose': 'chat-metadata',
+            'state': 'pending'}, fields=['owner_pseudonym', 'channel_id'], order_by='creation asc', limit_page_length=100)
+        rows = frappe.get_all(storage.OUTBOX, filters={'site': config.site(), 'event_type': 'submit',
+            'state': ['in', ['pending', 'accepted']]}, fields=['name', 'native_owner', 'channel_id'],
+            order_by='next_attempt_at asc, creation asc', limit_page_length=100)
+        active = bool(rows or pending)
+        streams = list(dict.fromkeys((row['owner_pseudonym'], row['channel_id'], 'chat-metadata') for row in pending))
+        streams.extend((policy.opaque('owner', row['native_owner']), row['channel_id'], purpose)
+            for row in rows for purpose in ('chat-metadata', 'jobs'))
+        # One exchange per stream per pass: repeated status events are not work
+        # and cannot consume the entire budget ahead of another student's gate.
+        for owner, channel, purpose in dict.fromkeys(streams):
+            if time.monotonic() - start >= 12:
+                break
+            try:
+                _send(owner, channel, purpose, leader)
+            except Exception:  # noqa: BLE001 - no exception/body/PII logging
+                frappe.db.rollback()
+                # A failed jobs poll must not skip this channel's metadata pass.
+                for source in rows:
+                    if source['channel_id'] == channel:
+                        try:
+                            job = storage.row(storage.OUTBOX, source['name'], lock=True)
+                            status.publish(binding_for(job), source['native_owner'], 'deferred')
+                        except frappe.PermissionError:
+                            pass
+                frappe.db.commit()
+            if purpose == 'chat-metadata':
+                for source in rows:
+                    if source['channel_id'] == channel:
+                        storage.update(storage.OUTBOX, source['name'], {'next_attempt_at': storage.utc(storage.now_ms())})
+                frappe.db.commit()
+        # Optional wake work cannot sit in front of a newly issued permit.
+        wake_pump()
+    finally:
+        frappe.db.rollback()
+        storage.release_connection()
+        # Always re-arm after a bounded/busy/failed pass, including a budget
+        # exhausted immediately after a checkpoint. An event wake always gets
+        # one successor: a concurrent commit after its empty scan can see that
+        # wake ID STARTED and deduplicate itself. The successor runs only after
+        # the wake finishes, closing this window. Ordinary empty passes stop.
+        # The minute tick is only crash/Redis-outage recovery.
+        if (active or event_wake) and config.dispatch_enabled():
+            next_slot = 1 - int(bool(slot))
+            frappe.enqueue('raven_chat_bridge.control.pump', slot=next_slot, queue=config.queue(), timeout=45,
+                job_id=f'assistant-control:{config.site()}:{next_slot}', deduplicate=True)
 
 
 def tick():
-    """Scheduler watchdog enqueues only dedicated jobs; no hook uses this."""
+    """Minute safety net only; committed producers wake ai_chat immediately."""
     frappe.enqueue('raven_chat_bridge.vault.expire', queue=config.queue(), timeout=45,
                    job_id='assistant-retention:' + config.site(), deduplicate=True)
     if config.dispatch_enabled():
