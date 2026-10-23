@@ -31,8 +31,22 @@ retains the attempted grounded/general mode while its metadata records refusal.
 A general refusal retains the same fixed general warning. Intermediate states
 and arbitrary JSON statuses are not successful terminal observations. Attachments
 and arbitrary content still fail. Raven may expose `content` as an exact copy of
-the allowlisted `text` reference; that duplicate is permitted for all terminal
-modes. A duplicate plaintext answer still fails the reference-key allowlist.
+the allowlisted `text` reference, leave it empty, or retain a different native
+reference from the same card lineage while updating the two fields separately.
+Both fields use the same strict reference parser, with exact key allowlists,
+canonical UUIDs, positive integer revisions/sequences, and no duplicate JSON
+keys. A sibling question reference may have any native status (`received`,
+`searching`, `warming`, `generating`, `deferred`, `ready`, `refused`); ready
+requires a UUID answer ID and grounded/general mode, while other states require
+a null answer ID. The compact answer reference remains the four-key ready shape.
+Only terminal `text` can count as a successful observation. Every sibling must
+have the same job, channel, card ID and source revision; expanded siblings also
+agree on source ID. When one sibling is compact, the expanded revision must
+derive the message's deterministic card ID, and its source ID/revision must
+match the owner-read source. Status, sequence and answer mode need not match
+between sibling renderings. Plaintext, answer HTML, source labels, attachments,
+foreign references and unknown statuses fail even when the signed text is valid.
+A duplicate plaintext answer still fails the reference-key allowlist.
 Grounded-ready question references are also valid with matching creation mode. Changing today's flags cannot invalidate a historical
 refusal or authorize a previously invalid card.
 
@@ -59,6 +73,16 @@ UTF-8 JSON `["card", job_id, source_revision]`, using the sampled source modifie
 time in microseconds. An edited revision, different job, foreign channel or
 bot source fails. The fixed unavailable text retains its existing signed-ledger
 binding and source positive control. No new keys or ledger access are required.
+
+`test/tools/raven_linkage/fixtures/commission30-reference.json` is an allowlist
+projection of the preserved commissioning30 owner GET body, including exact
+`text`, `content` and JSON-string metadata bytes: ready compact answer text with
+earlier received question content. Audit identities and ancillary fields are
+omitted, the bot identity is synthetic, and the source has binding fields only.
+Native signature verification is recorded provenance from commissioning; the
+fixture contains no private ledger/key and does not claim local HMAC validation.
+Its tests cover full student verification, every native sibling status, both
+reference shapes, empty/equal content, and foreign/plaintext/malformed payloads.
 
 The bridge persists the native projection together with an immutable HMAC-signed
 snapshot in its private Inbox ledger. The signature binds the site, job/source
@@ -188,3 +212,28 @@ Using `/Users/ibrahimabosham/Developer/Makka college AI/repo/.venv312/bin/python
   full-suite rerun was performed, following the supplied land-fast policy.
 - Ruff on both changed Python files: passed; `make lint-ratchet`: 105/105;
   `git diff --check`: passed.
+
+WP9 content-reference verification (commissioning30, 2026-10-23)
+
+Using the same Python 3.12 interpreter above:
+- `-m pytest test/tools/raven_linkage/test_linkage.py -k 'commission30 or content_validates or sibling_content or expanded_references or duplicate_keys or content_compact' -q`:
+  60 passed, 248 deselected.
+- `-m pytest test/tools/raven_linkage -q`: 308 passed, including all 248
+  existing regressions unchanged. No tests or legacy security assertions removed.
+- `-m pytest test/boundaries/test_tracked_inputs.py test/tools/acceptance_v2/test_compact_hygiene.py -q`:
+  37 passed. The explicit repository hygiene check
+  `-m pytest test/boundaries/test_tracked_inputs.py::test_no_tracked_file_matches_an_ignore_pattern -q`
+  also passed (1 test).
+- `-m pytest -q` (one full run under the supplied land-fast policy): 7007
+  passed, 282 skipped, 3 xfailed, 1 xpassed, 4 subtests passed; 0 failures.
+  No timing flakes or isolated failure reruns. MariaDB and other environment
+  dependent skips retain their existing prerequisites.
+- `-m ruff check tools/raven_linkage/core.py test/tools/raven_linkage/test_linkage.py`:
+  all checks passed.
+- `make lint-ratchet PY='/Users/ibrahimabosham/Developer/Makka college AI/repo/.venv312/bin/python'`:
+  105 violations / 105 baseline; private-name imports and unmapped paths both 0.
+- `git diff --check`: passed. Only core.py, its tests/fixture and this guide
+  changed. The companion native publisher fix remains owned by the Bridge WP.
+- Deployment for this verifier change: RAG roll required **no**; operator image
+  rebuild **yes**; Press redeploy required **no**. No live commissioning rerun
+  or production change was performed.

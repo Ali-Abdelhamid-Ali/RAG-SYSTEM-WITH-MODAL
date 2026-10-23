@@ -217,22 +217,27 @@ def verify_config(state: State, bot_name: str, status: dict) -> list[str]:
 GENERAL_WARNING = 'إجابة عامة غير مستندة إلى مواد الجامعة'
 QUESTION_KEYS = {'type', 'job_id', 'channel_id', 'source_id', 'source_revision',
                  'sequence', 'status', 'card_id', 'answer_id', 'answer_mode'}
+REFERENCE_STATES = ('received', 'searching', 'warming', 'generating', 'deferred', 'ready', 'refused')
 
 
-def is_reference_card(message: dict) -> bool:
-    """Recognize only native terminal reference shapes; no arbitrary payloads."""
-    # Raven may expose the stored text again as content. Only an exact copy of
-    # the independently allowlisted reference is safe, never arbitrary content.
-    if (message.get('content') not in (None, '', message.get('text'))
-            or any(message.get(key) for key in ("file", "image", "link_preview"))):
-        return False
+def _reference_object(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError
+    return value
+
+
+def _parse_reference(value, message: dict) -> dict | None:
+    """Parse the exact native shapes, including intermediate question states."""
     try:
-        card = json.loads(message.get("text", ""))
+        card = json.loads(value, object_pairs_hook=_reference_object)
         if not isinstance(card, dict):
-            return False
+            return None
         if set(card) == {"type", "answer_id", "job_id", "status"}:
-            return (card['type'] == 'assistant_answer_reference' and card['status'] == 'ready'
-                    and all(str(UUID(card[key])) == card[key] for key in ('answer_id', 'job_id')))
+            if (card['type'] == 'assistant_answer_reference' and card['status'] == 'ready'
+                    and all(str(UUID(card[key])) == card[key] for key in ('answer_id', 'job_id'))):
+                return card
+            return None
         general = card.get('answer_mode') == 'general'
         if (set(card) != QUESTION_KEYS | ({'warning'} if general else set())
                 or card['type'] != 'assistant_question_reference'
@@ -240,14 +245,43 @@ def is_reference_card(message: dict) -> bool:
                 or not isinstance(card['source_id'], str) or not card['source_id']
                 or any(type(card[key]) is not int or card[key] < 1 for key in ('source_revision', 'sequence'))
                 or str(UUID(card['job_id'])) != card['job_id']
+                or card['status'] not in REFERENCE_STATES
                 or card['answer_mode'] not in ('grounded', 'general', 'refusal')
                 or (general and card['warning'] != GENERAL_WARNING)):
-            return False
+            return None
         if card['status'] == 'ready':
-            return card['answer_mode'] in ('grounded', 'general') and str(UUID(card['answer_id'])) == card['answer_id']
-        return card['status'] == 'refused' and card['answer_id'] is None
+            if card['answer_mode'] in ('grounded', 'general') and str(UUID(card['answer_id'])) == card['answer_id']:
+                return card
+            return None
+        return card if card['answer_id'] is None else None
     except (TypeError, ValueError, AttributeError, KeyError):
+        return None
+
+
+def _card_identity(job_id: str, revision: int) -> str:
+    identity = json.dumps(('card', job_id, revision), ensure_ascii=False, separators=(',', ':'))
+    return hashlib.sha256(identity.encode()).hexdigest()
+
+
+def is_reference_card(message: dict) -> bool:
+    """Require terminal text and reference-only content from the same lineage."""
+    if any(message.get(key) for key in ('file', 'image', 'link_preview')):
         return False
+    card = _parse_reference(message.get('text'), message)
+    if card is None or card['status'] not in ('ready', 'refused'):
+        return False
+    if message.get('content') in (None, '', message.get('text')):
+        return True
+    content = _parse_reference(message['content'], message)
+    if content is None or content['job_id'] != card['job_id']:
+        return False
+    questions = [value for value in (card, content) if value['type'] == 'assistant_question_reference']
+    if len(questions) == 2:
+        return all(card[key] == content[key] for key in ('source_id', 'source_revision'))
+    # Compact answer references omit the source tuple. An expanded sibling
+    # must derive the same deterministic card ID from its job and revision.
+    return all(_card_identity(value['job_id'], value['source_revision']) == message.get('name')
+               for value in questions)
 
 
 def source_revision(source: dict) -> int:
@@ -275,20 +309,19 @@ def terminal_card_valid(message: dict, metadata: dict | None, source: dict | Non
         return False
     try:
         revision = source_revision(source)
-        if card['type'] == 'assistant_answer_reference':
-            # ui_actions.publish uses storage.identity('card', job, revision).
-            # This also binds the compact rendering to the current question.
-            identity = json.dumps(('card', card['job_id'], revision), ensure_ascii=False, separators=(',', ':'))
-            if message.get('name') != hashlib.sha256(identity.encode()).hexdigest():
+        references = [card]
+        if message.get('content') not in (None, '', message['text']):
+            references.append(json.loads(message['content']))
+        for reference in references:
+            if reference['type'] == 'assistant_answer_reference':
+                if message.get('name') != _card_identity(reference['job_id'], revision):
+                    return False
+            elif (source.get('name') != reference['source_id']
+                    or source.get('channel_id') != reference['channel_id']
+                    or reference['source_revision'] != revision):
                 return False
     except (KeyError, ValueError, TypeError, AttributeError):
         return False
-    if card['type'] == 'assistant_question_reference':
-        if (source is None or source.get('name') != card['source_id']
-                or source.get('channel_id') != card['channel_id'] or source.get('is_bot_message') != 0):
-            return False
-        if card['source_revision'] != revision:
-            return False
     if card['status'] == 'refused':
         # Native not_authorized refusals may occur while generation is enabled.
         # The attempted mode in the card can be grounded/general; the signed
