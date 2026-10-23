@@ -714,6 +714,81 @@
         }
       }
     },
+    "checkpoint_audit": {
+      "type": "array",
+      "description": "All attempts; only consumed permits prove release.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "checkpoint_id",
+          "stage",
+          "outcome",
+          "reason"
+        ],
+        "properties": {
+          "checkpoint_id": {
+            "type": "string",
+            "pattern": "^(?:ref:[0-9a-f]{64}|[0-9a-f]{32,64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|(?:fc|ta|ap|co)-[A-Za-z0-9]{12,64})$"
+          },
+          "stage": {
+            "enum": [
+              "scope",
+              "text-rerank",
+              "generation",
+              "delivery",
+              "view"
+            ]
+          },
+          "outcome": {
+            "enum": [
+              "consumed",
+              "voided",
+              "expired"
+            ]
+          },
+          "reason": {
+            "enum": [
+              "permit_consumed",
+              "job_terminal",
+              "permit_expired"
+            ]
+          }
+        },
+        "oneOf": [
+          {
+            "properties": {
+              "outcome": {
+                "const": "consumed"
+              },
+              "reason": {
+                "const": "permit_consumed"
+              }
+            }
+          },
+          {
+            "properties": {
+              "outcome": {
+                "const": "voided"
+              },
+              "reason": {
+                "const": "job_terminal"
+              }
+            }
+          },
+          {
+            "properties": {
+              "outcome": {
+                "const": "expired"
+              },
+              "reason": {
+                "const": "permit_expired"
+              }
+            }
+          }
+        ]
+      }
+    },
     "scenarios": {
       "type": "object",
       "additionalProperties": false,

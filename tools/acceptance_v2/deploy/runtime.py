@@ -81,7 +81,7 @@ class DeleteRuntime:
         require(time.time_ns() // 1_000_000 < self.operator.expires_at_ms)
         return action
 
-    def native(self):
+    def native(self, *, intent_id=None):
         self.check()
         require(set(self.operator.store.signing_keys) == {'native'})
         # Native transport/credentials exist only in this native authority process.
@@ -89,7 +89,7 @@ class DeleteRuntime:
         client = Client(cfg['origin'], load_token('', cfg['token_file']))
         bench = DeleteBench(self.config['bench_prefix'], kwargs_format=self.config['bench_kwargs_format'])
         return self.operator.delete_native(read=lambda path, params: client.request('GET', path, params=params),
-            cleanup=lambda **kwargs: bench.call('purge_delete_vaults', **kwargs))
+            cleanup=lambda **kwargs: bench.call('purge_delete_vaults', **kwargs), intent_id=intent_id)
 
     def generation_ended(self, binding):
         records = [row for row in Journal(self.config['gateway_journal']).read()
@@ -131,28 +131,36 @@ class DeleteRuntime:
                     raise ContractRefusal(ErrorCode.UNAVAILABLE)
         return proof
 
-    def writer(self):
+    def writer(self, *, intent_id=None):
         self.check()
         require(set(self.operator.store.signing_keys) == {'writer'})
         paths = list(self.operator.store.root.glob('*.json'))
         require(len(paths) <= 10000)
+        frames = [json.loads(private_bytes(path))['observation'] for path in paths]
+        frames = [frame for frame in frames if frame['kind'] == 'delete_native'
+            and frame['release_commit'] == self.operator.store.release_commit
+            and frame['selectors'].get('run_id') == self.operator.run_id
+            and frame['site'] == self.operator.principal.site
+            and (intent_id is None or frame['payload'].get('intent_id') == intent_id)]
+        if intent_id is not None:
+            if len(frames) != 1:
+                raise ContractRefusal(ErrorCode.UNAVAILABLE)
         sessions = create_session_factory()
         completed, pending = 0, 0
         try:
-            for path in paths:
-                frame = json.loads(private_bytes(path))['observation']
-                if (frame['kind'] != 'delete_native' or frame['release_commit'] != self.operator.store.release_commit
-                    or frame['selectors'].get('run_id') != self.operator.run_id or frame['site'] != self.operator.principal.site):
-                    continue
+            for frame in frames:
                 self.check()
                 try:
-                    self.operator.delete_writer(selectors=frame['selectors'], sessions=sessions,
+                    value = self.operator.delete_writer(selectors=frame['selectors'], sessions=sessions,
                         evidence=self.vectors,
-                        generation_ended=self.generation_ended)
+                        generation_ended=self.generation_ended, intent_id=intent_id)
                     completed += 1
                 except (ContractRefusal, RetrievalRefused):
+                    if intent_id is not None:
+                        raise
                     pending += 1
-            return {'run_id': self.operator.run_id, 'completed': completed, 'pending': pending}
+            return {'run_id': self.operator.run_id, 'completed': completed, 'pending': pending,
+                **({'intent_id': value['intent_id'], 'writer_receipt_id': value['writer_receipt_id']} if intent_id is not None else {})}
         finally:
             sessions.kw['bind'].dispose()
 

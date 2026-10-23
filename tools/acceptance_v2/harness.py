@@ -17,6 +17,7 @@ from pathlib import Path
 
 from contracts.assistant_v2.models import AcademicTuple, Binding
 from tools.acceptance_v2.assertions import DETAILS, RELEASES, general_retrieval, general_view, manifest_evidence, reference_card, status_sequence
+from tools.acceptance_v2.checkpoints import checkpoint_outcome
 from tools.acceptance_v2.deploy.install import REASONS as INSTALL_REASONS
 from tools.acceptance_v2.error_log import classify_error_logs
 from tools.acceptance_v2.policy import egress_dry_run
@@ -105,7 +106,7 @@ class Journal:
         self.report = {"schema": "acceptance-v2", "schema_version": 2, "mode": mode, "production_accepted": False,
             "run_id": run_id, "site_ref": opaque(site), "release_commit": commit,
             "manifest_sha256": manifest_sha256, "plan_sha256": plan_sha256,
-            "started_at": datetime.now(UTC).isoformat(), "assertions": [], "details": [], "identifiers": {}}
+            "started_at": datetime.now(UTC).isoformat(), "assertions": [], "details": [], "identifiers": {}, 'checkpoint_audit': []}
         self.report["required_engine"] = {"processor": "university-modal", "model_id": "medmo-8b-fp8",
             "app_name": "university-assistant-generation-prod", "gpu": "L4", "min_containers": 1,
             "max_containers": 4, "buffer_containers": 0, "max_concurrency": 1}
@@ -125,6 +126,14 @@ class Journal:
         safe = {key: opaque(value) for key, value in values.items()}
         self.report["identifiers"][group] = safe
         self._stream.write(json.dumps({"type": "identifiers", "group": group, "values": safe, "at": datetime.now(UTC).isoformat()}) + "\n")
+        self._stream.flush()
+        os.fsync(self._stream.fileno())
+
+    def checkpoint(self, point, outcome):
+        entry = {'checkpoint_id': opaque(point['checkpoint_id']), 'stage': point['stage'],
+            'outcome': outcome[0], 'reason': outcome[1]}
+        self.report['checkpoint_audit'].append(entry)
+        self._stream.write(json.dumps({'type': 'checkpoint', **entry}) + '\n')
         self._stream.flush()
         os.fsync(self._stream.fileno())
 
@@ -182,6 +191,7 @@ class Harness:
         self.completed_actions = set()
         self.delete_ready = False
         self.cleanup_intents = {}
+        self.delete_completions = {}
         self.uncertain_actions = set()
         self.recovery_actions = {}
         self.cleanup_verified = False
@@ -340,7 +350,8 @@ class Harness:
                         and intent['created_at_ms'] <= times[0] <= times[-1] <= time.time_ns() // 1_000_000 < intent['expires_at_ms'])
                 if not valid:
                     raise Refused("delete_evidence_mismatch")
-                return
+                self.delete_completions[canonical(expected)] = data
+                return data
             if reply.status != 202:
                 raise Refused("delete_evidence_unavailable")
             if self.clock() >= deadline:
@@ -508,16 +519,8 @@ class Harness:
         self.ids("binding", binding)
         self.ids("outbox", {"event_id": chain["outbox"]["event_id"]})
         self.ids("control", {"event_id": chain["control"]["event_id"], "attempt_id": chain["control"]["attempt_id"]})
-        points = chain["checkpoints"]
         stages = STAGES if mode == "grounded" else ("scope", "generation")
-        self.require("fresh_checkpoints", len(points) == len(stages) and [p.get("stage") for p in points] == list(stages)
-            and len({p.get("permit_id") for p in points}) == len(stages)
-            and len({p.get("checkpoint_id") for p in points}) == len(stages)
-            and not self.observed_permits.intersection(p.get("permit_id") for p in points)
-            and all(self.valid_checkpoint(p, binding) for p in points))
-        self.observed_permits.update(p["permit_id"] for p in points)
-        for point in points:
-            self.ids("checkpoint_" + point["stage"], {k: point[k] for k in ("checkpoint_id", "permit_id", "dependency_hash", "issued_at_ms", "start_before_ms", "consumed_at_ms")})
+        points = self.verify_checkpoints(chain["checkpoints"], binding, stages)
         retrieval = chain["retrieval"]
         if mode == "general":
             self.require("authorised_retrieval", general_retrieval(chain, self.context))
@@ -583,13 +586,29 @@ class Harness:
         self.flow_mode = "grounded"
 
     def valid_checkpoint(self, point, binding):
-        return (all(point.get(k) == binding[k] for k in BINDING) and point.get("decision") == "allow"
-            and point.get("checkpoint_id") and point.get("permit_id") and is_digest(point.get("dependency_hash"))
-            and point.get("policy_version") == self.context["deployment"]["policy_version"]
-            and all(type(point.get(k)) is int for k in ("issued_at_ms", "start_before_ms", "consumed_at_ms"))
-            and 0 < point["start_before_ms"] - point["issued_at_ms"] <= 1000
-            and point["issued_at_ms"] >= self.started_ms
-            and point["issued_at_ms"] <= point["consumed_at_ms"] < point["start_before_ms"])
+        return self.checkpoint_outcome(point, binding) == ('consumed', 'permit_consumed')
+
+    def checkpoint_outcome(self, point, binding):
+        return checkpoint_outcome(point, binding, policy_version=self.context['deployment']['policy_version'],
+            started_ms=self.started_ms, now_ms=time.time_ns() // 1_000_000, legacy=not self.live_delete())
+
+    def verify_checkpoints(self, points, binding, stages):
+        outcomes = [self.checkpoint_outcome(point, binding) for point in points]
+        consumed = [p for p, outcome in zip(points, outcomes, strict=True) if outcome and outcome[0] == 'consumed']
+        permit_ids = [p['permit_id'] for p in points if p.get('permit_id')]
+        self.require('fresh_checkpoints', bool(points) and len(points) <= 100 and all(outcomes)
+            and all(p.get('stage') in stages for p in points)
+            and [p['stage'] for p in consumed] == list(stages)
+            and len({p['checkpoint_id'] for p in points}) == len(points)
+            and len(set(permit_ids)) == len(permit_ids)
+            and not self.observed_permits.intersection(permit_ids))
+        self.observed_permits.update(permit_ids)
+        for i, (point, outcome) in enumerate(zip(points, outcomes, strict=True)):
+            values = {k: point[k] for k in ('checkpoint_id', 'permit_id', 'dependency_hash', 'issued_at_ms',
+                'start_before_ms', 'consumed_at_ms', 'decided_at_ms') if point.get(k) is not None}
+            self.ids('checkpoint_' + point['stage'] + '_' + str(i), values)
+            self.journal.checkpoint(point, outcome)
+        return consumed
 
     def negatives(self):
         for question in self.context["negative_questions"]:
@@ -777,21 +796,42 @@ class Harness:
             except TRANSPORT_ERRORS:
                 failures = True
         self.in_cleanup = True
+        deferred = []
         for spec in self.plan["cleanup"]:
+            if self.live_delete() and spec['request']['method'] in {'PUT', 'POST'}:
+                deferred.append(spec)
+                continue
             try:
                 self.action(spec)
             except TRANSPORT_ERRORS:
-                # File failure must not prevent independent enrollment restoration.
+                # Try independent DELETEs, but never restore before completion.
                 failures = True
         self.in_cleanup = False
         if failures:
             raise Refused("cleanup_actions_unverified")
-        purge = self.call("purge", poll=True)
-        self.require("tombstone_purge", purge.get("run_id") == self.context["run_id"] and bool(self.context.get("resource")) and purge.get("resource") == self.context["resource"]
+        if self.live_delete():
+            matches = [value for value in self.delete_completions.values()
+                if value['resource']['doctype'] == 'File' and value['resource']['name'] == self.context.get('file_id')]
+            if len(matches) != 1:
+                self.require('tombstone_purge', False)
+            purge = matches[0]
+            expected_resource = {'site': self.context['site'], 'run_id': self.context['run_id'],
+                'doctype': 'File', 'name': self.context['file_id']}
+        else:
+            purge = self.call("purge", poll=True)
+            expected_resource = self.context.get('resource')
+        self.require("tombstone_purge", purge.get("run_id") == self.context["run_id"] and bool(self.context.get("resource"))
+            and purge.get('resource') == expected_resource
             and purge.get("tombstone_id") and purge.get("writer_fenced") is True and purge.get("producers_drained") is True
             and purge.get("state") == "purged" and purge.get("vector_count") == 0 and purge.get("text_count") == 0
             and purge.get("vault_count") == 0 and purge.get("readback_verified") is True)
         self.ids("cleanup", {"tombstone_id": purge["tombstone_id"], "writer_receipt_id": purge["writer_receipt_id"]})
+        self.in_cleanup = True
+        try:
+            for spec in deferred:
+                self.action(spec)
+        finally:
+            self.in_cleanup = False
         self.cleanup_verified = True
 
     def run(self):
