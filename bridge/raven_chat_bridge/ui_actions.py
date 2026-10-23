@@ -77,17 +77,20 @@ def publish(binding, owner, state, *, backend_sequence=None, vault_id=None, answ
                 'job_id': binding.job_id, 'status': 'ready'}
     text = json.dumps(card, ensure_ascii=False, separators=(',', ':'))
     metadata = creation_metadata(binding, owner, card_id, text, state, answer_mode, vault_id)
+    # Raven uses content for plain-text rendering/search/notifications. Updating
+    # through db.set_value bypasses its ORM content derivation, so both fields
+    # must carry the same reference in the same write (never the Vault answer).
+    projection = {'text': text, 'content': text, 'assistant_creation_metadata': metadata}
     if frappe.db.exists('Raven Message', card_id):
         existing = storage.row('Raven Message', card_id, lock=True)
         if not existing or existing['channel_id'] != binding.channel_id or not existing.get('is_bot_message'):
             policy.deny()
         with storage.trusted():
-            storage.update('Raven Message', card_id, {'text': text, 'assistant_creation_metadata': metadata})
+            storage.update('Raven Message', card_id, projection)
     else:
         bot = events.require_channel(owner, binding.channel_id)
         storage.insert('Raven Message', card_id, channel_id=binding.channel_id, is_bot_message=1,
-            bot=bot.raven_user, message_type='Text', message_batch_id=card_id, text=text,
-            assistant_creation_metadata=metadata)
+            bot=bot.raven_user, message_type='Text', message_batch_id=card_id, **projection)
     # No text, labels, question or answer in the realtime event.
     cause = {'received': 'native-commit', 'searching': 'retrieval-start', 'generating': 'gateway-dispatch',
         'warming': 'upstream-warming', 'ready': 'vault-commit', 'refused': 'native-refusal', 'deferred': 'upstream-unavailable'}[state]
