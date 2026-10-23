@@ -7,14 +7,14 @@
       "user": "student-a@example.invalid",
       "channel": "dm-a",
       "message": "source-a",
-      "bot_message": "message-a",
+      "bot_message": "bd72e74b12f5bed1fba1f07c3cdcf4cb18f40bc0f8f24300602fee9cb4238ac6",
       "expect_bot_message": true
     },
     {
       "user": "student-b@example.invalid",
       "channel": "dm-b",
       "message": "source-b",
-      "bot_message": "message-b",
+      "bot_message": "e1e7eb5bf92a6dbc69f006104d7ffe84a1ebdc72c9d76ba5f3bc2bab5ea9595b",
       "expect_bot_message": true
     }
   ]
