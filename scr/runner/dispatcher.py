@@ -172,6 +172,7 @@ class Dispatcher:
         with self.sessions.begin() as session:
             RagChatJobRepository(session).expire()
             claim = RagChatJobRepository(session).claim_next_generation()
+            self.permits.reconcile_terminal(session)
         if claim is None:
             return False
         b, envelope = claim.envelope.binding, claim.envelope
@@ -314,12 +315,15 @@ class Dispatcher:
             with self.sessions.begin() as session:
                 persist_result(session, claim, result)
             return True
-        except Exception as error:  # noqa: BLE001 -- quarantine ambiguous provider/driver failures
+        except (Exception, asyncio.CancelledError) as error:  # noqa: BLE001 -- quarantine ambiguous provider/driver failures
             # Record only closed refusal codes; never repr(error), prompts or
             # provider/SQL errors (which may include sensitive request values).
             with self.sessions.begin() as session:
                 job = bound_job(session, b)
                 if job.lease_fence == claim.fence and job.state not in {"delivered", "generated", "cancelled"}:
-                    job.state = "uncertain" if job.generation_started_at else "failed"
+                    job.state = "uncertain" if job.generation_started_at else "cancelled" if isinstance(error, asyncio.CancelledError) else "failed"
                     job.failure_kind = error.code.value if isinstance(error, ContractRefusal) else ErrorCode.UNAVAILABLE.value
+                self.permits.void_terminal(session, job)
+            if isinstance(error, asyncio.CancelledError):
+                raise
             return True

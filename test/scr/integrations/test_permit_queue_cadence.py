@@ -140,7 +140,10 @@ def test_expiry_requests_one_new_live_decision_and_preserves_revocation_reason(w
         rows = session.scalars(select(Permit)).all()
         assert len({row.permit_id for row in rows}) == len(rows)
         assert sum(row.consumed_at is not None for row in rows) == int(not revoked and not second_expired)
-        assert session.get(Checkpoint, (claim.envelope.binding.site, requests[0].checkpoint_id)).state == 'cancelled'
+        old = session.get(Checkpoint, (claim.envelope.binding.site, requests[0].checkpoint_id))
+        assert old.state == ('voided' if revoked else 'cancelled')
+        if revoked:
+            assert old.decided_at is not None and old.refusal_code == 'job_terminal'
 
 
 @pytest.mark.parametrize('skew', [-PERMIT_CLOCK_SKEW_MS, 0, 500, PERMIT_CLOCK_SKEW_MS])

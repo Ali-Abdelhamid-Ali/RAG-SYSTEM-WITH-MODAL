@@ -64,6 +64,8 @@ class ExchangeService:
         # serializes competing admission and file requests across API workers.
         with self.sessions.begin() as session:
             site = lock_record(session, kind="site", identity="admission", site=request.site)
+            # Job -> checkpoint -> stream is also the permit/request lock order.
+            PermitService.reconcile_terminal(session, site=request.site, owner=owner, channel=channel)
             stream = stream_record(session, request.site, owner, channel)
             self._validate_cursor(request, owner, channel, stream)
             now = millis(db_now(session))
@@ -74,6 +76,9 @@ class ExchangeService:
             site.envelope_json = {**limits, "polls": [*polls, now]}
         acks = [self._event(request, event) for event in request.events]
         with self.sessions.begin() as session:
+            # Commit recovery outside decision savepoints: a late refused allow
+            # must not roll back the terminal checkpoint's durable void.
+            PermitService.reconcile_terminal(session, site=request.site, owner=owner, channel=channel)
             stream = stream_record(session, request.site, owner, channel)
             now = db_now(session)
             pending = []

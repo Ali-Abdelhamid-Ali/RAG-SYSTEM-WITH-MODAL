@@ -8,7 +8,9 @@ import tempfile
 import time
 from pathlib import Path
 
+from contracts.assistant_v2.models import OPERATION_PERMIT_TTL_MS, RUNNER_PERMIT_TTL_MS
 from scr.gpu_modal.gateway.acceptance import GatewayAcceptance, Journal, action_name, exclusive_json, now_ms, private_bytes, private_directory, require
+from scr.permits.service import CHECKPOINT_WAIT_MS
 from tools.acceptance_v2.deploy.completion import CompletionRefused, WaitBudget
 from tools.acceptance_v2.deploy.controller_runner import launch, record_source
 from tools.acceptance_v2.deploy.controllers import Approval, Bench, FaultController, ProcessController, PurgeController, command
@@ -56,7 +58,27 @@ class DeploymentAdapters:
     def writer(self):
         return CommandWriter(self.config['writer_command'], self.config['scope_file'])
 
-    def record(self, *, timeout=90):
+    def record_timeout(self, action, *, timeout=None):
+        """Deadline-derived wait, bounded by both signed approval windows.
+
+        Older handoffs carry only the binding: their A0 execution budget is
+        120s. New operator configs can pin the actual immutable job deadline.
+        Queue/permit transport and journal visibility need their own margin.
+        An explicit old 90s argument cannot truncate a valid job.
+        """
+        now = now_ms()
+        job_deadline = self.config.get('record_job_deadline_ms', now + 120_000)
+        cold = self.config.get('record_cold_start_budget_ms', 0)
+        require(type(job_deadline) is int and job_deadline > 0
+            and type(cold) is int and 0 <= cold <= 600_000)
+        margin = (2 * RUNNER_PERMIT_TTL_MS + OPERATION_PERMIT_TTL_MS + CHECKPOINT_WAIT_MS) / 1000
+        derived = max(0, (job_deadline + cold - now) / 1000) + margin
+        if timeout is not None:
+            require(type(timeout) in (int, float) and 0 < timeout <= 900)
+            derived = max(derived, timeout)
+        return min(derived, max(0, (min(action['expires_at_ms'], self.operator.expires_at_ms) - now) / 1000))
+
+    def record(self, *, timeout=None):
         approval = self.approval('modal_execution')
         action = approval.claim(self.config['state_directory'])
         require(action['parameters'] == {})
@@ -64,17 +86,21 @@ class DeploymentAdapters:
         path = gateway.actions / action_name('modal_execution', self.binding)
         exclusive_json(path, approval.item)
         try:
+            seconds = self.record_timeout(action, timeout=timeout)
+            require(seconds > 0)
+            deadline = time.monotonic() + seconds
             self.bench().call('release_recording', run_id=self.operator.run_id, binding=self.binding)
-            deadline = time.monotonic() + timeout
             while True:
                 approval.check()
+                require(now_ms() < self.operator.expires_at_ms)
                 records = [r for r in gateway.journal.read() if r.get('action_id') == action['action_id']
                     and r.get('binding') == self.binding and r.get('run_id') == self.operator.run_id
                     and r['event'] in {'transport-completed', 'transport-failed'}]
                 if records:
                     require(len(records) == 1 and records[0]['event'] == 'transport-completed' and records[0]['execution_id'])
                     return {k: records[0][k] for k in ('request_id', 'http_request_id', 'execution_id', 'started_at_ms', 'completed_at_ms')}
-                require(time.monotonic() < deadline)
+                if time.monotonic() >= deadline:
+                    raise CompletionRefused('not_yet_complete', budget_seconds=seconds)
                 time.sleep(0.25)
         finally:
             if path.exists():
