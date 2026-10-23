@@ -8,6 +8,7 @@ import re
 import secrets
 import sys
 import types
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 
@@ -64,13 +65,27 @@ def site(monkeypatch, tmp_path):
                 raise f.DuplicateEntryError()
             rows[self.doctype][self.name] = {k: v for k, v in vars(self).items() if k != '_before'}
             trace.append(('insert', self.doctype, self.name))
+            if self.doctype == 'Assistant Outbox':
+                importlib.import_module('raven_chat_bridge.events').control_created(self)
             return self
         def get(self, key):
             return getattr(self, key, None)
         def get_doc_before_save(self):
             return getattr(self, '_before', None)
+    class Callbacks:
+        def __init__(self):
+            self.callbacks = []
+        def add(self, callback):
+            self.callbacks.append(callback)
+        def run(self):
+            callbacks, self.callbacks = self.callbacks, []
+            for callback in callbacks:
+                callback()
+        def reset(self):
+            self.callbacks.clear()
     class DB:
         durable = {}
+        after_commit = Callbacks()
         def get_value(self, doctype, filters, fields='name', as_dict=False, **kw):
             trace.append(('get_value', doctype, filters, kw))
             candidates = self.get_all(doctype, filters=filters if isinstance(filters, dict) else {'name': filters})
@@ -110,9 +125,13 @@ def site(monkeypatch, tmp_path):
         def commit(self):
             trace.append(('commit',))
             self.durable = copy.deepcopy(rows)
+            if hasattr(self.after_commit, 'run'):
+                self.after_commit.run()
         def rollback(self, save_point=None):
             replacement = snapshots[save_point] if save_point else self.durable
             rows.clear(); rows.update(copy.deepcopy(replacement))
+            if not save_point and hasattr(self.after_commit, 'reset'):
+                self.after_commit.reset()
             trace.append(('rollback',))
         def savepoint(self, name):
             snapshots[name] = copy.deepcopy(rows)
@@ -133,6 +152,8 @@ def site(monkeypatch, tmp_path):
     f.get_meta = lambda dt: types.SimpleNamespace(has_field=lambda field: False)
     f.publish_realtime = lambda name, value, **kw: realtime.append((name, value, kw))
     f.enqueue = lambda *a, **kw: trace.append(('enqueue', a, kw))
+    f.cache = types.SimpleNamespace(lock=lambda *a, **kw: nullcontext())
+    f.logger = lambda *a, **kw: types.SimpleNamespace(info=lambda value: trace.append(('observation', json.loads(value))))
     monkeypatch.setitem(sys.modules, 'frappe', f)
     # Explicit framework dependency double: this venv has no Frappe/Werkzeug.
     wrappers = types.ModuleType('werkzeug.wrappers')

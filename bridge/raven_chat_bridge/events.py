@@ -1,10 +1,30 @@
-"""Tiny transactional Raven producers. No network, enqueue or provisioning."""
+"""Tiny transactional producers; Redis is touched only after native commit."""
 import hashlib
 
 import frappe
 
 from . import config, provisioning, storage
 from .v2_rules import canonical_json, idempotency_key
+
+
+def enqueue_control():
+    """After-commit callback, deliberately outside the document transaction.
+
+    Frappe's enqueue(enqueue_after_commit=True) still checks Redis dedup/queue
+    size before registering its callback. Register here first to keep hooks tiny.
+    A separate bounded wake ID cannot be swallowed by a currently STARTED pump.
+    """
+    if config.dispatch_enabled():
+        # Frappe's check-then-enqueue dedup isn't atomic across web workers.
+        # Serialize just this after-commit wake; no native DB lock is held.
+        with frappe.cache.lock('assistant-control-wake:' + config.site(), timeout=5, blocking_timeout=1):
+            frappe.enqueue('raven_chat_bridge.control.pump', slot=0, event_wake=True, queue=config.queue(), timeout=45,
+                job_id='assistant-control:' + config.site() + ':event', deduplicate=True, at_front=True)
+
+
+def control_created(doc, method=None):  # noqa: ARG001 - native hook signature
+    if getattr(doc, 'site', None) == config.site() and getattr(doc, 'purpose', None) in ('jobs', 'chat-metadata'):
+        frappe.db.after_commit.add(enqueue_control)
 
 
 def text(doc):

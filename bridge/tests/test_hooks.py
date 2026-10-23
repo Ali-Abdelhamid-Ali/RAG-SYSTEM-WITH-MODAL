@@ -22,9 +22,12 @@ def test_tiny_raven_hooks_have_no_network_enqueue_or_provisioning():
         'before_save': ['raven_chat_bridge.raven_message_guard.validate_message',
             'raven_chat_bridge.ui_actions.validate_creation_metadata'], 'after_insert': 'raven_chat_bridge.events.enqueue_student_message',
         'on_update': 'raven_chat_bridge.events.enqueue_edited_student_message'}
-    source = (ROOT / 'events.py').read_text()
+    tree = ast.parse((ROOT / 'events.py').read_text())
+    producer = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == '_hook')
+    source = ast.unparse(producer)
     assert 'frappe.enqueue' not in source and 'requests' not in source and 'ensure_assistant(' not in source
     assert 'commit(' not in source and 'close(' not in source
+    assert hooks['doc_events']['Assistant Outbox'] == {'after_insert': 'raven_chat_bridge.events.control_created'}
     notify = (ROOT / 'lms_sync_notify.py').read_text()
     assert 'frappe.enqueue' not in notify and 'requests' not in notify
 

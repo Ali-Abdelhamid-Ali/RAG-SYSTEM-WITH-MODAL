@@ -14,6 +14,7 @@ before_request = ['raven_chat_bridge.raven_message_guard.before_request']
 web_include_js = ['/assets/raven_chat_bridge/js/assistant.js']
 
 doc_events = {
+    'Assistant Outbox': {'after_insert': 'raven_chat_bridge.events.control_created'},
     'User': {'validate': 'raven_chat_bridge.provisioning.keep_bridge_student_website_user'},
     'Raven Channel': {
         'validate': 'raven_chat_bridge.raven_message_guard.validate_private_assistant_channel',

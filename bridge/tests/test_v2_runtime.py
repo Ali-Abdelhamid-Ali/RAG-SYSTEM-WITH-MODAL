@@ -276,7 +276,17 @@ def test_full_signed_control_fixture_scope_text_generation_delivery_receipt_view
         request = models.ControlRequest.model_validate_json(kw['data'])
         assert {key.lower(): value for key, value in kw['headers'].items()}['content-digest'] == core.content_digest(kw['data'])
         seen.extend(event.type for event in request.events)
-        event = incoming.pop(0)
+        # The real exchange repeats pending checkpoints/results until a decision
+        # or receipt, independently of the poll cursor. A dispatch-only flush
+        # can return the next checkpoint before the bridge is ready to gate it.
+        for sent in request.events:
+            current = incoming[0]
+            if (sent.type == 'decision' and current is not None and current.type == 'checkpoint'
+                    and sent.decision.checkpoint_id == current.checkpoint_id):
+                incoming.pop(0)
+            elif sent.type == 'receipt' and current is not None and current.type == 'result':
+                incoming.pop(0)
+        event = incoming[0]
         response = models.ControlResponse(contract='assistant-v2', site=site.f.local.site, poll_nonce=request.poll_nonce,
             request_digest=rules.sha256(kw['data']), cursor='cursor-' + str(5 - len(incoming)),
             acks=[models.EventAck(event_id=e.event_id, idempotency_key=e.idempotency_key, outcome='accepted') for e in request.events],
@@ -293,7 +303,7 @@ def test_full_signed_control_fixture_scope_text_generation_delivery_receipt_view
         return response_double
     monkeypatch.setattr(transport.requests, 'request', http)
     control._send(result.binding.owner_pseudonym, 'dm-a', 'jobs', 'leader')
-    for _ in range(4): control._send(result.binding.owner_pseudonym, 'dm-a', 'chat-metadata', 'leader')
+    for _ in range(5): control._send(result.binding.owner_pseudonym, 'dm-a', 'chat-metadata', 'leader')
     assert seen == ['submit', 'decision', 'decision', 'decision', 'receipt']
     vault_id = next(iter(site.rows[site.storage.VAULT]))
     assert vault.view_answer(vault_id).get_json()['message']['answer'].startswith('ANSWER CANARY')
