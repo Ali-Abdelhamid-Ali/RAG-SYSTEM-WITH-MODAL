@@ -4,7 +4,6 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[2]
 VERSIONS = ROOT / "alembic" / "versions"
 
@@ -41,7 +40,8 @@ def test_migration_chain_has_one_contiguous_native_head() -> None:
     assert revisions["20261020_student_feedback_events"] == "20261019_browser_sessions"
     assert revisions["20261021_native_feedback_cursor"] == "20261020_student_feedback_events"
     assert revisions["20261022_assistant_v2"] == "20261021_native_feedback_cursor"
-    assert heads == {"20261022_assistant_v2"}
+    assert revisions["20261023_permit_window"] == "20261022_assistant_v2"
+    assert heads == {"20261023_permit_window"}
     assert revisions["20261003_pre_dispatch_retry"] == "20261002_retire_legacy_chat"
     assert revisions["20261002_retire_legacy_chat"] == "20261001_raven_source_revision"
     assert revisions["20261001_raven_source_revision"] == "20260930_raven_native_refs"

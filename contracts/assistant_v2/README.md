@@ -228,3 +228,11 @@ Open deployment values: approved compute/routing regions, university workspace,
 actual pinned model/tokenizer/container digests and data class approval remain
 operator inputs, with no invented production defaults. Integration endorsement
 by WP2–WP5 and live permission/mutation/Raven/Modal tests remain their gates.
+
+
+SQL permit window: `RUNNER_PERMIT_TTL_MS` and `OPERATION_PERMIT_TTL_MS` in
+`models.py` are authoritative for the stage start ceilings. Alembic revision
+`20261023_permit_window` and the ORM CHECK derive their per-stage SQL from these
+constants. An import-time version guard requires a reviewed migration when they
+change. Serving inspects the actual CHECK and refuses an old or unknown schema;
+a revision stamp alone is insufficient. See the [RAG rollout order](../../infrastructure/production/RUNBOOK.md#rag-permit-window-release-migrate-before-serving-redeploy19).

@@ -16,6 +16,7 @@ from starlette.exceptions import HTTPException
 
 from contracts.assistant_v2.models import ErrorCode
 from scr.DB.database import create_session_factory
+from scr.DB.models.permit_window import PERMIT_SCHEMA_REVISION, validate_permit_schema
 from scr.exchange.collector_store import CollectorStore
 from scr.exchange.http import refusal_response, router, signed_response
 from scr.exchange.keys import load_keys
@@ -30,7 +31,7 @@ from scr.stores.library.tuple_schema import RetrievalRefused
 from scr.trace_export import refuse_trace_configuration
 
 LOGGER = logging.getLogger("rag.api")
-SCHEMA_REVISION = "20261022_assistant_v2"
+SCHEMA_REVISION = PERMIT_SCHEMA_REVISION
 
 
 async def collector_retention(store):
@@ -60,6 +61,9 @@ async def _lifespan(app):
             if cursor_path.stat().st_mode & 0o077:
                 raise RuntimeError("cursor_key_permissions_invalid")
             sessions = create_session_factory()
+            app.state.assistant_sessions = sessions
+            with sessions() as session:
+                validate_permit_schema(session.connection())
             library = LibraryPush(sessions, key_lookup=load_keys(os.environ["ASSISTANT_FILES_KEY_FILE"]))
             app.state.assistant_library = library
             app.state.assistant_exchange = ExchangeService(sessions, cursor_key=cursor_path.read_bytes(), library=library)

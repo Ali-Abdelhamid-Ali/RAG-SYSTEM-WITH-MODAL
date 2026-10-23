@@ -89,7 +89,7 @@ def main():
                         print(table + '\t' + column)
             elif b'START TRANSACTION' in sql:
                 state['checks'] = state.get('checks', 0) + 1
-                print('head\t20261022_assistant_v2\nengine\trag_writer_slots\t' + state.get('engine', 'InnoDB'))
+                print('head\t20261023_permit_window\nengine\trag_writer_slots\t' + state.get('engine', 'InnoDB'))
                 print('busy\t' + str(state.get('busy', 0)))
                 if state.get('churn') and state['checks'] % 2 == 0:
                     state['operation'] = state.get('operation', 0) + 1
@@ -97,7 +97,7 @@ def main():
             elif b'SELECT 1' in sql:
                 print('1')
             elif sql.startswith(b'SELECT version_num'):
-                print('20261022_assistant_v2')
+                print('20261023_permit_window')
             elif sql.startswith(b'SELECT '):
                 # Fake load/readback counts; actual AES migration uses SQLite
                 # in the sibling regression suite.

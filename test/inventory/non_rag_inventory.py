@@ -1339,6 +1339,7 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/exchange/": "answering",
     "scr/permits/": "answering",
     "scr/DB/models/assistant_v2.py": "answering",
+    "scr/DB/models/permit_window.py": "answering",
 
     # --- composition root: wiring and run-mode entry points -------------
     # ``scr/main.py`` is the API composition root; the other three are the

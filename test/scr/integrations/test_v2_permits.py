@@ -107,3 +107,81 @@ def test_reordered_decision_cannot_reanimate_cancelled_checkpoint(world):
     with pytest.raises(ContractRefusal):
         world.allow(cp)
     assert world.allow(replacement).checkpoint_id == replacement.checkpoint_id
+
+
+@pytest.mark.parametrize('legacy', [True, False])
+def test_production_api_checks_actual_window_before_serving_and_closes_on_refusal(world, monkeypatch, tmp_path, legacy):
+    import asyncio
+
+    import sqlalchemy as sa
+    from sqlalchemy.orm import sessionmaker
+
+    import scr.main as main
+    from scr.DB.models.permit_window import permit_window_sql
+
+    engine = sa.create_engine('sqlite://')
+    with engine.begin() as connection:
+        connection.execute(sa.text('CREATE TABLE rag_stage_permits (stage TEXT, issued_at DATETIME, start_before DATETIME, '
+            'CONSTRAINT v2_permit_max_window CHECK (' + permit_window_sql('sqlite', legacy=legacy) + '))'))
+    sessions = sessionmaker(engine)
+    cursor = tmp_path / 'cursor'
+    cursor.write_bytes(b'x' * 32)
+    cursor.chmod(0o600)
+    monkeypatch.setenv('ASSISTANT_CURSOR_KEY_FILE', str(cursor))
+    monkeypatch.setenv('ASSISTANT_RESPONSE_KEYRING_FILE', 'unused-test-keyring')
+    monkeypatch.setenv('ASSISTANT_FILES_KEY_FILE', 'unused-test-keyring')
+    closed, disposed, serving = [], [], []
+    sa.event.listen(engine, 'engine_disposed', lambda _: disposed.append(True))
+
+    async def initialize(app):
+        app.state.raven_service_auth_settings = world.auth
+
+    async def close(app):
+        closed.append(True)
+
+    monkeypatch.setattr(main, 'initialize_service_auth', initialize)
+    monkeypatch.setattr(main, 'close_service_auth', close)
+    monkeypatch.setattr(main.ServiceAuthSettings, 'from_keyring_file', lambda **_: world.response_auth)
+    monkeypatch.setattr(main, 'create_session_factory', lambda: sessions)
+    monkeypatch.setattr(main, 'load_keys', lambda _: None)
+    monkeypatch.setattr(main, 'configure_private_exporter', lambda: None)
+    monkeypatch.setattr(main, 'shutdown_private_exporter', lambda: None)
+    monkeypatch.setattr(main.CollectorStore, 'configured', lambda: None)
+
+    async def start():
+        app = main.create_app()
+        async with app.router.lifespan_context(app):
+            serving.append(True)
+
+    if legacy:
+        with pytest.raises(RuntimeError, match='permit_window_schema_incompatible.*30000ms.*alembic upgrade 20261023_permit_window'):
+            asyncio.run(start())
+        assert serving == []
+    else:
+        asyncio.run(start())
+        assert serving == [True]
+    assert closed == disposed == [True]
+
+
+@pytest.mark.parametrize('stage', ['scope', 'text-rerank'])
+def test_runner_30_second_decision_is_consumable_after_five_second_transport_delay(world, stage):
+    service, claim, cp = checkpoint(world)
+    if stage == 'text-rerank':
+        scope = world.allow(cp)
+        service.consume(scope, binding=cp.binding, stage='scope', dependency_hash=cp.dependency_hash)
+        cp = service.request(claim, stage=stage, digest=stage_hash(cp.binding, stage, 'policy-a', cp.dependencies),
+            dependencies=cp.dependencies, policy_version='policy-a')
+    issued = now_ms() - 5_000
+    permit = StagePermit(contract='assistant-v2', permit_id='delayed-runner-permit', checkpoint_id=cp.checkpoint_id,
+        binding=cp.binding, stage=stage, dependency_hash=cp.dependency_hash, policy_version='policy-a',
+        issued_at_ms=issued, start_before_ms=issued + 30_000, consumer='runner')
+    decision = Decision(checkpoint_id=cp.checkpoint_id, binding=cp.binding, stage=stage,
+        dependency_hash=cp.dependency_hash, outcome='allow', permit=permit)
+    with world.sessions.begin() as session:
+        service.decide(session, decision)
+    service.consume(permit, binding=cp.binding, stage=stage, dependency_hash=cp.dependency_hash)
+    with world.sessions() as session:
+        assert session.get(Permit, (cp.binding.site, permit.permit_id)).consumed_at is not None
+    with pytest.raises(ContractRefusal) as error:
+        service.consume(permit, binding=cp.binding, stage=stage, dependency_hash=cp.dependency_hash)
+    assert error.value.code == ErrorCode.PERMIT_USED

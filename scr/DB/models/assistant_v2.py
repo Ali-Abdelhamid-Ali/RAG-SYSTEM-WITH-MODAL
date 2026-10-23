@@ -9,6 +9,7 @@ from sqlalchemy.dialects.mysql import BINARY, LONGBLOB, VARCHAR
 from sqlalchemy.orm import Mapped, mapped_column
 
 from scr.DB.models.base import UTC_DATETIME, Base
+from scr.DB.models.permit_window import PERMIT_WINDOW_CHECK, PermitWindow
 
 
 def opaque(length=128):
@@ -73,6 +74,7 @@ class Permit(BindingColumns, Base):
         ForeignKeyConstraint(["site", "checkpoint_id"], ["rag_checkpoint_requests.site", "rag_checkpoint_requests.checkpoint_id"]),
         UniqueConstraint("site", "checkpoint_id"),
         CheckConstraint("start_before > issued_at", name="v2_permit_positive_window"),
+        CheckConstraint(PermitWindow(), name=PERMIT_WINDOW_CHECK),
         Index("permit_expiry", "start_before", "consumed_at"),
     )
 

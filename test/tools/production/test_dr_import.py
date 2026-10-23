@@ -27,7 +27,10 @@ def clean_checkout(tmp_path):
         stream.extractall(checkout, filter='data')
     # Include the candidate diff, just as the final committed tools checkout will.
     for name in ('tools/production/dr_backup.py', 'infrastructure/production/dr.py',
-                 'tools/production/reencrypt.py', 'test/tools/production/fake_online_docker.py'):
+                 'tools/production/reencrypt.py', 'test/tools/production/fake_online_docker.py',
+                 'infrastructure/production/runtime_guard.py', 'scr/DB/models/permit_window.py',
+                 'scr/DB/models/assistant_v2.py', 'scr/main.py',
+                 'alembic/versions/20261023_permit_window.py'):
         shutil.copyfile(root / name, checkout / name)
     return checkout
 
