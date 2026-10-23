@@ -844,6 +844,146 @@ def test_commission29_reference_passes_student_verification_with_current_flags_o
     assert api.writes == []
 
 
+@pytest.fixture
+def commission30_card():
+    return read_json(FIXTURES / 'commission30-reference.json')
+
+
+def test_commission30_preserved_owner_get_passes_verification(api, commission30_card):
+    message = commission30_card['message']
+    assert commission30_card['provenance']['native_metadata_signature_verified'] is True
+    assert isinstance(message['assistant_creation_metadata'], str)
+    assert json.loads(message['text'])['status'] == 'ready'
+    assert json.loads(message['content'])['status'] == 'received'
+    assert message['text'] != message['content']
+    metadata, reason = creation_policy(message)
+    assert reason is None
+    assert is_reference_card(message)
+    assert terminal_card_valid(message, metadata, commission30_card['source'])
+    samples, clients = install_production_card(api, commission30_card)
+    assert verify_students(api, clients, samples['students'], api.documents['Raven Bot'][0],
+                           samples['student_roles'], generation_enabled=False) == []
+    assert api.writes == []
+
+
+@pytest.mark.parametrize('content', [None, '', 'duplicate'])
+def test_commission30_empty_or_equal_content_passes(commission30_card, content):
+    message = commission30_card['message']
+    message['content'] = message['text'] if content == 'duplicate' else content
+    metadata, reason = creation_policy(message)
+    assert reason is None
+    assert is_reference_card(message)
+    assert terminal_card_valid(message, metadata, commission30_card['source'])
+
+
+@pytest.mark.parametrize('status', ['received', 'searching', 'warming', 'generating', 'deferred', 'ready', 'refused'])
+@pytest.mark.parametrize('mode', ['grounded', 'general', 'refusal'])
+def test_content_validates_all_native_question_states_in_same_lineage(commission30_card, status, mode):
+    message = commission30_card['message']
+    content = json.loads(message['content'])
+    content.update(status=status, answer_mode=mode,
+                   answer_id=json.loads(message['text'])['answer_id'] if status == 'ready' else None)
+    if mode == 'general':
+        content['warning'] = 'إجابة عامة غير مستندة إلى مواد الجامعة'
+    message['content'] = json.dumps(content, ensure_ascii=False)
+    metadata, reason = creation_policy(message)
+    assert reason is None
+    expected = not (status == 'ready' and mode == 'refusal')
+    assert is_reference_card(message) is expected
+    assert terminal_card_valid(message, metadata, commission30_card['source']) is expected
+
+
+@pytest.mark.parametrize('field,value', [
+    ('job_id', 'b71c1d10-0000-4000-8000-000000000001'), ('card_id', CARD_B),
+    ('channel_id', 'foreign-channel'), ('source_id', 'foreign-source'),
+    ('source_revision', 1792744838962772), ('source_revision', True),
+    ('sequence', True), ('sequence', 0), ('status', 'unknown'),
+    ('answer_id', 'private answer'), ('answer_id', 'a71c1d10-0000-4000-8000-000000000001'),
+    ('answer_mode', 'unknown'), ('warning', 'private source label'),
+    ('text', 'private answer'), ('sources', ['private source label']),
+])
+def test_commission30_content_refuses_foreign_lineage_or_invalid_reference(api, commission30_card, field, value):
+    message = commission30_card['message']
+    content = json.loads(message['content'])
+    content[field] = value
+    message['content'] = json.dumps(content)
+    metadata, reason = creation_policy(message)
+    assert reason is None  # The signed text still matches; content must be checked independently.
+    assert not terminal_card_valid(message, metadata, commission30_card['source'])
+    samples, clients = install_production_card(api, commission30_card)
+    failures = verify_students(api, clients, samples['students'], api.documents['Raven Bot'][0],
+                               samples['student_roles'])
+    assert 'student_1_plaintext_or_invalid_reference_card' in failures
+
+
+@pytest.mark.parametrize('content', [
+    'SYNTHETIC PRIVATE ANSWER', '<p>SYNTHETIC PRIVATE ANSWER</p>',
+    '[]', 'null', '1', '{invalid', {'answer': 'private'},
+    '{"type":"assistant_answer_reference","type":"assistant_answer_reference"}',
+])
+def test_commission30_content_refuses_plaintext_html_and_nonreferences(commission30_card, content):
+    message = commission30_card['message']
+    message['content'] = content
+    assert not is_reference_card(message)
+    metadata, _ = creation_policy(message)
+    assert not terminal_card_valid(message, metadata, commission30_card['source'])
+
+
+@pytest.mark.parametrize('field', ['file', 'image', 'link_preview'])
+def test_commission30_reference_content_never_allows_attachments(commission30_card, field):
+    message = commission30_card['message']
+    message[field] = 'private payload'
+    assert not is_reference_card(message)
+
+
+def test_content_compact_reference_of_another_job_is_refused(commission30_card):
+    message = commission30_card['message']
+    content = json.loads(message['text'])
+    content['job_id'] = 'b71c1d10-0000-4000-8000-000000000001'
+    message['content'] = json.dumps(content)
+    assert not is_reference_card(message)
+
+
+@pytest.mark.parametrize('field', ['text', 'content'])
+def test_reference_parser_rejects_duplicate_keys_in_either_field(commission30_card, field):
+    message = commission30_card['message']
+    message[field] = message[field].replace('"status":', '"status":"private answer","status":')
+    assert not is_reference_card(message)
+
+
+@pytest.mark.parametrize('field', ['source_id', 'source_revision', 'job_id'])
+def test_two_expanded_references_require_same_source_lineage(api, field):
+    message, card = question_card(api)
+    content = {**card, 'status': 'received', 'answer_id': None}
+    content[field] = {'source_id': 'foreign-source', 'source_revision': card['source_revision'] + 1,
+                      'job_id': 'b71c1d10-0000-4000-8000-000000000002'}[field]
+    message['content'] = json.dumps(content, ensure_ascii=False)
+    assert not is_reference_card(message)
+
+
+@pytest.mark.parametrize('text_shape,content_shape', [
+    ('question', 'answer'), ('question', 'question'), ('answer', 'answer'),
+])
+def test_both_native_reference_shapes_can_be_sibling_content(commission30_card, text_shape, content_shape):
+    message = commission30_card['message']
+    answer = json.loads(message['text'])
+    question = json.loads(message['content'])
+    question.update(status='ready', answer_id=answer['answer_id'])
+    shapes = {'question': question, 'answer': answer}
+    metadata = json.loads(message['assistant_creation_metadata'])
+    message['assistant_creation_metadata'] = metadata
+    update_card(message, shapes[text_shape])
+    content = deepcopy(shapes[content_shape])
+    if content_shape == 'question':
+        content.update(status='searching', answer_id=None)
+    else:
+        content['answer_id'] = 'a71c1d10-0000-4000-8000-000000000001'
+    message['content'] = json.dumps(content, indent=2)
+    assert message['text'] != message['content']
+    assert is_reference_card(message)
+    assert terminal_card_valid(message, metadata, commission30_card['source'])
+
+
 @pytest.mark.parametrize('field,value', [
     ('content', 'SYNTHETIC PRIVATE ANSWER'), ('content', {'answer': 'private'}),
     ('file', '/private/files/answer.txt'), ('image', 'private'), ('link_preview', 'private'),
