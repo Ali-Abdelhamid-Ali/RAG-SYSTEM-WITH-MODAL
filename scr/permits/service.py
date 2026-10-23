@@ -10,6 +10,7 @@ from contracts.assistant_v2.models import PERMIT_CLOCK_SKEW_MS, CheckpointReques
 from contracts.assistant_v2.rules import ContractRefusal, dependency_hash, validate_start
 from scr.DB.crud.jobs import RagChatJobRepository, at, binding_fields, bound_job, db_now, millis, stream_record
 from scr.DB.models.assistant_v2 import Checkpoint, Permit
+from scr.DB.models.permit_window import validate_permit_schema
 from scr.shared.assistant_v2 import stable_id
 
 # Minute scheduler watchdog + 5s transport margin; healthy pumps normally
@@ -50,6 +51,8 @@ class PermitService:
     """
     def __init__(self, session_factory):
         self.sessions = session_factory
+        with self.sessions() as session:
+            validate_permit_schema(session.connection())
 
     def request(self, claim, *, stage, digest, dependencies, policy_version):
         b = claim.envelope.binding

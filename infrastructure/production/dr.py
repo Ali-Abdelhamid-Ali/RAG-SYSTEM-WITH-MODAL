@@ -24,7 +24,7 @@ from pathlib import Path
 
 FORMAT = b'RAG-DR/2\n'
 NAME = re.compile(r'^[0-9]{8}T[0-9]{6}Z$')
-SCHEMA_REVISION = '20261022_assistant_v2'
+SCHEMA_REVISION = '20261023_permit_window'
 READINESS_FORMAT = 'RAG-READY/3'
 
 

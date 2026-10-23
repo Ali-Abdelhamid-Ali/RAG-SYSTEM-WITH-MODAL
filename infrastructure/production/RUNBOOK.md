@@ -5,6 +5,41 @@
 native-reader أو browser-auth أو streaming أو LangSmith القديمة من تاريخ Git.
 التفويض التشغيلي القائم باقٍ؛ أدلة البوابات ليست طلب موافقة جديدًا.
 
+## RAG permit-window release: migrate before serving (redeploy19)
+
+`20261023_permit_window` replaces the legacy one-second SQL CHECK. The contract
+in `contracts/assistant_v2/models.py` permits **30 seconds for scope/text-rerank**
+and **one second for generation/delivery/view**. These are single-use start
+windows, never renewed grants. Code/schema drift aborts startup with
+`permit_window_schema_incompatible` and the required migration revision.
+
+1. Keep native generation/general OFF and Modal STOPPED. Stop RAG API, runner,
+   gateway and library writers; obtain the existing backup/deployment coordination
+   lock and capture an encrypted RAG backup plus `SHOW CREATE TABLE rag_stage_permits`.
+   Work only on the RAG database; never connect the migrator to University MariaDB.
+2. Build/pin all RAG images from the reviewed release SHA, including its migration.
+   Run the release migrator with its existing private RAG credentials:
+   `alembic upgrade head`. Require the single head `20261023_permit_window` before
+   starting any serving image. Never stamp the head or apply an ad-hoc ALTER.
+3. Verify the actual `v2_permit_max_window` clause: `TIMESTAMPDIFF(MICROSECOND,
+   issued_at, start_before) <= CASE WHEN stage IN ('scope', 'text-rerank') THEN
+   30000000 ELSE 1000000 END`. The positive-window CHECK, binding/fence/single-use
+   constraints and every ledger row must remain intact. API readiness and DR
+   schema proofs must report the new head; startup independently inspects the CHECK.
+4. Start the pinned RAG services. Prove signed 30-second scope and text-rerank
+   decisions remain consumable after five seconds, expired permits are refused,
+   generation/delivery/view remain capped at one second, and readiness, receipts,
+   hooks and delete-completion checks pass. Generation/general remain closed
+   until the separate live rollout acceptance completes.
+
+Rollback: reverting images alone does not shrink the SQL window. With writers
+stopped, `alembic downgrade 20261022_assistant_v2` restores the original ceiling
+only if **all retained permits**, including consumed/expired rows, fit one second.
+Otherwise it refuses *before DDL*. Keep the expanded schema and compatible images
+until normal retention removes those rows; never delete/rewrite ledger or audit
+rows, rewind grants, or disable CHECK enforcement to force rollback. Recover a
+failed migration under the same deployment lock before admitting writers.
+
 ## الحقائق وحدود النشر
 
 - ERP هو مضيف Press متعدد المستأجرين، وليس مضيف RAG. موقع الجامعة `motc.albasarcamp.org`

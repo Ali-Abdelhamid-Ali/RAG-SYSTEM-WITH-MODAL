@@ -311,7 +311,7 @@ def dr_main(argv: list[str]) -> int:
                 return 1
             journal = Path(os.environ['RAG_DR_STATE_DIR']) / 'tombstones.jsonl'
             raw = journal.read_bytes()
-            emit(json.dumps({'format': 'RAG-READY/3', 'schema_revision': '20261022_assistant_v2',
+            emit(json.dumps({'format': 'RAG-READY/3', 'schema_revision': '20261023_permit_window',
                              'journal_sha256': hashlib.sha256(raw).hexdigest(), 'sequence': len(raw.splitlines()),
                              'pins': {'ASSISTANT_PIN_MANIFEST_FILE': '1' * 64, 'ASSISTANT_RETRIEVAL_MANIFEST_FILE': '2' * 64}}))
             return 0

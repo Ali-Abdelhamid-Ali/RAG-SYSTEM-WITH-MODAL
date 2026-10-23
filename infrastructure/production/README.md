@@ -740,7 +740,8 @@ provider/region/workspace switch or redeploy loop is allowed.
 Online capture uses the real library job lifecycle fields (`lease_fence`,
 `attempts`, lease/scheduling/completion timestamps and v2 generation metadata).
 `rag_library_jobs` has **no `updated_at` column** at head
-`20261022_assistant_v2`. Before selecting the consistency certificate, the
+`20261023_permit_window` (run `alembic upgrade head` before serving; see
+[permit migration rollout](RUNBOOK.md#rag-permit-window-release-migrate-before-serving-redeploy19)). Before selecting the consistency certificate, the
 host tool checks its metadata-only projection against live
 `information_schema.columns`. Missing fields refuse capture with the exact
 required table/column and migration guidance. Never add a guessed production
