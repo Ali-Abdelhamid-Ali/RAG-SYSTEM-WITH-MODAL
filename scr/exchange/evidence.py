@@ -83,6 +83,7 @@ class EvidenceReader:
                 points.append({**b, 'checkpoint_id': row.checkpoint_id, 'stage': row.stage, 'state': row.state,
                     'dependency_hash': row.dependency_hash, 'policy_version': row.policy_version,
                     'created_at_ms': stamp(row.created_at), 'decided_at_ms': stamp(row.decided_at),
+                    'refusal_code': row.refusal_code,
                     'decision': 'allow' if permit else 'deny' if row.state == 'denied' else row.state,
                     'permit_id': permit.permit_id if permit else None, 'consumer': permit.consumer if permit else None,
                     'issued_at_ms': stamp(permit.issued_at) if permit else None,

@@ -84,13 +84,9 @@ def test_resume_entrypoint_finishes_preexisting_intent_without_delete(site, prod
     # authorities; neither side can issue another DELETE or fabricate a grant.
     methods = []
     monkeypatch.setattr(runtime, 'create_session_factory', lambda: p.world.sessions)
-    monkeypatch.setattr('tools.acceptance_v2.operator_collectors.create_session_factory', lambda: p.world.sessions)
     monkeypatch.setattr(runtime, 'load_token', lambda *_a: 'synthetic')
     monkeypatch.setattr(runtime, 'Client', lambda *_a: type('Native', (), {'request': staticmethod(
         lambda verb, path, params: p.native.acceptance_chain(**params).get_json() if verb == 'GET' else pytest.fail('DELETE reissued'))})())
-    import tools.raven_linkage.client as client
-    monkeypatch.setattr(client, 'load_token', runtime.load_token)
-    monkeypatch.setattr(client, 'Client', runtime.Client)
     monkeypatch.setattr(runtime.DeleteBench, 'call', lambda _self, method, **kwargs:
         methods.append(method) or p.native.purge_delete_vaults(**kwargs))
     for authority in ('writer', 'native', 'native'):
@@ -110,7 +106,7 @@ def test_resume_refuses_foreign_intent_before_sql_access(site, producer, setup, 
     remove(site, p); p.tick()
     item = adapter(setup, p.operators['writer'], p.binding)
     item.config['audit_directory'] = str(setup.dirs['journal'])
-    monkeypatch.setattr('tools.acceptance_v2.operator_collectors.create_session_factory', lambda: pytest.fail('SQL for foreign intent'))
+    monkeypatch.setattr(runtime, 'create_session_factory', lambda: pytest.fail('SQL for foreign intent'))
     with pytest.raises(ContractRefusal):
         complete_delete_intent(operator=p.operators['writer'], configuration=item.config,
             action_file=setup.root / 'approval-install.json', intent_id='0' * 64, authority='writer')
@@ -138,7 +134,7 @@ def test_resume_refuses_expired_approval_and_wrong_authority(site, producer, set
     item = adapter(setup, p.operators['writer'], p.binding)
     item.config['audit_directory'] = str(setup.dirs['journal'])
     intent = p.operators['writer'].store.read('cleanup_intent', p.principal, p.selectors)['intent_id']
-    monkeypatch.setattr('tools.acceptance_v2.operator_collectors.create_session_factory', lambda: pytest.fail('SQL before authority approval'))
+    monkeypatch.setattr(runtime, 'create_session_factory', lambda: pytest.fail('SQL before authority approval'))
     with pytest.raises(ContractRefusal):
         complete_delete_intent(operator=p.operators['writer'], configuration=item.config,
             action_file=setup.root / 'approval-install.json', intent_id=intent, authority='native')

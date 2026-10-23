@@ -18,7 +18,6 @@ from sqlalchemy import delete, select
 from contracts.assistant_v2.models import Binding, ErrorCode, TupleFilter
 from contracts.assistant_v2.rules import ContractRefusal, canonical_json, sha256
 from scr.DB.clock import millis
-from scr.DB.database import create_session_factory
 from scr.DB.models.assistant_v2 import Checkpoint, Dependency, Permit, Result
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.rag_library import RagLibraryJob
@@ -422,31 +421,9 @@ def complete_delete_intent(*, operator, configuration, action_file, intent_id, a
     journal.append({'event': 'delete-intent-resume', 'run_id': operator.run_id, 'intent_id': intent_id,
         'authority': authority, 'at_ms': time.time_ns() // 1_000_000})
     if authority == 'native':
-        # Reuse the ordinary transport and bench adapter, with a filtered
-        # inventory so no unrelated intent can be completed by this command.
-        cfg = configuration['native']
-        client = delete_runtime.Client(cfg['origin'], delete_runtime.load_token('', cfg['token_file']))
-        bench = delete_runtime.DeleteBench(configuration['bench_prefix'], kwargs_format=configuration['bench_kwargs_format'])
-        result = operator.delete_native(read=lambda path, params: client.request('GET', path, params=params),
-            cleanup=lambda **kwargs: bench.call('purge_delete_vaults', **kwargs), intent_id=intent_id)
+        result = adapter.native(intent_id=intent_id)
     else:
-        paths = list(operator.store.root.glob('*.json'))
-        observations.require(len(paths) <= 10000)
-        matches = []
-        for path in paths:
-            frame = json.loads(private_bytes(path))['observation']
-            if (frame['kind'] == 'delete_native' and frame['selectors'].get('run_id') == operator.run_id
-                    and frame['payload'].get('intent_id') == intent_id):
-                matches.append(frame['selectors'])
-        observations.require(len(matches) == 1)
-        sessions = create_session_factory()
-        try:
-            value = operator.delete_writer(selectors=matches[0], sessions=sessions, evidence=adapter.vectors,
-                generation_ended=adapter.generation_ended, intent_id=intent_id)
-            result = {'run_id': operator.run_id, 'intent_id': value['intent_id'],
-                'writer_receipt_id': value['writer_receipt_id'], 'completed': 1}
-        finally:
-            sessions.kw['bind'].dispose()
+        result = adapter.writer(intent_id=intent_id)
     journal.append({'event': 'delete-intent-resumed', 'run_id': operator.run_id, 'intent_id': intent_id,
         'authority': authority, 'completed': result['completed'], 'at_ms': time.time_ns() // 1_000_000})
     return result
