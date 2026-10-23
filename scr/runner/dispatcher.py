@@ -23,6 +23,10 @@ from scr.runner.prompt import TEMPLATE_DIGEST, TEMPLATE_VERSION, assemble
 from scr.shared.assistant_v2 import stable_id, stage_hash
 from scr.trace_export import refuse_trace_configuration
 
+# Exactly one new native decision on expiry; never extend saved allow bytes.
+CHECKPOINT_REFRESH_LIMIT = 1
+CHECKPOINT_POLL_SECONDS = .025
+
 COLD_WAIT = Histogram('runner_cold_readiness_seconds', 'Time waiting before native generation authorization')
 COLD_OUTCOME = Counter('runner_cold_dispatch_total', 'Closed cold dispatch outcomes', ('outcome',))
 
@@ -45,20 +49,25 @@ class Dispatcher:
         self.permits = PermitService(session_factory)
 
     async def checkpoint(self, claim, *, stage, dependencies, digest):
-        for _refresh in range(3):
+        for _refresh in range(CHECKPOINT_REFRESH_LIMIT + 1):
             cp = self.permits.request(claim, stage=stage, digest=digest, dependencies=dependencies,
                                       policy_version=claim.envelope.scope.policy_version)
-            for _poll in range(200):
+            while True:
+                # Lookup first so a native revocation retains not_authorized,
+                # rather than becoming a generic timeout at the boundary.
+                permit = self.permits.lookup(cp)
                 with self.sessions() as session:
                     now = millis(db_now(session))
                 if now >= min(cp.deadline_ms, claim.envelope.deadline_ms):
                     break
-                permit = self.permits.lookup(cp)
                 if permit is not None:
-                    if now < permit.start_before_ms:
+                    if now >= permit.start_before_ms:
+                        break
+                    if now >= permit.issued_at_ms:
                         return permit
-                    break
-                await asyncio.sleep(.025)
+                await asyncio.sleep(CHECKPOINT_POLL_SECONDS)
+            if now >= claim.envelope.deadline_ms:
+                break
         raise ContractRefusal(ErrorCode.PERMIT_EXPIRED)
 
     def _require_consumed(self, permit, claim):

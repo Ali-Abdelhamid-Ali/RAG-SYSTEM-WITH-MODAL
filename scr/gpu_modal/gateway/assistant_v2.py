@@ -26,6 +26,12 @@ INFERENCE_BYTES = 262_144
 
 
 DERIVATIVE_TTL_SECONDS = 30 * 24 * 60 * 60
+# Runner grants cross the durable ai_chat exchange (12s pump work + 1s
+# successor delay). 30s covers two busy pump intervals plus 4s margin.
+RUNNER_PERMIT_TTL_MS = 30_000
+OPERATION_PERMIT_TTL_MS = 1_000
+# Future issuance may be received within this offset, but never consumed early.
+PERMIT_CLOCK_SKEW_MS = 1_000
 
 
 Opaque = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")]
@@ -322,7 +328,8 @@ class StagePermit(WireModel):
 
     @model_validator(mode="after")
     def check_window_and_consumer(self) -> Self:
-        if not 0 < self.start_before_ms - self.issued_at_ms <= 1000:
+        ttl = RUNNER_PERMIT_TTL_MS if self.stage in {"scope", "text-rerank"} else OPERATION_PERMIT_TTL_MS
+        if not 0 < self.start_before_ms - self.issued_at_ms <= ttl:
             raise ValueError("permit_expired")
         expected = {"scope": "runner", "text-rerank": "runner", "generation": "gateway", "delivery": "bridge", "view": "bridge"}
         if self.consumer != expected[self.stage]:

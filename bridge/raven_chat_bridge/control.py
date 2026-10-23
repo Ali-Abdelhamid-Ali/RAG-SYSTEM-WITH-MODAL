@@ -9,7 +9,7 @@ from . import commissioning as acceptance
 from . import config, policy, storage, transport, vault
 from . import library_selection as general
 from . import ui_actions as status
-from .v2_models import Binding, CourseQuestionScope, Decision, DecisionEvent, JobEnvelope, ScopeSnapshot, StagePermit, SubmitEvent
+from .v2_models import OPERATION_PERMIT_TTL_MS, PERMIT_CLOCK_SKEW_MS, RUNNER_PERMIT_TTL_MS, Binding, CourseQuestionScope, Decision, DecisionEvent, JobEnvelope, ScopeSnapshot, StagePermit, SubmitEvent
 from .v2_rules import canonical_json, dependency_hash, idempotency_key, sha256
 
 
@@ -78,7 +78,10 @@ def decision(checkpoint):
     row = local_job(checkpoint.binding)
     outcome, code, permit = 'deny', 'not_authorized', None
     with policy.gate() as version:
-        if checkpoint.deadline_ms <= storage.now_ms() or checkpoint.requested_at_ms > storage.now_ms() + 1000:
+        if checkpoint.deadline_ms <= storage.now_ms():
+            return Decision(checkpoint_id=checkpoint.checkpoint_id, binding=checkpoint.binding, stage=checkpoint.stage,
+                dependency_hash=checkpoint.dependency_hash, outcome='deny', code='permit_expired')
+        if checkpoint.requested_at_ms > storage.now_ms() + PERMIT_CLOCK_SKEW_MS:
             policy.deny()
         metadata = json.loads(row['payload_json']).get('submit_metadata', {}).get('job', {})
         course_only = metadata.get('scope', {}).get('contract') == 'course-question-v1'
@@ -126,9 +129,17 @@ def decision(checkpoint):
                         or d.digest != sha256(canonical_json(d.resource.model_dump(mode='json')))):
                     policy.deny()
         issued = storage.now_ms()
+        ttl = RUNNER_PERMIT_TTL_MS if checkpoint.stage in ('scope', 'text-rerank') else OPERATION_PERMIT_TTL_MS
+        # Cold readiness may spend only the extra budget in the signed submit.
+        # The backend checkpoint also clamps to the actual elapsed cold wait.
+        native_deadline = metadata.get('deadline_ms', checkpoint.deadline_ms) + metadata.get('cold_start_budget_ms', 0)
+        start_before = min(issued + ttl, checkpoint.deadline_ms, native_deadline)
+        if start_before <= issued:
+            return Decision(checkpoint_id=checkpoint.checkpoint_id, binding=checkpoint.binding, stage=checkpoint.stage,
+                dependency_hash=checkpoint.dependency_hash, outcome='deny', code='permit_expired')
         permit = StagePermit(contract='assistant-v2', permit_id=secrets.token_hex(32), checkpoint_id=checkpoint.checkpoint_id,
             binding=checkpoint.binding, stage=checkpoint.stage, dependency_hash=checkpoint.dependency_hash,
-            policy_version=version, issued_at_ms=issued, start_before_ms=issued + 1000,
+            policy_version=version, issued_at_ms=issued, start_before_ms=start_before,
             consumer='gateway' if checkpoint.stage == 'generation' else 'runner')
         outcome, code = 'allow', None
         storage.insert(storage.INBOX, storage.identity('permit', permit.permit_id), site=config.site(), record_kind='permit',

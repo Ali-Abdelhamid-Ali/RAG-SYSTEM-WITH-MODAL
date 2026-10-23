@@ -6,11 +6,17 @@ from datetime import timedelta
 
 from sqlalchemy import select, text, update
 
-from contracts.assistant_v2.models import CheckpointRequest, Decision, ErrorCode, PromptDependency, PromptManifest, StagePermit
+from contracts.assistant_v2.models import PERMIT_CLOCK_SKEW_MS, CheckpointRequest, Decision, ErrorCode, PromptDependency, PromptManifest, StagePermit
 from contracts.assistant_v2.rules import ContractRefusal, dependency_hash, validate_start
 from scr.DB.crud.jobs import RagChatJobRepository, at, binding_fields, bound_job, db_now, millis, stream_record
 from scr.DB.models.assistant_v2 import Checkpoint, Permit
 from scr.shared.assistant_v2 import stable_id
+
+# Minute scheduler watchdog + 5s transport margin; healthy pumps normally
+# advance every 1s (12s work budget). Never reset the signed job deadline.
+CHECKPOINT_WAIT_MS = 65_000
+CHECKPOINT_LEASE_SECONDS = 30
+CHECKPOINT_RENEW_BEFORE_SECONDS = 10
 
 
 class PolicyVersionMismatch(ContractRefusal):
@@ -50,6 +56,7 @@ class PermitService:
         with self.sessions.begin() as session:
             job = RagChatJobRepository(session).fenced(b, claim.fence)
             now = db_now(session)
+            job.lease_expires_at = min(job.deadline_at, job.expires_at, now + timedelta(seconds=CHECKPOINT_LEASE_SECONDS))
             if job.generation_started_at is not None:
                 raise ContractRefusal(ErrorCode.PERMIT_USED)
             previous_stage = {"text-rerank": "scope", "generation": "text-rerank"}.get(stage)
@@ -82,7 +89,7 @@ class PermitService:
                              stage=stage, dependency_hash=digest, dependencies_json=[d.model_dump(mode="json") for d in dependencies],
                              policy_version=policy_version, state="pending", event_id=stable_id("checkpoint-event", identifier),
                              stream_sequence=stream.stream_sequence, created_at=now,
-                             deadline_at=min(job.deadline_at, now + timedelta(seconds=5)))
+                             deadline_at=min(job.deadline_at, job.expires_at, now + timedelta(milliseconds=CHECKPOINT_WAIT_MS)))
             session.add(row)
             job.state = "waiting"
             session.flush()
@@ -121,7 +128,11 @@ class PermitService:
             raise mismatch
         if p.stage in {"delivery", "view"}:
             raise ContractRefusal(ErrorCode.PURPOSE_DENIED)
-        validate_start(p, now_ms=millis(now), binding=b, stage=cp.stage, digest=cp.dependency_hash,
+        # Accept bounded positive native/SQL skew into the ledger. The runner
+        # waits for issued_at and consumption's SQL CAS still forbids early use.
+        if p.issued_at_ms > millis(now) + PERMIT_CLOCK_SKEW_MS:
+            raise ContractRefusal(ErrorCode.PERMIT_NOT_YET_VALID)
+        validate_start(p, now_ms=max(millis(now), p.issued_at_ms), binding=b, stage=cp.stage, digest=cp.dependency_hash,
                        consumer="gateway" if cp.stage == "generation" else "runner", used=False)
         if at(p.start_before_ms) > min(job.deadline_at, cp.deadline_at):
             raise ContractRefusal(ErrorCode.PERMIT_EXPIRED)
@@ -132,7 +143,7 @@ class PermitService:
         cp.state = "allowed"
 
     def lookup(self, checkpoint):
-        with self.sessions() as session:
+        with self.sessions.begin() as session:
             cp = session.get(Checkpoint, (checkpoint.binding.site, checkpoint.checkpoint_id))
             if cp is None:
                 raise ContractRefusal(ErrorCode.UNAVAILABLE)
@@ -140,6 +151,14 @@ class PermitService:
                 raise ContractRefusal(ErrorCode(cp.refusal_code))
             if cp.state == "cancelled":
                 raise ContractRefusal(ErrorCode.STALE_REVISION)
+            if cp.deadline_at <= db_now(session):
+                return None
+            # Keep the same fenced waiter alive across a minute watchdog tick.
+            # Only its current owner may renew, and an expired lease stays dead.
+            job = RagChatJobRepository(session).fenced(checkpoint.binding, cp.job_fence)
+            now = db_now(session)
+            if job.lease_expires_at - now <= timedelta(seconds=CHECKPOINT_RENEW_BEFORE_SECONDS):
+                job.lease_expires_at = min(job.deadline_at, job.expires_at, now + timedelta(seconds=CHECKPOINT_LEASE_SECONDS))
             if cp.state != "allowed":
                 return None
             row = session.scalar(select(Permit).where(Permit.site == cp.site, Permit.checkpoint_id == cp.checkpoint_id))
