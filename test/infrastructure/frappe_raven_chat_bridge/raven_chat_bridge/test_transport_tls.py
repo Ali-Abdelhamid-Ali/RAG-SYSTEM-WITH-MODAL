@@ -132,8 +132,8 @@ def test_both_actual_wheels_contain_transport_module(tmp_path):
         source = tmp_path / kind
         source.mkdir()
         if kind == 'root':
-            from tools.release.export_app_repo import export_app
-            export_app(root, source / 'export', worktree=True)
+            from tools.release.export_app_repo import PROVENANCE, export_app, parse_provenance
+            revision = export_app(root, source / 'export', worktree=True)
             shutil.copytree(source / 'export', source, dirs_exist_ok=True)
             shutil.rmtree(source / 'export')
             destination = source
@@ -154,6 +154,9 @@ def test_both_actual_wheels_contain_transport_module(tmp_path):
             runtime = [name for name in wheel.namelist() if name.startswith('raven_chat_bridge/') and name.endswith('.py')]
             expected_runtime = {"raven_chat_bridge/" + path.relative_to(BRIDGE / "raven_chat_bridge").as_posix()
                                 for path in (BRIDGE / "raven_chat_bridge").rglob("*.py") if "__pycache__" not in path.parts}
+            if kind == 'root':
+                expected_runtime.add(PROVENANCE)
+                assert parse_provenance(wheel.read(PROVENANCE), PROVENANCE) == revision
             assert set(runtime) == expected_runtime
             assert "raven_chat_bridge/native_feedback.py" in expected_runtime
             assert "raven_chat_bridge/browser_submit.py" in expected_runtime

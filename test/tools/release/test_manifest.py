@@ -6,7 +6,7 @@ import pytest
 
 from tools.release.archive_app import archive_app
 from tools.release.build_manifest import build_manifest
-from tools.release.export_app_repo import PROVENANCE, canonical, digest, export_app
+from tools.release.export_app_repo import PROVENANCE, canonical, digest, export_app, provenance_bytes
 
 
 def image_archive(path, commit):
@@ -78,7 +78,7 @@ def test_manifest_refuses_broken_binding(release, tamper):
         record['images'][0]['role'] = 'backend-in-bench'
     else:
         revision['source_mode'] = 'worktree-review'
-        (app / PROVENANCE).write_bytes(canonical(revision))
+        (app / PROVENANCE).write_bytes(provenance_bytes(revision))
     path.write_bytes(canonical(record))
     with pytest.raises((ValueError, tarfile.TarError)):
         build_manifest(app, path, revision['monorepo_commit'], 'head')
@@ -105,7 +105,9 @@ def test_manifest_accepts_legacy_only_until_operator_flip(release, monkeypatch):
     from tools.release.export_app_repo import LEGACY_POLICY_ENV, LEGACY_PROVENANCE
 
     app, path, record, revision = release
-    (app / PROVENANCE).rename(app / LEGACY_PROVENANCE)
+    (app / PROVENANCE).unlink()
+    (app / LEGACY_PROVENANCE).write_bytes(canonical(revision))
+    (app / LEGACY_PROVENANCE).chmod(0o644)
     archive = path.parent / 'app-repo.tar'
     archive.unlink()
     monkeypatch.setenv(LEGACY_POLICY_ENV, '1')

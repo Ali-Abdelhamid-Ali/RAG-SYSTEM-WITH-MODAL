@@ -9,3 +9,7 @@ include tests/fixtures/native_feedback_sources/ATTRIBUTION.ar.md
 
 recursive-include contracts *.json *.md *.py *.yaml *.yml
 recursive-include raven_chat_bridge/public *.css *.js *.json *.txt *.svg *.html *.png *.woff2
+
+include SBOM.cdx.json
+# Transitional source archives remain readable until the regular deployment.
+include SOURCE-REVISION SOURCE-REVISION.json

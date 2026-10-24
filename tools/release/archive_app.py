@@ -7,9 +7,9 @@ import tarfile
 from pathlib import Path
 
 try:
-    from .export_app_repo import canonical, digest, file_digest, provenance_name, safe_path, verify_export
+    from .export_app_repo import digest, file_digest, provenance_bytes, provenance_name, safe_path, verify_export
 except ImportError:
-    from export_app_repo import canonical, digest, file_digest, provenance_name, safe_path, verify_export
+    from export_app_repo import digest, file_digest, provenance_bytes, provenance_name, safe_path, verify_export
 
 
 def archive_app(app: Path, out: Path) -> None:
@@ -30,11 +30,11 @@ def archive_app(app: Path, out: Path) -> None:
 
 def verify_archive(archive: Path, revision: dict) -> str:
     expected = {item['path']: item for item in revision['files']}
-    source = canonical(revision)
     with tarfile.open(archive) as tar:
         members = tar.getmembers()
         names = [m.name for m in members]
         metadata = provenance_name(names)
+        source = provenance_bytes(revision, metadata)
         expected[metadata] = {'sha256': digest(source), 'bytes': len(source), 'mode': '0644'}
         files = {m.name for m in members if m.isfile()}
         directories = {parent.as_posix() for name in expected for parent in Path(name).parents if parent != Path('.')}

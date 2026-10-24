@@ -122,13 +122,18 @@ Node manifests/lockfiles trigger Node dependency setup. JS/template paths may
 trigger an asset build. In-place also commits a local Docker image and restarts
 all processes/workers; there is no built-in backup and no zero-downtime guarantee.
 
-The exporter retains canonical JSON provenance under the extensionless root
-file `SOURCE-REVISION`, outside package/patch/DocType paths. Its per-file hashes,
-modes, source commit, and tree digest remain verified. The metadata is never
-imported or executed. The initial transition from `SOURCE-REVISION.json` changes
-a JSON file and the packaging manifest: **regular deploy required**. Bootstrap
-and verify that release before attempting subsequent code-only updates. Do not
-exempt the old JSON trigger or remove provenance to obtain a green check.
+The exporter generates `raven_chat_bridge/source_revision.py` with a literal
+`REVISION` constant containing the same source commit, bridge tree, source mode,
+file inventory and tree digest. Verification parses literals without importing
+or executing candidate code. The module is ordinary Python under the code-only
+allowlist; no non-code provenance exception is needed. `MANIFEST.in` is copied
+verbatim, and changes to its packaging file list require a regular deploy with
+an explicit gate reason. Generated metadata excludes itself from the inventory.
+
+The first transition from either `SOURCE-REVISION.json` or `SOURCE-REVISION`
+removes a tracked file and updates packaging: **regular deploy required**.
+Bootstrap and verify that release before subsequent code-only updates. A
+re-export with only a new source commit changes only the provenance module.
 
 In a local checkout of the exported **press-app/a0** branch, pin full live and
 candidate app commit SHAs (not monorepo SHAs), then run:
@@ -140,7 +145,7 @@ python /path/to/monorepo/tools/press_rollout/code_only_check.py "$LIVE_APP_SHA" 
 
 The offline checker exits 0 only for additions/modifications of regular,
 non-executable `.py`, `.js`, `.html` files under `raven_chat_bridge/` or `tests/`,
-plus verified `SOURCE-REVISION` metadata. It verifies both frozen export inventories
+including the verified provenance module. It verifies both frozen export inventories
 against Git blobs. It rejects dependencies, all hooks changes, patches, DocType
 controllers/schema, fixtures/configuration, build inputs, unknown paths,
 deletions/renames, links and mode changes. Review the actual code and focused
@@ -204,7 +209,8 @@ regular-deploy refusal.
 All export, archive, package and manifest readers share the filename constants
 and selector in `tools/release/export_app_repo.py`. During the transition,
 `RAVEN_ALLOW_LEGACY_PROVENANCE=1` (the default) permits **exactly one** of legacy
-`SOURCE-REVISION.json` or new `SOURCE-REVISION`. Both together, neither, invalid
+`SOURCE-REVISION.json`, extensionless `SOURCE-REVISION`, or the new Python module.
+Multiple forms together, none, invalid
 policy values, links, changed file sets, hashes or modes remain refusals. The
 record schema and canonical digest calculation are unchanged. WP9's runtime
 signature, dependency and tamper checks are unchanged; its source artifact
@@ -215,7 +221,7 @@ provenance, WP9 and Error Log acceptance, record that deployment/App Release and
 set `RAVEN_ALLOW_LEGACY_PROVENANCE=0` in every operator/CI verification process
 (including archive/package verification and the code-only checker). This is an
 explicit operational policy flip, never inferred from an artifact or performed
-by this tool. Thereafter all readers reject the legacy filename. Keep the value
+by this tool. Thereafter release readers reject both legacy filenames. Keep the value
 set for future runs; examples:
 
 ```bash
@@ -227,3 +233,11 @@ The in-place checker always rejects a changed legacy JSON file or its deletion,
 even during the transition. A regular rollback to a pinned legacy release may
 require a separately recorded, process-scoped `RAVEN_ALLOW_LEGACY_PROVENANCE=1`
 for verifying that historical artifact; restore `0` immediately afterward.
+
+Installed bridge checks can import
+`raven_chat_bridge.source_revision.REVISION` to obtain the full record (including
+`monorepo_commit`) without Frappe initialization. Operator tools use
+`provenance_path` and `parse_provenance` for the module or exactly one historical
+JSON file; ambiguity and malformed metadata are refused. Existing acceptance
+pins remain the same commit/tree values; artifact verification uses
+`verify_export`, not a hardcoded JSON filename.

@@ -1,13 +1,13 @@
 """Real Git object comparisons: no network or live Press operations."""
 import hashlib
-import json
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from tools.press_rollout.code_only_check import PROVENANCE, canonical, check, tree
+from tools.press_rollout.code_only_check import canonical, check, tree
+from tools.release.export_app_repo import PROVENANCE, parse_provenance, provenance_bytes
 
 
 def git(repo, *args):
@@ -28,7 +28,7 @@ def commit(repo, *, refresh=True):
             mode = '0755' if path.stat().st_mode & 0o111 else '0644'
             files[name] = {'path': name, 'mode': mode, 'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()}
         entries = [files[name] for name in sorted(files)]
-        (repo / PROVENANCE).write_bytes(canonical({'schema': 'raven-app-source/1',
+        (repo / PROVENANCE).write_bytes(provenance_bytes({'schema': 'raven-app-source/1',
             'monorepo_commit': 'a' * 40, 'source_mode': 'git', 'files': entries,
             'tree_sha256': hashlib.sha256(canonical(entries)).hexdigest()}))
         git(repo, 'add', '.')
@@ -99,9 +99,9 @@ def test_provenance_is_required_and_bound_to_git_tree(exported, tamper):
     elif tamper == 'stale':
         (repo / 'raven_chat_bridge/api.py').write_text('not in manifest\n')
     elif tamper == 'review':
-        revision = json.loads(target.read_bytes())
+        revision = parse_provenance(target.read_bytes(), PROVENANCE)
         revision['source_mode'] = 'worktree-review'
-        target.write_bytes(canonical(revision))
+        target.write_bytes(provenance_bytes(revision))
     else:
         target.write_text('[]')
     candidate = commit(repo, refresh=False)
@@ -158,14 +158,29 @@ def test_legacy_live_readable_until_flip_but_transition_needs_regular_deploy(exp
     from tools.release.export_app_repo import LEGACY_POLICY_ENV, LEGACY_PROVENANCE
 
     repo, _live = exported
-    (repo / PROVENANCE).rename(repo / LEGACY_PROVENANCE)
+    revision = parse_provenance((repo / PROVENANCE).read_bytes(), PROVENANCE)
+    (repo / PROVENANCE).unlink()
+    (repo / LEGACY_PROVENANCE).write_bytes(canonical(revision))
     legacy = commit(repo, refresh=False)
     monkeypatch.setenv(LEGACY_POLICY_ENV, '1')
     assert check(repo, legacy, legacy) == []
-    (repo / LEGACY_PROVENANCE).rename(repo / PROVENANCE)
+    (repo / LEGACY_PROVENANCE).unlink()
     candidate = commit(repo)
     reasons = check(repo, legacy, candidate)
     assert any('deletion' in reason for reason in reasons)
     assert not any(reason.startswith('live:') for reason in reasons)
     monkeypatch.setenv(LEGACY_POLICY_ENV, '0')
     assert any('legacy JSON provenance refused' in reason for reason in check(repo, legacy, candidate))
+
+
+def test_packaging_file_list_change_requires_regular_deploy(exported):
+    repo, live = exported
+    (repo / 'MANIFEST.in').write_text('include new-file.txt\n')
+    assert any('MANIFEST.in packaging file list changed' in reason for reason in check(repo, live, commit(repo)))
+
+
+def test_provenance_is_ordinary_python_without_noncode_exception():
+    from tools.press_rollout.code_only_check import path_reason
+
+    assert path_reason(PROVENANCE) is None
+    assert path_reason('SOURCE-REVISION') is not None
