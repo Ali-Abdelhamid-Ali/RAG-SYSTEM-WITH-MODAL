@@ -74,16 +74,17 @@ def orphan(site, cleanup, tmp_path, monkeypatch):
     site.f.conf['assistant_acceptance_adoption_public_key_file'] = str(public)
     original_bytes = b'%PDF-original-canary'
     site.put('File', ORIGINAL, is_private=1, file_url='/private/files/original.pdf',
-        attached_to_doctype='', attached_to_name='', attached_to_field='', get_content=lambda: original_bytes)
+        attached_to_doctype='', attached_to_name='', attached_to_field='', get_content=lambda **_kwargs: original_bytes)
     monkeypatch.setattr(site.Doc, 'save', lambda doc: site.rows[doc.doctype][doc.name].update(vars(doc)), raising=False)
     monkeypatch.setattr(site.f, 'delete_doc', lambda dt, name: site.rows[dt].pop(name), raising=False)
     monkeypatch.setattr(site.f.db, 'delete', lambda dt, filters: site.rows[dt].pop(filters['name']), raising=False)
-    def approve(inventory=None):
+    def approve(inventory=None, *, original_content=None):
         inventory = inventory or native.orphan_inventory(RUN, OLD)
+        original_content = original_bytes if original_content is None else original_content
         action = {k: inventory[k] for k in ('old_run_id', 'new_run_id', 'inventory_sha256')}
         action.update(owner_approval_sha256=current['owner_approval_sha256'], starts_at_ms=current['started_at_ms'],
             expires_at_ms=current['expires_at_ms'], original_file={'name': ORIGINAL,
-                'sha256': hashlib.sha256(original_bytes).hexdigest(), 'attached_to_field': 'content'})
+                'sha256': hashlib.sha256(original_content).hexdigest(), 'attached_to_field': 'content'})
         return {'action': action, 'signature': base64.b64encode(key.sign(native.ORPHAN_DOMAIN + native.cleanup_bytes(action))).decode()}
     return SimpleNamespace(native=native, signer=signer, key=key, approve=approve, old=old, current=current,
         clock=clock, result=result, receipt=receipt, original_bytes=original_bytes)
@@ -106,6 +107,7 @@ def test_exact_expired_shapes_preview_adopt_delete_complete_then_restore(site, o
     assert n._orphan_read(site.storage.row(site.storage.INBOX, site.storage.identity('acceptance-adoption', OLD))) == adopted
     assert n.adopt_orphans(RUN, OLD, approval) == adopted
     assert n._cleanup_row(OLD, 'File', TEMP) == old_intent
+
     intent = n.cleanup_intent(RUN, 'File', TEMP)
     assert intent['expires_at_ms'] == p.current['expires_at_ms']
     with pytest.raises(PermissionError): n.finish_orphan_adoption(RUN, OLD, {})
@@ -132,6 +134,24 @@ def test_exact_expired_shapes_preview_adopt_delete_complete_then_restore(site, o
     assert n.adopt_orphans(RUN, OLD, approval) == adopted
     assert n.finish_orphan_adoption(RUN, OLD, frame) == restored
     assert n._cleanup_row(OLD, 'File', TEMP) == old_intent
+
+
+@pytest.mark.parametrize('content', [b'%PDF-ascii-orphan', b'%PDF-binary-orphan\xff\x00'],
+                         ids=['text_like_pdf', 'binary_pdf'])
+def test_orphan_adoption_hashes_binary_accessor_content(site, orphan, content):
+    site.rows['File'][ORIGINAL]['get_content'] = lambda **_kwargs: content
+
+    adopted = orphan.native.adopt_orphans(RUN, OLD, orphan.approve(original_content=content))
+
+    assert adopted['original_file']['sha256'] == hashlib.sha256(content).hexdigest()
+
+
+def test_orphan_adoption_refuses_string_payload_with_binary_accessor_reason(site, orphan):
+    site.rows['File'][ORIGINAL]['get_content'] = lambda **_kwargs: '%PDF-decoded-orphan'
+
+    with pytest.raises(PermissionError, match='file_content_not_bytes: binary File accessor required'):
+        orphan.native.adopt_orphans(RUN, OLD, orphan.approve())
+    assert not orphan.native.rows('acceptance-adoption')
 
 
 @pytest.mark.parametrize('field,value,reason', [
