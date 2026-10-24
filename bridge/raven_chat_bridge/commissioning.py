@@ -1443,7 +1443,10 @@ def _adoption_chain(expired_run_id):
         row = storage.row(storage.INBOX, name, lock=True)
         if not row:
             return chain, name
-        snapshot = _orphan_read(row)
+        try:
+            snapshot = _orphan_read(row)
+        except frappe.PermissionError:
+            _orphan_refuse('adoption_signature_invalid')
         previous = chain[-1][1]['new_run_id'] if chain else expired_run_id
         if (snapshot['old_run_id'] != expired_run_id or snapshot['new_run_id'] in seen
                 or (chain and (snapshot.get('previous_run_id') != previous
@@ -1457,10 +1460,33 @@ def _adoption_chain(expired_run_id):
         name = storage.identity('acceptance-adoption', expired_run_id, snapshot['new_run_id'])
 
 
+def _adoption_actor(snapshot, operator, run_id, value):
+    if snapshot.get('operator') == operator:
+        return
+    # Owner approval pins the historical actor and exact immutable record,
+    # scoped to this fresh run; administrator roles alone grant nothing.
+    try:
+        approval = value['adoption_administrator_approval']
+        action = approval['action']
+        expected = {'run_id': run_id, 'old_run_id': snapshot['old_run_id'],
+            'adopted_run_id': snapshot['new_run_id'], 'site': config.site(),
+            'administrator': snapshot['operator'], 'owner_approval_sha256': value['owner_approval_sha256'],
+            'adoption_record_sha256': hashlib.sha256(cleanup_bytes(snapshot)).hexdigest()}
+        if action != expected:
+            _orphan_refuse('adoption_actor_unknown')
+        key = config.keyring('assistant_acceptance_adoption_public_key_file')['owner']
+        Ed25519PublicKey.from_public_bytes(base64.b64decode(key, validate=True)).verify(
+            base64.b64decode(approval['signature'], validate=True),
+            b'assistant-adoption-actor-v1\0' + cleanup_bytes(action))
+    except (KeyError, TypeError, ValueError, InvalidSignature, OSError):
+        _orphan_refuse('adoption_actor_unknown')
+
+
 def _adoption_binding(old, chain, run_id, value):
     if not chain:
         return old
     latest = chain[-1][1]
+    _adoption_actor(latest, old['operator'], run_id, value)
     bound = latest['new_run_id']
     previous, _ = _disarm_chain(bound)
     if bound in runs():
@@ -1473,7 +1499,6 @@ def _adoption_binding(old, chain, run_id, value):
         ('run_id', 'site', 'started_at_ms', 'expires_at_ms', 'owner_approval_sha256', 'scope')}
     if (_orphan_read(baseline) != descriptor or previous['run_id'] != bound
             or previous['scope'] != old['scope'] or previous['site'] != old['site']
-            or latest['operator'] != old['operator']
             or storage.now_ms() < previous['expires_at_ms']):
         _orphan_refuse('orphan_other_scope')
     return previous
@@ -1496,8 +1521,6 @@ def orphan_inventory(run_id, expired_run_id):
     if current['scope'] != old['scope'] or current['site'] != old['site']:
         _orphan_refuse('orphan_other_scope')
     operator = policy.opaque('owner', frappe.session.user)
-    if chain and chain[-1][1]['operator'] != operator:
-        _orphan_refuse('orphan_not_acceptance')
     _disarm_actor(old, operator, run_id, value)
     old = {**old, 'operator': operator}  # File/transfer ownership stays with the acceptance operator.
     bound = _adoption_binding(old, chain, run_id, value)
