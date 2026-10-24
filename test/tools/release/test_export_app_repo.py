@@ -9,7 +9,7 @@ import zipfile
 import pytest
 
 from tools.release.archive_app import archive_app
-from tools.release.export_app_repo import LEGACY_POLICY_ENV, LEGACY_PROVENANCE, PROVENANCE, ROOT, SDK, SDK_SHA256, export_app, verify_export
+from tools.release.export_app_repo import LEGACY_POLICY_ENV, LEGACY_PROVENANCE, PATCH_SECTIONS, PROVENANCE, ROOT, SDK, SDK_SHA256, export_app, parse_frappe_patches, verify_export
 
 
 @pytest.fixture
@@ -112,6 +112,15 @@ def test_export_metadata_supports_bench_and_only_bridge_packages(app):
     assert config['project']['requires-python'] == '>=3.12'
     assert config['tool']['setuptools']['packages']['find']['include'] == ['raven_chat_bridge', 'raven_chat_bridge.*', 'contracts.assistant_v2', 'contracts.assistant_v2.*']
     assert 'scr' not in (app / 'pyproject.toml').read_text().split('[tool.bench]')[0].replace('description', '')
+
+
+def test_export_preserves_frappe_14_plus_patch_sections(app):
+    patches = (app / 'raven_chat_bridge/patches.txt').read_bytes()
+    parsed = parse_frappe_patches(patches)
+
+    assert tuple(parsed) == PATCH_SECTIONS
+    assert parsed['pre_model_sync'] == []
+    assert parsed['post_model_sync'][-1] == 'raven_chat_bridge.ui_actions'
 
 
 def test_app_wheel_and_sdist_build_offline_without_backend(app, tmp_path):

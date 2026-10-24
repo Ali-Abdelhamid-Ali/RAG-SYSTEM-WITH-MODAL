@@ -38,6 +38,7 @@ SECRET_PATTERNS = (
 )
 IGNORED = {'__pycache__', '.pytest_cache', '.ruff_cache', 'build', 'dist'}
 METADATA = {'pyproject.toml', 'MANIFEST.in', 'README.md', 'THIRD_PARTY_NOTICES.md', 'LICENSE', 'LICENSE.txt', 'LICENSE.md'}
+PATCH_SECTIONS = ('pre_model_sync', 'post_model_sync')
 
 
 def provenance_name(names, *, allow_legacy: bool | None = None) -> str:
@@ -103,6 +104,41 @@ def scan(name: str, raw: bytes) -> None:
                     raise ValueError('wheel symlink refused')
                 if not entry.is_dir():
                     scan(entry.filename, wheel.read(entry))
+
+
+def parse_frappe_patches(raw: bytes) -> dict[str, list[str]]:
+    """Parse the Frappe 14+ (production: 16) ``patches.txt`` format fail-closed.
+
+    Frappe strips blank/comment lines, uses a bracketed section header to set
+    the current patch type, and assigns each remaining line to that type.  Do
+    not export a file that would leave a patch outside a section: Press runs
+    migrations from the exported checkout, not from a bench-local patch.
+    """
+    try:
+        lines = raw.decode('utf-8').splitlines()
+    except UnicodeDecodeError as error:
+        raise ValueError('patches.txt must be UTF-8') from error
+    parsed: dict[str, list[str]] = {}
+    current: str | None = None
+    for number, raw_line in enumerate(lines, start=1):
+        line = raw_line.strip()
+        if not line or line.startswith('#'):
+            continue
+        if line.startswith('[') and line.endswith(']'):
+            section = line[1:-1]
+            if section not in PATCH_SECTIONS:
+                raise ValueError(f'patches.txt line {number}: unknown Frappe patch section')
+            if section in parsed:
+                raise ValueError(f'patches.txt line {number}: duplicate Frappe patch section')
+            parsed[section] = []
+            current = section
+            continue
+        if current is None:
+            raise ValueError(f'patches.txt line {number}: patch is outside a Frappe patch section')
+        parsed[current].append(line)
+    if tuple(parsed) != PATCH_SECTIONS:
+        raise ValueError('patches.txt must contain [pre_model_sync] then [post_model_sync]')
+    return parsed
 
 
 def selected(name: str) -> str | None:
@@ -247,6 +283,7 @@ def verify_export(root: Path) -> dict:
         raise ValueError('invalid app identity')
     if digest((root / 'vendor' / SDK).read_bytes()) != SDK_SHA256:
         raise ValueError('vendored SDK digest mismatch')
+    parse_frappe_patches((root / 'raven_chat_bridge' / 'patches.txt').read_bytes())
     return revision
 
 
@@ -259,6 +296,7 @@ def export_app(repo: Path, out: Path, ref: str = 'HEAD', *, worktree: bool = Fal
     if any(resolved.is_relative_to(repo / p) for p in ('bridge', 'contracts')):
         raise ValueError('output cannot be inside export inputs')
     commit, source_tree, files = source_files(repo, ref, worktree)
+    parse_frappe_patches(files['raven_chat_bridge/patches.txt'][1])
     files['pyproject.toml'] = (0o644, app_pyproject(files['pyproject.toml'][1]))
     dependencies = tomllib.loads(files['pyproject.toml'][1].decode())['project']['dependencies']
     files['SBOM.cdx.json'] = (0o644, sbom(dependencies))
