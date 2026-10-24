@@ -1,0 +1,88 @@
+{
+  "schema": "grounded-commission43-regression-v1",
+  "commissioning": 43,
+  "observed": {
+    "HTTP": 200,
+    "answer_mode": "grounded",
+    "actual_citations": 0,
+    "required_citations_minimum": 1,
+    "exact_authorized_source_identifier_matches": 0,
+    "second_question_sent": false
+  },
+  "manifest": {
+    "answer_mode": "grounded",
+    "assembled_prompt_digest": "ee55f5ef632e9ce2bc903bb387f2c61cf8dcf444c8d9f42357e6fb2c2f17434f",
+    "binding": {
+      "channel_id": "49ebhemv8s",
+      "job_id": "a67faff8-1cca-578c-807c-195d1f6130d8",
+      "owner_pseudonym": "09b2e5d9a9fce1243f04872a77c9fd2209cb4f1782096832564e2b49d01c4cbb",
+      "site": "motc.albasarcamp.org",
+      "source_id": "cj8iubb3np",
+      "source_revision": 1792867694583246
+    },
+    "contract": "assistant-v2",
+    "course_id": "cb6ed63604753fe887cd93cf3476187deaaf1923fb72ae908cabbedb4f4f6e78",
+    "decision_policy_version": "general-v1",
+    "dependencies": [
+      {
+        "dependency_id": "cj8iubb3np",
+        "derived_from": [],
+        "digest": "aa3bb8f92d24e613b4a7d42e24aa328455523f66309c37ae4883c40acc46355e",
+        "kind": "question",
+        "resource": null,
+        "version": 1792867694583246
+      },
+      {
+        "dependency_id": "f81d71d8-9750-504e-aab5-01f2f559afba",
+        "derived_from": [],
+        "digest": "bfb714f28b6fbc20af4bed683df00b686f58a3e45e9ac96e0324425de322c1cf",
+        "kind": "chunk",
+        "resource": {
+          "course_id": "cb6ed63604753fe887cd93cf3476187deaaf1923fb72ae908cabbedb4f4f6e78",
+          "kind": "academic",
+          "lesson_id": "740058f1e04efec7a11e9f7a97fec5c88f24145818a794a0e3e72b9e222b5bc3",
+          "placement_id": "1303d08e8f76af583aec843bf0198dd9ab406dc34ebe7c9ce15d5106c5dc584d",
+          "resource_id": "7daefb8a4cecf5e3a31cdb97053ea21aa4fcfe6ff50dcd19da59c9f7c6c75541",
+          "resource_version": 1792865025777295,
+          "semester_id": "f094d59c74ca9d54512a38bf46ee5eddc1d60437b20cd6e60a45c9db64b274ad",
+          "site": "motc.albasarcamp.org"
+        },
+        "version": 1792865025777295
+      }
+    ],
+    "deployment": {
+      "app_id": "university-assistant-generation-prod",
+      "approval_version": "2026-10-21-owner-gpu-fallback",
+      "buffer_containers": 0,
+      "cold_start_approval_version": "2026-10-21-owner-migration-max1",
+      "cold_start_policy": "min0-snapshot-wake",
+      "compute_region": "us-east",
+      "data_class": "academic",
+      "deployment_id": "university-medmo-bdccoworking-20261021-01",
+      "gpu": "L4",
+      "max_concurrency": 1,
+      "max_containers": 4,
+      "min_containers": 1,
+      "processor": "university-modal",
+      "revision": "assistant-v2-deployment-v1",
+      "routing_region": "us-east",
+      "runtime": "server",
+      "target_concurrency": 1,
+      "workspace_id": "bdccoworking"
+    },
+    "no_evidence_reason": null,
+    "pins": {
+      "embedding_digest": "e64522482863fc9025b2872d51c9c5fe23bec13ac689e77c025039bed5a41f2f",
+      "image_digest": "a813931c20f4451c227e3cb2f3ea4ca24582b93909a9ed84b4c1456d1b528638",
+      "model_digest": "58aadcf991929538f4d1ce88ba15169b548deaf39157257bf32150a447942b31",
+      "model_id": "medmo-8b-fp8",
+      "policy_digest": "5b6a82a1c86773a6a7206a0ebd23549661d6463079180224a30cf94d784b0846",
+      "policy_version": "1",
+      "reranker_digest": "51bc76d63441742f1add6fe37d31caaf519d91a84b32aad2f8f904cfc41a802d",
+      "template_digest": "b4d7a028a915adf80a85e13d14142b7a6f5db28b5e086cc605765678c3c50103",
+      "template_version": "assistant-a0-v1",
+      "tokenizer_digest": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"
+    },
+    "profile": "a0"
+  }
+}

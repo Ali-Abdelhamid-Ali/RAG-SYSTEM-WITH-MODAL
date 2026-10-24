@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import os
+import re
 from datetime import timedelta
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -13,6 +14,30 @@ from contracts.assistant_v2.rules import ContractRefusal, canonical_json, depend
 from scr.DB.crud.jobs import RagChatJobRepository, at, binding_fields, bound_job, db_now, millis, stream_record
 from scr.DB.models.assistant_v2 import Dependency, Permit, Result
 from scr.shared.assistant_v2 import stable_id
+
+
+def grounded_payload(manifest, answer, evidence):
+    """Seal citations from the frozen prompt subset, never from model source IDs.
+
+    All text/rerank dependencies remain in the manifest for authorization. Only
+    this separately recorded, digest-bound prompt subset can become a citation.
+    Missing metadata is ambiguous and refuses sealing without another inference.
+    """
+    ids = evidence.get('source_ids') if isinstance(evidence, dict) else None
+    authorized = {d.dependency_id for d in manifest.dependencies if d.kind in {'chunk', 'neighbor'} and d.resource is not None}
+    if (not isinstance(ids, list) or not ids or any(not isinstance(key, str) for key in ids)
+            or len(ids) != len(set(ids)) or not set(ids).issubset(authorized)
+            or evidence.get('prompt_digest') != manifest.assembled_prompt_digest):
+        raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
+    labels = {f'S{rank}': key for rank, key in enumerate(ids, 1)}
+    # Delimiters prevent S1 matching S10 and plain source text matching a label.
+    markers = {next(group for group in match.groups() if group) for match in re.finditer(
+        r'\[(S[1-9][0-9]*)\]|\((S[1-9][0-9]*)\)|(?<!\w)(S[1-9][0-9]*)\s*:|«(S[1-9][0-9]*)»', answer)}
+    asserted = markers.intersection(labels)
+    citations = [{'label': label, 'dependency_id': key,
+                  'attribution': 'model-asserted' if asserted else 'evidence-derived'}
+                 for label, key in labels.items() if not asserted or label in asserted]
+    return b'assistant-answer-v1\n' + canonical_json({'answer': answer, 'citations': citations, 'evidence': ids})
 
 
 class SqlResultSealer:
@@ -40,6 +65,8 @@ class SqlResultSealer:
             expiry = min([job.expires_at, now + timedelta(days=30), *(d.expires_at for d in deps)])
             if expiry <= now:
                 raise ContractRefusal(ErrorCode.DEADLINE_EXCEEDED)
+            if manifest.answer_mode == 'grounded':
+                plaintext = grounded_payload(manifest, plaintext.decode('utf-8'), (job.ack_json or {}).get('prompt_evidence'))
             key_id, key = self.key_lookup(manifest.binding.site)
             if not isinstance(key, bytes) or len(key) != 32:
                 raise ContractRefusal(ErrorCode.UNAVAILABLE)

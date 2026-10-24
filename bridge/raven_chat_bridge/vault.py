@@ -186,8 +186,29 @@ def view_answer(vault_id):
             # Explicit read endpoint: never include it in cache, search, export,
             # realtime, or Raven history. Client renders textContent only.
             payload = {'vault_id': vault_id, 'status': 'ready', 'answer': answer}
+            if answer.startswith('assistant-answer-v1\n'):
+                sealed = json.loads(answer.split('\n', 1)[1])
+                if not isinstance(sealed, dict) or set(sealed) != {'answer', 'citations', 'evidence'} or not isinstance(sealed['answer'], str):
+                    policy.deny()
+                evidence, citations = sealed['evidence'], sealed['citations']
+                authorized = {d.dependency_id for d in result.manifest.dependencies
+                              if d.kind in {'chunk', 'neighbor'} and d.resource is not None}
+                if (result.manifest.answer_mode != 'grounded' or not isinstance(evidence, list) or not evidence
+                        or any(not isinstance(key, str) for key in evidence) or len(evidence) != len(set(evidence))
+                        or not set(evidence).issubset(authorized) or not isinstance(citations, list) or not citations):
+                    policy.deny()
+                labels = {f'S{rank}': key for rank, key in enumerate(evidence, 1)}
+                seen = set()
+                for citation in citations:
+                    if (not isinstance(citation, dict) or set(citation) != {'label', 'dependency_id', 'attribution'}
+                            or not isinstance(citation['label'], str) or citation['label'] in seen
+                            or labels.get(citation['label']) != citation['dependency_id']
+                            or citation['attribution'] not in {'model-asserted', 'evidence-derived'}):
+                        policy.deny()
+                    seen.add(citation['label'])
+                payload.update(answer=sealed['answer'], answer_mode='grounded', citations=citations)
             if result.manifest.answer_mode == 'general':
-                payload.update(answer_mode='general', warning=general.WARNING)
+                payload.update(answer_mode='general', warning=general.WARNING, citations=[])
             # Pinned Frappe handler passes Response through unchanged; no-store
             # is an actual HTTP header, never a field in a JSON response dict.
             response_type = importlib.import_module('werkzeug.wrappers').Response

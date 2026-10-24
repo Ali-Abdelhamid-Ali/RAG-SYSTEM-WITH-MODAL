@@ -147,6 +147,36 @@ def test_result_is_ciphertext_card_and_receipt_in_same_transaction(site, tmp_pat
     assert all(card['status'] == 'refused' and card['answer_id'] is None for card in cards)
 
 
+@pytest.mark.parametrize('mutation', [None, 'unauthorized', 'question', 'empty', 'label', 'duplicate', 'attribution', 'evidence'])
+def test_grounded_vault_projects_only_authorized_sealed_citations(site, tmp_path, mutation):
+    vault, _, _, rules, result, job = sealed(site, tmp_path)
+    citation = {'label': 'S1', 'dependency_id': 'chunk-1', 'attribution': 'evidence-derived'}
+    payload = {'answer': 'ANSWER CANARY', 'citations': [citation], 'evidence': ['chunk-1']}
+    if mutation == 'unauthorized': citation['dependency_id'] = 'chunk-other'
+    if mutation == 'question': citation['dependency_id'] = 'q-a'; payload['evidence'] = ['q-a']
+    if mutation == 'empty': payload['citations'] = []
+    if mutation == 'label': citation['label'] = 'S2'
+    if mutation == 'duplicate': payload['citations'].append(dict(citation))
+    if mutation == 'attribution': citation['attribution'] = 'invented'
+    if mutation == 'evidence': payload['evidence'] = []
+    ring = json.loads(Path(site.f.conf['assistant_vault_keyring_file']).read_text())
+    key = base64.b64decode(ring['keys'][result.key_id])
+    clear = b'assistant-answer-v1\n' + json.dumps(payload).encode()
+    cipher = AESGCM(key).encrypt(base64.b64decode(result.nonce_b64), clear, rules.result_aad(result))
+    result = result.model_copy(update={'ciphertext_b64': base64.b64encode(cipher).decode(), 'ciphertext_digest': rules.sha256(cipher)})
+    vault.store_result(result, job)
+    site.f.db.commit()
+    row = next(iter(site.rows[site.storage.VAULT].values()))
+    if mutation:
+        with pytest.raises(PermissionError): vault.view_answer(row['vault_id'])
+    else:
+        response = vault.view_answer(row['vault_id'])
+        assert response.get_json()['message'] == {'vault_id': row['vault_id'], 'status': 'ready', 'answer': 'ANSWER CANARY',
+            'answer_mode': 'grounded', 'citations': [citation]}
+        assert response.headers['Cache-Control'] == 'no-store'
+        assert 'ANSWER CANARY' not in json.dumps(site.rows, default=str) + repr(site.realtime)
+
+
 def test_result_retry_after_lost_receipt_is_one_card_one_vault(site, tmp_path):
     vault, _, _, _, result, job = sealed(site, tmp_path)
     vault.store_result(result, job); site.f.db.commit()

@@ -125,7 +125,8 @@ def test_provenance_survives_sql_and_is_authenticated_by_actual_ciphertext(evide
     assert result.provenance.gateway_request_id == 'gateway-http-a'
     decrypt = AESGCM(world.vault_key)
     nonce, cipher = base64.b64decode(result.nonce_b64), base64.b64decode(result.ciphertext_b64)
-    assert decrypt.decrypt(nonce, cipher, result_aad(result)) == b'TEST answer canary'
+    from test.scr.integrations.test_v2_runner import decrypted_answer
+    assert decrypted_answer(world, result)['answer'] == 'TEST answer canary'
     swapped = result.model_copy(update={'provenance': result.provenance.model_copy(update={'gateway_request_id': 'other-http-id'})})
     with pytest.raises(InvalidTag):
         decrypt.decrypt(nonce, cipher, result_aad(swapped))
