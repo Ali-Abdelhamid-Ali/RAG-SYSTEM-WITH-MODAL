@@ -4,6 +4,8 @@ import base64
 import copy
 import hashlib
 import json
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -82,8 +84,9 @@ def orphan(site, cleanup, tmp_path, monkeypatch):
         inventory = inventory or native.orphan_inventory(RUN, OLD)
         original_content = original_bytes if original_content is None else original_content
         action = {k: inventory[k] for k in ('old_run_id', 'new_run_id', 'inventory_sha256')}
-        action.update(owner_approval_sha256=current['owner_approval_sha256'], starts_at_ms=current['started_at_ms'],
-            expires_at_ms=current['expires_at_ms'], original_file={'name': ORIGINAL,
+        target = site.f.conf['assistant_acceptance_runs'][inventory['new_run_id']]
+        action.update(owner_approval_sha256=target['owner_approval_sha256'], starts_at_ms=target['started_at_ms'],
+            expires_at_ms=target['expires_at_ms'], original_file={'name': ORIGINAL,
                 'sha256': hashlib.sha256(original_content).hexdigest(), 'attached_to_field': 'content'})
         return {'action': action, 'signature': base64.b64encode(key.sign(native.ORPHAN_DOMAIN + native.cleanup_bytes(action))).decode()}
     return SimpleNamespace(native=native, signer=signer, key=key, approve=approve, old=old, current=current,
@@ -211,7 +214,7 @@ def test_new_run_cannot_extend_window_after_begin_and_adopted_run_cannot_change_
     with pytest.raises(PermissionError, match='adoption_unapproved'): p.native.cleanup_intent(RUN, 'File', TEMP)
 
 
-def test_other_run_cannot_readopt_and_modified_source_or_forged_card_refuse(site, orphan):
+def test_live_adopter_cannot_be_readopted_and_modified_source_refuses(site, orphan):
     p = orphan
     approval = p.approve()
     source = site.rows['Raven Message'][SOURCE]
@@ -221,7 +224,7 @@ def test_other_run_cannot_readopt_and_modified_source_or_forged_card_refuse(site
     p.native.adopt_orphans(RUN, OLD, approval)
     other = 'c' * 32
     site.f.conf['assistant_acceptance_runs'][other] = dict(p.current)
-    with pytest.raises(PermissionError, match='orphan_other_scope'): p.native.adopt_orphans(other, OLD, approval)
+    with pytest.raises(PermissionError, match='orphan_bound_to_live_run'): p.native.adopt_orphans(other, OLD, approval)
 
 
 @pytest.mark.parametrize('change', ['intent_signature', 'disarm_signature', 'source_marker', 'source_owner',
@@ -262,3 +265,137 @@ def test_adoption_and_restore_require_current_operator_and_unexpired_new_run(sit
 
 def test_adoption_journals_use_existing_thirty_day_metadata_sweep(orphan):
     assert {'acceptance-adoption', 'acceptance-disarmed', 'acceptance-restored'} <= set(orphan.native.KINDS)
+
+
+def next_run(site, p, previous, target, *, disarm=True):
+    p.clock[0] = site.f.conf['assistant_acceptance_runs'][previous]['expires_at_ms']
+    if disarm:
+        p.native.disarm_orphan_run(previous)
+    value = {**p.current, 'started_at_ms': p.clock[0], 'expires_at_ms': p.clock[0] + 3600000,
+        'owner_approval_sha256': target * 2}
+    site.f.conf['assistant_acceptance_runs'][target] = value
+    p.native.begin_run(target)
+    return value
+
+
+def test_expired_adopter_transfers_twice_with_immutable_linked_history(site, orphan):
+    p = orphan; n = p.native
+    first = n.adopt_orphans(RUN, OLD, p.approve())
+    original_rows = copy.deepcopy(site.rows[site.storage.INBOX])
+    previous = RUN
+    expected_chain = [OLD, RUN]
+    for target in ('c' * 32, 'd' * 32):
+        next_run(site, p, previous, target)
+        before_preview = copy.deepcopy(site.rows[site.storage.INBOX])
+        inventory = n.orphan_inventory(target, OLD)
+        assert inventory['adoption_chain'] == expected_chain
+        assert inventory['previous_run_id'] == previous
+        assert site.rows[site.storage.INBOX] == before_preview
+        approval = p.approve(inventory)
+        adopted = n.adopt_orphans(target, OLD, approval)
+        assert n.adopt_orphans(target, OLD, approval) == adopted
+        assert n._adoption_record(target, OLD)[1] == adopted
+        assert n.cleanup_intent(target, 'File', TEMP)['resource']['run_id'] == target
+        for name, row in original_rows.items():
+            assert site.rows[site.storage.INBOX][name] == row
+        original_rows = copy.deepcopy(site.rows[site.storage.INBOX])
+        with pytest.raises(PermissionError): n._adoption_record(previous, OLD)
+        expected_chain.append(target)
+        previous = target
+    assert len(n.rows('acceptance-adoption')) == 3
+    assert n._orphan_read(site.storage.row(site.storage.INBOX,
+        site.storage.identity('acceptance-adoption', OLD))) == first
+
+
+@pytest.mark.parametrize('change,reason', [('not_disarmed', 'orphan_not_disarmed'),
+    ('operator', 'orphan_not_acceptance'), ('scope', 'orphan_other_scope'),
+    ('approval', 'adoption_unapproved'), ('original', 'adoption_unapproved'),
+    ('journal_signature', 'orphan_not_acceptance')])
+def test_transfer_rechecks_authority_and_provenance(site, orphan, change, reason):
+    p = orphan; n = p.native
+    n.adopt_orphans(RUN, OLD, p.approve())
+    target = 'c' * 32
+    value = next_run(site, p, RUN, target, disarm=change != 'not_disarmed')
+    if change == 'operator':
+        site.f.session.user = 'Administrator'
+        site.f.get_roles = lambda _user: ['System Manager']
+    elif change == 'scope': value['lesson'] = 'foreign'
+    elif change == 'approval': value['owner_approval_sha256'] = p.current['owner_approval_sha256']
+    elif change == 'journal_signature':
+        row = site.rows[site.storage.INBOX][site.storage.identity('acceptance-adoption', OLD)]
+        forged = json.loads(row['creation_metadata_json']); forged['signature'] = '0' * 64
+        row['creation_metadata_json'] = json.dumps(forged)
+    before = copy.deepcopy(site.rows[site.storage.INBOX])
+    with pytest.raises(PermissionError, match=reason):
+        inventory = n.orphan_inventory(target, OLD)
+        approval = p.approve(inventory)
+        if change == 'original':
+            approval['action']['original_file']['attached_to_field'] = 'body'
+            approval['signature'] = base64.b64encode(p.key.sign(
+                n.ORPHAN_DOMAIN + n.cleanup_bytes(approval['action']))).decode()
+        n.adopt_orphans(target, OLD, approval)
+    assert site.rows[site.storage.INBOX] == before
+
+
+def test_operator_cli_preview_lists_signed_transfer_chain(site, orphan, tmp_path):
+    p = orphan; n = p.native
+    n.adopt_orphans(RUN, OLD, p.approve())
+    target = 'c' * 32
+    next_run(site, p, RUN, target)
+    preview = n.orphan_inventory(target, OLD)
+    # Exercise the actual CLI with a bench transport returning native metadata.
+    inventory = tmp_path / 'native-inventory.json'
+    inventory.write_text(json.dumps(preview))
+    adapter = tmp_path / 'bench.py'
+    adapter.write_text('import pathlib, sys\n'
+        'assert sys.argv[3] == "raven_chat_bridge.commissioning.orphan_inventory"\n'
+        'print(pathlib.Path(sys.argv[1]).read_text())\n')
+    config = tmp_path / 'config.json'
+    config.write_text(json.dumps({'run_id': target, 'expired_run_id': OLD,
+        'bench_prefix': [sys.executable, str(adapter), str(inventory)],
+        'bench_kwargs_format': 'python-literal-v1'}))
+    config.chmod(0o600)
+    output = tmp_path / 'preview.json'
+    result = subprocess.run([sys.executable, '-m', 'tools.acceptance_v2.deploy.orphans',
+        'list', '--config', str(config), '--output', str(output)], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    listed = json.loads(output.read_text())
+    assert listed == preview
+    assert listed['adoption_chain'] == [OLD, RUN]
+    assert listed['previous_run_id'] == RUN
+
+
+def test_transferred_cleanup_completes_and_restores_original(site, orphan):
+    p = orphan; n = p.native
+    n.adopt_orphans(RUN, OLD, p.approve())
+    target = 'c' * 32
+    next_run(site, p, RUN, target)
+    n.adopt_orphans(target, OLD, p.approve(n.orphan_inventory(target, OLD)))
+    n.cleanup_deleting(site.f.get_doc('File', TEMP))
+    del site.rows['File'][TEMP]
+    site.f.db.commit()
+    observed = n.native_delete(target, 'File', TEMP)
+    assert observed['job_ids'] == [p.result.binding.job_id]
+    frame = writer_frame(site, n, p.signer, observed)
+    frame['observation']['selectors']['run_id'] = target
+    frame['signature'] = base64.b64encode(p.signer.sign(
+        b'acceptance-observation-v2\0' + n.cleanup_bytes(frame['observation']))).decode()
+    for resource in observed['resources']:
+        site.put(site.storage.TOMBSTONE, resource['resource_id'], site='university.invalid', scope_id=resource['resource_id'])
+    assert n.purge_delete_vaults(target, 'File', TEMP, frame)['vault_count'] == 0
+    assert n.finish_orphan_adoption(target, OLD, frame)['restored']
+    assert site.rows['File'][ORIGINAL]['attached_to_name'] == 'L1'
+
+
+def test_transfer_link_cannot_skip_predecessor_even_with_valid_local_seal(site, orphan):
+    p = orphan; n = p.native
+    n.adopt_orphans(RUN, OLD, p.approve())
+    target = 'c' * 32
+    next_run(site, p, RUN, target)
+    n.adopt_orphans(target, OLD, p.approve(n.orphan_inventory(target, OLD)))
+    row = site.rows[site.storage.INBOX][site.storage.identity('acceptance-adoption', OLD, RUN)]
+    snapshot = n._orphan_read(row)
+    snapshot['previous_run_id'] = OLD
+    row['creation_metadata_json'] = json.dumps(n._orphan_seal(snapshot))
+    with pytest.raises(PermissionError, match='orphan_other_scope'):
+        n._adoption_record(target, OLD)
