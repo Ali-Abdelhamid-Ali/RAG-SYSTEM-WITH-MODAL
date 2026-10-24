@@ -256,7 +256,10 @@ class Dispatcher:
                     raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
                 job.rag_library_selection_digest = digest
                 job.rag_library_selection_json = canonical_json(manifest.model_dump(mode="json")).decode()
-                job.ack_json = {**(job.ack_json or {}), 'retrieval_manifest_sha256': getattr(self.retrieval, 'manifest_sha256', None)}
+                job.ack_json = {**(job.ack_json or {}), 'retrieval_manifest_sha256': getattr(self.retrieval, 'manifest_sha256', None),
+                    # Metadata only: the exact ranked subset included by assemble,
+                    # never all retrieved/reranked inputs and never source text.
+                    'prompt_evidence': {'prompt_digest': manifest.assembled_prompt_digest, 'source_ids': selected}}
                 # WP4 must provide authoritative retention metadata. No default
                 # expiry may extend a chunk by copying it into a new prompt.
                 expiry_by_id = {}

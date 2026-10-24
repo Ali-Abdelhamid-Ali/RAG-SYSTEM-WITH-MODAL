@@ -97,5 +97,6 @@ def test_template_pin_vectors_match_runner_gateway_and_bridge():
         else:
             assert (version, expected) == (TEMPLATE_VERSION, TEMPLATE_DIGEST)
             assert (version, expected) == (gateway.GROUNDED_TEMPLATE_VERSION, gateway.GROUNDED_TEMPLATE_DIGEST)
-        prompt = assemble('TEST question', {}, [], answer_mode=mode, template_version=version)
+        prompt = assemble('TEST question', {} if mode == 'general' else {'chunk-a': b'TEST chunk'},
+                          [] if mode == 'general' else ['chunk-a'], answer_mode=mode, template_version=version)
         assert prompt.startswith(getattr(models, prefix + '_TEMPLATE'))

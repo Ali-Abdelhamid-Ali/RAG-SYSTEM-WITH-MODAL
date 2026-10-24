@@ -19,7 +19,8 @@ from test.scr.v2_support import academic, binding, deployment, envelope, event_f
 
 
 async def run_world(world, *, deny_stage=None, bad_candidate=False, omit_consume=False, expired_admission=False, provenance=False, runner_pins=None,
-                    job_envelope=None, plaintext=b"TEST answer canary", missing_evidence=None, generation_requests=None, rerank_empty=False):
+                    job_envelope=None, plaintext=b"TEST answer canary", missing_evidence=None, generation_requests=None, rerank_empty=False,
+                    extra_candidate=False, selected_ids=None):
     calls = []
     chunk = b"TEST chunk canary with protected course content"
     candidate = PromptDependency(dependency_id="chunk-a", kind="chunk", digest=sha256(chunk), version=1,
@@ -28,6 +29,11 @@ async def run_world(world, *, deny_stage=None, bad_candidate=False, omit_consume
         session.add(DerivativeText(site="university.test", dependency_id="chunk-a", version=1, resource_json=academic().model_dump(mode="json"),
             digest=sha256(chunk), generation=1, key_id="TEST-text", nonce=b"t" * 12, ciphertext=b"encrypted", state="active",
             created_at=db_now(session), expires_at=db_now(session)+timedelta(days=5)))
+        if extra_candidate:
+            session.add(DerivativeText(site="university.test", dependency_id="chunk-b", version=1, resource_json=academic().model_dump(mode="json"),
+                digest=sha256(chunk), generation=1, key_id="TEST-text", nonce=b"u" * 12, ciphertext=b"encrypted", state="active",
+                created_at=db_now(session), expires_at=db_now(session)+timedelta(days=5)))
+    candidates = [candidate, candidate.model_copy(update={'dependency_id': 'chunk-b'})] if extra_candidate else [candidate]
     service = PermitService(world.sessions)
     class Retrieval:
         def search(self, *, question, scope):
@@ -36,17 +42,17 @@ async def run_world(world, *, deny_stage=None, bad_candidate=False, omit_consume
             with world.sessions() as session:
                 used = session.scalar(select(Permit).where(Permit.stage == "scope"))
                 assert used.consumed_at is not None
-            return [candidate]
+            return candidates
         def rerank(self, *, question, texts):
             calls.append("rerank")
-            assert texts == {candidate.dependency_id: chunk}
-            return [] if rerank_empty else [candidate.dependency_id]
+            assert texts == {c.dependency_id: chunk for c in candidates}
+            return [] if rerank_empty else selected_ids if selected_ids is not None else [candidate.dependency_id]
     class Text:
         def read(self, *, permit, manifest, scope):
             calls.append("text")
             if not omit_consume:
                 service.consume(permit, binding=manifest.binding, stage="text-rerank", dependency_hash=permit.dependency_hash, now_ms=now_ms())
-            return {candidate.dependency_id: chunk}
+            return {c.dependency_id: chunk for c in candidates}
     class Gateway:
         expired = False
         def generate(self, req):
@@ -70,6 +76,8 @@ async def run_world(world, *, deny_stage=None, bad_candidate=False, omit_consume
                     elif missing_evidence == 'dependencies':
                         for dependency in session.scalars(select(Dependency)).all():
                             session.delete(dependency)
+                    elif missing_evidence == 'prompt_evidence':
+                        job.ack_json = {**job.ack_json, 'prompt_evidence': None}
                     else:
                         raise AssertionError('unknown test evidence failure')
             metadata = GenerationProvenance(gateway_request_id='gateway-http-a', permit_id=req.permit.permit_id,
@@ -157,7 +165,7 @@ def test_runner_requires_every_gate_and_stores_only_ciphertext(world, caplog):
     response = world.exchange_direct(request([], purpose="chat-metadata"))
     result = next(e for e in response.events if isinstance(e, EncryptedResult))
     validate_result_digests(result)
-    assert AESGCM(world.vault_key).decrypt(base64.b64decode(result.nonce_b64), base64.b64decode(result.ciphertext_b64), result_aad(result)) == b"TEST answer canary"
+    assert decrypted_answer(world, result)['answer'] == 'TEST answer canary'
     with world.sessions() as session:
         row = session.get(Result, (result.binding.site, result.result_id))
         assert b"answer canary" not in row.ciphertext
@@ -243,7 +251,10 @@ def test_no_citation_answer_still_persists_every_prompt_dependency(world):
     requests = []
     asyncio.run(run_world(world, plaintext=answer, generation_requests=requests))
     result = next(event for event in world.exchange_direct(request([], purpose='chat-metadata')).events if isinstance(event, EncryptedResult))
-    assert AESGCM(world.vault_key).decrypt(base64.b64decode(result.nonce_b64), base64.b64decode(result.ciphertext_b64), result_aad(result)) == answer
+    sealed = decrypted_answer(world, result)
+    assert sealed['answer'] == answer.decode()
+    assert sealed['citations'] == [{'label': 'S1', 'dependency_id': 'chunk-a', 'attribution': 'evidence-derived'}]
+    assert len(requests) == 1  # Missing markers never re-issue generation.
     assert result.manifest == requests[0].manifest
     assert {dep.dependency_id for dep in result.manifest.dependencies} == {'source-a', 'chunk-a'}
     with world.sessions() as session:
@@ -268,7 +279,7 @@ def test_admission_retry_preserves_exact_persisted_dependencies(world):
         assert session.scalars(select(Dependency)).all()
 
 
-@pytest.mark.parametrize('evidence', ['manifest', 'dependencies'])
+@pytest.mark.parametrize('evidence', ['manifest', 'dependencies', 'prompt_evidence'])
 def test_legacy_absence_of_dependency_evidence_never_becomes_empty_provenance(world, evidence):
     assert asyncio.run(run_world(world, missing_evidence=evidence)) == ['search', 'text', 'rerank', 'gateway']
     with world.sessions() as session:
@@ -277,3 +288,80 @@ def test_legacy_absence_of_dependency_evidence_never_becomes_empty_provenance(wo
         assert job.failure_kind == ErrorCode.DEPENDENCY_MISMATCH.value
         assert job.state == 'uncertain'
     assert not any(isinstance(event, EncryptedResult) for event in world.exchange_direct(request([], purpose='chat-metadata')).events)
+
+
+def decrypted_answer(world, result):
+    clear = AESGCM(world.vault_key).decrypt(base64.b64decode(result.nonce_b64), base64.b64decode(result.ciphertext_b64), result_aad(result))
+    prefix, body = clear.split(b'\n', 1)
+    assert prefix == b'assistant-answer-v1'
+    return json.loads(body)
+
+
+@pytest.mark.parametrize('marker', ['[S1]', '(S1)', 'S1:', '«S1»'])
+def test_model_marker_formats_map_only_to_prompt_authorized_source(world, marker):
+    requests = []
+    asyncio.run(run_world(world, plaintext=('TEST answer ' + marker + ' [S99]').encode(), generation_requests=requests))
+    result = next(e for e in world.exchange_direct(request([], purpose='chat-metadata')).events if isinstance(e, EncryptedResult))
+    assert decrypted_answer(world, result)['citations'] == [{'label': 'S1', 'dependency_id': 'chunk-a', 'attribution': 'model-asserted'}]
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize('selection', [['chunk-b'], ['chunk-b', 'chunk-a']])
+def test_evidence_fallback_uses_only_sent_subset_in_reranked_order(world, selection):
+    from scr.runner.prompt import CITATION_INSTRUCTION, TEMPLATE
+    requests = []
+    asyncio.run(run_world(world, extra_candidate=True, selected_ids=selection, generation_requests=requests))
+    req = requests[0]
+    assert '[S1]' in CITATION_INSTRUCTION
+    prompt = json.loads(req.prompt[len(TEMPLATE + CITATION_INSTRUCTION):])
+    assert [(s['label'], s['id']) for s in prompt['sources']] == [(f'S{rank}', key) for rank, key in enumerate(selection, 1)]
+    result = next(e for e in world.exchange_direct(request([], purpose='chat-metadata')).events if isinstance(e, EncryptedResult))
+    sealed = decrypted_answer(world, result)
+    assert sealed['evidence'] == selection
+    assert [c['dependency_id'] for c in sealed['citations']] == selection
+    assert all(c['attribution'] == 'evidence-derived' for c in sealed['citations'])
+    # Retain every text/rerank dependency even if it was excluded from the prompt.
+    assert {d.dependency_id for d in result.manifest.dependencies} == {'source-a', 'chunk-a', 'chunk-b'}
+
+
+def test_commission43_shape_without_model_markers_meets_grounded_citation_requirement():
+    from contracts.assistant_v2.models import PromptManifest
+    from scr.exchange.results import grounded_payload
+    fixture = json.loads((Path(__file__).parent / 'fixtures/grounded_commission43.json').read_text())
+    manifest = PromptManifest.model_validate(fixture['manifest'])
+    ids = [d.dependency_id for d in manifest.dependencies if d.kind == 'chunk']
+    # Synthetic answer only: the commissioning evidence contains no question,
+    # prompt, chunk or answer text. Match the checked-in harness student_a_view
+    # content predicate as well as commissioning's >=1 authorized citation gate.
+    context = {'nonce': 'TEST nonce', 'course_id': 'TEST course', 'chapter_id': 'TEST chapter', 'lesson_id': 'TEST lesson'}
+    answer = ' '.join(context.values())
+    clear = grounded_payload(manifest, answer, {'prompt_digest': manifest.assembled_prompt_digest, 'source_ids': ids})
+    viewed = {'vault_id': 'TEST vault', 'status': 'ready', **json.loads(clear.split(b'\n', 1)[1])}
+    text = viewed['answer']
+    assert viewed['vault_id'] == 'TEST vault' and viewed['status'] == 'ready'
+    assert isinstance(text, str) and context['nonce'] in text and all(context[k] in text for k in ('course_id', 'chapter_id', 'lesson_id'))
+    assert len(viewed['citations']) >= fixture['observed']['required_citations_minimum']
+    assert viewed['citations'][0] == {'label': 'S1', 'dependency_id': ids[0], 'attribution': 'evidence-derived'}
+    assert fixture['observed']['actual_citations'] == 0 and fixture['observed']['second_question_sent'] is False
+
+
+@pytest.mark.parametrize('evidence', [None, {}, {'source_ids': []}, {'source_ids': ['chunk-a', 'chunk-a']},
+    {'source_ids': ['not-authorized']}, {'source_ids': ['source-a']}, {'source_ids': [1]},
+    {'source_ids': ['chunk-a'], 'prompt_digest': 'f' * 64}])
+def test_ambiguous_or_unbound_prompt_evidence_refuses_citation_sealing(evidence):
+    from types import SimpleNamespace
+
+    from contracts.assistant_v2.rules import ContractRefusal
+    from scr.exchange.results import grounded_payload
+    manifest = SimpleNamespace(assembled_prompt_digest='a' * 64, dependencies=[SimpleNamespace(
+        dependency_id='chunk-a', kind='chunk', resource=academic())])
+    with pytest.raises(ContractRefusal) as exc:
+        grounded_payload(manifest, 'TEST answer [S1]', evidence)
+    assert exc.value.code == ErrorCode.DEPENDENCY_MISMATCH
+
+
+@pytest.mark.parametrize('marker', ['[S10]', '[S99]', 'AS1:', '[S01]', 'S1', '[S0]'])
+def test_unknown_or_undelimited_markers_cannot_claim_model_attribution(world, marker):
+    asyncio.run(run_world(world, plaintext=('TEST ' + marker).encode()))
+    result = next(e for e in world.exchange_direct(request([], purpose='chat-metadata')).events if isinstance(e, EncryptedResult))
+    assert decrypted_answer(world, result)['citations'] == [{'label': 'S1', 'dependency_id': 'chunk-a', 'attribution': 'evidence-derived'}]

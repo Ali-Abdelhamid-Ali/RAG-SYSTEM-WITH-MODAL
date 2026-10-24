@@ -179,7 +179,10 @@ def _flow(site, monkeypatch, tmp_path, world, caplog):
     card = site.rows['Raven Message'][row['card_id']]
     assert answer.decode() not in card['text'] and chunk.decode() not in card['text']
     assert set(json.loads(card['text'])) == {'type', 'answer_id', 'job_id', 'status'}
-    assert vault.view_answer(row['name']).get_json()['message']['answer'] == answer.decode()
+    viewed = vault.view_answer(row['name']).get_json()['message']
+    assert viewed['answer'] == answer.decode()
+    assert viewed['answer_mode'] == 'grounded'
+    assert viewed['citations'] == [{'label': 'S1', 'dependency_id': identifier, 'attribution': 'evidence-derived'}]
     site.state['enrolled'] = False
     with pytest.raises(PermissionError):
         vault.view_answer(row['name'])
