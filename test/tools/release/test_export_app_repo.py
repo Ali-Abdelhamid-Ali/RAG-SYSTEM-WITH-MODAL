@@ -206,6 +206,34 @@ def test_python_only_reexport_changes_no_agent_migration_paths(tmp_path, snapsho
     assert check(exported_repo, *commits) == []
 
 
+def test_export_omits_development_tests_without_changing_runtime_files(tmp_path, snapshot_repo):
+    first, second = tmp_path / 'first', tmp_path / 'second'
+    export_app(snapshot_repo, first)
+    fixture = snapshot_repo / 'bridge/tests/fixtures/export-only-test.json'
+    fixture.write_text('{"synthetic": true}\n')
+    subprocess.run(['git', '-C', str(snapshot_repo), 'add', '.'], check=True)
+    subprocess.run(['git', '-C', str(snapshot_repo), '-c', 'user.name=Fixture',
+                    '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false',
+                    'commit', '-qm', 'add test fixture'], check=True)
+    export_app(snapshot_repo, second)
+
+    first_runtime = {path.relative_to(first).as_posix(): path.read_bytes()
+                     for path in first.rglob('*') if path.is_file() and path.name != PROVENANCE.rsplit('/', 1)[-1]}
+    second_runtime = {path.relative_to(second).as_posix(): path.read_bytes()
+                      for path in second.rglob('*') if path.is_file() and path.name != PROVENANCE.rsplit('/', 1)[-1]}
+    assert first_runtime == second_runtime
+    assert not any(name.startswith('tests/') for name in second_runtime)
+
+
+def test_archive_refuses_development_only_paths(app, tmp_path):
+    test_file = app / 'tests/fixtures/must-not-ship.json'
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text('{}\n')
+
+    with pytest.raises(ValueError, match='development-only paths'):
+        archive_app(app, tmp_path / 'app-repo.tar')
+
+
 @pytest.mark.parametrize('legacy', [False, True])
 def test_transition_readers_preserve_hashes_and_postdeploy_flip(app, tmp_path, monkeypatch, legacy):
     from tools.release.archive_app import verify_archive

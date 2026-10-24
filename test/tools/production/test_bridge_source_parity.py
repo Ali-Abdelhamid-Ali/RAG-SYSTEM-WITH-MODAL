@@ -10,13 +10,14 @@ ROOT = Path(__file__).resolve().parents[3]
 BRIDGE = ROOT / 'bridge'
 
 
-def test_export_runtime_and_portable_tests_match_canonical_source(tmp_path):
+def test_export_runtime_matches_canonical_source_without_development_tests(tmp_path):
     app = tmp_path / 'app'
     export_app(ROOT, app, worktree=True)
-    for directory in ('raven_chat_bridge', 'deploy', 'tests'):
+    for directory in ('raven_chat_bridge', 'deploy'):
         for source in (BRIDGE / directory).rglob('*'):
             if source.is_file() and '__pycache__' not in source.parts and source.suffix != '.pyc':
                 assert (app / source.relative_to(BRIDGE)).read_bytes() == source.read_bytes()
+    assert not (app / 'tests').exists()
     assert hashlib.sha256((app / 'vendor' / SDK).read_bytes()).hexdigest() == SDK_SHA256
     assert not (app / 'vendor/raven_service_auth-0.1.1-py3-none-any.whl').exists()
     assert 'canonical' in (ROOT / 'BRIDGE_CANONICAL.md').read_text()

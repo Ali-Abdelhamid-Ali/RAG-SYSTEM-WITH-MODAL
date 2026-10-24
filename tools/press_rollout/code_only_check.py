@@ -76,6 +76,11 @@ def verify_provenance(repo: Path, files: dict[str, tuple[str, str]]) -> dict[str
 
 def path_reason(name: str) -> str | None:
     path = PurePosixPath(name)
+    # Tests are not production inputs.  New test fixtures of any extension are
+    # harmless to an intentional historical test export; actual app fixtures
+    # remain below and are still migration/configuration triggers.
+    if path.parts and path.parts[0] == 'tests':
+        return None
     if path.name == 'hooks.py' or path.suffix.lower() == '.json' or 'patches' in name:
         return 'Agent migration trigger (hooks.py, JSON, or patches path)'
     if name == 'MANIFEST.in':
