@@ -21,7 +21,9 @@ from pathlib import Path
 from tools.acceptance_v2.deploy.kwargs_contract import JSON, PYTHON_LITERAL, KwargsRefused, TransportFailure, decode, encode
 
 METHODS = {'release_fault': 'failure', 'release_recording': 'modal_execution',
-    'redeliver': 'lifecycle', 'bind_resource': 'install', 'purge_vaults': 'purge'}
+    'redeliver': 'lifecycle', 'bind_resource': 'install', 'purge_vaults': 'purge',
+    'prepare_orphan_adoption': 'install', 'orphan_inventory': 'install',
+    'adopt_orphans': 'install', 'finish_orphan_adoption': 'install'}
 DOMAIN = b'acceptance-deployment-action-v1\0'
 
 
@@ -80,7 +82,12 @@ def bench_tail(tail, *, action, config):
     except KwargsRefused as exc:
         raise TransportFailure(str(exc), side_effects='none') from None
     require(kwargs.get('run_id') == config['run_id'])
-    if method in {'release_fault', 'release_recording'}:
+    if method in {'prepare_orphan_adoption', 'orphan_inventory', 'adopt_orphans', 'finish_orphan_adoption'}:
+        extra = {'approval'} if method == 'adopt_orphans' else {'writer_evidence'} if method == 'finish_orphan_adoption' else set()
+        require(set(kwargs) == {'run_id', 'expired_run_id'} | extra
+            and re.fullmatch('[a-f0-9]{32}', kwargs['expired_run_id'])
+            and action['parameters'] == {'orphan_adoption': kwargs['expired_run_id'], 'lesson': config['lesson']})
+    elif method in {'release_fault', 'release_recording'}:
         require(set(kwargs) == {'run_id', 'binding'} and kwargs['binding'] == action['binding'] and action['parameters'] == {})
     elif method == 'redeliver':
         require(set(kwargs) == {'run_id', 'source_id', 'source_revision'}

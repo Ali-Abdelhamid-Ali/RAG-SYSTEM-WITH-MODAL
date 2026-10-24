@@ -283,7 +283,7 @@ def delete_writer_payload(*, snapshot, principal, sessions, evidence, generation
     if resource['doctype'] == 'LMS Enrollment':
         observations.require(not scopes and resource['owner_pseudonym'] == principal.owner_user_id)
     else:
-        observations.require(resource['doctype'] == 'File' and not snapshot['job_ids'])
+        observations.require(resource['doctype'] == 'File')
     vector_count, text_count = 0, 0
     absences = []
     for raw in scopes:
@@ -325,9 +325,10 @@ def delete_writer_payload(*, snapshot, principal, sessions, evidence, generation
             job = session.scalar(select(RagChatJob).where(RagChatJob.v2_site == principal.site,
                 RagChatJob.record_kind == 'job', RagChatJob.wire_job_id == job_id).with_for_update())
             observations.require(job is not None)
+            if resource['doctype'] == 'LMS Enrollment' or job_id in requested:
+                observations.require((job.v2_owner, job.v2_channel) == (principal.owner_user_id, principal.channel_id))
             if resource['doctype'] == 'LMS Enrollment':
-                observations.require((job.v2_owner, job.v2_channel) == (principal.owner_user_id, principal.channel_id)
-                    and (not job.envelope_json or job.envelope_json.get('course_id') == resource['course_id']))
+                observations.require(not job.envelope_json or job.envelope_json.get('course_id') == resource['course_id'])
             PermitService.void_terminal(session, job)
     voids = []
     with sessions.begin() as session:
@@ -343,8 +344,9 @@ def delete_writer_payload(*, snapshot, principal, sessions, evidence, generation
             job = session.scalar(select(RagChatJob).where(RagChatJob.v2_site == principal.site,
                 RagChatJob.record_kind == 'job', RagChatJob.wire_job_id == job_id).with_for_update())
             observations.require(job is not None)
-            if resource['doctype'] == 'LMS Enrollment':
+            if resource['doctype'] == 'LMS Enrollment' or job_id in requested:
                 observations.require((job.v2_owner, job.v2_channel) == (principal.owner_user_id, principal.channel_id))
+            if resource['doctype'] == 'LMS Enrollment':
                 if job.envelope_json:
                     observations.require(job.envelope_json.get('course_id') == resource['course_id'])
             # Recover a pre-upgrade terminal checkpoint before testing drain.

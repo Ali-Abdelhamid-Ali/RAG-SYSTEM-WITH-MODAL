@@ -1,0 +1,244 @@
+# ruff: noqa: F811 -- imported native fixtures
+"""Expired acceptance resources require a fresh, signed, scoped authority transfer."""
+import base64
+import copy
+import hashlib
+import json
+from types import SimpleNamespace
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from bridge.tests.test_acceptance_collectors import RUN
+from bridge.tests.test_delete_completion import cleanup as cleanup
+from bridge.tests.test_delete_completion import writer_frame
+from bridge.tests.test_v2_runtime import sealed
+from bridge.tests.v2_double import A
+from bridge.tests.v2_double import site as site
+
+OLD = '8fe7f6a37b958a9f9f1d764266013d4d'
+TEMP = '8fc488a5d9'
+ORIGINAL = '56f730f04a'
+SOURCE = 'q-a'  # Portable delivery fixture; same source/card/Vault shape as 7o2vsbpjma.
+
+
+@pytest.fixture
+def orphan(site, cleanup, tmp_path, monkeypatch):
+    native, signer = cleanup
+    real_now = site.storage.now_ms
+    start = real_now() - 10000
+    clock = [start + 1000]
+    monkeypatch.setattr(site.storage, 'now_ms', lambda: real_now() if clock[0] is None else clock[0])
+    old = site.f.conf['assistant_acceptance_runs'].pop(RUN)
+    old.update(started_at_ms=start, expires_at_ms=start + 5000)
+    site.f.conf['assistant_acceptance_runs'][OLD] = old
+    temporary = site.rows['File'].pop('temporary')
+    temporary.update(name=TEMP, file_name='acceptance-' + OLD + '.pdf', owner='operator',
+        file_url='/private/files/acceptance.pdf', attached_to_field='content',
+        creation=site.storage.utc(start + 100), modified=site.storage.utc(start + 100))
+    site.rows['File']['PDF'].update(attached_to_doctype='', attached_to_name='', attached_to_field='')
+    site.rows['File'][TEMP] = temporary
+    native.bind_cleanup(OLD, 'File', TEMP)
+    source = site.rows['Raven Message'].pop('q-a')
+    source.update(name=SOURCE, creation=site.storage.utc(start + 1), modified=site.storage.utc(start + 1))
+    site.rows['Raven Message'][SOURCE] = source
+    # Use the actual delivery, card signature and ready encrypted Vault code.
+    site.f.session.user = A
+    vault, control, models, rules, result, job = sealed(site, tmp_path)
+    native.bind(result.binding)
+    vault.store_result(result, job)
+    resource = next(d.resource for d in result.manifest.dependencies if d.resource is not None)
+    event = models.CatalogEvent(event_id='orphan-catalog', idempotency_key='d' * 64,
+        catalog=models.CatalogVersion(catalog_id='orphan-catalog', catalog_version=1, resource=resource,
+            source_digest='e' * 64, byte_length=1, page_count=1, upload_id='orphan-upload', part_count=1, generation=1))
+    site.put(site.storage.OUTBOX, 'orphan-catalog', site='university.invalid', event_type='catalog',
+        source_id=TEMP, state='complete', payload_json=event.model_dump_json())
+    receipt = site.storage.row(site.storage.INBOX, site.storage.identity('receipt', 'university.invalid', result.result_id))
+    assert receipt['vault_id'] and receipt['card_id']
+    site.rows[site.storage.VAULT][receipt['vault_id']]['key_id'] = 'result-aes-v2'
+    site.f.db.commit()
+    clock[0] = real_now()
+    site.f.conf.update(assistant_generation_enabled=False, assistant_general_answer_enabled=False,
+        assistant_library_push_enabled=False)
+    site.f.session.user = 'operator'
+    current = {**old, 'started_at_ms': clock[0] - 1, 'expires_at_ms': clock[0] + 3600000,
+        'owner_approval_sha256': 'b' * 64}
+    site.f.conf['assistant_acceptance_runs'][RUN] = current
+    monkeypatch.setattr(site.f.db, 'count', lambda dt: len(site.rows.get(dt, {})), raising=False)
+    native.begin_run(RUN)
+    native.prepare_orphan_adoption(RUN, OLD)
+    key = Ed25519PrivateKey.generate()
+    public = tmp_path / 'owner.json'
+    public.write_text(json.dumps({'owner': base64.b64encode(key.public_key().public_bytes_raw()).decode()}))
+    public.chmod(0o600)
+    site.f.conf['assistant_acceptance_adoption_public_key_file'] = str(public)
+    original_bytes = b'%PDF-original-canary'
+    site.put('File', ORIGINAL, is_private=1, file_url='/private/files/original.pdf',
+        attached_to_doctype='', attached_to_name='', attached_to_field='', get_content=lambda: original_bytes)
+    monkeypatch.setattr(site.Doc, 'save', lambda doc: site.rows[doc.doctype][doc.name].update(vars(doc)), raising=False)
+    monkeypatch.setattr(site.f, 'delete_doc', lambda dt, name: site.rows[dt].pop(name), raising=False)
+    monkeypatch.setattr(site.f.db, 'delete', lambda dt, filters: site.rows[dt].pop(filters['name']), raising=False)
+    def approve(inventory=None):
+        inventory = inventory or native.orphan_inventory(RUN, OLD)
+        action = {k: inventory[k] for k in ('old_run_id', 'new_run_id', 'inventory_sha256')}
+        action.update(owner_approval_sha256=current['owner_approval_sha256'], starts_at_ms=current['started_at_ms'],
+            expires_at_ms=current['expires_at_ms'], original_file={'name': ORIGINAL,
+                'sha256': hashlib.sha256(original_bytes).hexdigest(), 'attached_to_field': 'content'})
+        return {'action': action, 'signature': base64.b64encode(key.sign(native.ORPHAN_DOMAIN + native.cleanup_bytes(action))).decode()}
+    return SimpleNamespace(native=native, signer=signer, key=key, approve=approve, old=old, current=current,
+        clock=clock, result=result, receipt=receipt, original_bytes=original_bytes)
+
+
+def test_exact_expired_shapes_preview_adopt_delete_complete_then_restore(site, orphan):
+    p = orphan; n = p.native
+    old_intent = copy.deepcopy(n._cleanup_row(OLD, 'File', TEMP))
+    with pytest.raises(PermissionError): n.cleanup_inventory(OLD)
+    inventory = n.orphan_inventory(RUN, OLD)
+    assert inventory['files'] == [{'doctype': 'File', 'name': TEMP, 'intent_sha256': old_intent['payload_digest']}]
+    assert inventory['children'] == [{'job_id': p.result.binding.job_id, 'source_id': SOURCE,
+        'source_revision': p.result.binding.source_revision, 'card_id': p.receipt['card_id'], 'vault_id': p.receipt['vault_id']}]
+    assert 'ANSWER CANARY' not in json.dumps(inventory) and '@' not in json.dumps(inventory)
+    before = set(site.rows[site.storage.INBOX])
+    n.orphan_inventory(RUN, OLD)
+    assert set(site.rows[site.storage.INBOX]) == before
+    approval = p.approve(inventory)
+    adopted = n.adopt_orphans(RUN, OLD, approval)
+    assert n._orphan_read(site.storage.row(site.storage.INBOX, site.storage.identity('acceptance-adoption', OLD))) == adopted
+    assert n.adopt_orphans(RUN, OLD, approval) == adopted
+    assert n._cleanup_row(OLD, 'File', TEMP) == old_intent
+    intent = n.cleanup_intent(RUN, 'File', TEMP)
+    assert intent['expires_at_ms'] == p.current['expires_at_ms']
+    with pytest.raises(PermissionError): n.finish_orphan_adoption(RUN, OLD, {})
+    assert site.rows['File'][ORIGINAL]['attached_to_name'] == '' and SOURCE in site.rows['Raven Message']
+    n.cleanup_deleting(site.f.get_doc('File', TEMP))
+    del site.rows['File'][TEMP]
+    site.f.db.commit()
+    observed = n.native_delete(RUN, 'File', TEMP)
+    assert observed['job_ids'] == [p.result.binding.job_id] and observed['vault_count'] == 1
+    frame = writer_frame(site, n, p.signer, observed)
+    with pytest.raises(PermissionError, match='orphan_completion_required'): n.finish_orphan_adoption(RUN, OLD, frame)
+    assert site.rows['File'][ORIGINAL]['attached_to_name'] == ''
+    for resource in observed['resources']:
+        site.put(site.storage.TOMBSTONE, resource['resource_id'], site='university.invalid', scope_id=resource['resource_id'])
+    completed = n.purge_delete_vaults(RUN, 'File', TEMP, frame)
+    assert completed['vault_count'] == 0 and completed['writer_receipt_id']
+    # Final guard rechecks the signed writer and local completion before restore.
+    restored = n.finish_orphan_adoption(RUN, OLD, frame)
+    assert restored['purge_verified'] and restored['restored']
+    assert site.rows['File'][ORIGINAL]['attached_to_name'] == 'L1'
+    assert site.rows['File'][ORIGINAL]['get_content']() == p.original_bytes
+    assert SOURCE not in site.rows['Raven Message'] and p.receipt['card_id'] not in site.rows['Raven Message']
+    assert p.receipt['vault_id'] not in site.rows[site.storage.VAULT]
+    assert n.adopt_orphans(RUN, OLD, approval) == adopted
+    assert n.finish_orphan_adoption(RUN, OLD, frame) == restored
+    assert n._cleanup_row(OLD, 'File', TEMP) == old_intent
+
+
+@pytest.mark.parametrize('field,value,reason', [
+    ('file_name', 'lecture.pdf', 'orphan_not_acceptance'), ('owner', 'Administrator', 'orphan_not_acceptance'),
+    ('is_private', 0, 'orphan_not_acceptance'), ('attached_to_name', 'foreign', 'orphan_other_scope'),
+    ('creation', 0, 'orphan_not_acceptance')])
+def test_non_acceptance_files_never_adopted(site, orphan, field, value, reason):
+    site.rows['File'][TEMP][field] = site.storage.utc(value) if field == 'creation' else value
+    with pytest.raises(PermissionError, match=reason): orphan.native.orphan_inventory(RUN, OLD)
+    assert not orphan.native.rows('acceptance-adoption')
+
+
+@pytest.mark.parametrize('change', ['signature', 'approval', 'inventory', 'old', 'expiry', 'original'])
+def test_owner_approval_is_fresh_exact_and_signed(site, orphan, change):
+    p = orphan; approval = p.approve()
+    if change == 'signature': approval['signature'] = base64.b64encode(b'x' * 64).decode()
+    else:
+        field, value = {'approval': ('owner_approval_sha256', 'c' * 64), 'inventory': ('inventory_sha256', 'c' * 64),
+            'old': ('old_run_id', 'c' * 32), 'expiry': ('expires_at_ms', p.clock[0]),
+            'original': ('original_file', {'name': TEMP, 'sha256': 'c' * 64, 'attached_to_field': 'content'})}[change]
+        approval['action'][field] = value
+        approval['signature'] = base64.b64encode(p.key.sign(p.native.ORPHAN_DOMAIN + p.native.cleanup_bytes(approval['action']))).decode()
+    with pytest.raises(PermissionError): p.native.adopt_orphans(RUN, OLD, approval)
+    assert not p.native.rows('acceptance-adoption') and TEMP in site.rows['File']
+
+
+@pytest.mark.parametrize('change,reason', [('scope', 'orphan_other_scope'), ('site', 'orphan_other_scope'),
+    ('same_approval', 'adoption_unapproved'), ('not_disarmed', 'orphan_not_disarmed'), ('enabled', 'orphan_not_disarmed')])
+def test_scope_disarm_and_new_approval_guards(site, orphan, change, reason):
+    p = orphan
+    if change == 'scope': p.current['lesson'] = 'foreign'
+    elif change == 'site':
+        row = site.rows[site.storage.INBOX][site.storage.identity('acceptance-disarmed', OLD)]
+        snapshot = p.native._orphan_read(row); snapshot['site'] = 'foreign.invalid'
+        row['creation_metadata_json'] = json.dumps(p.native._orphan_seal(snapshot))
+    elif change == 'same_approval': p.current['owner_approval_sha256'] = p.old['owner_approval_sha256']
+    elif change == 'enabled': site.f.conf['assistant_generation_enabled'] = True
+    else: del site.rows[site.storage.INBOX][site.storage.identity('acceptance-disarmed', OLD)]
+    with pytest.raises(PermissionError, match=reason): p.native.orphan_inventory(RUN, OLD)
+
+
+def test_live_run_cannot_be_disarmed_and_expired_run_cannot_be_revived(orphan):
+    p = orphan
+    with pytest.raises(PermissionError, match='run_not_expired'): p.native.disarm_orphan_run(RUN)
+    p.old['expires_at_ms'] = p.clock[0] + 10000
+    assert OLD not in p.native.runs()
+    with pytest.raises(PermissionError): p.native.cleanup_inventory(OLD)
+
+
+def test_new_run_cannot_extend_window_after_begin_and_adopted_run_cannot_change_scope(orphan):
+    p = orphan
+    p.current['expires_at_ms'] += 1
+    with pytest.raises(PermissionError, match='adoption_unapproved'): p.native.orphan_inventory(RUN, OLD)
+    p.current['expires_at_ms'] -= 1
+    p.native.adopt_orphans(RUN, OLD, p.approve())
+    p.current['lesson'] = 'foreign'
+    with pytest.raises(PermissionError, match='adoption_unapproved'): p.native.cleanup_intent(RUN, 'File', TEMP)
+
+
+def test_other_run_cannot_readopt_and_modified_source_or_forged_card_refuse(site, orphan):
+    p = orphan
+    approval = p.approve()
+    source = site.rows['Raven Message'][SOURCE]
+    source['creation'] = site.storage.utc(p.old['expires_at_ms'])
+    with pytest.raises(PermissionError, match='orphan_other_scope'): p.native.adopt_orphans(RUN, OLD, approval)
+    source['creation'] = site.storage.utc(p.old['started_at_ms'] + 1)
+    p.native.adopt_orphans(RUN, OLD, approval)
+    other = 'c' * 32
+    site.f.conf['assistant_acceptance_runs'][other] = dict(p.current)
+    with pytest.raises(PermissionError, match='orphan_other_scope'): p.native.adopt_orphans(other, OLD, approval)
+
+
+@pytest.mark.parametrize('change', ['intent_signature', 'disarm_signature', 'source_marker', 'source_owner',
+    'source_revision', 'card_text', 'vault_binding', 'vault_time', 'original_bytes'])
+def test_provenance_is_not_inferred_from_names_or_today_configuration(site, orphan, change):
+    p = orphan
+    approval = p.approve()
+    if change in ('intent_signature', 'disarm_signature'):
+        row = (p.native._cleanup_row(OLD, 'File', TEMP) if change == 'intent_signature' else
+            site.storage.row(site.storage.INBOX, site.storage.identity('acceptance-disarmed', OLD)))
+        sealed_value = json.loads(row['creation_metadata_json']); sealed_value['signature'] = '0' * 64
+        site.rows[site.storage.INBOX][row['name']]['creation_metadata_json'] = json.dumps(sealed_value)
+    elif change == 'source_marker':
+        marker = p.native.rows('acceptance-source', cursor=OLD)[0]
+        site.rows[site.storage.INBOX][marker['name']]['stream_owner'] = 'foreign'
+    elif change == 'source_owner': site.rows['Raven Message'][SOURCE]['owner'] = 'Administrator'
+    elif change == 'source_revision': site.rows['Raven Message'][SOURCE]['modified'] = site.storage.utc(0)
+    elif change == 'card_text': site.rows['Raven Message'][p.receipt['card_id']]['text'] = '{"forged":true}'
+    elif change == 'vault_binding': site.rows[site.storage.VAULT][p.receipt['vault_id']]['source_id'] = 'foreign'
+    elif change == 'vault_time': site.rows[site.storage.VAULT][p.receipt['vault_id']]['created_at'] = site.storage.utc(p.old['expires_at_ms'])
+    else: site.rows['File'][ORIGINAL]['get_content'] = lambda: b'changed bytes'
+    with pytest.raises(PermissionError): p.native.adopt_orphans(RUN, OLD, approval)
+    assert not p.native.rows('acceptance-adoption') and TEMP in site.rows['File']
+
+
+def test_adoption_and_restore_require_current_operator_and_unexpired_new_run(site, orphan):
+    p = orphan; approval = p.approve()
+    site.f.session.user = A
+    with pytest.raises(PermissionError): p.native.adopt_orphans(RUN, OLD, approval)
+    with pytest.raises(PermissionError): p.native.finish_orphan_adoption(RUN, OLD, {})
+    site.f.session.user = 'operator'
+    p.native.adopt_orphans(RUN, OLD, approval)
+    p.clock[0] = p.current['expires_at_ms']
+    with pytest.raises(PermissionError): p.native.cleanup_inventory(RUN)
+    with pytest.raises(PermissionError): p.native.finish_orphan_adoption(RUN, OLD, {})
+    assert site.rows['File'][ORIGINAL]['attached_to_name'] == ''
+
+
+def test_adoption_journals_use_existing_thirty_day_metadata_sweep(orphan):
+    assert {'acceptance-adoption', 'acceptance-disarmed', 'acceptance-restored'} <= set(orphan.native.KINDS)
