@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import json
 import re
 import subprocess
 import sys
@@ -17,7 +16,7 @@ from pathlib import Path, PurePosixPath
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from tools.release.export_app_repo import PATCH_SECTIONS, PROVENANCE, canonical, provenance_name  # noqa: E402 -- direct script bootstrap
+from tools.release.export_app_repo import PATCH_SECTIONS, canonical, parse_provenance, provenance_name  # noqa: E402 -- direct script bootstrap
 
 
 def git(repo: Path, *args: str) -> bytes:
@@ -38,7 +37,7 @@ def verify_provenance(repo: Path, files: dict[str, tuple[str, str]]) -> dict[str
     """Bind metadata to every Git file without executing/importing candidate code."""
     metadata = provenance_name(files)
     if files[metadata][0] != '100644':
-        raise ValueError('regular SOURCE-REVISION metadata required; bootstrap by regular deploy')
+        raise ValueError('regular provenance metadata file required; bootstrap by regular deploy')
     # One batch process avoids one Git subprocess per exported file.
     names = sorted(files)
     oids = [files[name][1] for name in names]
@@ -55,7 +54,7 @@ def verify_provenance(repo: Path, files: dict[str, tuple[str, str]]) -> dict[str
         offset = end + 1
         contents[name] = raw[offset:offset + int(size)]
         offset += int(size) + 1
-    revision = json.loads(contents[metadata])
+    revision = parse_provenance(contents[metadata], metadata)
     entries = []
     for name in names:
         if name == metadata:
@@ -79,8 +78,8 @@ def path_reason(name: str) -> str | None:
     path = PurePosixPath(name)
     if path.name == 'hooks.py' or path.suffix.lower() == '.json' or 'patches' in name:
         return 'Agent migration trigger (hooks.py, JSON, or patches path)'
-    if name == PROVENANCE:
-        return None
+    if name == 'MANIFEST.in':
+        return 'MANIFEST.in packaging file list changed; regular deploy required'
     if (path.parts[0] not in {'raven_chat_bridge', 'tests'}
             or path.suffix not in {'.py', '.js', '.html'}):
         return 'outside app/test Python, JavaScript, or HTML allowlist; dependency/build/config changes require regular deploy'

@@ -9,7 +9,20 @@ import zipfile
 import pytest
 
 from tools.release.archive_app import archive_app
-from tools.release.export_app_repo import LEGACY_POLICY_ENV, LEGACY_PROVENANCE, PATCH_SECTIONS, PROVENANCE, ROOT, SDK, SDK_SHA256, export_app, parse_frappe_patches, verify_export
+from tools.release.export_app_repo import (
+    LEGACY_POLICY_ENV,
+    LEGACY_PROVENANCE,
+    PATCH_SECTIONS,
+    PROVENANCE,
+    ROOT,
+    SDK,
+    SDK_SHA256,
+    export_app,
+    parse_frappe_patches,
+    parse_provenance,
+    provenance_bytes,
+    verify_export,
+)
 
 
 @pytest.fixture
@@ -150,13 +163,11 @@ def test_legacy_json_metadata_is_absent_and_ambiguous_forms_refused(app):
         verify_export(app)
 
 
-def test_extensionless_provenance_tampering_is_refused(app):
-    import json
-
+def test_module_provenance_tampering_is_refused(app):
     path = app / PROVENANCE
-    revision = json.loads(path.read_bytes())
+    revision = parse_provenance(path.read_bytes(), PROVENANCE)
     revision['tree_sha256'] = '0' * 64
-    path.write_text(json.dumps(revision))
+    path.write_bytes(provenance_bytes(revision))
     with pytest.raises(ValueError, match='digests/tree hash mismatch'):
         verify_export(app)
 
@@ -201,7 +212,9 @@ def test_transition_readers_preserve_hashes_and_postdeploy_flip(app, tmp_path, m
 
     revision = verify_export(app)
     if legacy:
-        (app / PROVENANCE).rename(app / LEGACY_PROVENANCE)
+        (app / PROVENANCE).unlink()
+        (app / LEGACY_PROVENANCE).write_bytes(provenance_bytes(revision, LEGACY_PROVENANCE))
+        (app / LEGACY_PROVENANCE).chmod(0o644)
     monkeypatch.setenv(LEGACY_POLICY_ENV, '1')
     assert verify_export(app) == revision
     archive = tmp_path / 'transition.tar'
@@ -243,6 +256,51 @@ def test_package_reader_supports_both_transition_formats(app, tmp_path, monkeypa
         entries = inventory(app)
         revision.update(files=entries, tree_sha256=digest(canonical(entries)))
         (app / LEGACY_PROVENANCE).write_bytes(canonical(revision))
+        (app / LEGACY_PROVENANCE).chmod(0o644)
         assert json.loads((app / LEGACY_PROVENANCE).read_bytes()) == revision
     monkeypatch.setenv(LEGACY_POLICY_ENV, '1' if legacy else '0')
     check_package(app, tmp_path / 'built')
+
+
+def test_source_only_revision_changes_only_generated_module(tmp_path, snapshot_repo):
+    first, second = tmp_path / 'one', tmp_path / 'two'
+    export_app(snapshot_repo, first)
+    subprocess.run(['git', '-C', str(snapshot_repo), '-c', 'user.name=Fixture',
+                    '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false',
+                    'commit', '--allow-empty', '-qm', 'source revision only'], check=True)
+    export_app(snapshot_repo, second)
+    one = {p.relative_to(first).as_posix(): p.read_bytes() for p in first.rglob('*') if p.is_file()}
+    two = {p.relative_to(second).as_posix(): p.read_bytes() for p in second.rglob('*') if p.is_file()}
+    assert one.keys() == two.keys()
+    assert {name for name in one if one[name] != two[name]} == {PROVENANCE}
+    assert one['MANIFEST.in'] == (snapshot_repo / 'bridge/MANIFEST.in').read_bytes()
+
+
+@pytest.mark.parametrize('name', [PROVENANCE, 'SOURCE-REVISION', LEGACY_PROVENANCE])
+def test_readers_resolve_all_transition_formats(app, name):
+    from tools.release.export_app_repo import provenance_path
+
+    revision = verify_export(app)
+    (app / PROVENANCE).unlink()
+    (app / name).write_bytes(provenance_bytes(revision, name))
+    assert verify_export(app) == revision
+    assert parse_provenance(provenance_path(app).read_bytes(), name) == revision
+
+
+@pytest.mark.parametrize('raw', [b'REVISION = __import__("os").environ\n',
+                                 b'REVISION = {}\nraise RuntimeError("executed")\n',
+                                 b'REVISION = OTHER = {}\n'])
+def test_candidate_module_is_never_executed(app, raw):
+    (app / PROVENANCE).write_bytes(raw)
+    with pytest.raises(ValueError, match='invalid source revision module'):
+        verify_export(app)
+
+
+def test_generated_module_is_importable_by_installed_bridge(app):
+    import importlib.util
+
+    revision = verify_export(app)
+    spec = importlib.util.spec_from_file_location('exported_source_revision', app / PROVENANCE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.REVISION == revision
