@@ -1377,11 +1377,60 @@ def _orphan_children(old):
     return sorted(children, key=cleanup_bytes)
 
 
+def _adoption_chain(expired_run_id):
+    # Lock the immutable root before following deterministic successor slots.
+    # Concurrent transfers serialize here; no mutable head or history rewrite.
+    name = storage.identity('acceptance-adoption', expired_run_id)
+    chain = []
+    seen = {expired_run_id}
+    while True:
+        row = storage.row(storage.INBOX, name, lock=True)
+        if not row:
+            return chain, name
+        snapshot = _orphan_read(row)
+        previous = chain[-1][1]['new_run_id'] if chain else expired_run_id
+        if (snapshot['old_run_id'] != expired_run_id or snapshot['new_run_id'] in seen
+                or (chain and (snapshot.get('previous_run_id') != previous
+                    or snapshot.get('previous_record_sha256') != hashlib.sha256(
+                        cleanup_bytes(chain[-1][1])).hexdigest()))):
+            _orphan_refuse('orphan_other_scope')
+        chain.append((name, snapshot))
+        seen.add(snapshot['new_run_id'])
+        if len(chain) >= 1000:
+            _orphan_refuse('orphan_other_scope')
+        name = storage.identity('acceptance-adoption', expired_run_id, snapshot['new_run_id'])
+
+
+def _adoption_binding(old, chain):
+    if not chain:
+        return old
+    latest = chain[-1][1]
+    bound = latest['new_run_id']
+    disarmed = storage.row(storage.INBOX, storage.identity('acceptance-disarmed', bound), lock=True)
+    if bound in runs():
+        _orphan_refuse('orphan_bound_to_live_run')
+    if not disarmed:
+        _orphan_refuse('orphan_not_disarmed')
+    previous = _orphan_read(disarmed)
+    baseline = storage.row(storage.INBOX, storage.identity('acceptance-errors', bound), lock=True)
+    descriptor = {key: previous[key] for key in
+        ('run_id', 'site', 'started_at_ms', 'expires_at_ms', 'owner_approval_sha256', 'scope')}
+    if (_orphan_read(baseline) != descriptor or previous['run_id'] != bound
+            or previous['scope'] != old['scope'] or previous['site'] != old['site']
+            or previous['operator'] != old['operator'] or latest['operator'] != old['operator']
+            or storage.now_ms() < previous['expires_at_ms']):
+        _orphan_refuse('orphan_other_scope')
+    return previous
+
+
 def orphan_inventory(run_id, expired_run_id):
     """Bench-only dry run. Return bounded IDs/digests; never content or keys."""
     require_operator()
     _orphan_disabled()
     value = run(run_id)
+    chain, _ = _adoption_chain(expired_run_id)
+    if expired_run_id in runs():
+        _orphan_refuse('orphan_bound_to_live_run')
     disarmed = storage.row(storage.INBOX, storage.identity('acceptance-disarmed', expired_run_id), lock=True)
     if not disarmed:
         _orphan_refuse('orphan_not_disarmed')
@@ -1391,8 +1440,11 @@ def orphan_inventory(run_id, expired_run_id):
     current = _run_descriptor(run_id, value)
     if current['scope'] != old['scope'] or current['site'] != old['site']:
         _orphan_refuse('orphan_other_scope')
-    if (current['owner_approval_sha256'] == old['owner_approval_sha256']
-            or current['started_at_ms'] < old['expires_at_ms']):
+    bound = _adoption_binding(old, chain)
+    if policy.opaque('owner', frappe.session.user) != old['operator']:
+        _orphan_refuse('orphan_not_acceptance')
+    if (current['owner_approval_sha256'] == bound['owner_approval_sha256']
+            or current['started_at_ms'] < bound['expires_at_ms']):
         _orphan_refuse('adoption_unapproved')
     baseline = storage.row(storage.INBOX, storage.identity('acceptance-errors', run_id))
     if not baseline or not baseline.get('creation_metadata_json') or _orphan_read(baseline) != current:
@@ -1420,16 +1472,18 @@ def orphan_inventory(run_id, expired_run_id):
         _orphan_refuse('orphan_not_acceptance')
     inventory = {'old_run_id': expired_run_id, 'new_run_id': run_id, 'scope': current['scope'],
         'files': sorted(files, key=cleanup_bytes), 'children': _orphan_children(old)}
+    if chain:
+        inventory.update(previous_run_id=bound['run_id'],
+            previous_record_sha256=hashlib.sha256(cleanup_bytes(chain[-1][1])).hexdigest(),
+            adoption_chain=[expired_run_id] + [record['new_run_id'] for _, record in chain])
     return {**inventory, 'inventory_sha256': hashlib.sha256(cleanup_bytes(inventory)).hexdigest()}
 
 
 def _adoption_record(run_id, expired_run_id):
-    name = storage.identity('acceptance-adoption', expired_run_id)
-    row = storage.row(storage.INBOX, name, lock=True)
-    snapshot = _orphan_read(row)
-    if snapshot['new_run_id'] != run_id or snapshot['old_run_id'] != expired_run_id:
+    chain, _ = _adoption_chain(expired_run_id)
+    if not chain or chain[-1][1]['new_run_id'] != run_id:
         _orphan_refuse('orphan_other_scope')
-    return name, snapshot
+    return chain[-1]
 
 
 def adopt_orphans(run_id, expired_run_id, approval):
@@ -1438,10 +1492,13 @@ def adopt_orphans(run_id, expired_run_id, approval):
     _orphan_disabled()
     value = run(run_id)
     # Retry returns the immutable transfer, even after DELETE removed the File.
-    previous = storage.row(storage.INBOX, storage.identity('acceptance-adoption', expired_run_id), lock=True)
-    if previous:
+    chain, name = _adoption_chain(expired_run_id)
+    if chain and chain[-1][1]['new_run_id'] == run_id:
         _, snapshot = _adoption_record(run_id, expired_run_id)
-        if snapshot['approval_sha256'] != hashlib.sha256(cleanup_bytes(approval)).hexdigest():
+        baseline = storage.row(storage.INBOX, storage.identity('acceptance-errors', run_id), lock=True)
+        if (snapshot['operator'] != policy.opaque('owner', frappe.session.user)
+                or _orphan_read(baseline) != _run_descriptor(run_id, value)
+                or snapshot['approval_sha256'] != hashlib.sha256(cleanup_bytes(approval)).hexdigest()):
             _orphan_refuse('adoption_unapproved')
         return snapshot
     inventory = orphan_inventory(run_id, expired_run_id)
@@ -1457,6 +1514,8 @@ def adopt_orphans(run_id, expired_run_id, approval):
                 or not value['started_at_ms'] <= action['starts_at_ms'] <= storage.now_ms() < action['expires_at_ms'] == value['expires_at_ms']):
             _orphan_refuse('adoption_unapproved')
         original = action['original_file']
+        if chain and original != chain[-1][1]['original_file']:
+            _orphan_refuse('orphan_other_scope')
         if set(original) != {'name', 'sha256', 'attached_to_field'} or original['name'] in {f['name'] for f in inventory['files']}:
             _orphan_refuse('orphan_not_acceptance')
         _orphan_original(original)
@@ -1467,7 +1526,6 @@ def adopt_orphans(run_id, expired_run_id, approval):
     snapshot = {**inventory, 'original_file': original, 'adopted_at_ms': storage.now_ms(),
         'approval_sha256': hashlib.sha256(cleanup_bytes(approval)).hexdigest(),
         'operator': policy.opaque('owner', frappe.session.user)}
-    name = storage.identity('acceptance-adoption', expired_run_id)
     storage.insert(storage.INBOX, name, site=config.site(), record_kind='acceptance-adoption', event_id=name,
         cursor=run_id, fence=0, creation_metadata_json=cleanup_bytes(_orphan_seal(snapshot)).decode(),
         committed_at=storage.utc(storage.now_ms()))
