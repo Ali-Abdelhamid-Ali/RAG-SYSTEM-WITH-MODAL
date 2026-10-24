@@ -738,3 +738,9 @@ with no RAG application/gateway roll or Press app redeploy.
    substitute unsigned HTTP 503. `/v2/acceptance/index` then returns signed HTTP
    200 with `state=refused-<closed reason>`; the harness stops after one read.
    Never manufacture ready evidence or reset a claim to retry an ambiguous call.
+
+### Expired acceptance orphans
+
+Use the [orphan adoption procedure](ORPHAN-ADOPTION.md) for an interrupted run
+whose signed cleanup window expired. Preview first; a fresh owner signature and
+new run are required. The old expiry and cleanup guards remain unchanged.

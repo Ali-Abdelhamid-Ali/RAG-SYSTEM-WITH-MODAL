@@ -236,16 +236,15 @@ def linkage_status(bot_name=None):
 RELEASES = (('grounded', 'scope'), ('grounded', 'text-rerank'), ('grounded', 'generation'),
             ('grounded', 'delivery'), ('grounded', 'view'), ('general', 'scope'),
             ('general', 'generation'), ('general', 'delivery'), ('general', 'view'))
-KINDS = ('acceptance-source', 'acceptance-status', 'acceptance-hold', 'acceptance-revoke', 'acceptance-process', 'acceptance-stale', 'acceptance-errors', 'acceptance-resource', 'acceptance-fault-ready', 'acceptance-cleanup', 'acceptance-delete', 'acceptance-cleaned')
+KINDS = ('acceptance-source', 'acceptance-status', 'acceptance-hold', 'acceptance-revoke', 'acceptance-process', 'acceptance-stale', 'acceptance-errors', 'acceptance-resource', 'acceptance-fault-ready', 'acceptance-cleanup', 'acceptance-delete', 'acceptance-cleaned', 'acceptance-disarmed', 'acceptance-adoption', 'acceptance-restored')
 INSTANCE = secrets.token_hex(32)
 STATUS_KEYS = ('job_id', 'channel_id', 'source_id', 'source_revision', 'sequence', 'status', 'card_id', 'answer_id', 'answer_mode')
 
 
-def runs():
+def _runs_at(now):
     configured = frappe.conf.get('assistant_acceptance_runs', {})
     if not isinstance(configured, dict) or len(configured) > 4:
         return {}
-    now = storage.now_ms()
     return {key: value for key, value in configured.items() if isinstance(key, str) and re.fullmatch('[0-9a-f]{32}', key)
         and isinstance(value, dict) and type(value.get('started_at_ms')) is int
         and type(value.get('expires_at_ms')) is int
@@ -256,6 +255,12 @@ def runs():
             for field in ('student_a', 'student_b', 'channel_a', 'channel_b', 'course', 'chapter', 'lesson'))
         and value['student_a'] != value['student_b'] and value['channel_a'] != value['channel_b']
         and value.get('site') == config.site()}
+
+
+def runs():
+    # Disarmed runs cannot be revived by changing site_config or a clock.
+    return {key: value for key, value in _runs_at(storage.now_ms()).items()
+        if not storage.row(storage.INBOX, storage.identity('acceptance-disarmed', key))}
 
 
 def run(run_id):
@@ -772,12 +777,15 @@ def note_event(binding, applied):
 def begin_run(run_id):
     """Operator/bench commissioning before the harness starts; not a web route."""
     require_operator()
-    run(run_id)
+    value = run(run_id)
     name = storage.identity('acceptance-errors', run_id)
     if frappe.db.exists(storage.INBOX, name):
         policy.deny()  # A retry may not reset the run's Error Log baseline.
     storage.insert(storage.INBOX, name, site=config.site(), record_kind='acceptance-errors', event_id=name,
-        cursor=run_id, fence=frappe.db.count('Error Log'), committed_at=storage.utc(storage.now_ms()))
+        cursor=run_id, fence=frappe.db.count('Error Log'),
+        creation_metadata_json=(cleanup_bytes(_orphan_seal(_run_descriptor(run_id, value))).decode()
+            if frappe.conf.get('assistant_cleanup_intent_keyring_file') else None),
+        committed_at=storage.utc(storage.now_ms()))
     frappe.db.commit()
 
 
@@ -933,8 +941,8 @@ def _verify_cleanup(run_id, doctype, name, *, lock=False):
         policy.deny()
 
 
-def _verify_cleanup_value(run_id, doctype, name, *, lock=False):
-    value = run(run_id)
+def _verify_cleanup_value(run_id, doctype, name, *, lock=False, expired_value=None):
+    value = run(run_id) if expired_value is None else expired_value
     row = _cleanup_row(run_id, doctype, name, lock=lock)
     if not row or row['record_kind'] != 'acceptance-cleanup' or row['site'] != config.site():
         policy.deny()
@@ -952,6 +960,7 @@ def _verify_cleanup_value(run_id, doctype, name, *, lock=False):
         policy.deny()
     if hashlib.sha256(cleanup_bytes(snapshot)).hexdigest() != row['payload_digest']:
         policy.deny()
+    _adopted_jobs(snapshot)
     return row, snapshot
 
 
@@ -1041,7 +1050,9 @@ def cleanup_deleting(doc, method=None):  # noqa: ARG001 - tiny on_trash hook, sa
 
 def cleanup_intent(run_id, doctype, name):
     row, snapshot = _verify_cleanup(run_id, doctype, name)
-    return {**snapshot, 'intent_id': row['name'], 'intent_sha256': row['payload_digest']}
+    # adoption_id is private journal metadata; retain the frozen collector schema.
+    public = {key: value for key, value in snapshot.items() if key != 'adoption_id'}
+    return {**public, 'intent_id': row['name'], 'intent_sha256': row['payload_digest']}
 
 
 def _delete_catalogs(doctype, name):
@@ -1081,7 +1092,8 @@ def native_delete(run_id, doctype, name):
     # this principal ever owned. Only the explicit held canary jobs belong to
     # this drill's derivative cleanup; baseline lifecycle receipts remain.
     cleaned = _delete_receipt(run_id, row, 'acceptance-cleaned')
-    job_ids = (json.loads(cleaned['creation_metadata_json'])['job_ids'] if cleaned else
+    adopted = _adopted_jobs(snapshot)
+    job_ids = (json.loads(cleaned['creation_metadata_json'])['job_ids'] if cleaned else adopted if adopted is not None else
         sorted({r['job_id'] for r in rows('acceptance-hold', cursor=run_id)
                if doctype == 'LMS Enrollment' and r['stream_owner'] == snapshot['resource']['owner_pseudonym']}))
     snapshot = {**snapshot, 'job_ids': job_ids}
@@ -1222,3 +1234,320 @@ def cleanup_inventory(run_id):
                     if consumed and not storage.row(resource['doctype'], resource['name'], lock=True) else None)
         found.append({'intent': intent, 'deletion': deletion})
     return {'run_id': run_id, 'intents': found}
+
+
+# Orphan recovery is a separate, operator-only authority transition. Expired
+# intents are verified as historical evidence, never accepted for DELETE.
+ORPHAN_DOMAIN = b'assistant-orphan-adoption-v1\0'
+
+
+def _orphan_refuse(reason):
+    raise frappe.PermissionError(reason)
+
+
+def _run_descriptor(run_id, value):
+    return {'run_id': run_id, 'site': value['site'],
+        'started_at_ms': value['started_at_ms'], 'expires_at_ms': value['expires_at_ms'],
+        'owner_approval_sha256': value['owner_approval_sha256'],
+        'scope': {key: policy.opaque(key, value[key]) for key in
+            ('course', 'chapter', 'lesson', 'student_a', 'student_b', 'channel_a', 'channel_b')}}
+
+
+def _orphan_seal(snapshot, key_id=None):
+    ring = config.keyring('assistant_cleanup_intent_keyring_file')
+    key_id = ring['active_key_id'] if key_id is None else key_id
+    key = base64.b64decode(ring['keys'][key_id], validate=True)
+    if len(key) != 32:
+        policy.deny()
+    return {'key_id': key_id, 'snapshot': snapshot,
+        'signature': hmac.new(key, ORPHAN_DOMAIN + cleanup_bytes([key_id, snapshot]), hashlib.sha256).hexdigest()}
+
+
+def _orphan_read(row):
+    try:
+        if not row or row['site'] != config.site():
+            _orphan_refuse('orphan_not_acceptance')
+        sealed = json.loads(row['creation_metadata_json'])
+        expected = _orphan_seal(sealed['snapshot'], sealed['key_id'])
+        if sealed != expected:
+            _orphan_refuse('orphan_not_acceptance')
+        return sealed['snapshot']
+    except (KeyError, ValueError, TypeError):
+        _orphan_refuse('orphan_not_acceptance')
+
+
+def _orphan_disabled():
+    if any(config.enabled(key) for key in ('assistant_generation_enabled',
+            'assistant_general_answer_enabled', 'assistant_library_push_enabled')):
+        _orphan_refuse('orphan_not_disarmed')
+
+
+def disarm_orphan_run(run_id):
+    """Bench only. Journal an expired run after controllers/leases are removed.
+
+    Native kill switches are observed here; the operator must independently
+    stop its external controllers. No expiry or historical receipt is edited.
+    """
+    require_operator()
+    _orphan_disabled()
+    name = storage.identity('acceptance-disarmed', run_id)
+    previous = storage.row(storage.INBOX, name, lock=True)
+    if previous:
+        return _orphan_read(previous)
+    value = frappe.conf.get('assistant_acceptance_runs', {}).get(run_id, {})
+    start = value.get('started_at_ms')
+    value = _runs_at(start).get(run_id) if type(start) is int else None
+    if value is None:
+        _orphan_refuse('orphan_other_scope')
+    if storage.now_ms() < value['expires_at_ms']:
+        _orphan_refuse('run_not_expired')
+    snapshot = {**_run_descriptor(run_id, value), 'disarmed_at_ms': storage.now_ms(),
+        'operator': policy.opaque('owner', frappe.session.user)}
+    baseline = storage.row(storage.INBOX, storage.identity('acceptance-errors', run_id))
+    if baseline and baseline.get('creation_metadata_json'):
+        if _orphan_read(baseline) != _run_descriptor(run_id, value):
+            _orphan_refuse('orphan_other_scope')
+    storage.insert(storage.INBOX, name, site=config.site(), record_kind='acceptance-disarmed',
+        event_id=name, cursor=run_id, fence=0, creation_metadata_json=cleanup_bytes(_orphan_seal(snapshot)).decode(),
+        committed_at=storage.utc(storage.now_ms()))
+    frappe.db.commit()
+    return snapshot
+
+
+def _orphan_card_creation(card):
+    # verify_creation_metadata verifies this exact immutable ledger signature;
+    # the projected native field alone is never sufficient provenance.
+    name = storage.identity('card-creation', config.site(), card['name'],
+        hashlib.sha256(card['text'].encode()).hexdigest())
+    row = storage.row(storage.INBOX, name, lock=True)
+    try:
+        return json.loads(row['creation_metadata_json'])['snapshot']['created_at_ms']
+    except (KeyError, TypeError, ValueError):
+        _orphan_refuse('orphan_not_acceptance')
+
+
+def _orphan_children(old):
+    children = []
+    for marker in rows('acceptance-source', cursor=old['run_id']):
+        source = storage.row('Raven Message', marker['native_source_id'], lock=True)
+        if not source:
+            _orphan_refuse('orphan_not_acceptance')
+        channel = source.get('channel_id')
+        if (policy.opaque('student_a', source['owner']) != old['scope']['student_a']
+                or policy.opaque('channel_a', channel) != old['scope']['channel_a']
+                or marker['stream_owner'] != policy.opaque('owner', source['owner'])
+                or marker['stream_channel'] != channel
+                or storage.microseconds(source['modified']) != marker['source_revision']
+                or not old['started_at_ms'] <= storage.milliseconds(source['creation']) < old['expires_at_ms']
+                or not old['started_at_ms'] <= storage.milliseconds(marker['committed_at']) < old['expires_at_ms']):
+            _orphan_refuse('orphan_other_scope')
+        receipts = rows('receipt', job_id=marker['job_id'], source_revision=marker['source_revision'])
+        if len(receipts) != 1:
+            _orphan_refuse('orphan_not_acceptance')
+        receipt = receipts[0]
+        card = storage.row('Raven Message', receipt['card_id'], lock=True)
+        vault = storage.row(storage.VAULT, receipt['vault_id'], lock=True)
+        if (not card or not vault or vault['job_id'] != marker['job_id'] or vault['site'] != config.site()
+                or vault['source_id'] != source['name'] or vault['channel_id'] != channel
+                or vault['owner_pseudonym'] != marker['stream_owner']
+                or receipt['card_id'] != storage.identity('card', marker['job_id'], marker['source_revision'])
+                or card['channel_id'] != channel
+                or not old['started_at_ms'] <= storage.milliseconds(receipt['committed_at']) < old['expires_at_ms']
+                or not old['started_at_ms'] <= storage.milliseconds(vault['created_at']) < old['expires_at_ms']):
+            _orphan_refuse('orphan_not_acceptance')
+        ui_actions.verify_creation_metadata(card)
+        created = _orphan_card_creation(card)
+        if not old['started_at_ms'] <= created < old['expires_at_ms']:
+            _orphan_refuse('orphan_not_acceptance')
+        children.append({'job_id': marker['job_id'], 'source_id': source['name'],
+            'source_revision': marker['source_revision'], 'card_id': card['name'], 'vault_id': vault['name']})
+    return sorted(children, key=cleanup_bytes)
+
+
+def orphan_inventory(run_id, expired_run_id):
+    """Bench-only dry run. Return bounded IDs/digests; never content or keys."""
+    require_operator()
+    _orphan_disabled()
+    value = run(run_id)
+    disarmed = storage.row(storage.INBOX, storage.identity('acceptance-disarmed', expired_run_id), lock=True)
+    if not disarmed:
+        _orphan_refuse('orphan_not_disarmed')
+    old = _orphan_read(disarmed)
+    if storage.now_ms() < old['expires_at_ms'] or old['run_id'] == run_id:
+        _orphan_refuse('run_not_expired')
+    current = _run_descriptor(run_id, value)
+    if current['scope'] != old['scope'] or current['site'] != old['site']:
+        _orphan_refuse('orphan_other_scope')
+    if (current['owner_approval_sha256'] == old['owner_approval_sha256']
+            or current['started_at_ms'] < old['expires_at_ms']):
+        _orphan_refuse('adoption_unapproved')
+    baseline = storage.row(storage.INBOX, storage.identity('acceptance-errors', run_id))
+    if not baseline or not baseline.get('creation_metadata_json') or _orphan_read(baseline) != current:
+        _orphan_refuse('adoption_unapproved')
+    lesson = storage.row('Course Lesson', value['lesson'], lock=True)
+    if not lesson or (lesson.get('course'), lesson.get('chapter')) != (value['course'], value['chapter']):
+        _orphan_refuse('orphan_other_scope')
+    files = []
+    for item in rows('acceptance-cleanup', cursor=expired_run_id):
+        saved = storage.row(storage.INBOX, item['name'], lock=True)
+        raw = json.loads(saved['creation_metadata_json'])['snapshot']['resource']
+        if raw['doctype'] != 'File':
+            continue  # Never adopt baseline enrollment/native resources.
+        row, snapshot = _verify_cleanup_value(expired_run_id, 'File', raw['name'], expired_value=old, lock=True)
+        file = storage.row('File', raw['name'], lock=True)
+        if (not file or file.get('file_name') != 'acceptance-' + expired_run_id + '.pdf'
+                or file.get('is_private') != 1 or policy.opaque('owner', file.get('owner')) != old['operator']
+                or not old['started_at_ms'] <= storage.milliseconds(file['creation']) < old['expires_at_ms']
+                or _delete_receipt(expired_run_id, row, 'acceptance-delete', lock=True)):
+            _orphan_refuse('orphan_not_acceptance')
+        if (file.get('attached_to_doctype') != 'Course Lesson' or file.get('attached_to_name') != value['lesson']):
+            _orphan_refuse('orphan_other_scope')
+        files.append({'doctype': 'File', 'name': file['name'], 'intent_sha256': row['payload_digest']})
+    if len(files) != 1:
+        _orphan_refuse('orphan_not_acceptance')
+    inventory = {'old_run_id': expired_run_id, 'new_run_id': run_id, 'scope': current['scope'],
+        'files': sorted(files, key=cleanup_bytes), 'children': _orphan_children(old)}
+    return {**inventory, 'inventory_sha256': hashlib.sha256(cleanup_bytes(inventory)).hexdigest()}
+
+
+def _adoption_record(run_id, expired_run_id):
+    name = storage.identity('acceptance-adoption', expired_run_id)
+    row = storage.row(storage.INBOX, name, lock=True)
+    snapshot = _orphan_read(row)
+    if snapshot['new_run_id'] != run_id or snapshot['old_run_id'] != expired_run_id:
+        _orphan_refuse('orphan_other_scope')
+    return name, snapshot
+
+
+def adopt_orphans(run_id, expired_run_id, approval):
+    """Bench only; fresh owner Ed25519 approval pins the dry-run inventory."""
+    require_operator()
+    _orphan_disabled()
+    value = run(run_id)
+    # Retry returns the immutable transfer, even after DELETE removed the File.
+    previous = storage.row(storage.INBOX, storage.identity('acceptance-adoption', expired_run_id), lock=True)
+    if previous:
+        _, snapshot = _adoption_record(run_id, expired_run_id)
+        if snapshot['approval_sha256'] != hashlib.sha256(cleanup_bytes(approval)).hexdigest():
+            _orphan_refuse('adoption_unapproved')
+        return snapshot
+    inventory = orphan_inventory(run_id, expired_run_id)
+    try:
+        action = approval['action']
+        key = config.keyring('assistant_acceptance_adoption_public_key_file')['owner']
+        Ed25519PublicKey.from_public_bytes(base64.b64decode(key, validate=True)).verify(
+            base64.b64decode(approval['signature'], validate=True), ORPHAN_DOMAIN + cleanup_bytes(action))
+        if (set(action) != {'old_run_id', 'new_run_id', 'inventory_sha256', 'owner_approval_sha256',
+                'starts_at_ms', 'expires_at_ms', 'original_file'}
+                or any(action[k] != inventory[k] for k in ('old_run_id', 'new_run_id', 'inventory_sha256'))
+                or action['owner_approval_sha256'] != value['owner_approval_sha256']
+                or not value['started_at_ms'] <= action['starts_at_ms'] <= storage.now_ms() < action['expires_at_ms'] == value['expires_at_ms']):
+            _orphan_refuse('adoption_unapproved')
+        original = action['original_file']
+        if set(original) != {'name', 'sha256', 'attached_to_field'} or original['name'] in {f['name'] for f in inventory['files']}:
+            _orphan_refuse('orphan_not_acceptance')
+        _orphan_original(original)
+    except (KeyError, TypeError, ValueError, InvalidSignature, OSError):
+        _orphan_refuse('adoption_unapproved')
+    snapshot = {**inventory, 'original_file': original, 'adopted_at_ms': storage.now_ms(),
+        'approval_sha256': hashlib.sha256(cleanup_bytes(approval)).hexdigest(),
+        'operator': policy.opaque('owner', frappe.session.user)}
+    name = storage.identity('acceptance-adoption', expired_run_id)
+    storage.insert(storage.INBOX, name, site=config.site(), record_kind='acceptance-adoption', event_id=name,
+        cursor=run_id, fence=0, creation_metadata_json=cleanup_bytes(_orphan_seal(snapshot)).decode(),
+        committed_at=storage.utc(storage.now_ms()))
+    for file in inventory['files']:
+        intent = {'resource': {'site': config.site(), 'run_id': run_id, 'doctype': 'File', 'name': file['name']},
+            'created_at_ms': storage.now_ms(), 'started_at_ms': value['started_at_ms'],
+            'expires_at_ms': value['expires_at_ms'], 'owner_approval_sha256': value['owner_approval_sha256'],
+            'adoption_id': name}
+        identity = storage.identity('acceptance-cleanup', run_id, 'File', file['name'])
+        if storage.row(storage.INBOX, identity, lock=True):
+            _orphan_refuse('orphan_other_scope')
+        storage.insert(storage.INBOX, identity, site=config.site(), record_kind='acceptance-cleanup', event_id=identity,
+            cursor=run_id, fence=0, creation_metadata_json=cleanup_bytes(_cleanup_signature(intent)).decode(),
+            payload_digest=hashlib.sha256(cleanup_bytes(intent)).hexdigest(), committed_at=storage.utc(storage.now_ms()))
+    frappe.db.commit()
+    return snapshot
+
+
+def _adopted_jobs(snapshot):
+    if 'adoption_id' not in snapshot:
+        return None
+    record = _orphan_read(storage.row(storage.INBOX, snapshot['adoption_id'], lock=True))
+    resource = snapshot['resource']
+    current = _run_descriptor(resource['run_id'], run(resource['run_id']))
+    baseline = storage.row(storage.INBOX, storage.identity('acceptance-errors', resource['run_id']))
+    if _orphan_read(baseline) != current:
+        _orphan_refuse('adoption_unapproved')
+    if (record['scope'] != current['scope']
+            or record['new_run_id'] != resource['run_id']
+            or resource['name'] not in {f['name'] for f in record['files']}):
+        _orphan_refuse('orphan_other_scope')
+    return sorted({child['job_id'] for child in record['children']})
+
+
+def _orphan_original(original, *, lesson=None):
+    if not storage.row('File', original['name'], lock=True):
+        _orphan_refuse('orphan_other_scope')
+    file = frappe.get_doc('File', original['name'])
+    attachment = tuple(getattr(file, key, None) for key in ('attached_to_doctype', 'attached_to_name', 'attached_to_field'))
+    attachment_ok = not any(attachment) or (lesson is not None
+        and attachment == ('Course Lesson', lesson, original['attached_to_field']))
+    if (file.is_private != 1 or original['attached_to_field'] not in ('content', 'body')
+            or not attachment_ok
+            or hashlib.sha256(file.get_content()).hexdigest() != original['sha256']):
+        _orphan_refuse('orphan_other_scope')
+    return file
+
+
+def finish_orphan_adoption(run_id, expired_run_id, writer_evidence):
+    """Bench only. Revalidate completion/purge before message cleanup + restore."""
+    require_operator()
+    _orphan_disabled()
+    value = run(run_id)
+    _, adopted = _adoption_record(run_id, expired_run_id)
+    if len(adopted['files']) != 1:
+        policy.deny()  # One exact canary File per restore; ambiguous inventories stay closed.
+    file = adopted['files'][0]
+    observed = native_delete(run_id, 'File', file['name'])
+    writer = _verify_delete_writer(run_id, observed, writer_evidence)
+    if (observed['writer_receipt_id'] != writer['writer_receipt_id']
+            or observed['native_cleanup_at_ms'] is None or observed['vault_count'] != 0):
+        _orphan_refuse('orphan_completion_required')
+    original = _orphan_original(adopted['original_file'], lesson=value['lesson'])
+    # Verify all existing children before the first deletion. Card signatures
+    # and source revision prevent reuse of a name from adopting changed content.
+    targets = []
+    for child in adopted['children']:
+        if storage.row(storage.VAULT, child['vault_id']):
+            _orphan_refuse('orphan_completion_required')
+        source = storage.row('Raven Message', child['source_id'], lock=True)
+        card = storage.row('Raven Message', child['card_id'], lock=True)
+        if source and storage.microseconds(source['modified']) != child['source_revision']:
+            _orphan_refuse('orphan_not_acceptance')
+        if card:
+            ui_actions.verify_creation_metadata(card)
+        targets.extend(name for name, row in ((child['card_id'], card), (child['source_id'], source)) if row)
+    for name in targets:
+        frappe.delete_doc('Raven Message', name)
+    if not original.attached_to_name:
+        original.attached_to_doctype, original.attached_to_name = 'Course Lesson', value['lesson']
+        original.attached_to_field = adopted['original_file']['attached_to_field']
+        original.save()
+    result = {'run_id': run_id, 'old_run_id': expired_run_id, 'restored': True,
+        'writer_receipt_id': writer['writer_receipt_id'], 'purge_verified': True}
+    name = storage.identity('acceptance-restored', expired_run_id)
+    if not storage.row(storage.INBOX, name, lock=True):
+        storage.insert(storage.INBOX, name, site=config.site(), record_kind='acceptance-restored', event_id=name,
+            cursor=run_id, fence=0, creation_metadata_json=cleanup_bytes(_orphan_seal(result)).decode(),
+            committed_at=storage.utc(storage.now_ms()))
+    frappe.db.commit()
+    return result
+
+
+def prepare_orphan_adoption(run_id, expired_run_id):
+    """Native deployment adapter: current approval/run anchors the disarm step."""
+    require_operator()
+    run(run_id)
+    return disarm_orphan_run(expired_run_id)
