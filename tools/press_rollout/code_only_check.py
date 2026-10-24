@@ -17,7 +17,7 @@ from pathlib import Path, PurePosixPath
 if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from tools.release.export_app_repo import PROVENANCE, canonical, provenance_name  # noqa: E402 -- direct script bootstrap
+from tools.release.export_app_repo import PATCH_SECTIONS, PROVENANCE, canonical, provenance_name  # noqa: E402 -- direct script bootstrap
 
 
 def git(repo: Path, *args: str) -> bytes:
@@ -34,7 +34,7 @@ def tree(repo: Path, commit: str) -> dict[str, tuple[str, str]]:
     return result
 
 
-def verify_provenance(repo: Path, files: dict[str, tuple[str, str]]) -> None:
+def verify_provenance(repo: Path, files: dict[str, tuple[str, str]]) -> dict[str, bytes]:
     """Bind metadata to every Git file without executing/importing candidate code."""
     metadata = provenance_name(files)
     if files[metadata][0] != '100644':
@@ -72,6 +72,7 @@ def verify_provenance(repo: Path, files: dict[str, tuple[str, str]]) -> None:
             or revision.get('files') != entries
             or revision.get('tree_sha256') != hashlib.sha256(canonical(entries)).hexdigest()):
         raise ValueError('provenance does not bind this frozen export')
+    return contents
 
 
 def path_reason(name: str) -> str | None:
@@ -89,6 +90,39 @@ def path_reason(name: str) -> str | None:
     return None
 
 
+def compatibility_section_headers_only(old: bytes, new: bytes) -> bool:
+    """Allow only the Frappe 14+ (production: 16) header correction.
+
+    Press itself still runs migrate for any changed ``patches`` path.  This
+    narrow exception says the export's executable patch entries did not change;
+    it is not a general exemption for patch additions, removals, or rewrites.
+    """
+    def entries(raw: bytes) -> dict[str, list[str]] | None:
+        try:
+            lines = raw.decode('utf-8').splitlines()
+        except UnicodeDecodeError:
+            return None
+        values: dict[str, list[str]] = {}
+        current = None
+        for raw_line in lines:
+            line = raw_line.strip()
+            if not line or line.startswith('#'):
+                continue
+            if line.startswith('[') and line.endswith(']'):
+                current = line[1:-1]
+                if current not in PATCH_SECTIONS or current in values:
+                    return None
+                values[current] = []
+                continue
+            if current is None:
+                return None
+            values[current].append(line)
+        return {section: values.get(section, []) for section in PATCH_SECTIONS} if values else None
+
+    old_entries, new_entries = entries(old), entries(new)
+    return old_entries is not None and old_entries == new_entries
+
+
 def check(repo: Path, live: str, candidate: str) -> list[str]:
     reasons = []
     snapshots = []
@@ -101,11 +135,12 @@ def check(repo: Path, live: str, candidate: str) -> list[str]:
         if 'raven_chat_bridge/hooks.py' not in files or 'bridge/pyproject.toml' in files:
             return [f'{label}: expected an exported app repository, not the monorepo']
         try:
-            verify_provenance(repo, files)
+            contents = verify_provenance(repo, files)
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             reasons.append(f'{label}: {error}')
-        snapshots.append(files)
-    old, new = snapshots
+            contents = {}
+        snapshots.append((files, contents))
+    (old, old_contents), (new, new_contents) = snapshots
     for name in sorted(old.keys() | new.keys()):
         if old.get(name) == new.get(name):
             continue
@@ -115,6 +150,9 @@ def check(repo: Path, live: str, candidate: str) -> list[str]:
         if new[name][0] != '100644' or (name in old and old[name][0] != '100644'):
             reasons.append(f'{name!r}: symlink, special file, executable or mode change')
         reason = path_reason(name)
+        if (reason and name.endswith('patches.txt') and name in old
+                and compatibility_section_headers_only(old_contents.get(name, b''), new_contents.get(name, b''))):
+            reason = None
         if reason:
             reasons.append(f'{name!r}: {reason}')
     return reasons

@@ -115,6 +115,28 @@ def test_noop_passes_and_refs_are_not_accepted(exported):
     assert tree(repo, live)['raven_chat_bridge/api.py'][0] == '100644'
 
 
+def test_frappe_14_plus_patch_section_header_only_change_is_not_a_patch_migration(exported):
+    repo, live = exported
+    patches = repo / 'raven_chat_bridge/patches.txt'
+    patches.write_text('[post_model_sync]\nexample.patch\n')
+    live = commit(repo)
+    patches.write_text('[pre_model_sync]\n\n[post_model_sync]\nexample.patch\n')
+    candidate = commit(repo)
+
+    assert check(repo, live, candidate) == []
+
+
+def test_patch_entry_change_remains_a_migration_refusal(exported):
+    repo, live = exported
+    patches = repo / 'raven_chat_bridge/patches.txt'
+    patches.write_text('[pre_model_sync]\n\n[post_model_sync]\nexample.patch\n')
+    live = commit(repo)
+    patches.write_text('[pre_model_sync]\n\n[post_model_sync]\nexample.changed_patch\n')
+    candidate = commit(repo)
+
+    assert any('migration trigger' in reason for reason in check(repo, live, candidate))
+
+
 def test_cli_returns_failure_for_missing_commit_without_traceback(exported):
     repo, live = exported
     script = Path(__file__).resolve().parents[3] / 'tools/press_rollout/code_only_check.py'

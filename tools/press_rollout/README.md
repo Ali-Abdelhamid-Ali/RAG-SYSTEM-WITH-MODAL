@@ -149,8 +149,17 @@ a filename classifier cannot prove semantic safety. A green check is one gate,
 not deployment authorization. Other app pins must remain identical; no app
 addition/removal is eligible.
 
+The sole patch-file exception is a compatibility-only addition or removal of
+Frappe 14+ (production: 16) `[pre_model_sync]` / `[post_model_sync]` section headers while every
+executable patch entry remains byte-for-byte equivalent after loader trimming.
+The checker does not call that a new migration. Press will still run its normal
+migration workflow for the changed file, so this exception is valid only after
+the exported `patches.txt` parser test passes; any patch entry change remains a
+regular-deploy refusal.
+
 1. Rehearse on an isolated representative staging bench/site group first, with
-   the same queues/configuration and `pre_model_sync` compatibility workaround.
+   the same queues/configuration and the exported `patches.txt` compatibility
+   headers (no bench-local `pre_model_sync` workaround).
    Prefer a separate staging Team: the switch exposes every group in that Team.
    A self-hosted Press administrator opens `/app/team/<team-id>` in Desk, enables
    **Enable In Place Updates** (`enable_inplace_updates`), saves, then refreshes
