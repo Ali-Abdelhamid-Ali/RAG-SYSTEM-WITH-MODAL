@@ -43,6 +43,7 @@ SECRET_PATTERNS = (
 IGNORED = {'__pycache__', '.pytest_cache', '.ruff_cache', 'build', 'dist'}
 METADATA = {'pyproject.toml', 'MANIFEST.in', 'README.md', 'THIRD_PARTY_NOTICES.md', 'LICENSE', 'LICENSE.txt', 'LICENSE.md'}
 PATCH_SECTIONS = ('pre_model_sync', 'post_model_sync')
+DEVELOPMENT_ONLY_PREFIXES = ('tests/',)
 
 
 def provenance_name(names, *, allow_legacy: bool | None = None) -> str:
@@ -181,7 +182,12 @@ def selected(name: str) -> str | None:
     if not name.startswith('bridge/'):
         return None
     relative = name.removeprefix('bridge/')
-    if relative in METADATA or ('/' not in relative and (relative.endswith('.md') or re.fullmatch(r'[a-z][a-z_-]*\.json', relative))) or relative.startswith(('raven_chat_bridge/', 'deploy/', 'contracts/', 'tests/')) or relative == f'vendor/{SDK}':
+    # The physical app source is a production input.  Test code and arbitrary
+    # test fixtures are development-only even when MANIFEST.in happens to
+    # mention them, so they must never enter a Press export.
+    if relative.startswith(DEVELOPMENT_ONLY_PREFIXES):
+        return None
+    if relative in METADATA or ('/' not in relative and (relative.endswith('.md') or re.fullmatch(r'[a-z][a-z_-]*\.json', relative))) or relative.startswith(('raven_chat_bridge/', 'deploy/', 'contracts/')) or relative == f'vendor/{SDK}':
         return relative
     return None
 
@@ -303,12 +309,14 @@ def verify_export(root: Path) -> dict:
     revision = parse_provenance(metadata.read_bytes(), metadata.relative_to(root).as_posix())
     if revision.get('schema') != 'raven-app-source/1' or not re.fullmatch(r'[0-9a-f]{40}', revision.get('monorepo_commit', '')):
         raise ValueError('invalid source revision')
-    if entries != revision['files'] or digest(canonical(entries)) != revision['tree_sha256']:
-        raise ValueError('export file digests/tree hash mismatch')
     required = {'pyproject.toml', 'MANIFEST.in', 'raven_chat_bridge/hooks.py', 'raven_chat_bridge/modules.txt',
                 'raven_chat_bridge/patches.txt', f'vendor/{SDK}', 'SBOM.cdx.json'}
     names = {e['path'] for e in entries}
-    if not required <= names or not all(any(n.startswith(prefix) for n in names) for prefix in ('deploy/', 'contracts/', 'tests/', 'raven_chat_bridge/public/')):
+    if any(name.startswith(DEVELOPMENT_ONLY_PREFIXES) for name in names):
+        raise ValueError('development-only paths are forbidden in app export')
+    if entries != revision['files'] or digest(canonical(entries)) != revision['tree_sha256']:
+        raise ValueError('export file digests/tree hash mismatch')
+    if not required <= names or not all(any(n.startswith(prefix) for n in names) for prefix in ('deploy/', 'contracts/', 'raven_chat_bridge/public/')):
         raise ValueError('incomplete app export')
     project = tomllib.loads((root / 'pyproject.toml').read_text())
     if project['project']['name'] != 'raven_chat_bridge' or project['tool']['bench']['app_name'] != 'raven_chat_bridge':

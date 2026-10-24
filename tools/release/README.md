@@ -1,5 +1,9 @@
 # Reviewed image builds
 
+The physical Press app exporter copies production app inputs only. In particular,
+`bridge/tests/**` and its fixtures are development-only and are excluded from the
+export inventory, archive, and Press release.
+
 `build_images.py` builds from `git archive` of the requested commit, using the
 repository root as context. Working-tree edits never enter an artifact. Roles:
 

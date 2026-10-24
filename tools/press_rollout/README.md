@@ -143,11 +143,14 @@ python /path/to/monorepo/tools/press_rollout/code_only_check.py "$LIVE_APP_SHA" 
 # Alternatively add --repo /path/to/exported-app-checkout
 ```
 
-The offline checker exits 0 only for additions/modifications of regular,
-non-executable `.py`, `.js`, `.html` files under `raven_chat_bridge/` or `tests/`,
+The exporter excludes `bridge/tests/**` from every Press app artifact. For an
+intentional historical export that still contains `tests/**`, the offline checker
+also treats any regular, non-executable file below that prefix as code-only,
+regardless of extension; test fixtures never execute in production. Outside that
+prefix it permits only `.py`, `.js`, `.html` files under `raven_chat_bridge/`,
 including the verified provenance module. It verifies both frozen export inventories
 against Git blobs. It rejects dependencies, all hooks changes, patches, DocType
-controllers/schema, fixtures/configuration, build inputs, unknown paths,
+controllers/schema, Frappe hook fixtures/configuration, build inputs, unknown paths,
 deletions/renames, links and mode changes. Review the actual code and focused
 tests for new imports/dependencies, install/migration side effects and behavior;
 a filename classifier cannot prove semantic safety. A green check is one gate,

@@ -57,6 +57,15 @@ def test_regular_code_and_template_changes_pass(exported, name):
     assert check(repo, live, commit(repo)) == []
 
 
+def test_new_test_fixture_json_is_code_only(exported):
+    repo, live = exported
+    target = repo / 'tests/fixtures/commission39-disarm.json'
+    target.parent.mkdir(parents=True)
+    target.write_text('{"synthetic": true}\n')
+
+    assert check(repo, live, commit(repo)) == []
+
+
 @pytest.mark.parametrize('name', [
     'pyproject.toml', 'setup.py', 'requirements.txt', 'package.json', 'yarn.lock',
     'raven_chat_bridge/hooks.py', 'raven_chat_bridge/patches.txt',
@@ -72,6 +81,19 @@ def test_migration_dependency_schema_config_and_unknown_paths_refused(exported, 
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text('changed\n')
     assert check(repo, live, commit(repo))
+
+
+@pytest.mark.parametrize('name', [
+    'raven_chat_bridge/doctype/task/task.json',
+    'raven_chat_bridge/fixtures/hooks_fixture.json',
+])
+def test_schema_and_hook_fixtures_remain_migration_refusals(exported, name):
+    repo, live = exported
+    target = repo / name
+    target.parent.mkdir(parents=True)
+    target.write_text('{}\n')
+
+    assert any('migration trigger' in reason for reason in check(repo, live, commit(repo)))
 
 
 @pytest.mark.parametrize('change', ['delete', 'rename', 'symlink', 'mode'])

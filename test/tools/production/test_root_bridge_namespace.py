@@ -25,7 +25,8 @@ def test_export_discovers_only_bridge_namespaces(tmp_path):
     packages = find_namespace_packages(where=str(app), include=config['include'])
     assert packages and {p.split('.')[0] for p in packages} == {'raven_chat_bridge', 'contracts'}
     assert not {'tests', 'vendor', 'deploy', 'scr'} & set(packages)
-    assert {'tests', 'vendor', 'deploy'} <= set(find_namespace_packages(where=str(app)))
+    assert {'vendor', 'deploy'} <= set(find_namespace_packages(where=str(app)))
+    assert 'tests' not in set(find_namespace_packages(where=str(app)))
 
 
 def test_legacy_discovery_requires_explicit_opt_in_and_can_be_removed(tmp_path, monkeypatch):
