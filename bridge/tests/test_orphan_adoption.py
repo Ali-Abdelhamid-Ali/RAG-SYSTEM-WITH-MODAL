@@ -309,9 +309,9 @@ def test_expired_adopter_transfers_twice_with_immutable_linked_history(site, orp
 
 
 @pytest.mark.parametrize('change,reason', [('not_disarmed', 'orphan_not_disarmed'),
-    ('operator', 'orphan_not_acceptance'), ('scope', 'orphan_other_scope'),
+    ('operator', 'disarm_actor_unknown'), ('scope', 'orphan_other_scope'),
     ('approval', 'adoption_unapproved'), ('original', 'adoption_unapproved'),
-    ('journal_signature', 'orphan_not_acceptance')])
+    ('journal_signature', 'adoption_signature_invalid')])
 def test_transfer_rechecks_authority_and_provenance(site, orphan, change, reason):
     p = orphan; n = p.native
     n.adopt_orphans(RUN, OLD, p.approve())
@@ -537,3 +537,98 @@ def test_real_commission39_descriptor_and_actor_mismatch_fixture(site, orphan):
         n._adoption_binding(old, chain, RUN, orphan.current)
     orphan.current['disarm_administrator_approval'] = approve_disarm(n, orphan.key, RUN, orphan.current, previous)
     assert n._adoption_binding(old, chain, RUN, orphan.current) == previous
+
+
+def approve_adoption_actor(n, key, target, value, snapshot):
+    action = {'run_id': target, 'old_run_id': snapshot['old_run_id'],
+        'adopted_run_id': snapshot['new_run_id'], 'site': n.config.site(),
+        'administrator': snapshot['operator'], 'owner_approval_sha256': value['owner_approval_sha256'],
+        'adoption_record_sha256': hashlib.sha256(n.cleanup_bytes(snapshot)).hexdigest()}
+    return {'action': action, 'signature': base64.b64encode(key.sign(
+        b'assistant-adoption-actor-v1\0' + n.cleanup_bytes(action))).decode()}
+
+
+@pytest.fixture
+def admin_adopted(site, orphan):
+    p = orphan; n = p.native
+    snapshot = n.adopt_orphans(RUN, OLD, p.approve())
+    snapshot = {**snapshot, 'operator': n.policy.opaque('owner', 'Administrator')}
+    row = site.rows[site.storage.INBOX][site.storage.identity('acceptance-adoption', OLD)]
+    row['creation_metadata_json'] = json.dumps(n._orphan_seal(snapshot))
+    target = 'c' * 32
+    value = next_run(site, p, RUN, target)
+    value['adoption_administrator_approval'] = approve_adoption_actor(n, p.key, target, value, snapshot)
+    return SimpleNamespace(p=p, n=n, target=target, value=value, snapshot=snapshot, row=row)
+
+
+def test_owner_approved_historical_admin_adoption_transfers_as_operator(site, admin_adopted):
+    a = admin_adopted
+    before = copy.deepcopy(site.rows[site.storage.INBOX])
+    inventory = a.n.orphan_inventory(a.target, OLD)
+    assert site.rows[site.storage.INBOX] == before
+    adopted = a.n.adopt_orphans(a.target, OLD, a.p.approve(inventory))
+    assert adopted['operator'] == a.n.policy.opaque('owner', 'operator')
+    assert a.n.adopt_orphans(a.target, OLD, a.p.approve(inventory)) == adopted
+    for name, row in before.items():
+        assert site.rows[site.storage.INBOX][name] == row
+
+
+@pytest.mark.parametrize('change', ['missing', 'signature', 'key', 'administrator', 'run_id',
+    'old_run_id', 'adopted_run_id', 'site', 'owner_approval_sha256', 'adoption_record_sha256', 'unknown_actor'])
+def test_unapproved_adoption_actor_refused_precisely(site, admin_adopted, change):
+    a = admin_adopted
+    approval = a.value['adoption_administrator_approval']
+    if change == 'missing': del a.value['adoption_administrator_approval']
+    elif change == 'signature': approval['signature'] = base64.b64encode(b'x' * 64).decode()
+    elif change == 'key':
+        a.value['adoption_administrator_approval'] = approve_adoption_actor(
+            a.n, Ed25519PrivateKey.generate(), a.target, a.value, a.snapshot)
+    elif change == 'unknown_actor':
+        a.snapshot['operator'] = a.n.policy.opaque('owner', 'unknown-manager')
+        a.row['creation_metadata_json'] = json.dumps(a.n._orphan_seal(a.snapshot))
+    else:
+        approval['action'][change] = '0' * 64
+        approval['signature'] = base64.b64encode(a.p.key.sign(
+            b'assistant-adoption-actor-v1\0' + a.n.cleanup_bytes(approval['action']))).decode()
+    before = copy.deepcopy(site.rows[site.storage.INBOX])
+    with pytest.raises(PermissionError, match='^adoption_actor_unknown$'):
+        a.n.orphan_inventory(a.target, OLD)
+    assert site.rows[site.storage.INBOX] == before
+
+
+@pytest.mark.parametrize('change', ['signature', 'snapshot', 'key_id', 'json'])
+def test_invalid_adoption_seal_refused_before_actor_approval(site, admin_adopted, change):
+    a = admin_adopted
+    seal = json.loads(a.row['creation_metadata_json'])
+    if change == 'snapshot': seal['snapshot']['operator'] = a.n.policy.opaque('owner', 'operator')
+    else: seal[change] = 'invalid'
+    a.row['creation_metadata_json'] = 'invalid' if change == 'json' else json.dumps(seal)
+    before = copy.deepcopy(site.rows[site.storage.INBOX])
+    with pytest.raises(PermissionError, match='^adoption_signature_invalid$'):
+        a.n.orphan_inventory(a.target, OLD)
+    assert site.rows[site.storage.INBOX] == before
+
+
+def test_real_c40_adoption_actor_after_corrective_disarm(site, orphan):
+    n = orphan.native
+    fixture = json.loads((Path(__file__).parent / 'fixtures/commission40-adoption.json').read_text())
+    old = fixture['creator_disarm_snapshot']; previous = fixture['latest_disarm']
+    assert old['operator'] == previous['operator'] == fixture['operator_digest']
+    assert fixture['adoption_operator'] != old['operator']
+    assert fixture['adoption_chain'] == [OLD, previous['run_id']]
+    for kind, snapshot in [('acceptance-disarmed', previous), ('acceptance-errors', fixture['previous_descriptor'])]:
+        name = site.storage.identity(kind, previous['run_id'])
+        site.storage.insert(site.storage.INBOX, name, site='university.invalid', record_kind=kind,
+            event_id=name, creation_metadata_json=n.cleanup_bytes(n._orphan_seal(snapshot)).decode())
+    # C40 exports the actor but not the full adoption snapshot: use a sealed
+    # portable record with the observed run IDs and actor, never a live signature.
+    snapshot = {'old_run_id': OLD, 'new_run_id': previous['run_id'], 'operator': fixture['adoption_operator']}
+    name = site.storage.identity('acceptance-adoption', OLD)
+    site.storage.insert(site.storage.INBOX, name, site='university.invalid', record_kind='acceptance-adoption',
+        event_id=name, creation_metadata_json=n.cleanup_bytes(n._orphan_seal(snapshot)).decode())
+    chain, _ = n._adoption_chain(OLD)
+    with pytest.raises(PermissionError, match='^adoption_actor_unknown$'):
+        n._adoption_binding(old, chain, fixture['new_run_id'], orphan.current)
+    orphan.current['adoption_administrator_approval'] = approve_adoption_actor(
+        n, orphan.key, fixture['new_run_id'], orphan.current, snapshot)
+    assert n._adoption_binding(old, chain, fixture['new_run_id'], orphan.current) == previous
