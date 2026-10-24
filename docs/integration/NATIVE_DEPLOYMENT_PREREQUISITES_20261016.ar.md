@@ -27,3 +27,72 @@ browser bearer ليس مفتاح S2S. استخدم purpose الموافق لكل
 ## حدود القبول
 
 الدليل المحلي الأصلي أثبت OAuth A/B وتبادل tokens وإبطالها وlogout، ثم بروتوكول الربط بـFastAPI. لا يكفي ذلك لقبول Chrome أو full production. يلزم job حقيقي مع callback واحد وreply/message/version IDs مترابطة، مراجع بشرية بصفحات صحيحة، منع التكرار من إعادة document embedding، ودليل LangSmith الفعلي للسؤال والسياق وprompt وsource chunks والرد الخام والنهائي والتقييم وfeedback الصحيح. يلزم حفظ التطبيقات الإنتاجية الأخرى وبصماتها وخطة rollback منفصلة قبل تفعيل أي نشر. لا تنقل أسماء أو قيم fixture المحلية إلى إعداد الجامعة بالتخمين.
+
+## 2026-10-24 A0 addendum: adoption disarm actor recovery
+
+Press redeploy required: yes. Operator image rebuild: no. The CLI and native
+relay contracts stay unchanged; this change is confined to the Frappe app.
+This is an offline-tested recovery mechanism, not evidence of live acceptance.
+
+The c39 failure was a valid HMAC disarm sealed as Administrator for the expired
+adopter `03e010704a861154f73fc9e959acb0dd`. Transfer ownership still belongs to the
+acceptance operator. An administrator role alone does not authorize adoption.
+
+With the approved fresh run commissioned once, stop all external controllers
+and keep generation, general answers and library push OFF. As the acceptance
+operator, rerun the existing native-host command:
+
+```sh
+python -m tools.acceptance_v2.deploy.orphans prepare --config recovery.json --output corrected-disarm.json
+python -m tools.acceptance_v2.deploy.orphans list --config recovery.json --output preview.json
+```
+
+`prepare` follows the immutable adoption chain to the last expired adopter. If
+its latest disarm signer differs from the operator, it appends a correction.
+The old native run config may already have been removed. The correction copies
+the sealed descriptor, preserves its scope/window/approval, and includes
+`previous_record_sha256`, the SHA256 of the previous canonical snapshot. Its
+deterministic journal name includes that digest; the original permanent disarm
+slot is retained and locked. An identical retry returns the existing correction
+without inserting or updating anything. No approval window or baseline resets.
+Use fresh output filenames because CLI output creation remains exclusive.
+
+Every record in the correction chain must have a valid HMAC, matching descriptor
+and predecessor link. Inventory checks the last record's actor. A corrupt seal
+refuses with `disarm_signature_invalid`, including during corrective prepare;
+it cannot be repaired by appending over the corrupt evidence. An unapproved
+last actor refuses with `disarm_actor_unknown`; an older operator seal cannot
+be used as fallback. Existing scope, live-run, File ownership, source/card/Vault
+provenance, fresh approval and signed baseline checks remain mandatory.
+
+Alternatively, the owner may explicitly approve the administrator's historical
+disarm without a correction. Add `disarm_administrator_approval` to the fresh
+native `assistant_acceptance_runs[run_id]` configuration as an object with
+`action` and base64 `signature`. The action contains exactly:
+
+| Field | Value |
+| --- | --- |
+| `run_id` | Fresh, live approved run ID |
+| `disarmed_run_id` | Expired previous binding's run ID |
+| `site` | Native site |
+| `administrator` | The disarm snapshot's pseudonymous `operator` digest |
+| `owner_approval_sha256` | The fresh run's approval digest |
+| `disarm_record_sha256` | SHA256 of the exact canonical disarm snapshot |
+
+Sign `b'assistant-disarm-actor-v1\0' + cleanup_bytes(action)` with the same owner
+Ed25519 key trusted by `assistant_acceptance_adoption_public_key_file`. The
+domain separates this authorization from an adoption signature. Canonical bytes
+are UTF-8 JSON with sorted keys, no whitespace separators, `ensure_ascii=False`
+and `allow_nan=False`. The signature pins the exact actor, seal, site, run and
+approval digest; missing or invalid approval fails closed. The live run's fixed
+window and immutable baseline are checked before transfer. No plaintext identity,
+private key, prompt or document content is added to the journal.
+
+After preview, use the existing owner-signed adopt and normal DELETE/completion/
+purge/restore procedure. Both transfer and File ownership checks still require
+the acceptance operator. Disarm records grant no DELETE permission by themselves.
+
+Regression coverage includes a scrubbed c39 metadata fixture (site replaced;
+no production signatures, keys or content), real delivery/card/Vault fixtures,
+admin approval rejection controls, linked corrective append, immutable history,
+idempotent retries and refusal to fall back after an invalid latest seal/actor.
