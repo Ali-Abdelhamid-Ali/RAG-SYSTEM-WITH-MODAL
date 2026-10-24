@@ -1295,6 +1295,51 @@ def _orphan_disabled():
         _orphan_refuse('orphan_not_disarmed')
 
 
+def _disarm_chain(run_id):
+    """Follow append-only corrections under the locked permanent disarm slot."""
+    name = storage.identity('acceptance-disarmed', run_id)
+    previous = None
+    for _ in range(1000):
+        row = storage.row(storage.INBOX, name, lock=True)
+        if not row:
+            return previous, name
+        try:
+            snapshot = _orphan_read(row)
+        except frappe.PermissionError:
+            _orphan_refuse('disarm_signature_invalid')
+        if snapshot.get('run_id') != run_id:
+            _orphan_refuse('orphan_other_scope')
+        if previous:
+            if (snapshot.get('previous_record_sha256') != hashlib.sha256(cleanup_bytes(previous)).hexdigest()
+                    or any(snapshot.get(key) != previous.get(key) for key in
+                        ('run_id', 'site', 'started_at_ms', 'expires_at_ms', 'owner_approval_sha256', 'scope'))):
+                _orphan_refuse('orphan_other_scope')
+        previous = snapshot
+        name = storage.identity('acceptance-disarmed', run_id, hashlib.sha256(cleanup_bytes(snapshot)).hexdigest())
+    _orphan_refuse('orphan_other_scope')
+
+
+def _disarm_actor(snapshot, operator, run_id, value):
+    if snapshot.get('operator') == operator:
+        return
+    # A role name or Administrator alone is never an owner approval. The owner
+    # signs the exact historical seal and the fresh run's approval digest.
+    try:
+        approval = value['disarm_administrator_approval']
+        action = approval['action']
+        expected = {'run_id': run_id, 'disarmed_run_id': snapshot['run_id'], 'site': config.site(),
+            'administrator': snapshot['operator'], 'owner_approval_sha256': value['owner_approval_sha256'],
+            'disarm_record_sha256': hashlib.sha256(cleanup_bytes(snapshot)).hexdigest()}
+        if action != expected:
+            _orphan_refuse('disarm_actor_unknown')
+        key = config.keyring('assistant_acceptance_adoption_public_key_file')['owner']
+        Ed25519PublicKey.from_public_bytes(base64.b64decode(key, validate=True)).verify(
+            base64.b64decode(approval['signature'], validate=True),
+            b'assistant-disarm-actor-v1\0' + cleanup_bytes(action))
+    except (KeyError, TypeError, ValueError, InvalidSignature, OSError):
+        _orphan_refuse('disarm_actor_unknown')
+
+
 def disarm_orphan_run(run_id):
     """Bench only. Journal an expired run after controllers/leases are removed.
 
@@ -1303,10 +1348,21 @@ def disarm_orphan_run(run_id):
     """
     require_operator()
     _orphan_disabled()
-    name = storage.identity('acceptance-disarmed', run_id)
-    previous = storage.row(storage.INBOX, name, lock=True)
+    previous, name = _disarm_chain(run_id)
     if previous:
-        return _orphan_read(previous)
+        if storage.now_ms() < previous['expires_at_ms']:
+            _orphan_refuse('run_not_expired')
+        if previous['operator'] == policy.opaque('owner', frappe.session.user):
+            return previous
+        # Correct only the actor, never the historical scope, approval or window.
+        snapshot = {**previous, 'operator': policy.opaque('owner', frappe.session.user),
+            'disarmed_at_ms': storage.now_ms(),
+            'previous_record_sha256': hashlib.sha256(cleanup_bytes(previous)).hexdigest()}
+        storage.insert(storage.INBOX, name, site=config.site(), record_kind='acceptance-disarmed',
+            event_id=name, cursor=run_id, fence=0, creation_metadata_json=cleanup_bytes(_orphan_seal(snapshot)).decode(),
+            committed_at=storage.utc(storage.now_ms()))
+        frappe.db.commit()
+        return snapshot
     value = frappe.conf.get('assistant_acceptance_runs', {}).get(run_id, {})
     start = value.get('started_at_ms')
     value = _runs_at(start).get(run_id) if type(start) is int else None
@@ -1401,23 +1457,23 @@ def _adoption_chain(expired_run_id):
         name = storage.identity('acceptance-adoption', expired_run_id, snapshot['new_run_id'])
 
 
-def _adoption_binding(old, chain):
+def _adoption_binding(old, chain, run_id, value):
     if not chain:
         return old
     latest = chain[-1][1]
     bound = latest['new_run_id']
-    disarmed = storage.row(storage.INBOX, storage.identity('acceptance-disarmed', bound), lock=True)
+    previous, _ = _disarm_chain(bound)
     if bound in runs():
         _orphan_refuse('orphan_bound_to_live_run')
-    if not disarmed:
+    if not previous:
         _orphan_refuse('orphan_not_disarmed')
-    previous = _orphan_read(disarmed)
+    _disarm_actor(previous, old['operator'], run_id, value)
     baseline = storage.row(storage.INBOX, storage.identity('acceptance-errors', bound), lock=True)
     descriptor = {key: previous[key] for key in
         ('run_id', 'site', 'started_at_ms', 'expires_at_ms', 'owner_approval_sha256', 'scope')}
     if (_orphan_read(baseline) != descriptor or previous['run_id'] != bound
             or previous['scope'] != old['scope'] or previous['site'] != old['site']
-            or previous['operator'] != old['operator'] or latest['operator'] != old['operator']
+            or latest['operator'] != old['operator']
             or storage.now_ms() < previous['expires_at_ms']):
         _orphan_refuse('orphan_other_scope')
     return previous
@@ -1431,18 +1487,20 @@ def orphan_inventory(run_id, expired_run_id):
     chain, _ = _adoption_chain(expired_run_id)
     if expired_run_id in runs():
         _orphan_refuse('orphan_bound_to_live_run')
-    disarmed = storage.row(storage.INBOX, storage.identity('acceptance-disarmed', expired_run_id), lock=True)
-    if not disarmed:
+    old, _ = _disarm_chain(expired_run_id)
+    if not old:
         _orphan_refuse('orphan_not_disarmed')
-    old = _orphan_read(disarmed)
     if storage.now_ms() < old['expires_at_ms'] or old['run_id'] == run_id:
         _orphan_refuse('run_not_expired')
     current = _run_descriptor(run_id, value)
     if current['scope'] != old['scope'] or current['site'] != old['site']:
         _orphan_refuse('orphan_other_scope')
-    bound = _adoption_binding(old, chain)
-    if policy.opaque('owner', frappe.session.user) != old['operator']:
+    operator = policy.opaque('owner', frappe.session.user)
+    if chain and chain[-1][1]['operator'] != operator:
         _orphan_refuse('orphan_not_acceptance')
+    _disarm_actor(old, operator, run_id, value)
+    old = {**old, 'operator': operator}  # File/transfer ownership stays with the acceptance operator.
+    bound = _adoption_binding(old, chain, run_id, value)
     if (current['owner_approval_sha256'] == bound['owner_approval_sha256']
             or current['started_at_ms'] < bound['expires_at_ms']):
         _orphan_refuse('adoption_unapproved')
@@ -1625,5 +1683,13 @@ def finish_orphan_adoption(run_id, expired_run_id, writer_evidence):
 def prepare_orphan_adoption(run_id, expired_run_id):
     """Native deployment adapter: current approval/run anchors the disarm step."""
     require_operator()
-    run(run_id)
-    return disarm_orphan_run(expired_run_id)
+    value = run(run_id)
+    chain, _ = _adoption_chain(expired_run_id)
+    bound = chain[-1][1]['new_run_id'] if chain else expired_run_id
+    if chain and chain[-1][1]['operator'] != policy.opaque('owner', frappe.session.user):
+        _orphan_refuse('orphan_not_acceptance')
+    previous, _ = _disarm_chain(bound)
+    if previous and (_run_descriptor(run_id, value)['scope'] != previous['scope']
+            or previous['site'] != config.site()):
+        _orphan_refuse('orphan_other_scope')
+    return disarm_orphan_run(bound)

@@ -6,6 +6,7 @@ import hashlib
 import json
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -399,3 +400,140 @@ def test_transfer_link_cannot_skip_predecessor_even_with_valid_local_seal(site, 
     row['creation_metadata_json'] = json.dumps(n._orphan_seal(snapshot))
     with pytest.raises(PermissionError, match='orphan_other_scope'):
         n._adoption_record(target, OLD)
+
+
+@pytest.fixture
+def admin_disarmed(site, orphan):
+    """C39 topology: original canary -> expired adopter disarmed by admin."""
+    p = orphan; n = p.native
+    n.adopt_orphans(RUN, OLD, p.approve())
+    p.clock[0] = p.current['expires_at_ms']
+    site.f.session.user = 'Administrator'
+    site.f.get_roles = lambda user: ['System Manager'] if user in ('Administrator', 'operator') else []
+    disarmed = n.disarm_orphan_run(RUN)
+    site.f.session.user = 'operator'
+    target = 'c' * 32
+    value = next_run(site, p, RUN, target, disarm=False)
+    return SimpleNamespace(p=p, n=n, target=target, value=value, disarmed=disarmed)
+
+
+def approve_disarm(n, key, target, value, snapshot):
+    action = {'run_id': target, 'disarmed_run_id': snapshot['run_id'], 'site': snapshot['site'],
+        'administrator': snapshot['operator'], 'owner_approval_sha256': value['owner_approval_sha256'],
+        'disarm_record_sha256': hashlib.sha256(n.cleanup_bytes(snapshot)).hexdigest()}
+    return {'action': action, 'signature': base64.b64encode(key.sign(
+        b'assistant-disarm-actor-v1\0' + n.cleanup_bytes(action))).decode()}
+
+
+def test_owner_approved_admin_sealed_disarm_allows_transfer(site, admin_disarmed):
+    a = admin_disarmed
+    a.value['disarm_administrator_approval'] = approve_disarm(a.n, a.p.key, a.target, a.value, a.disarmed)
+    before = copy.deepcopy(site.rows[site.storage.INBOX])
+    inventory = a.n.orphan_inventory(a.target, OLD)
+    assert site.rows[site.storage.INBOX] == before
+    adopted = a.n.adopt_orphans(a.target, OLD, a.p.approve(inventory))
+    assert adopted['operator'] == a.n.policy.opaque('owner', 'operator')
+    for name, row in before.items():
+        assert site.rows[site.storage.INBOX][name] == row
+
+
+@pytest.mark.parametrize('change', ['missing', 'signature', 'actor', 'digest', 'run', 'seal', 'key'])
+def test_unknown_or_unapproved_disarm_actor_refuses(site, admin_disarmed, change):
+    a = admin_disarmed
+    approval = approve_disarm(a.n, a.p.key, a.target, a.value, a.disarmed)
+    a.value['disarm_administrator_approval'] = approval
+    if change == 'missing': del a.value['disarm_administrator_approval']
+    elif change == 'signature': approval['signature'] = base64.b64encode(b'x' * 64).decode()
+    elif change == 'key':
+        a.value['disarm_administrator_approval'] = approve_disarm(
+            a.n, Ed25519PrivateKey.generate(), a.target, a.value, a.disarmed)
+    else:
+        field = {'actor': 'administrator', 'digest': 'owner_approval_sha256',
+            'run': 'run_id', 'seal': 'disarm_record_sha256'}[change]
+        approval['action'][field] = '0' * 64
+        approval['signature'] = base64.b64encode(a.p.key.sign(
+            b'assistant-disarm-actor-v1\0' + a.n.cleanup_bytes(approval['action']))).decode()
+    before = copy.deepcopy(site.rows[site.storage.INBOX])
+    with pytest.raises(PermissionError, match='^disarm_actor_unknown$'):
+        a.n.orphan_inventory(a.target, OLD)
+    assert site.rows[site.storage.INBOX] == before
+
+
+def test_operator_corrective_append_repairs_c39_without_editing_journal(site, admin_disarmed):
+    a = admin_disarmed
+    with pytest.raises(PermissionError, match='^disarm_actor_unknown$'):
+        a.n.orphan_inventory(a.target, OLD)
+    before = copy.deepcopy(site.rows[site.storage.INBOX])
+    # The historical config may already have been removed; sealed scope wins.
+    del site.f.conf['assistant_acceptance_runs'][RUN]
+    correction = a.n.prepare_orphan_adoption(a.target, OLD)
+    assert correction['previous_record_sha256'] == hashlib.sha256(a.n.cleanup_bytes(a.disarmed)).hexdigest()
+    assert correction['operator'] == a.n.policy.opaque('owner', 'operator')
+    assert len(site.rows[site.storage.INBOX]) == len(before) + 1
+    after = copy.deepcopy(site.rows[site.storage.INBOX])
+    assert a.n.prepare_orphan_adoption(a.target, OLD) == correction
+    assert site.rows[site.storage.INBOX] == after
+    for name, row in before.items():
+        assert after[name] == row
+    inventory = a.n.orphan_inventory(a.target, OLD)
+    assert a.n.adopt_orphans(a.target, OLD, a.p.approve(inventory))['new_run_id'] == a.target
+    assert a.n.cleanup_intent(a.target, 'File', TEMP)['resource']['run_id'] == a.target
+    assert RUN not in a.n.runs()
+
+
+@pytest.mark.parametrize('which', ['root', 'correction'])
+def test_invalid_disarm_hmac_never_falls_back_or_gets_repaired(site, admin_disarmed, which):
+    a = admin_disarmed
+    correction = a.n.prepare_orphan_adoption(a.target, OLD)
+    name = site.storage.identity('acceptance-disarmed', RUN)
+    if which == 'correction':
+        name = site.storage.identity('acceptance-disarmed', RUN, correction['previous_record_sha256'])
+    row = site.rows[site.storage.INBOX][name]
+    sealed_value = json.loads(row['creation_metadata_json']); sealed_value['signature'] = '0' * 64
+    row['creation_metadata_json'] = json.dumps(sealed_value)
+    before = copy.deepcopy(site.rows[site.storage.INBOX])
+    for operation in (a.n.orphan_inventory, a.n.prepare_orphan_adoption):
+        with pytest.raises(PermissionError, match='^disarm_signature_invalid$'):
+            operation(a.target, OLD)
+    assert site.rows[site.storage.INBOX] == before
+
+
+def test_latest_unknown_actor_cannot_fall_back_to_earlier_operator_seal(site, admin_disarmed):
+    a = admin_disarmed
+    a.n.prepare_orphan_adoption(a.target, OLD)
+    site.f.session.user = 'unknown-manager'
+    site.f.get_roles = lambda _user: ['System Manager']
+    latest = a.n.disarm_orphan_run(RUN)
+    site.f.session.user = 'operator'
+    assert latest['operator'] == a.n.policy.opaque('owner', 'unknown-manager')
+    with pytest.raises(PermissionError, match='^disarm_actor_unknown$'):
+        a.n.orphan_inventory(a.target, OLD)
+
+
+@pytest.mark.parametrize('change', ['scope', 'actor', 'enabled'])
+def test_corrective_prepare_remains_scoped_and_disarmed(site, admin_disarmed, change):
+    a = admin_disarmed
+    if change == 'scope': a.value['lesson'] = 'foreign'
+    elif change == 'actor': site.f.session.user = 'Administrator'
+    else: site.f.conf['assistant_library_push_enabled'] = True
+    before = copy.deepcopy(site.rows[site.storage.INBOX])
+    with pytest.raises(PermissionError):
+        a.n.prepare_orphan_adoption(a.target, OLD)
+    assert site.rows[site.storage.INBOX] == before
+
+
+def test_real_commission39_descriptor_and_actor_mismatch_fixture(site, orphan):
+    n = orphan.native
+    fixture = json.loads((Path(__file__).parent / 'fixtures/commission39-disarm.json').read_text())
+    old = fixture['creator_disarm_snapshot']; previous = fixture['previous_disarm_snapshot']
+    assert previous['operator'] != old['operator']
+    assert fixture['resources'] == {'file_id': TEMP, 'source_id': '7o2vsbpjma', 'original_file_id': ORIGINAL}
+    for kind, snapshot in [('acceptance-disarmed', previous), ('acceptance-errors', fixture['previous_descriptor'])]:
+        name = site.storage.identity(kind, previous['run_id'])
+        site.storage.insert(site.storage.INBOX, name, site='university.invalid', record_kind=kind,
+            event_id=name, creation_metadata_json=n.cleanup_bytes(n._orphan_seal(snapshot)).decode())
+    chain = [('c39-adoption', {'new_run_id': previous['run_id'], 'operator': old['operator']})]
+    with pytest.raises(PermissionError, match='^disarm_actor_unknown$'):
+        n._adoption_binding(old, chain, RUN, orphan.current)
+    orphan.current['disarm_administrator_approval'] = approve_disarm(n, orphan.key, RUN, orphan.current, previous)
+    assert n._adoption_binding(old, chain, RUN, orphan.current) == previous
