@@ -459,6 +459,18 @@ def barrier(binding, stage, mode):
         'general_fallback_requests': 0, 'hold_released': row['outcome'] == 'refused'}
 
 
+class _FileContentNotBytes(Exception):
+    pass
+
+
+def _file_content_bytes(file):
+    """Read a File through Frappe's binary accessor without text decoding."""
+    content = file.get_content(encodings=[])
+    if not isinstance(content, bytes):
+        raise _FileContentNotBytes
+    return content
+
+
 def canary(run_id):
     value = run(run_id)
     files = frappe.get_all('File', filters={'file_name': 'acceptance-' + run_id + '.pdf', 'is_private': 1,
@@ -467,9 +479,10 @@ def canary(run_id):
         policy.deny()
     # Frappe's default accessor decodes text-like PDFs to str. Evidence must
     # hash the original bytes, never a decode/encode round trip.
-    content = frappe.get_doc('File', files[0]['name']).get_content(encodings=[])
-    if not isinstance(content, bytes):
-        raise frappe.PermissionError('file_content_not_bytes: binary File accessor required')
+    try:
+        content = _file_content_bytes(frappe.get_doc('File', files[0]['name']))
+    except _FileContentNotBytes as error:
+        raise frappe.PermissionError('file_content_not_bytes: binary File accessor required') from error
     if len(content) > 1048576:
         policy.deny()
     return {'run_id': run_id, 'approved': True, 'owner_approval_sha256': value['owner_approval_sha256'],
@@ -1447,6 +1460,8 @@ def adopt_orphans(run_id, expired_run_id, approval):
         if set(original) != {'name', 'sha256', 'attached_to_field'} or original['name'] in {f['name'] for f in inventory['files']}:
             _orphan_refuse('orphan_not_acceptance')
         _orphan_original(original)
+    except _FileContentNotBytes:
+        _orphan_refuse('file_content_not_bytes: binary File accessor required')
     except (KeyError, TypeError, ValueError, InvalidSignature, OSError):
         _orphan_refuse('adoption_unapproved')
     snapshot = {**inventory, 'original_file': original, 'adopted_at_ms': storage.now_ms(),
@@ -1496,7 +1511,7 @@ def _orphan_original(original, *, lesson=None):
         and attachment == ('Course Lesson', lesson, original['attached_to_field']))
     if (file.is_private != 1 or original['attached_to_field'] not in ('content', 'body')
             or not attachment_ok
-            or hashlib.sha256(file.get_content()).hexdigest() != original['sha256']):
+            or hashlib.sha256(_file_content_bytes(file)).hexdigest() != original['sha256']):
         _orphan_refuse('orphan_other_scope')
     return file
 
@@ -1515,7 +1530,10 @@ def finish_orphan_adoption(run_id, expired_run_id, writer_evidence):
     if (observed['writer_receipt_id'] != writer['writer_receipt_id']
             or observed['native_cleanup_at_ms'] is None or observed['vault_count'] != 0):
         _orphan_refuse('orphan_completion_required')
-    original = _orphan_original(adopted['original_file'], lesson=value['lesson'])
+    try:
+        original = _orphan_original(adopted['original_file'], lesson=value['lesson'])
+    except _FileContentNotBytes:
+        _orphan_refuse('file_content_not_bytes: binary File accessor required')
     # Verify all existing children before the first deletion. Card signatures
     # and source revision prevent reuse of a name from adopting changed content.
     targets = []
