@@ -57,6 +57,22 @@ def test_regular_code_and_template_changes_pass(exported, name):
     assert check(repo, live, commit(repo)) == []
 
 
+@pytest.mark.parametrize('name', [
+    'endpoint_contracts.json', 'module_boundaries.json', 'registry-name.json',
+    'package.json', 'contracts/endpoint_contracts.json',
+    'contracts/assistant_v2/goldens/example.json', 'contracts/schema.py',
+    'README.md', 'raven_chat_bridge/A0_IMPLEMENTATION.md',
+    'raven_chat_bridge/config/README.md', 'docs/nested/guide.md',
+])
+def test_registries_contracts_and_docs_are_code_only(exported, name):
+    repo, live = exported
+    target = repo / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text('updated\n')
+
+    assert check(repo, live, commit(repo)) == []
+
+
 def test_new_test_fixture_json_is_code_only(exported):
     repo, live = exported
     target = repo / 'tests/fixtures/commission39-disarm.json'
@@ -67,13 +83,14 @@ def test_new_test_fixture_json_is_code_only(exported):
 
 
 @pytest.mark.parametrize('name', [
-    'pyproject.toml', 'setup.py', 'requirements.txt', 'package.json', 'yarn.lock',
+    'pyproject.toml', 'setup.py', 'requirements.txt', 'yarn.lock',
     'raven_chat_bridge/hooks.py', 'raven_chat_bridge/patches.txt',
     'raven_chat_bridge/patches/v1.py', 'raven_chat_bridge/doctype/task/task.json',
     'raven_chat_bridge/doctype/task/task.py', 'raven_chat_bridge/fixtures/a.json',
     'raven_chat_bridge/config/desktop.py', 'raven_chat_bridge/install.py',
     'raven_chat_bridge/new.json', 'vendor/sdk.whl', 'deploy/worker.py',
     'SOURCE-REVISION.json', 'raven_chat_bridge/public/chat.css',
+    'registry1.json', 'Registry.json', 'other/registry.json', 'contracts/unknown.txt',
 ])
 def test_migration_dependency_schema_config_and_unknown_paths_refused(exported, name):
     repo, live = exported
@@ -84,13 +101,29 @@ def test_migration_dependency_schema_config_and_unknown_paths_refused(exported, 
 
 
 @pytest.mark.parametrize('name', [
-    'raven_chat_bridge/doctype/task/task.json',
+    'raven_chat_bridge/education/doctype/task/task.json',
     'raven_chat_bridge/fixtures/hooks_fixture.json',
+    'raven_chat_bridge/config/settings.json',
+    'raven_chat_bridge/workspace/main.json',
+    'raven_chat_bridge/report/main.json',
+    'raven_chat_bridge/page/main.json',
+    'raven_chat_bridge/print_format/main.json',
+    'raven_chat_bridge/web_form/main.json',
+    'raven_chat_bridge/notification/main.json',
+    'raven_chat_bridge/custom/main.json',
+    'raven_chat_bridge/dashboard/main.json',
+    'raven_chat_bridge/dashboard_chart/main.json',
+    'raven_chat_bridge/number_card/main.json',
+    'raven_chat_bridge/module_def/main.json',
+    'raven_chat_bridge/translations/main.json',
+    'raven_chat_bridge/patches/main.json',
+    'raven_chat_bridge/hooks.py', 'raven_chat_bridge/patches.txt',
+    'contracts/hooks.py', 'contracts/patches.json', 'docs/patches.md',
 ])
 def test_schema_and_hook_fixtures_remain_migration_refusals(exported, name):
     repo, live = exported
     target = repo / name
-    target.parent.mkdir(parents=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text('{}\n')
 
     assert any('migration trigger' in reason for reason in check(repo, live, commit(repo)))

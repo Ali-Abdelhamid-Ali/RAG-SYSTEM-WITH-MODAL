@@ -75,16 +75,29 @@ def verify_provenance(repo: Path, files: dict[str, tuple[str, str]]) -> dict[str
 
 
 def path_reason(name: str) -> str | None:
+    """Frappe migrate consumes app schema/config JSON, not registries or docs."""
     path = PurePosixPath(name)
     # Tests are not production inputs.  New test fixtures of any extension are
     # harmless to an intentional historical test export; actual app fixtures
     # remain below and are still migration/configuration triggers.
     if path.parts and path.parts[0] == 'tests':
         return None
-    if path.name == 'hooks.py' or path.suffix.lower() == '.json' or 'patches' in name:
-        return 'Agent migration trigger (hooks.py, JSON, or patches path)'
+    schema_folders = {
+        'doctype', 'fixtures', 'config', 'workspace', 'report', 'page',
+        'print_format', 'web_form', 'notification', 'custom', 'dashboard',
+        'dashboard_chart', 'number_card', 'module_def', 'translations', 'patches',
+    }
+    schema_json = (path.parts[0] == 'raven_chat_bridge'
+                   and path.suffix.lower() == '.json'
+                   and bool(set(path.parts) & schema_folders))
+    if path.name == 'hooks.py' or schema_json or 'patches' in name:
+        return 'Agent migration trigger (hooks.py, Frappe schema/config JSON, or patches path)'
     if name == 'MANIFEST.in':
         return 'MANIFEST.in packaging file list changed; regular deploy required'
+    if (path.suffix == '.md'
+            or re.fullmatch(r'[a-z][a-z_-]*\.json', name)
+            or (path.parts[0] == 'contracts' and path.suffix in {'.json', '.py'})):
+        return None
     if (path.parts[0] not in {'raven_chat_bridge', 'tests'}
             or path.suffix not in {'.py', '.js', '.html'}):
         return 'outside app/test Python, JavaScript, or HTML allowlist; dependency/build/config changes require regular deploy'
