@@ -1,5 +1,8 @@
 # University generation deployment
 
+**Serving policy:** إيقاف GPU تمامًا خارج نوافذ الخدمة، ودفء `min1` داخل النافذة المعلنة فقط.
+راجع [ADR نوافذ خدمة GPU](../../docs/ADR-GPU-SERVING-WINDOWS.ar.md) قبل تغيير إعدادات التوسعة أو اللقطات.
+
 `manifest.toml` is the only generation deployment policy. `scr.gpu_modal.manifest`, query
 settings, `prepare2`, and the Modal Server read it. The committed policy is
 intentionally **not deployable**: the university must supply compute and routing
