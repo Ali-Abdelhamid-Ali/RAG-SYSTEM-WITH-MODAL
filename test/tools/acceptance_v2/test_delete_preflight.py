@@ -205,14 +205,37 @@ def test_failed_assertion_still_verifies_cleanup_with_fresh_deadline_and_then_re
 
 @pytest.mark.parametrize('status', [401, 403, 404, 409, 429, 500, 503])
 def test_cleanup_http_rejection_is_journaled_without_response_body(tmp_path, status):
-    instance = live_harness([Reply(200, intent()), Reply(status, {'private': 'remote-sensitive-body'})])
+    replies = [Reply(200, intent()), Reply(status, {'private': 'remote-sensitive-body'})]
+    if status == 500:
+        replies.append(Reply(500, {'private': 'remote-sensitive-body'}))
+    instance = live_harness(replies)
     instance.journal = private_journal(tmp_path)
     instance.plan['cleanup'] = [{'request': {'target': 'admin', 'method': 'DELETE', 'path': '/api/resource/File/temporary'},
         'delete_evidence': proof()}]
     with pytest.raises(Refused, match='cleanup_actions_unverified'):
         instance.cleanup()
     report = instance.journal.finish()
-    assert any(row['http_status'] == status and row['cause']['code'] == 'canary_action_failed' for row in report['probe_details'])
-    assert len(instance.transport.calls) == 2  # No blind DELETE retry or completion claim.
+    details = [row for row in report['probe_details'] if row['cause']['code'] == 'canary_action_failed']
+    assert len(details) == (2 if status == 500 else 1)
+    assert all(row['http_status'] == status for row in details)
+    assert len(instance.transport.calls) == (3 if status == 500 else 2)
     assert not instance.delete_completions and not instance.cleanup_verified
     assert 'remote-sensitive-body' not in (tmp_path / 'run' / 'evidence-journal.jsonl').read_text()
+
+
+def test_cleanup_delete_retries_one_500_then_requires_signed_completion(tmp_path):
+    start = intent()
+    instance = live_harness([Reply(200, start), Reply(500, {}), Reply(204, {}), Reply(200, completion(start))])
+    instance.journal = private_journal(tmp_path)
+    instance.context.update(file_id='temporary', resource={'synthetic': True})
+    instance.plan['cleanup'] = [{'request': {'target': 'admin', 'method': 'DELETE', 'path': '/api/resource/File/temporary'},
+        'delete_evidence': proof()}]
+    sleeps = []
+    instance.sleep = sleeps.append
+    instance.cleanup()
+    report = instance.journal.finish()
+    assert [request['method'] for request in instance.transport.calls] == ['GET', 'DELETE', 'DELETE', 'GET']
+    assert sleeps == [2] and instance.cleanup_verified
+    assert len([row for row in report['probe_details'] if row['cause']['code'] == 'canary_action_failed']) == 1
+    entries = [json.loads(line) for line in (tmp_path / 'run' / 'evidence-journal.jsonl').read_text().splitlines()]
+    assert any(row.get('type') == 'cleanup_retry' and row['http_status'] == 500 for row in entries)
