@@ -122,6 +122,32 @@ custom refusal requires `operations.post_negative_custom` and
 `operations.negative_custom`, with A's owner/channel and the newly posted source.
 The final question digest binds the signed evidence to the wire question.
 
+Grounded `student_a_view` now blocks on matching Vault ID, ready status, exact
+nonce in answer text, grounded mode, one or more sealed citations, valid S-label /
+nonempty dependency ID / closed attribution on every citation, and at least one
+returned label marker in the text. The authenticated Vault reader validates the
+citations against authorized job dependencies. Literal course/chapter/lesson IDs
+are no longer required in prose. `grounded.identity` is a non-blocking diagnostic
+of normalized name matches (case-insensitive, leading numeric prefixes removed,
+hyphens/underscores replaced by spaces). General mode checks are unchanged.
+
+All `require()` sites journal named boolean clauses as `assertion_detail` events
+and mirror them in optional report `assertion_details`; `$defs/check` and the
+26-core/30-detail counts remain unchanged. No nonce, answer, identity text or
+dependency ID is included in these diagnostics. `harness.py:make_context` now
+instructs grounded questions: `Copy the nonce EXACTLY as written: <nonce>. Cite
+the sources with their labels (for example, [S1]).` The existing final-wire
+question and full PromptManifest hashing paths are unchanged. The synthetic
+grounded view fixture now includes the sealed citation projection and marker;
+its manifest hashes are derived after expansion as before.
+
+Local validation for this view-clause change (2026-10-26, shared Python 3.12):
+`python -m pytest test/tools/acceptance_v2 -q` — **735 passed**, including 36 new
+view/diagnostic regressions. `ruff check tools/acceptance_v2` and Ruff on the new
+test file — **zero findings**; `git diff --check` — **PASS**. Strict synthetic
+replays retain **26 core + 30 required details**, with `production_accepted=false`.
+No production, Press or Modal access was used.
+
 The synthetic recordings cover default 26-core/30-detail compatibility, multiple
 questions in every list, literal custom B/A posts, all three closed refusal
 reasons, forbidden citations/general/plaintext, wrong source/revision/owner/site,

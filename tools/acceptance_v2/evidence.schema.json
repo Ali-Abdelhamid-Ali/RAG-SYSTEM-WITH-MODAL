@@ -27,6 +27,26 @@
     "identifiers"
   ],
   "properties": {
+    "assertion_details": {
+      "type": "array",
+      "description": "Ordered content-free named clause outcomes. grounded.identity is informational and never changes check outcomes or counts.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "assertion", "clauses", "at"],
+        "properties": {
+          "type": {"const": "assertion_detail"},
+          "assertion": {"type": "string", "pattern": "^[a-z][a-z0-9_.]*$"},
+          "clauses": {
+            "type": "object",
+            "minProperties": 1,
+            "propertyNames": {"pattern": "^[a-z][a-z0-9_]*$"},
+            "additionalProperties": {"type": "boolean"}
+          },
+          "at": {"type": "string", "format": "date-time"}
+        }
+      }
+    },
     "probe_details": {
       "type": "array",
       "description": "Ordered content-free probe attempts, including recovered transport failures. Does not change check outcomes.",

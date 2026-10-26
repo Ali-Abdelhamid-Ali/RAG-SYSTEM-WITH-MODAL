@@ -1312,7 +1312,13 @@
         "message": {
           "vault_id": "${vault_id}",
           "status": "ready",
-          "answer": "Synthetic fixture answer: ${nonce} [${course_id}/${chapter_id}/${lesson_id}]"
+          "answer": "Synthetic fixture answer: ${nonce} [${course_id}/${chapter_id}/${lesson_id}] [S1]",
+          "answer_mode": "grounded",
+          "citations": [{
+            "label": "S1",
+            "dependency_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "attribution": "model-asserted"
+          }]
         }
       },
       "flow": "grounded"

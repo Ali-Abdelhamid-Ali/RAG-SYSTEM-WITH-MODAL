@@ -46,7 +46,13 @@ plan upgrade does not migrate answers.
    canonical **full PromptManifest** hash, approved pins, independent Modal
    account/execution/network proof, native ciphertext/AAD/provenance, one receipt
    and card. Owner GET of the actual Raven Message must be a reference card;
-   owner POST `view_answer` must return the fresh PDF nonce and citation labels.
+   owner POST `view_answer` must return a matching Vault ID, ready status, the
+   exact fresh PDF nonce in answer text, `answer_mode="grounded"`, and at least
+   one sealed citation. Every citation needs an S-label, a nonempty dependency ID
+   and attribution `model-asserted` or `evidence-derived`; at least one returned
+   label must appear as a standalone marker in the text (for example `[S1]`).
+   The Vault reader validates citations against this job's authorized dependencies.
+   Normalized course/chapter/lesson name matches are informational only.
 4. Post a second independent general question with a different nonce **absent
    from the PDF**. Require server-selected `general-v1`, an approved reason
    `search_no_evidence` or `course_no_resources`, exactly one question dependency
@@ -141,10 +147,13 @@ win. Preparation-only metadata never activates an extra message or controller.
 
 Literal `${grounded_nonce}`, `${general_nonce}`, `${nonce}` and other context
 placeholders are supported, without code evaluation. For positive questions the
-runner appends a requirement to repeat that mode's fresh nonce; grounded answers
-must also cite the course/chapter/lesson. Thus every existing answer, manifest,
-fresh authorization, privacy and provenance assertion remains required. The
-custom text is retained, and its **final wire text** is hashed into the manifest.
+runner appends a requirement to repeat that mode's fresh nonce. Grounded's
+instruction in `harness.py:make_context` is: `Copy the nonce EXACTLY as written:
+<nonce>. Cite the sources with their labels (for example, [S1]).` It also applies
+to the built-in grounded question. Grounded view checks use sealed citations
+and a label marker rather than literal course/chapter/lesson IDs. Every other
+answer, manifest, fresh authorization, privacy and provenance assertion remains
+required. The custom text is retained, and its **final wire text** is hashed into the manifest.
 General's nonce remains absent from the PDF. Negative text is sent literally
 after placeholder expansion, without a positive-answer instruction.
 
@@ -215,6 +224,16 @@ count groups. UUIDs/hash/platform IDs remain readable; native names are SHA256
 memory. No remote error text is printed. The fixture transport derives only the
 canonical manifest digest after fresh question expansion; it executes no code
 and cannot be used for live acceptance.
+
+Every `require()` call also fsyncs an `assertion_detail` event with the assertion
+name, named boolean `clauses`, and timestamp, mirrored in the optional report
+array `assertion_details`. General assertions use the `general.` prefix.
+`grounded.identity` in that array reports case-insensitive course/chapter/lesson
+matches after removing leading numeric prefixes and replacing hyphens/underscores
+with spaces. It is non-blocking and does not affect either check count, overall
+status or production acceptance. These diagnostics contain no answer text,
+identity strings, nonce values or citation dependency IDs; legacy check records
+and the required 26-core/30-detail counts are unchanged.
 
 Requests use verified bounded HTTPS, no redirects/ambient proxies, dedicated
 RFC 9421 evidence keys and exact owner/channel claims. Native secrets stay in

@@ -159,6 +159,14 @@ class Journal:
         self._stream.flush()
         os.fsync(self._stream.fileno())
 
+    def assertion_detail(self, name, clauses):
+        entry = {"type": "assertion_detail", "assertion": name,
+            "clauses": {key: bool(value) for key, value in clauses.items()}, "at": datetime.now(UTC).isoformat()}
+        self.report.setdefault("assertion_details", []).append(entry)
+        self._stream.write(json.dumps(entry) + "\n")
+        self._stream.flush()
+        os.fsync(self._stream.fileno())
+
     def detail(self, name, passed, code="evidence_mismatch"):
         entry = {"assertion": name, "status": "PASS" if passed else "FAIL", "code": "verified" if passed else code,
             "at": datetime.now(UTC).isoformat()}
@@ -227,7 +235,9 @@ class Harness:
             self.journal.report["scenarios"] = {"negative_custom": len(custom)}
             self.journal.required_details += [f"negative_custom.{i}" for i in range(1, len(custom) + 1)]
 
-    def require(self, name, condition, code="evidence_mismatch"):
+    def require(self, name, clauses, code="evidence_mismatch"):
+        self.journal.assertion_detail(("general." if self.flow_mode == "general" else "") + name, clauses)
+        condition = all(bool(value) for value in clauses.values())
         if self.flow_mode == "general":
             if not self.journal.detail("general." + name, bool(condition)):
                 raise Stop()
@@ -237,7 +247,9 @@ class Harness:
 
     def detail(self, parent, name, condition):
         if not self.journal.detail(name, bool(condition)):
-            self.require(parent, False, "v2_evidence_mismatch")
+            self.require(parent, {
+                'detail_verified': False,
+            }, "v2_evidence_mismatch")
 
     def ids(self, group, values):
         self.journal.ids(("general_" if self.flow_mode == "general" else "") + group, values)
@@ -483,15 +495,24 @@ class Harness:
         for spec in self.plan["canary"]:
             self.action(spec)
         data = self.call("canary_state")
-        self.require("canary", data.get("run_id") == self.context["run_id"] and data.get("approved") is True
-            and data.get("student_a_enrolled") is True and data.get("student_b_enrolled") is False
-            and data.get("pdf_sha256") == digest(base64.b64decode(self.context["pdf_b64"]))
-            and all(data.get(k) == self.context[k] for k in ("course_id", "chapter_id", "lesson_id")))
+        self.require("canary", {
+            'run_id': data.get("run_id") == self.context["run_id"],
+            'approved': data.get("approved") is True,
+            'student_a_enrolled': data.get("student_a_enrolled") is True,
+            'student_b_unenrolled': data.get("student_b_enrolled") is False,
+            'pdf_digest': data.get("pdf_sha256") == digest(base64.b64decode(self.context["pdf_b64"])),
+            'identity_binding': all(data.get(k) == self.context[k] for k in ("course_id", "chapter_id", "lesson_id")),
+        })
         # Native document notices trigger assistant_files; never call a worker RPC.
         data = self.call("index", poll=True)
-        self.require("index_ready", data.get("state") == "index-ready" and bool(data.get("job_id")) and bool(data.get("version_id"))
-            and data.get("resource", {}).get("lesson_id") and data.get("pdf_sha256") == digest(base64.b64decode(self.context["pdf_b64"]))
-            and data.get("readback_verified") is True)
+        self.require("index_ready", {
+            'state_ready': data.get("state") == "index-ready",
+            'job_id': bool(data.get("job_id")),
+            'version_id': bool(data.get("version_id")),
+            'lesson_id': bool(data.get("resource", {}).get("lesson_id")),
+            'pdf_digest': data.get("pdf_sha256") == digest(base64.b64decode(self.context["pdf_b64"])),
+            'readback_verified': data.get("readback_verified") is True,
+        })
         AcademicTuple.model_validate(data["resource"])
         if data["resource"]["site"] != self.context["site"]:
             raise Refused("index_site_mismatch")
@@ -518,22 +539,32 @@ class Harness:
         native = self.call("native_chain", poll=True)
         binding = chain["binding"]
         Binding.model_validate(binding)
-        self.require("source_binding", chain.get("source_id") == self.context["source_a"]
-            and binding.get("source_id") == self.context["source_a"]
-            and binding.get("source_revision") == self.context["source_a_revision"] and binding.get("site") == self.context["site"]
-            and binding.get("channel_id") == self.context["channel_a"] and binding.get("owner_pseudonym") == self.context["owner_a"])
+        self.require("source_binding", {
+            'source_id': chain.get("source_id") == self.context["source_a"],
+            'binding_source_id': binding.get("source_id") == self.context["source_a"],
+            'source_revision': binding.get("source_revision") == self.context["source_a_revision"],
+            'site': binding.get("site") == self.context["site"],
+            'channel_id': binding.get("channel_id") == self.context["channel_a"],
+            'owner': binding.get("owner_pseudonym") == self.context["owner_a"],
+        })
         if native.get("binding") != binding:
-            self.require("chain_binding", False)
+            self.require("chain_binding", {
+                'native_binding': False,
+            })
         chain.update({key: native[key] for key in ("outbox", "receipt", "delivery_gate")})
         if 'status_evidence' in native:
             chain['status_evidence'] = native['status_evidence']
         nodes = [chain[k] for k in ("outbox", "control", "retrieval", "gateway", "result", "receipt", "delivery_gate")]
-        self.require("chain_binding", all(all(node.get(k) == binding.get(k) for k in BINDING) for node in nodes)
-            and all(binding.get(k) is not None for k in BINDING) and bool(chain["outbox"].get("event_id"))
-            and chain["control"].get("event_id") == chain["outbox"]["event_id"] and bool(chain["control"].get("attempt_id"))
-            and chain["outbox"]["event_id"] not in self.observed_events
-            and chain["outbox"].get("payload_digest") == self.context["question_sha256"]
-            and chain["control"].get("payload_digest") == self.context["question_sha256"])
+        self.require("chain_binding", {
+            'node_bindings': all(all(node.get(k) == binding.get(k) for k in BINDING) for node in nodes),
+            'binding_complete': all(binding.get(k) is not None for k in BINDING),
+            'event_id': bool(chain["outbox"].get("event_id")),
+            'control_event_id': bool(chain["outbox"].get("event_id")) and chain["control"].get("event_id") == chain["outbox"]["event_id"],
+            'attempt_id': bool(chain["control"].get("attempt_id")),
+            'event_fresh': chain["outbox"].get("event_id") not in self.observed_events,
+            'outbox_digest': chain["outbox"].get("payload_digest") == self.context["question_sha256"],
+            'control_digest': chain["control"].get("payload_digest") == self.context["question_sha256"],
+        })
         self.observed_events.add(chain["outbox"]["event_id"])
         self.ids("binding", binding)
         self.ids("outbox", {"event_id": chain["outbox"]["event_id"]})
@@ -542,27 +573,43 @@ class Harness:
         points = self.verify_checkpoints(chain["checkpoints"], binding, stages)
         retrieval = chain["retrieval"]
         if mode == "general":
-            self.require("authorised_retrieval", general_retrieval(chain, self.context))
+            self.require("authorised_retrieval", {
+                'general_retrieval': general_retrieval(chain, self.context),
+            })
         else:
-            self.require("authorised_retrieval", retrieval.get("tuple_filter") == [self.context["resource"]]
-            and retrieval.get("dependencies") and all(d.get("resource") == self.context["resource"] and d.get("chunk_id") for d in retrieval["dependencies"])
-            and retrieval.get("manifest_sha256") == self.context["retrieval_manifest_sha256"])
+            self.require("authorised_retrieval", {
+                'tuple_filter': retrieval.get("tuple_filter") == [self.context["resource"]],
+                'dependencies_present': bool(retrieval.get("dependencies")),
+                'dependency_bindings': all(d.get("resource") == self.context["resource"] and d.get("chunk_id") for d in (retrieval.get("dependencies") or [])),
+                'manifest_digest': retrieval.get("manifest_sha256") == self.context["retrieval_manifest_sha256"],
+            })
         generation = next(p for p in points if p["stage"] == "generation")
         gateway, result = chain["gateway"], chain["result"]
-        self.require("gateway_binding", gateway.get("permit_id") == generation["permit_id"]
-            and gateway.get("dependency_hash") == generation["dependency_hash"] and gateway.get("request_id")
-            and gateway.get("manifest_digest") == generation["dependency_hash"]
-            and gateway.get("http_request_id") and gateway.get("fallback_used") is False and gateway.get("processor") == "university-modal")
+        self.require("gateway_binding", {
+            'permit_id': gateway.get("permit_id") == generation["permit_id"],
+            'dependency_hash': gateway.get("dependency_hash") == generation["dependency_hash"],
+            'request_id': bool(gateway.get("request_id")),
+            'manifest_digest': gateway.get("manifest_digest") == generation["dependency_hash"],
+            'http_request_id': bool(gateway.get("http_request_id")),
+            'no_fallback': gateway.get("fallback_used") is False,
+            'processor': gateway.get("processor") == "university-modal",
+        })
         self.detail("authorised_retrieval", mode + ".manifest", manifest_evidence(chain, native, self.context, mode))
         self.ids("gateway", {k: gateway[k] for k in ("request_id", "http_request_id", "permit_id", "dependency_hash", "manifest_digest")})
         self.context["gateway_request_id"] = gateway["request_id"]
         modal = self.call("modal_execution", poll=True)
-        self.require("modal_execution", modal.get("request_id") == gateway["request_id"] and bool(modal.get("execution_id"))
-            and modal.get("execution_id") == gateway.get("execution_id")
-            and modal.get("http_request_id") == gateway["http_request_id"]
-            and modal.get("deployment") == self.context["deployment"] and modal.get("account_verified") is True
-            and modal.get("run_id") == self.context["run_id"] and modal.get("started_at_ms", 0) >= self.started_ms
-            and modal.get("completed_at_ms", 0) >= modal["started_at_ms"] and modal.get("network_destination_verified") is True)
+        self.require("modal_execution", {
+            'request_id': modal.get("request_id") == gateway["request_id"],
+            'execution_id_present': bool(modal.get("execution_id")),
+            'execution_id': modal.get("execution_id") == gateway.get("execution_id"),
+            'http_request_id': modal.get("http_request_id") == gateway["http_request_id"],
+            'deployment': modal.get("deployment") == self.context["deployment"],
+            'account_verified': modal.get("account_verified") is True,
+            'run_id': modal.get("run_id") == self.context["run_id"],
+            'started_at': modal.get("started_at_ms", 0) >= self.started_ms,
+            'completed_at': modal.get("completed_at_ms", 0) >= modal.get("started_at_ms", 0),
+            'network_verified': modal.get("network_destination_verified") is True,
+        })
         self.ids("modal", {"execution_id": modal["execution_id"], "http_request_id": modal["http_request_id"],
             **({"modal_http_request_id": modal["modal_http_request_id"]} if modal.get("modal_http_request_id") else {}),
             **modal["deployment"]})
@@ -573,21 +620,33 @@ class Harness:
             and native_seal.get('dependency_hash') == result.get('dependency_hash')
             and (native_seal.get('provenance') or {}).get('gateway_request_id') == gateway.get('http_request_id')
             and (native_seal.get('provenance') or {}).get('permit_id') == generation.get('permit_id'))
-        self.require("sealed_result", result.get("request_id") == gateway["request_id"] and result.get("permit_id") == generation["permit_id"]
-            and result.get("result_id") == gateway["request_id"]
-            and result.get("dependency_hash") == generation["dependency_hash"] and result.get("deployment") == modal["deployment"]
-            and result.get("execution_id") == modal["execution_id"]
-            # AAD/digest validation alone cannot verify an AEAD tag. For the
-            # native evidence hook, the mandatory real Vault view below proves
-            # decryption with that AAD; do not fabricate a seal_verified flag.
-            and native_aad_bound
-            and result.get("manifest_digest") == gateway.get("manifest_digest") and is_digest(result.get("manifest_digest")))
+        # Native AAD/digests alone cannot verify the AEAD tag; the required
+        # real Vault view below proves decryption with that AAD.
+        self.require("sealed_result", {
+            'request_id': result.get("request_id") == gateway["request_id"],
+            'permit_id': result.get("permit_id") == generation["permit_id"],
+            'result_id': result.get("result_id") == gateway["request_id"],
+            'dependency_hash': result.get("dependency_hash") == generation["dependency_hash"],
+            'deployment': result.get("deployment") == modal["deployment"],
+            'execution_id': result.get("execution_id") == modal["execution_id"],
+            'native_aad_bound': native_aad_bound,
+            'manifest_digest': result.get("manifest_digest") == gateway.get("manifest_digest"),
+            'manifest_digest_valid': is_digest(result.get("manifest_digest")),
+        })
         receipt = chain["receipt"]
-        self.require("receipt_card", receipt.get("result_id") == result.get("result_id") and bool(result.get("result_id"))
-            and receipt.get("dependency_hash") == generation["dependency_hash"]
-            and receipt.get("receipt_id") and receipt.get("vault_id") and receipt.get("card_id") and receipt.get("card_count") == 1
-            and receipt.get("receipt_count") == 1 and receipt.get("reference_only") is True and receipt.get("current_gate") == "allow"
-            and chain["delivery_gate"].get("dependency_hash") == generation["dependency_hash"])
+        self.require("receipt_card", {
+            'result_id': receipt.get("result_id") == result.get("result_id"),
+            'result_id_present': bool(result.get("result_id")),
+            'dependency_hash': receipt.get("dependency_hash") == generation["dependency_hash"],
+            'receipt_id': bool(receipt.get("receipt_id")),
+            'vault_id': bool(receipt.get("vault_id")),
+            'card_id': bool(receipt.get("card_id")),
+            'card_count': receipt.get("card_count") == 1,
+            'receipt_count': receipt.get("receipt_count") == 1,
+            'reference_only': receipt.get("reference_only") is True,
+            'current_gate': receipt.get("current_gate") == "allow",
+            'delivery_dependency_hash': chain["delivery_gate"].get("dependency_hash") == generation["dependency_hash"],
+        })
         self.context.update(vault_id=receipt["vault_id"], card_id=receipt["card_id"], job_a=binding["job_id"])
         self.detail("receipt_card", mode + ".status", status_sequence(chain["status_evidence"], binding, terminal="ready", mode=mode,
             card_id=receipt["card_id"], answer_id=receipt["vault_id"], started_ms=self.started_ms,
@@ -596,9 +655,29 @@ class Harness:
         self.ids("delivery", {k: receipt[k] for k in ("result_id", "receipt_id", "vault_id", "card_id")})
         answer = self.call("view_a")["message"]
         text = answer.get("answer", "")
-        self.require("student_a_view", answer.get("vault_id") == receipt["vault_id"] and answer.get("status") == "ready"
-            and isinstance(text, str) and self.context["nonce"] in text
-            and (general_view(answer, self.context) if mode == "general" else all(self.context[k] in text for k in ("course_id", "chapter_id", "lesson_id"))))
+        clauses = {"vault_id": answer.get("vault_id") == receipt["vault_id"], "status_ready": answer.get("status") == "ready",
+            "text_is_string": isinstance(text, str), "nonce_in_text": isinstance(text, str) and self.context["nonce"] in text}
+        if mode == "general":
+            # Keep the existing general validator and its guard on answer text.
+            clauses["general_view"] = isinstance(text, str) and self.context["nonce"] in text and general_view(answer, self.context)
+        else:
+            citations = answer.get("citations") or []
+            labels_valid = isinstance(citations, list) and all(isinstance(c, dict)
+                and isinstance(c.get("label"), str) and re.fullmatch(r"S[1-9][0-9]*", c["label"]) is not None
+                and isinstance(c.get("dependency_id"), str) and bool(c["dependency_id"])
+                and c.get("attribution") in ("model-asserted", "evidence-derived") for c in citations)
+            clauses.update(grounded_mode=answer.get("answer_mode") == "grounded",
+                citations_present=isinstance(citations, list) and len(citations) >= 1,
+                citation_labels_valid=labels_valid,
+                # Accept a standalone label in all sealer formats ([S1], (S1),
+                # S1:, «S1») or bare S1, without matching S10 or source IDs.
+                label_marker_in_text=isinstance(text, str) and labels_valid and any(
+                    re.search(r"(?<!\w)" + re.escape(c["label"]) + r"(?!\w)", text) for c in citations))
+            self.journal.assertion_detail("grounded.identity", {
+                key.removesuffix("_id"): isinstance(text, str) and bool(normalized_identity(self.context[key]))
+                    and normalized_identity(self.context[key]) in normalized_identity(text)
+                for key in ("course_id", "chapter_id", "lesson_id")})
+        self.require("student_a_view", clauses)
         self.context[mode + "_binding"] = binding
         self.context[mode + "_vault_id"] = receipt["vault_id"]
         self.context[mode + "_event_id"] = chain["outbox"]["event_id"]
@@ -615,12 +694,16 @@ class Harness:
         outcomes = [self.checkpoint_outcome(point, binding) for point in points]
         consumed = [p for p, outcome in zip(points, outcomes, strict=True) if outcome and outcome[0] == 'consumed']
         permit_ids = [p['permit_id'] for p in points if p.get('permit_id')]
-        self.require('fresh_checkpoints', bool(points) and len(points) <= 100 and all(outcomes)
-            and all(p.get('stage') in stages for p in points)
-            and [p['stage'] for p in consumed] == list(stages)
-            and len({p['checkpoint_id'] for p in points}) == len(points)
-            and len(set(permit_ids)) == len(permit_ids)
-            and not self.observed_permits.intersection(permit_ids))
+        self.require('fresh_checkpoints', {
+            'points_present': bool(points),
+            'point_count': len(points) <= 100,
+            'outcomes_valid': all(outcomes),
+            'stages_valid': all(p.get('stage') in stages for p in points),
+            'consumed_stages': [p['stage'] for p in consumed] == list(stages),
+            'checkpoint_ids_unique': len({p.get('checkpoint_id') for p in points}) == len(points),
+            'permit_ids_unique': len(set(permit_ids)) == len(permit_ids),
+            'permits_fresh': not self.observed_permits.intersection(permit_ids),
+        })
         self.observed_permits.update(permit_ids)
         for i, (point, outcome) in enumerate(zip(points, outcomes, strict=True)):
             values = {k: point[k] for k in ('checkpoint_id', 'permit_id', 'dependency_hash', 'issued_at_ms',
@@ -634,29 +717,48 @@ class Harness:
             self.context.update(question=question, question_sha256=digest(question))
             self.post("post_b")
             denied = self.call("negative_b", poll=True)
-            self.require("student_b_retrieval", denied.get("source_id") == self.context["source_b"]
-                and denied.get("source_revision") == self.context["source_b_revision"] and denied.get("channel_id") == self.context["channel_b"]
-                and denied.get("terminal") is True and denied.get("outcome") == "refused" and denied.get("general_fallback_requests") == 0
-                and denied.get("retrieved_resources") == [] and denied.get("cited_resources") == [] and denied.get("fallback_used") is False)
+            self.require("student_b_retrieval", {
+                'source_id': denied.get("source_id") == self.context["source_b"],
+                'source_revision': denied.get("source_revision") == self.context["source_b_revision"],
+                'channel_id': denied.get("channel_id") == self.context["channel_b"],
+                'terminal': denied.get("terminal") is True,
+                'refused': denied.get("outcome") == "refused",
+                'no_general_fallback': denied.get("general_fallback_requests") == 0,
+                'no_retrieval': denied.get("retrieved_resources") == [],
+                'no_citations': denied.get("cited_resources") == [],
+                'no_fallback': denied.get("fallback_used") is False,
+            })
             self.ids("student_b", {"source_id": self.context["source_b"], "source_revision": self.context["source_b_revision"]})
-            self.require("student_b_view", self.call("view_b", allow_denial=True).status in (403, 404))
+            self.require("student_b_view", {
+                'access_denied': self.call("view_b", allow_denial=True).status in (403, 404),
+            })
             denied_binding = Binding.model_validate(denied["binding"]).model_dump(mode="json")
             self.detail("student_b_retrieval", "negative.status", all(denied_binding[k] == self.context[v] for k, v in (
                 ("site", "site"), ("owner_pseudonym", "owner_b"), ("channel_id", "channel_b"), ("source_id", "source_b"), ("source_revision", "source_b_revision")))
                 and status_sequence(denied["status_evidence"], denied_binding, terminal="refused", started_ms=self.started_ms))
         self.custom_negatives()
         self.revocations()
-        self.require("egress_dry_run", egress_dry_run(self.manifest_path))
+        self.require("egress_dry_run", {
+            'egress_policy': egress_dry_run(self.manifest_path),
+        })
         self.context.update(answer_mode="grounded", question=self.context["grounded_question"],
             question_sha256=digest(self.context["grounded_question"]))
         self.post("post_failure")
         failure = self.call("failure", poll=True)
-        self.require("modal_unreachable", failure.get("source_id") == self.context["source_failure"]
-            and failure.get("source_revision") == self.context["source_failure_revision"] and failure.get("authorised") is True
-            and failure.get("fault") == "modal-unreachable" and failure.get("fault_scope") == "canary-job"
-            and failure.get("upstream_attempted") is True and failure.get("status") in {"failed", "deferred", "uncertain"}
-            and failure.get("fallback_requests") == 0 and failure.get("plaintext_logged") is False
-            and failure.get("general_fallback_requests") == 0 and failure.get("card_plaintext") is False and failure.get("fault_restored") is True)
+        self.require("modal_unreachable", {
+            'source_id': failure.get("source_id") == self.context["source_failure"],
+            'source_revision': failure.get("source_revision") == self.context["source_failure_revision"],
+            'authorised': failure.get("authorised") is True,
+            'fault': failure.get("fault") == "modal-unreachable",
+            'fault_scope': failure.get("fault_scope") == "canary-job",
+            'upstream_attempted': failure.get("upstream_attempted") is True,
+            'backend_status': failure.get("status") in {"failed", "deferred", "uncertain"},
+            'no_fallback': failure.get("fallback_requests") == 0,
+            'no_plaintext_logged': failure.get("plaintext_logged") is False,
+            'no_general_fallback': failure.get("general_fallback_requests") == 0,
+            'no_card_plaintext': failure.get("card_plaintext") is False,
+            'fault_restored': failure.get("fault_restored") is True,
+        })
         failure_binding = Binding.model_validate(failure["binding"]).model_dump(mode="json")
         terminal = failure["native_status"]
         self.detail("modal_unreachable", "failure.status", all(failure_binding[k] == self.context[v] for k, v in (
@@ -707,16 +809,24 @@ class Harness:
                 self.post("post_revoke")
                 barrier = self.call("revocation_barrier", poll=True)
                 binding = Binding.model_validate(barrier["binding"]).model_dump(mode="json")
-                valid = (binding["site"] == self.context["site"] and binding["owner_pseudonym"] == self.context["owner_a"]
-                    and binding["channel_id"] == self.context["channel_a"] and binding["source_id"] == self.context["source_revoke"]
-                    and binding["source_revision"] == self.context["source_revoke_revision"]
-                    and barrier.get("source_id") == binding["source_id"] and barrier.get("stage") == stage
-                    and barrier.get("answer_mode") == mode and barrier.get("decision") == "pending"
-                    and barrier.get("held_before_release") is True and barrier.get("held_before_view") is True
-                    and barrier.get("checkpoint_id") and type(barrier.get("issued_at_ms")) is int
-                    and barrier["issued_at_ms"] >= self.started_ms)
-                if not valid:
-                    self.require("revocation_barrier", False)
+                barrier_clauses = {
+                    "site": binding["site"] == self.context["site"],
+                    "owner": binding["owner_pseudonym"] == self.context["owner_a"],
+                    "channel_id": binding["channel_id"] == self.context["channel_a"],
+                    "binding_source_id": binding["source_id"] == self.context["source_revoke"],
+                    "source_revision": binding["source_revision"] == self.context["source_revoke_revision"],
+                    "source_id": barrier.get("source_id") == binding["source_id"],
+                    "stage": barrier.get("stage") == stage,
+                    "answer_mode": barrier.get("answer_mode") == mode,
+                    "pending": barrier.get("decision") == "pending",
+                    "held_before_release": barrier.get("held_before_release") is True,
+                    "held_before_view": barrier.get("held_before_view") is True,
+                    "checkpoint_id": bool(barrier.get("checkpoint_id")),
+                    "issued_at_integer": type(barrier.get("issued_at_ms")) is int,
+                    "issued_at_fresh": type(barrier.get("issued_at_ms")) is int and barrier["issued_at_ms"] >= self.started_ms,
+                }
+                if not all(barrier_clauses.values()):
+                    self.require("revocation_barrier", barrier_clauses)
                 for spec in self.plan["revoke"]:
                     self.action(spec)
                 self.context["enrollment_revoked"] = True
@@ -736,8 +846,12 @@ class Harness:
                     self.action(spec)
                 self.context["enrollment_id"] = self.context.pop("restored_enrollment_id")
                 self.context["enrollment_revoked"] = False
-        self.require("revocation_barrier", True)
-        self.require("revoked_a_view", True)
+        self.require("revocation_barrier", {
+            'barriers_verified': True,
+        })
+        self.require("revoked_a_view", {
+            'views_denied': True,
+        })
 
     def lifecycle(self):
         """Native edit plus independently observed duplicate/restart injections."""
@@ -788,12 +902,16 @@ class Harness:
             and all(set(s) == {'component', 'collected', 'records', 'content_sha256', 'forbidden_matches'}
                 and is_digest(s['content_sha256']) and type(s['forbidden_matches']) is int and s['forbidden_matches'] == 0 for s in samples))
         legacy_fixture = self.journal.report['mode'] == 'fixture'
-        self.require("no_plaintext", evidence.get("run_id") == self.context["run_id"] and evidence.get("complete") is True
-            and {s.get("component") for s in samples} == coverage and all(s.get("collected") is True and s.get("records", 0) > 0
+        self.require("no_plaintext", {
+            'run_id': evidence.get("run_id") == self.context["run_id"],
+            'complete': evidence.get("complete") is True,
+            'sample_coverage': {s.get("component") for s in samples} == coverage,
+            'samples_clean': all(s.get("collected") is True and s.get("records", 0) > 0
                 and type(s.get('records')) is int
                 and (compact or legacy_fixture and isinstance(s.get("content"), str)
-                and all(self.context[k] not in s["content"] for k in ("grounded_nonce", "general_nonce", "user_a", "user_b"))) for s in samples)
-            and evidence.get("backend_to_frappe_connections") == 0)
+                and all(self.context[k] not in s["content"] for k in ("grounded_nonce", "general_nonce", "user_a", "user_b"))) for s in samples),
+            'no_backend_connections': evidence.get("backend_to_frappe_connections") == 0,
+        })
         window = evidence["error_log"]
         counts = classify_error_logs(window)
         self.detail("no_plaintext", "error_log", window.get("run_id") == self.context["run_id"]
@@ -834,18 +952,28 @@ class Harness:
             matches = [value for value in self.delete_completions.values()
                 if value['resource']['doctype'] == 'File' and value['resource']['name'] == self.context.get('file_id')]
             if len(matches) != 1:
-                self.require('tombstone_purge', False)
+                self.require('tombstone_purge', {
+                    'completion_unique': False,
+                })
             purge = matches[0]
             expected_resource = {'site': self.context['site'], 'run_id': self.context['run_id'],
                 'doctype': 'File', 'name': self.context['file_id']}
         else:
             purge = self.call("purge", poll=True)
             expected_resource = self.context.get('resource')
-        self.require("tombstone_purge", purge.get("run_id") == self.context["run_id"] and bool(self.context.get("resource"))
-            and purge.get('resource') == expected_resource
-            and purge.get("tombstone_id") and purge.get("writer_fenced") is True and purge.get("producers_drained") is True
-            and purge.get("state") == "purged" and purge.get("vector_count") == 0 and purge.get("text_count") == 0
-            and purge.get("vault_count") == 0 and purge.get("readback_verified") is True)
+        self.require("tombstone_purge", {
+            'run_id': purge.get("run_id") == self.context["run_id"],
+            'resource_present': bool(self.context.get("resource")),
+            'resource_binding': purge.get('resource') == expected_resource,
+            'tombstone_id': bool(purge.get("tombstone_id")),
+            'writer_fenced': purge.get("writer_fenced") is True,
+            'producers_drained': purge.get("producers_drained") is True,
+            'state_purged': purge.get("state") == "purged",
+            'vector_count': purge.get("vector_count") == 0,
+            'text_count': purge.get("text_count") == 0,
+            'vault_count': purge.get("vault_count") == 0,
+            'readback_verified': purge.get("readback_verified") is True,
+        })
         self.ids("cleanup", {"tombstone_id": purge["tombstone_id"], "writer_receipt_id": purge["writer_receipt_id"]})
         self.in_cleanup = True
         try:
@@ -894,6 +1022,11 @@ def is_digest(value):
     return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
 
 
+def normalized_identity(value):
+    value = re.sub(r"[-_]", " ", value.casefold())
+    return " ".join(re.sub(r"^\s*\d+\s*", "", value).split())
+
+
 def make_context(plan):
     context = dict(plan["context"])
     context["run_id"] = context.get('run_id') or secrets.token_hex(16)
@@ -910,6 +1043,9 @@ def make_context(plan):
         "grounded": "Cite the course, chapter and lesson for " + context["grounded_nonce"],
         "general": "Repeat " + context["general_nonce"] + " using general knowledge without citations.",
     }
+    grounded_instruction = ("Copy the nonce EXACTLY as written: " + context["grounded_nonce"]
+        + ". Cite the sources with their labels (for example, [S1]).")
+    defaults["grounded"] += "\n" + grounded_instruction
     for mode in ("grounded", "general"):
         configured = plan_questions(plan, mode)
         questions = []
@@ -917,7 +1053,7 @@ def make_context(plan):
             question = expand(template, {**context, "nonce": context[mode + "_nonce"]})
             # Custom prompts keep the same nonce/label answer checks as defaults.
             if mode == "grounded":
-                question += "\nAlso cite the course, chapter and lesson and repeat " + context["grounded_nonce"] + "."
+                question += "\n" + grounded_instruction
             else:
                 question += "\nAlso repeat " + context["general_nonce"] + " using general knowledge without citations."
             questions.append(question)
