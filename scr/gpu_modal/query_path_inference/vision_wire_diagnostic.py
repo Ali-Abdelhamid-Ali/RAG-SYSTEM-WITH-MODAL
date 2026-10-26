@@ -20,7 +20,7 @@ _SAMPLING_KEYS = (
     "presence_penalty", "frequency_penalty", "seed",
 )
 _KNOWN_KEYS = (
-    "model", "messages", "rid", "max_tokens", "n", "stream", "stream_options",
+    "model", "messages", "rid", "max_tokens", "stream", "stream_options",
     "response_format", *_SAMPLING_KEYS,
 )
 
@@ -76,7 +76,7 @@ def _metadata(body: dict, payload: bytes) -> dict:
         "unknown_key_count": sum(key not in _KNOWN_KEYS for key in body),
         "system_text_sha256": _json_sha(texts["system"]),
         "user_text_sha256": _json_sha(texts["user"]),
-        "max_tokens": body["max_tokens"], "n": body["n"], "stream": body["stream"],
+        "max_tokens": body["max_tokens"], "stream": body["stream"],
         "response_format_sha256": _json_sha(body["response_format"]) if "response_format" in body else None,
         "sampling": _sampling(body), "image_count": len(images), "images": images,
     }

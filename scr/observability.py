@@ -32,16 +32,17 @@ _SCHEMA_VERSION = "1"
 _SERVICE_NAME = "raven"
 _ENVIRONMENT = "unknown"
 _REDACTED = "[redacted]"
-_EVENTS = frozenset({"ingestion_stage", "ingestion_completed", "ingestion_failed", "library_audit", "medmo_gateway", "medmo_generation", "paid_call", "qdrant_search", "reranker", "stage_begin", "stage_end", "stage_failure"})
+_EVENTS = frozenset({"generation_decoding", "ingestion_stage", "ingestion_completed", "ingestion_failed", "library_audit", "medmo_gateway", "medmo_generation", "paid_call", "qdrant_search", "reranker", "stage_begin", "stage_end", "stage_failure"})
 _STAGES = frozenset({"accepted", "admission", "analytics_bind", "analytics_finish", "analytics_reconcile", "analytics_start", "callback", "claimed", "cleanup", "chunking", "delivery", "dispatch", "embedding", "extraction", "first_content_received", "first_transport_byte", "generation", "http_request", "indexing", "job_accept", "job_delivery", "job_generation", "library_retrieval", "memory_write", "metadata_event", "metadata_feedback", "neighbor_lookup", "pending", "preparing", "qdrant_query", "query_embedding", "query_rewrite", "queued", "readiness", "rerank", "response_headers", "retry", "sql_connection_acquire", "sql_pool_wait", "sql_query", "sql_transaction", "sql_transaction_scope", "stream", "stream_closed", "unknown", "upstream_headers", "upstream_response", "body_received"})
 _OUTCOMES = frozenset({"success", "failure", "cancelled"})
 _STATUSES = frozenset({"accepted", "answered", "cancelled", "claimed", "deduplicated", "delivered", "failed", "generating", "pending", "ready", "recorded", "uncertain"})
 _SAFE_OPAQUE_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _SAFE_TRACE = re.compile(r"^[0-9a-f]{32}$")
+_SAFE_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _TRACEPARENT = re.compile(r"^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$")
 _UTC_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
-_SAFE_FIELDS = frozenset({"attempts", "bytes_received", "cache_hit", "cached_tokens", "chunk_count", "completion_tokens", "count", "duration_ms", "elapsed_from_subscription_ms", "error_class", "error_code", "error_type", "failure_kind", "finish_reason", "has_image", "health_http_total_ms", "http_status", "input_candidates", "job_id", "job_phase", "kind", "latency_ms", "ledger_mode", "paid_category", "paid_site", "lock_wait_ms", "model", "outcome", "prompt_tokens", "provider", "queue_delay_ms", "reply_message_id", "request_id", "retrieved_candidates", "retrieved_exam", "retrieved_material", "retrieved_private", "retry_count", "run_id", "selected", "source_collection", "source_group", "source_id", "source_revision", "span_id", "sql_boundary", "sql_operation", "stage", "status", "subject_type", "timestamp_utc", "total_tokens", "trace_id", "transport_result"})
-_INTEGER_FIELDS = frozenset({"attempts", "bytes_received", "cached_tokens", "chunk_count", "completion_tokens", "count", "duration_ms", "elapsed_from_subscription_ms", "health_http_total_ms", "http_status", "input_candidates", "latency_ms", "lock_wait_ms", "prompt_tokens", "queue_delay_ms", "retrieved_candidates", "retrieved_exam", "retrieved_material", "retrieved_private", "retry_count", "selected", "source_revision", "total_tokens"})
+_SAFE_FIELDS = frozenset({"answer_bytes", "answer_chars", "answer_sha256", "attempts", "bytes_received", "cache_hit", "cached_tokens", "chunk_count", "completion_tokens", "count", "duration_ms", "elapsed_from_subscription_ms", "error_class", "error_code", "error_type", "failure_kind", "finish_reason", "has_image", "health_http_total_ms", "http_status", "input_candidates", "job_id", "job_phase", "kind", "latency_ms", "ledger_mode", "max_tokens", "paid_category", "paid_site", "lock_wait_ms", "model", "outcome", "prompt_tokens", "provider", "queue_delay_ms", "reply_message_id", "request_id", "retrieved_candidates", "retrieved_exam", "retrieved_material", "retrieved_private", "retry_count", "run_id", "selected", "source_collection", "source_group", "source_id", "source_revision", "span_id", "sql_boundary", "sql_operation", "stage", "status", "subject_type", "temperature", "timestamp_utc", "top_k", "top_p", "total_tokens", "trace_id", "transport_result"})
+_INTEGER_FIELDS = frozenset({"answer_bytes", "answer_chars", "attempts", "bytes_received", "cached_tokens", "chunk_count", "completion_tokens", "count", "duration_ms", "elapsed_from_subscription_ms", "health_http_total_ms", "http_status", "input_candidates", "latency_ms", "lock_wait_ms", "max_tokens", "prompt_tokens", "queue_delay_ms", "retrieved_candidates", "retrieved_exam", "retrieved_material", "retrieved_private", "retry_count", "selected", "source_revision", "total_tokens"})
 _OPAQUE_ID_FIELDS = frozenset({"error_code", "job_id", "reply_message_id", "request_id", "run_id", "source_id", "span_id"})
 _FINITE_VALUES = {
     "failure_kind": frozenset({"cancelled", "gateway_admission", "incomplete_provider_output", "invalid_provider_response", "source_denied", "timeout", "transport", "unknown"}),
@@ -519,6 +520,14 @@ def _safe_scalar(key: str, value: Any) -> int | str | bool | None:
         return value if isinstance(value, int) and not isinstance(value, bool) and 0 < value <= 10_000_000 else None
     if key in _INTEGER_FIELDS:
         return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+    if key == "top_k":
+        return value if isinstance(value, int) and not isinstance(value, bool) and value >= -1 else None
+    if key == "temperature":
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 2 else None
+    if key == "top_p":
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value <= 1 else None
+    if key == "answer_sha256":
+        return value if isinstance(value, str) and _SAFE_SHA256.fullmatch(value) else _REDACTED
     if key == "outcome":
         return value if isinstance(value, str) and value in _OUTCOMES else None
     if key == "stage":
@@ -664,5 +673,5 @@ class SafeStageTimer:
             self.fail(exc)
         return False
 
-# A0 exports timings/counts only. Token values never enter structured logs.
-_SAFE_FIELDS = _SAFE_FIELDS - {"cached_tokens", "completion_tokens", "prompt_tokens", "total_tokens"}
+# A0 drops cached_tokens and total_tokens; generation_decoding keeps prompt_tokens and completion_tokens.
+_SAFE_FIELDS = _SAFE_FIELDS - {"cached_tokens", "total_tokens"}

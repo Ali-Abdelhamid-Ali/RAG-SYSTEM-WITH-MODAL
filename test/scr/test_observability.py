@@ -107,7 +107,6 @@ def test_log_metric_keeps_only_allowlisted_scalar_metadata(monkeypatch: pytest.M
     assert observability.log_metric(
         "medmo_gateway",
         duration_ms=42,
-        prompt_tokens=12,
         model="medmo-8b",
         prompt="private medical question",
         authorization="Bearer secret",
@@ -117,6 +116,16 @@ def test_log_metric_keeps_only_allowlisted_scalar_metadata(monkeypatch: pytest.M
     )
 
     assert emitted == [{"duration_ms": 42, "event": "medmo_gateway", "model": "medmo-8b"}]
+
+
+def test_generation_decoding_keeps_only_the_required_token_counters(monkeypatch: pytest.MonkeyPatch) -> None:
+    emitted = _capture_metrics(monkeypatch)
+
+    assert observability.log_metric(
+        "generation_decoding", cached_tokens=2, total_tokens=14, prompt_tokens=9, completion_tokens=5,
+    )
+
+    assert emitted == [{"event": "generation_decoding", "prompt_tokens": 9, "completion_tokens": 5}]
 
 
 def test_library_and_bge_metric_values_are_allowlisted_without_document_content(monkeypatch: pytest.MonkeyPatch) -> None:

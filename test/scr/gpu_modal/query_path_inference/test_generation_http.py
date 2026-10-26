@@ -6,6 +6,7 @@ import pytest
 
 from scr.gpu_modal.query_path_inference import generation_http as module
 from scr.gpu_modal.query_path_inference.config import QueryPathSettings
+from scr.gpu_modal.query_path_inference.http_server import _validate_chat_payload
 
 
 def test_generation_child_has_no_ci_credentials_or_persistent_cache(monkeypatch):
@@ -36,6 +37,9 @@ def test_generation_only_lifecycle_and_legacy_model_mapping(monkeypatch, model):
         async def post(self, path, json):
             assert path == '/v1/chat/completions'
             assert json['model'] == 'medmo-8b-fp8'
+            assert {key: json[key] for key in ('temperature', 'top_p', 'top_k')} == {
+                'temperature': 0.0, 'top_p': 1.0, 'top_k': -1,
+            }
             events.append('generate')
             return httpx.Response(200, json={'choices': []})
     def verify(*args, **kwargs):
@@ -56,7 +60,8 @@ def test_generation_only_lifecycle_and_legacy_model_mapping(monkeypatch, model):
         async with app.router.lifespan_context(app):
             async with async_client(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
                 assert (await client.get('/readyz')).status_code == 200
-                body = {'model': model, 'messages': [{'role': 'user', 'content': 'synthetic question'}]}
+                body = {'model': model, 'messages': [{'role': 'user', 'content': 'synthetic question'}],
+                        'temperature': 0.0, 'top_p': 1.0, 'top_k': -1}
                 assert (await client.post('/v1/chat/completions', json=body)).status_code == 200
                 for route in ('/v1/embeddings', '/v1/hybrid/embeddings', '/v1/rerank'):
                     assert (await client.post(route, json={})).status_code == 404
@@ -84,3 +89,19 @@ def test_entrypoint_disables_core_dumps_and_request_access_logs(monkeypatch):
     module.main()
     assert recorded['core'] == (module.resource.RLIMIT_CORE, (0, 0))
     assert recorded['server']['access_log'] is False and recorded['server']['log_level'] == 'critical'
+
+
+def test_chat_payload_accepts_and_preserves_gateway_sampling_values():
+    body = {'model': 'rag-query-medmo', 'request_id': 'request-1', 'messages': [{'role': 'user', 'content': 'question'}],
+            'temperature': 0.0, 'top_p': 1.0, 'top_k': -1, 'stream': False}
+    assert asyncio.run(_validate_chat_payload(body, max_new_tokens=512)) is False
+    assert {key: body[key] for key in ('temperature', 'top_p', 'top_k')} == {'temperature': 0.0, 'top_p': 1.0, 'top_k': -1}
+
+
+@pytest.mark.parametrize('key,value', [('temperature', None), ('temperature', -0.1), ('temperature', float('nan')), ('temperature', 2.1),
+                                        ('top_p', 0), ('top_p', 1.1), ('top_k', -2), ('top_k', 1.5),
+                                        ('n', 1), ('stop', ['stop'])])
+def test_chat_payload_rejects_unapproved_or_out_of_range_sampling(key, value):
+    body = {'model': 'rag-query-medmo', 'request_id': 'request-1', 'messages': [{'role': 'user', 'content': 'question'}], key: value}
+    with pytest.raises(module.HTTPException):
+        asyncio.run(_validate_chat_payload(body, max_new_tokens=512))

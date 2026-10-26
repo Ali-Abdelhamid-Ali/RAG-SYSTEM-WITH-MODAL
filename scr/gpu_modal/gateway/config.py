@@ -132,6 +132,27 @@ def _positive_int(name: str, default: str) -> int:
     return value
 
 
+def _bounded_float(name: str, default: str, *, minimum: float, maximum: float, minimum_inclusive: bool = True) -> float:
+    try:
+        value = float(os.getenv(name, default))
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a number") from exc
+    if not math.isfinite(value) or value > maximum or (value < minimum if minimum_inclusive else value <= minimum):
+        bound = f"[{minimum}, {maximum}]" if minimum_inclusive else f"({minimum}, {maximum}]"
+        raise ValueError(f"{name} must be finite and within {bound}")
+    return value
+
+
+def _minimum_int(name: str, default: str, *, minimum: int) -> int:
+    try:
+        value = int(os.getenv(name, default))
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+    if value < minimum:
+        raise ValueError(f"{name} must be at least {minimum}")
+    return value
+
+
 def _non_negative_float(name: str, default: str) -> float:
     try:
         value = float(os.getenv(name, default))
@@ -164,6 +185,9 @@ class GatewaySettings:
     embedding_url: str = field(repr=False)
     reranker_url: str = field(repr=False)
     generation_mode: str = "strict"
+    generation_temperature: float = 0.0
+    generation_top_p: float = 1.0
+    generation_top_k: int = -1
     wake_enabled: bool = False
     reranker_backend: str = 'local'
     embedding_backend: str = 'local'
@@ -266,6 +290,9 @@ class GatewaySettings:
             cloud = cloud_configuration()['cloud']
         settings = cls(
             generation_mode=mode,
+            generation_temperature=_bounded_float("GATEWAY_GENERATION_TEMPERATURE", "0.0", minimum=0.0, maximum=2.0),
+            generation_top_p=_bounded_float("GATEWAY_GENERATION_TOP_P", "1.0", minimum=0.0, maximum=1.0, minimum_inclusive=False),
+            generation_top_k=_minimum_int("GATEWAY_GENERATION_TOP_K", "-1", minimum=-1),
             reranker_backend=reranker_backend,
             embedding_backend=embedding_backend,
             api_key=legacy_key or (keys[0] if keys else ""),

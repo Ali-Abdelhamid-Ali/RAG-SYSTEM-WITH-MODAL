@@ -28,6 +28,29 @@ def test_gateway_rejects_non_finite_timeout_values(monkeypatch: pytest.MonkeyPat
         GatewaySettings.from_env()
 
 
+def test_gateway_generation_sampling_defaults_and_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    _gateway_environment(monkeypatch)
+    assert (GatewaySettings.from_env().generation_temperature, GatewaySettings.from_env().generation_top_p,
+            GatewaySettings.from_env().generation_top_k) == (0.0, 1.0, -1)
+
+    _gateway_environment(monkeypatch, GATEWAY_GENERATION_TEMPERATURE="0.25", GATEWAY_GENERATION_TOP_P="0.9",
+                         GATEWAY_GENERATION_TOP_K="20")
+    settings = GatewaySettings.from_env()
+    assert (settings.generation_temperature, settings.generation_top_p, settings.generation_top_k) == (0.25, 0.9, 20)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("GATEWAY_GENERATION_TEMPERATURE", "NaN"), ("GATEWAY_GENERATION_TEMPERATURE", "2.1"),
+     ("GATEWAY_GENERATION_TOP_P", "0"), ("GATEWAY_GENERATION_TOP_P", "1.1"),
+     ("GATEWAY_GENERATION_TOP_K", "-2"), ("GATEWAY_GENERATION_TOP_K", "1.5")],
+)
+def test_gateway_rejects_invalid_generation_sampling_settings(monkeypatch: pytest.MonkeyPatch, name: str, value: str) -> None:
+    _gateway_environment(monkeypatch, **{name: value})
+    with pytest.raises(ValueError, match=name):
+        GatewaySettings.from_env()
+
+
 def test_gateway_keyring_is_bounded_ascii_unique_and_not_rendered(monkeypatch: pytest.MonkeyPatch) -> None:
     first, second = "a" * 32, "b" * 32
     _gateway_environment(monkeypatch, GATEWAY_API_KEYS=f"{first},{second}")

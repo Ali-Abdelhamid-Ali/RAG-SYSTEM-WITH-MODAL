@@ -93,8 +93,11 @@ def validate_envelope(request: Request, body: dict) -> dict:
     except (ValidationError, ValueError, TypeError):
         raise HTTPException(403, detail={'error': {'message': 'Generation permit or dependencies refused', 'type': 'authorization_error'}}) from None
     request.state.generation_envelope = envelope
+    settings = request.app.state.settings
     return {'model': policy.model_id, 'messages': [{'role': 'user', 'content': envelope.prompt}],
-            'max_tokens': envelope.max_output_tokens, 'request_id': envelope.request_id, 'stream': False}
+            'max_tokens': envelope.max_output_tokens, 'temperature': settings.generation_temperature,
+            'top_p': settings.generation_top_p, 'top_k': settings.generation_top_k,
+            'request_id': envelope.request_id, 'stream': False}
 
 
 def validate_before_readiness(request: Request) -> None:

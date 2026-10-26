@@ -132,6 +132,25 @@ def test_generation_returns_only_ciphertext_result():
     assert wire['ciphertext_b64'] and 'choices' not in wire and 'prompt' not in wire
 
 
+def test_generation_rewrite_sends_deterministic_sampling_defaults_and_settings_override():
+    requests = []
+    with TestClient(create_app(_gateway_settings(), transport=_transport(requests), permit_consumer=MemoryPermitConsumer(),
+                              result_sealer=SyntheticResultSealer())) as client:
+        assert client.post('/v1/chat/completions', headers=_auth_headers(), json=inference_body()).status_code == 200
+    sent = json.loads(next(request for request in requests if request.method == 'POST').content)
+    assert {key: sent[key] for key in ('max_tokens', 'temperature', 'top_p', 'top_k', 'stream')} == {
+        'max_tokens': 512, 'temperature': 0.0, 'top_p': 1.0, 'top_k': -1, 'stream': False,
+    }
+
+    requests = []
+    settings = replace(_gateway_settings(), generation_temperature=0.25, generation_top_p=0.9, generation_top_k=10)
+    with TestClient(create_app(settings, transport=_transport(requests), permit_consumer=MemoryPermitConsumer(),
+                              result_sealer=SyntheticResultSealer())) as client:
+        assert client.post('/v1/chat/completions', headers=_auth_headers(), json=inference_body()).status_code == 200
+    sent = json.loads(next(request for request in requests if request.method == 'POST').content)
+    assert {key: sent[key] for key in ('temperature', 'top_p', 'top_k')} == {'temperature': 0.25, 'top_p': 0.9, 'top_k': 10}
+
+
 def test_sealer_failure_redacts_output_and_never_retries(caplog):
     class BrokenSealer:
         def seal(self, **kwargs):
