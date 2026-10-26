@@ -158,11 +158,13 @@ placeholders are supported, without code evaluation. Grounded questions start
 with this primary ask, followed by any configured question and the citation sentence:
 
 ```text
-What is the verification code printed in the Assistant Canary PDF? Also name the course, chapter and lesson it lists, and say which chapter contains the lesson. Write the code exactly as printed, on its own line.
+What course, chapter and lesson are named in the Assistant Canary PDF? Which chapter contains the Assistant Canary Lesson? Also copy the verification code printed in that PDF exactly as written, on its own line.
 Cite the sources with their labels (for example, [S1]).
 ```
 
 The code is not supplied in the built-in question: the model must read the PDF.
+The PDF starts with `Verification code: <nonce>`, followed by the unchanged
+Course, Chapter and Lesson lines and their PDF-only identifiers.
 Configured text is retained after the primary ask; explicit placeholders still
 expand. General questions retain their appended nonce instruction. Both nonces
 use `UNI-xxxx-xxxx-xxxx`: 12 lowercase hex characters from six independently
@@ -181,8 +183,14 @@ requires the nonce; PDF tokens cannot substitute for it. All other view,
 manifest, authorization, privacy and provenance clauses remain required.
 The final wire question is hashed into the full PromptManifest;
 `fixtures/nonce_wire.json` pins default/configured question and manifest hashes.
-The goldens change because verification is now the primary ask, rather than an
-appended third request, and the answer is no longer given in that request.
+The goldens change to restore the retrieval-friendly course/chapter/lesson lead:
+attempt 15 after PR #95 returned `general/search_no_evidence` because the
+code-first question fell below the dense retrieval cutoff. Attempts 11–14
+retrieved the canary with the restored lead. The appended code request and PDF
+label also give retrieval matching verification words, without exposing the code
+in the question or changing the blocking proof above. At the grounded retrieval
+gate, `evidence_retrieved` journals the same boolean as `dependencies_present`
+in `assertion_details`, making an empty evidence result explicit before any view.
 
 ## Cleanup diagnostics
 

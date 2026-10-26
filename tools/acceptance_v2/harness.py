@@ -587,6 +587,7 @@ class Harness:
             self.require("authorised_retrieval", {
                 'tuple_filter': retrieval.get("tuple_filter") == [self.context["resource"]],
                 'dependencies_present': bool(retrieval.get("dependencies")),
+                'evidence_retrieved': bool(retrieval.get("dependencies")),
                 'dependency_bindings': all(d.get("resource") == self.context["resource"] and d.get("chunk_id") for d in (retrieval.get("dependencies") or [])),
                 'manifest_digest': retrieval.get("manifest_sha256") == self.context["retrieval_manifest_sha256"],
             })
@@ -1078,9 +1079,9 @@ def make_context(plan):
     context["nonce"] = make_nonce()
     context["grounded_nonce"] = context["nonce"]
     context["general_nonce"] = make_nonce()
-    grounded_instruction = ("What is the verification code printed in the Assistant Canary PDF? "
-        "Also name the course, chapter and lesson it lists, and say which chapter contains the lesson. "
-        "Write the code exactly as printed, on its own line.")
+    grounded_instruction = ("What course, chapter and lesson are named in the Assistant Canary PDF? "
+        "Which chapter contains the Assistant Canary Lesson? "
+        "Also copy the verification code printed in that PDF exactly as written, on its own line.")
     citation_instruction = "Cite the sources with their labels (for example, [S1])."
     defaults = {
         "grounded": grounded_instruction + "\n" + citation_instruction,
@@ -1091,7 +1092,7 @@ def make_context(plan):
         questions = []
         for template in configured:
             question = expand(template, {**context, "nonce": context[mode + "_nonce"]})
-            # Keep verification first, including when a plan configures more asks.
+            # Keep the retrieval-friendly lead, including with configured asks.
             if mode == "grounded":
                 question = grounded_instruction + "\n" + question + "\n" + citation_instruction
             else:
@@ -1106,6 +1107,6 @@ def make_context(plan):
     context["answer_mode"] = "grounded"
     context["question_sha256"] = digest(context["question"])
     citation = "\n".join(label + ": " + context[key] for label, key in (("Course", "course_id"), ("Chapter", "chapter_id"), ("Lesson", "lesson_id")))
-    context["pdf_b64"] = base64.b64encode(pdf_bytes(context["nonce"] + "\n" + citation)).decode()
+    context["pdf_b64"] = base64.b64encode(pdf_bytes("Verification code: " + context["nonce"] + "\n" + citation)).decode()
     context["pdf_sha256"] = digest(base64.b64decode(context["pdf_b64"]))
     return context

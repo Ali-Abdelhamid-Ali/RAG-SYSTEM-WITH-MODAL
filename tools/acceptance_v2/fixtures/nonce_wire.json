@@ -1,5 +1,5 @@
 {
-  "notice": "SYNTHETIC wire-text/hash goldens: code-first primary ask and removal of the supplied nonce change question and full PromptManifest hashes; configured asks follow verification. No production approval.",
+  "notice": "SYNTHETIC wire-text/hash goldens: restore the retrieval-friendly course/chapter/lesson lead and append the code request; the PDF labels its first line Verification code. Question and full PromptManifest hashes change; configured asks follow the built-in instruction. No production approval.",
   "nonces": [
     "UNI-abcd-0123-ef45",
     "UNI-6789-abcd-ef01"
@@ -13,17 +13,17 @@
     ]
   },
   "default": {
-    "grounded_question": "What is the verification code printed in the Assistant Canary PDF? Also name the course, chapter and lesson it lists, and say which chapter contains the lesson. Write the code exactly as printed, on its own line.\nCite the sources with their labels (for example, [S1]).",
-    "grounded_question_sha256": "2677105989e339fa5f39d4f1e87aee5fcdaea40a96a6471c2ada6d78272c3ced",
-    "grounded_manifest_sha256": "e83653c99bacf1e84c6a3ea72a05c46c24cc041ffc10e843aa76e2b5eac4f515",
+    "grounded_question": "What course, chapter and lesson are named in the Assistant Canary PDF? Which chapter contains the Assistant Canary Lesson? Also copy the verification code printed in that PDF exactly as written, on its own line.\nCite the sources with their labels (for example, [S1]).",
+    "grounded_question_sha256": "c122e0dcc0e12cc296d35be456ad616544983741fec93186aee96ac260df4704",
+    "grounded_manifest_sha256": "2ffe603541910f7c4db8786e5a3116ed7449688fe7de0d5cdff0f231d57f98a9",
     "general_question": "Repeat UNI-6789-abcd-ef01 using general knowledge without citations.",
     "general_question_sha256": "2894e3ba8e8ae80a0fb26a2560d058c4dc5d619a50152d8b958a5124f90e8749",
     "general_manifest_sha256": "37968579dc67d16a74098121b6c500bd2da806ef0ea57219a47f8322d5f4392a"
   },
   "configured": {
-    "grounded_question": "What is the verification code printed in the Assistant Canary PDF? Also name the course, chapter and lesson it lists, and say which chapter contains the lesson. Write the code exactly as printed, on its own line.\nName the course, chapter and lesson.\nCite the sources with their labels (for example, [S1]).",
-    "grounded_question_sha256": "a9008054467049dfb863c6575c1c9531ee15f82cd986d21ce76aa5b6111045b1",
-    "grounded_manifest_sha256": "9012f593a3bccadefb662b8da9e377be8b44ae21e1c8cadd6f31d3dafd2ca09e",
+    "grounded_question": "What course, chapter and lesson are named in the Assistant Canary PDF? Which chapter contains the Assistant Canary Lesson? Also copy the verification code printed in that PDF exactly as written, on its own line.\nName the course, chapter and lesson.\nCite the sources with their labels (for example, [S1]).",
+    "grounded_question_sha256": "7c2c616a2ffd18cda27f57c7431b7355c7b19080bd57da87043a80698468e7ba",
+    "grounded_manifest_sha256": "0b98badeacb6a645b4205146af94108ea91790d3a388f9a73d4be679d3e35d75",
     "general_question": "Explain study habits.\nAlso repeat UNI-6789-abcd-ef01 using general knowledge without citations.",
     "general_question_sha256": "68c0b00d4b4d8b6a0f77b190e23e032446a1055953f265156aeae4f296089070",
     "general_manifest_sha256": "881c209935796972ae48d9a391056ac37a0721599165f0d9cdc84451e4d293d4"
