@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -12,7 +13,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from scr.gpu_modal.manifest import load_manifest  # noqa: E402
-from tools.acceptance_v2.harness import Harness, Journal, canonical, digest, is_digest, make_context, plan_questions  # noqa: E402
+from tools.acceptance_v2.harness import Harness, Journal, canonical, digest, is_digest, make_context, plan_questions, private_capture_directory  # noqa: E402
 from tools.acceptance_v2.transport import TRANSPORT_ERRORS, Live, Refused, Replay  # noqa: E402
 
 FIXTURE = Path(__file__).with_name("fixtures") / "happy.json"
@@ -27,6 +28,8 @@ NATIVE_OPERATIONS = {"linkage", "settings", "identity_a", "identity_b", "view_a"
 
 
 def validate_plan(plan):
+    if "private_capture_dir" in plan and (not isinstance(plan["private_capture_dir"], str) or not plan["private_capture_dir"].strip()):
+        raise Refused("invalid_private_capture_dir")
     if (not isinstance(plan.get("questions", {}), dict)
             or set(plan.get("questions", {})) - {"grounded", "general", "negative", "negative_custom"}):
         raise Refused("invalid_question_lists")
@@ -145,6 +148,7 @@ def main(argv=None):
     parser.add_argument("--plan", type=Path)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--output", type=Path, required=True, help="new private directory, never reused")
+    parser.add_argument("--private-capture-dir", type=Path, help="external directory for private Vault-view diagnostics")
     parser.add_argument("--timeout", type=float, default=120)
     args = parser.parse_args(argv)
     journal = None
@@ -165,6 +169,8 @@ def main(argv=None):
             manifest_sha = digest(manifest_path.read_bytes())
         validate_plan(plan)
         context = make_context(plan)
+        capture_value = args.private_capture_dir or plan.get("private_capture_dir") or os.environ.get("ACCEPTANCE_PRIVATE_CAPTURE_DIR")
+        capture_dir = private_capture_directory(capture_value)
         journal = Journal(args.output, mode="fixture" if args.dry_run else "live", run_id=context["run_id"],
             site=context["site"], commit=context["release_commit"], manifest_sha256=manifest_sha, plan_sha256=digest(canonical(plan)))
         if not args.dry_run:
@@ -183,7 +189,8 @@ def main(argv=None):
             if any(config.get("keyring_file") and not config.get("response_keyring_file") for config in plan["targets"].values()):
                 raise Refused("response_keyring_required")
             validate_live_recovery(plan)
-        report = Harness(plan, transport, journal, context, manifest_path=manifest_path, timeout=args.timeout).run()
+        report = Harness(plan, transport, journal, context, manifest_path=manifest_path, timeout=args.timeout,
+            private_capture_dir=capture_dir).run()
     except TRANSPORT_ERRORS as exc:
         if journal:
             journal.probe_detail("configuration", exc=exc)

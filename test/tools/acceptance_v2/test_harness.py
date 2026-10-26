@@ -11,7 +11,7 @@ import pytest
 
 from scr.gpu_modal.manifest import load_manifest
 from scr.gpu_modal.query_path_inference.image_build import image_pins
-from tools.acceptance_v2.harness import CHECKS, Harness, Journal, canonical, digest, make_context, pdf_bytes
+from tools.acceptance_v2.harness import CHECKS, Harness, Journal, canonical, digest, make_context, pdf_bytes, private_capture_directory
 from tools.acceptance_v2.policy import egress_dry_run
 from tools.acceptance_v2.run import FIXTURE, deployment_projection, main, validate_plan
 from tools.acceptance_v2.transport import Refused, Replay, Reply, expand
@@ -135,6 +135,39 @@ def test_full_recorded_flow_and_private_content_free_artifacts(scenario, tmp_pat
     assert [{k: v for k, v in event.items() if k != "type"} for event in events if event.get("type") == "detail"] == report["details"]
     assert any(event.get("type") == "identifiers" for event in events)
     assert "قبول الإنتاج" in (output / "summary-ar.txt").read_text()
+
+
+def test_private_capture_writes_external_view_envelopes_and_journals_hashes_only(scenario, tmp_path):
+    capture_dir = tmp_path / "private-diagnostics"
+    report, _, _ = execute(scenario, tmp_path, strict=True, private_capture_dir=capture_dir)
+    view_a = json.loads((capture_dir / "view-a.private.json").read_bytes())
+    view_b = json.loads((capture_dir / "view-b.private.json").read_bytes())
+    assert set(view_a) == set(view_b) == {"vault_id", "status", "answer", "answer_mode", "citations", "warning"}
+    assert view_a["answer"] and view_a["vault_id"]
+    assert capture_dir.stat().st_mode & 0o777 == 0o700
+    assert all(path.stat().st_mode & 0o777 == 0o600 for path in capture_dir.iterdir())
+    entries = [json.loads(line) for line in (tmp_path / "run" / "evidence-journal.jsonl").read_text().splitlines()]
+    captures = [entry for entry in entries if entry.get("type") == "private_capture"]
+    assert {entry["assertion"] for entry in captures} == {"student_a_view", "student_b_view"}
+    assert all(set(entry) == {"type", "assertion", "bytes", "sha256"} and entry["bytes"] > 0 for entry in captures)
+    assert view_a["answer"] not in json.dumps(report)
+    assert view_a["answer"] not in json.dumps(captures)
+
+
+def test_private_capture_refuses_a_directory_inside_the_checkout():
+    with pytest.raises(Refused, match="private_capture_inside_checkout"):
+        private_capture_directory(FIXTURE.parent)
+
+
+def test_private_capture_runs_before_cleanup_after_a_failed_view_assertion(scenario, tmp_path):
+    row = next(item for item in scenario["records"] if item["request"] == scenario["plan"]["operations"]["view_a"])
+    row["body"]["message"]["answer"] = "private failed view"
+    capture_dir = tmp_path / "private-diagnostics"
+    report, _, _ = execute(scenario, tmp_path, private_capture_dir=capture_dir)
+    captured = json.loads((capture_dir / "view-a.private.json").read_bytes())
+    assert failed(report, "student_a_view")
+    assert captured["answer"] == "private failed view"
+    assert "private failed view" not in json.dumps(report)
 
 
 @pytest.mark.parametrize(("path", "value", "assertion"), [

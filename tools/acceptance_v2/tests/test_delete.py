@@ -41,6 +41,15 @@ class Journal:
     def ids(self, *_args):
         pass
 
+    def probe_detail(self, *_args, **_kwargs):
+        pass
+
+    def cleanup_retry(self, *_args, **_kwargs):
+        pass
+
+    def assertion_detail(self, *_args, **_kwargs):
+        pass
+
 
 def harness(replies, *, cleanup=()):
     timer = [0]
@@ -113,6 +122,27 @@ def test_cleanup_continues_restoration_after_file_failure_and_retries_only_evide
     instance.cleanup()
     instance.cleanup()
     assert instance.transport.calls == [DELETE, PROBE, restore, PROBE, PROBE]
+
+
+def test_cleanup_delete_retries_one_500_after_two_seconds():
+    instance = harness([Reply(500, {}), Reply(204, {}), Reply(200, PROOF)], cleanup=[{"request": DELETE}])
+    sleeps = []
+    instance.sleep = sleeps.append
+    instance.cleanup()
+    assert instance.transport.calls == [DELETE, DELETE, PROBE]
+    assert sleeps == [2]
+
+
+def test_cleanup_failed_request_has_one_probe_detail(tmp_path):
+    instance = harness([Reply(409, {})], cleanup=[{"request": DELETE}])
+    instance.journal = RealJournal(tmp_path / "report", mode="fixture", run_id="run", site="university.invalid",
+        commit="a" * 40, manifest_sha256="b" * 64, plan_sha256="c" * 64)
+    with pytest.raises(Refused, match="cleanup_actions_unverified"):
+        instance.cleanup()
+    entries = [json.loads(line) for line in (tmp_path / "report" / "evidence-journal.jsonl").read_text().splitlines()]
+    details = [entry for entry in entries if entry.get("type") == "probe_detail" and entry["assertion"] == "tombstone_purge"]
+    assert len(details) == 1
+    assert details[0]["http_status"] == 409
 
 
 def test_failed_setup_recovers_file_id_for_finally_cleanup_without_repeating_post():

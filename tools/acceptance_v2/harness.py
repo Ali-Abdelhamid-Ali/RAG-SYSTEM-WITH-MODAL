@@ -151,6 +151,19 @@ class Journal:
         self._stream.flush()
         os.fsync(self._stream.fileno())
 
+    def private_capture(self, assertion, raw):
+        entry = {"type": "private_capture", "assertion": assertion, "bytes": len(raw), "sha256": digest(raw)}
+        self._stream.write(json.dumps(entry) + "\n")
+        self._stream.flush()
+        os.fsync(self._stream.fileno())
+
+    def cleanup_retry(self, assertion, http_status):
+        entry = {"type": "cleanup_retry", "assertion": assertion, "http_status": http_status, "attempt": 2,
+            "at": datetime.now(UTC).isoformat()}
+        self._stream.write(json.dumps(entry) + "\n")
+        self._stream.flush()
+        os.fsync(self._stream.fileno())
+
     def checkpoint(self, point, outcome):
         entry = {'checkpoint_id': opaque(point['checkpoint_id']), 'stage': point['stage'],
             'outcome': outcome[0], 'reason': outcome[1]}
@@ -213,10 +226,46 @@ def write_private(path, text):
         os.fsync(stream.fileno())
 
 
+def private_capture_directory(value):
+    """Create an external private-capture directory without trusting its spelling."""
+    if value is None:
+        return None
+    directory = Path(value).expanduser()
+    checkout = Path(__file__).resolve().parents[2]
+    resolved = directory.resolve()
+    if resolved == checkout or checkout in resolved.parents:
+        raise Refused("private_capture_inside_checkout")
+    created = not directory.exists()
+    try:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError as exc:
+        raise Refused("private_capture_directory_unavailable") from exc
+    resolved = directory.resolve()
+    if resolved == checkout or checkout in resolved.parents or not resolved.is_dir():
+        raise Refused("private_capture_directory_unavailable")
+    if created:
+        os.chmod(resolved, 0o700)
+    return resolved
+
+
+def write_private_capture(path, raw):
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(path, flags, 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(raw)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
 class Harness:
-    def __init__(self, plan, transport, journal, context, *, manifest_path, timeout=120, interval=1, sleep=time.sleep, clock=time.monotonic):
+    def __init__(self, plan, transport, journal, context, *, manifest_path, timeout=120, interval=1, sleep=time.sleep, clock=time.monotonic,
+                 private_capture_dir=None):
         self.plan, self.transport, self.journal, self.context = plan, transport, journal, context
         self.timeout, self.interval, self.sleep, self.clock = timeout, interval, sleep, clock
+        self.private_capture_dir = private_capture_directory(private_capture_dir)
         self.touched = False
         self.completed_actions = set()
         self.delete_ready = False
@@ -225,6 +274,7 @@ class Harness:
         self.uncertain_actions = set()
         self.recovery_actions = {}
         self.cleanup_verified = False
+        self.cleanup_action_detail_journaled = False
         self.started_ms = context["started_ms"]
         self.manifest_path = manifest_path
         self.flow_mode = "grounded"
@@ -235,11 +285,13 @@ class Harness:
             self.journal.report["scenarios"] = {"negative_custom": len(custom)}
             self.journal.required_details += [f"negative_custom.{i}" for i in range(1, len(custom) + 1)]
 
-    def require(self, name, clauses, code="evidence_mismatch", *, any_of=(), informational=()):
+    def require(self, name, clauses, code="evidence_mismatch", *, any_of=(), informational=(), after_evaluation=None):
         """Journal all clauses; require blocking clauses and an alternative."""
         self.journal.assertion_detail(("general." if self.flow_mode == "general" else "") + name, clauses)
         condition = (all(bool(value) for key, value in clauses.items() if key not in (*any_of, *informational))
             and (not any_of or any(clauses[key] for key in any_of)))
+        if after_evaluation is not None:
+            after_evaluation()
         if self.flow_mode == "general":
             if not self.journal.detail("general." + name, bool(condition)):
                 raise Stop()
@@ -255,6 +307,21 @@ class Harness:
 
     def ids(self, group, values):
         self.journal.ids(("general_" if self.flow_mode == "general" else "") + group, values)
+
+    def capture_private_view(self, assertion, answer):
+        """Persist only the requested view envelope, never its contents in evidence."""
+        if self.private_capture_dir is None:
+            return
+        filename = {"student_a_view": "view-a.private.json", "student_b_view": "view-b.private.json"}[assertion]
+        payload = {key: answer.get(key) if isinstance(answer, dict) else None
+            for key in ("vault_id", "status", "answer", "answer_mode", "citations", "warning")}
+        try:
+            raw = canonical(payload)
+            write_private_capture(self.private_capture_dir / filename, raw)
+            self.journal.private_capture(assertion, raw)
+        except (OSError, TypeError, ValueError):
+            # Diagnostics must never turn a pass into a failure or delay cleanup.
+            return
 
     def call(self, name, *, poll=False, allow_denial=False):
         spec = self.plan["operations"][name]
@@ -427,6 +494,13 @@ class Harness:
             self.touched = self.touched or request["method"] != "GET"
             try:
                 reply = self.transport.send(request, self.context)
+                if (getattr(self, "in_cleanup", False) and request["method"] == "DELETE" and reply.status == 500):
+                    # Frappe can transiently lose the DELETE-vs-authorization-lock race.
+                    # Record that failed request, then retry this idempotent cleanup DELETE once.
+                    self.journal.probe_detail("tombstone_purge", exc=Refused("canary_action_failed", http_status=500))
+                    self.journal.cleanup_retry("tombstone_purge", 500)
+                    self.sleep(2)
+                    reply = self.transport.send(request, self.context)
                 accepted = (200, 202, 204) if request["method"] == "DELETE" else (200, 201)
                 if reply.status not in accepted:
                     raise Refused("canary_action_failed", http_status=reply.status)
@@ -439,6 +513,8 @@ class Harness:
                     self.wait_delete(spec)
                 body = reply.body
             except TRANSPORT_ERRORS as exc:
+                if getattr(self, "in_cleanup", False):
+                    self.cleanup_action_detail_journaled = True
                 self.journal.probe_detail("tombstone_purge" if getattr(self, "in_cleanup", False) else "execution", exc=exc)
                 if request["method"] in {"POST", "PUT"} and spec.get("reconcile"):
                     self.uncertain_actions.add(identity)
@@ -688,7 +764,8 @@ class Harness:
             clauses['pdf_only_tokens_present'] = isinstance(text, str) and pdf_only_tokens_present(text, self.context)
         # Exact nonce is diagnostic; normalized matching includes exact matches.
         alternatives = ("nonce_normalized_in_text", "pdf_only_tokens_present") if mode == 'grounded' else ("nonce_normalized_in_text",)
-        self.require("student_a_view", clauses, any_of=alternatives, informational=("nonce_in_text",))
+        self.require("student_a_view", clauses, any_of=alternatives, informational=("nonce_in_text",),
+            after_evaluation=lambda: self.capture_private_view("student_a_view", answer))
         self.context[mode + "_binding"] = binding
         self.context[mode + "_vault_id"] = receipt["vault_id"]
         self.context[mode + "_event_id"] = chain["outbox"]["event_id"]
@@ -740,9 +817,11 @@ class Harness:
                 'no_fallback': denied.get("fallback_used") is False,
             })
             self.ids("student_b", {"source_id": self.context["source_b"], "source_revision": self.context["source_b_revision"]})
+            view_b = self.call("view_b", allow_denial=True)
+            view_b_answer = view_b.body.get("message", view_b.body) if isinstance(view_b.body, dict) else view_b.body
             self.require("student_b_view", {
-                'access_denied': self.call("view_b", allow_denial=True).status in (403, 404),
-            })
+                'access_denied': view_b.status in (403, 404),
+            }, after_evaluation=lambda answer=view_b_answer: self.capture_private_view("student_b_view", answer))
             denied_binding = Binding.model_validate(denied["binding"]).model_dump(mode="json")
             self.detail("student_b_retrieval", "negative.status", all(denied_binding[k] == self.context[v] for k, v in (
                 ("site", "site"), ("owner_pseudonym", "owner_b"), ("channel_id", "channel_b"), ("source_id", "source_b"), ("source_revision", "source_b_revision")))
@@ -950,10 +1029,12 @@ class Harness:
             if self.live_delete() and spec['request']['method'] in {'PUT', 'POST'}:
                 deferred.append(spec)
                 continue
+            self.cleanup_action_detail_journaled = False
             try:
                 self.action(spec)
             except TRANSPORT_ERRORS as exc:
-                self.journal.probe_detail("tombstone_purge", exc=exc)
+                if not self.cleanup_action_detail_journaled:
+                    self.journal.probe_detail("tombstone_purge", exc=exc)
                 # Try independent DELETEs, but never restore before completion.
                 failures = True
         self.in_cleanup = False
@@ -1019,7 +1100,8 @@ class Harness:
                 except Stop:
                     pass
                 except TRANSPORT_ERRORS as exc:
-                    self.journal.probe_detail("tombstone_purge", exc=exc)
+                    if not isinstance(exc, Refused) or str(exc) != "cleanup_actions_unverified":
+                        self.journal.probe_detail("tombstone_purge", exc=exc)
                     self.journal.check("tombstone_purge", False, "cleanup_unverified")
         try:
             self.transport.finish()

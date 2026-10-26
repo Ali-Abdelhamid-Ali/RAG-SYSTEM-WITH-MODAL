@@ -202,20 +202,23 @@ independent of the flow's elapsed time. Native DELETE acknowledgements, includin
 waits for validated purge/readback, absence, fencing, producer drain and zero counts.
 Rejected actions now retain the HTTP status in content-free probe details; each
 validated live completion journals HTTP 200 and opaque intent/tombstone/receipt IDs.
-No response bodies or answer text are persisted.
+No response bodies or answer text are persisted in the report, journal or summary.
 
-Attempt 14's retained `evidence-journal.jsonl:55–62` shows a nonce assertion failure,
-then four `canary_action_failed` rejections in under 0.5 seconds, followed by
-`cleanup_actions_unverified` / `cleanup_unverified` (`acceptance-report.json:591–641`).
-This proves the early-stop trigger in (a), but not that failing run state caused
-those HTTP rejections. It excludes a polling timeout (b): the invocation used
-900 seconds and recorded no `delete_evidence_timeout`. The original statuses were
-lost at `Harness.action`'s `canary_action_failed` raise, so a bridge defect (c)
-cannot be established or precisely located from that evidence. The later
-`recovery-delete-completion.json:2–5` records signed 200 completion through the
-unmodified `wait_delete` after a native 202; it does not explain the earlier
-rejections. No bridge change or speculative timeout increase is justified.
-The new status/completion evidence closes that diagnostic gap for future runs.
+Live attempts 14 and 17 exposed a cleanup race: an operator-issued `vault.view_answer`
+read overlapped `finally` cleanup after `student_a_view` failed, competing with DELETE
+authorization locks. Do not issue reads against this run's Vault while the tool process
+is alive. Use `--private-capture-dir DIR` instead (or reviewed-plan
+`private_capture_dir`, or `ACCEPTANCE_PRIVATE_CAPTURE_DIR`): it must be outside the
+checkout and writes mode-0600 `view-a.private.json`/`view-b.private.json` plus only
+`{"type":"private_capture","assertion":"student_a_view","bytes":123,"sha256":"…"}`
+in the journal.
+
+Those attempts also double-journaled each failed cleanup action, making two failed
+requests look like four; cleanup now records one `probe_detail` per failed HTTP request
+and retries a cleanup DELETE returning 500 once after two seconds. Finally, Frappe
+defers Error Log inserts, so an immediate delta can incorrectly be zero. Run Error Log
+checks at least five minutes after the observed window, or after the deferred-insert
+flush, before treating an empty delta as evidence.
 
 When `negative_custom` is present, add these two operations to the existing
 plan (other operations retain their current contracts):
