@@ -184,8 +184,9 @@ def main(argv=None):
                 raise Refused("response_keyring_required")
             validate_live_recovery(plan)
         report = Harness(plan, transport, journal, context, manifest_path=manifest_path, timeout=args.timeout).run()
-    except TRANSPORT_ERRORS:
+    except TRANSPORT_ERRORS as exc:
         if journal:
+            journal.probe_detail("configuration", exc=exc)
             journal.check("configuration", False, "configuration_refused")
             report = journal.finish()
         else:

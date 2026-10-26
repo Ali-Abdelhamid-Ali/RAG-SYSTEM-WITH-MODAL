@@ -129,7 +129,8 @@ def test_full_recorded_flow_and_private_content_free_artifacts(scenario, tmp_pat
         assert context["user_b"] not in raw
         assert context["pdf_b64"] not in raw
     events = [json.loads(line) for line in (output / "evidence-journal.jsonl").read_text().splitlines()]
-    assert [event for event in events if "assertion" in event and event.get("type") != "detail"] == report["assertions"]
+    assert [event for event in events if "assertion" in event and "type" not in event] == report["assertions"]
+    assert [event for event in events if event.get("type") == "probe_detail"] == report["probe_details"]
     assert [{k: v for k, v in event.items() if k != "type"} for event in events if event.get("type") == "detail"] == report["details"]
     assert any(event.get("type") == "identifiers" for event in events)
     assert "قبول الإنتاج" in (output / "summary-ar.txt").read_text()
@@ -384,6 +385,8 @@ def test_synthetic_plan_is_refused_live_before_any_network(scenario, tmp_path, m
     assert main(["--plan", str(plan_path), "--manifest", str(MANIFEST), "--output", str(tmp_path / "run")]) == 1
     report = json.loads((tmp_path / "run" / "acceptance-report.json").read_bytes())
     assert report["production_accepted"] is False and failed(report, "configuration")
+    assert report["probe_details"][0]["assertion"] == "configuration"
+    assert report["probe_details"][0]["cause"] == {"exception": "Refused", "code": "synthetic_plan_forbidden_live"}
 
 
 def test_broken_fixture_returns_nonzero_without_echoing_remote_text(scenario, tmp_path, capsys):

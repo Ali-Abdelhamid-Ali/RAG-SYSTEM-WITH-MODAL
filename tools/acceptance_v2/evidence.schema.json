@@ -27,6 +27,31 @@
     "identifiers"
   ],
   "properties": {
+    "probe_details": {
+      "type": "array",
+      "description": "Ordered content-free probe attempts, including recovered transport failures. Does not change check outcomes.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "assertion", "cause", "http_status", "clauses", "at"],
+        "properties": {
+          "type": {"const": "probe_detail"},
+          "assertion": {"type": "string"},
+          "cause": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["exception", "code"],
+            "properties": {
+              "exception": {"type": ["string", "null"], "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+              "code": {"type": ["string", "null"], "pattern": "^[a-z][a-z0-9_]{0,79}$"}
+            }
+          },
+          "http_status": {"type": ["integer", "null"], "minimum": 100, "maximum": 599},
+          "clauses": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"}},
+          "at": {"type": "string", "format": "date-time"}
+        }
+      }
+    },
     "schema": {
       "const": "acceptance-v2"
     },

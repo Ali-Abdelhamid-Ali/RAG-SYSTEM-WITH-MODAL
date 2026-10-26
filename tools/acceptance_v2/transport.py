@@ -33,6 +33,10 @@ def unique_object(pairs):
 class Refused(Exception):
     """Messages are fixed local codes; never propagate remote exception text."""
 
+    def __init__(self, code, *, http_status=None):
+        super().__init__(code)
+        self.http_status = http_status
+
 
 
 def delete_capability(body, context):

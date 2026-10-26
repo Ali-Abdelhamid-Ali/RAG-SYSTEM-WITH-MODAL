@@ -193,8 +193,10 @@ def test_live_delete_runtime_and_harness_use_same_signed_completion(site, retire
     assert restored == restore and harness.cleanup_verified
 
 
-def test_pending_delete_blocks_original_file_and_both_enrollment_restores():
+def test_pending_delete_blocks_original_file_and_both_enrollment_restores(tmp_path):
     harness = live_harness([])
+    harness.journal = Journal(tmp_path / 'run', mode='live', run_id='a' * 32, site='university.test',
+        commit='a' * 40, manifest_sha256='b' * 64, plan_sha256='c' * 64)
     restore = {'request': {'target': 'admin', 'method': 'POST', 'path': '/api/resource/LMS%20Enrollment'}}
     delete = {'request': {'target': 'admin', 'method': 'DELETE', 'path': '/api/resource/File/temporary'}}
     original = {'request': {'target': 'admin', 'method': 'PUT', 'path': '/api/resource/File/original'}}
@@ -206,4 +208,7 @@ def test_pending_delete_blocks_original_file_and_both_enrollment_restores():
     harness.action = action
     with pytest.raises(Refused, match='cleanup_actions_unverified'):
         harness.cleanup()
+    report = harness.journal.finish()
+    assert report['probe_details'][0]['assertion'] == 'tombstone_purge'
+    assert report['probe_details'][0]['cause'] == {'exception': 'Refused', 'code': 'delete_evidence_timeout'}
     assert calls == [delete] and not harness.cleanup_verified

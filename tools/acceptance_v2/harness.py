@@ -21,7 +21,8 @@ from tools.acceptance_v2.checkpoints import checkpoint_outcome
 from tools.acceptance_v2.deploy.install import REASONS as INSTALL_REASONS
 from tools.acceptance_v2.error_log import classify_error_logs
 from tools.acceptance_v2.policy import egress_dry_run
-from tools.acceptance_v2.transport import TRANSPORT_ERRORS, Refused, delete_capability, expand, validate_cleanup_proof, validate_delete_plan
+from tools.acceptance_v2.probes import preflight_validators, transport_failure
+from tools.acceptance_v2.transport import TRANSPORT_ERRORS, Refused, expand, validate_cleanup_proof, validate_delete_plan
 
 REQUIRED_HOOKS = ["chain", "index", "modal_execution", "negative", "revocation_barrier", "failure", "hygiene", "purge",
     "general", "status", "lifecycle", "error_log"]
@@ -126,6 +127,27 @@ class Journal:
         safe = {key: opaque(value) for key, value in values.items()}
         self.report["identifiers"][group] = safe
         self._stream.write(json.dumps({"type": "identifiers", "group": group, "values": safe, "at": datetime.now(UTC).isoformat()}) + "\n")
+        self._stream.flush()
+        os.fsync(self._stream.fileno())
+
+    def probe_detail(self, name, *, exc=None, http_status=None, clauses=(), passed=False):
+        # Refused messages are fixed local codes. Never stringify other errors,
+        # which can contain response bodies, URLs or credentials.
+        code = str(exc) if isinstance(exc, Refused) else None
+        if code is not None and not re.fullmatch(r"[a-z][a-z0-9_]{0,79}", code):
+            code = "unclassified_refusal"
+        if http_status is None and exc is not None:
+            http_status = getattr(exc, 'http_status', None)
+            if http_status is None:
+                http_status = getattr(exc, 'status', getattr(exc, 'code', None))
+        if type(http_status) is not int or not 100 <= http_status <= 599:
+            http_status = None
+        entry = {"type": "probe_detail", "assertion": name,
+            "cause": {"exception": type(exc).__name__ if exc is not None else None,
+                "code": code if exc is not None else ("verified" if passed else "validator_false")},
+            "http_status": http_status, "clauses": list(clauses), "at": datetime.now(UTC).isoformat()}
+        self.report.setdefault("probe_details", []).append(entry)
+        self._stream.write(json.dumps(entry) + "\n")
         self._stream.flush()
         os.fsync(self._stream.fileno())
 
@@ -246,7 +268,7 @@ class Harness:
                 self.sleep(min(self.interval, max(0, deadline - self.clock())))
                 continue
             if reply.status not in (200, 201):
-                raise Refused("required_hook_or_request_unavailable")
+                raise Refused("required_hook_or_request_unavailable", http_status=reply.status)
             if name in {"native_chain", "canary_state", "revocation_state"}:
                 body = reply.body.get("message", reply.body)
                 if not isinstance(body, dict):
@@ -397,7 +419,8 @@ class Harness:
                     self.uncertain_actions.add(identity)
                     self.wait_delete(spec)
                 body = reply.body
-            except TRANSPORT_ERRORS:
+            except TRANSPORT_ERRORS as exc:
+                self.journal.probe_detail("tombstone_purge" if getattr(self, "in_cleanup", False) else "execution", exc=exc)
                 if request["method"] in {"POST", "PUT"} and spec.get("reconcile"):
                     self.uncertain_actions.add(identity)
                     self.recovery_actions[identity] = spec
@@ -413,49 +436,45 @@ class Harness:
         self.recovery_actions.pop(identity, None)
         return body
 
-    def preflight_probe(self, assertion, operation, validate):
-        try:
-            passed = bool(validate(self.call(operation)))
-        except TRANSPORT_ERRORS:
-            passed = False
-        return self.journal.check(assertion, passed, "verified" if passed else "missing_or_invalid_evidence")
+    def preflight_probe(self, assertion, operation, validate, *, code="missing_or_invalid_evidence", record_check=True):
+        for attempt in range(2):
+            try:
+                # Keep validation outside this retry boundary. Malformed or
+                # false evidence must never gain a second chance.
+                body = self.call(operation)
+            except TRANSPORT_ERRORS as exc:
+                self.journal.probe_detail(assertion, exc=exc)
+                if attempt == 0 and transport_failure(exc):
+                    self.sleep(2)
+                    continue
+                passed = False
+            else:
+                try:
+                    clauses = validate(body)
+                    false_clauses = [name for name, value in clauses.items() if not value]
+                    passed = not false_clauses
+                except TRANSPORT_ERRORS as exc:
+                    self.journal.probe_detail(assertion, exc=exc, clauses=["validator_error"])
+                    passed = False
+                else:
+                    self.journal.probe_detail(assertion, clauses=false_clauses, passed=passed)
+            break
+        return self.journal.check(assertion, passed, "verified" if passed else code) if record_check else passed
 
     def preflight(self):
         if self.live_delete():
             validate_delete_plan(self.plan)
-        expected = {"profile": "a0", "raven_version": "3.0.0", "bot_ready": True, "native_dispatch_blocked": True,
-            "native_ai_dispatch_disabled": True, "control_queue": "ai_chat", "files_queue": "assistant_files",
-            "vault_mode": True, "fallback_enabled": False, "stream_enabled": False, "shared_cache_enabled": False,
-            "facade_enabled": False, "public_entry_enabled": False, "tracing_enabled": False,
-            "reference_card_format": "assistant-reference-v1"}
-        def linkage(body):
-            status = body["message"]
-            mode = status.get("authorization_mode")
-            coverage = status.get("flags", {}).get("assistant_policy_lock_coverage")
-            return (all(type(status.get(k)) is type(v) and status[k] == v for k, v in expected.items())
-                and status.get("service_bot_names") == [status.get("service_bot")] and bool(status.get("service_bot"))
-                and ((mode == "fresh_reads" and coverage is False) or (mode == "policy_locks" and coverage is True))
-                and all(status.get("flags", {}).get(k) is True for k in ("assistant_generation_enabled", "assistant_general_answer_enabled", "assistant_view_enabled", "assistant_library_push_enabled")))
-
-        def settings(body):
-            data = body["data"]
-            return all(data.get(k) in (0, False, "0") for k in ("enable_openai_services", "enable_ai_integration", "enable_local_llm")) and not data.get("local_llm_api_url")
-
-        outcomes = [self.preflight_probe("linkage", "linkage", linkage), self.preflight_probe("raven_openai_off", "settings", settings),
-            self.preflight_probe("gateway_ready", "gateway_ready", lambda r: r.get("status") == "ready" and r.get("verified") is True
-                and r.get("deployment") == self.context["deployment"] and bool(r.get("pools"))
-                and all(p.get("upstream") == "ready" and p.get("circuit") == "closed" for p in r["pools"].values())),
-            self.preflight_probe("retrieval_ready", "retrieval_ready", lambda r: r.get("status") == "ready" and r.get("manifest_sha256") == self.context["retrieval_manifest_sha256"]),
-            self.preflight_probe("api_ready", "api_ready", lambda r: r.get("status") == "ready"),
-            self.preflight_probe("evidence_hooks", "capabilities", lambda r: r.get("schema") == "acceptance-v2-evidence" and type(r.get("schema_version")) is int and r["schema_version"] == 2 and all(h in r.get("hooks", []) for h in REQUIRED_HOOKS)
-                and r.get("release_commit") == self.context["release_commit"] and r.get("content_free") is True
-                and (not self.live_delete() or delete_capability(r, self.context)))]
-        try:
-            a, b = self.call("identity_a")["message"], self.call("identity_b")["message"]
-            identities = a == self.context["user_a"] and b == self.context["user_b"] and a != b
-        except TRANSPORT_ERRORS:
-            identities = False
-        outcomes.append(self.journal.check("student_identities", identities, "verified" if identities else "credential_identity_mismatch"))
+        validators = preflight_validators(self.context, live_delete=self.live_delete(), hooks=REQUIRED_HOOKS)
+        outcomes = [self.preflight_probe(assertion, operation, validate)
+            for assertion, operation, validate in validators]
+        # Probe each credential independently so a retry never repeats the
+        # successful identity read or conceals which principal failed.
+        a = self.preflight_probe("student_identities", "identity_a",
+            lambda r: {"identity_a": r["message"] == self.context["user_a"]}, record_check=False)
+        b = self.preflight_probe("student_identities", "identity_b",
+            lambda r: {"identity_b": r["message"] == self.context["user_b"],
+                "distinct_identities": r["message"] != self.context["user_a"]}, record_check=False)
+        outcomes.append(self.journal.check("student_identities", a and b, "verified" if a and b else "credential_identity_mismatch"))
         if not all(outcomes):
             raise Stop()
         self.delete_ready = True
@@ -793,7 +812,8 @@ class Harness:
             try:
                 self.reconcile(spec)
                 self.recovery_actions.pop(identity, None)
-            except TRANSPORT_ERRORS:
+            except TRANSPORT_ERRORS as exc:
+                self.journal.probe_detail("tombstone_purge", exc=exc)
                 failures = True
         self.in_cleanup = True
         deferred = []
@@ -803,7 +823,8 @@ class Harness:
                 continue
             try:
                 self.action(spec)
-            except TRANSPORT_ERRORS:
+            except TRANSPORT_ERRORS as exc:
+                self.journal.probe_detail("tombstone_purge", exc=exc)
                 # Try independent DELETEs, but never restore before completion.
                 failures = True
         self.in_cleanup = False
@@ -847,6 +868,7 @@ class Harness:
         except Stop:
             pass
         except TRANSPORT_ERRORS as exc:
+            self.journal.probe_detail("execution", exc=exc)
             codes = INSTALL_REASONS | {'terminal_failure', 'controller_refused', 'not_yet_complete_timeout'}
             code = str(exc) if isinstance(exc, Refused) and str(exc) in codes else 'missing_or_invalid_evidence'
             self.journal.check("execution", False, code)
@@ -857,11 +879,13 @@ class Harness:
                     self.cleanup()
                 except Stop:
                     pass
-                except TRANSPORT_ERRORS:
+                except TRANSPORT_ERRORS as exc:
+                    self.journal.probe_detail("tombstone_purge", exc=exc)
                     self.journal.check("tombstone_purge", False, "cleanup_unverified")
         try:
             self.transport.finish()
-        except TRANSPORT_ERRORS:
+        except TRANSPORT_ERRORS as exc:
+            self.journal.probe_detail("fixture_integrity", exc=exc)
             self.journal.check("fixture_integrity", False, "unconsumed_recordings")
         return self.journal.finish()
 
