@@ -47,13 +47,20 @@ plan upgrade does not migrate answers.
    account/execution/network proof, native ciphertext/AAD/provenance, one receipt
    and card. Owner GET of the actual Raven Message must be a reference card;
    owner POST `view_answer` must return a matching Vault ID, ready status, the
-   fresh PDF nonce in answer text (exact or separator-normalized match),
+   fresh PDF nonce (separator-normalized) or at least two PDF-only tokens in answer text,
    `answer_mode="grounded"`, and at least one sealed citation. Every citation
    needs an S-label, a nonempty dependency ID
    and attribution `model-asserted` or `evidence-derived`; at least one returned
    label must appear as a standalone marker in the text (for example `[S1]`).
    The Vault reader validates citations against this job's authorized dependencies.
-   Normalized course/chapter/lesson name matches are informational only.
+   The tokens are derived from the plan context: `course_id` as written and the
+   leading numeric prefixes of `chapter_id` and `lesson_id`. At least two distinct
+   tokens must occur as standalone identifiers. Matching ignores case, extra
+   whitespace and zero-width separators but preserves the course's hyphen/underscore
+   spelling and every digit. Bare names are not proof: the question already names
+   Assistant Canary PDF/Lesson. The course slug and numeric prefixes are printed
+   only in the PDF, so reproducing two of them with valid sealed citations proves
+   access to its content. Normalized name matches remain informational only.
 4. Post a second independent general question with a different nonce **absent
    from the PDF**. Require server-selected `general-v1`, an approved reason
    `search_no_evidence` or `course_no_resources`, exactly one question dependency
@@ -147,39 +154,60 @@ the built-in behavior; `negative_custom` defaults to absent. Lists must contain
 win. Preparation-only metadata never activates an extra message or controller.
 
 Literal `${grounded_nonce}`, `${general_nonce}`, `${nonce}` and other context
-placeholders are supported, without code evaluation. For positive questions the
-runner appends a requirement to repeat that mode's fresh nonce. Grounded's
-instruction in `harness.py:make_context` ends every built-in or configured
-grounded question with:
+placeholders are supported, without code evaluation. Grounded questions start
+with this primary ask, followed by any configured question and the citation sentence:
 
 ```text
+What is the verification code printed in the Assistant Canary PDF? Also name the course, chapter and lesson it lists, and say which chapter contains the lesson. Write the code exactly as printed, on its own line.
 Cite the sources with their labels (for example, [S1]).
-The verification code is on its own line in the source; repeat it exactly on its own line at the end of your answer:
-<nonce>
 ```
 
-Both grounded and general nonces use `UNI-xxxx-xxxx-xxxx`: 12 lowercase hex
-characters from six cryptographically random bytes (48 bits of entropy), grouped
-for easier verbatim copying by a real model. They are generated independently.
-Grounded view checks use sealed citations and a label marker rather than literal
-course/chapter/lesson IDs. Every other
-answer, manifest, fresh authorization, privacy and provenance assertion remains
-required. The custom text is retained, and its **final wire text** is hashed into the manifest.
-General's nonce remains absent from the PDF. Negative text is sent literally
-after placeholder expansion, without a positive-answer instruction.
+The code is not supplied in the built-in question: the model must read the PDF.
+Configured text is retained after the primary ask; explicit placeholders still
+expand. General questions retain their appended nonce instruction. Both nonces
+use `UNI-xxxx-xxxx-xxxx`: 12 lowercase hex characters from six independently
+generated cryptographically random bytes (48 bits of entropy each). General's
+nonce remains absent from the PDF. Negative text is sent literally after
+placeholder expansion, without a positive-answer instruction.
 
-For both positive views, `nonce_in_text` is the primary exact-substring clause;
-`nonce_normalized_in_text` is a secondary substring comparison after lowercasing
-and removing whitespace, zero-width separators (U+200B–U+200D, U+2060, U+FEFF),
-hyphens and underscores. Normalization only ignores case/separators, never
-characters in the code: every prefix letter and hex digit must remain in order,
-with no substitutions, omissions or insertions. Other punctuation and Unicode
-lookalikes are preserved and therefore do not match. The blocking nonce condition
-is `nonce_in_text or nonce_normalized_in_text`; both booleans are journaled in
-`assertion_details`, including when exact matching fails but normalization passes.
-All other view clauses remain required. Synthetic replay manifests derive their
-hashes from the final question text; `fixtures/nonce_wire.json` pins default and
-configured question/full-manifest hashes for the new wording and nonce format.
+For both positive views, `nonce_in_text` journals exact matching and
+`nonce_normalized_in_text` compares after lowercasing and removing whitespace,
+zero-width separators (U+200B–U+200D, U+2060, U+FEFF), hyphens and underscores.
+Every prefix letter and hex digit must remain in order; other punctuation and
+Unicode lookalikes are preserved. Both nonce clauses remain journaled even when
+false. Grounded's blocking proof is valid citations (including a label marker)
+AND (`nonce_normalized_in_text` OR `pdf_only_tokens_present`). General still
+requires the nonce; PDF tokens cannot substitute for it. All other view,
+manifest, authorization, privacy and provenance clauses remain required.
+The final wire question is hashed into the full PromptManifest;
+`fixtures/nonce_wire.json` pins default/configured question and manifest hashes.
+The goldens change because verification is now the primary ask, rather than an
+appended third request, and the answer is no longer given in that request.
+
+## Cleanup diagnostics
+
+A failed flow assertion raises `Stop`, but `run` still executes `cleanup` in
+`finally`; that failure does not disable deletion or invalidate completion checks.
+Each `wait_delete` call already has its own monotonic deadline (`timeout` seconds),
+independent of the flow's elapsed time. Native DELETE acknowledgements, including
+202, never substitute for the signed, intent-bound 200 completion. Live restoration
+waits for validated purge/readback, absence, fencing, producer drain and zero counts.
+Rejected actions now retain the HTTP status in content-free probe details; each
+validated live completion journals HTTP 200 and opaque intent/tombstone/receipt IDs.
+No response bodies or answer text are persisted.
+
+Attempt 14's retained `evidence-journal.jsonl:55–62` shows a nonce assertion failure,
+then four `canary_action_failed` rejections in under 0.5 seconds, followed by
+`cleanup_actions_unverified` / `cleanup_unverified` (`acceptance-report.json:591–641`).
+This proves the early-stop trigger in (a), but not that failing run state caused
+those HTTP rejections. It excludes a polling timeout (b): the invocation used
+900 seconds and recorded no `delete_evidence_timeout`. The original statuses were
+lost at `Harness.action`'s `canary_action_failed` raise, so a bridge defect (c)
+cannot be established or precisely located from that evidence. The later
+`recovery-delete-completion.json:2–5` records signed 200 completion through the
+unmodified `wait_delete` after a native 202; it does not explain the earlier
+rejections. No bridge change or speculative timeout increase is justified.
+The new status/completion evidence closes that diagnostic gap for future runs.
 
 When `negative_custom` is present, add these two operations to the existing
 plan (other operations retain their current contracts):
