@@ -1514,11 +1514,22 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
                     raise _error(upstream.status_code, 'Generation unavailable')
                 # Seal only the bounded answer, never the OpenAI transport envelope.
                 try:
-                    answer = upstream.json()["choices"][0]["message"]["content"]
+                    upstream_body = upstream.json()
+                    choice = upstream_body["choices"][0]
+                    answer = choice["message"]["content"]
                     if not isinstance(answer, str) or not answer.strip():
                         raise ValueError
                 except (KeyError, IndexError, TypeError, ValueError):
                     raise _error(503, "Generation response unavailable") from None
+                usage = upstream_body.get('usage')
+                usage = usage if isinstance(usage, dict) else {}
+
+                def non_negative_int(value: object) -> int | None:
+                    return value if type(value) is int and value >= 0 else None
+
+                finish_reason = choice.get('finish_reason')
+                finish_reason = finish_reason if isinstance(finish_reason, str) and len(finish_reason) <= 128 else None
+                answer_bytes = answer.encode('utf-8')
                 envelope = request.state.generation_envelope
                 request.state.generation_provenance = {
                     'gateway_request_id': request.state.request_id, 'permit_id': envelope.permit.permit_id,
@@ -1528,7 +1539,12 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
                     # May be absent on Servers. Never invent a platform ID.
                     'execution_id': upstream.headers.get('x-university-execution-id') or upstream.headers.get('x-modal-call-id'),
                 }
-                sealed = await seal_result(request, answer.encode("utf-8"))
+                _gateway_stage('generation_decoding', stage='generation', request_id=request.state.request_id,
+                    outcome='success', finish_reason=finish_reason, prompt_tokens=non_negative_int(usage.get('prompt_tokens')),
+                    completion_tokens=non_negative_int(usage.get('completion_tokens')), answer_chars=len(answer),
+                    answer_bytes=len(answer_bytes), answer_sha256=hashlib.sha256(answer_bytes).hexdigest(),
+                    max_tokens=body['max_tokens'], temperature=body['temperature'], top_p=body['top_p'], top_k=body['top_k'])
+                sealed = await seal_result(request, answer_bytes)
                 telemetry.SEALED_ANSWERS.inc()
                 return JSONResponse(sealed, headers={"Cache-Control": "no-store"})
             return Response(content=upstream.content, status_code=upstream.status_code, media_type=upstream.headers.get("content-type", "application/json"))

@@ -31,6 +31,12 @@ GATEWAY_READYZ_PROBE_UPSTREAMS=false
 GATEWAY_FALLBACK_POLICY=graceful_error
 ```
 
+Generation is deterministic by default: `GATEWAY_GENERATION_TEMPERATURE=0.0`,
+`GATEWAY_GENERATION_TOP_P=1.0`, and `GATEWAY_GENERATION_TOP_K=-1` are forwarded
+on every MedMo request. Sealed generation provenance records the upstream
+finish reason and token usage when supplied, answer character/byte lengths and
+SHA-256, plus those sent decoding values; it never records answer text.
+
 Feed prepare2's external endpoint env file into compose interpolation with
 `--env-file <production-env> --env-file <prepare2-endpoints-env>`.
 Its `MEDMO_SERVER_URL` must equal the approved manifest's `modal_url` byte for
