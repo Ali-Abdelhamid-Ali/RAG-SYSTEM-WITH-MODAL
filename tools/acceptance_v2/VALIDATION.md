@@ -122,24 +122,55 @@ custom refusal requires `operations.post_negative_custom` and
 `operations.negative_custom`, with A's owner/channel and the newly posted source.
 The final question digest binds the signed evidence to the wire question.
 
-Grounded `student_a_view` now blocks on matching Vault ID, ready status, exact
-nonce in answer text, grounded mode, one or more sealed citations, valid S-label /
-nonempty dependency ID / closed attribution on every citation, and at least one
+Grounded `student_a_view` now blocks on matching Vault ID, ready status, exact or
+separator-normalized nonce in answer text, grounded mode, one or more sealed
+citations, valid S-label / nonempty dependency ID / closed attribution on every
+citation, and at least one
 returned label marker in the text. The authenticated Vault reader validates the
 citations against authorized job dependencies. Literal course/chapter/lesson IDs
 are no longer required in prose. `grounded.identity` is a non-blocking diagnostic
 of normalized name matches (case-insensitive, leading numeric prefixes removed,
-hyphens/underscores replaced by spaces). General mode checks are unchanged.
+hyphens/underscores replaced by spaces). General mode retains its warning,
+no-citations and no-source-identity checks, with the same nonce OR rule.
 
 All `require()` sites journal named boolean clauses as `assertion_detail` events
 and mirror them in optional report `assertion_details`; `$defs/check` and the
 26-core/30-detail counts remain unchanged. No nonce, answer, identity text or
 dependency ID is included in these diagnostics. `harness.py:make_context` now
-instructs grounded questions: `Copy the nonce EXACTLY as written: <nonce>. Cite
-the sources with their labels (for example, [S1]).` The existing final-wire
-question and full PromptManifest hashing paths are unchanged. The synthetic
+instructs grounded questions to cite source labels and ends with:
+
+```text
+Cite the sources with their labels (for example, [S1]).
+The verification code is on its own line in the source; repeat it exactly on its own line at the end of your answer:
+<nonce>
+```
+
+The existing final-wire question and full PromptManifest hashing paths are
+unchanged. The synthetic
 grounded view fixture now includes the sealed citation projection and marker;
 its manifest hashes are derived after expansion as before.
+
+Nonce robustness follow-up (2026-10-26): both nonces now use
+`UNI-xxxx-xxxx-xxxx`, with 12 lowercase hex characters from `secrets.token_hex(6)`
+(48 bits of entropy). `nonce_in_text` remains the primary exact-substring clause;
+`nonce_normalized_in_text` compares after lowercasing and removing whitespace,
+U+200B–U+200D/U+2060/U+FEFF, hyphens and underscores. The blocking condition is
+their OR in both modes; both actual booleans remain in `assertion_details`.
+No prefix/hex characters can be substituted, omitted or inserted. Default and
+configured question/full-manifest hash goldens in `fixtures/nonce_wire.json`
+pin the changed final wire text; dynamic replay digests continue to be derived
+after expansion. Production prompt templates in `contracts/` and `scr/` were
+read only: neither forbids verbatim copying or imposes a language constraint.
+The only brevity rule is “Keep the answer within 512 tokens.” The citation
+instruction requires supplied S-labels and does not restrict copying source data.
+
+Local nonce follow-up gates (shared Python 3.12):
+`python -m pytest test/tools/acceptance_v2 -q` — **766 passed**, including 31 new
+cases covering exact/normalized matches and character mismatches in both modes,
+six-byte entropy, and default/configured wire hash goldens.
+`ruff check tools/acceptance_v2` plus the changed tests — **zero findings**;
+`git diff --check` — **PASS**. Strict replays retain **26 core + 30 details**.
+No production, Press or Modal access was used.
 
 Local validation for this view-clause change (2026-10-26, shared Python 3.12):
 `python -m pytest test/tools/acceptance_v2 -q` — **735 passed**, including 36 new

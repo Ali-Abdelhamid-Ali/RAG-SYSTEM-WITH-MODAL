@@ -47,8 +47,9 @@ plan upgrade does not migrate answers.
    account/execution/network proof, native ciphertext/AAD/provenance, one receipt
    and card. Owner GET of the actual Raven Message must be a reference card;
    owner POST `view_answer` must return a matching Vault ID, ready status, the
-   exact fresh PDF nonce in answer text, `answer_mode="grounded"`, and at least
-   one sealed citation. Every citation needs an S-label, a nonempty dependency ID
+   fresh PDF nonce in answer text (exact or separator-normalized match),
+   `answer_mode="grounded"`, and at least one sealed citation. Every citation
+   needs an S-label, a nonempty dependency ID
    and attribution `model-asserted` or `evidence-derived`; at least one returned
    label must appear as a standalone marker in the text (for example `[S1]`).
    The Vault reader validates citations against this job's authorized dependencies.
@@ -148,14 +149,37 @@ win. Preparation-only metadata never activates an extra message or controller.
 Literal `${grounded_nonce}`, `${general_nonce}`, `${nonce}` and other context
 placeholders are supported, without code evaluation. For positive questions the
 runner appends a requirement to repeat that mode's fresh nonce. Grounded's
-instruction in `harness.py:make_context` is: `Copy the nonce EXACTLY as written:
-<nonce>. Cite the sources with their labels (for example, [S1]).` It also applies
-to the built-in grounded question. Grounded view checks use sealed citations
-and a label marker rather than literal course/chapter/lesson IDs. Every other
+instruction in `harness.py:make_context` ends every built-in or configured
+grounded question with:
+
+```text
+Cite the sources with their labels (for example, [S1]).
+The verification code is on its own line in the source; repeat it exactly on its own line at the end of your answer:
+<nonce>
+```
+
+Both grounded and general nonces use `UNI-xxxx-xxxx-xxxx`: 12 lowercase hex
+characters from six cryptographically random bytes (48 bits of entropy), grouped
+for easier verbatim copying by a real model. They are generated independently.
+Grounded view checks use sealed citations and a label marker rather than literal
+course/chapter/lesson IDs. Every other
 answer, manifest, fresh authorization, privacy and provenance assertion remains
 required. The custom text is retained, and its **final wire text** is hashed into the manifest.
 General's nonce remains absent from the PDF. Negative text is sent literally
 after placeholder expansion, without a positive-answer instruction.
+
+For both positive views, `nonce_in_text` is the primary exact-substring clause;
+`nonce_normalized_in_text` is a secondary substring comparison after lowercasing
+and removing whitespace, zero-width separators (U+200B–U+200D, U+2060, U+FEFF),
+hyphens and underscores. Normalization only ignores case/separators, never
+characters in the code: every prefix letter and hex digit must remain in order,
+with no substitutions, omissions or insertions. Other punctuation and Unicode
+lookalikes are preserved and therefore do not match. The blocking nonce condition
+is `nonce_in_text or nonce_normalized_in_text`; both booleans are journaled in
+`assertion_details`, including when exact matching fails but normalization passes.
+All other view clauses remain required. Synthetic replay manifests derive their
+hashes from the final question text; `fixtures/nonce_wire.json` pins default and
+configured question/full-manifest hashes for the new wording and nonce format.
 
 When `negative_custom` is present, add these two operations to the existing
 plan (other operations retain their current contracts):

@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 from dataclasses import replace
 
 import pytest
@@ -353,10 +354,10 @@ def test_pdf_has_valid_offsets_and_contains_fresh_phrase():
     from io import BytesIO
 
     from pypdf import PdfReader
-    raw = pdf_bytes("UNI_CANARY_test")
+    raw = pdf_bytes("UNI-abcd-0123-ef45")
     reader = PdfReader(BytesIO(raw), strict=True)
     assert len(reader.pages) == 1
-    assert "UNI_CANARY_test" in reader.pages[0].extract_text()
+    assert "UNI-abcd-0123-ef45" in reader.pages[0].extract_text()
 
 
 def test_cli_dry_run_never_opens_tokens_or_sockets(tmp_path, monkeypatch, capsys):
@@ -401,6 +402,10 @@ def test_fresh_nonce_and_run_id_for_each_execution(scenario):
     a, b = make_context(scenario["plan"]), make_context(copy.deepcopy(scenario["plan"]))
     assert a["run_id"] != b["run_id"] and a["nonce"] != b["nonce"]
     assert a["pdf_b64"] != b["pdf_b64"]
+    for context in (a, b):
+        assert context['nonce'] == context['grounded_nonce'] != context['general_nonce']
+        for key in ('grounded_nonce', 'general_nonce'):
+            assert re.fullmatch(r'UNI-(?:[0-9a-f]{4}-){2}[0-9a-f]{4}', context[key])
 
 
 @pytest.mark.parametrize("operation", ["native_chain", "canary_state", "revocation_state"])

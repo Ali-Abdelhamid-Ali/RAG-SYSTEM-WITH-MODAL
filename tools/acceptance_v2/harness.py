@@ -235,9 +235,11 @@ class Harness:
             self.journal.report["scenarios"] = {"negative_custom": len(custom)}
             self.journal.required_details += [f"negative_custom.{i}" for i in range(1, len(custom) + 1)]
 
-    def require(self, name, clauses, code="evidence_mismatch"):
+    def require(self, name, clauses, code="evidence_mismatch", *, any_of=()):
+        """Journal raw clauses; require all others and at least one alternative."""
         self.journal.assertion_detail(("general." if self.flow_mode == "general" else "") + name, clauses)
-        condition = all(bool(value) for value in clauses.values())
+        condition = (all(bool(value) for key, value in clauses.items() if key not in any_of)
+            and (not any_of or any(clauses[key] for key in any_of)))
         if self.flow_mode == "general":
             if not self.journal.detail("general." + name, bool(condition)):
                 raise Stop()
@@ -656,10 +658,10 @@ class Harness:
         answer = self.call("view_a")["message"]
         text = answer.get("answer", "")
         clauses = {"vault_id": answer.get("vault_id") == receipt["vault_id"], "status_ready": answer.get("status") == "ready",
-            "text_is_string": isinstance(text, str), "nonce_in_text": isinstance(text, str) and self.context["nonce"] in text}
+            "text_is_string": isinstance(text, str), "nonce_in_text": isinstance(text, str) and self.context["nonce"] in text,
+            "nonce_normalized_in_text": isinstance(text, str) and normalized_nonce(self.context["nonce"]) in normalized_nonce(text)}
         if mode == "general":
-            # Keep the existing general validator and its guard on answer text.
-            clauses["general_view"] = isinstance(text, str) and self.context["nonce"] in text and general_view(answer, self.context)
+            clauses["general_view"] = isinstance(text, str) and general_view(answer, self.context)
         else:
             citations = answer.get("citations") or []
             labels_valid = isinstance(citations, list) and all(isinstance(c, dict)
@@ -677,7 +679,7 @@ class Harness:
                 key.removesuffix("_id"): isinstance(text, str) and bool(normalized_identity(self.context[key]))
                     and normalized_identity(self.context[key]) in normalized_identity(text)
                 for key in ("course_id", "chapter_id", "lesson_id")})
-        self.require("student_a_view", clauses)
+        self.require("student_a_view", clauses, any_of=("nonce_in_text", "nonce_normalized_in_text"))
         self.context[mode + "_binding"] = binding
         self.context[mode + "_vault_id"] = receipt["vault_id"]
         self.context[mode + "_event_id"] = chain["outbox"]["event_id"]
@@ -1027,6 +1029,16 @@ def normalized_identity(value):
     return " ".join(re.sub(r"^\s*\d+\s*", "", value).split())
 
 
+def normalized_nonce(value):
+    """Ignore case and separators only; preserve every other character."""
+    return re.sub(r"[\s\u200b-\u200d\u2060\ufeff_-]", "", value.lower())
+
+
+def make_nonce():
+    value = secrets.token_hex(6)
+    return "UNI-" + "-".join(value[i:i + 4] for i in range(0, 12, 4))
+
+
 def make_context(plan):
     context = dict(plan["context"])
     context["run_id"] = context.get('run_id') or secrets.token_hex(16)
@@ -1036,15 +1048,16 @@ def make_context(plan):
     context["execution_start_ms"] = context["started_ms"] + 1
     context["execution_end_ms"] = context["started_ms"] + 2
     context["permit_deadline_ms"] = context["started_ms"] + 1000
-    context["nonce"] = "UNI_CANARY_" + secrets.token_hex(24)
+    context["nonce"] = make_nonce()
     context["grounded_nonce"] = context["nonce"]
-    context["general_nonce"] = "UNI_GENERAL_" + secrets.token_hex(24)
+    context["general_nonce"] = make_nonce()
     defaults = {
-        "grounded": "Cite the course, chapter and lesson for " + context["grounded_nonce"],
+        "grounded": "Cite the course, chapter and lesson named in the source.",
         "general": "Repeat " + context["general_nonce"] + " using general knowledge without citations.",
     }
-    grounded_instruction = ("Copy the nonce EXACTLY as written: " + context["grounded_nonce"]
-        + ". Cite the sources with their labels (for example, [S1]).")
+    grounded_instruction = ("Cite the sources with their labels (for example, [S1]).\n"
+        "The verification code is on its own line in the source; repeat it exactly on its own line at the end of your answer:\n"
+        + context["grounded_nonce"])
     defaults["grounded"] += "\n" + grounded_instruction
     for mode in ("grounded", "general"):
         configured = plan_questions(plan, mode)

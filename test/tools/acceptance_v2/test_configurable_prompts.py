@@ -134,7 +134,7 @@ def test_missing_custom_evidence_fails_and_planned_detail_is_not_executed(scenar
 def test_legacy_context_question_fields_are_preserved_and_bound(scenario, mode):
     scenario['plan']['context'][mode + '_question'] = 'Custom question ${nonce}'
     context = make_context(scenario['plan'])
-    assert context[mode + '_questions'][0].startswith('Custom question UNI_')
+    assert context[mode + '_questions'][0].startswith('Custom question UNI-')
     assert context['question_sha256'] == digest(context['grounded_question'])
     assert canonical(scenario['plan']) == canonical(json.loads(json.dumps(scenario['plan'])))
 

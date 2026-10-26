@@ -8,7 +8,7 @@ import pytest
 from jsonschema import Draft202012Validator, FormatChecker, ValidationError
 
 from test.tools.acceptance_v2.test_harness import assign, execute, failed, record
-from tools.acceptance_v2.harness import canonical, digest, make_context
+from tools.acceptance_v2.harness import canonical, digest, make_context, make_nonce
 from tools.acceptance_v2.run import FIXTURE
 
 
@@ -130,8 +130,9 @@ def test_grounded_instruction_is_explicit_and_final_wire_text_is_hashed(scenario
     before = canonical(scenario['plan'])
     report, transport, context = execute(scenario, tmp_path, strict=True)
     assert report['status'] == 'PASS'
-    expected = ('Copy the nonce EXACTLY as written: ' + context['grounded_nonce']
-        + '. Cite the sources with their labels (for example, [S1]).')
+    expected = ('Cite the sources with their labels (for example, [S1]).\n'
+        'The verification code is on its own line in the source; repeat it exactly on its own line at the end of your answer:\n'
+        + context['grounded_nonce'])
     question = context['grounded_question']
     assert question.endswith('\n' + expected)
     assert next(call for call in transport.calls if call['method'] == 'POST'
@@ -140,3 +141,67 @@ def test_grounded_instruction_is_explicit_and_final_wire_text_is_hashed(scenario
     # The existing final-wire digest path is also used for configured questions.
     fresh = make_context(scenario['plan'])
     assert fresh['question_sha256'] == digest(fresh['grounded_question'])
+
+
+def test_nonce_uses_six_random_bytes(monkeypatch):
+    requested = []
+
+    def token_hex(size):
+        requested.append(size)
+        return 'abcd0123ef45'
+
+    monkeypatch.setattr('tools.acceptance_v2.harness.secrets.token_hex', token_hex)
+    assert make_nonce() == 'UNI-abcd-0123-ef45'
+    assert requested == [6]
+
+
+@pytest.mark.parametrize('mode', ['grounded', 'general'])
+@pytest.mark.parametrize('render,exact,matched', [
+    pytest.param(lambda code: code, True, True, id='exact'),
+    pytest.param(lambda code: code.lower(), False, True, id='lowercase'),
+    pytest.param(lambda code: code.upper(), False, True, id='uppercase'),
+    pytest.param(lambda code: code.replace('-', ''), False, True, id='no-hyphens'),
+    pytest.param(lambda code: code.replace('-', '_'), False, True, id='underscores'),
+    pytest.param(lambda code: ' \t\r\n\u00a0'.join(code), False, True, id='whitespace'),
+    pytest.param(lambda code: '\u200b\u200c\u200d\u2060\ufeff'.join(code), False, True, id='zero-width'),
+    pytest.param(lambda code: ' _\n\u200b'.join(code.lower().replace('-', '')), False, True, id='mixed-separators'),
+    pytest.param(lambda code: code[:-1] + '9', False, False, id='changed-character'),
+    pytest.param(lambda code: code[:-1], False, False, id='missing-character'),
+    pytest.param(lambda code: code[:8] + 'x' + code[8:], False, False, id='inserted-character'),
+    pytest.param(lambda code: code.replace('UNI', 'UN1'), False, False, id='changed-prefix'),
+    pytest.param(lambda code: code.replace('-', ':'), False, False, id='other-punctuation'),
+    pytest.param(lambda code: code.replace('a', '\u0430'), False, False, id='homoglyph'),
+])
+def test_nonce_match_clauses_in_both_modes(scenario, tmp_path, monkeypatch, mode, render, exact, matched):
+    codes = {'grounded': 'UNI-abcd-0123-ef45', 'general': 'UNI-6789-abcd-ef01'}
+    nonces = iter(codes.values())
+    monkeypatch.setattr('tools.acceptance_v2.harness.make_nonce', lambda: next(nonces))
+    answer = next(row['body']['message'] for row in scenario['records']
+        if row.get('flow') == mode and row['request'] == scenario['plan']['operations']['view_a'])
+    answer['answer'] = ('Synthetic answer [S1]\n' if mode == 'grounded' else '') + render(codes[mode])
+    report, _, _ = execute(scenario, tmp_path, strict=matched)
+    name = ('general.' if mode == 'general' else '') + 'student_a_view'
+    observed = clauses(report, name)
+    assert observed['nonce_in_text'] is exact
+    assert observed['nonce_normalized_in_text'] is matched
+    assert report['status'] == ('PASS' if matched else 'FAIL')
+    assert next(row for row in report['assertions'] + report['details']
+        if row['assertion'] == name)['status'] == ('PASS' if matched else 'FAIL')
+    assert all(code not in json.dumps(report) for code in codes.values())
+
+
+@pytest.mark.parametrize('configured', [False, True])
+def test_nonce_wire_hash_goldens(scenario, tmp_path, monkeypatch, configured):
+    golden = json.loads(FIXTURE.with_name('nonce_wire.json').read_bytes())
+    nonces = iter(golden['nonces'])
+    monkeypatch.setattr('tools.acceptance_v2.harness.make_nonce', lambda: next(nonces))
+    if configured:
+        scenario['plan']['questions'] = golden['configured_questions']
+    report, _, context = execute(scenario, tmp_path, strict=True)
+    assert report['status'] == 'PASS'
+    observed = {}
+    for mode in ('grounded', 'general'):
+        observed[mode + '_question'] = context[mode + '_question']
+        observed[mode + '_question_sha256'] = digest(context[mode + '_question'])
+        observed[mode + '_manifest_sha256'] = context[mode + '_manifest_digest']
+    assert observed == golden['configured' if configured else 'default']
