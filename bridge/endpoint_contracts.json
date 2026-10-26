@@ -1,7 +1,20 @@
 {
   "profile": "assistant-v2/a0",
-  "endpoint_count": 7,
+  "endpoint_count": 8,
   "endpoints": [
+    {
+      "endpoint": "raven_chat_bridge.api_bootstrap.get_assistant_bootstrap",
+      "source": "raven_chat_bridge/api_bootstrap.py",
+      "input_signature": "",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Authenticated student via session cookie or Frappe user API key/secret; POST CSRF for cookie sessions as enforced by Frappe; current eligible Website student; generic denial for Guest/staff/system accounts; read-only, no bridge signed service authentication",
+      "output_contract": "No-store message: configured service_bot or null, four boolean flags, caller-only pilot.in_scope, question-card-v1, text/content reference fields, vault viewer method and assistant-bootstrap-v1; no other config",
+      "pilot": "Reports principal allowlist plus enrollment in an allowed pilot course; out-of-scope students receive false, never another user or course list"
+    },
     {
       "endpoint": "raven_chat_bridge.commissioning.linkage_status",
       "source": "raven_chat_bridge/commissioning.py",

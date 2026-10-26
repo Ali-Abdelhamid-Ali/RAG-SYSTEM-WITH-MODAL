@@ -78,6 +78,27 @@ New tests exercise a complete signed WP3-compatible scope/text/generation/result
 - **WP6** restore procedures: retain and replay the native fsync tombstone journal outside rollback before any restored reader/writer/coverage flag is enabled. Backend purge/drain acknowledgement remains backend-owned; local tombstones remain deleting, never falsely marked purged.
 - **WP10** acceptance: real MariaDB concurrent mutation/DocShare/export/socket isolation, Press queue/restart proof, hook/native latency budgets, parser worker resource containment and actual generation/Vault/revoke evidence remain live commissioning gates.
 
+## Mobile assistant bootstrap (assistant-bootstrap-v1)
+
+`POST /api/method/raven_chat_bridge.api_bootstrap.get_assistant_bootstrap`
+accepts the authenticated student via a session cookie or Frappe user API
+key/secret (`Authorization: token key:secret`). Frappe enforces POST CSRF for
+cookie sessions. Authorization relies on `frappe.session.user` and current
+student eligibility; Guest, staff and system accounts receive a generic 403.
+This endpoint does not use the bridge's signed service authentication facade.
+It is read-only and returns an actual JSON `message` with `Cache-Control: no-store`:
+`service_bot` is the configured Raven bot name (null when unset); `enabled`
+contains boolean `generation`, `general_answer`, `view`, `wake` from the shared
+closed-by-default configuration helper; `pilot.in_scope` requires the caller in
+`assistant_pilot_principals` and enrollment in an `assistant_pilot_courses` course.
+Out-of-scope students receive false. No principal/course lists or other config
+are returned. Fixed fields are `status_protocol: "question-card-v1"`,
+`reference_card_fields: ["text", "content"]`,
+`viewer_method: "raven_chat_bridge.vault.view_answer"`, and
+`contract_version: "assistant-bootstrap-v1"`. Mobile clients discover the bot
+from this response. The viewer remains a separate student-session POST with its
+own current authorization; bootstrap metadata grants no answer access.
+
 ## Configuration and assumptions
 
 Existing site flags from repo-round4 are read directly: assistant_profile=a0, raven_chat_bridge_enabled, raven_chat_bridge_queue=ai_chat, assistant_files_queue=assistant_files, raven_chat_service_url, signed/production auth mode+authority, outbound/library/response keyring paths, assistant_generation_enabled, assistant_library_push_enabled, assistant_view_enabled, configured student roles/Student requirement and the existing indexing principal.

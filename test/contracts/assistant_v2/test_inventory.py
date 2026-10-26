@@ -9,6 +9,15 @@ def test_all_baseline_routes_and_bridge_whitelists_have_explicit_dispositions():
     records = json.loads((ROOT / "contracts/assistant_v2/retired_routes.json").read_text())["exposures"]
     declared = {(r["source"],r["method"],r["route"]):r for r in records}
     assert len(declared) == len(records)
+    # New session discovery is classified in the bridge inventory; the frozen
+    # assistant-v2 baseline stays unchanged.
+    bootstrap = "raven_chat_bridge.api_bootstrap.get_assistant_bootstrap"
+    endpoints = json.loads((ROOT / "bridge/endpoint_contracts.json").read_text())["endpoints"]
+    session = next(row for row in endpoints if row["endpoint"] == bootstrap)
+    assert session["source"] == "raven_chat_bridge/api_bootstrap.py"
+    assert session["http_methods"] == ["POST"] and session["allow_guest"] is False
+    assert session["input_signature"] == ""
+    declared[("bridge/" + session["source"], "RPC", bootstrap)] = session
     for exposure in exposures():
         key = (exposure["source"],exposure["method"],exposure["route"])
         assert key in declared, f"Unclassified surface: {key}"

@@ -425,3 +425,7 @@ old DELETE approvals are never renewed. The existing 30-day journal sweep applie
 
 Validation is offline; Press must redeploy the app before live recovery. No live
 adoption, delete, restore or deployment was performed during implementation.
+
+## Mobile bootstrap — 2026-10-25
+
+Added the read-only `raven_chat_bridge.api_bootstrap.get_assistant_bootstrap` contract (`assistant-bootstrap-v1`) for configured bot discovery, feature flags and caller-only pilot scope. Student authentication supports a session cookie or Frappe user API key/secret; Frappe enforces POST CSRF for cookie sessions. Authorization uses the current session user and student eligibility, without the bridge's signed service facade. Press redeploy required: yes.

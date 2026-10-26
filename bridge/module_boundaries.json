@@ -12,6 +12,7 @@
     ],
     "native": [
       "api",
+      "api_bootstrap",
       "browser_auth",
       "browser_handoff",
       "browser_library",
@@ -67,6 +68,10 @@
   ],
   "allowed_internal_dependencies": {
     "api": [],
+    "api_bootstrap": [
+      "config",
+      "provisioning"
+    ],
     "browser_auth": [],
     "browser_handoff": [],
     "browser_library": [],

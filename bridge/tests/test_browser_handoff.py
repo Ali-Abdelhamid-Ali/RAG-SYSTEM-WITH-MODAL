@@ -10,7 +10,7 @@ from pathlib import Path
 def test_legacy_rpc_surface_is_absent():
     root = next(parent for parent in Path(__file__).resolve().parents if (parent / 'bridge/raven_chat_bridge').is_dir())
     package = root / 'bridge/raven_chat_bridge'
-    allowed = {'lms_entry.open_assistant', 'vault.view_answer', 'library_actions.library_tree',
+    allowed = {'api_bootstrap.get_assistant_bootstrap', 'lms_entry.open_assistant', 'vault.view_answer', 'library_actions.library_tree',
                'library_actions.save_library_selection', 'commissioning.linkage_status',
                'commissioning.acceptance_chain', 'commissioning.acceptance_revocation_state'}
     actual = set()
