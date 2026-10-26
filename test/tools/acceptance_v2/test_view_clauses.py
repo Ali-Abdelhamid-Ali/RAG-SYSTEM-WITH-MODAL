@@ -1,4 +1,4 @@
-"""Grounded view acceptance uses the nonce and sealed citations, never opaque IDs."""
+"""Grounded views require sealed citations and PDF tokens or the nonce."""
 from __future__ import annotations
 
 import copy
@@ -34,7 +34,9 @@ def test_grounded_view_passes_without_literal_ids(scenario, tmp_path, attributio
     answer['citations'][0]['attribution'] = attribution
     report, _, context = execute(scenario, tmp_path, strict=True)
     assert report['status'] == 'PASS'
-    assert all(clauses(report, 'student_a_view').values())
+    observed = dict(clauses(report, 'student_a_view'))
+    assert observed.pop('pdf_only_tokens_present') is False
+    assert all(observed.values())
     assert clauses(report, 'grounded.identity') == {'course': False, 'chapter': False, 'lesson': False}
     assert all(context[key] not in answer['answer'] for key in ('course_id', 'chapter_id', 'lesson_id'))
     assert (report['passed'], report['failed'], report['detail_counts']) == (26, 0, {'passed': 30, 'failed': 0})
@@ -86,6 +88,56 @@ def test_identity_is_normalized_and_nonblocking(scenario, tmp_path):
     assert clauses(report, 'grounded.identity') == {'course': True, 'chapter': True, 'lesson': False}
 
 
+@pytest.mark.parametrize('text,passed', [
+    ('different-course 7921 [S1]', True),
+    ('different-course 7932 [S1]', True),
+    ('7921 7932 [S1]', True),
+    ('DIFFERENT-COURSE\n7921\t7932 [S1]', True),
+    ('Different Course Chapter Lesson [S1]', False),
+    ('different course 7921 [S1]', False),
+    ('different_course 7921 [S1]', False),
+    ('different-course [S1]', False),
+    ('7921 [S1]', False),
+    ('different-course 79210 17932 [S1]', False),
+    ('unrelated [S1]', False),
+])
+def test_pdf_tokens_without_nonce(scenario, tmp_path, text, passed):
+    # Different identifiers prove derivation from context rather than live labels.
+    scenario['plan']['context'].update(course_id='different-course', chapter_id='7921 Different Chapter',
+        lesson_id='7932 Different Lesson')
+    grounded_answer(scenario)['answer'] = text
+    report, _, _ = execute(scenario, tmp_path, strict=passed)
+    observed = clauses(report, 'student_a_view')
+    assert observed['nonce_in_text'] is observed['nonce_normalized_in_text'] is False
+    assert observed['pdf_only_tokens_present'] is passed
+    assert report['status'] == ('PASS' if passed else 'FAIL')
+
+
+@pytest.mark.parametrize('change', ['empty', 'bad-label', 'bad-dependency', 'bad-attribution', 'missing-marker'])
+def test_pdf_tokens_cannot_bypass_citation_checks(scenario, tmp_path, change):
+    scenario['plan']['context'].update(course_id='different-course', chapter_id='7921 Different Chapter',
+        lesson_id='7932 Different Lesson')
+    answer = grounded_answer(scenario)
+    answer['answer'] = 'different-course 7921 7932 [S1]'
+    if change == 'empty': answer['citations'] = []
+    elif change == 'bad-label': answer['citations'][0]['label'] = 'invalid'
+    elif change == 'bad-dependency': answer['citations'][0]['dependency_id'] = ''
+    elif change == 'bad-attribution': answer['citations'][0]['attribution'] = 'invalid'
+    else: answer['answer'] = 'different-course 7921 7932'
+    report, _, _ = execute(scenario, tmp_path)
+    assert clauses(report, 'student_a_view')['pdf_only_tokens_present'] is True
+    assert failed(report, 'student_a_view')
+
+
+@pytest.mark.parametrize('chapter,lesson', [('No prefix', 'No prefix'), ('7921 Chapter', '7921 Lesson')])
+def test_absent_or_duplicate_numeric_prefixes_do_not_count_twice(scenario, tmp_path, chapter, lesson):
+    scenario['plan']['context'].update(course_id='different-course', chapter_id=chapter, lesson_id=lesson)
+    grounded_answer(scenario)['answer'] = '7921 [S1]'
+    report, _, _ = execute(scenario, tmp_path)
+    assert clauses(report, 'student_a_view')['pdf_only_tokens_present'] is False
+    assert failed(report, 'student_a_view')
+
+
 @pytest.mark.parametrize('path,value,clause', [
     ('gateway.processor', 'foreign-processor', 'processor'),
     ('control.payload_digest', '0' * 64, 'control_digest'),
@@ -130,11 +182,15 @@ def test_grounded_instruction_is_explicit_and_final_wire_text_is_hashed(scenario
     before = canonical(scenario['plan'])
     report, transport, context = execute(scenario, tmp_path, strict=True)
     assert report['status'] == 'PASS'
-    expected = ('Cite the sources with their labels (for example, [S1]).\n'
-        'The verification code is on its own line in the source; repeat it exactly on its own line at the end of your answer:\n'
-        + context['grounded_nonce'])
+    expected = ('What is the verification code printed in the Assistant Canary PDF? '
+        'Also name the course, chapter and lesson it lists, and say which chapter contains the lesson. '
+        'Write the code exactly as printed, on its own line.')
     question = context['grounded_question']
-    assert question.endswith('\n' + expected)
+    assert question.startswith(expected + '\n')
+    assert question.endswith('\nCite the sources with their labels (for example, [S1]).')
+    assert context['grounded_nonce'] not in question
+    if configured:
+        assert question.splitlines()[1] == scenario['plan']['questions']['grounded'][0]
     assert next(call for call in transport.calls if call['method'] == 'POST'
         and call['path'] == '/api/resource/Raven%20Message')['data']['text'] == question
     assert before == canonical(scenario['plan'])

@@ -110,6 +110,8 @@ def live_harness(replies):
     context = {**CONTEXT, 'started_ms': 1, 'negative_custom_questions': [], 'owner_a': 'owner-a', 'channel_a': 'channel-a'}
     instance = Harness({'owner_approval_sha256': 'f' * 64, 'operations': {}}, Wire(), SimpleNamespace(report={'mode': 'live'}),
         context, manifest_path=None, timeout=1, sleep=lambda _: None)
+    instance.journal.probe_detail = lambda *_a, **_k: None
+    instance.journal.ids = lambda *_a, **_k: None
     instance.delete_ready = True
     return instance
 
@@ -155,3 +157,62 @@ def test_harness_rejects_missing_feature_before_touching_valid_live_plan(tmp_pat
     report, wire, _ = execute(scenario, tmp_path)
     assert report['status'] == 'FAIL' and failed(report, 'evidence_hooks')
     assert not any(request['method'] != 'GET' for request in wire.attempts)
+
+
+def completion(start):
+    now = time.time_ns() // 1_000_000
+    return {**start, 'run_id': CONTEXT['run_id'], 'state': 'purged', 'tombstone_id': 't1', 'writer_receipt_id': 'w1',
+        'native_absent': True, 'writer_fenced': True, 'producers_drained': True, 'readback_verified': True,
+        'vector_count': 0, 'text_count': 0, 'vault_count': 0,
+        'deleted_at_ms': now - 100, 'writer_cleanup_at_ms': now - 50, 'native_cleanup_at_ms': now}
+
+
+def private_journal(tmp_path):
+    return Journal(tmp_path / 'run', mode='live', run_id=CONTEXT['run_id'], site=CONTEXT['site'],
+        commit=CONTEXT['release_commit'], manifest_sha256='d' * 64, plan_sha256='e' * 64)
+
+
+def test_failed_assertion_still_verifies_cleanup_with_fresh_deadline_and_then_restores(tmp_path):
+    start = intent()
+    done = completion(start)
+    instance = live_harness([Reply(200, start), Reply(202, {'message': 'ok'}), Reply(202, {}), Reply(200, done), Reply(200, {})])
+    instance.journal = private_journal(tmp_path)
+    instance.context.update(file_id='temporary', resource={'synthetic': True})
+    restore = {'target': 'admin', 'method': 'PUT', 'path': '/api/resource/File/original'}
+    instance.plan['cleanup'] = [
+        {'request': {'target': 'admin', 'method': 'DELETE', 'path': '/api/resource/File/temporary'}, 'delete_evidence': proof()},
+        {'request': restore}]
+    elapsed = [0]
+    instance.clock = lambda: elapsed[0]
+    instance.sleep = lambda seconds: elapsed.__setitem__(0, elapsed[0] + seconds)
+    instance.interval = 0.25
+    def failed_flow():
+        elapsed[0] = 1000  # Flow has already used far more than timeout=1.
+        instance.require('student_a_view', {'synthetic_failure': False})
+    instance.preflight = failed_flow
+    instance.touched = True
+    instance.transport.finish = lambda: None
+    report = instance.run()
+    assert failed(report, 'student_a_view') and not failed(report, 'tombstone_purge')
+    assert instance.cleanup_verified and elapsed[0] == 1000.25
+    assert [r['method'] for r in instance.transport.calls] == ['GET', 'DELETE', 'GET', 'GET', 'PUT']
+    assert any(row['assertion'] == 'tombstone_purge' and row['http_status'] == 200
+        and row['cause']['code'] == 'verified' for row in report['probe_details'])
+    assert any(group.startswith('delete_completion.') for group in report['identifiers'])
+    raw = (tmp_path / 'run' / 'evidence-journal.jsonl').read_text()
+    assert all(value not in raw for value in ('temporary', 'original', 'owner-a', 'native_cleanup_at_ms'))
+
+
+@pytest.mark.parametrize('status', [401, 403, 404, 409, 429, 500, 503])
+def test_cleanup_http_rejection_is_journaled_without_response_body(tmp_path, status):
+    instance = live_harness([Reply(200, intent()), Reply(status, {'private': 'remote-sensitive-body'})])
+    instance.journal = private_journal(tmp_path)
+    instance.plan['cleanup'] = [{'request': {'target': 'admin', 'method': 'DELETE', 'path': '/api/resource/File/temporary'},
+        'delete_evidence': proof()}]
+    with pytest.raises(Refused, match='cleanup_actions_unverified'):
+        instance.cleanup()
+    report = instance.journal.finish()
+    assert any(row['http_status'] == status and row['cause']['code'] == 'canary_action_failed' for row in report['probe_details'])
+    assert len(instance.transport.calls) == 2  # No blind DELETE retry or completion claim.
+    assert not instance.delete_completions and not instance.cleanup_verified
+    assert 'remote-sensitive-body' not in (tmp_path / 'run' / 'evidence-journal.jsonl').read_text()

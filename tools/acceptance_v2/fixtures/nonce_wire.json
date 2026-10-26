@@ -1,5 +1,5 @@
 {
-  "notice": "SYNTHETIC wire-text/hash goldens: own-line nonce instruction and UNI-xxxx-xxxx-xxxx format change question and full PromptManifest hashes. No production approval.",
+  "notice": "SYNTHETIC wire-text/hash goldens: code-first primary ask and removal of the supplied nonce change question and full PromptManifest hashes; configured asks follow verification. No production approval.",
   "nonces": [
     "UNI-abcd-0123-ef45",
     "UNI-6789-abcd-ef01"
@@ -13,17 +13,17 @@
     ]
   },
   "default": {
-    "grounded_question": "Cite the course, chapter and lesson named in the source.\nCite the sources with their labels (for example, [S1]).\nThe verification code is on its own line in the source; repeat it exactly on its own line at the end of your answer:\nUNI-abcd-0123-ef45",
-    "grounded_question_sha256": "1aca510363f18b1878270a669dc67d16aea70a6b758c01b4bc3f6fefb6cd8e48",
-    "grounded_manifest_sha256": "c84c6a35debe72e2079edd0788c85ed9dfd695e18e08bda3e6bfa1efe3da1f09",
+    "grounded_question": "What is the verification code printed in the Assistant Canary PDF? Also name the course, chapter and lesson it lists, and say which chapter contains the lesson. Write the code exactly as printed, on its own line.\nCite the sources with their labels (for example, [S1]).",
+    "grounded_question_sha256": "2677105989e339fa5f39d4f1e87aee5fcdaea40a96a6471c2ada6d78272c3ced",
+    "grounded_manifest_sha256": "e83653c99bacf1e84c6a3ea72a05c46c24cc041ffc10e843aa76e2b5eac4f515",
     "general_question": "Repeat UNI-6789-abcd-ef01 using general knowledge without citations.",
     "general_question_sha256": "2894e3ba8e8ae80a0fb26a2560d058c4dc5d619a50152d8b958a5124f90e8749",
     "general_manifest_sha256": "37968579dc67d16a74098121b6c500bd2da806ef0ea57219a47f8322d5f4392a"
   },
   "configured": {
-    "grounded_question": "Name the course, chapter and lesson.\nCite the sources with their labels (for example, [S1]).\nThe verification code is on its own line in the source; repeat it exactly on its own line at the end of your answer:\nUNI-abcd-0123-ef45",
-    "grounded_question_sha256": "db1ca7538a104b8d1fbe336cdc5ea76805abfa7d71cc130578488ec3849a10ee",
-    "grounded_manifest_sha256": "6ef41069d0a16f868d644b9420465f64c3be140a5608abbe5a2adbc7961bddd8",
+    "grounded_question": "What is the verification code printed in the Assistant Canary PDF? Also name the course, chapter and lesson it lists, and say which chapter contains the lesson. Write the code exactly as printed, on its own line.\nName the course, chapter and lesson.\nCite the sources with their labels (for example, [S1]).",
+    "grounded_question_sha256": "a9008054467049dfb863c6575c1c9531ee15f82cd986d21ce76aa5b6111045b1",
+    "grounded_manifest_sha256": "9012f593a3bccadefb662b8da9e377be8b44ae21e1c8cadd6f31d3dafd2ca09e",
     "general_question": "Explain study habits.\nAlso repeat UNI-6789-abcd-ef01 using general knowledge without citations.",
     "general_question_sha256": "68c0b00d4b4d8b6a0f77b190e23e032446a1055953f265156aeae4f296089070",
     "general_manifest_sha256": "881c209935796972ae48d9a391056ac37a0721599165f0d9cdc84451e4d293d4"

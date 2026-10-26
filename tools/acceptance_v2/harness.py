@@ -235,10 +235,10 @@ class Harness:
             self.journal.report["scenarios"] = {"negative_custom": len(custom)}
             self.journal.required_details += [f"negative_custom.{i}" for i in range(1, len(custom) + 1)]
 
-    def require(self, name, clauses, code="evidence_mismatch", *, any_of=()):
-        """Journal raw clauses; require all others and at least one alternative."""
+    def require(self, name, clauses, code="evidence_mismatch", *, any_of=(), informational=()):
+        """Journal all clauses; require blocking clauses and an alternative."""
         self.journal.assertion_detail(("general." if self.flow_mode == "general" else "") + name, clauses)
-        condition = (all(bool(value) for key, value in clauses.items() if key not in any_of)
+        condition = (all(bool(value) for key, value in clauses.items() if key not in (*any_of, *informational))
             and (not any_of or any(clauses[key] for key in any_of)))
         if self.flow_mode == "general":
             if not self.journal.detail("general." + name, bool(condition)):
@@ -387,6 +387,11 @@ class Harness:
                 if not valid:
                     raise Refused("delete_evidence_mismatch")
                 self.delete_completions[canonical(expected)] = data
+                if self.live_delete():
+                    # Persist completion metadata only, never native bodies or names.
+                    self.journal.probe_detail('tombstone_purge', http_status=reply.status, passed=True)
+                    self.journal.ids('delete_completion.' + digest(canonical(expected)), {
+                        key: data[key] for key in ('intent_id', 'tombstone_id', 'writer_receipt_id')})
                 return data
             if reply.status != 202:
                 raise Refused("delete_evidence_unavailable")
@@ -424,7 +429,7 @@ class Harness:
                 reply = self.transport.send(request, self.context)
                 accepted = (200, 202, 204) if request["method"] == "DELETE" else (200, 201)
                 if reply.status not in accepted:
-                    raise Refused("canary_action_failed")
+                    raise Refused("canary_action_failed", http_status=reply.status)
                 self.capture(spec, reply.body)
                 if self.live_delete() and request['method'] == 'POST' and spec.get('cleanup_intent'):
                     self.wait_intent(spec['cleanup_intent'])
@@ -679,7 +684,10 @@ class Harness:
                 key.removesuffix("_id"): isinstance(text, str) and bool(normalized_identity(self.context[key]))
                     and normalized_identity(self.context[key]) in normalized_identity(text)
                 for key in ("course_id", "chapter_id", "lesson_id")})
-        self.require("student_a_view", clauses, any_of=("nonce_in_text", "nonce_normalized_in_text"))
+            clauses['pdf_only_tokens_present'] = isinstance(text, str) and pdf_only_tokens_present(text, self.context)
+        # Exact nonce is diagnostic; normalized matching includes exact matches.
+        alternatives = ("nonce_normalized_in_text", "pdf_only_tokens_present") if mode == 'grounded' else ("nonce_normalized_in_text",)
+        self.require("student_a_view", clauses, any_of=alternatives, informational=("nonce_in_text",))
         self.context[mode + "_binding"] = binding
         self.context[mode + "_vault_id"] = receipt["vault_id"]
         self.context[mode + "_event_id"] = chain["outbox"]["event_id"]
@@ -1034,6 +1042,25 @@ def normalized_nonce(value):
     return re.sub(r"[\s\u200b-\u200d\u2060\ufeff_-]", "", value.lower())
 
 
+def pdf_only_tokens_present(text, context):
+    """Require two distinct PDF identifiers, preserving the course's spelling.
+
+    Name normalization drops numeric prefixes and conflates spaces/hyphens;
+    neither is suitable for proving that an answer used the PDF.
+    """
+    def normalize(value):
+        return " ".join(re.sub(r"[\u200b-\u200d\u2060\ufeff]", "", value.casefold()).split())
+
+    tokens = {normalize(context['course_id'])}
+    for key in ('chapter_id', 'lesson_id'):
+        prefix = re.match(r"\s*([0-9]+)", context[key])
+        if prefix:
+            tokens.add(prefix[1])
+    tokens.discard('')
+    normalized = normalize(text)
+    return sum(re.search(r"(?<!\w)" + re.escape(token) + r"(?!\w)", normalized) is not None for token in tokens) >= 2
+
+
 def make_nonce():
     value = secrets.token_hex(6)
     return "UNI-" + "-".join(value[i:i + 4] for i in range(0, 12, 4))
@@ -1051,22 +1078,22 @@ def make_context(plan):
     context["nonce"] = make_nonce()
     context["grounded_nonce"] = context["nonce"]
     context["general_nonce"] = make_nonce()
+    grounded_instruction = ("What is the verification code printed in the Assistant Canary PDF? "
+        "Also name the course, chapter and lesson it lists, and say which chapter contains the lesson. "
+        "Write the code exactly as printed, on its own line.")
+    citation_instruction = "Cite the sources with their labels (for example, [S1])."
     defaults = {
-        "grounded": "Cite the course, chapter and lesson named in the source.",
+        "grounded": grounded_instruction + "\n" + citation_instruction,
         "general": "Repeat " + context["general_nonce"] + " using general knowledge without citations.",
     }
-    grounded_instruction = ("Cite the sources with their labels (for example, [S1]).\n"
-        "The verification code is on its own line in the source; repeat it exactly on its own line at the end of your answer:\n"
-        + context["grounded_nonce"])
-    defaults["grounded"] += "\n" + grounded_instruction
     for mode in ("grounded", "general"):
         configured = plan_questions(plan, mode)
         questions = []
         for template in configured:
             question = expand(template, {**context, "nonce": context[mode + "_nonce"]})
-            # Custom prompts keep the same nonce/label answer checks as defaults.
+            # Keep verification first, including when a plan configures more asks.
             if mode == "grounded":
-                question += "\n" + grounded_instruction
+                question = grounded_instruction + "\n" + question + "\n" + citation_instruction
             else:
                 question += "\nAlso repeat " + context["general_nonce"] + " using general knowledge without citations."
             questions.append(question)

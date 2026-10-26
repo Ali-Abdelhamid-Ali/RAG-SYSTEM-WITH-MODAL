@@ -64,7 +64,7 @@ def test_all_configured_prompt_lists_are_posted_for_the_right_student(scenario, 
     report, transport, context = execute(scenario, tmp_path, strict=True)
     assert report['status'] == 'PASS'
     posts = [r for r in transport.calls if r['method'] == 'POST' and r['path'] == '/api/resource/Raven%20Message']
-    assert posts[0]['data']['text'].startswith(scenario['plan']['questions']['grounded'][0])
+    assert posts[0]['data']['text'].splitlines()[1] == scenario['plan']['questions']['grounded'][0]
     assert posts[1]['data']['text'].startswith(scenario['plan']['questions']['general'][0])
     assert posts[2]['target'] == 'student_b' and posts[2]['data']['text'] == scenario['plan']['questions']['negative'][0]
     assert posts[3]['target'] == 'student_a' and posts[3]['data']['text'] == scenario['plan']['questions']['negative_custom'][0]
@@ -134,7 +134,7 @@ def test_missing_custom_evidence_fails_and_planned_detail_is_not_executed(scenar
 def test_legacy_context_question_fields_are_preserved_and_bound(scenario, mode):
     scenario['plan']['context'][mode + '_question'] = 'Custom question ${nonce}'
     context = make_context(scenario['plan'])
-    assert context[mode + '_questions'][0].startswith('Custom question UNI-')
+    assert any(line.startswith('Custom question UNI-') for line in context[mode + '_questions'][0].splitlines())
     assert context['question_sha256'] == digest(context['grounded_question'])
     assert canonical(scenario['plan']) == canonical(json.loads(json.dumps(scenario['plan'])))
 
@@ -189,7 +189,7 @@ def test_multiple_positive_and_b_negative_questions_all_execute(scenario, tmp_pa
     report, transport, _ = execute(scenario, tmp_path, strict=True)
     assert report['status'] == 'PASS'
     posts = [r for r in transport.calls if r['method'] == 'POST' and r['path'] == '/api/resource/Raven%20Message']
-    assert [r['data']['text'].splitlines()[0] for r in posts[:6]] == sum(plan['questions'].values(), [])
+    assert [r['data']['text'].splitlines()[1 if i < 2 else 0] for i, r in enumerate(posts[:6])] == sum(plan['questions'].values(), [])
     assert all(r['target'] == 'student_b' for r in posts[4:6])
     schema().validate(report)
 
@@ -198,7 +198,7 @@ def test_oldest_question_alias_and_plural_context_lists(scenario):
     scenario['plan']['context'].update(question='Old grounded question.',
         general_questions=['General one.', 'General two.'], negative_questions=['B one.', 'B two.'])
     context = make_context(scenario['plan'])
-    assert context['grounded_question'].startswith('Old grounded question.')
+    assert context['grounded_question'].splitlines()[1] == 'Old grounded question.'
     assert len(context['general_questions']) == len(context['negative_questions']) == 2
 
 
