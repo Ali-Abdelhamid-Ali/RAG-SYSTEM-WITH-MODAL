@@ -1,6 +1,7 @@
 """Grounded views require sealed citations and PDF tokens or the nonce."""
 from __future__ import annotations
 
+import base64
 import copy
 import json
 
@@ -37,6 +38,7 @@ def test_grounded_view_passes_without_literal_ids(scenario, tmp_path, attributio
     observed = dict(clauses(report, 'student_a_view'))
     assert observed.pop('pdf_only_tokens_present') is False
     assert all(observed.values())
+    assert clauses(report, 'authorised_retrieval')['evidence_retrieved'] is True
     assert clauses(report, 'grounded.identity') == {'course': False, 'chapter': False, 'lesson': False}
     assert all(context[key] not in answer['answer'] for key in ('course_id', 'chapter_id', 'lesson_id'))
     assert (report['passed'], report['failed'], report['detail_counts']) == (26, 0, {'passed': 30, 'failed': 0})
@@ -148,6 +150,10 @@ def test_other_require_sites_report_named_failures(scenario, tmp_path, path, val
     report, _, _ = execute(scenario, tmp_path)
     assert report['status'] == 'FAIL'
     assert any(row['clauses'].get(clause) is False for row in report['assertion_details'])
+    if clause == 'dependencies_present':
+        assert clauses(report, 'authorised_retrieval')['evidence_retrieved'] is False
+        events = [json.loads(line) for line in (tmp_path / 'run' / 'evidence-journal.jsonl').read_text().splitlines()]
+        assert [e for e in events if e.get('type') == 'assertion_detail'] == report['assertion_details']
 
 
 def test_revocation_barrier_reports_the_failed_hold(scenario, tmp_path):
@@ -182,13 +188,18 @@ def test_grounded_instruction_is_explicit_and_final_wire_text_is_hashed(scenario
     before = canonical(scenario['plan'])
     report, transport, context = execute(scenario, tmp_path, strict=True)
     assert report['status'] == 'PASS'
-    expected = ('What is the verification code printed in the Assistant Canary PDF? '
-        'Also name the course, chapter and lesson it lists, and say which chapter contains the lesson. '
-        'Write the code exactly as printed, on its own line.')
+    expected = ('What course, chapter and lesson are named in the Assistant Canary PDF? '
+        'Which chapter contains the Assistant Canary Lesson? '
+        'Also copy the verification code printed in that PDF exactly as written, on its own line.')
     question = context['grounded_question']
     assert question.startswith(expected + '\n')
     assert question.endswith('\nCite the sources with their labels (for example, [S1]).')
     assert context['grounded_nonce'] not in question
+    pdf = base64.b64decode(context['pdf_b64'])
+    assert b'(Verification code: ' + context['grounded_nonce'].encode() + b') Tj' in pdf
+    for label, key in (('Course', 'course_id'), ('Chapter', 'chapter_id'), ('Lesson', 'lesson_id')):
+        assert f'({label}: {context[key]}) Tj'.encode() in pdf
+    assert context['general_nonce'].encode() not in pdf
     if configured:
         assert question.splitlines()[1] == scenario['plan']['questions']['grounded'][0]
     assert next(call for call in transport.calls if call['method'] == 'POST'
