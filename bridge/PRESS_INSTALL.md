@@ -4,7 +4,7 @@
 
 توجد wheel الرسمية `vendor/raven_service_auth-0.1.2-py3-none-any.whl` بالبصمة SHA256 `0f39184cfbeee3c60f23083c7327221f2a44841690a15ec1a695352ad65e72d9`. يستخدم root metadata رابط file في مسار Bench أعلاه عمدًا؛ resolver install من مسار آخر غير مدعوم حاليًا. اختبار `--no-deps` يفحص packing فقط، ولا يثبت تثبيت Press. لا fallback إلى PyPI ولا تغيير لإصدارات Frappe القائمة.
 
-يشمل root package ملفات hooks.py وmodules.txt وpatches.txt وraven_chat_bridge/__init__.py وpublic/js/browser_auth.js كملفات مادية. يشحن sdist أيضًا vendor والوثائق والعقود. يجب أن يحمل wheel وحده modules وpatches وJS؛ يفحص محتواه بعد البناء، لا شجرة Git فقط. ملف `deploy/ai_chat_worker.conf` نموذج خاص بالطابور ai_chat والمسار المقصود؛ وجوده لا يفعل worker تلقائيًا في Press.
+**تنبيه (2026-10-29):** أُزيل `raven_chat_bridge/` من جذر المستودع، لذلك لا يجد Press التطبيق في الجذر حاليًا، وطريقة التركيب لم تُحسم بعد. الحزمة نفسها تحت `bridge/raven_chat_bridge` وتشمل hooks.py وmodules.txt وpatches.txt و__init__.py وpublic/js/browser_auth.js كملفات مادية. يشحن sdist أيضًا vendor والوثائق والعقود. يجب أن يحمل wheel وحده modules وpatches وJS؛ يفحص محتواه بعد البناء، لا شجرة Git فقط. ملف `deploy/ai_chat_worker.conf` نموذج خاص بالطابور ai_chat والمسار المقصود؛ وجوده لا يفعل worker تلقائيًا في Press.
 
 يلزم rehearsal فعلي لـPress وDocker باستخدام إصدارات Bench وFrappe وRaven وLMS وPython المراجعة، وcheckout صحيح قبل pip، ثم dependency graph قبل وبعد وpip check. تثبيت التطبيق وmigrate يحتاجان نافذة G2 وrollback؛ لا ينفذان من portable tests. قبول صورة المحاكي الخارجية لا يثبت صورة Bench.
 

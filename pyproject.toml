@@ -16,7 +16,9 @@ description = "Scoped Frappe/Raven bridge for the standalone MedMo chat service"
 # image; the hard `>=3.12,<3.13` bound lives in `scr/pyproject.toml`, which
 # nothing installs.
 requires-python = ">=3.12"
-# Press builds this monorepo at /home/frappe/frappe-bench/apps/raven_chat_bridge.
+# The package source is bridge/ (no repo-root copy since 2026-10-29); how Press
+# installs it is undecided. The file URL below assumes the bench path
+# /home/frappe/frappe-bench/apps/raven_chat_bridge.
 # The local-file dependency is intentionally limited to that deployment layout;
 # isolated bootstrap continues to install the nested app and scr/shared separately.
 dependencies = [
