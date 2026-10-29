@@ -1,0 +1,282 @@
+"""The ``eye_college.api.assistant.ask`` wire contract, reproduced exactly (WS3).
+
+The mobile app talks to ``eye_college`` today; WS3 serves the same contract
+from this API so the app changes only its base URL.  Everything here is pure:
+the request model, the status vocabulary and the one typed table that maps
+our job state and ``AnswerOutcome`` onto it, the success envelope, the turn
+payload and the Frappe-shaped error body.  No I/O, no settings.
+
+Success (HTTP 200)::
+
+    {"message": {"data": {...turn...}, "meta": {"server_time": "<ISO-8601 with offset>"}}}
+
+Errors (no envelope, like Frappe)::
+
+    {"exc_type": "<Type>", "_server_messages": "[\\"{\\\\\\"message\\\\\\": \\\\\\"...\\\\\\"}\\"]"}
+
+with 401 ``AuthenticationError``, 403 ``PermissionError``, 404
+``DoesNotExistError``, 417 ``ValidationError`` (an invalid body is 417, not
+422), 429 ``TooManyRequestsError``; and, for this API's own transient
+refusals (identity source or queue unavailable, service not configured),
+503 ``ServiceUnavailableError`` with ``Retry-After``.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import UTC, datetime, tzinfo
+from typing import Any, Literal, get_args
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
+
+from scr.DB.validation import AnswerOutcome, RagChatJobState
+from scr.shared.lms_access import native_lms_name
+
+__all__ = [
+    "AssistantAskRequest",
+    "CITATION_TYPE",
+    "ERROR_TYPES",
+    "MAX_QUESTION_CHARS",
+    "MobileCitation",
+    "MobileMode",
+    "MobileStatus",
+    "MOBILE_STATUSES",
+    "STATUS_MESSAGES",
+    "TERMINAL_JOB_STATES",
+    "TurnView",
+    "envelope",
+    "frappe_error_body",
+    "iso_with_offset",
+    "status_for_job",
+    "turn_payload",
+]
+
+MAX_QUESTION_CHARS = 4_000
+CITATION_TYPE = "published_course_lesson"
+
+MobileMode = Literal["answer", "sources"]
+#: ``eye_college``'s status vocabulary, exactly.
+MobileStatus = Literal[
+    "answered",
+    "answer_partial",
+    "no_sources",
+    "search_incomplete",
+    "no_answer",
+    "provider_unavailable",
+    "provider_invalid",
+    "privacy_blocked",
+    "invalid_request",
+    "request_in_progress",
+    "retention_unconfigured",
+]
+MOBILE_STATUSES: frozenset[str] = frozenset(get_args(MobileStatus))
+
+#: The one fixed, student-facing line per status (``data.message``).
+STATUS_MESSAGES: dict[str, str] = {
+    "answered": "تمت الإجابة من مصادر المقرر.",
+    "answer_partial": "الإجابة جزئية.",
+    "no_sources": "لم أجد في مصادر المقرر ما يجيب عن السؤال.",
+    "search_incomplete": "تعذّر البحث في مصادر المقرر الآن. حاول مرة أخرى.",
+    "no_answer": "تعذّر الوصول إلى إجابة لهذا السؤال.",
+    "provider_unavailable": "المساعد غير متاح الآن. حاول بعد قليل.",
+    "provider_invalid": "تعذّر إنشاء إجابة صالحة. حاول مرة أخرى.",
+    "privacy_blocked": "لا يمكن معالجة هذا الطلب.",
+    "invalid_request": "هذا الطلب غير مدعوم.",
+    "request_in_progress": "جارٍ تجهيز الإجابة. تابع الطلب بنفس request_id.",
+    "retention_unconfigured": "سجل المحادثات غير مُعد.",
+}
+assert set(STATUS_MESSAGES) == MOBILE_STATUSES
+
+#: HTTP status -> Frappe ``exc_type``.
+ERROR_TYPES: dict[int, str] = {
+    401: "AuthenticationError",
+    403: "PermissionError",
+    404: "DoesNotExistError",
+    417: "ValidationError",
+    429: "TooManyRequestsError",
+    503: "ServiceUnavailableError",
+}
+
+#: Job states after which a turn no longer changes.
+TERMINAL_JOB_STATES: frozenset[str] = frozenset({"delivered", "failed"})
+assert TERMINAL_JOB_STATES <= frozenset(get_args(RagChatJobState))
+
+# -- the one mapping table ---------------------------------------------------
+
+#: A delivered answer's ``AnswerOutcome`` -> status.  ``outside_sources`` is an
+#: answer the delivered text cites nothing for (M5.3): it carries the fixed
+#: "general knowledge" declaration, so the student is told no course source
+#: answered it.  ``no_context`` is the pre-M5.3 model-free refusal.
+_OUTCOME_STATUS: dict[str, MobileStatus] = {
+    "model": "answered",
+    "clarification": "answered",
+    "outside_sources": "no_sources",
+    "no_context": "no_sources",
+}
+assert set(_OUTCOME_STATUS) == set(get_args(AnswerOutcome))
+
+#: A failed job's ``failure_kind`` -> status, by exact value, then by prefix.
+_FAILURE_STATUS: dict[str, MobileStatus] = {
+    "invalid_model_answer": "provider_invalid",
+    "invalid_structured_answer_output": "provider_invalid",
+    "invalid_library_citation_output": "provider_invalid",
+    "incomplete_provider_output": "provider_invalid",
+    "query_rewrite_failed": "search_incomplete",
+    "gateway_admission_rejected": "provider_unavailable",
+    "gateway_signing_unavailable": "provider_unavailable",
+    "paid_budget_unavailable": "provider_unavailable",
+}
+_FAILURE_PREFIX_STATUS: tuple[tuple[str, MobileStatus], ...] = (
+    ("library_context", "search_incomplete"),
+    ("gateway_", "provider_unavailable"),
+    ("provider_", "provider_unavailable"),
+    ("upstream_", "provider_unavailable"),
+    ("model_", "provider_unavailable"),
+)
+
+
+def status_for_job(state: str | None, *, outcome: str | None = None, failure_kind: str | None = None) -> MobileStatus:
+    """The status of one turn from its job: the single typed mapping.
+
+    * no job yet, or any non-terminal state -> ``request_in_progress``;
+    * ``delivered`` -> by ``AnswerOutcome`` (``_OUTCOME_STATUS``); a
+      delivered answer whose decision is unreadable is still ``answered``;
+    * ``failed`` -> by ``failure_kind`` (``_FAILURE_STATUS``, then
+      ``_FAILURE_PREFIX_STATUS``), anything else ``no_answer``.
+
+    ``answer_partial``, ``privacy_blocked`` and ``retention_unconfigured``
+    have no counterpart in this service and are never produced;
+    ``invalid_request`` is produced by the API itself (a chat command sent as
+    a question), never by a job.
+    """
+
+    if state not in TERMINAL_JOB_STATES:
+        return "request_in_progress"
+    if state == "delivered":
+        return _OUTCOME_STATUS.get(outcome or "", "answered")
+    if failure_kind in _FAILURE_STATUS:
+        return _FAILURE_STATUS[failure_kind]
+    for prefix, status in _FAILURE_PREFIX_STATUS:
+        if isinstance(failure_kind, str) and failure_kind.startswith(prefix):
+            return status
+    return "no_answer"
+
+
+# -- request -----------------------------------------------------------------
+
+
+class AssistantAskRequest(BaseModel):
+    """``POST /v1/assistant/ask``.  No student field: identity is the token's (P7)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    course: StrictStr = Field(min_length=1, max_length=140)
+    question: StrictStr = Field(min_length=1, max_length=MAX_QUESTION_CHARS)
+    lesson: StrictStr | None = Field(default=None, min_length=1, max_length=140)
+    mode: MobileMode = "answer"
+    request_id: UUID
+
+    @field_validator("course", "lesson")
+    @classmethod
+    def _lms_name(cls, value: str | None) -> str | None:
+        return None if value is None else native_lms_name(value)
+
+    @field_validator("question")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("question is blank")
+        return value
+
+    @field_validator("request_id")
+    @classmethod
+    def _uuid4(cls, value: UUID) -> UUID:
+        if value.version != 4:
+            raise ValueError("request_id must be a UUIDv4")
+        return value
+
+
+# -- response ----------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class MobileCitation:
+    """One displayed (cited) source.  Missing facts are ``None``, never guessed."""
+
+    course: str | None
+    lesson: str | None
+    title: str
+    chapter_number: int | None = None
+    lesson_number: int | None = None
+    excerpt: str | None = None
+
+    def payload(self) -> dict[str, Any]:
+        return {
+            "type": CITATION_TYPE,
+            "course": self.course,
+            "lesson": self.lesson,
+            "title": self.title,
+            "chapter_number": self.chapter_number,
+            "lesson_number": self.lesson_number,
+            "excerpt": self.excerpt,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class TurnView:
+    """Everything one turn's ``data`` object is built from."""
+
+    status: MobileStatus
+    request_id: UUID
+    course: str
+    lesson: str | None
+    turn_id: str | None
+    created_at: datetime | None
+    answer: str | None = None
+    citations: tuple[MobileCitation, ...] = ()
+    search_truncated: bool = False
+
+
+def iso_with_offset(value: datetime, zone: tzinfo) -> str:
+    """ISO-8601, whole seconds, explicit offset (``+00:00`` for UTC, never ``Z``)."""
+
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(zone).isoformat(timespec="seconds")
+
+
+def turn_payload(turn: TurnView, zone: tzinfo) -> dict[str, Any]:
+    """The ``data`` object, keys in the contract's order."""
+
+    if turn.status not in MOBILE_STATUSES:
+        raise ValueError("unknown mobile status")
+    return {
+        "status": turn.status,
+        "answer": turn.answer,
+        "citations": [citation.payload() for citation in turn.citations],
+        "course": turn.course,
+        "lesson": turn.lesson,
+        "search_truncated": turn.search_truncated,
+        "message": STATUS_MESSAGES[turn.status],
+        "turn_id": turn.turn_id,
+        "request_id": str(turn.request_id),
+        "created_at": iso_with_offset(turn.created_at, zone) if turn.created_at is not None else None,
+        "expires_on": None,
+    }
+
+
+def envelope(data: dict[str, Any], *, now: datetime, zone: tzinfo) -> dict[str, Any]:
+    """``{"message": {"data": ..., "meta": {"server_time": ...}}}``."""
+
+    return {"message": {"data": data, "meta": {"server_time": iso_with_offset(now, zone)}}}
+
+
+def frappe_error_body(status_code: int, message: str) -> dict[str, str]:
+    """Frappe's error body: ``exc_type`` and the double-encoded ``_server_messages``."""
+
+    exc_type = ERROR_TYPES.get(status_code)
+    if exc_type is None:
+        raise ValueError("no Frappe exc_type for this status")
+    return {"exc_type": exc_type, "_server_messages": json.dumps([json.dumps({"message": message})])}

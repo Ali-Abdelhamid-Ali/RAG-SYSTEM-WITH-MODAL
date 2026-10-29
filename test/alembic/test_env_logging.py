@@ -74,6 +74,8 @@ PROJECT_LOGGERS = (
     "rag.raven.inbox",
     "rag.raven.delivery",
     "rag.raven.frappe_rest",
+    # WS3 (2026-10-29): the mobile assistant API's startup wiring.
+    "rag.assistant.mobile",
     "modal_gateway",
     "uvicorn.access",
     "uvicorn.error",

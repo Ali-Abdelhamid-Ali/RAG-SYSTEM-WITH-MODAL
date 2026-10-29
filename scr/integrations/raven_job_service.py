@@ -13,6 +13,7 @@ from scr.shared.answer_style import STYLE_INSTRUCTION, is_social_turn, without_e
 
 from scr.stores.documents.pdf_quality_policy import pdf_extraction_quality_policy_evidence
 from scr.shared.lms_access import LMS_ACCESS_CONTRACT, lms_groups_from_sources, lms_groups_payload
+from scr.shared.mobile_channel import is_mobile_channel
 
 import asyncio
 from contextlib import contextmanager, suppress, AsyncExitStack
@@ -3694,11 +3695,13 @@ class RavenJobDispatcher:
                     summary_job_id=deterministic_generation_job_id(
                         "summary", job.site, job.channel_id, job.question_message_id, getattr(job, "source_revision", 0)
                     ),
+                    # WS3: a mobile conversation has no display title anywhere,
+                    # so it never pays for one.
                     title_job_id=(
                         deterministic_generation_job_id(
                             "title", job.site, job.channel_id, f"title:{job.channel_id}"
                         )
-                        if _is_meaningful_question(job.question)
+                        if _is_meaningful_question(job.question) and not is_mobile_channel(job.channel_id)
                         else None
                     ),
                 )
@@ -4726,8 +4729,11 @@ async def run_native_dispatcher_from_environment(
                 site=chat_settings.site,
             )
         else:
+            # WS3: with the session factory the integration also answers the
+            # history of mobile conversations from the job ledger.
             ports = raven_integration.native_ports(
-                site=chat_settings.site, service_auth_settings=service_auth_settings
+                site=chat_settings.site, service_auth_settings=service_auth_settings,
+                session_factory=session_factory,
             )
             delivery = raven_integration.dispatcher_delivery_client(
                 site=chat_settings.site, service_auth_settings=service_auth_settings

@@ -106,3 +106,25 @@ def test_silent_failures_are_the_recent_unnoticed_kinds_without_a_reply(migrated
         ids["stale_source"], ids["native_source_stale"], ids["cancelled"], ids["delivery_source_gone"],
     }
     assert {row.state for row in rows} == {"failed"}
+
+
+def test_mobile_jobs_are_never_listed_for_the_raven_reconciler(migrated_native_schema) -> None:
+    """WS3: a ``mobile:`` channel has no Raven question to re-check and no "⏳" to re-post."""
+
+    from scr.shared.mobile_channel import mobile_channel_id
+
+    engine = migrated_native_schema
+    with Session(engine) as session, session.begin():
+        raven = _seed(session, state="pending", minutes_ago=30)
+        mobile = _seed(session, state="pending", minutes_ago=30)
+        session.get(RagChatJob, mobile).channel_id = mobile_channel_id(SITE, OWNER, "eye-anatomy")
+        failed = _seed(session, state="failed", minutes_ago=30)
+        row = session.get(RagChatJob, failed)
+        row.channel_id, row.failure_kind = mobile_channel_id(SITE, OWNER, "eye-anatomy"), "cancelled"
+        row.completed_at = NOW - timedelta(minutes=1)
+    with Session(engine) as session:
+        repository = RagChatJobRepository(session)
+        open_rows = repository.list_open_native_answers(site=SITE, accepted_before=datetime.now(UTC), limit=10)
+        silent = repository.list_silent_native_failures(site=SITE, completed_after=NOW - timedelta(hours=1), limit=10)
+    assert [item.job_id for item in open_rows] == [raven]
+    assert silent == []

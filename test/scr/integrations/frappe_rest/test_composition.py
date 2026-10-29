@@ -9,6 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from scr.integrations.assistant_mobile.channel import MobileChannelDeliveryRouter, MobileChannelHistoryRouter
+
 import scr.integrations.frappe_rest.composition as composition
 from scr.integrations.frappe_rest.composition import (
     RavenIntegration,
@@ -62,6 +64,10 @@ def test_rest_mode_reads_its_settings_once_and_shares_one_client(tmp_path: Path)
     assert integration.mode == "rest"
     ports = integration.native_ports(site="raven.localhost")
     assert isinstance(ports, RestNativeRavenRuntimePorts)
+    # WS3: the dispatcher's ports (with a session factory) route mobile history to the ledger.
+    routed = integration.native_ports(site="raven.localhost", session_factory=lambda: None)
+    assert isinstance(routed.history_provider, MobileChannelHistoryRouter)
+    assert routed.history_provider._raven.__class__ is ports.history_provider.__class__
     assert integration.rest_client() is integration.rest_client()
     identity = integration.library_identity_client()
     assert isinstance(identity, RestLibraryIdentityClient)
@@ -80,7 +86,9 @@ def test_a_rest_dispatcher_gets_the_rest_delivery_client_ws2() -> None:
 
     integration = RavenIntegration(mode="rest", rest_client=FakeFrappe().client())
     delivery = integration.dispatcher_delivery_client(site="raven.localhost")
-    assert isinstance(delivery, RestRavenDeliveryClient) and delivery.assigns_reply_names is True
+    # WS3: wrapped so a mobile job is stored, never posted; Raven jobs reach the REST client.
+    assert isinstance(delivery, MobileChannelDeliveryRouter) and delivery.assigns_reply_names is True
+    assert isinstance(delivery._raven, RestRavenDeliveryClient)
     with pytest.raises(RuntimeError, match="rest mode"):
         RavenIntegration(mode="legacy_bridge").dispatcher_delivery_client(site="raven.localhost")
 

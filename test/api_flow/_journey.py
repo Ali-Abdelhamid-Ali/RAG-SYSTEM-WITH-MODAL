@@ -1363,6 +1363,104 @@ def rag_ready(ctx: JourneyContext) -> None:
 
 
 # ---------------------------------------------------------------------------
+# 6 . Mobile assistant (WS3; rendered only with ASSISTANT_MOBILE_API_ENABLED)
+# ---------------------------------------------------------------------------
+#
+# The ``eye_college`` contract, driven with the student's OAuth bearer token
+# (``FakeFrappeRest.issue_token``).  These steps need the mobile context
+# ``test_81_assistant_mobile.py`` builds (rest mode, an enrolled LMS course
+# with a published, indexed source): ``ctx.ids["mobile_token"]`` and
+# ``ctx.ids["mobile_course"]``.  The default profiles do not render the three
+# operations, so ``test_10_journey`` never walks them.
+
+MOBILE_QUESTION = "What relieves congestion in heart failure?"
+FRAPPE_ERROR_KEYS = frozenset({"exc_type", "_server_messages"})
+
+
+def frappe_refused(ctx: JourneyContext, response: httpx.Response, status: int, exc_type: str) -> dict:
+    """A mobile refusal: Frappe's own body, no envelope, no echo, never 500 or 422."""
+
+    assert response.status_code == status, (
+        f"{response.request.method} {response.request.url.path}: expected {status}, got "
+        f"{response.status_code} {response.text[:300]}"
+    )
+    payload = body_json(response)
+    assert set(payload) == FRAPPE_ERROR_KEYS and payload["exc_type"] == exc_type, payload
+    [message] = json.loads(payload["_server_messages"])
+    assert set(json.loads(message)) == {"message"}
+    for value in (*ctx.sensitive(), ctx.ids.get("mobile_token", "-"), MOBILE_QUESTION):
+        assert value not in response.text, f"mobile error body echoed a sensitive value ({value[:12]}...)"
+    return payload
+
+
+def mobile_call(ctx: JourneyContext, method: str, path: str, *, token: str | None = None, json_body: Any = None,
+                body: bytes | None = None, params: dict[str, Any] | None = None) -> httpx.Response:
+    headers = {"authorization": f"Bearer {token}"} if token is not None else {}
+    return ctx.api.call(method, path, json_body=json_body, body=body, params=params, headers=headers, sign=False)
+
+
+def mobile_body(ctx: JourneyContext, **overrides: Any) -> dict:
+    return {"course": ctx.ids["mobile_course"], "question": MOBILE_QUESTION, "lesson": None, "mode": "answer",
+            "request_id": str(uuid4()), **overrides}
+
+
+def mobile_data(response: httpx.Response) -> dict:
+    payload = ok(response)
+    exact_keys(payload, {"message"})
+    exact_keys(payload["message"], {"data", "meta"})
+    server_time = payload["message"]["meta"]["server_time"]
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d", server_time), server_time
+    return payload["message"]["data"]
+
+
+@step("POST", "/v1/assistant/ask")
+def mobile_ask(ctx: JourneyContext) -> None:
+    token = ctx.ids["mobile_token"]
+    # No token, a revoked token, a bad body (417, never 422), a course the student is not in.
+    frappe_refused(ctx, mobile_call(ctx, "POST", "/v1/assistant/ask", json_body=mobile_body(ctx)), 401, "AuthenticationError")
+    frappe_refused(ctx, mobile_call(ctx, "POST", "/v1/assistant/ask", token="oauth-revoked", json_body=mobile_body(ctx)),
+                   401, "AuthenticationError")
+    frappe_refused(ctx, mobile_call(ctx, "POST", "/v1/assistant/ask", token=token, body=b"{\"course\": [unterminated"),
+                   417, "ValidationError")
+    frappe_refused(ctx, mobile_call(ctx, "POST", "/v1/assistant/ask", token=token,
+                                    json_body={**mobile_body(ctx), "owner_user_id": h.STUDENT_B}), 417, "ValidationError")
+    frappe_refused(ctx, mobile_call(ctx, "POST", "/v1/assistant/ask", token=token,
+                                    json_body=mobile_body(ctx, course="api-flow-not-enrolled")), 403, "PermissionError")
+    request = mobile_body(ctx)
+    data = mobile_data(mobile_call(ctx, "POST", "/v1/assistant/ask", token=token, json_body=request))
+    exact_keys(data, {"status", "answer", "citations", "course", "lesson", "search_truncated", "message", "turn_id",
+                      "request_id", "created_at", "expires_on"})
+    assert data["request_id"] == request["request_id"] and data["course"] == request["course"]
+    assert data["status"] in {"request_in_progress", "answered"}, data["status"]
+    ctx.ids["mobile_request"] = request
+    ctx.ids["mobile_turn_id"] = data["turn_id"]
+
+
+@step("GET", "/v1/assistant/turns/{request_id}")
+def mobile_turn(ctx: JourneyContext) -> None:
+    token = ctx.ids["mobile_token"]
+    request_id = ctx.ids["mobile_request"]["request_id"]
+    frappe_refused(ctx, mobile_call(ctx, "GET", f"/v1/assistant/turns/{request_id}"), 401, "AuthenticationError")
+    frappe_refused(ctx, mobile_call(ctx, "GET", f"/v1/assistant/turns/{uuid4()}", token=token), 404, "DoesNotExistError")
+    ctx.api.settle()
+    data = mobile_data(mobile_call(ctx, "GET", f"/v1/assistant/turns/{request_id}", token=token))
+    assert data["status"] == "answered" and data["turn_id"] == ctx.ids["mobile_turn_id"], data["status"]
+    assert data["answer"] and data["citations"], "an answered turn carries its answer and cited sources"
+    ctx.ids["mobile_answered"] = data
+
+
+@step("GET", "/v1/assistant/turns")
+def mobile_turns(ctx: JourneyContext) -> None:
+    token = ctx.ids["mobile_token"]
+    frappe_refused(ctx, mobile_call(ctx, "GET", "/v1/assistant/turns"), 401, "AuthenticationError")
+    frappe_refused(ctx, mobile_call(ctx, "GET", "/v1/assistant/turns", token=token, params={"limit": "0"}),
+                   417, "ValidationError")
+    data = mobile_data(mobile_call(ctx, "GET", "/v1/assistant/turns", token=token, params={"limit": "10"}))
+    exact_keys(data, {"turns", "limit", "before", "next_before"})
+    assert ctx.ids["mobile_request"]["request_id"] in [turn["request_id"] for turn in data["turns"]]
+
+
+# ---------------------------------------------------------------------------
 # 9 . Identity retirement (last -- it deletes a student's data)
 # ---------------------------------------------------------------------------
 

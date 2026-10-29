@@ -1,0 +1,214 @@
+"""The mobile channel inside the dispatcher (WS3): history from the ledger, delivery = stored.
+
+A mobile question is an ordinary native answer job in a ``mobile:`` channel
+(``scr/shared/mobile_channel.py``), so the dispatcher runs it unchanged --
+fences, leases, retrieval, generation, the stored answer, citations.  Only
+two of its ports talk to Raven, and for a mobile channel there is no Raven:
+
+* **History.**  ``MobileTurnHistory`` is a ``NativeRavenHistoryProvider``
+  over ``rag_chat_jobs``: each answer job of the conversation is the
+  student's message (``question``, at ``accepted_at``) and, once delivered,
+  the assistant's reply (``answer_content``, at ``completed_at``, named by
+  the receipt).  Every row is turned into a ``VerifiedRavenSource`` by the
+  same ``RavenNativeSourceAdapter.verify_candidate`` a Raven row passes, so
+  the dispatcher's own checks (owner, site, channel, order, revision) apply.
+* **Delivery.**  ``MobileChannelDeliveryRouter`` answers a mobile job's
+  delivery (the answer or the failure notice) with a receipt and no network
+  call: the answer is already stored, and the mobile app reads it with
+  ``GET /v1/assistant/turns/{request_id}``.  The receipt names the requested
+  reply id, which satisfies both receipt rules (``_receipt_confirms_reply``).
+
+``MobileChannelHistoryRouter`` and ``MobileChannelDeliveryRouter`` pass every
+other channel to the Raven port untouched, so Raven is unaffected.  Wired by
+``RavenIntegration`` (``frappe_rest/composition.py``) in ``rest`` mode.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
+
+from sqlalchemy import select
+
+from scr.DB.models.rag_chat_job import RagChatJob
+from scr.integrations.raven_job_contract import RavenDeliveryCallback, RavenDeliveryReceipt
+from scr.integrations.raven_native_source import (
+    RavenNativeSourceAdapter,
+    RavenNativeSourceCandidate,
+    RavenNativeSourceDenied,
+    VerifiedRavenSource,
+)
+from scr.shared.mobile_channel import MOBILE_ASSISTANT_BOT_ID, is_mobile_channel
+from scr.stores.access import StudentAccessContext
+
+__all__ = [
+    "MobileChannelDeliveryRouter",
+    "MobileChannelHistoryRouter",
+    "MobileTurnHistory",
+    "mobile_question_source",
+]
+
+Role = Literal["user", "assistant"]
+#: More turns than any history window reads; a conversation is one course.
+_MAX_TURNS = 500
+
+
+def _aware(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def mobile_question_source(
+    *, adapter: RavenNativeSourceAdapter, owner_user_id: str, channel_id: str, message_id: str, question: str,
+    asked_at: datetime,
+) -> VerifiedRavenSource:
+    """The verified source of a new mobile question (acceptance, before any job exists)."""
+
+    if not is_mobile_channel(channel_id):
+        raise RavenNativeSourceDenied("not a mobile channel")
+    candidate = RavenNativeSourceCandidate(
+        owner_user_id=owner_user_id, assigned_bot_id=MOBILE_ASSISTANT_BOT_ID, conversation_channel_id=channel_id,
+        message_channel_id=channel_id, source_title=None, channel_created_at=_aware(asked_at),
+        channel_last_activity_at=_aware(asked_at), message_id=message_id, content=question, content_type="plain",
+        message_created_at=_aware(asked_at), role="user", source_revision=0,
+    )
+    access = StudentAccessContext(user_id=owner_user_id, role="student", course_offering_ids=())
+    return adapter.verify_candidate(access=access, channel_id=channel_id, message_id=message_id, candidate=candidate)
+
+
+class MobileTurnHistory:
+    """``NativeRavenHistoryProvider`` of mobile conversations, read from ``rag_chat_jobs``."""
+
+    def __init__(self, session_factory: Callable[[], Any], *, site: str) -> None:
+        self._session_factory = session_factory
+        self._adapter = RavenNativeSourceAdapter(site=site, resolver=self)
+
+    # The adapter's resolver port: one message by id.
+    def resolve(self, *, access: StudentAccessContext, site: str, channel_id: str, message_id: str) -> RavenNativeSourceCandidate:
+        for candidate in self._candidates(owner_user_id=access.user_id, site=site, channel_id=channel_id):
+            if candidate.message_id == message_id:
+                return candidate
+        raise RavenNativeSourceDenied("mobile message is not available")
+
+    def _candidates(self, *, owner_user_id: str, site: str, channel_id: str) -> list[RavenNativeSourceCandidate]:
+        if not is_mobile_channel(channel_id):
+            raise RavenNativeSourceDenied("not a mobile channel")
+        with self._session_factory() as session:
+            rows = session.scalars(
+                select(RagChatJob).where(
+                    RagChatJob.kind == "answer",
+                    RagChatJob.chat_id.is_(None),
+                    RagChatJob.owner_user_id == owner_user_id,
+                    RagChatJob.site == site,
+                    RagChatJob.channel_id == channel_id,
+                ).order_by(RagChatJob.accepted_at.asc(), RagChatJob.id.asc()).limit(_MAX_TURNS)
+            ).all()
+            rows = [row for row in rows if row.owner_user_id == owner_user_id and row.question]
+        if not rows:
+            raise RavenNativeSourceDenied("mobile conversation is not available")
+        created = _aware(rows[0].accepted_at)
+        candidates: list[RavenNativeSourceCandidate] = []
+        for row in rows:
+            asked = _aware(row.accepted_at)
+            candidates.append(self._candidate(
+                owner_user_id, channel_id, created, row.question_message_id, row.question, asked, "user",
+                row.source_revision,
+            ))
+            if row.state == "delivered" and row.raven_reply_message_id and row.answer_content:
+                answered = _aware(row.completed_at) if row.completed_at is not None else asked + timedelta(microseconds=1)
+                candidates.append(self._candidate(
+                    owner_user_id, channel_id, created, row.raven_reply_message_id, row.answer_content,
+                    max(answered, asked + timedelta(microseconds=1)), "assistant", 0,
+                ))
+        candidates.sort(key=lambda item: (item.message_created_at, item.message_id))
+        last = candidates[-1].message_created_at
+        return [replace(item, channel_last_activity_at=last) for item in candidates]
+
+    @staticmethod
+    def _candidate(
+        owner: str, channel: str, created: datetime, message_id: str, content: str, at: datetime, role: Role,
+        revision: int,
+    ) -> RavenNativeSourceCandidate:
+        return RavenNativeSourceCandidate(
+            owner_user_id=owner, assigned_bot_id=MOBILE_ASSISTANT_BOT_ID, conversation_channel_id=channel,
+            message_channel_id=channel, source_title=None, channel_created_at=created,
+            channel_last_activity_at=at, message_id=message_id, content=content, content_type="plain",
+            message_created_at=at, role=role, source_revision=revision,
+        )
+
+    def _verified(self, access: StudentAccessContext, channel_id: str, candidate: RavenNativeSourceCandidate) -> VerifiedRavenSource:
+        return self._adapter.verify_candidate(
+            access=access, channel_id=channel_id, message_id=candidate.message_id, candidate=candidate
+        )
+
+    def history_through_source(
+        self, *, access: StudentAccessContext, channel_id: str, message_id: str, limit: int,
+        expected_final_role: Role = "user",
+    ) -> tuple[VerifiedRavenSource, ...]:
+        candidates = self._candidates(owner_user_id=access.user_id, site=self._adapter.site, channel_id=channel_id)
+        index = next(
+            (position for position, item in enumerate(candidates)
+             if item.message_id == message_id and item.role == expected_final_role),
+            None,
+        )
+        if index is None or isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise RavenNativeSourceDenied("mobile history source is not available")
+        window = candidates[max(0, index + 1 - limit): index + 1]
+        return tuple(self._verified(access, channel_id, item) for item in window)
+
+    def resolve_verified_message(
+        self, *, access: StudentAccessContext, channel_id: str, message_id: str, expected_role: Role,
+    ) -> VerifiedRavenSource:
+        return self._adapter.resolve(
+            access=access, channel_id=channel_id, message_id=message_id, expected_role=expected_role
+        )
+
+    def list_page(self, **_: Any) -> Any:
+        # Raven's paged reader backs the browser chat routes; a mobile
+        # conversation is read through ``/v1/assistant/turns`` instead.
+        raise RavenNativeSourceDenied("a mobile conversation has no Raven page")
+
+
+class MobileChannelHistoryRouter:
+    """Mobile channels to ``MobileTurnHistory``, every other channel to the Raven reader."""
+
+    def __init__(self, *, raven: Any, mobile: MobileTurnHistory) -> None:
+        self._raven = raven
+        self._mobile = mobile
+
+    def _for(self, channel_id: object) -> Any:
+        return self._mobile if is_mobile_channel(channel_id) else self._raven
+
+    def history_through_source(self, *, channel_id: str, **arguments: Any) -> Any:
+        return self._for(channel_id).history_through_source(channel_id=channel_id, **arguments)
+
+    def resolve_verified_message(self, *, channel_id: str, **arguments: Any) -> Any:
+        return self._for(channel_id).resolve_verified_message(channel_id=channel_id, **arguments)
+
+    def list_page(self, *, channel_id: str, **arguments: Any) -> Any:
+        return self._for(channel_id).list_page(channel_id=channel_id, **arguments)
+
+    def __getattr__(self, name: str) -> Any:
+        # Anything else the Raven reader offers (``get_conversation``) is Raven's.
+        return getattr(self._raven, name)
+
+
+class MobileChannelDeliveryRouter:
+    """``deliver``: a mobile job is stored already (receipt only); any other goes to Raven."""
+
+    def __init__(self, raven: Any) -> None:
+        self._raven = raven
+
+    @property
+    def assigns_reply_names(self) -> bool:
+        return getattr(self._raven, "assigns_reply_names", False) is True
+
+    async def deliver(self, payload: RavenDeliveryCallback) -> RavenDeliveryReceipt:
+        if not is_mobile_channel(payload.channel_id):
+            return await self._raven.deliver(payload)
+        reply = str(payload.reply_message_id)
+        return RavenDeliveryReceipt(job_id=payload.job_id, raven_reply_message_id=reply, requested_reply_message_id=reply)
+
+    async def close(self) -> None:
+        await self._raven.close()

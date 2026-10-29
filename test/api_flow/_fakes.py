@@ -990,6 +990,10 @@ class FakeFrappeRest:
         self._lock = threading.RLock()
         self._last = datetime.now(UTC)
         self.site = _RavenSite.build(self.stamp)
+        #: WS3: OAuth access tokens of the ``eye_college_mobile`` client -> user.
+        self.oauth_tokens: dict[str, str] = {}
+        #: Every ``frappe.auth.get_logged_user`` call, by token (the cache test).
+        self.logged_user_calls: list[str] = []
 
     # -- clock --------------------------------------------------------------
     def stamp(self) -> str:
@@ -1009,6 +1013,16 @@ class FakeFrappeRest:
         if student_record is not None:
             self.site.put("Student", {"name": f"EDU-STU-{uuid4().hex[:6]}", "user": user_id,
                                       "enabled": 1 if student_record else 0})
+
+    def issue_token(self, user_id: str) -> str:
+        """WS3: an OAuth access token the mobile app would hold for ``user_id``."""
+
+        token = f"oauth-{uuid4().hex}"
+        self.oauth_tokens[token] = user_id
+        return token
+
+    def revoke_token(self, token: str) -> None:
+        self.oauth_tokens.pop(token, None)
 
     def dm(self, student: str) -> str:
         """The student's direct message with the assistant (created once)."""
@@ -1059,6 +1073,18 @@ class FakeFrappeRest:
 
     # -- transport -------------------------------------------------------------
     def __call__(self, request: httpx.Request, body: bytes) -> FakeResponse:
+        if request.url.path == "/api/method/frappe.auth.get_logged_user":
+            # WS3: ``{"message": "<user>"}`` for a live token, Frappe's 401 otherwise.
+            authorization = request.headers.get("authorization", "")
+            token = authorization[len("Bearer "):] if authorization.startswith("Bearer ") else ""
+            with self._lock:
+                self.logged_user_calls.append(token)
+                user = self.oauth_tokens.get(token)
+            if user is None:
+                return FakeResponse(status=401, body=json.dumps({"exc_type": "AuthenticationError"}).encode(),
+                                    headers={"content-type": "application/json"})
+            return FakeResponse(status=200, body=json.dumps({"message": user}).encode(),
+                                headers={"content-type": "application/json"})
         forwarded = httpx.Request(request.method, request.url, headers=request.headers, content=body)
         with self._lock:
             response = self.site(forwarded)

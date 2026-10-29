@@ -29,7 +29,7 @@ def test_pre_dispatch_retry_budget_columns_exist_at_current_native_head(migrated
     with migrated_native_schema.connect() as connection:
         columns = {column["name"]: column for column in inspect(connection).get_columns("rag_chat_jobs")}
         revision = connection.execute(text("SELECT version_num FROM rag_alembic_version")).scalar_one()
-    assert revision == "20261022_raven_inbox_cursor"
+    assert revision == "20261023_mobile_assistant_turns"
     assert columns["pre_dispatch_retry_count"]["nullable"] is False
     assert columns["first_pre_dispatch_at"]["nullable"] is True
 

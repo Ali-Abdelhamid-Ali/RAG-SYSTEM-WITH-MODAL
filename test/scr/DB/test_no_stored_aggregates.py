@@ -8,7 +8,8 @@ How the allowlist was built (2026-10-06, P11)
    ``rag_library_audit`` with their reviews).
    Browser authentication adds six operational tables; immutable feedback delivery
    adds two owned tables (2026-10-16), bringing the reviewed schema to 17; the
-   Raven inbox cursor (WS2, 2026-10-29) makes it 18.
+   Raven inbox cursor (WS2, 2026-10-29) makes it 18, and the mobile assistant's
+   turns (WS3, 2026-10-29) 19.
 2. Each column was read in its model file and given exactly one category
    below.  No column was given ``aggregate``: none stores a value summarised
    over more than one event (a rate, a mean, a per-window count, a rank of a
@@ -94,6 +95,17 @@ _REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
         "key": ("consumer",), "locator": ("site", "cursor_message_id"),
         "time": ("cursor_modified", "updated_at"),
         "operational_control": ("lease_owner", "lease_expires_at"),
+    },
+    # WS3 (2026-10-29): one row per mobile question.  It names ONE answer job
+    # (``job_id``) and the client's idempotency key; the course and lesson are
+    # the LMS names the student chose, ``question_digest`` the SHA-256 of that
+    # one question.  Nothing here counts or summarises turns.
+    "rag_mobile_assistant_turns": {
+        "key": ("job_id", "request_id"),
+        "locator": ("owner_user_id", "site", "channel_id", "course", "lesson"),
+        "configuration": ("mode",),
+        "digest": ("question_digest",),
+        "time": ("created_at",),
     },
     "rag_chat_jobs": {
         "key": ("id", "job_key"),
@@ -259,6 +271,7 @@ def _orm_columns() -> dict[str, set[str]]:
     # other test happened to import them first (WS2: it did, until now).
     import scr.DB.models.browser_session  # noqa: F401
     import scr.DB.models.raven_inbox_cursor  # noqa: F401
+    import scr.DB.models.mobile_assistant_turn  # noqa: F401
     import scr.DB.models.student_feedback_event  # noqa: F401
     from scr.DB.models.base import Base
 
@@ -300,7 +313,7 @@ def aggregate_findings(columns: dict[str, set[str]]) -> list[str]:
 
 def test_every_orm_column_is_reviewed_and_none_stores_an_aggregate() -> None:
     columns = _orm_columns()
-    assert len(columns) == 18 and sum(len(names) for names in columns.values()) > 150, "anti-vacuity"
+    assert len(columns) == 19 and sum(len(names) for names in columns.values()) > 150, "anti-vacuity"
     assert aggregate_findings(columns) == []
 
 

@@ -684,12 +684,14 @@ def test_openapi_tag_groups_omit_a_group_whose_tags_are_all_hidden() -> None:
     # group 2 ("Retrieval") with ``POST /v1/nlp/search`` (2026-10-11), and
     # group 6 ("Administrator authorities": analytics report, training
     # drafts) with their tables (M8.2, 2026-10-12); the other numbers are
-    # unchanged, so the bridge's walk-through is too.
+    # unchanged, so the bridge's walk-through is too.  WS3 (2026-10-29) reuses
+    # 6 for the mobile assistant, rendered only behind its flag.
     assert [name for name, _tags in main._OPENAPI_TAG_GROUPS] == [
         "0 \u00b7 Readiness", "1 \u00b7 Library ingestion", "3 \u00b7 Ask a question",
         "4 \u00b7 Conversation readback", "5 \u00b7 Memory, feedback, activity",
-        "7 \u00b7 API health", "9 \u00b7 Identity retirement",
+        "6 \u00b7 Mobile assistant", "7 \u00b7 API health", "9 \u00b7 Identity retirement",
     ]
+    assert "6 \u00b7 Mobile assistant" not in native_groups
     assert not {"chat-session", "chat-analytics", "admin-analytics", "admin-training"} & {
         tag["name"] for tag in main.OPENAPI_TAGS
     }
@@ -1853,3 +1855,66 @@ def test_ws4_browser_auth_stays_off_by_default(monkeypatch) -> None:
     monkeypatch.delenv("RAVEN_BROWSER_AUTH_ENABLED", raising=False)
     assert BrowserAuthSettings.from_environment() is None
     assert create_app().state.browser_auth_settings is None
+
+
+# ---------------------------------------------------------------------------
+# WS3: the mobile assistant's three operations, behind their own flag
+# ---------------------------------------------------------------------------
+
+_WS3_MOBILE_OPERATIONS = frozenset(
+    {
+        ("POST", "/v1/assistant/ask"),
+        ("GET", "/v1/assistant/turns/{request_id}"),
+        ("GET", "/v1/assistant/turns"),
+    }
+)
+
+
+def test_ws3_the_mobile_flag_defaults_to_off_and_parses_strictly(monkeypatch) -> None:
+    monkeypatch.delenv("ASSISTANT_MOBILE_API_ENABLED", raising=False)
+    assert main.ApiSurfaceSettings.from_environment().assistant_mobile_api_enabled is False
+    assert main.ApiSurfaceSettings.from_environment(
+        {"ASSISTANT_MOBILE_API_ENABLED": "true"}
+    ) == main.ApiSurfaceSettings(assistant_mobile_api_enabled=True)
+    with pytest.raises(RuntimeError, match="ASSISTANT_MOBILE_API_ENABLED must be true or false"):
+        main.ApiSurfaceSettings.from_environment({"ASSISTANT_MOBILE_API_ENABLED": "1"})
+
+
+def test_ws3_off_the_mobile_routes_are_absent_from_the_openapi_and_on_exactly_three_are_added(monkeypatch) -> None:
+    monkeypatch.delenv("ASSISTANT_MOBILE_API_ENABLED", raising=False)
+    monkeypatch.delenv("LEGACY_BRIDGE_ROUTES_ENABLED", raising=False)
+    off_schema = create_app().openapi()
+    off = _ws4_rendered_operations_from(off_schema)
+    assert not any(path.startswith("/v1/assistant") for _method, path in off)
+    assert "AssistantMobileBearer" not in off_schema["components"]["securitySchemes"]
+    assert "assistant-mobile" not in {tag["name"] for tag in off_schema["tags"]}
+    monkeypatch.setenv("ASSISTANT_MOBILE_API_ENABLED", "true")
+    on_schema = create_app().openapi()
+    on = _ws4_rendered_operations_from(on_schema)
+    assert on - off == _WS3_MOBILE_OPERATIONS and off <= on
+    # Every operation that was there is byte-for-byte unchanged.
+    for path, methods in off_schema["paths"].items():
+        for method, operation in methods.items():
+            assert on_schema["paths"][path][method] == operation, (method, path)
+    for path in ("/v1/assistant/ask", "/v1/assistant/turns/{request_id}", "/v1/assistant/turns"):
+        for operation in on_schema["paths"][path].values():
+            assert operation["security"] == [{"AssistantMobileBearer": []}]
+    assert on_schema["components"]["securitySchemes"]["AssistantMobileBearer"]["scheme"] == "bearer"
+
+
+def _ws4_rendered_operations_from(schema: dict) -> set[tuple[str, str]]:
+    operations = {
+        (method.upper(), path)
+        for path, methods in schema["paths"].items()
+        for method in methods
+        if method.upper() in {"GET", "POST", "PUT", "PATCH", "DELETE"}
+    }
+    _assert_the_scan_matched_something(operations, minimum=20)
+    return operations
+
+
+def test_ws3_the_signed_gate_does_not_intercept_the_mobile_routes() -> None:
+    from scr.integrations.service_auth import service_route_policy
+
+    for path in ("/v1/assistant/ask", "/v1/assistant/turns", "/v1/assistant/turns/x"):
+        assert service_route_policy(path) is None

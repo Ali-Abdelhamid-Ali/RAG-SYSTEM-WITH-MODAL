@@ -16,14 +16,27 @@ Delivery in ``rest`` mode is two steps ("⏳" then ``PUT``) through the
 (``dispatcher_delivery_client`` returns ``rest_delivery.RestRavenDeliveryClient``)
 and into the inbox poller (``inbox_runtime.py``), which replaces the bridge's
 inbound event.
+
+Mobile conversations (WS3, ``scr/integrations/assistant_mobile/``) live in
+the same job ledger under ``mobile:`` channels.  In ``rest`` mode the
+dispatcher's ports route them away from Raven: ``native_ports`` (given the
+session factory) answers their history from ``rag_chat_jobs``, and
+``dispatcher_delivery_client`` stores their answers without a Raven call.
+Every other channel reaches the Raven adapters unchanged.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import replace
 from threading import Lock
 from typing import Any
 
+from scr.integrations.assistant_mobile.channel import (
+    MobileChannelDeliveryRouter,
+    MobileChannelHistoryRouter,
+    MobileTurnHistory,
+)
 from scr.integrations.frappe_native_reader import build_native_raven_runtime_ports
 from scr.integrations.frappe_rest.client import FrappeRestClient
 from scr.integrations.frappe_rest.delivery import FrappeRestReplyPublisher
@@ -140,12 +153,24 @@ class RavenIntegration:
                 self._client = FrappeRestClient.from_settings(self._rest_settings)
             return self._client
 
-    def native_ports(self, *, site: str, service_auth_settings: Any | None = None) -> Any:
-        """Source adapter, history provider and image reader for one process."""
+    def native_ports(
+        self, *, site: str, service_auth_settings: Any | None = None,
+        session_factory: Callable[[], Any] | None = None,
+    ) -> Any:
+        """Source adapter, history provider and image reader for one process.
+
+        WS3: in ``rest`` mode with a ``session_factory`` (the dispatcher), the
+        history provider also answers mobile conversations from the ledger.
+        """
 
         if self.mode == "legacy_bridge":
             return build_native_raven_runtime_ports(site=site, service_auth_settings=service_auth_settings)
-        return build_rest_native_raven_ports(site=site, client=self.rest_client())
+        ports = build_rest_native_raven_ports(site=site, client=self.rest_client())
+        if session_factory is None:
+            return ports
+        return replace(ports, history_provider=MobileChannelHistoryRouter(
+            raven=ports.history_provider, mobile=MobileTurnHistory(session_factory, site=site),
+        ))
 
     def library_identity_client(self) -> RestLibraryIdentityClient:
         """REST identity for the library resolver (rest mode only)."""
@@ -168,11 +193,12 @@ class RavenIntegration:
             raise RuntimeError("the REST delivery client exists only in rest mode")
         del service_auth_settings
         ports = build_rest_native_raven_ports(site=site, client=self.rest_client())
-        return RestRavenDeliveryClient(
+        # WS3: a mobile job's answer is stored, never posted to Raven.
+        return MobileChannelDeliveryRouter(RestRavenDeliveryClient(
             source_adapter=ports.source_adapter,
             publisher=self.reply_publisher(),
             superseded_text=self.inbox_settings.superseded_text,
-        )
+        ))
 
     def close(self) -> None:
         with self._lock:

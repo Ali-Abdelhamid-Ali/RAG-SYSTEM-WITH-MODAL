@@ -37,6 +37,7 @@ from .ownership import ChatNotFound
 from .raven_provenance import canonical_raven_provenance_key
 from scr.integrations.raven_job_contract import deterministic_generation_job_id
 from scr.integrations.raven_native_source import deterministic_native_conversation_state_id
+from scr.shared.mobile_channel import MOBILE_CHANNEL_PREFIX
 
 
 #: How long after a terminal answer failure the dispatcher keeps trying to
@@ -1830,7 +1831,9 @@ class RagChatJobRepository:
         """Open native answers of one site accepted before ``accepted_before``, oldest first (WS2).
 
         Read-only; the Raven inbox reconciler re-posts their placeholders and
-        cancels the ones whose question Raven no longer has.
+        cancels the ones whose question Raven no longer has.  Mobile jobs
+        (``scr/shared/mobile_channel.py``, WS3) are never listed: they have no
+        Raven question to re-check and no "⏳" to re-post.
         """
 
         site = validate_job_site(site)
@@ -1844,6 +1847,8 @@ class RagChatJobRepository:
                 RagChatJob.site == site,
                 RagChatJob.state.in_(OPEN_NATIVE_ANSWER_STATES),
                 RagChatJob.accepted_at <= normalize_utc(accepted_before).replace(tzinfo=None),
+                # WS3: a mobile job has no Raven question or placeholder.
+                RagChatJob.channel_id.not_like(MOBILE_CHANNEL_PREFIX + "%"),
             )
             .order_by(RagChatJob.accepted_at.asc(), RagChatJob.id.asc())
             .limit(limit)
@@ -1880,6 +1885,8 @@ class RagChatJobRepository:
                 RagChatJob.raven_reply_message_id.is_(None),
                 RagChatJob.failure_kind.in_(FAILURE_NOTICE_EXCLUDED_FAILURE_KINDS),
                 RagChatJob.completed_at > normalize_utc(completed_after).replace(tzinfo=None),
+                # WS3: a mobile job has no Raven question or placeholder.
+                RagChatJob.channel_id.not_like(MOBILE_CHANNEL_PREFIX + "%"),
             )
             .order_by(RagChatJob.completed_at.asc(), RagChatJob.id.asc())
             .limit(limit)

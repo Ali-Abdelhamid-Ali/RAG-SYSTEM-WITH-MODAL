@@ -1,0 +1,452 @@
+"""The mobile use case over in-memory ports: idempotency, waiting, rate limit, paging (WS3)."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID, uuid4
+
+import anyio
+import pytest
+
+from scr.integrations.assistant_mobile.auth import BearerIdentityVerifier
+from scr.integrations.assistant_mobile.service import AssistantMobileService, MobileRefusal, MobileUnavailable
+from scr.integrations.assistant_mobile.settings import AssistantMobileSettings
+from scr.integrations.assistant_mobile.store import TurnCitationRow, TurnExists, TurnJob, TurnRecord
+from scr.integrations.raven_job_contract import deterministic_job_id
+from scr.shared.mobile_channel import mobile_channel_id, mobile_message_id
+
+SITE = "college.test"
+USER = "student@example.invalid"
+OTHER = "other@example.invalid"
+COURSE = "eye-anatomy"
+START = datetime(2026, 10, 29, 11, 0, 0, tzinfo=UTC)
+ANSWER = "The cornea is avascular. [S1]\n\n📚 المصادر:\n[S1] Cornea notes"
+
+
+class Store:
+    """``MobileTurnStore``'s interface over dicts."""
+
+    def __init__(self) -> None:
+        self.turns: dict[tuple[str, UUID], TurnRecord] = {}
+        self.jobs: dict[UUID, TurnJob] = {}
+        self.cited: dict[UUID, list[TurnCitationRow]] = {}
+        self.race: TurnRecord | None = None
+
+    def find(self, *, owner_user_id, request_id):
+        return self.turns.get((owner_user_id, request_id))
+
+    def insert(self, record):
+        if self.race is not None:
+            self.turns[(record.owner_user_id, record.request_id)] = self.race
+            self.race = None
+            raise TurnExists("raced")
+        key = (record.owner_user_id, record.request_id)
+        if key in self.turns:
+            raise TurnExists("taken")
+        self.turns[key] = record
+
+    def delete_unaccepted(self, record):
+        if record.job_id in self.jobs:
+            return False
+        return self.turns.pop((record.owner_user_id, record.request_id), None) is not None
+
+    def count_since(self, *, owner_user_id, since):
+        return sum(1 for (owner, _), turn in self.turns.items() if owner == owner_user_id and turn.created_at >= since)
+
+    def page(self, *, owner_user_id, limit, before=None):
+        mine = sorted((turn for (owner, _), turn in self.turns.items() if owner == owner_user_id),
+                      key=lambda turn: (turn.created_at, turn.job_id), reverse=True)
+        if before is not None:
+            mine = [turn for turn in mine if (turn.created_at, turn.job_id) < (before.created_at, before.job_id)]
+        return mine[:limit]
+
+    def job(self, record):
+        return self.jobs.get(record.job_id)
+
+    def citations(self, job):
+        return self.cited.get(UUID(job.question_message_id.split(":", 1)[1]), [])
+
+
+@dataclass
+class Acceptor:
+    store: Store
+    finish: str | None = "delivered"  # the state the "dispatcher" leaves the job in, None = still pending
+    outcome: str = "model"
+    failure_kind: str | None = None
+    error: Exception | None = None
+    accepted: list[Any] = field(default_factory=list)
+
+    async def accept(self, source, *, library_selection):
+        if self.error is not None:
+            raise self.error
+        self.accepted.append((source, library_selection))
+        job_id = deterministic_job_id(source.site, source.conversation_channel_id, source.message_id, 0)
+        delivered = self.finish == "delivered"
+        self.store.jobs[job_id] = TurnJob(
+            state=self.finish or "pending", answer_content=ANSWER if delivered else None,
+            outcome=self.outcome if delivered else None, failure_kind=self.failure_kind,
+            owner_user_id=source.owner_user_id, site=source.site, channel_id=source.conversation_channel_id,
+            question_message_id=source.message_id, source_revision=0, question_digest=source.question_digest,
+        )
+        request_id = UUID(source.message_id.split(":", 1)[1])
+        self.store.cited[request_id] = [TurnCitationRow(rank=1, title="Cornea notes", course=COURSE, lesson="cornea")]
+        return job_id
+
+
+class Enrollments:
+    def __init__(self, courses=(COURSE,), error: Exception | None = None) -> None:
+        self.courses, self.error, self.calls = set(courses), error, 0
+
+    def is_enrolled(self, *, owner_user_id, course):
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        return course in self.courses
+
+
+class Selections:
+    def __init__(self, result: Any = "selection", error: Exception | None = None) -> None:
+        self.result, self.error, self.calls = result, error, []
+
+    async def resolve(self, *, owner_user_id, course, lesson):
+        self.calls.append((owner_user_id, course, lesson))
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = START
+        self.mono = 0.0
+
+    def wall(self) -> datetime:
+        return self.now
+
+    def monotonic(self) -> float:
+        return self.mono
+
+
+def _source(*, owner_user_id, channel_id, message_id, question, asked_at):
+    from types import SimpleNamespace
+    from scr.integrations.raven_job_contract import canonical_question_digest
+
+    return SimpleNamespace(owner_user_id=owner_user_id, site=SITE, conversation_channel_id=channel_id,
+                           message_id=message_id, content=question, question_digest=canonical_question_digest(question))
+
+
+def _service(store=None, acceptor=None, enrollments=None, *, wait=0.0, **settings):
+    store = store or Store()
+    clock = Clock()
+    service = AssistantMobileService(
+        settings=AssistantMobileSettings(enabled=True, sync_wait_seconds=wait, poll_interval_seconds=0.05, **settings),
+        verifier=BearerIdentityVerifier(type("R", (), {"get_logged_user": lambda self, token: USER})(), cache_seconds=0),
+        enrollments=enrollments or Enrollments(),
+        store=store,
+        acceptor=acceptor if acceptor is not None else Acceptor(store),
+        source_factory=_source,
+        site=SITE,
+        clock=clock.wall,
+        monotonic=clock.monotonic,
+    )
+    return service, store, clock
+
+
+def _body(request_id: UUID | None = None, **overrides) -> bytes:
+    return json.dumps({"course": COURSE, "question": "What is the cornea?", "lesson": None, "mode": "answer",
+                       "request_id": str(request_id or uuid4()), **overrides}).encode()
+
+
+def _ask(service, body, selections=None, owner=USER):
+    return anyio.run(lambda: service.ask(owner, body, selections=selections or Selections()))
+
+
+def _data(response):
+    return response["message"]["data"]
+
+
+def test_an_answered_question_returns_the_stored_answer_and_cited_sources() -> None:
+    service, store, _ = _service()
+    request_id = uuid4()
+    data = _data(_ask(service, _body(request_id)))
+    assert data["status"] == "answered"
+    assert data["answer"] == "The cornea is avascular. [S1]", "the server's sources block is left to citations[]"
+    assert data["citations"] == [{"type": "published_course_lesson", "course": COURSE, "lesson": "cornea",
+                                  "title": "Cornea notes", "chapter_number": None, "lesson_number": None, "excerpt": None}]
+    channel = mobile_channel_id(SITE, USER, COURSE)
+    assert data["turn_id"] == str(deterministic_job_id(SITE, channel, mobile_message_id(request_id), 0))
+    assert data["request_id"] == str(request_id) and data["created_at"] == "2026-10-29T11:00:00+00:00"
+
+
+def test_the_same_request_id_returns_the_same_turn_without_a_second_question() -> None:
+    service, store, _ = _service()
+    acceptor = service.acceptor
+    request_id = uuid4()
+    first = _data(_ask(service, _body(request_id)))
+    second = _data(_ask(service, _body(request_id)))
+    assert first == second
+    assert len(acceptor.accepted) == 1
+
+
+def test_a_concurrent_duplicate_replays_the_winner() -> None:
+    service, store, _ = _service()
+    request_id = uuid4()
+    _ask(service, _body(request_id))
+    winner = store.turns[(USER, request_id)]
+    store.turns.clear()
+    store.race = winner
+    assert _data(_ask(service, _body(request_id)))["turn_id"] == str(winner.job_id)
+    assert len(service.acceptor.accepted) == 1
+
+
+@pytest.mark.parametrize("change", [{"question": "Another question"}, {"course": "eye-physiology"},
+                                    {"lesson": "cornea"}, {"mode": "sources"}])
+def test_a_request_id_replayed_with_another_request_is_417(change) -> None:
+    service, _, _ = _service(enrollments=Enrollments(courses=(COURSE, "eye-physiology")))
+    request_id = uuid4()
+    _ask(service, _body(request_id))
+    with pytest.raises(MobileRefusal) as refused:
+        _ask(service, _body(request_id, **change))
+    assert refused.value.status_code == 417
+
+
+def test_the_job_id_is_bound_to_the_student() -> None:
+    service, store, _ = _service()
+    request_id = uuid4()
+    mine = _data(_ask(service, _body(request_id)))["turn_id"]
+    theirs = _data(_ask(service, _body(request_id), owner=OTHER))["turn_id"]
+    assert mine != theirs
+
+
+def test_an_unfinished_answer_is_request_in_progress_and_the_turn_reads_it_later() -> None:
+    service, store, _ = _service()
+    service.acceptor.finish = None
+    request_id = uuid4()
+    pending = _data(_ask(service, _body(request_id)))
+    assert pending["status"] == "request_in_progress" and pending["request_id"] == str(request_id)
+    assert pending["answer"] is None and pending["citations"] == []
+    job_id = UUID(pending["turn_id"])
+    store.jobs[job_id] = replace(store.jobs[job_id], state="delivered", answer_content=ANSWER, outcome="model")
+    later = _data(anyio.run(service.turn, USER, str(request_id)))
+    assert later["status"] == "answered" and later["citations"][0]["title"] == "Cornea notes"
+
+
+def test_ask_waits_without_a_thread_until_the_answer_or_the_deadline() -> None:
+    service, store, clock = _service(wait=1.0)
+    service.acceptor.finish = None
+    sleeps: list[float] = []
+
+    async def scenario():
+        real_sleep = anyio.sleep
+
+        async def sleep(seconds):
+            sleeps.append(seconds)
+            clock.mono += seconds
+            if len(sleeps) == 3:
+                job_id = next(iter(store.jobs))
+                store.jobs[job_id] = replace(store.jobs[job_id], state="delivered", answer_content=ANSWER, outcome="model")
+            await real_sleep(0)
+
+        import scr.integrations.assistant_mobile.service as module
+        original = module.anyio.sleep
+        module.anyio.sleep = sleep
+        try:
+            return await service.ask(USER, _body(), selections=Selections())
+        finally:
+            module.anyio.sleep = original
+
+    assert _data(anyio.run(scenario))["status"] == "answered"
+    assert sleeps == [0.05, 0.05, 0.05]
+
+
+def test_the_wait_ends_at_the_deadline_with_request_in_progress() -> None:
+    service, store, clock = _service(wait=0.12)
+    service.acceptor.finish = None
+
+    async def scenario():
+        import scr.integrations.assistant_mobile.service as module
+
+        async def sleep(seconds):
+            clock.mono += seconds
+
+        original = module.anyio.sleep
+        module.anyio.sleep = sleep
+        try:
+            return await service.ask(USER, _body(), selections=Selections())
+        finally:
+            module.anyio.sleep = original
+
+    assert _data(anyio.run(scenario))["status"] == "request_in_progress"
+    assert clock.mono == pytest.approx(0.12)
+
+
+@pytest.mark.parametrize(("finish", "outcome", "failure_kind", "status", "has_answer"), [
+    ("delivered", "outside_sources", None, "no_sources", True),
+    ("failed", "model", "invalid_model_answer", "provider_invalid", False),
+    ("failed", "model", "library_context_unavailable", "search_incomplete", False),
+    ("failed", "model", "gateway_admission_rejected", "provider_unavailable", False),
+])
+def test_terminal_jobs_map_through_the_one_table(finish, outcome, failure_kind, status, has_answer) -> None:
+    store = Store()
+    service, _, _ = _service(store, Acceptor(store, finish=finish, outcome=outcome, failure_kind=failure_kind))
+    data = _data(_ask(service, _body()))
+    assert data["status"] == status
+    assert (data["answer"] is not None) is has_answer
+
+
+def test_sources_mode_returns_citations_without_the_answer() -> None:
+    service, _, _ = _service()
+    data = _data(_ask(service, _body(mode="sources")))
+    assert data["status"] == "answered" and data["answer"] is None and len(data["citations"]) == 1
+
+
+def test_a_course_the_student_is_not_enrolled_in_is_403_and_accepts_nothing() -> None:
+    service, store, _ = _service(enrollments=Enrollments(courses=()))
+    with pytest.raises(MobileRefusal) as refused:
+        _ask(service, _body())
+    assert refused.value.status_code == 403
+    assert store.turns == {} and service.acceptor.accepted == []
+
+
+def test_an_enrolment_outage_is_503() -> None:
+    service, store, _ = _service(enrollments=Enrollments(error=MobileUnavailable("down")))
+    with pytest.raises(MobileUnavailable):
+        _ask(service, _body())
+    assert store.turns == {}
+
+
+def test_a_course_with_nothing_indexed_is_no_sources_without_a_turn() -> None:
+    service, store, _ = _service()
+    data = _data(_ask(service, _body(), Selections(result=None)))
+    assert data["status"] == "no_sources" and data["turn_id"] is None and data["created_at"] is None
+    assert store.turns == {} and service.acceptor.accepted == []
+
+
+def test_a_lesson_is_passed_to_the_selection() -> None:
+    service, _, _ = _service()
+    selections = Selections()
+    _ask(service, _body(lesson="cornea"), selections)
+    assert selections.calls == [(USER, COURSE, "cornea")]
+
+
+def test_a_chat_command_is_invalid_request_and_never_a_job() -> None:
+    service, store, _ = _service()
+    data = _data(_ask(service, _body(question="/مواد")))
+    assert data["status"] == "invalid_request" and store.turns == {}
+
+
+def test_the_rate_limit_counts_new_turns_in_the_window() -> None:
+    service, store, clock = _service(rate_limit_per_window=2, rate_window_seconds=600)
+    _ask(service, _body())
+    _ask(service, _body())
+    with pytest.raises(MobileRefusal) as refused:
+        _ask(service, _body())
+    assert refused.value.status_code == 429
+    clock.now += timedelta(seconds=601)
+    assert _data(_ask(service, _body()))["status"] == "answered"
+
+
+def test_a_replay_is_never_rate_limited() -> None:
+    service, _, _ = _service(rate_limit_per_window=1)
+    request_id = uuid4()
+    _ask(service, _body(request_id))
+    assert _data(_ask(service, _body(request_id)))["status"] == "answered"
+
+
+def test_a_full_queue_releases_the_request_id_for_a_retry() -> None:
+    store = Store()
+    acceptor = Acceptor(store, error=MobileUnavailable("queue full"))
+    service, _, _ = _service(store, acceptor)
+    request_id = uuid4()
+    with pytest.raises(MobileUnavailable):
+        _ask(service, _body(request_id))
+    assert store.turns == {}
+    acceptor.error = None
+    assert _data(_ask(service, _body(request_id)))["status"] == "answered"
+
+
+def test_a_turn_whose_job_was_never_written_is_accepted_on_replay() -> None:
+    service, store, _ = _service()
+    request_id = uuid4()
+    _ask(service, _body(request_id))
+    store.jobs.clear()
+    assert _data(_ask(service, _body(request_id)))["status"] == "answered"
+    assert len(service.acceptor.accepted) == 2
+
+
+@pytest.mark.parametrize("body", [b"", b"{", b"[]", json.dumps({"course": COURSE}).encode()])
+def test_an_invalid_body_is_417(body) -> None:
+    service, _, _ = _service()
+    with pytest.raises(MobileRefusal) as refused:
+        _ask(service, body)
+    assert refused.value.status_code == 417
+
+
+def test_a_turn_of_another_student_or_an_unknown_id_is_404() -> None:
+    service, _, _ = _service()
+    request_id = uuid4()
+    _ask(service, _body(request_id))
+    for owner, value in ((OTHER, str(request_id)), (USER, str(uuid4())), (USER, "not-a-uuid")):
+        with pytest.raises(MobileRefusal) as refused:
+            anyio.run(service.turn, owner, value)
+        assert refused.value.status_code == 404
+
+
+def test_turns_are_paged_newest_first_with_a_before_cursor() -> None:
+    service, _, clock = _service()
+    ids = []
+    for _ in range(5):
+        ids.append(uuid4())
+        _ask(service, _body(ids[-1]))
+        clock.now += timedelta(seconds=1)
+
+    def page(limit=None, before=None):
+        return _data(anyio.run(lambda: service.turns(USER, limit=limit, before=before)))
+
+    first = page(limit="2")
+    assert [turn["request_id"] for turn in first["turns"]] == [str(ids[4]), str(ids[3])]
+    assert first["limit"] == 2 and first["before"] is None and first["next_before"] == str(ids[3])
+    second = page(limit="2", before=first["next_before"])
+    assert [turn["request_id"] for turn in second["turns"]] == [str(ids[2]), str(ids[1])]
+    last = page(limit="2", before=second["next_before"])
+    assert [turn["request_id"] for turn in last["turns"]] == [str(ids[0])] and last["next_before"] is None
+    assert len(page()["turns"]) == 5
+    assert _data(anyio.run(lambda: service.turns(OTHER, limit=None, before=None)))["turns"] == []
+
+
+@pytest.mark.parametrize(("limit", "before"), [("0", None), ("51", None), ("ten", None), (None, "not-a-uuid"),
+                                               (None, str(uuid4()))])
+def test_a_bad_page_request_is_417(limit, before) -> None:
+    service, _, _ = _service()
+    with pytest.raises(MobileRefusal) as refused:
+        anyio.run(lambda: service.turns(USER, limit=limit, before=before))
+    assert refused.value.status_code == 417
+
+
+def test_a_refused_token_is_401_and_an_outage_503() -> None:
+    from scr.integrations.frappe_rest.errors import FrappeAuthError, FrappeUnavailable
+
+    service, _, _ = _service()
+    for error, expected in ((FrappeAuthError("no", status=401), MobileRefusal), (FrappeUnavailable("down"), MobileUnavailable)):
+        def refuse(self, token, error=error):
+            raise error
+        service.verifier = BearerIdentityVerifier(type("R", (), {"get_logged_user": refuse})(), cache_seconds=0)
+        with pytest.raises(expected):
+            anyio.run(service.identify, "token")
+
+
+def test_a_source_the_adapter_refuses_releases_the_turn_and_is_417() -> None:
+    from scr.integrations.raven_native_source import RavenNativeSourceDenied
+
+    service, store, _ = _service()
+
+    def refuse(**_kwargs):
+        raise RavenNativeSourceDenied("invalid native message content")
+
+    service.source_factory = refuse
+    with pytest.raises(MobileRefusal) as refused:
+        _ask(service, _body())
+    assert refused.value.status_code == 417 and store.turns == {}

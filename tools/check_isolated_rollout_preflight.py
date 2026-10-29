@@ -17,7 +17,7 @@ from pathlib import Path
 from stat import S_IMODE
 
 
-EXPECTED_REVISION = "20261022_raven_inbox_cursor"
+EXPECTED_REVISION = "20261023_mobile_assistant_turns"
 RUNTIME_FILES = (
     ".runtime.env",
     ".api.runtime.env",

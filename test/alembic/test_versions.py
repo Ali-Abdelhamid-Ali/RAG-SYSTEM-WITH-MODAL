@@ -41,7 +41,8 @@ def test_migration_chain_has_one_contiguous_native_head() -> None:
     assert revisions["20261020_student_feedback_events"] == "20261019_browser_sessions"
     assert revisions["20261021_native_feedback_cursor"] == "20261020_student_feedback_events"
     assert revisions["20261022_raven_inbox_cursor"] == "20261021_native_feedback_cursor"
-    assert heads == {"20261022_raven_inbox_cursor"}
+    assert revisions["20261023_mobile_assistant_turns"] == "20261022_raven_inbox_cursor"
+    assert heads == {"20261023_mobile_assistant_turns"}
     assert revisions["20261003_pre_dispatch_retry"] == "20261002_retire_legacy_chat"
     assert revisions["20261002_retire_legacy_chat"] == "20261001_raven_source_revision"
     assert revisions["20261001_raven_source_revision"] == "20260930_raven_native_refs"

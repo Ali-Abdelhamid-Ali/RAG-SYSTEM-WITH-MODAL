@@ -19,7 +19,7 @@ def test_active_database_scope_has_only_retained_native_tables() -> None:
         "retrieval_results",
         *LIBRARY_OWNED_TABLES, *BROWSER_AUTH_OWNED_TABLES,
         "rag_student_feedback_events", "rag_student_feedback_gate",
-        "rag_raven_inbox_cursors",
+        "rag_raven_inbox_cursors", "rag_mobile_assistant_turns",
     }
     assert {"chats", "messages"} <= HISTORICAL_OWNED_TABLES
     assert {"chats", "messages"}.isdisjoint(ACTIVE_OWNED_TABLES)
@@ -45,7 +45,7 @@ def test_native_readiness_contract_mentions_source_revision_correlation_and_curr
     # The worker persists terminal decision metadata for every native answer,
     # so readiness fails closed until that project-owned column is available.
     assert '"answer_decision_json"' in source
-    assert '_REQUIRED_NATIVE_SCHEMA_REVISION = "20261022_raven_inbox_cursor"' in source
+    assert '_REQUIRED_NATIVE_SCHEMA_REVISION = "20261023_mobile_assistant_turns"' in source
     assert '"rag_library_pages_json", "rag_library_source_spans_json", "cited"' in source
 
 

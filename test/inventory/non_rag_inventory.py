@@ -65,6 +65,11 @@ CLASSIFICATION_BY_PREFIX = {
     # WS2: the inbox poller's cursor table and its leased store.
     "scr/DB/models/raven_inbox_cursor.py": "raven_inbox_cursor",
     "scr/DB/crud/raven_inbox_cursor.py": "raven_inbox_cursor",
+    # WS3 (2026-10-29): the mobile assistant API (the ``eye_college`` contract
+    # over the RAG core), its turn table and the ``mobile:`` id family.
+    "scr/integrations/assistant_mobile/": "assistant_mobile_api",
+    "scr/DB/models/mobile_assistant_turn.py": "assistant_mobile_api",
+    "scr/shared/mobile_channel.py": "assistant_mobile_api",
     "scr/integrations/streaming/": "stream_transport",
     "scr/observability.py": "observability",
     # Technical infrastructure, gateway-importable under the infrastructure
@@ -2495,6 +2500,12 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # the app with ``scr.main.create_app``, so it sits beside ``scr/main.py``
     # rather than in ``scr/integrations`` (a package cycle with ``scr.main``).
     "scr/raven_inbox.py": COMPOSITION_ROOT_MODULE,
+    # WS3 (2026-10-29): the mobile assistant API.  It joins the Frappe REST
+    # adapters (``raven``), the library selection validators (``library``),
+    # the acceptance use case and job ledger (``answering``) and the citation
+    # read over ``retrieval_results`` and the library tables, so it is wiring,
+    # like ``inbox_runtime.py``; only the composition root imports it.
+    "scr/integrations/assistant_mobile/": COMPOSITION_ROOT_MODULE,
     # `composition_root` is reserved strictly for `scr/main.py` and the
     # run-mode entry points above. `scr/stores/library/evaluation_entrypoint.py`
     # reads like wiring -- its docstring is "Explicit, isolated construction
@@ -2750,6 +2761,8 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/stores/llm/": "answering",
     "scr/DB/crud/jobs.py": "answering",
     "scr/DB/models/rag_chat_job.py": "answering",
+    # WS3: one row per mobile question, keyed to its answer job; platform-only imports.
+    "scr/DB/models/mobile_assistant_turn.py": "answering",
     # The user's decision ق-ل (2026-10-11) gave ``answering`` the model-run
     # telemetry; M8.2 (2026-10-12) dropped ``model_runs`` with its writer and
     # schema, so ``model_telemetry`` now captures calls in process for the

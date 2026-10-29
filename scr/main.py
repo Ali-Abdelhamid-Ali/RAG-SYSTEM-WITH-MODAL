@@ -36,6 +36,12 @@ from scr.integrations.raven_chat_app import (
     install_raven_job_routes,
 )
 from scr.integrations.api_documentation import install_scalar_documentation
+from scr.integrations.assistant_mobile.routes import (
+    ASSISTANT_MOBILE_TAG,
+    install_assistant_mobile_routes,
+    install_assistant_mobile_service,
+)
+from scr.integrations.assistant_mobile.settings import ASSISTANT_MOBILE_API_VARIABLE
 from scr.integrations.chat_api import install_chat_api_routes
 from scr.integrations.chat_memory_api import install_chat_memory_routes
 from scr.integrations.chat_metadata_api import install_chat_metadata_routes
@@ -107,10 +113,15 @@ class ApiSurfaceSettings:
         The ``/v1/raven/stream`` relay WebSocket.  The same variable also arms
         the stream store in the lifespan (``RavenStreamSettings``), so a
         mounted route always has its store.
+    ``assistant_mobile_api_enabled`` (``ASSISTANT_MOBILE_API_ENABLED``, WS3)
+        The mobile assistant's three ``/v1/assistant`` operations (the
+        ``eye_college`` contract).  Its other settings are read by the
+        lifespan (``AssistantMobileSettings``).
     """
 
     legacy_bridge_routes_enabled: bool = False
     raven_stream_enabled: bool = False
+    assistant_mobile_api_enabled: bool = False
 
     @classmethod
     def from_environment(cls, environ: Mapping[str, str] | None = None) -> "ApiSurfaceSettings":
@@ -120,6 +131,9 @@ class ApiSurfaceSettings:
                 LEGACY_BRIDGE_ROUTES_VARIABLE, env.get(LEGACY_BRIDGE_ROUTES_VARIABLE), default=False
             ),
             raven_stream_enabled=strict_boolean(RAVEN_STREAM_VARIABLE, env.get(RAVEN_STREAM_VARIABLE), default=False),
+            assistant_mobile_api_enabled=strict_boolean(
+                ASSISTANT_MOBILE_API_VARIABLE, env.get(ASSISTANT_MOBILE_API_VARIABLE), default=False
+            ),
         )
 
 
@@ -290,6 +304,7 @@ OPENAPI_TAGS = [
     {"name": "chat-memory", "description": "Explicit approved-memory operations using a verified conversation source."},
     {"name": "chat-feedback", "description": "Feedback for a verified assistant reply."},
     {"name": "chat-activity", "description": "Bounded UI activity events for an authorized conversation."},
+    {"name": ASSISTANT_MOBILE_TAG, "description": "The mobile app's course assistant (eye_college contract): ask, then read the turn by request_id. Authenticated by the student's OAuth bearer token, not a service signature."},
     {"name": "health", "description": "API process liveness, and the readiness an orchestrator probes: chat wiring, the database and, when mounted, the library. It never contacts a model."},
     {"name": "admin-identity", "description": "Separate administrator authority that retires a departed student's identity and data. Destructive, so the walk-through runs it last."},
 ]
@@ -310,6 +325,7 @@ _TAG_TEST_STEP: dict[str, str] = {
     "chat-memory": "Step 5a · needs a resolver-proven message from step 4b",
     "chat-feedback": "Step 5b · needs an assistant reply from step 4b",
     "chat-activity": "Step 5c · needs an owner-scoped conversation from step 4a",
+    ASSISTANT_MOBILE_TAG: "Step 6 · needs a student bearer token and an LMS course with a published, index-verified source",
     "health": "Step 7 · runnable without a credential; never contacts a model",
     "admin-identity": "Step 9 · destructive: retires a student's identity and data, so it runs last",
 }
@@ -327,8 +343,9 @@ _OPENAPI_TAG_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("4 · Conversation readback", ("chats", "chat-messages", )),
     ("5 · Memory, feedback, activity", ("chat-memory", "chat-feedback", "chat-activity", )),
     # Group 6 was "Administrator authorities" (analytics report and training
-    # drafts), removed with their tables in M8.2 (2026-10-12).  The remaining
-    # numbers are kept as they were.
+    # drafts), removed with their tables in M8.2 (2026-10-12).  WS3 reuses the
+    # number for the mobile assistant, rendered only behind its flag.
+    ("6 · Mobile assistant", (ASSISTANT_MOBILE_TAG, )),
     ("7 · API health", ("health", )),
     # Group 8 was "Local development only" (the retired local-anonymous chat
     # analytics).  The remaining numbers are kept as they were: the signed
@@ -371,6 +388,10 @@ OPENAPI_PATH_ORDER = (
     "/v1/chats/{chat_id}/memory/facts/{fact_id}",
     "/v1/chats/{chat_id}/messages/{message_id}/feedback",
     "/v1/chats/{chat_id}/events",
+    # Step 6 - the mobile assistant (WS3, behind its flag).
+    "/v1/assistant/ask",
+    "/v1/assistant/turns/{request_id}",
+    "/v1/assistant/turns",
     # Step 7 - API health; runnable without a credential.
     "/v1/health/live",
     "/v1/health/ready",
@@ -417,7 +438,11 @@ def _render_openapi_for_runtime(app: FastAPI) -> dict:
             if not isinstance(operation, dict):
                 continue
             tags = set(operation.get("tags", []))
-            if tags & _JOBS_TAGS:
+            if ASSISTANT_MOBILE_TAG in tags:
+                # WS3: the student's own OAuth bearer token, checked by the
+                # route (``frappe.auth.get_logged_user``), not a signature.
+                operation["security"] = [{"AssistantMobileBearer": []}]
+            elif tags & _JOBS_TAGS:
                 operation["security"] = [{"RavenJobsSignature": []}]
             elif tags & _METADATA_TAGS:
                 operation["security"] = [{"RavenMetadataSignature": []}]
@@ -568,6 +593,13 @@ def _render_openapi_for_runtime(app: FastAPI) -> dict:
         "scheme": "signature",
         "description": "RFC 9421 service signature with the isolated-library purpose. Swagger cannot mint or replace it, and browser callers do not hold it.",
     }
+    if ASSISTANT_MOBILE_TAG in visible_tags:
+        # Only when the mobile routes are mounted, so the default schema is unchanged.
+        schemes["AssistantMobileBearer"] = {
+            "type": "http",
+            "scheme": "bearer",
+            "description": "The student's OAuth access token from the eye_college_mobile client (Frappe OAuth2 + PKCE). The API asks the site who it belongs to; no body field names a student.",
+        }
     schemes["RavenLibraryAdminSignature"] = {
         "type": "http",
         "scheme": "signature",
@@ -865,6 +897,12 @@ async def _lifespan(app: FastAPI):
         # shutdown is reported not ready rather than served.
         app.state.rag_readiness_probe = lambda: _readiness_probe(app)
         await initialize_browser_auth(app)
+        # WS3: the mobile assistant's service, once everything it joins (the
+        # chat runtime, the native lifecycle, the library and the Frappe REST
+        # integration) exists.  ``None`` -- the routes answer 503 -- when the
+        # routes are not mounted or the runtime cannot serve them.
+        if surface.assistant_mobile_api_enabled:
+            install_assistant_mobile_service(app)
         yield
     except BaseException as error:
         # Keep application shutdown/cancellation semantics intact.  Cleanup
@@ -1046,6 +1084,11 @@ def create_app() -> FastAPI:
     # ``LEGACY_BRIDGE_ROUTES_ENABLED``.
     if surface.legacy_bridge_routes_enabled:
         install_lms_sync_routes(app)
+    # WS3: the mobile app's ``eye_college`` contract, behind its own flag
+    # (default off).  The routes authenticate the student's bearer token
+    # themselves; the signed gate does not intercept ``/v1/assistant/``.
+    if surface.assistant_mobile_api_enabled:
+        install_assistant_mobile_routes(app)
     # The interactive reference follows the documentation policy rather than
     # registering itself.  The installer returns early when ``openapi_url`` is
     # None, so an unset auth environment -- which means production -- exposes

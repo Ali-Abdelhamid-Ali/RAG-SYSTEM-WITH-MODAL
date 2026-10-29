@@ -52,6 +52,8 @@ from .alembic_ownership import (
     ACTIVE_IDENTITY_COLUMNS,
     BROWSER_AUTH_OWNED_TABLES,
     LIBRARY_OWNED_TABLES,
+    MOBILE_ASSISTANT_IDENTITY_COLUMNS,
+    MOBILE_ASSISTANT_OWNED_TABLES,
     OWNED_TABLES,
     PURGE_ROW,
     RAVEN_INBOX_OWNED_TABLES,
@@ -71,7 +73,7 @@ from .alembic_ownership import (
 __all__ = [
     "ACTIVE_OWNED_TABLES", "CLEAR_REFERENCE", "ER_TOO_BIG_ROWSIZE",
     "HISTORICAL_OWNED_TABLES", "IDENTITY_COLUMNS", "ACTIVE_IDENTITY_COLUMNS", "BROWSER_AUTH_OWNED_TABLES", "LIBRARY_OWNED_TABLES",
-    "RAVEN_INBOX_OWNED_TABLES",
+    "RAVEN_INBOX_OWNED_TABLES", "MOBILE_ASSISTANT_OWNED_TABLES", "MOBILE_ASSISTANT_IDENTITY_COLUMNS",
     "OWNED_TABLES", "PURGE_ROW", "RETAIN_ROW", "RETIRED_TRACE_TABLES", "active_metadata",
     "drop_column_reclaiming_row_size", "external_user_table", "include_name",
     "include_object", "is_row_size_error", "owned_table_name",

@@ -123,7 +123,14 @@ BROWSER_AUTH_OWNED_TABLES = frozenset({
 # WS2 (2026-10-29, ``20261022_raven_inbox_cursor``): the Raven inbox poller's
 # cursor and lease.  Operational state only: no identity, no student text.
 RAVEN_INBOX_OWNED_TABLES = frozenset({"rag_raven_inbox_cursors"})
-ACTIVE_OWNED_TABLES = ACTIVE_OWNED_TABLES | LIBRARY_OWNED_TABLES | BROWSER_AUTH_OWNED_TABLES | RAVEN_INBOX_OWNED_TABLES
+# WS3 (2026-10-29, ``20261023_mobile_assistant_turns``): one row per question
+# asked through the mobile API (its ``request_id`` and LMS course/lesson); the
+# question and answer stay in ``rag_chat_jobs``.
+MOBILE_ASSISTANT_OWNED_TABLES = frozenset({"rag_mobile_assistant_turns"})
+ACTIVE_OWNED_TABLES = (
+    ACTIVE_OWNED_TABLES | LIBRARY_OWNED_TABLES | BROWSER_AUTH_OWNED_TABLES | RAVEN_INBOX_OWNED_TABLES
+    | MOBILE_ASSISTANT_OWNED_TABLES
+)
 # Compatibility name for historical tests and handwritten revisions.  It must
 # not be used as the active autogenerate filter.
 OWNED_TABLES = HISTORICAL_OWNED_TABLES
@@ -175,7 +182,12 @@ BROWSER_AUTH_IDENTITY_COLUMNS = (
     ("rag_browser_auth_families", "owner_user_id", PURGE_ROW),
     ("rag_browser_auth_identities", "owner_user_id", PURGE_ROW),
 )
-ACTIVE_IDENTITY_COLUMNS = BROWSER_AUTH_IDENTITY_COLUMNS + IDENTITY_COLUMNS
+# WS3 (2026-10-29): a retired student's mobile turns go with the identity, like
+# their jobs (``rag_chat_jobs.owner_user_id`` is ``PURGE_ROW`` too).
+MOBILE_ASSISTANT_IDENTITY_COLUMNS = (
+    ("rag_mobile_assistant_turns", "owner_user_id", PURGE_ROW),
+)
+ACTIVE_IDENTITY_COLUMNS = BROWSER_AUTH_IDENTITY_COLUMNS + IDENTITY_COLUMNS + MOBILE_ASSISTANT_IDENTITY_COLUMNS
 
 
 def purge_retired_identity(connection, user_id: str) -> dict[str, int]:
@@ -227,7 +239,7 @@ def owned_table_name(name: str) -> str:
 
     if name not in (
         HISTORICAL_OWNED_TABLES | LIBRARY_OWNED_TABLES | BROWSER_AUTH_OWNED_TABLES | RAVEN_INBOX_OWNED_TABLES
-        | RETIRED_TRACE_TABLES
+        | MOBILE_ASSISTANT_OWNED_TABLES | RETIRED_TRACE_TABLES
     ):
         raise RuntimeError(f"RAG migrations do not own table {name!r}")
     return name
@@ -466,7 +478,7 @@ def drop_column_reclaiming_row_size(bind, table: str, column: str) -> None:
 __all__ = [
     "ACTIVE_OWNED_TABLES", "CLEAR_REFERENCE", "ER_TOO_BIG_ROWSIZE",
     "HISTORICAL_OWNED_TABLES", "IDENTITY_COLUMNS", "ACTIVE_IDENTITY_COLUMNS", "BROWSER_AUTH_OWNED_TABLES", "LIBRARY_OWNED_TABLES",
-    "RAVEN_INBOX_OWNED_TABLES",
+    "RAVEN_INBOX_OWNED_TABLES", "MOBILE_ASSISTANT_OWNED_TABLES", "MOBILE_ASSISTANT_IDENTITY_COLUMNS",
     "OWNED_TABLES", "PURGE_ROW", "RETAIN_ROW", "RETIRED_TRACE_TABLES", "active_metadata",
     "drop_column_reclaiming_row_size", "external_user_table", "include_name",
     "include_object", "is_row_size_error", "owned_table_name",

@@ -28,6 +28,24 @@ from . import _schema as s
 # ``POST /v1/admin/lms-sync/notify``, +2 T16 ``PUT``/``DELETE
 # /v1/chats/{chat_id}/library-selection``); the floor stays at 37.
 MINIMUM_OPERATIONS = 37
+# WS3 (2026-10-29): the mobile assistant's three operations render only with
+# ``ASSISTANT_MOBILE_API_ENABLED=true`` (and are served only in
+# ``RAVEN_INTEGRATION_MODE=rest``), so no default profile shows them.  This
+# profile does: the default ``native+library`` profile, in rest mode, with the
+# flag on.  Its steps are walked by ``test_81_assistant_mobile.py``.
+MOBILE_OPERATIONS = frozenset({
+    ("POST", "/v1/assistant/ask"),
+    ("GET", "/v1/assistant/turns/{request_id}"),
+    ("GET", "/v1/assistant/turns"),
+})
+
+
+def _mobile_schema(start_api, world, tmp_path) -> dict:
+    env = {**h.rest_mode_environment(world, tmp_path), "ASSISTANT_MOBILE_API_ENABLED": "true"}
+    api = start_api("native+library", ledger=False, env=env)
+    response = api.call("GET", "/openapi.json")
+    assert response.status_code == 200
+    return response.json()
 
 
 def _schema(start_api, label: str) -> dict:
@@ -49,10 +67,11 @@ def test_every_rendered_operation_has_a_journey_step_for_this_runtime(start_api,
     assert undeclared == [], f"steps not written for runtime {label}: {undeclared}"
 
 
-def test_no_journey_step_is_stale(start_api):
+def test_no_journey_step_is_stale(start_api, api_flow_world, tmp_path):
     rendered: set[tuple[str, str]] = set()
     for label in h.RUNTIME_LABELS:
         rendered |= set(s.operations(_schema(start_api, label)))
+    rendered |= set(s.operations(_mobile_schema(start_api, api_flow_world, tmp_path)))
     stale = sorted(set(j.STEPS) - rendered)
     assert stale == [], f"journey steps for operations no runtime renders: {stale}"
 
@@ -84,3 +103,14 @@ def test_the_journey_order_is_the_x_tag_groups_order(start_api, label):
     for group in schema["x-tagGroups"]:
         for tag in group["tags"]:
             assert labels[tag].startswith("[Step "), (tag, labels[tag][:40])
+
+
+def test_the_mobile_profile_adds_exactly_the_three_mobile_operations_each_with_a_step(
+    start_api, api_flow_world, tmp_path
+):
+    default = set(s.operations(_schema(start_api, "native+library")))
+    mobile = s.operations(_mobile_schema(start_api, api_flow_world, tmp_path))
+    assert set(mobile) - default == MOBILE_OPERATIONS
+    assert not any(path.startswith("/v1/assistant") for _method, path in default)
+    missing = sorted(op for op in mobile if op not in j.STEPS)
+    assert missing == [], f"mobile operations with no journey step: {missing}"
