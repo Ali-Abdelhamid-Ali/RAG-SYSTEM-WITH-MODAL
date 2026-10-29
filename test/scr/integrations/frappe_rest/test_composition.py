@@ -1,0 +1,142 @@
+"""``RAVEN_INTEGRATION_MODE``: the composition root picks the adapters, legacy by default."""
+
+from __future__ import annotations
+
+import os
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import scr.integrations.frappe_rest.composition as composition
+from scr.integrations.frappe_rest.composition import (
+    RavenIntegration,
+    RestLibraryIdentityClient,
+    raven_integration_for,
+    raven_integration_from_environment,
+)
+from scr.integrations.frappe_rest.identity import FrappeRestStudentDirectory
+from scr.integrations.frappe_rest.raven_source import RestNativeRavenRuntimePorts
+from scr.integrations.frappe_rest.settings import FrappeRestSettingsError
+from scr.integrations.library_access import (
+    LibraryIdentityDenied,
+    LibraryIdentityEvidence,
+    LibraryIdentityUnavailable,
+    RavenLibraryIdentityResolver,
+    initialize_isolated_library_runtime,
+)
+from test.scr.integrations.frappe_rest._fake_frappe import STUDENT, FakeFrappe
+
+
+def _rest_environment(tmp_path: Path) -> dict[str, str]:
+    files = {}
+    for name in ("assistant", "service"):
+        path = tmp_path / f"{name}.key"
+        path.write_text(f"{name}key:{name}secret\n", encoding="utf-8")
+        os.chmod(path, 0o600)
+        files[name] = str(path)
+    return {
+        "RAVEN_INTEGRATION_MODE": "rest",
+        "FRAPPE_REST_BASE_URL": "https://motc.example.invalid",
+        "FRAPPE_REST_ASSISTANT_KEY_FILE": files["assistant"],
+        "FRAPPE_REST_SERVICE_KEY_FILE": files["service"],
+        "FRAPPE_REST_ASSISTANT_USER": "assistant@example.invalid",
+    }
+
+
+def test_the_default_builds_the_legacy_bridge_ports_exactly_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict] = []
+    monkeypatch.setattr(composition, "build_native_raven_runtime_ports", lambda **kwargs: calls.append(kwargs) or "legacy")
+    integration = raven_integration_from_environment({})
+    assert integration.mode == "legacy_bridge"
+    assert integration.native_ports(site="raven.localhost", service_auth_settings="auth") == "legacy"
+    assert calls == [{"site": "raven.localhost", "service_auth_settings": "auth"}]
+    with pytest.raises(RuntimeError, match="rest mode"):
+        integration.library_identity_client()
+
+
+def test_rest_mode_reads_its_settings_once_and_shares_one_client(tmp_path: Path) -> None:
+    integration = raven_integration_from_environment(_rest_environment(tmp_path))
+    assert integration.mode == "rest"
+    ports = integration.native_ports(site="raven.localhost")
+    assert isinstance(ports, RestNativeRavenRuntimePorts)
+    assert integration.rest_client() is integration.rest_client()
+    identity = integration.library_identity_client()
+    assert isinstance(identity, RestLibraryIdentityClient)
+    integration.close()
+
+
+def test_rest_mode_with_a_missing_setting_refuses_at_startup(tmp_path: Path) -> None:
+    env = _rest_environment(tmp_path)
+    del env["FRAPPE_REST_BASE_URL"]
+    with pytest.raises(FrappeRestSettingsError, match="FRAPPE_REST_BASE_URL"):
+        raven_integration_from_environment(env)
+
+
+def test_a_rest_dispatcher_refuses_to_start_until_ws2_wires_delivery() -> None:
+    integration = RavenIntegration(mode="rest", rest_client=FakeFrappe().client())
+    with pytest.raises(RuntimeError, match="WS2"):
+        integration.dispatcher_delivery_client(site="raven.localhost")
+
+
+def test_the_integration_is_built_once_per_app() -> None:
+    app = SimpleNamespace(state=SimpleNamespace())
+    first = raven_integration_for(app)
+    assert raven_integration_for(app) is first and app.state.raven_integration is first
+
+
+def test_rest_identity_maps_onto_library_evidence_and_library_errors() -> None:
+    fake = FakeFrappe()
+    fake.put("User", {"name": STUDENT, "enabled": 1, "roles": [{"role": "LMS Student"}]})
+    fake.put("LMS Enrollment", {"name": "e1", "member": STUDENT, "course": "anatomy", "progress": 0})
+    client = RestLibraryIdentityClient(FrappeRestStudentDirectory(fake.client()))
+    evidence = client.fetch_fresh(STUDENT)
+    assert evidence == LibraryIdentityEvidence(
+        owner_user_id=STUDENT,
+        enabled=True,
+        roles=frozenset({"LMS Student"}),
+        program=None,
+        course_source_ids=frozenset(),
+        lms_course_ids=frozenset({"anatomy"}),
+        has_student_record=None,
+    )
+    assert client.fetch(STUDENT) == evidence
+    with pytest.raises(LibraryIdentityDenied):
+        client.fetch_fresh("nobody@example.invalid")
+    fake.failures.extend([503, 503, 503])
+    with pytest.raises(LibraryIdentityUnavailable):
+        client.fetch_fresh(STUDENT)
+    with pytest.raises(LibraryIdentityUnavailable):
+        client.authorize_lms_lessons(owner_user_id=STUDENT, course="anatomy", lessons=())
+
+
+def test_the_library_runtime_takes_the_rest_identity_client_from_the_composition_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("RAG_LIBRARY_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "isolated")
+    monkeypatch.setenv("RAVEN_LIBRARY_ORIGINAL_ROOT", str(tmp_path))
+    monkeypatch.setenv("RAVEN_CHAT_SITE", "raven.localhost")
+    rest_identity = RestLibraryIdentityClient(FrappeRestStudentDirectory(FakeFrappe().client()))
+    app = SimpleNamespace(
+        state=SimpleNamespace(
+            raven_chat_session_factory=lambda: nullcontext(object()),
+            raven_chat_settings=SimpleNamespace(site="raven.localhost"),
+            raven_service_auth_settings=None,
+        )
+    )
+    runtime = initialize_isolated_library_runtime(app, identity_client_factory=lambda: rest_identity)
+    assert isinstance(runtime.identity_resolver, RavenLibraryIdentityResolver)
+    assert app.state.rag_library_identity_client is rest_identity
+
+
+def test_the_dispatcher_entry_point_adds_no_keyword_in_the_default_mode(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from scr.integrations import raven_job_dispatcher
+
+    monkeypatch.delenv("RAVEN_INTEGRATION_MODE", raising=False)
+    assert raven_job_dispatcher.raven_integration_ports() == {}
+    for key, value in _rest_environment(tmp_path).items():
+        monkeypatch.setenv(key, value)
+    ports = raven_job_dispatcher.raven_integration_ports()
+    assert set(ports) == {"raven_integration"} and ports["raven_integration"].mode == "rest"

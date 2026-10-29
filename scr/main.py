@@ -38,6 +38,7 @@ from scr.integrations.chat_memory_api import install_chat_memory_routes
 from scr.integrations.chat_metadata_api import install_chat_metadata_routes
 from scr.integrations.raven_chat_service import install_library_selection_routes
 from scr.integrations.library_access import initialize_isolated_library_runtime
+from scr.integrations.frappe_rest.composition import raven_integration_for
 from scr.integrations.library_api import MANUAL_UPLOAD_STATE, ManualUploadGateMiddleware
 from scr.integrations.lms_sync_api import install_lms_sync_routes
 from scr.integrations.lms_sync_app import install_lms_sync_requester
@@ -783,7 +784,17 @@ async def _lifespan(app: FastAPI):
         # for ``ManualUploadGateMiddleware``; until this line runs the gate
         # treats uploads as closed.
         setattr(app.state, MANUAL_UPLOAD_STATE, library_manual_upload_enabled_from_environment())
-        library_runtime = initialize_isolated_library_runtime(app)
+        # WS1: the bridge identity client stays the default; in
+        # ``RAVEN_INTEGRATION_MODE=rest`` the composition root hands the
+        # library its Frappe REST identity client instead.
+        raven_integration = raven_integration_for(app)
+        library_runtime = (
+            initialize_isolated_library_runtime(app)
+            if raven_integration.mode == "legacy_bridge"
+            else initialize_isolated_library_runtime(
+                app, identity_client_factory=raven_integration.library_identity_client
+            )
+        )
         # M13 T12: the LMS change-notice requester the notify route (T13,
         # ``scr/integrations/lms_sync_api.py``) reads from
         # ``app.state.lms_sync_requester``.  Installed after the library
@@ -842,6 +853,10 @@ async def _close_lifespan_resources(
     if resources is not None:
         llm, leases = resources
         closers.extend((("raven_llm", llm.close), ("raven_leases", leases.close)))
+    raven_integration = getattr(app.state, "raven_integration", None)
+    if raven_integration is not None:
+        # WS1: the shared Frappe REST pool (a no-op in legacy_bridge mode).
+        closers.append(("raven_integration", lambda: run_in_threadpool(raven_integration.close)))
 
     first_error: BaseException | None = None
     for name, close in closers:

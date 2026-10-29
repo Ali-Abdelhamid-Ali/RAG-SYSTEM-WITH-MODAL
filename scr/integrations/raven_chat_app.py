@@ -48,7 +48,8 @@ from scr.DB.crud.memory import ChatMemoryRepository
 from scr.DB.database import create_session_factory
 from scr.integrations.chat_api import install_chat_api_routes
 from scr.integrations.chat_metadata_api import install_chat_metadata_routes
-from scr.integrations.frappe_native_reader import NativeRavenRuntimePorts, build_native_raven_runtime_ports
+from scr.integrations.frappe_native_reader import NativeRavenRuntimePorts
+from scr.integrations.frappe_rest.composition import raven_integration_for
 from scr.integrations.library_browser import BrowserLibraryService
 from scr.integrations.model_gateway_readiness import (
     ModelGatewayReadiness,
@@ -410,7 +411,9 @@ def install_native_raven_job_lifecycle(app: Any) -> NativeRavenRuntimePorts:
     settings = getattr(app.state, "raven_chat_settings", None)
     if session_factory is None or chat_service is None or settings is None:
         raise RuntimeError("native Raven lifecycle requires configured chat runtime")
-    ports = build_native_raven_runtime_ports(
+    # WS1: ``RAVEN_INTEGRATION_MODE`` picks the bridge reader (the default,
+    # built exactly as before) or the Frappe REST reader.
+    ports = raven_integration_for(app).native_ports(
         site=settings.site,
         service_auth_settings=getattr(app.state, "raven_service_auth_settings", None),
     )

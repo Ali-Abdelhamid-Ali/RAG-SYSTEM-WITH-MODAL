@@ -1,0 +1,193 @@
+"""Student identity and LMS enrolments over the standard REST API (WS1).
+
+The REST source of what the deleted bridge's identity method asserted: is the
+user enabled, which roles it holds, and which ``LMS Course`` it is enrolled
+in (``LMS Enrollment``).  It reads with the read-only service account.
+
+The answer is raven-owned (``FrappeStudentFacts``); the composition root maps
+it onto the library slice's ``LibraryIdentityEvidence``
+(``frappe_rest/composition.py``), so this module imports no business slice.
+
+Only a complete, well-shaped answer is cached, for
+``FRAPPE_REST_IDENTITY_CACHE_SECONDS`` on a monotonic clock, in a bounded
+LRU.  A denial or an outage is never cached.  ``fetch_fresh`` and
+``authorize_lms_lessons`` always read live.
+"""
+
+from __future__ import annotations
+
+import time
+from collections import OrderedDict
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from threading import Lock
+from typing import Any, Generic, TypeVar
+
+from scr.integrations.frappe_rest.client import FrappeRestClient
+from scr.integrations.frappe_rest.errors import (
+    FrappeAuthError,
+    FrappeNotFound,
+    FrappePermissionDenied,
+    FrappeRestError,
+    FrappeUnavailable,
+)
+from scr.integrations.frappe_rest.parsing import FrappeValueError, frappe_bool, required_name
+
+__all__ = [
+    "FrappeRestStudentDirectory",
+    "FrappeStudentFacts",
+    "StudentDirectoryDenied",
+    "StudentDirectoryError",
+    "StudentDirectoryUnavailable",
+    "TtlCache",
+]
+
+_MAX_ROLES = 64
+# Frappe's own page bound in ``FrappeRestClient.list_documents``.
+_MAX_COURSES = 500
+_MAX_LESSONS = 100
+
+_K = TypeVar("_K")
+_V = TypeVar("_V")
+
+
+class StudentDirectoryError(RuntimeError):
+    """Base error; fixed text, never a user id or a response body."""
+
+
+class StudentDirectoryDenied(StudentDirectoryError):
+    """Frappe refused or does not know the user (an authorization answer)."""
+
+
+class StudentDirectoryUnavailable(StudentDirectoryError):
+    """The identity could not be resolved now (outage, or an invalid answer)."""
+
+
+@dataclass(frozen=True, slots=True)
+class FrappeStudentFacts:
+    """Exactly what Frappe asserted about one user."""
+
+    user_id: str
+    enabled: bool
+    roles: frozenset[str]
+    lms_course_ids: frozenset[str]
+
+
+class TtlCache(Generic[_K, _V]):
+    """Bounded, monotonic, positive-only TTL cache (thread-safe)."""
+
+    def __init__(self, *, ttl_seconds: float, max_entries: int, clock: Callable[[], float] = time.monotonic) -> None:
+        self._ttl = max(float(ttl_seconds), 0.0)
+        self._max = max(int(max_entries), 1)
+        self._clock = clock
+        self._lock = Lock()
+        self._entries: OrderedDict[_K, tuple[float, _V]] = OrderedDict()
+
+    def get(self, key: _K) -> _V | None:
+        if self._ttl <= 0.0:
+            return None
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                return None
+            if entry[0] <= self._clock():
+                del self._entries[key]
+                return None
+            self._entries.move_to_end(key)
+            return entry[1]
+
+    def put(self, key: _K, value: _V) -> None:
+        if self._ttl <= 0.0:
+            return
+        with self._lock:
+            self._entries[key] = (self._clock() + self._ttl, value)
+            self._entries.move_to_end(key)
+            while len(self._entries) > self._max:
+                self._entries.popitem(last=False)
+
+
+@contextmanager
+def _as_directory_errors() -> Iterator[None]:
+    try:
+        yield
+    except (FrappeAuthError, FrappePermissionDenied, FrappeNotFound):
+        raise StudentDirectoryDenied("Frappe refused the identity read") from None
+    except FrappeUnavailable:
+        raise StudentDirectoryUnavailable("Frappe is unavailable") from None
+    except (FrappeRestError, FrappeValueError, ValueError, TypeError, KeyError):
+        raise StudentDirectoryUnavailable("Frappe returned invalid identity evidence") from None
+
+
+class FrappeRestStudentDirectory:
+    """``fetch`` / ``fetch_fresh`` / ``authorize_lms_lessons`` over REST."""
+
+    def __init__(self, client: FrappeRestClient, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._client = client
+        settings = client.settings
+        self._cache: TtlCache[str, FrappeStudentFacts] = TtlCache(
+            ttl_seconds=settings.identity_cache_seconds,
+            max_entries=settings.identity_cache_entries,
+            clock=clock,
+        )
+
+    def close(self) -> None:
+        self._client.close()
+
+    def fetch(self, user_id: str) -> FrappeStudentFacts:
+        cached = self._cache.get(user_id)
+        if cached is not None:
+            return cached
+        facts = self.fetch_fresh(user_id)
+        self._cache.put(user_id, facts)
+        return facts
+
+    def fetch_fresh(self, user_id: str) -> FrappeStudentFacts:
+        with _as_directory_errors():
+            user = required_name(user_id)
+            document = self._client.get_user(user)
+            if document.get("name") != user:
+                raise StudentDirectoryUnavailable("Frappe returned another user")
+            roles = _roles(document.get("roles"))
+            enrollments = self._client.list_enrollments(user, limit=_MAX_COURSES)
+            if len(enrollments) >= _MAX_COURSES:
+                # A full page may be truncated; a partial course list is never granted.
+                raise StudentDirectoryUnavailable("too many LMS enrolments to prove completeness")
+            courses = frozenset(required_name(row.get("course")) for row in enrollments)
+            return FrappeStudentFacts(
+                user_id=user,
+                enabled=frappe_bool(document.get("enabled")),
+                roles=roles,
+                lms_course_ids=courses,
+            )
+
+    def authorize_lms_lessons(self, *, owner_user_id: str, course: str, lessons: tuple[str, ...]) -> frozenset[str]:
+        """Live: the lessons of a published course this user is enrolled in."""
+
+        if (
+            not isinstance(lessons, tuple)
+            or not 1 <= len(lessons) <= _MAX_LESSONS
+            or tuple(sorted(set(lessons))) != lessons
+        ):
+            raise StudentDirectoryUnavailable("LMS lesson request is invalid")
+        with _as_directory_errors():
+            user = required_name(owner_user_id)
+            wanted = tuple(required_name(lesson) for lesson in lessons)
+            name = required_name(course)
+            if not self._client.list_enrollments(user, course=name, limit=1):
+                return frozenset()
+            if not frappe_bool(self._client.get_course(name).get("published", 0)):
+                return frozenset()
+            rows = self._client.list_course_lessons(name, names=wanted, limit=len(wanted))
+            found = {required_name(row.get("name")) for row in rows if row.get("course") == name}
+            return frozenset(found & set(wanted))
+
+
+def _roles(value: Any) -> frozenset[str]:
+    if not isinstance(value, list) or len(value) > _MAX_ROLES:
+        raise FrappeValueError("Frappe user roles are invalid")
+    roles = set()
+    for row in value:
+        role = row.get("role") if isinstance(row, dict) else None
+        roles.add(required_name(role))
+    return frozenset(roles)

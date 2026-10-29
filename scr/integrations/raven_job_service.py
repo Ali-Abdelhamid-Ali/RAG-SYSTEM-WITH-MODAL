@@ -4551,6 +4551,7 @@ async def run_dispatcher_from_environment(
     trace_loader_factory: Callable[..., Any] | None = None,
     trace_exporter_factory: Callable[[TraceExportSettings], Any] | None = None,
     feedback_maintenance: Callable[..., Any] | None = None,
+    raven_integration: Any | None = None,
 ) -> None:
     """Process entrypoint for the durable worker; it is never mounted in FastAPI.
 
@@ -4582,7 +4583,7 @@ async def run_dispatcher_from_environment(
     require_native_persistence_mode()
     await run_native_dispatcher_from_environment(
         trace_loader_factory=trace_loader_factory, trace_exporter_factory=trace_exporter_factory,
-        feedback_maintenance=feedback_maintenance,
+        feedback_maintenance=feedback_maintenance, raven_integration=raven_integration,
     )
 
 
@@ -4591,6 +4592,7 @@ async def run_native_dispatcher_from_environment(
     trace_loader_factory: Callable[..., Any] | None = None,
     trace_exporter_factory: Callable[[TraceExportSettings], Any] | None = None,
     feedback_maintenance: Callable[..., Any] | None = None,
+    raven_integration: Any | None = None,
 ) -> None:
     """Run only native Raven jobs with the callback-token evidence reader.
 
@@ -4598,6 +4600,15 @@ async def run_native_dispatcher_from_environment(
     the explicit reader from the same private callback configuration as the
     API, claims ``chat_id IS NULL`` jobs only, and closes every client before
     returning a connection to its pool.
+
+    ``raven_integration`` (WS1, 2026-10-29) is the composition root's choice
+    of Raven adapters when ``RAVEN_INTEGRATION_MODE`` is not the default
+    ``legacy_bridge``.  ``None`` keeps the bridge reader, identity client and
+    callback delivery exactly as before.  Otherwise it supplies the source
+    ports (``native_ports``), the library identity client
+    (``library_identity_client``) and the delivery client
+    (``dispatcher_delivery_client``).  It is typed ``Any`` so this module adds
+    no import edge to the ``raven`` adapters.
     """
 
     from scr.observability import configure_observability_identity, configure_safe_namespace_logging
@@ -4678,17 +4689,25 @@ async def run_native_dispatcher_from_environment(
         if runtime_settings.generation_lease_seconds <= chat_settings.request_timeout_seconds + 5:
             raise ValueError("RAVEN_JOB_GENERATION_LEASE_SECONDS must exceed Raven chat request timeout by at least 5 seconds")
         await anyio.to_thread.run_sync(crud.verify_schema)
-        delivery_settings = RavenDeliverySettings.from_environment()
-        ports = build_native_raven_runtime_ports(
-            site=chat_settings.site,
-            delivery_settings=delivery_settings,
-            service_auth_settings=service_auth_settings,
-        )
-        delivery = RavenBridgeDeliveryClient(
-            delivery_settings,
-            service_auth_settings=service_auth_settings,
-            site=chat_settings.site,
-        )
+        if raven_integration is None:
+            delivery_settings = RavenDeliverySettings.from_environment()
+            ports = build_native_raven_runtime_ports(
+                site=chat_settings.site,
+                delivery_settings=delivery_settings,
+                service_auth_settings=service_auth_settings,
+            )
+            delivery = RavenBridgeDeliveryClient(
+                delivery_settings,
+                service_auth_settings=service_auth_settings,
+                site=chat_settings.site,
+            )
+        else:
+            ports = raven_integration.native_ports(
+                site=chat_settings.site, service_auth_settings=service_auth_settings
+            )
+            delivery = raven_integration.dispatcher_delivery_client(
+                site=chat_settings.site, service_auth_settings=service_auth_settings
+            )
         stream_settings = RavenStreamSettings.from_environment()
         stream_store = RedisRavenStreamEventStore(stream_settings) if stream_settings.enabled else None
         if stream_store is not None:
@@ -4697,6 +4716,9 @@ async def run_native_dispatcher_from_environment(
             session_factory=session_factory,
             service_auth_settings=service_auth_settings,
             expected_site=chat_settings.site,
+            identity_client_factory=(
+                raven_integration.library_identity_client if raven_integration is not None else None
+            ),
         )
         native_memory = None
         if _environment_bool("RAVEN_LANGGRAPH_MEMORY_ENABLED", False):
@@ -5167,12 +5189,18 @@ class _NativeLibrarySearchResources:
 
 
 def compose_native_library_context(
-    *, session_factory: Any, service_auth_settings: Any, expected_site: str
+    *,
+    session_factory: Any,
+    service_auth_settings: Any,
+    expected_site: str,
+    identity_client_factory: Callable[[], Any] | None = None,
 ) -> tuple[Any | None, Any | None, Any | None]:
     """Compose selected-source retrieval only in an isolated or signed production runtime.
 
     Historical jobs with no library selection still use normal Raven chat.  A
     selected job fails closed if this concrete runtime was not configured.
+    ``identity_client_factory`` (WS1) builds the identity client the composition
+    root chose; ``None`` keeps the bridge client the resolver builds itself.
     """
 
     if not library_runtime_enabled_from_environment():
@@ -5393,7 +5421,14 @@ def compose_native_library_context(
     return (
         NativeLibraryContextAssembler(
             actor_resolver=_NativeLibraryActorResolver(
-                identity_resolver=RavenLibraryIdentityResolver(session_factory), expected_site=expected_site,
+                # The legacy call stays exactly ``(session_factory)``; only the
+                # REST mode passes its identity client.
+                identity_resolver=(
+                    RavenLibraryIdentityResolver(session_factory)
+                    if identity_client_factory is None
+                    else RavenLibraryIdentityResolver(session_factory, identity_client=identity_client_factory())
+                ),
+                expected_site=expected_site,
                 # M13 T15: the same resolver lists the student's courses.
                 management=LibraryManagementService(session_factory),
             ),

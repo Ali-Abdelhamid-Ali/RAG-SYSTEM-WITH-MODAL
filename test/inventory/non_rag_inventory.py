@@ -54,6 +54,11 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/integrations/lms_sync_api.py": "lms_sync_notice_route",
     "scr/integrations/raven_": "raven_native_chat",
     "scr/integrations/frappe_native_reader.py": "raven_native_chat",
+    # WS1 (2026-10-29): the direct Frappe/Raven REST client and the adapters
+    # that replace the deleted bridge's reader, identity and delivery calls.
+    "scr/integrations/frappe_rest/": "frappe_rest_client",
+    # ... and its composition module, which picks them by RAVEN_INTEGRATION_MODE.
+    "scr/integrations/frappe_rest/composition.py": "application_lifecycle",
     "scr/integrations/streaming/": "stream_transport",
     "scr/observability.py": "observability",
     # Technical infrastructure, gateway-importable under the infrastructure
@@ -2462,6 +2467,13 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # runs the LMS-enabled worker mode, and installs the notice requester on
     # ``app.state`` for the API.  Wiring only: it owns no behaviour.
     "scr/integrations/lms_sync_app.py": COMPOSITION_ROOT_MODULE,
+    # WS1 (2026-10-29): chooses the Raven adapters by RAVEN_INTEGRATION_MODE
+    # (the legacy bridge clients or ``scr/integrations/frappe_rest/``) and maps
+    # the raven-owned REST identity facts onto the library's
+    # ``LibraryIdentityEvidence``.  Wiring plus one DTO mapping: placed in
+    # ``raven`` it would import ``library``, placed in ``library`` it would add
+    # a ``library -> raven`` edge.
+    "scr/integrations/frappe_rest/composition.py": COMPOSITION_ROOT_MODULE,
     # `composition_root` is reserved strictly for `scr/main.py` and the
     # run-mode entry points above. `scr/stores/library/evaluation_entrypoint.py`
     # reads like wiring -- its docstring is "Explicit, isolated construction
@@ -2572,6 +2584,9 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # ``scr/integrations/raven_chat_app.py``).
     "scr/integrations/service_auth.py": "raven",
     "scr/integrations/frappe_native_reader.py": "raven",
+    # WS1 (2026-10-29): the direct Frappe REST client and its source,
+    # identity and delivery adapters; imports only raven and platform.
+    "scr/integrations/frappe_rest/": "raven",
     # M13: pure DTOs of the bridge's LMS reads; imports nothing first-party.
     "scr/integrations/lms_contract.py": "raven",
     # M13: the signed LMS bridge client; imports only raven and platform.

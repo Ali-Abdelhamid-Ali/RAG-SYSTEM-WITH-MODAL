@@ -948,13 +948,19 @@ def require_library_deployment_environment() -> str:
     return environment
 
 
-def initialize_isolated_library_runtime(app: Any) -> IsolatedLibraryRuntime | None:
+def initialize_isolated_library_runtime(
+    app: Any, *, identity_client_factory: Callable[[], Any] | None = None
+) -> IsolatedLibraryRuntime | None:
     """Install library ports only for an explicit isolated or signed production deployment.
 
     The ordinary Raven app continues without a library runtime unless this
     dedicated flag and original-store root are configured.  That avoids a
     partial mount accidentally writing to an unspecified local path, or
     mounting a library whose identity source was never configured.
+
+    ``identity_client_factory`` (WS1) is the composition root's identity
+    client when ``RAVEN_INTEGRATION_MODE=rest``; it is called only once the
+    runtime is known to be mounted.  ``None`` keeps the bridge client.
     """
 
     # One shared parse with the dispatcher's composition path, so the API and
@@ -971,10 +977,14 @@ def initialize_isolated_library_runtime(app: Any) -> IsolatedLibraryRuntime | No
     if not callable(session_factory):
         raise RuntimeError("RAG library requires the configured isolated database session factory")
     settings = getattr(app.state, "raven_chat_settings", None)
-    identity_client = RavenLibraryIdentityClient(
-        RavenLibraryIdentitySettings.from_environment(
-            service_auth_settings=getattr(app.state, "raven_service_auth_settings", None),
-            site=getattr(settings, "site", None),
+    identity_client = (
+        identity_client_factory()
+        if identity_client_factory is not None
+        else RavenLibraryIdentityClient(
+            RavenLibraryIdentitySettings.from_environment(
+                service_auth_settings=getattr(app.state, "raven_service_auth_settings", None),
+                site=getattr(settings, "site", None),
+            )
         )
     )
     runtime = IsolatedLibraryRuntime(
