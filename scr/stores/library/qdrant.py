@@ -1,20 +1,62 @@
-"""Retired version/course-only Qdrant adapter. All runtime I/O is refused.
-Use QdrantBoundary with complete contract tuples; tuning helpers remain for offline tools.
+"""Versioned, access-filtered Qdrant storage for the durable library worker.
+
+The worker supplies only records already authorized by the SQL library core.  This
+module does not decide access, activate versions, or delete originals.
+
+Applying P13 tuning to collections that already exist
+-----------------------------------------------------
+``provision`` only configures a collection it *creates*; it never recreates or
+reconfigures an existing one, by design.  So a library that was indexed before
+P13 keeps whatever Qdrant defaults it was born with until an operator applies
+the new settings deliberately.  The procedure, per physical collection:
+
+1. ``PATCH /collections/<name>`` with ``hnsw_config`` and
+   ``optimizers_config`` (and ``quantization_config`` only if the operator has
+   decided to enable it) matching the values below.  For the two *hybrid*
+   collections the dense settings must be sent under
+   ``vectors.dense.hnsw_config``: Qdrant silently ignores a collection-level
+   ``hnsw_config`` for a collection with named vectors, so sending it at the
+   top level would report success and change nothing.
+2. Qdrant then rebuilds the HNSW graph in the background.  **This does not
+   re-embed anything.**  The vectors are already stored in the collection, so
+   the rebuild reads them from Qdrant's own segments — no embedding provider,
+   no GPU, no model call, and therefore **zero paid cost**.
+3. The time cost is not zero.  Expect minutes per collection at MVP scale, and
+   during the rebuild the collection reports a non-green status, answers from a
+   mix of old and new segments, and serves searches more slowly.  Run it in a
+   maintenance window, or accept degraded retrieval latency while it runs.
+4. Changing ``quantization_config`` additionally rewrites the quantized copies;
+   that too reads only stored vectors and costs nothing paid.
+5. Payload indexes added after the fact are created by ``provision`` on the
+   next worker startup, because ``provision`` adds missing indexes to existing
+   collections even though it does not touch vector configuration.
+
+Nothing in this file performs that migration: provisioning belongs to the
+library worker, and the API-side readiness check stays strictly
+non-provisioning.
 """
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
-from typing import Callable, Iterable, Mapping, Protocol
+import json
+import math
+import os
+from typing import Any, Callable, Iterable, Mapping, Protocol
 from uuid import UUID
 
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
     Distance,
+    FieldCondition,
+    Filter,
+    FilterSelector,
     HnswConfigDiff,
+    MatchAny,
+    MatchValue,
     OptimizersConfigDiff,
     PayloadSchemaType,
+    PointStruct,
     QuantizationSearchParams,
     ScalarQuantization,
     ScalarQuantizationConfig,
@@ -25,10 +67,11 @@ from qdrant_client.models import (
     VectorParams,
 )
 
-from scr.helper import _integer
+from scr.helper import QDRANT_TIMEOUT_SECONDS, _integer
 from scr.shared.env_flags import strict_environment_boolean
 
 from .contracts import LMS_RESOURCE_COMPONENTS
+
 
 VECTOR_SIZE = 1024
 MAX_QDRANT_UPSERT_POINTS = 64
@@ -304,8 +347,22 @@ def build_library_qdrant_client(
     api_key: str | None = None,
     error_type: type[LibraryQdrantError] = LibraryQdrantError,
 ) -> QdrantClient:
-    del url, api_key, error_type  # Legacy inputs never reach an I/O boundary.
-    raise LibraryQdrantError("legacy_index_retired: use_explicit_read_or_mediated_write_boundary")
+    """Build the single client shape every library Qdrant store uses.
+
+    Both the dense and the hybrid store resolve their URL and API key here and
+    inherit the one ``QDRANT_TIMEOUT_SECONDS`` deadline.  A second, independent
+    default would let a wedged Qdrant hang a retrieval call on a request path a
+    student is waiting on.
+    """
+
+    configured_url = (url or os.getenv("RAVEN_LIBRARY_QDRANT_URL", "")).strip()
+    if not configured_url:
+        raise error_type("RAVEN_LIBRARY_QDRANT_URL is required")
+    return QdrantClient(
+        url=configured_url,
+        api_key=api_key if api_key is not None else (os.getenv("RAVEN_LIBRARY_QDRANT_API_KEY") or None),
+        timeout=QDRANT_TIMEOUT_SECONDS,
+    )
 
 
 def close_library_qdrant_client(client: object) -> None:
@@ -460,8 +517,10 @@ class LibraryQdrantStore:
     """Minimal Qdrant I/O with explicit provision and post-write verification."""
 
     def __init__(self, *, url: str | None = None, api_key: str | None = None, client: QdrantClient | None = None) -> None:
-        # Retained for import compatibility only; never resolve ambient credentials.
-        del url, api_key  # Retired credentials are never resolved or used.
+        if client is None:
+            client = build_library_qdrant_client(
+                url=url, api_key=api_key, error_type=LibraryQdrantError
+            )
         self._client = client
 
     def close(self) -> None:
@@ -470,10 +529,40 @@ class LibraryQdrantStore:
         close_library_qdrant_client(self._client)
 
     def provision(self) -> None:
-        raise LibraryQdrantError("legacy_index_retired: complete_tuple_filter_and_mediated_writer_required")
+        """Create absent new collections or validate existing ones; never recreate."""
+
+        existing = {item.name for item in self._client.get_collections().collections}
+        for collection_name, indexes in _COLLECTION_INDEXES.items():
+            if collection_name not in existing:
+                self._client.create_collection(
+                    collection_name=collection_name,
+                    vectors_config=library_dense_vector_params(),
+                    optimizers_config=library_optimizers_config(),
+                )
+            self._validate_collection(collection_name)
+            info = self._client.get_collection(collection_name)
+            schema = getattr(info, "payload_schema", None)
+            if schema is None:
+                raise LibraryQdrantError("Qdrant did not return payload-index metadata")
+            for field_name, field_type in indexes.items():
+                if field_name not in schema:
+                    self._client.create_payload_index(
+                        collection_name=collection_name,
+                        field_name=field_name,
+                        field_schema=field_type,
+                        wait=True,
+                    )
+            self._validate_indexes(collection_name, indexes)
 
     def verify_ready(self) -> None:
-        raise LibraryQdrantError("legacy_index_retired: complete_tuple_filter_and_mediated_writer_required")
+        """Validate isolated collections without creating or modifying them."""
+
+        existing = {item.name for item in self._client.get_collections().collections}
+        if set(_COLLECTION_INDEXES) - existing:
+            raise LibraryQdrantError("library Qdrant collections are not provisioned")
+        for collection_name, indexes in _COLLECTION_INDEXES.items():
+            self._validate_collection(collection_name)
+            self._validate_indexes(collection_name, indexes)
 
     def upsert_verified(
         self,
@@ -482,12 +571,71 @@ class LibraryQdrantStore:
         points: Iterable[LibraryVectorPoint],
         heartbeat: Callable[[], None] | None = None,
     ) -> None:
-        del collection_name, points, heartbeat  # Legacy inputs never reach an I/O boundary.
-        raise LibraryQdrantError("legacy_index_retired: complete_tuple_filter_and_mediated_writer_required")
+        """Upsert chunks and read them back before the SQL worker marks a version indexed."""
+
+        self._require_collection(collection_name)
+        materialized = list(points)
+        if not materialized:
+            raise LibraryQdrantError("library index requires at least one chunk")
+        identifiers: list[str] = []
+        structs: list[PointStruct] = []
+        expected: dict[str, str] = {}
+        for point in materialized:
+            point_id = str(point.id)
+            if point_id in expected:
+                raise LibraryQdrantError("library point IDs must be unique")
+            self._validate_vector(point.vector)
+            payload = dict(point.payload)
+            version_id = self._payload_uuid(payload, "version_id")
+            text_digest = self._payload_digest(payload, "text_digest")
+            validate_lms_payload_fields(payload, private=collection_name == STUDENT_COLLECTION)
+            # Force a JSON-safe, canonical payload before it crosses the
+            # vector boundary.  Readback compares all provenance fields,
+            # including the text and scope—not merely identity hashes.
+            try:
+                expected[point_id] = json.dumps(
+                    payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                )
+            except (TypeError, ValueError) as error:
+                raise LibraryQdrantError("library payload is not JSON-safe") from error
+            identifiers.append(point_id)
+            structs.append(PointStruct(id=point_id, vector=list(point.vector), payload=payload))
+        for offset in range(0, len(structs), MAX_QDRANT_UPSERT_POINTS):
+            if heartbeat is not None:
+                heartbeat()
+            batch = structs[offset : offset + MAX_QDRANT_UPSERT_POINTS]
+            batch_ids = identifiers[offset : offset + MAX_QDRANT_UPSERT_POINTS]
+            self._client.upsert(collection_name=collection_name, points=batch, wait=True)
+            received = self._client.retrieve(
+                collection_name=collection_name,
+                ids=batch_ids,
+                with_payload=True,
+                with_vectors=False,
+            )
+            actual = {str(point.id): dict(point.payload or {}) for point in received}
+            if set(actual) != set(batch_ids):
+                raise LibraryQdrantError("Qdrant readback did not contain every indexed chunk")
+            for point_id in batch_ids:
+                try:
+                    actual_payload = json.dumps(
+                        actual[point_id], ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                    )
+                except (TypeError, ValueError) as error:
+                    raise LibraryQdrantError("Qdrant readback payload is not JSON-safe") from error
+                if actual_payload != expected[point_id]:
+                    raise LibraryQdrantError("Qdrant readback did not preserve chunk provenance")
 
     def delete_version(self, *, collection_name: str, version_id: UUID) -> None:
-        del collection_name, version_id  # Legacy inputs never reach an I/O boundary.
-        raise LibraryQdrantError("legacy_index_retired: complete_tuple_filter_and_mediated_writer_required")
+        """Delete only one superseded/deletion-approved version after SQL lease checks."""
+
+        self._require_collection(collection_name)
+        self._client.delete(
+            collection_name=collection_name,
+            points_selector=FilterSelector(
+                filter=Filter(must=[FieldCondition(key="version_id", match=MatchValue(value=str(version_id)))])
+            ),
+            wait=True,
+        )
 
     def search_authorized_version(
         self,
@@ -501,8 +649,66 @@ class LibraryQdrantStore:
         timeout_seconds: int | None = None,
         search_profile: str = SEARCH_PROFILE_LIVE,
     ) -> list[LibrarySearchHit]:
-        del collection_name, version_id, course_ref, query_vector, limit, owner_user_id, timeout_seconds, search_profile  # Legacy inputs never reach an I/O boundary.
-        raise LibraryQdrantError("legacy_index_retired: complete_tuple_filter_and_mediated_writer_required")
+        """Search one DB-authorized active version while its SQL lease is held.
+
+        The caller must have already checked actor grants, active-version state,
+        and acquired a `rag_library_search_leases` record.  This method repeats
+        only the vector-store boundary filters; it never treats a Qdrant hit as
+        access evidence.
+        """
+
+        self._require_collection(collection_name)
+        self._validate_vector(query_vector)
+        # Resolve the sweep width before any I/O: an unknown profile must fail
+        # as a refusal, not as a half-issued Qdrant query.
+        search_params = library_search_params(search_profile)
+        if not 1 <= limit <= 100:
+            raise LibraryQdrantError("library search limit is invalid")
+        if timeout_seconds is not None and not 1 <= timeout_seconds <= 120:
+            raise LibraryQdrantError("library search timeout is invalid")
+        if not isinstance(course_ref, str) or not course_ref:
+            raise LibraryQdrantError("library course filter is invalid")
+        conditions = [
+            FieldCondition(key="version_id", match=MatchValue(value=str(version_id))),
+            FieldCondition(key="course_ref", match=MatchValue(value=course_ref)),
+        ]
+        if collection_name == STUDENT_COLLECTION:
+            if not isinstance(owner_user_id, str) or not owner_user_id:
+                raise LibraryQdrantError("private library search requires an owner filter")
+            conditions.append(FieldCondition(key="owner_user_id", match=MatchValue(value=owner_user_id)))
+        elif owner_user_id is not None:
+            raise LibraryQdrantError("public library search must not carry a private owner filter")
+        result = self._client.query_points(
+            collection_name=collection_name,
+            query=list(query_vector),
+            query_filter=Filter(must=conditions),
+            limit=limit,
+            with_payload=True,
+            with_vectors=False,
+            timeout=timeout_seconds,
+            search_params=search_params,
+        )
+        points = getattr(result, "points", result)
+        if not isinstance(points, list):
+            raise LibraryQdrantError("Qdrant search response is invalid")
+        hits: list[LibrarySearchHit] = []
+        for point in points:
+            try:
+                point_id = UUID(str(point.id))
+                score = float(point.score)
+                payload = dict(point.payload or {})
+            except (TypeError, ValueError, AttributeError) as error:
+                raise LibraryQdrantError("Qdrant search response is invalid") from error
+            if not math.isfinite(score):
+                raise LibraryQdrantError("Qdrant search score is invalid")
+            if payload.get("version_id") != str(version_id) or payload.get("course_ref") != course_ref:
+                raise LibraryQdrantError("Qdrant search response crossed an authorization filter")
+            if collection_name == STUDENT_COLLECTION and payload.get("owner_user_id") != owner_user_id:
+                raise LibraryQdrantError("Qdrant search response crossed an authorization filter")
+            hits.append(LibrarySearchHit(
+                id=point_id, score=score, payload=payload, collection_name=collection_name
+            ))
+        return hits
 
     def search_authorized_adjacent_chunks(
         self,
@@ -518,16 +724,118 @@ class LibraryQdrantStore:
         timeout_seconds: int | None = None,
         search_profile: str = SEARCH_PROFILE_NEIGHBOR,
     ) -> list[LibrarySearchHit]:
-        del collection_name, version_id, resource_id, course_ref, extraction_manifest_digest, neighbor_indexes, query_vector, owner_user_id, timeout_seconds, search_profile  # Legacy inputs never reach an I/O boundary.
-        raise LibraryQdrantError("legacy_index_retired: complete_tuple_filter_and_mediated_writer_required")
+        """Score only exact, selected-version neighbor chunk indexes.
+
+        This is deliberately a small set of filtered vector queries instead
+        of an unbounded same-course scan.  The caller has already acquired
+        SQL leases for every candidate; this repeats the candidate's vector
+        boundary filters and requires the immutable extraction manifest.
+        """
+
+        self._require_collection(collection_name)
+        self._validate_vector(query_vector)
+        search_params = library_search_params(search_profile)
+        if not isinstance(course_ref, str) or not course_ref:
+            raise LibraryQdrantError("library course filter is invalid")
+        if (
+            not isinstance(extraction_manifest_digest, str)
+            or len(extraction_manifest_digest) != 64
+            or any(character not in "0123456789abcdef" for character in extraction_manifest_digest)
+        ):
+            raise LibraryQdrantError("library extraction manifest filter is invalid")
+        if (
+            not isinstance(neighbor_indexes, tuple)
+            or not neighbor_indexes
+            or len(neighbor_indexes) > 2
+            or any(not isinstance(index, int) or isinstance(index, bool) or index < 0 for index in neighbor_indexes)
+            or len(set(neighbor_indexes)) != len(neighbor_indexes)
+        ):
+            raise LibraryQdrantError("library neighbor indexes are invalid")
+        if timeout_seconds is not None and not 1 <= timeout_seconds <= 120:
+            raise LibraryQdrantError("library search timeout is invalid")
+        conditions = [
+            FieldCondition(key="version_id", match=MatchValue(value=str(version_id))),
+            FieldCondition(key="resource_id", match=MatchValue(value=str(resource_id))),
+            FieldCondition(key="course_ref", match=MatchValue(value=course_ref)),
+            FieldCondition(
+                key="extraction_manifest_digest",
+                match=MatchValue(value=extraction_manifest_digest),
+            ),
+        ]
+        if collection_name == STUDENT_COLLECTION:
+            if not isinstance(owner_user_id, str) or not owner_user_id:
+                raise LibraryQdrantError("private library search requires an owner filter")
+            conditions.append(FieldCondition(key="owner_user_id", match=MatchValue(value=owner_user_id)))
+        elif owner_user_id is not None:
+            raise LibraryQdrantError("public library search must not carry a private owner filter")
+
+        # Ask Qdrant once for both physical neighbours.  Two independent
+        # calls could each spend the full caller deadline and violate the
+        # bounded neighbour-expansion window before the caller regains
+        # control.
+        result = self._client.query_points(
+            collection_name=collection_name,
+            query=list(query_vector),
+            query_filter=Filter(
+                must=[
+                    *conditions,
+                    FieldCondition(key="chunk_index", match=MatchAny(any=list(neighbor_indexes))),
+                ]
+            ),
+            limit=len(neighbor_indexes),
+            with_payload=True,
+            with_vectors=False,
+            timeout=timeout_seconds,
+            search_params=search_params,
+        )
+        points = getattr(result, "points", result)
+        if not isinstance(points, list) or len(points) > len(neighbor_indexes):
+            raise LibraryQdrantError("Qdrant adjacent search response is invalid")
+
+        by_index: dict[int, LibrarySearchHit] = {}
+        requested_indexes = set(neighbor_indexes)
+        for point in points:
+            try:
+                point_id = UUID(str(point.id))
+                score = float(point.score)
+                payload = dict(point.payload or {})
+            except (TypeError, ValueError, AttributeError) as error:
+                raise LibraryQdrantError("Qdrant adjacent search response is invalid") from error
+            if not math.isfinite(score):
+                raise LibraryQdrantError("Qdrant adjacent search score is invalid")
+            if (
+                payload.get("version_id") != str(version_id)
+                or payload.get("resource_id") != str(resource_id)
+                or payload.get("course_ref") != course_ref
+                or payload.get("extraction_manifest_digest") != extraction_manifest_digest
+                or payload.get("chunk_index") not in requested_indexes
+                or (collection_name == STUDENT_COLLECTION and payload.get("owner_user_id") != owner_user_id)
+            ):
+                raise LibraryQdrantError("Qdrant adjacent search crossed an authorization filter")
+            chunk_index = payload["chunk_index"]
+            if chunk_index in by_index:
+                raise LibraryQdrantError("Qdrant adjacent search returned duplicate chunk indexes")
+            by_index[chunk_index] = LibrarySearchHit(
+                id=point_id, score=score, payload=payload, collection_name=collection_name
+            )
+        return [by_index[index] for index in neighbor_indexes if index in by_index]
 
     def _validate_collection(self, collection_name: str) -> None:
-        del collection_name  # Legacy inputs never reach an I/O boundary.
-        raise LibraryQdrantError("legacy_index_retired: complete_tuple_filter_and_mediated_writer_required")
+        info = self._client.get_collection(collection_name)
+        vectors = getattr(getattr(info, "config", None), "params", None)
+        vectors = getattr(vectors, "vectors", None)
+        if isinstance(vectors, dict) or getattr(vectors, "size", None) != VECTOR_SIZE or getattr(vectors, "distance", None) != Distance.COSINE:
+            raise LibraryQdrantError("existing library collection has incompatible vector configuration")
 
     def _validate_indexes(self, collection_name: str, indexes: Mapping[str, PayloadSchemaType]) -> None:
-        del collection_name, indexes  # Legacy inputs never reach an I/O boundary.
-        raise LibraryQdrantError("legacy_index_retired: complete_tuple_filter_and_mediated_writer_required")
+        schema = getattr(self._client.get_collection(collection_name), "payload_schema", None)
+        if schema is None:
+            raise LibraryQdrantError("Qdrant did not return payload-index metadata")
+        for field_name, expected_type in indexes.items():
+            actual = schema.get(field_name)
+            actual_type = getattr(actual, "data_type", actual)
+            if actual_type != expected_type:
+                raise LibraryQdrantError("Qdrant payload indexes are incomplete or incompatible")
 
     @staticmethod
     def _validate_vector(vector: tuple[float, ...]) -> None:

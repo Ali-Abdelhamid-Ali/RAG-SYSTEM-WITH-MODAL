@@ -11,6 +11,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
+from scr.shared.lms_access import native_lms_name
+
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
@@ -27,6 +29,9 @@ from .contracts import (
     LibraryNotFound,
     LibraryVersionPreview,
     SearchLease,
+    LMS_SOURCE_SYSTEM,
+    canonical_lms_course_ref,
+    is_lms_course_ref,
 )
 from .core import LibraryRepository, SearchCaptureChunkProvenance
 
@@ -46,6 +51,8 @@ class LibrarySearchCandidate:
     # a route parameter to a collection.
     index_profile: IndexProfile = "dense-v1"
     chapter_title: str | None = None
+    native_lms_course_id: str | None = None
+    native_lms_lesson_id: str | None = None
 
 
 #: The bounds of one ``NativeLibrarySelection`` (``scr/DB/schemas/native_library.py``
@@ -720,6 +727,7 @@ class LibraryManagementService:
                     continue
                 version = repository.get_active_version(actor=actor, resource_id=resource.id)
                 available = True
+                native_course, native_lesson = _native_lms_resource_ids(session, resource)
                 lease = repository.acquire_search_lease(
                     actor=actor,
                     resource_id=resource.id,
@@ -731,6 +739,7 @@ class LibraryManagementService:
                     LibrarySearchCandidate(
                         resource_id=resource.id,
                         version_id=version.id,
+                        native_lms_course_id=native_course, native_lms_lesson_id=native_lesson,
                         course_ref=resource.course_ref,
                         chapter_ref=resource.chapter_ref,
                         scope=resource.scope,
@@ -1028,3 +1037,28 @@ def _authorized_lesson_aliases(session, *, actor, course_ref, lesson_refs, chapt
         parents[node.parent_id].local_alias not in chapter_refs) for node in lessons):
         raise LibraryAccessDenied("selected library lesson is unavailable")
     return {node.local_alias: parents[node.parent_id].local_alias for node in lessons}
+
+
+def _native_lms_resource_ids(session: Session, resource: RagLibraryResource) -> tuple[str | None, str | None]:
+    """Resolve original native IDs from trusted mirrored SQL nodes, never titles or vector payloads."""
+    if resource.scope == "private":
+        return None, None
+    if resource.lms_source_key is None and not is_lms_course_ref(resource.course_ref):
+        return None, None
+    course = session.execute(select(RagLibraryNode.source_id).where(
+        RagLibraryNode.source_system == LMS_SOURCE_SYSTEM, RagLibraryNode.kind == "course",
+        RagLibraryNode.source_context == "LMS Course", RagLibraryNode.course_ref == resource.course_ref,
+    )).scalar_one_or_none()
+    lesson = session.execute(select(RagLibraryNode.source_id).where(
+        RagLibraryNode.source_system == LMS_SOURCE_SYSTEM, RagLibraryNode.kind == "lesson",
+        RagLibraryNode.source_context == "Course Lesson", RagLibraryNode.local_alias == resource.lesson_ref,
+        RagLibraryNode.course_ref == resource.course_ref,
+    )).scalar_one_or_none()
+    try:
+        native_lms_name(course)
+        native_lms_name(lesson)
+        if canonical_lms_course_ref(course) != resource.course_ref:
+            raise ValueError
+    except ValueError:
+        raise LibraryAccessDenied("native LMS resource provenance is unavailable") from None
+    return course, lesson

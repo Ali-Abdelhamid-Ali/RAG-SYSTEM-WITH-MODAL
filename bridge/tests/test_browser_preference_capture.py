@@ -1,24 +1,49 @@
-"""A0 replacement: legacy surface is refused by absence, including all guest RPCs.
+"""Native transaction snapshot; source edits never recapture a later preference."""
+import importlib,json
+from types import SimpleNamespace as NS
+import pytest
+from test_student_isolation import isolated,A
 
-Old scenario names are retained in retired_test_cases.json for review. Shared
-A0 runtime tests cover owner/revoke/transaction/TLS behavior on replacements.
-"""
-import ast
-from pathlib import Path
+@pytest.fixture
+def capture(isolated,monkeypatch):
+    f=isolated.frappe
+    f.conf.update(raven_chat_bridge_dispatch_mode='browser',raven_chat_bridge_browser_auth_enabled=True)
+    module=importlib.import_module('raven_chat_bridge.browser_library')
+    field=module.LIBRARY_CHAT_SELECTION_FIELD
+    values={'parent-a':json.dumps({'courses':[]})};locks=[];writes=[]
+    native=f.db.get_value
+    def get_value(kind,key,column,**kw):
+        if kind=='Raven Channel' and column==field:
+            assert kw.get('for_update') is True
+            locks.append(key);return values.get(key)
+        return native(kind,key,column,**kw)
+    def set_value(kind,key,column,value,**kw):
+        writes.append((kind,key,column,value))
+        if kind=='Raven Channel':values[key]=value
+    monkeypatch.setattr(f.db,'get_value',get_value);monkeypatch.setattr(f.db,'set_value',set_value)
+    monkeypatch.setattr(module.events,'_authorized_request',lambda *args:NS())
+    return NS(module=module,values=values,locks=locks,writes=writes)
 
 
-def test_legacy_rpc_surface_is_absent():
-    root = next(parent for parent in Path(__file__).resolve().parents if (parent / 'bridge/raven_chat_bridge').is_dir())
-    package = root / 'bridge/raven_chat_bridge'
-    allowed = {'api_bootstrap.get_assistant_bootstrap', 'lms_entry.open_assistant', 'vault.view_answer', 'library_actions.library_tree',
-               'library_actions.save_library_selection', 'commissioning.linkage_status',
-               'commissioning.acceptance_chain', 'commissioning.acceptance_revocation_state'}
-    actual = set()
-    for path in package.rglob('*.py'):
-        for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                for decorator in node.decorator_list:
-                    if isinstance(decorator, ast.Call) and ast.unparse(decorator.func) == 'frappe.whitelist':
-                        assert not any(item.arg == 'allow_guest' and ast.literal_eval(item.value) for item in decorator.keywords)
-                        actual.add(path.stem + '.' + node.name)
-    assert actual == allowed
+def test_first_root_question_freezes_explicit_clear_on_new_thread(capture):
+    source=NS(name='root-a',channel_id='parent-a')
+    capture.module.capture_source_preference(source=source,owner=A,channel='thread-a',question='native')
+    frozen=getattr(source,capture.module.LIBRARY_SELECTION_MESSAGE_FIELD)
+    assert json.loads(frozen)=={'courses':[]}
+    assert json.loads(capture.values['thread-a'])=={'courses':[]}
+    assert capture.locks==['parent-a','thread-a']
+    assert [row[:2] for row in capture.writes]==[('Raven Channel','thread-a'),('Raven Message','root-a')]
+
+
+def test_edit_does_not_replace_saved_source_snapshot(capture):
+    source=NS(name='root-a',channel_id='parent-a')
+    setattr(source,capture.module.LIBRARY_SELECTION_MESSAGE_FIELD,'existing immutable snapshot')
+    capture.module.capture_source_preference(source=source,owner=A,channel='thread-a',question='edited native')
+    assert capture.locks==[] and capture.writes==[]
+
+
+def test_revoked_current_thread_denies_before_preference_lookup(capture,monkeypatch):
+    monkeypatch.setattr(capture.module.events,'_has_current_channel_access',lambda *a:False)
+    with pytest.raises(PermissionError):
+        capture.module.capture_source_preference(source=NS(name='root-a',channel_id='parent-a'),owner=A,channel='thread-a',question='native')
+    assert capture.locks==[] and capture.writes==[]

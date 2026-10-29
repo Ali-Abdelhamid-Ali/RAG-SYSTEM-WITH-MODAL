@@ -14,10 +14,11 @@ import json
 import os
 import re
 from time import monotonic
-from typing import Iterable, Literal, Mapping, Protocol, Sequence, TypeAlias
+from typing import Callable, Iterable, Literal, Mapping, Protocol, Sequence, TypeAlias
 from uuid import UUID, uuid4
 
 from scr.observability import log_metric
+from scr.shared.lms_access import lms_groups_from_sources
 from scr.prompt_budget import (
     CONSERVATIVE_TOKEN_COUNTER,
     ChatTemplateTokenCounter,
@@ -51,14 +52,6 @@ from .hybrid_qdrant import (
 )
 from .qdrant import LibraryAdjacentChunk, LibrarySearchHit, SEARCH_PROFILE_LIVE, SEARCH_PROFILE_RECALL
 from .source_spans import ChunkPageMetadata, SourceSpan, normalize_chunk_page_metadata, read_chunk_page_metadata
-
-from .retrieval_v2 import (
-    RetrievalContextBuilder as RetrievalContextBuilder,
-    candidate_dependency as candidate_dependency,
-    citation as citation,
-    materialize_and_rerank as materialize_and_rerank,
-    scope_digest as scope_digest,
-)
 
 
 # ``LibrarySearchHit.score`` is a physical dense cosine score.  Hybrid RRF
@@ -844,6 +837,8 @@ class NativeLibraryContextAssembler:
             policy=effective_policy,
             capture_retrieval=capture_retrieval,
             rerank_query=rerank_query,
+            **({"native_lesson_authorizer": self._actor_resolver.authorize_native_lms_candidates}
+               if callable(getattr(self._actor_resolver, "authorize_native_lms_candidates", None)) else {}),
         )
         if decision.no_context:
             # The general-knowledge prompt is built only for a text question:
@@ -1115,8 +1110,15 @@ class LibrarySource:
     course_title: str | None = None
     chapter_title: str | None = None
     component: str | None = None
+    # Original native IDs proved from SQL under the candidate lease; never display titles.
+    native_lms_course_id: str | None = None
+    native_lms_lesson_id: str | None = None
 
     def __post_init__(self) -> None:
+        try:
+            lms_groups_from_sources((self,))
+        except ValueError as error:
+            raise LibraryConflict("native LMS source provenance is invalid") from error
         for value in (self.source_name, self.resource_title, self.lesson_title, self.course_title, self.chapter_title):
             if value is not None and (
                 not isinstance(value, str) or not value.strip() or len(value) > _MAX_SOURCE_DISPLAY_CHARS
@@ -1263,6 +1265,7 @@ class AuthorizedLibraryRetrievalService:
         holder: str | None = None,
         capture_retrieval: bool = False,
         rerank_query: str | None = None,
+        native_lesson_authorizer: Callable[..., Sequence[LibrarySearchCandidate]] | None = None,
     ) -> RetrievalDecision:
         """``rerank_query`` is the text the reranker scores; ``None`` reranks ``query``.
 
@@ -1297,6 +1300,7 @@ class AuthorizedLibraryRetrievalService:
         retrieval_started = monotonic()
         log_metric("stage_begin", stage="library_retrieval", provider="qdrant")
         candidates: list[LibrarySearchCandidate] = []
+        leased_candidates: list[LibrarySearchCandidate] = []
         try:
             # Acquire all authorized selections before a single search. The
             # global search limit and postprocessor then apply to the union,
@@ -1315,6 +1319,19 @@ class AuthorizedLibraryRetrievalService:
                     chapter_refs=entry.chapter_refs, private_resource_ids=entry.private_resource_ids,
                     lease_seconds=effective_lease_seconds, **book_arguments,
                 ))
+            # ACL decisions precede the search boundary: unauthorized text must
+            # never be copied from Qdrant, reranked or placed in a prompt.
+            leased_candidates = list(candidates)
+            native_candidates = [candidate for candidate in candidates if candidate.scope == "public" and (
+                candidate.course_ref.startswith("lms-course/") or candidate.native_lms_course_id is not None
+                or candidate.native_lms_lesson_id is not None)]
+            if native_candidates:
+                if native_lesson_authorizer is None:
+                    raise LibraryAccessDenied("native LMS lesson authorization is unavailable")
+                allowed = tuple(native_lesson_authorizer(owner_user_id=owner, candidates=tuple(native_candidates)))
+                if any(candidate not in native_candidates for candidate in allowed):
+                    raise LibraryRetrievalUnavailable("native LMS lesson authorization returned invalid candidates")
+                candidates = [candidate for candidate in candidates if candidate not in native_candidates or candidate in allowed]
             search_kwargs = {
                 "query": query.strip(),
                 "candidates": candidates,
@@ -1377,6 +1394,12 @@ class AuthorizedLibraryRetrievalService:
                 hits = active_search.search(**search_kwargs)
             if not isinstance(hits, (list, tuple)) or not all(isinstance(hit, (LibrarySearchHit, HybridFusedSearchHit)) for hit in hits):
                 raise LibraryRetrievalUnavailable("library search execution is invalid")
+            if native_candidates:
+                # A search backend must not smuggle a disallowed version into
+                # the reranker; validate the returned envelope before any
+                # auxiliary provider can receive its text.
+                _authorized_sources(hits=hits, candidates=candidates, selection=selection,
+                    policy=policy, owner_user_id=owner, reranker_scores={}, capture_window=True)
             # The neighbour lookup is deferred until the final sources are
             # known (T18 review): the relevance cutoff, deduplication and page
             # diversity below can change which hits reach the prompt, and the
@@ -1507,7 +1530,7 @@ class AuthorizedLibraryRetrievalService:
             # Prompt assembly copies source text before this boundary.  Leases
             # protect a vector version only while it is queried, not through a
             # later inference call that uses copied immutable source text.
-            for candidate in candidates:
+            for candidate in leased_candidates or candidates:
                 try:
                     self._management.release_search_candidate(
                         lease_id=candidate.lease.id,
@@ -1730,6 +1753,7 @@ def build_source_grounded_prompt(
     if not prompt_sources:
         raise LibraryConflict("prompt budget leaves no source context")
     user = _render_user(source_blocks)
+    lms_groups_from_sources(tuple(prompt_sources))
     return SourceGroundedPrompt(
         messages=(*base_messages, ("user", user)),
         sources=tuple(prompt_sources),
@@ -2479,6 +2503,8 @@ def _authorized_sources(
             source_spans=page_metadata.source_spans, score=dense_score, text=bounded,
             text_digest=text_digest, reranker_score=reranker_score, text_truncated=text_truncated,
             chapter_title=candidate.chapter_title,
+            native_lms_course_id=candidate.native_lms_course_id,
+            native_lms_lesson_id=candidate.native_lms_lesson_id,
             reranker_relevance=(
                 reranker_relevance_from_raw_score(reranker_score)
                 if reranker_score is not None

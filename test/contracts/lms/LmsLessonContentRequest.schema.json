@@ -2,6 +2,21 @@
   "additionalProperties": false,
   "description": "Body of the signed ``lms_lesson_content`` call; refused for a lesson of an unpublished course.",
   "properties": {
+    "digest_file": {
+      "anyOf": [
+        {
+          "maxLength": 140,
+          "minLength": 1,
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff](?:[^\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff])?$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Digest File"
+    },
     "lesson": {
       "maxLength": 140,
       "minLength": 1,

@@ -1,183 +1,199 @@
-"""Generation-only university Modal Server, registered only after policy validation.
+"""Additive Modal packaging for one bounded L4 query-runtime diagnostic.
 
-Use ``modal deploy -m scr.gpu_modal.query_path_inference.deployment::app``.
-Importing configuration/helpers is offline; resolving ``app`` validates residency.
-Legacy co-resident runtime modules are retained for migration tests, never deployed.
+The diagnostic does not expose a public query endpoint, create a collection, or
+issue a generation.  It starts the local SGLang child, co-loads BGE/reranker,
+and performs the permitted synthetic embed/rerank readiness checks.
 """
+
 from __future__ import annotations
 
-import importlib
-import os
-import subprocess
-import threading
-import time
 from pathlib import Path
+import subprocess
+import json
+import time
 
-from scr.gpu_modal.manifest import load_manifest
-from scr.gpu_modal.query_path_inference import execution_evidence
-from scr.gpu_modal.query_path_inference.config import QueryPathSettings
-from scr.gpu_modal.query_path_inference.image_build import CONTEXT_ENV, DOCKERFILE_ENV, verify_context
-from scr.gpu_modal.query_path_inference.snapshot_runtime import SnapshotEngine
-from scr.gpu_modal.query_path_inference.startup_timeline import mark
-from scr.gpu_modal.shared.model_files import verify_model_content
-from scr.gpu_modal.shared.server_process import stop_server_process, wait_for_server
+import modal
 
+from .config import QueryPathSettings
+from .runtime import QueryModelPaths, QueryRuntime, default_query_model_paths
+from ..shared.model_files import verify_model_content
+from ..shared.server_process import stop_server_process, wait_for_server
+
+
+APP_NAME = "rag-query-path-inference"
+INTERNAL_SGLANG_PORT = 8000
 HTTP_PORT = 8080
-MODEL_PATH = Path('/weights/medmo/MedMO-8B-FP8')
+app = modal.App(APP_NAME)
+diagnostic_app = modal.App(f"{APP_NAME}-diagnostic")
+image = modal.Image.from_dockerfile(Path(__file__).with_name("Dockerfile"))
+medmo_volume = modal.Volume.from_name("medmo-model")
+rag_models_volume = modal.Volume.from_name("rag-models")
 
 
 def settings_environment(settings: QueryPathSettings) -> dict[str, str]:
-    return {f'RAG_QUERY_{key.upper()}': str(value).lower() if isinstance(value, bool) else str(value)
-            for key, value in settings.model_dump().items() if value is not None}
+    """Forward only declared, non-secret query settings into the new container."""
+
+    return {
+        f"RAG_QUERY_{key.upper()}": str(value).lower() if isinstance(value, bool) else str(value)
+        for key, value in settings.model_dump().items()
+        if value is not None
+    }
 
 
-def server_options(settings: QueryPathSettings, *, bootstrap: bool = False) -> dict[str, object]:
-    manifest = load_manifest()
-    if bootstrap:
-        manifest.require_deployable()
-        if manifest.modal_url:
-            raise ValueError('bootstrap requires an empty modal_url')
-    else:
-        manifest.require_ready()
-    expected = (manifest.min_containers, manifest.max_containers, manifest.buffer_containers,
-                manifest.target_concurrency, manifest.max_concurrency, manifest.scaledown_window)
-    actual = (settings.min_containers, settings.max_containers, settings.buffer_containers,
-              settings.target_inputs, settings.max_inputs, settings.scaledown_window_seconds)
-    if actual != expected or settings.allow_scale_to_zero or not settings.verify_medmo_content:
-        raise ValueError('settings must match the approved manifest profile; legacy min0 production path refused')
-    if settings.medmo_content_manifest_sha256 != manifest.content_manifest_sha256:
-        raise ValueError('model digest must match deployment manifest')
-    if (settings.startup_timeout_seconds, settings.request_timeout_seconds) != (manifest.startup_timeout, manifest.request_timeout):
-        raise ValueError('startup and request timeouts must match deployment manifest')
-    if (settings.sglang_max_running_requests != manifest.max_concurrency
-            or settings.enable_memory_snapshot != manifest.memory_snapshot or settings.vision_wire_diagnostic_request_id):
-        raise ValueError('unapproved generation concurrency, snapshot or diagnostic')
-    if manifest.enable_memory_snapshot and not manifest.memory_snapshot:
-        raise ValueError('approved snapshot policy requires explicit memory_snapshot runtime activation')
-    # SDK 1.6.2 App.server supports both parameters. CPU-only snapshots cannot
-    # capture SGLang's CUDA state; enable the GPU alpha together or neither.
-    snapshot_options = {'experimental_options': {'enable_gpu_snapshot': True}} if manifest.memory_snapshot and not bootstrap else {}
-    return dict(gpu=list(manifest.gpu_fallback) if manifest.gpu_fallback else manifest.gpu,
-                port=HTTP_PORT, min_containers=manifest.min_containers,
-                max_containers=manifest.max_containers, buffer_containers=manifest.buffer_containers,
-                target_concurrency=manifest.target_concurrency, max_concurrency=manifest.max_concurrency,
-                scaledown_window=manifest.scaledown_window, startup_timeout=manifest.startup_timeout,
-                compute_region=manifest.compute_region, routing_region=manifest.routing_region,
-                unauthenticated=False, enable_memory_snapshot=manifest.memory_snapshot and not bootstrap,
-                env={**settings_environment(settings), 'ASSISTANT_MODAL_PROFILE': manifest.profile,
-                     **({'ASSISTANT_MODAL_BOOTSTRAP': '1'} if bootstrap else {})},
-                cpu=(0.125, 4), memory=(128, 32768), **snapshot_options)
+def diagnostic_options(settings: QueryPathSettings) -> dict[str, object]:
+    """Modal options for the single bounded startup diagnostic."""
+
+    return {
+        "image": image,
+        "gpu": settings.modal_gpu,
+        # Startup happens inside this diagnostic function, so its lifecycle
+        # budget must include both the configured startup and request budgets.
+        "timeout": settings.startup_timeout_seconds + settings.request_timeout_seconds,
+        # Diagnostics are an explicit one-off action.  They must never reserve
+        # a second warm L4 alongside the serving server.
+        "min_containers": 0,
+        "max_containers": 1,
+        "buffer_containers": 0,
+        "scaledown_window": settings.scaledown_window_seconds,
+        "volumes": {"/weights/medmo": medmo_volume, "/weights/rag": rag_models_volume},
+        "env": settings_environment(settings),
+    }
 
 
-def diagnostic_options(_settings: QueryPathSettings) -> dict[str, object]:
-    raise ValueError('legacy Modal BGE/reranker diagnostic is not deployed; retrieval is local')
+def server_options(settings: QueryPathSettings) -> dict[str, object]:
+    """Serve one authenticated, one-worker L4 container at the approved bounds."""
+
+    # Validate environment overrides before Modal registers this serving app.
+    # Generic settings remain reusable; this accepted deployment profile does not.
+    #
+    # The original pin required the whole tuple (1, 1, 0).  Two different
+    # strengths of claim were folded into that one check, and they are kept
+    # apart here:
+    #
+    # * ``max=1`` and ``buffer=0`` are a real invariant.  One L4 holds SGLang
+    #   plus a co-resident BGE-M3 and reranker inside a single Uvicorn worker;
+    #   ``uvicorn_workers`` and ``sglang_tensor_parallel_size`` are separately
+    #   validated to exactly one, and the one-off diagnostic app is pinned to
+    #   ``min_containers=0`` precisely so it can never reserve a second warm L4
+    #   beside this server.  A ceiling above one replica, or any buffer
+    #   replica, breaks that and is refused unconditionally.
+    # * ``min=1`` is a deliberate *serving* choice, not an invariant.  It buys a
+    #   student a warm model instead of a cold SGLang load, and the README gates
+    #   changing it on "a cost and saturation review".  Its price is continuous:
+    #   while this app is deployed it holds a warm GPU and bills with zero
+    #   application calls.  Cold-start duration on this stack is still
+    #   unmeasured -- see ``QueryPathSettings.runtime_measurement_requirements``
+    #   -- so the floor is never traded away silently.  A non-serving phase opts
+    #   out by setting ``RAG_QUERY_ALLOW_SCALE_TO_ZERO=true`` together with
+    #   ``RAG_QUERY_MIN_CONTAINERS=0``; the gate and the floor must agree, so a
+    #   half-applied opt-out cannot leave a warm container billing while the
+    #   operator believes it was released.  ``docs/modal-warm-floor-tradeoff.md``
+    #   records the latency the opt-out costs.
+    if (settings.max_containers, settings.buffer_containers) != (1, 0):
+        raise ValueError("approved serving pool requires max=1, buffer=0")
+    if settings.allow_scale_to_zero:
+        if settings.min_containers != 0:
+            raise ValueError(
+                "approved serving pool requires min=0 when allow_scale_to_zero is enabled"
+            )
+    elif settings.min_containers != 1:
+        raise ValueError(
+            "approved serving pool requires min=1, max=1, buffer=0 unless "
+            "allow_scale_to_zero is explicitly enabled"
+        )
+
+    return {
+        "image": image,
+        "gpu": settings.modal_gpu,
+        "port": HTTP_PORT,
+        "min_containers": settings.min_containers,
+        "max_containers": settings.max_containers,
+        "buffer_containers": settings.buffer_containers,
+        "target_concurrency": settings.target_inputs,
+        "scaledown_window": settings.scaledown_window_seconds,
+        "startup_timeout": settings.startup_timeout_seconds,
+        "volumes": {"/weights/medmo": medmo_volume, "/weights/rag": rag_models_volume},
+        "env": settings_environment(settings),
+        "unauthenticated": False,
+        # The opt-in verified diagnostic round preserves Modal's default request
+        # floors and bounds formerly unbounded usage. OOM fails; never auto-raise.
+        **({"cpu": (0.125, 4), "memory": (128, 32768)} if settings.verify_medmo_content else {}),
+    }
 
 
-class Server:
-    def prepare_snapshot(self) -> None:
-        manifest = load_manifest()
-        if not manifest.memory_snapshot or os.environ.get('ASSISTANT_MODAL_BOOTSTRAP') == '1':
-            return
-        manifest.require_ready()
-        if hasattr(self, 'process') or hasattr(self, 'snapshot_engine'):
-            raise ValueError('snapshot initialization requires a fresh container')
-        # No transport, audit pipe/thread, token loader or runtime endpoint file
-        # exists yet. Only the loopback model engine enters the clean snapshot.
-        self.snapshot_engine = SnapshotEngine(manifest, QueryPathSettings.from_env())
-        self.snapshot_engine.prepare()
+def model_paths() -> QueryModelPaths:
+    return default_query_model_paths()
 
+
+_settings = QueryPathSettings.from_env()
+image = image.add_local_file(
+    Path(__file__).with_name("model_contract.json"),
+    "/root/scr/gpu_modal/query_path_inference/model_contract.json",
+    copy=True,
+).add_local_file(
+    Path(__file__).with_name("medmo_content_manifest.json"),
+    "/root/scr/gpu_modal/query_path_inference/medmo_content_manifest.json",
+    copy=True,
+).add_local_python_source("scr")
+
+
+@diagnostic_app.function(**diagnostic_options(_settings))
+@modal.concurrent(max_inputs=_settings.max_inputs, target_inputs=_settings.target_inputs)
+async def run_coload_diagnostic() -> dict[str, object]:
+    """One permitted L4 startup + synthetic BGE/reranker readiness attempt."""
+
+    settings = QueryPathSettings.from_env()
+    runtime = QueryRuntime(settings=settings, paths=model_paths(), port=INTERNAL_SGLANG_PORT)
+    try:
+        readiness = await runtime.start()
+        await runtime.smoke_local_models()
+        return {
+            "status": readiness.status,
+            "queue_depth": readiness.queue_depth,
+            "configured_max_inputs": readiness.configured_max_inputs,
+            "configured_sglang_running_requests": readiness.configured_sglang_running_requests,
+            "kv_pool_tokens": readiness.kv_pool_tokens,
+            "kv_bytes_per_token": readiness.kv_bytes_per_token,
+            "gpu_free_bytes_after_load": readiness.gpu_free_bytes_after_load,
+            "resolved_kv_cache_dtype": readiness.resolved_kv_cache_dtype,
+            "cold_start_seconds": readiness.cold_start_seconds,
+            "synthetic_embed_rerank": "passed",
+        }
+    finally:
+        await runtime.aclose()
+
+
+@app.server(**server_options(_settings))
+class QueryPathServer:
+    """Modal supervisor for the one-worker FastAPI process and its SGLang child."""
+
+    @modal.enter()
     def start(self) -> None:
-        manifest = load_manifest()
-        if not manifest.modal_url and os.environ.get('ASSISTANT_MODAL_BOOTSTRAP') == '1':
-            manifest.require_deployable()
-            # Publish metadata without opening inference or loading weights.
-            self.process = subprocess.Popen(
-                ['python', '-m', 'scr.gpu_modal.query_path_inference.bootstrap_http'],
-                start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return
+        deadline = time.monotonic() + _settings.startup_timeout_seconds
+        if _settings.verify_medmo_content:
+            receipt = verify_model_content(
+                model_paths().medmo_model, Path(__file__).with_name("medmo_content_manifest.json"),
+                expected_sha256=_settings.medmo_content_manifest_sha256, deadline=deadline,
+            )
+            print(json.dumps({"medmo_content_receipt": receipt}, sort_keys=True), flush=True)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("query startup deadline elapsed")
+        self.process = subprocess.Popen(
+            ["python", "-m", "scr.gpu_modal.query_path_inference.http_server"],
+            start_new_session=True,
+        )
         try:
-            manifest.require_ready()
-            deadline = time.monotonic() + manifest.startup_timeout
-            snapshot_engine = getattr(self, 'snapshot_engine', None)
-            if manifest.memory_snapshot:
-                mark('snapshot_restore_begin')
-                if snapshot_engine is None:
-                    raise ValueError('snapshot engine was not prepared; refusing a second model launch')
-                snapshot_engine.resume(manifest, deadline=deadline)
-            verify_model_content(MODEL_PATH, Path(__file__).with_name('medmo_content_manifest.json'),
-                                 expected_sha256=manifest.content_manifest_sha256, deadline=deadline)
-            read_fd, write_fd = os.pipe()
-            try:
-                self.process = subprocess.Popen(
-                    ['python', '-m', 'scr.gpu_modal.query_path_inference.generation_http'], start_new_session=True,
-                    env={**os.environ, 'ASSISTANT_EXECUTION_AUDIT_FD': str(write_fd),
-                         **({'ASSISTANT_GENERATION_ENGINE_PID': str(snapshot_engine.process.pid)} if snapshot_engine else {})},
-                    pass_fds=(write_fd,),
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except BaseException:
-                os.close(read_fd)
-                raise
-            finally:
-                os.close(write_fd)
-            self.audit_thread = threading.Thread(target=execution_evidence.relay, args=(read_fd, manifest), daemon=True)
-            self.audit_thread.start()
-            try:
-                wait_for_server(self.process, HTTP_PORT, max(0, deadline - time.monotonic()), engine='generation')
-                mark('generation_transport_ready')
-            except BaseException:
-                stop_server_process(self.process)
-                raise
+            wait_for_server(
+                self.process,
+                HTTP_PORT,
+                remaining,
+                engine="co-resident query service",
+            )
         except BaseException:
-            Server.stop(self)
+            stop_server_process(self.process)
             raise
 
+    @modal.exit()
     def stop(self) -> None:
-        stop_server_process(getattr(self, 'process', None))
-        thread = getattr(self, 'audit_thread', None)
-        if thread:
-            thread.join(timeout=1)
-        engine = getattr(self, 'snapshot_engine', None)
-        if engine:
-            engine.close()
-
-
-def build_app():
-    import modal  # noqa: PLC0415 - offline planning must not require the deployment SDK
-
-    # Load the optional SDK adapter only on deployment, keeping configuration
-    # and offline plans usable without Modal installed.
-    modal_server = importlib.import_module('scr.gpu_modal.query_path_inference.modal_server')
-
-    manifest = load_manifest()
-    options = server_options(QueryPathSettings.from_env(), bootstrap=os.environ.get('ASSISTANT_MODAL_BOOTSTRAP') == '1')
-    # The approved image contains the reviewed code and content manifest. Only
-    # deployment policy is mounted; serving source is never overlaid at deploy.
-    if manifest.image_source == 'modal_build':
-        context_value, recipe_value = os.environ.get(CONTEXT_ENV), os.environ.get(DOCKERFILE_ENV)
-        if not context_value or not recipe_value:
-            raise ValueError('Modal builds require the isolated context staged by prepare2 run')
-        context, recipe = Path(context_value), Path(recipe_value)
-        verify_context(manifest, context, recipe)
-        # Explicit ignore disables SDK auto-discovery of checkout .dockerignore.
-        image = modal.Image.from_dockerfile(recipe, context_dir=context, ignore=[])
-    else:
-        pull_options = {'secret': modal.Secret.from_name(manifest.image_pull_secret)} if manifest.image_pull_secret else {}
-        image = modal.Image.from_registry(manifest.image_ref, **pull_options)
-    image = image.add_local_file(
-        Path(os.environ.get('ASSISTANT_MODAL_MANIFEST', Path(__file__).resolve().parents[3] / 'infrastructure/modal/manifest.toml')),
-        '/app/infrastructure/modal/manifest.toml', copy=False)
-    application = modal.App(manifest.app_name)
-    # Modal imports this class afresh in the container. Its lifecycle decorators
-    # live in the image too; source inclusion and serialization stay disabled.
-    application.server(name='Server', image=image, include_source=False,
-        volumes={'/weights/medmo': modal.Volume.from_name('medmo-model')}, **options)(
-            modal_server.SnapshotServer if options['enable_memory_snapshot'] else modal_server.Server)
-    return application
-
-
-def __getattr__(name: str):
-    if name == 'app':
-        application = build_app()
-        globals()['app'] = application
-        return application
-    raise AttributeError(name)
+        stop_server_process(getattr(self, "process", None))

@@ -14,15 +14,16 @@ here would silently permit paid dispatch for every test in the suite.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import hashlib
 import json
-from dataclasses import dataclass, field
 from os import environ
 from pathlib import Path
 from stat import S_IMODE
 from urllib.parse import urlparse
 
 import pytest
+
 
 SYNTHETIC_SCHEMA_PREFIX = "rag_nonrag_test_"
 SYNTHETIC_CONFIRMATION = "synthetic-only"
@@ -33,12 +34,22 @@ SYNTHETIC_MARIADB_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "rag-nonra
 # ``rag_library_audit``, ``training_examples``, ``chat_events`` and
 # ``model_runs`` were dropped by ``20261016_drop_trace_tables`` (M8.2).
 OWNED_NATIVE_TABLES_IN_DELETE_ORDER = (
-    "rag_stage_permits", "rag_checkpoint_requests", "rag_result_outbox", "rag_prompt_dependencies",
-    "rag_derivative_texts", "rag_encrypted_chunks", "rag_writer_slots", "rag_tuple_catalog", "rag_library_tombstones",
-    "rag_library_search_leases", "rag_library_jobs", "rag_library_versions", "rag_library_resources", "rag_library_nodes",
+    "rag_student_feedback_events",
+    "rag_browser_auth_access",
+    "rag_browser_auth_refresh",
+    "rag_browser_auth_families",
+    "rag_browser_auth_identities",
+    "rag_browser_auth_transactions",
+    "rag_library_search_leases",
+    "rag_library_jobs",
+    "rag_library_versions",
+    "rag_library_resources",
+    "rag_library_nodes",
+    "message_feedback",
+    "retrieval_results",
     "rag_chat_jobs",
+    "user_memory_facts",
 )
-
 
 
 @dataclass(frozen=True)
@@ -280,10 +291,10 @@ def migrated_native_schema(
 ):
     """Upgrade only the guarded fixture schema to the current native head."""
 
+    from alembic import command
     from alembic.config import Config
     from sqlalchemy import inspect, text
 
-    from alembic import command
     from scr.DB.config import DatabaseSettings
 
     root = Path(__file__).resolve().parents[1]

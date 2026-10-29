@@ -3,16 +3,48 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "rag-system-dev"
-version = "0.0.0"
-description = "Development tooling for the university assistant monorepo"
+name = "raven_chat_bridge"
+version = "0.1.0"
+description = "Scoped Frappe/Raven bridge for the standalone MedMo chat service"
+# Floor only, with no `<3.13` upper bound on purpose. This distribution is
+# pip-installed into the Frappe bench virtualenv by
+# `infrastructure/raven_isolated/bootstrap.sh`, and that env is created by
+# `bench init` from whatever `python3` the digest-pinned `frappe/bench` image
+# puts on PATH (currently 3.14.7 via pyenv) -- an interpreter this repository
+# does not control. A hard upper bound there makes `pip install` fail outright
+# and breaks bootstrap. The 3.12 floor is still enforced for CI and every app
+# image; the hard `>=3.12,<3.13` bound lives in `scr/pyproject.toml`, which
+# nothing installs.
 requires-python = ">=3.12"
-dependencies = []
+# Press builds this monorepo at /home/frappe/frappe-bench/apps/raven_chat_bridge.
+# The local-file dependency is intentionally limited to that deployment layout;
+# isolated bootstrap continues to install the nested app and scr/shared separately.
+dependencies = [
+  "websockets>=10,<17",
+  "http-message-signatures>=2.0.1,<3.0",
+  "requests>=2.31,<3.0",
+  "redis>=5,<8",
+  "typing_extensions>=4.16,<5",
+  # Preserve this reviewed native bench environment; no new app imports.
+  "openai==3.35.1",
+  "starlette==1.9.0",
+  "raven-service-auth @ file:///home/frappe/frappe-bench/apps/raven_chat_bridge/vendor/raven_service_auth-0.1.2-py3-none-any.whl#sha256=0f39184cfbeee3c60f23083c7327221f2a44841690a15ec1a695352ad65e72d9",
+]
+
+[tool.bench]
+app_name = "raven_chat_bridge"
+frappe-dependencies = { frappe = ">=16.34.0,<17" }
 
 [tool.setuptools]
-packages = []
+package-dir = { "" = "bridge" }
+include-package-data = true
 
-# WP7: development tool configuration below (preserved by legacy_bench.py).
+[tool.setuptools.packages.find]
+where = ["bridge"]
+include = ["raven_chat_bridge", "raven_chat_bridge.*"]
+
+[tool.setuptools.package-data]
+raven_chat_bridge = ["modules.txt", "patches.txt", "public/js/*.js", "public/js/library_panel.css", "public/js/*.txt"]
 
 # ---------------------------------------------------------------------------
 # P1 modular-monolith enforcement. Tool configuration only.

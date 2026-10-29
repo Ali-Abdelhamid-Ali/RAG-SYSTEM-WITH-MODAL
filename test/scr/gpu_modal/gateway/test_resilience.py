@@ -7,11 +7,11 @@ ledger tests use a synthetic, already-approved allocation in ``tmp_path``.
 
 from __future__ import annotations
 
-import json
-import re
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+import json
+import re
 
 import httpx
 import pytest
@@ -19,20 +19,19 @@ from fastapi.testclient import TestClient
 from prometheus_client import REGISTRY
 
 from scr.gpu_modal.gateway import telemetry
-from scr.gpu_modal.gateway.app import FALLBACK_HANDLERS
+from scr.gpu_modal.gateway.app import FALLBACK_HANDLERS, create_app
 from scr.gpu_modal.gateway.config import (
     ENABLED_FALLBACK_POLICIES,
     UNAVAILABLE_FALLBACK_POLICIES,
     GatewaySettings,
     plan_admission,
 )
-from test.scr.gpu_modal.gateway.wire_helpers import create_app_with_permits, inference_body
 
 KEY = "a" * 32
 KEY_ID = sha256(KEY.encode("ascii")).hexdigest()[:12]
 AUTH = {"Authorization": "Bearer " + KEY}
-CHAT_URL = "https://university--generation.modal.run"
-RETRIEVAL_URL = "http://127.0.0.2:8080"
+CHAT_URL = "https://chat-pool.example.invalid"
+RETRIEVAL_URL = "https://retrieval-pool.example.invalid"
 STUDENT_TEXT = "private student question about myocarditis"
 
 
@@ -73,7 +72,7 @@ def _sample(name: str, labels: dict[str, str]) -> float:
 @pytest.mark.parametrize("value", ["Batch", "bulk", "", "interactive,batch"])
 def test_an_unknown_priority_class_is_refused_before_any_upstream_request(value: str) -> None:
     upstream = _Upstream({})
-    with TestClient(create_app_with_permits(_settings(), transport=upstream)) as client:
+    with TestClient(create_app(_settings(), transport=upstream)) as client:
         response = client.post("/v1/embeddings", headers={**AUTH, "X-RAG-Priority": value}, json={"input": ["x"]})
     assert response.status_code == 400
     assert response.json()["detail"]["error"]["type"] == "invalid_request_error"
@@ -82,7 +81,7 @@ def test_an_unknown_priority_class_is_refused_before_any_upstream_request(value:
 
 def test_duplicate_priority_headers_are_refused_and_auth_still_comes_first() -> None:
     upstream = _Upstream({})
-    with TestClient(create_app_with_permits(_settings(), transport=upstream)) as client:
+    with TestClient(create_app(_settings(), transport=upstream)) as client:
         duplicate = client.post(
             "/v1/embeddings",
             headers=[("Authorization", "Bearer " + KEY), ("X-RAG-Priority", "batch"), ("X-RAG-Priority", "batch")],
@@ -101,7 +100,7 @@ def test_rate_limit_refuses_batch_with_retry_after_while_interactive_keeps_its_r
         "gateway_admission_refusals_total",
         {"pool": "embedding+rerank", "priority": "batch", "reason": "rate_limit"},
     )
-    with TestClient(create_app_with_permits(settings, transport=upstream)) as client:
+    with TestClient(create_app(settings, transport=upstream)) as client:
         batch = [
             client.post("/v1/embeddings", headers={**AUTH, "X-RAG-Priority": "batch"}, json={"input": ["x"]})
             for _ in range(3)
@@ -148,10 +147,10 @@ def test_an_open_circuit_refuses_fast_and_explicitly_without_dispatch_or_a_ledge
     upstream = _Upstream({
         ("POST", "/v1/embeddings"): lambda _: httpx.ConnectError("synthetic refused connection"),
         ("GET", "/readyz"): lambda _: httpx.Response(200, json={"status": "ready"}),
-        ("POST", "/v1/chat/completions"): lambda _: httpx.Response(200, json={"choices": [{"message": {"content": "synthetic answer"}}]}),
+        ("POST", "/v1/chat/completions"): lambda _: httpx.Response(200, json={"choices": []}),
     })
     settings = _settings(breaker_failure_threshold=2, breaker_open_seconds=30)
-    with TestClient(create_app_with_permits(settings, transport=upstream)) as client:
+    with TestClient(create_app(settings, transport=upstream)) as client:
         failures = [client.post("/v1/embeddings", headers=AUTH, json={"input": ["x"]}) for _ in range(2)]
         refused = client.post("/v1/embeddings", headers=AUTH, json={"input": ["x"]})
         dispatched = len(upstream.requests)
@@ -182,7 +181,7 @@ def test_a_ledger_refusal_is_not_an_upstream_failure_and_never_opens_the_circuit
     _approved_allocation(tmp_path, monkeypatch, embedding=0)
     upstream = _Upstream({})
     settings = _settings(breaker_failure_threshold=1)
-    with TestClient(create_app_with_permits(settings, transport=upstream)) as client:
+    with TestClient(create_app(settings, transport=upstream)) as client:
         responses = [client.post("/v1/embeddings", headers=AUTH, json={"input": ["x"]}) for _ in range(3)]
         state = client.app.state.breakers["embedding+rerank"].state
     assert [response.status_code for response in responses] == [503, 503, 503]
@@ -198,13 +197,13 @@ def test_generation_is_never_retried_and_a_relayed_upstream_503_counts_towards_t
         ("POST", "/v1/chat/completions"): lambda _: httpx.Response(503, json={"detail": "busy"}),
     })
     settings = _settings(breaker_failure_threshold=2, cold_start_retry_max_attempts=24)
-    with TestClient(create_app_with_permits(settings, transport=upstream)) as client:
+    with TestClient(create_app(settings, transport=upstream)) as client:
         relayed = [
-            client.post("/v1/chat/completions", headers=AUTH, json=inference_body(legacy={"messages": [{"role": "user", "content": "q"}]}))
+            client.post("/v1/chat/completions", headers=AUTH, json={"messages": [{"role": "user", "content": "q"}]})
             for _ in range(2)
         ]
         refused = client.post(
-            "/v1/chat/completions", headers=AUTH, json=inference_body(legacy={"messages": [{"role": "user", "content": "q"}]}),
+            "/v1/chat/completions", headers=AUTH, json={"messages": [{"role": "user", "content": "q"}], "stream": True},
         )
     assert [response.status_code for response in relayed] == [503, 503]
     # A relayed post-dispatch 503 is ambiguous: never marked safe to requeue.
@@ -217,8 +216,8 @@ def test_generation_is_never_retried_and_a_relayed_upstream_503_counts_towards_t
 
 def test_readiness_refusal_counts_as_failure_and_carries_both_markers() -> None:
     upstream = _Upstream({("GET", "/readyz"): lambda _: httpx.Response(503, json={"status": "unavailable"})})
-    with TestClient(create_app_with_permits(_settings(breaker_failure_threshold=5), transport=upstream)) as client:
-        response = client.post("/v1/chat/completions", headers=AUTH, json=inference_body(legacy={"messages": [{"role": "user", "content": "q"}]}))
+    with TestClient(create_app(_settings(breaker_failure_threshold=5), transport=upstream)) as client:
+        response = client.post("/v1/chat/completions", headers=AUTH, json={"messages": [{"role": "user", "content": "q"}]})
         failures = client.app.state.breakers["chat"].consecutive_failures
     assert response.status_code == 503
     assert response.headers["X-RAG-Dispatch-State"] == "not-dispatched"
@@ -247,7 +246,7 @@ def test_readyz_is_not_ready_when_every_upstream_is_dead_and_names_no_url() -> N
         ("GET", "/readyz"): lambda _: httpx.ConnectError("dead"),
         ("GET", "/health"): lambda _: httpx.ConnectError("dead"),
     })
-    with TestClient(create_app_with_permits(_settings(), transport=upstream)) as client:
+    with TestClient(create_app(_settings(), transport=upstream)) as client:
         response = client.get("/readyz?probe=upstream")
     assert response.status_code == 503
     body = response.json()
@@ -259,7 +258,7 @@ def test_readyz_is_not_ready_when_every_upstream_is_dead_and_names_no_url() -> N
     assert "invalid" not in response.text
     # A chat pool proves its models via /readyz; a standalone retrieval pool via /health.
     assert sorted((host, path) for _, host, path in upstream.requests) == [
-        ("127.0.0.2", "/health"), ("university--generation.modal.run", "/readyz"),
+        ("chat-pool.example.invalid", "/readyz"), ("retrieval-pool.example.invalid", "/health"),
     ]
 
 
@@ -268,7 +267,7 @@ def test_readyz_probe_result_is_cached_for_the_configured_window() -> None:
         ("GET", "/readyz"): lambda _: httpx.Response(200, json={"status": "ready"}),
         ("GET", "/health"): lambda _: httpx.Response(200, json={"status": "ok"}),
     })
-    with TestClient(create_app_with_permits(_settings(readyz_cache_seconds=60), transport=upstream)) as client:
+    with TestClient(create_app(_settings(readyz_cache_seconds=60), transport=upstream)) as client:
         first = client.get("/readyz?probe=upstream")
         second = client.get("/readyz?probe=upstream")
     assert (first.status_code, second.status_code) == (200, 200)
@@ -281,7 +280,7 @@ def test_one_dead_pool_makes_the_gateway_not_ready() -> None:
         ("GET", "/readyz"): lambda _: httpx.Response(200, json={"status": "ready"}),
         ("GET", "/health"): lambda _: httpx.Response(503, json={"status": "loading"}),
     })
-    with TestClient(create_app_with_permits(_settings(), transport=upstream)) as client:
+    with TestClient(create_app(_settings(), transport=upstream)) as client:
         response = client.get("/readyz?probe=upstream")
     assert response.status_code == 503
     assert response.json()["pools"]["chat"]["upstream"] == "ready"
@@ -290,10 +289,10 @@ def test_one_dead_pool_makes_the_gateway_not_ready() -> None:
 
 def test_probing_disabled_or_under_the_ledger_never_contacts_an_upstream(tmp_path, monkeypatch) -> None:
     upstream = _Upstream({})
-    with TestClient(create_app_with_permits(_settings(readyz_probe_upstreams=False), transport=upstream)) as client:
+    with TestClient(create_app(_settings(readyz_probe_upstreams=False), transport=upstream)) as client:
         disabled = client.get("/readyz")
     _approved_allocation(tmp_path, monkeypatch, embedding=1)
-    with TestClient(create_app_with_permits(_settings(readyz_probe_upstreams=True), transport=upstream)) as client:
+    with TestClient(create_app(_settings(readyz_probe_upstreams=True), transport=upstream)) as client:
         ledgered = client.get("/readyz")
         # Under the ledger even the explicit wake path contacts nothing.
         ledgered_explicit = client.get("/readyz?probe=upstream")
@@ -309,7 +308,7 @@ def test_the_default_healthcheck_never_contacts_an_upstream() -> None:
 
     assert _settings().readyz_probe_upstreams is False  # the dataclass default, not an override
     upstream = _Upstream({})
-    with TestClient(create_app_with_permits(_settings(), transport=upstream)) as client:
+    with TestClient(create_app(_settings(), transport=upstream)) as client:
         liveness = [client.get("/healthz") for _ in range(3)]
         readiness = [client.get("/readyz") for _ in range(3)]
     assert [response.status_code for response in liveness] == [200, 200, 200]
@@ -325,21 +324,21 @@ def test_the_explicit_probe_wakes_the_upstreams_and_the_cache_bounds_it() -> Non
         ("GET", "/readyz"): lambda _: httpx.Response(503, json={"status": "loading"}),
         ("GET", "/health"): lambda _: httpx.Response(200, json={"status": "ok"}),
     })
-    with TestClient(create_app_with_permits(_settings(readyz_cache_seconds=60), transport=upstream)) as client:
+    with TestClient(create_app(_settings(readyz_cache_seconds=60), transport=upstream)) as client:
         responses = [client.get("/readyz?probe=upstream") for _ in range(5)]
     assert {response.status_code for response in responses} == {503}
     assert responses[0].json()["verified"] is True
     assert responses[0].json()["pools"]["chat"] == {"upstream": "not_ready", "circuit": "closed"}
     # Five explicit probes, one upstream contact per pool: the cache is the rate limit.
     assert sorted((host, path) for _, host, path in upstream.requests) == [
-        ("127.0.0.2", "/health"), ("university--generation.modal.run", "/readyz"),
+        ("chat-pool.example.invalid", "/readyz"), ("retrieval-pool.example.invalid", "/health"),
     ]
 
 
 @pytest.mark.parametrize("query", ["probe=upstreams", "probe=", "probe=true", "probe=upstream&probe=upstream"])
 def test_an_unknown_probe_request_is_refused_without_contacting_an_upstream(query: str) -> None:
     upstream = _Upstream({})
-    with TestClient(create_app_with_permits(_settings(readyz_probe_upstreams=True), transport=upstream)) as client:
+    with TestClient(create_app(_settings(readyz_probe_upstreams=True), transport=upstream)) as client:
         response = client.get("/readyz?" + query)
     assert response.status_code == 400
     assert response.json()["detail"]["error"]["type"] == "invalid_request_error"
@@ -351,7 +350,7 @@ def test_opting_in_makes_a_plain_readyz_probe_as_before() -> None:
         ("GET", "/readyz"): lambda _: httpx.Response(200, json={"status": "ready"}),
         ("GET", "/health"): lambda _: httpx.Response(200, json={"status": "ok"}),
     })
-    with TestClient(create_app_with_permits(_settings(readyz_probe_upstreams=True), transport=upstream)) as client:
+    with TestClient(create_app(_settings(readyz_probe_upstreams=True), transport=upstream)) as client:
         response = client.get("/readyz")
     assert response.status_code == 200
     assert response.json()["verified"] is True
@@ -360,7 +359,7 @@ def test_opting_in_makes_a_plain_readyz_probe_as_before() -> None:
 
 def test_authenticated_health_reports_circuits_passively_and_never_probes() -> None:
     upstream = _Upstream({})
-    with TestClient(create_app_with_permits(_settings(), transport=upstream)) as client:
+    with TestClient(create_app(_settings(), transport=upstream)) as client:
         response = client.get("/health", headers=AUTH)
     assert response.status_code == 200
     assert response.json()["pools"] == {"chat": {"circuit": "closed"}, "embedding+rerank": {"circuit": "closed"}}
@@ -401,8 +400,8 @@ def test_non_streaming_usage_is_metered_per_tenant_and_missing_usage_is_counted(
     completion = {"tenant": KEY_ID, "route": "chat", "kind": "completion"}
     before = (_sample("gateway_tokens_total", prompt), _sample("gateway_tokens_total", completion),
               _sample("gateway_unmetered_responses_total", {"route": "embedding"}))
-    with TestClient(create_app_with_permits(_settings(), transport=upstream)) as client:
-        assert client.post("/v1/chat/completions", headers=AUTH, json=inference_body(legacy={"messages": [{"role": "user", "content": STUDENT_TEXT}]})).status_code == 200
+    with TestClient(create_app(_settings(), transport=upstream)) as client:
+        assert client.post("/v1/chat/completions", headers=AUTH, json={"messages": [{"role": "user", "content": STUDENT_TEXT}]}).status_code == 200
         assert client.post("/v1/embeddings", headers=AUTH, json={"input": [STUDENT_TEXT]}).status_code == 200
     assert _sample("gateway_tokens_total", prompt) == before[0] + 11
     assert _sample("gateway_tokens_total", completion) == before[1] + 7
@@ -410,17 +409,49 @@ def test_non_streaming_usage_is_metered_per_tenant_and_missing_usage_is_counted(
 
 
 def test_streaming_records_ttft_inter_token_gaps_and_final_usage() -> None:
-    transport = httpx.MockTransport(lambda request: pytest.fail('stream must never dispatch'))
-    with TestClient(create_app_with_permits(_settings(), transport=transport)) as client:
-        response = client.post('/v1/chat/completions', headers=AUTH, json=inference_body(stream=True))
-    assert response.status_code == 403
+    chunks = [
+        _sse({"choices": [{"delta": {"role": "assistant"}}]}),
+        _sse({"choices": [{"delta": {"content": "Myo"}}]}) + _sse({"choices": [{"delta": {"content": "card"}}]}),
+        _sse({"choices": [{"delta": {"content": "itis"}}]}),
+        _sse({"choices": [], "usage": {"prompt_tokens": 20, "completion_tokens": 3}}),
+        b"data: [DONE]\n\n",
+    ]
+    upstream = _Upstream({
+        ("GET", "/readyz"): lambda _: httpx.Response(200, json={"status": "ready"}),
+        ("POST", "/v1/chat/completions"): lambda _: httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=_Stream(chunks),
+        ),
+    })
+    ttft = {"pool": "chat", "priority": "interactive"}
+    before = (
+        _sample("gateway_time_to_first_token_seconds_count", ttft),
+        _sample("gateway_inter_token_seconds_count", {"pool": "chat"}),
+        _sample("gateway_tokens_total", {"tenant": KEY_ID, "route": "chat", "kind": "completion"}),
+    )
+    with TestClient(create_app(_settings(), transport=upstream)) as client:
+        response = client.post(
+            "/v1/chat/completions", headers=AUTH,
+            json={"messages": [{"role": "user", "content": STUDENT_TEXT}], "stream": True},
+        )
+    assert response.content == b"".join(chunks)  # relayed byte-for-byte
+    assert _sample("gateway_time_to_first_token_seconds_count", ttft) == before[0] + 1
+    assert _sample("gateway_inter_token_seconds_count", {"pool": "chat"}) == before[1] + 2
+    assert _sample("gateway_tokens_total", {"tenant": KEY_ID, "route": "chat", "kind": "completion"}) == before[2] + 3
 
 
 def test_a_mid_stream_transport_error_is_reported_to_the_pool_breaker() -> None:
-    transport = httpx.MockTransport(lambda request: pytest.fail('stream must never dispatch'))
-    with TestClient(create_app_with_permits(_settings(), transport=transport)) as client:
-        response = client.post('/v1/chat/completions', headers=AUTH, json=inference_body(stream=True))
-    assert response.status_code == 403
+    upstream = _Upstream({
+        ("GET", "/readyz"): lambda _: httpx.Response(200, json={"status": "ready"}),
+        ("POST", "/v1/chat/completions"): lambda _: httpx.Response(
+            200, headers={"content-type": "text/event-stream"},
+            stream=_Stream([_sse({"choices": [{"delta": {"content": "x"}}]})], error=httpx.ReadError("cut")),
+        ),
+    })
+    with TestClient(create_app(_settings(), transport=upstream)) as client:
+        with pytest.raises(httpx.ReadError):
+            client.post("/v1/chat/completions", headers=AUTH, json={"messages": [{"role": "user", "content": "q"}], "stream": True})
+        failures = client.app.state.breakers["chat"].consecutive_failures
+    assert failures == 1
 
 
 # ``StreamMeter`` buffer bounding and ``TenantLabels`` bounding are unit tests of
@@ -441,7 +472,7 @@ _CLOSED = {
     "limit": {"capacity", "interactive_reserve", "batch_ceiling"},
     "kind": {"prompt", "completion"},
     "policy": set(ENABLED_FALLBACK_POLICIES),
-    "route": {"chat", "embedding", "hybrid", "rerank", "unmatched", "/healthz", "/readyz", "/health/ready", "/metrics", "/health",
+    "route": {"chat", "embedding", "hybrid", "rerank", "unmatched", "/healthz", "/readyz", "/metrics", "/health",
               "/v1/models", "/v1/chat/completions", "/v1/embeddings", "/v1/rerank", "/v1/hybrid/embeddings"},
     "service": {"medmo-8b-fp8", "bge-m3", "bge-reranker-v2-m3", "bge-m3-hybrid-v1"},
     "charge": {"dispatch", "cold-start"},
@@ -457,8 +488,8 @@ def test_every_gateway_series_label_is_drawn_from_a_closed_vocabulary_and_no_stu
         ),
         ("POST", "/v1/embeddings"): lambda _: httpx.Response(200, json={"data": []}),
     })
-    with TestClient(create_app_with_permits(_settings(), transport=upstream)) as client:
-        client.post("/v1/chat/completions", headers=AUTH, json=inference_body(legacy={"messages": [{"role": "user", "content": STUDENT_TEXT}]}))
+    with TestClient(create_app(_settings(), transport=upstream)) as client:
+        client.post("/v1/chat/completions", headers=AUTH, json={"messages": [{"role": "user", "content": STUDENT_TEXT}]})
         client.post("/v1/embeddings", headers={**AUTH, "X-RAG-Priority": "batch"}, json={"input": [STUDENT_TEXT]})
         client.get("/readyz?probe=upstream")
         exposition = client.get("/metrics").text

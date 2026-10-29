@@ -2,7 +2,6 @@
 import asyncio
 import importlib.util
 from pathlib import Path
-
 import pytest
 
 PATH = Path(__file__).resolve().parents[3] / "infrastructure/raven_isolated/gpu_free_ui_proxy.py"
@@ -18,10 +17,7 @@ async def _transport_forwards_bytes_only_to_supplied_backend():
         await writer.drain()
         writer.close()
         await writer.wait_closed()
-    try:
-        backend = await asyncio.start_server(echo, "127.0.0.1", 0)
-    except PermissionError:
-        pytest.skip("sandbox refuses local TCP listeners")
+    backend = await asyncio.start_server(echo, "127.0.0.1", 0)
     target_port = backend.sockets[0].getsockname()[1]
     async def accept(reader, writer):
         await proxy.forward(reader, writer, host="127.0.0.1", port=target_port)

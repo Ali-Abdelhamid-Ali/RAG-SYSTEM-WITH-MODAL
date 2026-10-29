@@ -5,33 +5,25 @@ from __future__ import annotations
 from types import SimpleNamespace
 from uuid import uuid4
 
-import httpx as _httpx
 import pytest
+from qdrant_client.http.exceptions import ResponseHandlingException
+from sqlalchemy.exc import OperationalError
 
-import scr.stores.library.worker as worker_module
-from scr.model_cost_ledger import LEDGER_PATH_ENV as _LEDGER_PATH_ENV
-from scr.stores.embeddings.gateway_admission import GatewayRefusedBeforeDispatch
-from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import (
-    BGEProviderNotDispatched,
-    BGEProviderUnavailable,
-    ModalBGEEmbeddingProvider,
-)
-from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import ModalBGEHybridEmbeddingProvider
+from scr.stores.documents.extraction import DocumentExtractionRejected, DocumentExtractionUnavailable
+from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import BGEProviderUnavailable
 from scr.stores.library.contracts import ClaimedCleanupContext, ClaimedIndexContext, ClaimedLibraryJob, VersionDraft
+from scr.model_cost_ledger import LEDGER_PATH_ENV, paid_call_guard
 from scr.stores.library.core import LibraryConflict
 from scr.stores.library.pipeline import LibraryExtractedChunk
 from scr.stores.library.worker import (
-    BACKPRESSURE_DEFAULT_RETRY_AFTER_SECONDS,
-    BACKPRESSURE_MAX_RESENDS,
-    IngestionGatewayBackpressure,
     LibraryWorker,
     LibraryWorkerRuntimeSettings,
-    _configure_worker_observability,
     _PacedEmbedder,
+    _configure_worker_observability,
     build_library_embedding_http_client,
     library_hybrid_enabled_from_environment,
 )
-from test.scr.test_model_cost_ledger import approved_test_envelope
+import scr.stores.library.worker as worker_module
 
 
 def _index_context(*, scope: str = "private", extracted: str | None = None) -> ClaimedIndexContext:
@@ -110,6 +102,29 @@ def _worker(monkeypatch, *, job, context):
         qdrant=SimpleNamespace(delete_version=lambda **_: None), lease_seconds=60,
     )
     return worker, repo, pipeline, originals, sessions
+
+
+def test_only_a_worker_with_the_lms_sync_claims_lms_sync_jobs(monkeypatch) -> None:
+    """M13 T12: a plain worker never asks for ``lms_sync`` jobs; an LMS worker does."""
+
+    seen: list[dict] = []
+
+    class _ClaimRepo(_Repo):
+        def claim_next_job(self, **kwargs):
+            seen.append(kwargs)
+            return None
+
+    repo = _ClaimRepo(None, None)
+    monkeypatch.setattr(worker_module, "LibraryRepository", lambda session: repo)
+    common = dict(
+        session_factory=lambda: _Session(repo), pipeline=_Pipeline(), originals=_Originals(),
+        qdrant=SimpleNamespace(), lease_seconds=60,
+    )
+    LibraryWorker(**common).run_once()
+    LibraryWorker(**common, lms_sync=SimpleNamespace(run=lambda *a, **k: None)).run_once()
+
+    assert "include_lms_sync" not in seen[0]
+    assert seen[1]["include_lms_sync"] is True
 
 
 def test_an_lms_sync_interval_needs_the_lms_sync_service() -> None:
@@ -198,6 +213,259 @@ def test_worker_runtime_settings_reject_an_unbounded_or_underleased_cold_start(m
         LibraryWorkerRuntimeSettings.from_environment()
 
 
+def test_worker_fences_private_index_without_deleting_retained_original(monkeypatch) -> None:
+    context = _index_context()
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "index", 1, 1)
+    worker, repo, pipeline, originals, sessions = _worker(monkeypatch, job=job, context=context)
+
+    result = worker.run_once()
+
+    assert result.outcome == "completed"
+    assert pipeline.calls == ["prepare", "index"]
+    assert repo.calls == ["claim", "context", "renew", "record", "verify", "complete"]
+    assert originals.removed == []
+    assert sessions and all(session.closed and session.commits == 1 for session in sessions)
+
+
+def test_worker_public_index_proves_then_deletes_original_under_same_fence(monkeypatch) -> None:
+    context = _index_context(scope="public")
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "index", 1, 1)
+    worker, repo, _, originals, _ = _worker(monkeypatch, job=job, context=context)
+
+    assert worker.run_once().outcome == "completed"
+    assert repo.calls == ["claim", "context", "renew", "record", "verify", "renew", "mark_deleted", "complete"]
+    assert originals.removed == [context.original_relative_path]
+
+
+def test_worker_reindex_persists_new_chunk_manifest_even_when_retained_text_exists(monkeypatch) -> None:
+    context = _index_context(extracted="retained immutable extraction")
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "reindex", 1, 1)
+    worker, repo, _, _, _ = _worker(monkeypatch, job=job, context=context)
+
+    assert worker.run_once().outcome == "completed"
+    assert repo.calls == ["claim", "context", "renew", "record", "verify", "complete"]
+
+
+def test_worker_passes_fenced_heartbeat_to_long_index_work(monkeypatch) -> None:
+    context = _index_context()
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "index", 1, 1)
+    worker, repo, pipeline, _, _ = _worker(monkeypatch, job=job, context=context)
+
+    def index(**kwargs):
+        pipeline.calls.append("index")
+        kwargs["heartbeat"]()
+
+    pipeline.index = index
+    assert worker.run_once().outcome == "completed"
+    assert repo.calls == ["claim", "context", "renew", "record", "renew", "verify", "complete"]
+
+
+def test_worker_cleanup_is_version_scoped_then_completed(monkeypatch) -> None:
+    context = ClaimedCleanupContext(uuid4(), 1, uuid4(), uuid4(), "private", "course/hash", 1, "d" * 64, "private/r/v/source.txt")
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "cleanup", 1, 1)
+    worker, repo, _, _, _ = _worker(monkeypatch, job=job, context=context)
+    deleted: list[tuple[str, object]] = []
+    worker._qdrant = SimpleNamespace(delete_version=lambda **kwargs: deleted.append((kwargs["collection_name"], kwargs["version_id"])))
+
+    assert worker.run_once().outcome == "completed"
+    assert repo.calls == ["claim", "cleanup_context", "complete", "finalize_resource"]
+    assert deleted == [("student_materials", context.version_id)]
+    assert worker._originals.removed == [f"private:{context.original_relative_path}"]
+
+
+def test_worker_keeps_completed_cleanup_when_a_sibling_version_blocks_finalization(monkeypatch) -> None:
+    context = ClaimedCleanupContext(uuid4(), 1, uuid4(), uuid4(), "private", "course/hash", 1, "d" * 64, None)
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "cleanup", 1, 1)
+    worker, repo, _, _, _ = _worker(monkeypatch, job=job, context=context)
+    repo.finalize_error = LibraryConflict("resource has versions awaiting cleanup")
+
+    assert worker.run_once().outcome == "completed"
+    assert repo.calls == ["claim", "cleanup_context", "complete", "finalize_resource"]
+
+
+def test_idle_worker_reconciles_only_durable_tombstones(monkeypatch) -> None:
+    worker, repo, _, _, _ = _worker(monkeypatch, job=None, context=None)
+
+    assert worker.run_once().outcome == "idle"
+    assert repo.calls == ["claim", "reconcile"]
+
+
+def test_worker_retries_transient_cleanup_dependency_failure(monkeypatch) -> None:
+    context = ClaimedCleanupContext(uuid4(), 1, uuid4(), uuid4(), "private", "course/hash", 1, "d" * 64, None)
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "cleanup", 1, 1)
+    worker, repo, _, _, _ = _worker(monkeypatch, job=job, context=context)
+    worker._qdrant = SimpleNamespace(delete_version=lambda **_: (_ for _ in ()).throw(OSError("temporary qdrant outage")))
+
+    assert worker.run_once().outcome == "failed"
+    assert repo.failure_calls == [{"job_id": job.id, "lease_fence": 1, "failure_code": "cleanup_unavailable", "retryable": True}]
+
+
+def test_worker_retries_cleanup_completion_database_outage(monkeypatch) -> None:
+    context = ClaimedCleanupContext(uuid4(), 1, uuid4(), uuid4(), "private", "course/hash", 1, "d" * 64, None)
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "cleanup", 1, 1)
+    worker, repo, _, _, _ = _worker(monkeypatch, job=job, context=context)
+    original_complete = repo.complete_job
+
+    def completion_outage(**kwargs):
+        original_complete(**kwargs)
+        raise OperationalError("UPDATE", {}, OSError("temporary database outage"))
+
+    repo.complete_job = completion_outage
+    assert worker.run_once().outcome == "failed"
+    assert repo.failure_calls == [{"job_id": job.id, "lease_fence": 1, "failure_code": "cleanup_unavailable", "retryable": True}]
+
+
+def test_worker_marks_retryable_vector_failure_without_completion(monkeypatch) -> None:
+    context = _index_context()
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "index", 1, 1)
+    worker, repo, pipeline, _, _ = _worker(monkeypatch, job=job, context=context)
+    pipeline.index = lambda **_: (_ for _ in ()).throw(RuntimeError("safe"))
+
+    assert worker.run_once().outcome == "failed"
+    assert repo.calls == ["claim", "context", "renew", "record", "fail"]
+
+
+def test_worker_tolerates_failure_recording_outage_for_later_lease_reclaim(monkeypatch) -> None:
+    context = _index_context()
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "index", 1, 1)
+    worker, repo, pipeline, _, _ = _worker(monkeypatch, job=job, context=context)
+    pipeline.index = lambda **_: (_ for _ in ()).throw(RuntimeError("safe"))
+    repo.fail_error = OSError("temporary database outage")
+
+    assert worker.run_once().outcome == "failed"
+    assert repo.calls == ["claim", "context", "renew", "record", "fail"]
+
+
+def test_worker_converts_qdrant_transport_failure_to_a_fenced_retry(monkeypatch) -> None:
+    context = _index_context()
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "index", 1, 1)
+    worker, repo, pipeline, _, _ = _worker(monkeypatch, job=job, context=context)
+    pipeline.index = lambda **_: (_ for _ in ()).throw(ResponseHandlingException(OSError("offline")))
+
+    assert worker.run_once().outcome == "failed"
+    assert repo.calls == ["claim", "context", "renew", "record", "fail"]
+
+
+def test_worker_marks_missing_extraction_capability_retryable_without_provider_label(monkeypatch) -> None:
+    context = _index_context()
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "index", 1, 1)
+    worker, repo, pipeline, _, _ = _worker(monkeypatch, job=job, context=context)
+    pipeline.prepare = lambda _context: (_ for _ in ()).throw(DocumentExtractionUnavailable("OCR unavailable"))
+
+    assert worker.run_once().outcome == "failed"
+    assert repo.failure_calls == [{"job_id": job.id, "lease_fence": 1, "failure_code": "extraction_unavailable", "retryable": True}]
+
+
+@pytest.mark.parametrize("code", ["extraction_unsupported_content", "extraction_quality_uncertain"])
+def test_worker_rejects_unsafe_extraction_without_retry(monkeypatch, code) -> None:
+    context = _index_context()
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "index", 1, 1)
+    worker, repo, pipeline, originals, _ = _worker(monkeypatch, job=job, context=context)
+    pipeline.prepare = lambda _context: (_ for _ in ()).throw(
+        DocumentExtractionRejected("unsupported visual lecture slide", code=code)
+    )
+
+    assert worker.run_once().outcome == "failed"
+    assert repo.failure_calls == [{
+        "job_id": job.id,
+        "lease_fence": 1,
+        "failure_code": code,
+        "retryable": False,
+    }]
+
+    assert originals.removed == []
+    assert "verify" not in repo.calls and "complete" not in repo.calls
+
+
+def test_worker_does_not_label_unexpected_runtime_error_as_embedding_failure(monkeypatch) -> None:
+    context = _index_context()
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "index", 1, 1)
+    worker, repo, pipeline, _, _ = _worker(monkeypatch, job=job, context=context)
+    pipeline.index = lambda **_: (_ for _ in ()).throw(RuntimeError("programming defect"))
+
+    assert worker.run_once().outcome == "failed"
+    assert repo.failure_calls == [{"job_id": job.id, "lease_fence": 1, "failure_code": "worker_failure", "retryable": False}]
+
+
+def test_worker_marks_explicit_bge_unavailability_retryable(monkeypatch) -> None:
+    context = _index_context()
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "index", 1, 1)
+    worker, repo, pipeline, _, _ = _worker(monkeypatch, job=job, context=context)
+    pipeline.index = lambda **_: (_ for _ in ()).throw(BGEProviderUnavailable("gateway unavailable"))
+
+    assert worker.run_once().outcome == "failed"
+    assert repo.failure_calls == [{"job_id": job.id, "lease_fence": 1, "failure_code": "embedding_unavailable", "retryable": True}]
+
+
+def test_worker_marks_a_paid_budget_refusal_retryable_without_spending(monkeypatch, tmp_path) -> None:
+    """A refused budget costs nothing, so it must not fail the job for good.
+
+    The guard refuses before a request is built, which is correct and stays
+    correct here: nothing is dispatched and nothing is spent.  But an
+    unconfigured, expired or exhausted spend envelope is an operational
+    condition, not a bad document, so this ingestion job has to remain
+    retryable.  It used to fall through to the catch-all and be recorded as a
+    non-retryable ``worker_failure``.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from test.scr.test_model_cost_ledger import approved_test_envelope
+
+    context = _index_context()
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "index", 1, 1)
+    worker, repo, pipeline, _, _ = _worker(monkeypatch, job=job, context=context)
+    # The real guard with a configured ledger whose window has closed.  Since
+    # M4.12 an unconfigured ledger lets the call through unmetered, so the
+    # refusal under test is a configured ledger that cannot be honoured.
+    now = datetime.now(timezone.utc)
+    envelope = approved_test_envelope(
+        tmp_path / "expired-ledger",
+        starts_at=(now - timedelta(hours=2)).isoformat(),
+        expires_at=(now - timedelta(minutes=1)).isoformat(),
+    )
+    monkeypatch.setenv(LEDGER_PATH_ENV, str(envelope))
+    monkeypatch.setenv("RAVEN_LIBRARY_ORIGINAL_ROOT", str(tmp_path))
+    import httpx
+
+    for client in (httpx.Client, httpx.AsyncClient):
+        monkeypatch.setattr(
+            client, "send", lambda *args, **kwargs: pytest.fail("a refused paid call must not reach the network")
+        )
+
+    def refused_embedding(**_):
+        with paid_call_guard("embedding"):
+            pytest.fail("an expired ledger must refuse before any dispatch")
+
+    pipeline.index = refused_embedding
+
+    assert worker.run_once().outcome == "failed"
+    assert repo.failure_calls == [
+        {"job_id": job.id, "lease_fence": 1, "failure_code": "paid_budget_unavailable", "retryable": True}
+    ]
+    # Nothing was spent, and there is no ledger state anywhere to have spent.
+    assert not list(tmp_path.glob("**/*.state.json"))
+
+
+def test_worker_persists_context_profile_in_fenced_index_proof_and_completion(monkeypatch):
+    context = _index_context()
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "index", 1, 1)
+    worker, repo, _, _, _ = _worker(monkeypatch, job=job, context=context)
+
+    assert worker.run_once().outcome == "completed"
+    assert repo.verify_calls == [{"job_id": context.job_id, "lease_fence": 1, "indexed_text_digest": "c" * 64, "index_profile": "dense-v1"}]
+    assert repo.complete_calls == [{"job_id": context.job_id, "lease_fence": 1, "indexed_text_digest": "c" * 64, "index_profile": "dense-v1"}]
+
+
+def test_worker_refuses_hybrid_cleanup_without_the_matching_store(monkeypatch):
+    context = ClaimedCleanupContext(uuid4(), 1, uuid4(), uuid4(), "private", "course/hash", 1, "d" * 64, None, index_profile="hybrid-v1")
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "cleanup", 1, 1)
+    worker, repo, _, _, _ = _worker(monkeypatch, job=job, context=context)
+
+    assert worker.run_once().outcome == "failed"
+    assert repo.complete_calls == []
+    assert repo.failure_calls == [{"job_id": job.id, "lease_fence": 1, "failure_code": "library_contract", "retryable": False}]
+
+
 @pytest.mark.parametrize(("value", "expected"), [("true", True), ("false", False), ("TRUE", True)])
 def test_hybrid_worker_gate_is_strict_and_server_owned(monkeypatch, value, expected):
     monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", value)
@@ -249,6 +517,20 @@ def test_worker_allowlist_absent_empty_and_canonical(monkeypatch):
     assert LibraryWorkerRuntimeSettings.from_environment().allowed_job_ids == frozenset({value})
 
 
+def test_scoped_worker_passes_exact_allowlist_and_skips_global_idle_reconciliation(monkeypatch):
+    worker, repo, *_ = _worker(monkeypatch, job=None, context=None)
+    expected = frozenset({uuid4()})
+    worker._allowed_job_ids = expected
+    seen = []
+    def claim(**kwargs):
+        seen.append(kwargs)
+        return None
+    repo.claim_next_job = claim
+    assert worker.run_once().outcome == 'idle'
+    assert seen == [{'lease_seconds': 60, 'allowed_job_ids': expected}]
+    assert 'reconcile' not in repo.calls
+
+
 def test_worker_rejects_signing_configuration_before_provision_or_claim(tmp_path, monkeypatch):
     """A missing signing/replay prerequisite must not consume a job."""
     closed: list[str] = []
@@ -274,9 +556,62 @@ def test_worker_rejects_signing_configuration_before_provision_or_claim(tmp_path
     assert sorted(closed) == ["dense-provider", "dense-store", "http"]
 
 
+def test_real_signed_provider_missing_replay_fails_before_worker_claim(tmp_path, monkeypatch):
+    import httpx
+    from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import ServiceAuthConfigurationError
+    for key, value in {
+        'RAVEN_LIBRARY_ORIGINAL_ROOT': str(tmp_path),
+        'MODEL_GATEWAY_URL': 'http://paid-query-gateway:8000',
+        'RAVEN_SERVICE_AUTH_MODE': 'signed',
+        'RAVEN_SERVICE_AUTH_ENVIRONMENT': 'isolated',
+        'RAVEN_SERVICE_AUTH_AUTHORITY': 'paid-query-gateway:8000',
+        'RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP': 'true',
+        'RAVEN_CHAT_SITE': 'raven.localhost',
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv('RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL', raising=False)
+    monkeypatch.setattr(worker_module, '_configure_worker_observability', lambda: None)
+    monkeypatch.setattr(worker_module, 'library_hybrid_enabled_from_environment', lambda: False)
+    counts = {'http': 0, 'provision': 0, 'db': 0}
+    def transport(_request):
+        counts['http'] += 1
+        raise AssertionError('no HTTP before configuration validation')
+    client = httpx.Client(transport=httpx.MockTransport(transport))
+    def provision():
+        counts['provision'] += 1
+        raise AssertionError('no provisioning before configuration validation')
+    def database(_settings):
+        counts['db'] += 1
+        raise AssertionError('no DB claims before configuration validation')
+    monkeypatch.setattr(worker_module, 'build_library_embedding_http_client', lambda _: client)
+    monkeypatch.setattr(worker_module, 'LibraryQdrantStore', lambda: SimpleNamespace(provision=provision, close=lambda: None))
+    monkeypatch.setattr(worker_module, 'create_session_factory', database)
+    with pytest.raises(ServiceAuthConfigurationError, match='replay Redis URL'):
+        worker_module.run_library_worker_from_environment()
+    assert counts == {'http': 0, 'provision': 0, 'db': 0}
+    assert client.is_closed
+
+
 # ---------------------------------------------------------------------------
 # Gateway priority class and backpressure (docs/env-contract.md §5.22a).
 # ---------------------------------------------------------------------------
+
+import httpx as _httpx
+
+from scr.model_cost_ledger import LEDGER_PATH_ENV as _LEDGER_PATH_ENV
+from scr.stores.embeddings.gateway_admission import GatewayRefusedBeforeDispatch
+from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import (
+    BGEProviderNotDispatched,
+    ModalBGEEmbeddingProvider,
+)
+from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import ModalBGEHybridEmbeddingProvider
+from scr.stores.library.search_pipeline import build_library_search_embedding_http_client
+from scr.stores.library.worker import (
+    BACKPRESSURE_DEFAULT_RETRY_AFTER_SECONDS,
+    BACKPRESSURE_MAX_RESENDS,
+    IngestionGatewayBackpressure,
+)
+from test.scr.test_model_cost_ledger import approved_test_envelope
 
 
 def _gateway_env(monkeypatch, tmp_path) -> None:
@@ -322,6 +657,25 @@ def _dense_ok(request: _httpx.Request) -> _httpx.Response:
     return _httpx.Response(200, json={"data": [{"index": i, "embedding": [0.5, 0.5]} for i in range(count)]})
 
 
+def test_ingestion_transport_declares_exactly_one_batch_priority(monkeypatch, tmp_path) -> None:
+    _gateway_env(monkeypatch, tmp_path)
+    seen: list[_httpx.Request] = []
+    _with_transport(monkeypatch, lambda request: (seen.append(request), _dense_ok(request))[1])
+    monkeypatch.delenv("RAVEN_LIBRARY_EMBEDDING_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.delenv("RAVEN_LIBRARY_JOB_LEASE_SECONDS", raising=False)
+    client = build_library_embedding_http_client(LibraryWorkerRuntimeSettings.from_environment())
+    provider = ModalBGEEmbeddingProvider(http_client=client, service_auth_settings=_signed_settings())
+    try:
+        _PacedEmbedder(provider, minimum_interval_seconds=0.0).embed_texts(["chunk one", "chunk two"])
+    finally:
+        client.close()
+    assert len(seen) == 1
+    assert seen[0].url.path == "/v1/embeddings"
+    # Exactly one header, exact lowercase value: a duplicate or any other value is a 400.
+    assert seen[0].headers.get_list("X-RAG-Priority") == ["batch"]
+    assert "signature" in seen[0].headers  # still the signed request, unchanged
+
+
 def test_hybrid_ingestion_requests_carry_the_batch_priority_too(monkeypatch, tmp_path) -> None:
     monkeypatch.delenv("RAVEN_LIBRARY_EMBEDDING_TIMEOUT_SECONDS", raising=False)
     monkeypatch.delenv("RAVEN_LIBRARY_JOB_LEASE_SECONDS", raising=False)
@@ -336,6 +690,25 @@ def test_hybrid_ingestion_requests_carry_the_batch_priority_too(monkeypatch, tmp
     finally:
         client.close()
     assert request.headers.get_list("X-RAG-Priority") == ["batch"]
+
+
+def test_a_student_search_request_sends_no_priority_header(monkeypatch, tmp_path) -> None:
+    _gateway_env(monkeypatch, tmp_path)
+    seen: list[_httpx.Request] = []
+    _with_transport(monkeypatch, lambda request: (seen.append(request), _dense_ok(request))[1])
+    client = build_library_search_embedding_http_client()
+    provider = ModalBGEEmbeddingProvider(http_client=client, service_auth_settings=_signed_settings())
+    # The API composition root's form (scr/main.py): the provider owns its client.
+    default_provider = ModalBGEEmbeddingProvider(service_auth_settings=_signed_settings())
+    try:
+        provider.embed_query("what is the cornea?")
+        default_provider.embed_query("what is the cornea?")
+    finally:
+        client.close()
+        default_provider.close()
+    assert len(seen) == 2
+    # Absent means ``interactive``: the search path declares nothing.
+    assert all("X-RAG-Priority" not in request.headers for request in seen)
 
 
 class _Refusing:
@@ -435,6 +808,62 @@ def test_a_lease_conflict_during_backpressure_still_stops_the_job() -> None:
         paced.embed_texts_with_dispatch_guard(["a"], before_dispatch=lease)
 
 
+def test_exhausted_backpressure_requeues_the_job_as_retryable(monkeypatch) -> None:
+    context = _index_context()
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "index", 1, 1)
+    worker, repo, pipeline, _, _ = _worker(monkeypatch, job=job, context=context)
+    pipeline.index = lambda **_: (_ for _ in ()).throw(IngestionGatewayBackpressure("busy"))
+
+    assert worker.run_once().outcome == "failed"
+    assert repo.failure_calls == [
+        {"job_id": job.id, "lease_fence": 1, "failure_code": "gateway_backpressure", "retryable": True}
+    ]
+
+
+def test_ingestion_resends_a_gateway_not_dispatched_refusal_end_to_end(monkeypatch, tmp_path) -> None:
+    """Real provider, real worker transport: 429 not-dispatched, wait, re-send, succeed."""
+
+    _gateway_env(monkeypatch, tmp_path)
+    seen: list[_httpx.Request] = []
+
+    def gateway(request: _httpx.Request) -> _httpx.Response:
+        seen.append(request)
+        if len(seen) == 1:
+            return _httpx.Response(429, headers={"Retry-After": "3", "X-RAG-Dispatch-State": "not-dispatched"})
+        return _dense_ok(request)
+
+    _with_transport(monkeypatch, gateway)
+    monkeypatch.delenv("RAVEN_LIBRARY_EMBEDDING_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.delenv("RAVEN_LIBRARY_JOB_LEASE_SECONDS", raising=False)
+    client = build_library_embedding_http_client(LibraryWorkerRuntimeSettings.from_environment())
+    sleeps: list[float] = []
+    provider = ModalBGEEmbeddingProvider(http_client=client, service_auth_settings=_signed_settings())
+    try:
+        vectors = _PacedEmbedder(provider, minimum_interval_seconds=0.0, sleeper=sleeps.append).embed_texts(["chunk"])
+    finally:
+        client.close()
+    assert vectors == [[0.5, 0.5]]
+    assert len(seen) == 2 and sleeps == [3.0]
+    assert all(request.headers.get_list("X-RAG-Priority") == ["batch"] for request in seen)
+
+
+def test_ingestion_does_not_resend_an_unmarked_503_end_to_end(monkeypatch, tmp_path) -> None:
+    _gateway_env(monkeypatch, tmp_path)
+    seen: list[_httpx.Request] = []
+    _with_transport(monkeypatch, lambda request: (seen.append(request), _httpx.Response(503, headers={"Retry-After": "1"}))[1])
+    monkeypatch.delenv("RAVEN_LIBRARY_EMBEDDING_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.delenv("RAVEN_LIBRARY_JOB_LEASE_SECONDS", raising=False)
+    client = build_library_embedding_http_client(LibraryWorkerRuntimeSettings.from_environment())
+    sleeps: list[float] = []
+    provider = ModalBGEEmbeddingProvider(http_client=client, service_auth_settings=_signed_settings())
+    try:
+        with pytest.raises(BGEProviderUnavailable):
+            _PacedEmbedder(provider, minimum_interval_seconds=0.0, sleeper=sleeps.append).embed_texts(["chunk"])
+    finally:
+        client.close()
+    assert len(seen) == 1 and sleeps == []
+
+
 # ---------------------------------------------------------------------------
 # One-shot Qdrant provisioning (first-question fixes, 2026-10-11).  The API's
 # readiness check is read-only, so the boot order needs a step that creates the
@@ -499,6 +928,50 @@ def test_worker_entry_runs_only_provisioning_for_the_one_shot_argument(monkeypat
     assert seen == ["provision", "worker"]
 
 
+def test_qdrant_provision_creates_only_absent_indexes_and_never_deletes():
+    """The provisioning step is idempotent and non-destructive on a real store."""
+
+    from scr.stores.library.qdrant import LibraryQdrantStore, _COLLECTION_INDEXES
+
+    class Client:
+        def __init__(self) -> None:
+            self.created_collections: list[str] = []
+            self.created_indexes: list[tuple[str, str]] = []
+            self.schema = {name: {} for name in _COLLECTION_INDEXES}
+
+        def get_collections(self):
+            return SimpleNamespace(collections=[SimpleNamespace(name=name) for name in self.schema])
+
+        def create_collection(self, **kwargs):  # pragma: no cover - collections already exist here
+            self.created_collections.append(kwargs["collection_name"])
+
+        def create_payload_index(self, *, collection_name, field_name, field_schema, wait):
+            self.created_indexes.append((collection_name, field_name))
+            self.schema[collection_name][field_name] = SimpleNamespace(data_type=field_schema)
+
+        def get_collection(self, name):
+            return SimpleNamespace(payload_schema=self.schema[name])
+
+        def __getattr__(self, name):
+            if name.startswith("delete") or name.startswith("recreate"):
+                raise AssertionError(f"provisioning must never call {name}")
+            raise AttributeError(name)
+
+    client = Client()
+    # One index already exists; it must be kept, not recreated.
+    client.schema["university_materials"]["version_id"] = SimpleNamespace(data_type=_COLLECTION_INDEXES["university_materials"]["version_id"])
+    store = LibraryQdrantStore(client=client)
+    store._validate_collection = lambda _name: None  # vector params are covered by the store's own tests
+    store._validate_indexes = lambda _name, _indexes: None
+    store.provision()
+    first = list(client.created_indexes)
+    assert ("university_materials", "version_id") not in first
+    assert len(first) == sum(len(indexes) for indexes in _COLLECTION_INDEXES.values()) - 1
+    store.provision()
+    assert client.created_indexes == first, "a second run must create nothing"
+    assert client.created_collections == []
+
+
 def _periodic_worker(monkeypatch, *, busy=True, kind="index"):
     context = (_index_context() if kind == "index" else
                ClaimedCleanupContext(uuid4(), 1, uuid4(), uuid4(), "private", "course/hash", 1, "d" * 64, None))
@@ -514,25 +987,59 @@ def _periodic_worker(monkeypatch, *, busy=True, kind="index"):
     return worker, repo, pipeline, originals, sessions
 
 
-@pytest.mark.parametrize('kind',['index','reindex','cleanup','lms_sync'])
-def test_retired_worker_cannot_claim_write_plaintext_publish_or_cleanup(kind):
-    class NoIO:
-        def __getattr__(self,name): pytest.fail('retired worker attempted side effect: '+name)
-    worker=LibraryWorker.__new__(LibraryWorker)
-    worker._session_factory=NoIO()
-    worker._pipeline=NoIO()
-    worker._trace_sink=NoIO()
-    worker._lms_sync=NoIO()
-    with pytest.raises(LibraryConflict,match='legacy_worker_retired'): worker.run_once()
+@pytest.mark.parametrize("kind", ["index", "cleanup"])
+def test_periodic_runs_before_busy_claims_and_preserves_cadence(monkeypatch, kind):
+    worker, repo, _, _, sessions = _periodic_worker(monkeypatch, kind=kind)
+    clock = [100.0]
+    monkeypatch.setattr(worker_module, 'monotonic', lambda: clock[0])
+    for at in (100.0, 101.0, 159.999, 160.0, 161.0):
+        clock[0] = at
+        before = len(repo.calls)
+        assert worker.run_once().outcome == 'completed'
+        calls = repo.calls[before:]
+        if at in (100.0, 160.0):
+            assert calls[:2] == ['periodic', 'claim']
+        else:
+            assert calls[0] == 'claim' and 'periodic' not in calls
+    assert repo.calls.count('periodic') == 2 and repo.calls.count('claim') == 5
+    assert all(s.closed and s.commits == 1 and s.rollbacks == 0 for s in sessions)
+    assert 'reconcile' not in repo.calls  # Resource deletion remains idle-only.
 
 
-@pytest.mark.parametrize('method,args,kwargs',[
-    ('_run_index',(object(),),{'trace_id':'test'}),
-    ('_run_cleanup',(object(),),{'trace_id':'test'}),
-    ('_run_lms_sync',(object(),),{}),
-    ('_begin_ingestion_trace',(object(),object()),{}),
-    ('_finish_ingestion_trace',(),{'outcome':'completed'}),
-])
-def test_retired_worker_private_paths_cannot_bypass_refusal(method,args,kwargs):
-    with pytest.raises(LibraryConflict,match='legacy_worker_retired'):
-        getattr(LibraryWorker.__new__(LibraryWorker),method)(*args,**kwargs)
+@pytest.mark.parametrize('restricted', [frozenset(), frozenset({uuid4()})])
+def test_periodic_restricted_workers_never_queue_global_work(monkeypatch, restricted):
+    worker, repo, *_ = _periodic_worker(monkeypatch, busy=False)
+    worker._allowed_job_ids = restricted
+    monkeypatch.setattr(worker_module, 'monotonic', lambda: pytest.fail('restricted worker must not check clock'))
+    assert worker.run_once().outcome == 'idle'
+    assert repo.calls == ['claim']
+
+
+@pytest.mark.parametrize('disabled', ['service', 'interval'])
+def test_periodic_disabled_or_no_interval_never_schedules(monkeypatch, disabled):
+    worker, repo, *_ = _periodic_worker(monkeypatch, busy=False)
+    if disabled == 'service': worker._lms_sync = None
+    else: worker._lms_sync_interval_seconds = None
+    monkeypatch.setattr(worker_module, 'monotonic', lambda: pytest.fail('disabled periodic must not check clock'))
+    assert worker.run_once().outcome == 'idle'
+    assert repo.calls == ['claim', 'reconcile']
+
+
+def test_periodic_failure_rolls_back_before_any_claim_and_throttles(monkeypatch):
+    worker, repo, _, _, sessions = _periodic_worker(monkeypatch)
+    monkeypatch.setattr(worker_module, 'monotonic', lambda: 100.0)
+    def fail(**kwargs):
+        repo.calls.append('periodic_failed')
+        raise OperationalError('periodic', {}, RuntimeError('synthetic unavailable'))
+    repo.ensure_periodic_lms_sync = fail
+    assert worker.run_once().outcome == 'failed'
+    assert repo.calls == ['periodic_failed']
+    assert len(sessions) == 1 and sessions[0].closed and sessions[0].rollbacks == 1 and sessions[0].commits == 0
+    assert worker._next_lms_sync_check == 160.0
+
+
+def test_idle_poll_checks_periodic_once_and_keeps_deletion_reconciliation(monkeypatch):
+    worker, repo, *_ = _periodic_worker(monkeypatch, busy=False)
+    monkeypatch.setattr(worker_module, 'monotonic', lambda: 100.0)
+    assert worker.run_once().outcome == 'idle'
+    assert repo.calls == ['periodic', 'claim', 'reconcile']

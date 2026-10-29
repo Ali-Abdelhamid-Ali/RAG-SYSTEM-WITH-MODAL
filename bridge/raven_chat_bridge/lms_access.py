@@ -1,10 +1,13 @@
 """Fresh student lesson authorization, separate from service-principal indexing."""
 from contextlib import contextmanager
+from datetime import datetime, timezone
 
 import frappe
 
-from . import lms_policy, pilot_scope, provisioning
+from . import events, lms_policy, pilot_scope
 from .lms_read import _is_name, _Tree
+from .provisioning import require_student_eligibility
+from .service_auth import service_purpose
 
 CONTRACT_VERSION = 'lms-access-v1'
 _REQUIRED = 'raven_chat_bridge_lms_access_required'
@@ -54,7 +57,7 @@ def _eligible_student(owner):
     if owner == frappe.conf.get('raven_chat_bridge_lms_sync_principal'):
         _deny()
     pilot_scope.require_identity(owner)
-    provisioning.require_student_eligibility(owner)
+    require_student_eligibility(owner)
 
 
 def allowed_lms_lessons(owner, course, lessons):
@@ -64,17 +67,17 @@ def allowed_lms_lessons(owner, course, lessons):
     if not pilot_scope.course_allowed(course):
         _deny()
     try:
-        from lms.lms.permissions import get_lesson_gate  # noqa: PLC0415 - native bench integration
-        from lms.lms.utils import get_membership  # noqa: PLC0415 - native bench integration
+        from lms.lms.permissions import get_lesson_gate
+        from lms.lms.utils import get_membership
 
         with _student_context(owner):
-            if not lms_policy.visible('LMS Course', course):
-                return []
             # Enrollment is required even if native previews/authors could read it.
             if not get_membership(course):
                 return []
             courses = frappe.get_all('LMS Course', filters={'name': course}, fields=['name', 'published', 'upcoming'], limit=2)
             if len(courses) != 1 or courses[0].get('name') != course or courses[0].get('published') != 1 or courses[0].get('upcoming') not in (0, False, None):
+                return []
+            if not lms_policy.visible("LMS Course", course):
                 return []
             locked, _resume = get_lesson_gate(course)
             if not isinstance(locked, set) or any(not _is_name(name) for name in locked):
@@ -91,21 +94,26 @@ def allowed_lms_lessons(owner, course, lessons):
                 if name not in requested or name in by_name or row.get('course') != course:
                     _deny()
                 by_name[name] = row
-            allowed = []
-            for name in requested:
-                if name not in by_name or name in locked:
-                    continue
-                placed = tree.lesson_place(by_name[name])
-                if (placed is not None and lms_policy.visible('Course Chapter', placed[0])
-                        and lms_policy.visible('Course Lesson', name)):
-                    allowed.append(name)
-            return allowed
+            return [name for name in requested if name in by_name and name not in locked and tree.lesson_place(by_name[name]) is not None]
     except frappe.PermissionError:
         raise
-    except Exception:  # noqa: BLE001 - native failure must deny
+    except Exception:
         _deny()
 
 
+@frappe.whitelist(allow_guest=True, methods=['POST'])
+@pilot_scope.request_boundary
+def authorize_lms_lessons(*, owner_user_id: str, course: str, lessons: list,
+                          contract_version: str | None = None) -> dict:
+    if frappe.conf.get('raven_service_auth_mode') != 'signed':
+        _deny()
+    events._require_callback_request(purpose=service_purpose('native-read'), owner_user_id=owner_user_id,
+                              channel_id=None, require_channel_claim=False)
+    if contract_version != CONTRACT_VERSION:
+        _deny()
+    allowed = allowed_lms_lessons(owner_user_id, course, lessons)
+    return {'contract_version': CONTRACT_VERSION, 'owner_user_id': owner_user_id, 'course': course,
+            'allowed_lessons': allowed, 'checked_at': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')}
 
 
 def require_delivery_access(owner, contract, source_lessons):

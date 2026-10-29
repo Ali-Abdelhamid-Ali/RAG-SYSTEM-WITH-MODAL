@@ -19,7 +19,7 @@ def test_inventory_is_deterministic_and_never_claims_execution() -> None:
 
 def test_inventory_contains_every_active_native_table_and_column_evidence_plan() -> None:
     inventory = build_inventory()
-    expected_tables = {"rag_chat_jobs", "user_memory_facts", "message_feedback", "retrieval_results", "rag_checkpoint_requests", "rag_stage_permits", "rag_result_outbox", "rag_prompt_dependencies", "rag_derivative_texts", "rag_encrypted_chunks", "rag_tuple_catalog", "rag_writer_slots"}
+    expected_tables = {"rag_chat_jobs", "user_memory_facts", "message_feedback", "retrieval_results"}
     assert expected_tables <= set(inventory["models"])
     # M8.2 (2026-10-12): the pure logging tables have no model any more.
     assert {"model_runs", "chat_events", "training_examples", "rag_library_audit"}.isdisjoint(inventory["models"])
@@ -266,8 +266,8 @@ def test_the_walker_counts_function_body_imports_a_runtime_tool_cannot_see() -> 
     # The analytics pass (2026-10-11, ق-ل) removed 12 more (112 -> 100): the
     # metadata routes and the two answering services now import their
     # same-slice writers at module top.  The floor moved to 80.
-    assert len(in_function) >= 10  # A0 retirement removed the old in-function import graph.
-    assert any(edge.path.startswith("scr/gpu_modal/") for edge in in_function)
+    assert len(in_function) > 80
+    assert any(edge.path.startswith("scr/DB/") for edge in in_function)
     measurements = build_inventory()["import_measurements"]
     assert measurements["in_function_first_party_imports"] == len(in_function)
     assert measurements["in_function_first_party_imports_scr_only"] == len(

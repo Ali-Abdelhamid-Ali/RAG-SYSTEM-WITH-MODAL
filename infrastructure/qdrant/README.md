@@ -61,13 +61,3 @@ the module was deleted then, and the `QDRANT_PRIVATE_COLLECTION` /
 those collections are no longer read (`docs/env-contract.md` §7).  Whether those three
 `rag_*` collections were ever created in a given instance cannot be known from
 the repository.  If they exist they are orphaned and no live code reads them.
-
-## A0 dedicated VM
-
-This standalone compose is a developer fixture, not the production launch
-path. Production uses `infrastructure/production/compose.yml`: Qdrant has no
-published ports, runs on its own internal index segment, and receives separate
-read-only/write API keys. Only mediated-writer is a write client; API and runner
-are read-only. Qdrant carries pseudonymous tuples and never grants access by
-itself; current SQL/native permits authorize text access. Snapshots are encrypted
-by the RAG DR tooling and external tombstones must replay before startup.

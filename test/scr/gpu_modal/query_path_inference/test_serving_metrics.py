@@ -325,7 +325,7 @@ def test_the_conflict_the_guard_would_raise_if_fed_a_full_context_peak() -> None
 
     settings = QueryPathSettings()
     demand = settings.sglang_max_running_requests * settings.sglang_context_length
-    assert demand == 8_192
-    assert demand * 147_456 / sm.GIB == pytest.approx(1.125)  # GiB of bf16 KV, above the L4's 24 GB
+    assert demand == 262_144
+    assert demand * 147_456 / sm.GIB == pytest.approx(36.0)  # GiB of bf16 KV, above the L4's 24 GB
     assert settings.kv_guard_would_refuse(kv_pool_tokens=demand - 1, peak_context_tokens=settings.sglang_context_length)
     assert not settings.kv_guard_would_refuse(kv_pool_tokens=demand, peak_context_tokens=settings.sglang_context_length)

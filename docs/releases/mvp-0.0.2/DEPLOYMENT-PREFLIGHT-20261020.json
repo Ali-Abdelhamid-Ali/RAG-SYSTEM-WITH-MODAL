@@ -1,0 +1,131 @@
+{
+  "commits": {
+    "blog": "64bea2772218557c608b651bc1e9b743fe6ab130",
+    "builder": "41987c064da4650e6901b5da82b7c76add452ebf",
+    "crm": "0adc6715d79b7647d1bcecf41f5d2cf928253b4b",
+    "education": "22e0910d8b4188f17b76e58d7b434354ce5a0e58",
+    "erpnext": "12cd563fb9a79731f75ae2a45b1446a0a2dd9e74",
+    "eye_college": "91353dc9c389893b0faa4782fb6ba4d75fbfb0fc",
+    "frappe": "c1f1e8ec3708750d7254f7f99d869ffb9886f19f",
+    "hrms": "7e0fba4bf11a63ac7b21a717610e235310815c1a",
+    "insights": "555bec4cbb6428a1dddeb20e606f7481bdccf279",
+    "lms": "87168fc7b2f24559e474ea4702cf1aa63b0db4e8",
+    "motc_portal": "795a5ee5849a3e8405c23cba8784b2ef2c00c825",
+    "motc_web_chat": "5b833e423534e51053da5cdde2b0cb70600df107",
+    "payments": "eb8779e09df91314410a6730efea5fdfc08f2d73",
+    "raven": "fac2b927982cd2fb84c032715ebd6e4aafc9ea3f",
+    "raven_chat_bridge": "27ab0842a0a0c0d957f040adacb39fa63d785e80",
+    "wiki": "fb47b3988e5bdc5ba70f0120f50638481c1d0fba"
+  },
+  "files": [
+    {
+      "app": "frappe",
+      "path": "frappe/__init__.py",
+      "previous_sha256": "9a58ad46b7320b21499d60137ecb949e46d8dfe9df71c6692f7c7d414f14a547",
+      "exists": true,
+      "sha256": "9a58ad46b7320b21499d60137ecb949e46d8dfe9df71c6692f7c7d414f14a547",
+      "unchanged": true
+    },
+    {
+      "app": "frappe",
+      "path": "frappe/handler.py",
+      "previous_sha256": "f8adf6b97e885f5208c0147eb4812911a1d2196276fe45d38a317f9f57a0fe99",
+      "exists": true,
+      "sha256": "f8adf6b97e885f5208c0147eb4812911a1d2196276fe45d38a317f9f57a0fe99",
+      "unchanged": true
+    },
+    {
+      "app": "frappe",
+      "path": "frappe/permissions.py",
+      "previous_sha256": "2daa7a281c3976218a96d1a56796bebd68717aa2364d92d9c53d7b5130e0d415",
+      "exists": true,
+      "sha256": "2daa7a281c3976218a96d1a56796bebd68717aa2364d92d9c53d7b5130e0d415",
+      "unchanged": true
+    },
+    {
+      "app": "lms",
+      "path": "lms/lms/permissions.py",
+      "previous_sha256": "5e9c874435898fda8c67a17790b512dd8fbc0d0fa6a31ddc72c4c334528cbc37",
+      "exists": true,
+      "sha256": "5e9c874435898fda8c67a17790b512dd8fbc0d0fa6a31ddc72c4c334528cbc37",
+      "unchanged": true
+    },
+    {
+      "app": "lms",
+      "path": "lms/lms/utils.py",
+      "previous_sha256": "81c18139bfd8672cd68e38cc90a76137f028f3538474cb1f6ea049837978c753",
+      "exists": true,
+      "sha256": "81c18139bfd8672cd68e38cc90a76137f028f3538474cb1f6ea049837978c753",
+      "unchanged": true
+    },
+    {
+      "app": "raven",
+      "path": "raven/permissions.py",
+      "previous_sha256": "1ddf688799a0001dbe64c6b92e101e490c6ab21216c91c1c5f9e40b5b6fb7dd7",
+      "exists": true,
+      "sha256": "1ddf688799a0001dbe64c6b92e101e490c6ab21216c91c1c5f9e40b5b6fb7dd7",
+      "unchanged": true
+    },
+    {
+      "app": "raven",
+      "path": "raven/hooks.py",
+      "previous_sha256": "ec2b93a326a887e8b22982e993720a632888bc7958940e83acda356a57c55994",
+      "exists": true,
+      "sha256": "ec2b93a326a887e8b22982e993720a632888bc7958940e83acda356a57c55994",
+      "unchanged": true
+    },
+    {
+      "app": "eye_college",
+      "path": "eye_college/hooks.py",
+      "previous_sha256": "081a8766ffb61a96562e9b32861a5194c3cb99da23f810a225e3b1e89ce31934",
+      "exists": true,
+      "sha256": "081a8766ffb61a96562e9b32861a5194c3cb99da23f810a225e3b1e89ce31934",
+      "unchanged": true
+    },
+    {
+      "app": "eye_college",
+      "path": "eye_college/demo/isolation.py",
+      "previous_sha256": "e28f73d8c0f5e7da6c82a9269e1b5125b7a6f6fe2a8e52d2ec6bc1fb42d7b0a2",
+      "exists": true,
+      "sha256": "e28f73d8c0f5e7da6c82a9269e1b5125b7a6f6fe2a8e52d2ec6bc1fb42d7b0a2",
+      "unchanged": true,
+      "policy_functions": {
+        "lms_course_is_demo": "def lms_course_is_demo(course):\n\trow = _row(\"LMS Course\", course, [\"name\", \"title\"])\n\tif row and is_demo(row.name, row.title):\n\t\treturn True\n\t# Education Course may carry the explicit marker while the linked LMS Course\n\t# has an ordinary title. Check every link; do not select an arbitrary row.\n\tfor linked in _all_rows(\"Course\", {\"lms_course\": course}, [\"name\", \"course_name\"]):\n\t\tif is_demo(linked.name, linked.course_name):\n\t\t\treturn True\n\treturn False",
+        "record_is_demo": "def record_is_demo(doctype, name):\n\t\"\"\"Return true for the record itself or a marked LMS parent relationship.\"\"\"\n\tif not name:\n\t\treturn False\n\tfields = {\n\t\t\"Course\": [\"name\", \"course_name\"],\n\t\t\"Course Chapter\": [\"name\", \"title\", \"course\"],\n\t\t\"Course Lesson\": [\"name\", \"title\", \"course\", \"chapter\"],\n\t\t\"LMS Course\": [\"name\", \"title\"],\n\t\t\"LMS Assignment\": [\"name\", \"title\", \"course\"],\n\t\t\"LMS Quiz\": [\"name\", \"title\", \"course\", \"lesson\"],\n\t\t\"LMS Programming Exercise\": [\"name\", \"title\"],\n\t\t\"LMS Certificate\": [\"name\", \"course\", \"batch_name\", \"course_title\", \"batch_title\"],\n\t\t\"LMS Certificate Request\": [\"name\", \"course\", \"batch_name\", \"course_title\", \"batch_title\"],\n\t\t\"LMS Certificate Evaluation\": [\"name\", \"course\", \"batch_name\"],\n\t\t\"LMS Course Progress\": [\"name\", \"course\", \"chapter\", \"lesson\"],\n\t\t\"LMS Video Watch Duration\": [\"name\", \"course\", \"chapter\", \"lesson\"],\n\t\t\"LMS Assignment Submission\": [\"name\", \"course\", \"assignment\", \"lesson\"],\n\t\t\"LMS Quiz Submission\": [\"name\", \"course\", \"quiz\"],\n\t\t\"LMS Programming Exercise Submission\": [\"name\", \"exercise\", \"exercise_title\"],\n\t\t\"LMS Batch\": [\"name\", \"title\"],\n\t\t\"LMS Live Class\": [\"name\", \"title\", \"batch_name\"],\n\t\t\"Notification Log\": [\"name\", \"subject\", \"email_content\", \"document_type\", \"document_name\"],\n\t}.get(doctype)\n\tif not fields:\n\t\treturn False\n\trow = _row(doctype, name, fields)\n\tif not row:\n\t\treturn False\n\tif is_demo(*(row.get(field) for field in fields if field not in {\"course\", \"chapter\", \"lesson\", \"batch_name\"})):\n\t\treturn True\n\tif doctype == \"Course\":\n\t\treturn False\n\tif doctype == \"LMS Course\":\n\t\treturn lms_course_is_demo(name)\n\tif doctype == \"LMS Batch\":\n\t\treturn lms_batch_is_demo_only(name)\n\tif doctype in {\"LMS Certificate\", \"LMS Certificate Request\", \"LMS Certificate Evaluation\"}:\n\t\tif row.get(\"course\") and lms_course_is_demo(row.course):\n\t\t\treturn True\n\t\tif row.get(\"batch_name\") and record_is_demo(\"LMS Batch\", row.batch_name):\n\t\t\treturn True\n\tif doctype in {\"LMS Course Progress\", \"LMS Video Watch Duration\"}:\n\t\tif row.get(\"course\") and lms_course_is_demo(row.course):\n\t\t\treturn True\n\t\tif row.get(\"chapter\") and record_is_demo(\"Course Chapter\", row.chapter):\n\t\t\treturn True\n\t\tif row.get(\"lesson\") and record_is_demo(\"Course Lesson\", row.lesson):\n\t\t\treturn True\n\tif doctype == \"LMS Assignment Submission\":\n\t\tif row.get(\"course\") and lms_course_is_demo(row.course):\n\t\t\treturn True\n\t\tif row.get(\"assignment\") and record_is_demo(\"LMS Assignment\", row.assignment):\n\t\t\treturn True\n\t\tif row.get(\"lesson\") and record_is_demo(\"Course Lesson\", row.lesson):\n\t\t\treturn True\n\tif doctype == \"LMS Quiz Submission\":\n\t\tif row.get(\"course\") and lms_course_is_demo(row.course):\n\t\t\treturn True\n\t\tif row.get(\"quiz\") and record_is_demo(\"LMS Quiz\", row.quiz):\n\t\t\treturn True\n\tif doctype == \"LMS Programming Exercise Submission\":\n\t\tif row.get(\"exercise\") and record_is_demo(\"LMS Programming Exercise\", row.exercise):\n\t\t\treturn True\n\tif doctype == \"Notification Log\" and row.get(\"document_type\") and row.get(\"document_name\"):\n\t\tdocument_type = row.get(\"document_type\")\n\t\tif document_type in {\"Course\", \"LMS Course\", \"Course Chapter\", \"Course Lesson\", \"LMS Assignment\", \"LMS Quiz\", \"LMS Batch\", \"LMS Certificate\", \"LMS Certificate Request\", \"LMS Certificate Evaluation\", \"LMS Live Class\"}:\n\t\t\treturn record_is_demo(document_type, row.get(\"document_name\"))\n\tif doctype in {\"Course Chapter\", \"Course Lesson\", \"LMS Assignment\", \"LMS Quiz\"}:\n\t\tif row.get(\"course\") and lms_course_is_demo(row.course):\n\t\t\treturn True\n\t\t# LMS 2.63 content may point at an Education Course instead of an LMS\n\t\t# Course (or leave `course` blank and only retain the chapter link).\n\t\tif row.get(\"course\") and frappe.db.exists(\"Course\", row.course):\n\t\t\teducation_course = _row(\"Course\", row.course, [\"name\", \"course_name\", \"lms_course\"])\n\t\t\tif education_course and is_demo(education_course.name, education_course.course_name):\n\t\t\t\treturn True\n\t\tchapter = row.get(\"chapter\")\n\t\tif chapter and record_is_demo(\"Course Chapter\", chapter):\n\t\t\treturn True\n\t\tlesson = row.get(\"lesson\")\n\t\tif lesson and record_is_demo(\"Course Lesson\", lesson):\n\t\t\treturn True\n\tif doctype == \"LMS Live Class\":\n\t\tif lms_batch_is_demo_only(row.get(\"batch_name\")):\n\t\t\treturn True\n\treturn False"
+      }
+    },
+    {
+      "app": "motc_web_chat",
+      "path": "motc_web_chat/hooks.py",
+      "previous_sha256": "ff1cf03f5d5d32e2eb5d602048a8a8ec3c4a3e0330a894bd67764b8eec850c5f",
+      "exists": true,
+      "sha256": "ff1cf03f5d5d32e2eb5d602048a8a8ec3c4a3e0330a894bd67764b8eec850c5f",
+      "unchanged": true
+    }
+  ],
+  "observed_utc": "2026-10-20T16:59:17.944288+00:00",
+  "api_signatures": [
+    {
+      "app": "lms",
+      "file": "lms/lms/permissions.py",
+      "sha256": "5e9c874435898fda8c67a17790b512dd8fbc0d0fa6a31ddc72c4c334528cbc37",
+      "function": "get_lesson_gate",
+      "arguments": "course: str"
+    },
+    {
+      "app": "lms",
+      "file": "lms/lms/utils.py",
+      "sha256": "81c18139bfd8672cd68e38cc90a76137f028f3538474cb1f6ea049837978c753",
+      "function": "get_membership",
+      "arguments": "course: str, member: str=None"
+    },
+    {
+      "app": "raven",
+      "file": "raven/api/raven_message.py",
+      "sha256": "0bab05ec8d73e7a39aeb1e203c89178e9e7f3e01f188cbd24dd4db21ad3642f4",
+      "function": "send_message_with_attachments",
+      "arguments": "channel_id: str, content: str | None=None, files: list[dict] | str | None=None, client_id: str | None=None, is_reply: bool=False, linked_message: str | None=None, send_silently: bool=False, link_doctype: str | None=None, link_document: str | None=None"
+    }
+  ],
+  "scope": "public app source only; no university SQL/ORM/config/secret access"
+}

@@ -64,6 +64,6 @@ def test_active_metadata_still_excludes_the_retired_tables_by_name() -> None:
     assert include_name("chats", "table", {}) is False
     assert include_name("messages", "table", {}) is False
     assert include_name("tabUser", "table", {}) is False
-    assert include_name("user_memory_facts", "table", {}) is False
+    assert include_name("user_memory_facts", "table", {}) is True
     for dropped in ("model_runs", "chat_events", "training_examples", "rag_library_audit"):
         assert include_name(dropped, "table", {}) is False

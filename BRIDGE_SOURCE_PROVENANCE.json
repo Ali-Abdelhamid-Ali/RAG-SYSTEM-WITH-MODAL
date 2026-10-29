@@ -1,11 +1,78 @@
 {
-  "state": "REVIEWED_WORKTREE_SNAPSHOT",
+  "state": "CANONICAL_RELEASE_SOURCE",
   "canonical_source": "Big repository bridge/",
   "upstream_base": "ebf7743433879729b48bc9ac3fd6cdb69f5aa6d9",
   "published_commit": null,
-  "source_snapshot": "bridge-lms-compat-r1 run-15-full; reviewed uncommitted worktree",
+  "source_snapshot": "mvp-0.0.2 canonical local release; paired bridge/backend contract acceptance",
   "archive_path": ".cache/deleted-archive-20261005/bridge-monorepo-r1-20261018/pre-change",
   "archived_legacy_tracked_files": 117,
+  "canonical_delta": {
+    "base_commit": "8233050318421bc4bc9168ee191cbde6465075f1",
+    "changed_paths": [
+      "ENDPOINTS.ar.md",
+      "endpoint_contracts.json",
+      "module_boundaries.json",
+      "raven_chat_bridge/events.py",
+      "raven_chat_bridge/lms_access.py",
+      "raven_chat_bridge/lms_compatibility.py",
+      "raven_chat_bridge/lms_policy.py",
+      "raven_chat_bridge/lms_read.py",
+      "raven_chat_bridge/native_feedback.py",
+      "raven_chat_bridge/native_reader.py",
+      "raven_chat_bridge/provisioning.py",
+      "raven_chat_bridge/raven_message_guard.py",
+      "raven_chat_bridge/stream_adapter.py",
+      "raven_chat_bridge/ui_actions.py",
+      "raven_chat_bridge/wsgi_s2s_guard.py",
+      "tests/fixtures/eye_college_demo_policy.manifest.json",
+      "tests/fixtures/eye_college_demo_policy.py.fixture",
+      "tests/test_browser_lifecycle_schema.py",
+      "tests/test_lms_access_policy.py",
+      "tests/test_native_feedback.py",
+      "tests/test_pilot_scope.py",
+      "tests/test_student_isolation.py",
+      "pyproject.toml",
+      "setup.py",
+      "raven_chat_bridge/gunicorn_config.py"
+    ],
+    "reason": "LMS native policy, version-pinned reads, bounded images, compatible compose, revisioned rich feedback and deployment guard coverage; original import and bench pin history preserved in original_import",
+    "packaging_refresh": {
+      "base_commit": "0e2d16a",
+      "date": "2026-10-20",
+      "pins": {
+        "openai": "3.35.1",
+        "starlette": "1.9.0"
+      },
+      "sdk_version": "0.1.2",
+      "reason": "Deployment refresh of reviewed bench metadata; original_import and historical rehearsal provenance preserved."
+    },
+    "managed_preparser": {
+      "base_commit": "eed87a6",
+      "date": "2026-10-20",
+      "activation": "GUNICORN_CMD_ARGS=--config python:raven_chat_bridge.gunicorn_config",
+      "scope": "Opt-in post_worker_init wraps worker.wsgi before serving, preserving native application and managed CLI settings; fail-closed initialization and idempotent limiter."
+    }
+  },
+  "release": "mvp-0.0.2",
+  "source_base_commit": "8233050318421bc4bc9168ee191cbde6465075f1",
+  "original_import": {
+    "state": "REVIEWED_WORKTREE_SNAPSHOT",
+    "canonical_source": "Big repository bridge/",
+    "upstream_base": "ebf7743433879729b48bc9ac3fd6cdb69f5aa6d9",
+    "published_commit": null,
+    "source_snapshot": "bridge-lms-compat-r1 run-15-full; reviewed uncommitted worktree",
+    "archive_path": ".cache/deleted-archive-20261005/bridge-monorepo-r1-20261018/pre-change",
+    "archived_legacy_tracked_files": 117,
+    "canonical_delta": {
+      "base_commit": "06b2753c2b3d9f57b95d670c2f1c6e1619ae7f9c",
+      "changed_paths": [
+        "pyproject.toml",
+        "setup.py"
+      ],
+      "reason": "Own bench compatibility metadata pins after run-15 import; original runtime source unchanged"
+    }
+  },
+  "original_manifest_sha256": "5c4b497d97b6e364ccb113509c39fda20b6a0c5b13152a4d51e47743384e3bdf",
   "entries": [
     {
       "path": "ARCHITECTURE.md",
@@ -33,8 +100,8 @@
     },
     {
       "path": "ENDPOINTS.ar.md",
-      "sha256": "5ae86831f3dbf31610bf9e5382300831d8f85979d449b63080a453107cd2e212",
-      "bytes": 25427,
+      "sha256": "be4325fb0188d67bcc9f0d2b1c74d90387a8a08c0866771eb3ba5ee09ffa1ac7",
+      "bytes": 26790,
       "mode": "0o644"
     },
     {
@@ -105,14 +172,14 @@
     },
     {
       "path": "endpoint_contracts.json",
-      "sha256": "b2a5f591696b0995cf3a8d54e6e44585fce86c2ca7998266348134bde809de49",
-      "bytes": 37828,
+      "sha256": "6fda60079595fc1d16b72cf728c4b14d82b160f1b1be3215577542282a3e41c9",
+      "bytes": 38303,
       "mode": "0o644"
     },
     {
       "path": "module_boundaries.json",
-      "sha256": "081f95e6398eda87734b269055ec2d8373b34c4180b43716c009dac3ec5f9ac4",
-      "bytes": 3849,
+      "sha256": "79fd6ac8ac978bc08e1e2f98e677aec8ee61d155d956dd9f5b8716c9f26f3aed",
+      "bytes": 4083,
       "mode": "0o644"
     },
     {
@@ -129,8 +196,8 @@
     },
     {
       "path": "pyproject.toml",
-      "sha256": "dc6f8465118f178267cfa8cab9a065710293b0b1df964120f08ed08f864956d8",
-      "bytes": 1019,
+      "sha256": "3b6b71a453cb2d1f10961227f1e8f8916bf7c5091899a037c290f7883285436c",
+      "bytes": 1134,
       "mode": "0o644"
     },
     {
@@ -171,8 +238,14 @@
     },
     {
       "path": "raven_chat_bridge/events.py",
-      "sha256": "445b6b8cc01a928f10bf155d73353c420f7b00090667cef5d436801728661d61",
-      "bytes": 82195,
+      "sha256": "003b7c5ffeb910baa6d9a7be316e19d571f0a26452b9283dedb5563668a9137c",
+      "bytes": 82611,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/gunicorn_config.py",
+      "sha256": "1696a9ec6bed3f3cfa731353049c86ab894d7fd00480b4a05963e37cdfee568d",
+      "bytes": 719,
       "mode": "0o644"
     },
     {
@@ -207,14 +280,14 @@
     },
     {
       "path": "raven_chat_bridge/lms_access.py",
-      "sha256": "87bc3e99b7002f109e15560674494707a75c65e5fd88de0000b1305fc4ff8e3a",
-      "bytes": 5439,
+      "sha256": "f22d2c02362d5344d0a8a10c7add2c3fedb11ece6125bea47a6e9e7c51110a17",
+      "bytes": 5502,
       "mode": "0o644"
     },
     {
       "path": "raven_chat_bridge/lms_compatibility.py",
-      "sha256": "e4b8f70912752a6b9f400cc1496a77731dc33fdd73386fa50efd1d52d3325ee6",
-      "bytes": 4127,
+      "sha256": "56725264f1b263b07eebc2ad8b8924122cfc7b2ba52fd24422dc2a3290b85b98",
+      "bytes": 5109,
       "mode": "0o644"
     },
     {
@@ -236,9 +309,15 @@
       "mode": "0o644"
     },
     {
+      "path": "raven_chat_bridge/lms_policy.py",
+      "sha256": "09a4673a46a54573e304ee85661ebebfb40aef06f9fea73142d9cf8b2d109df4",
+      "bytes": 1371,
+      "mode": "0o644"
+    },
+    {
       "path": "raven_chat_bridge/lms_read.py",
-      "sha256": "1e722c4f83798d17b9cbd66ab7402bab1b8e657bfa5cb2e1c64da71ec0ca60a4",
-      "bytes": 52433,
+      "sha256": "444d6a99be7a60062227fd3d347aa33f6189ae28840eb2b7ae78a07e48dec8f2",
+      "bytes": 54834,
       "mode": "0o644"
     },
     {
@@ -261,14 +340,14 @@
     },
     {
       "path": "raven_chat_bridge/native_feedback.py",
-      "sha256": "bde58300f32923a1431febe02f477f81208256de29b8186db2e3415aadfd9afe",
-      "bytes": 13642,
+      "sha256": "f318df4111a54b263bf29bf9e7f6f7eed31be0b68568cbf3d2aa82f677594e72",
+      "bytes": 15190,
       "mode": "0o644"
     },
     {
       "path": "raven_chat_bridge/native_reader.py",
-      "sha256": "af5be3da6271ab0b0c21d4439826bf7b07c9990e7fb4af811aaab79a806cd31a",
-      "bytes": 36347,
+      "sha256": "dd23dc14b3f1c361e31cc272325dc7df81763110eee51896619baf8c02fdee06",
+      "bytes": 38069,
       "mode": "0o644"
     },
     {
@@ -303,8 +382,8 @@
     },
     {
       "path": "raven_chat_bridge/provisioning.py",
-      "sha256": "7f820079eeb8e0108e01cea8894c7fa9ddea965f8afc4d721588c53929f08212",
-      "bytes": 51222,
+      "sha256": "44accb62d675bf5af1899ca6d34609d33b21c968088d05f9d50500b92b459686",
+      "bytes": 51374,
       "mode": "0o644"
     },
     {
@@ -345,8 +424,8 @@
     },
     {
       "path": "raven_chat_bridge/raven_message_guard.py",
-      "sha256": "e68ba0a61a1fab206e8db501684f5df6ffe78408dbe647a1951d6d19c9c815bb",
-      "bytes": 6680,
+      "sha256": "3af59cc11762a0953879abdc02ab9773f26b99ce0ee7cc3d06cb2d4f99f99da4",
+      "bytes": 7113,
       "mode": "0o644"
     },
     {
@@ -357,8 +436,8 @@
     },
     {
       "path": "raven_chat_bridge/stream_adapter.py",
-      "sha256": "4e106831a37689a2a919706ff416891319a96602f2f3aaa47ce080aba6f5cabb",
-      "bytes": 15343,
+      "sha256": "c09786389240ea661fa32bfc273b338c548edcee11fe32ecae381bbcb01543a3",
+      "bytes": 15313,
       "mode": "0o644"
     },
     {
@@ -381,20 +460,20 @@
     },
     {
       "path": "raven_chat_bridge/ui_actions.py",
-      "sha256": "248d8b34853c6d8112446a93758e4576f339a6c028c4674812981993b026975e",
-      "bytes": 5333,
+      "sha256": "c59d2e44e4803b23ceaef48ae71ad215bc38112160673a97cbd3d7688b96cb97",
+      "bytes": 5551,
       "mode": "0o644"
     },
     {
       "path": "raven_chat_bridge/wsgi_s2s_guard.py",
-      "sha256": "257f0622640eed687c229455f46630108e35ccdfae2e5f596c710eefd458a186",
-      "bytes": 5889,
+      "sha256": "480cc3b2aa8dd2f723d9c2e59d073cee055f0a601057cb02adbf380ec2c438e1",
+      "bytes": 6689,
       "mode": "0o644"
     },
     {
       "path": "setup.py",
-      "sha256": "ff40a1815f141610e6985fa75458ce3875c81e89552c8ba1eb785b437ac57f9a",
-      "bytes": 728,
+      "sha256": "646d8ecec666a8e5f16fdb2238239a77674ac50e087443eafa6b41f6a79f686e",
+      "bytes": 861,
       "mode": "0o644"
     },
     {
@@ -413,6 +492,18 @@
       "path": "tests/fixtures/LICENSE.raven.txt",
       "sha256": "4df3c306dddaaf4baffdff5ca820cc679ac8cd6dc263c6a74517783e42fa7a3b",
       "bytes": 34522,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/fixtures/eye_college_demo_policy.manifest.json",
+      "sha256": "21634fab96e57fa9a415e360afcd604d2913f49f71dd5d319e724a4456d1d9e8",
+      "bytes": 381,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/fixtures/eye_college_demo_policy.py.fixture",
+      "sha256": "16a84f991ddae978864deb4572ec78ced19f5fe38e7c803d12e7213cc4747047",
+      "bytes": 5270,
       "mode": "0o644"
     },
     {
@@ -597,8 +688,8 @@
     },
     {
       "path": "tests/test_browser_lifecycle_schema.py",
-      "sha256": "90c35b4826ea6d5d3fae84f14406ae53bdfeaf915cf5565075e66c68b4db964d",
-      "bytes": 5499,
+      "sha256": "f885b05c0c8c236cee7b56e1f9bca87355e7cbebad14e86b229e0de53c8f96f5",
+      "bytes": 5620,
       "mode": "0o644"
     },
     {
@@ -645,8 +736,8 @@
     },
     {
       "path": "tests/test_lms_access_policy.py",
-      "sha256": "740e332f59f95917d863fc8e2071448acd591bb889fe15a65585ea315b951050",
-      "bytes": 17109,
+      "sha256": "47f437a7c1a5d93e11ea75b844c7aee596f5f3db10db6ca0e034c70323e5a651",
+      "bytes": 17772,
       "mode": "0o644"
     },
     {
@@ -669,8 +760,8 @@
     },
     {
       "path": "tests/test_native_feedback.py",
-      "sha256": "d4c88f58fbb343f0ac727c652743bea1b0a1961b5884d275e59699df434e0e36",
-      "bytes": 21374,
+      "sha256": "ace98fc125be3cd5aa9c09f3b9d11bcff746cb71ed59c663a446487ffaeee8b9",
+      "bytes": 25030,
       "mode": "0o644"
     },
     {
@@ -681,8 +772,8 @@
     },
     {
       "path": "tests/test_pilot_scope.py",
-      "sha256": "f2af3d8c86bcdfa54bb4bb32ffbd1e8ad07ecf7dbad6721d4ce10efb49f60f05",
-      "bytes": 21930,
+      "sha256": "29bcb14590fb0c3cbe68ff619ba1b2d1d6510d5b2bb3ff0beb776733398f8372",
+      "bytes": 22065,
       "mode": "0o644"
     },
     {
@@ -711,8 +802,8 @@
     },
     {
       "path": "tests/test_student_isolation.py",
-      "sha256": "6573b87a7d7011ae7059c572c6b19442e2d2fcff9ac03822436fe0c86cf87422",
-      "bytes": 16198,
+      "sha256": "6c59be2685e0b1ce1f671ade0d72afb3a39d9ab64edbeeb1fae2458428f4f977",
+      "bytes": 17967,
       "mode": "0o644"
     },
     {
@@ -727,5 +818,7 @@
       "bytes": 12905,
       "mode": "0o644"
     }
-  ]
+  ],
+  "validation_scope": "Local source, contracts and disposable project DB; university live acceptance deferred",
+  "release_backup_path": ".cache/deleted-archive-20261005/mvp-0.0.2-20261020/pre-change"
 }

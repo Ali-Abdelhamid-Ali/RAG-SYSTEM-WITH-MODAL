@@ -1,19 +1,31 @@
-"""Retired generation-gateway hybrid dispatch; use LocalRetrievalClient.
-Pure batch planning and embedding value types remain import compatible."""
+"""Signed client for the isolated dense-and-sparse BGE-M3 comparison service."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import math
 import os
-from dataclasses import dataclass
 from numbers import Integral, Real
 
 import httpx
 
 from scr.model_cost_ledger import paid_call_guard
+from scr.observability import outbound_trace_headers
 from scr.shared.service_auth import (
+    ServiceAuthConfigurationError,
+    ServiceAuthError,
     ServiceAuthSettings,
+    ServicePurpose,
+    legacy_development_mode_enabled,
+    sign_service_request,
+)
+from scr.gpu_modal.bge_m3_hybrid_inference.model_provenance import MODEL_REVISION
+
+from scr.stores.embeddings.gateway_admission import (
+    GatewayRefusedBeforeDispatch,
+    refusal_before_dispatch,
+    with_gateway_status,
 )
 from scr.stores.embeddings.batching import (
     MAX_EMBEDDING_REQUEST_TIMEOUT_SECONDS,
@@ -23,9 +35,6 @@ from scr.stores.embeddings.batching import (
     embed_batched,
     hybrid_gateway_ceilings,
     plan_embedding_batches,
-)
-from scr.stores.embeddings.gateway_admission import (
-    GatewayRefusedBeforeDispatch,
 )
 
 HYBRID_MODEL = "bge-m3-hybrid-v1"
@@ -210,8 +219,36 @@ class ModalBGEHybridEmbeddingProvider:
             raise HybridEmbeddingUnavailable("MODEL_GATEWAY_URL must be an HTTP(S) base URL without credentials, query or fragment")
 
     def _gateway_request(self, payload: dict[str, object]) -> tuple[bytes, dict[str, str]]:
-        del payload  # Legacy inputs never reach an I/O boundary.
-        raise HybridEmbeddingUnavailable("legacy_retrieval_gateway_retired: use_LocalRetrievalClient")
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        settings = self._service_auth_settings or ServiceAuthSettings.from_environment()
+        if settings.mode == "signed":
+            site = os.getenv("RAVEN_CHAT_SITE", "").strip()
+            if not site:
+                raise HybridEmbeddingUnavailable("RAVEN_CHAT_SITE is required for signed hybrid requests")
+            # A configured primary is mandatory only when the keyring has
+            # more than one eligible Gateway principal.  With exactly one,
+            # leaving this unset preserves the legacy single-principal path;
+            # ServiceAuthSettings then selects that unique key itself.
+            key_id = os.getenv("RAVEN_CHAT_GATEWAY_KEY_ID", "").strip() or None
+            try:
+                return body, sign_service_request(
+                    settings=settings,
+                    purpose=ServicePurpose.GATEWAY,
+                    site=site,
+                    method="POST",
+                    transport_url=f"{self.gateway_url}/v1/hybrid/embeddings",
+                    body=body,
+                    owner_user_id=None,
+                    channel_id=None,
+                    key_id=key_id,
+                )
+            except (ServiceAuthConfigurationError, ServiceAuthError) as error:
+                raise HybridEmbeddingUnavailable("hybrid gateway signing is unavailable") from error
+        if not legacy_development_mode_enabled():
+            raise HybridEmbeddingUnavailable("hybrid gateway service authentication is not configured")
+        if not self.gateway_api_key or any(char in self.gateway_api_key for char in "\r\n"):
+            raise HybridEmbeddingUnavailable("MODEL_GATEWAY_API_KEY is required in development mode")
+        return body, {"Authorization": f"Bearer {self.gateway_api_key}", "content-type": "application/json"}
 
     def embed_texts(self, texts: list[str], *, timeout_seconds: float = 120) -> list[HybridEmbedding]:
         return list(self.embed_texts_with_provenance(texts, timeout_seconds=timeout_seconds).embeddings)
@@ -246,8 +283,58 @@ class ModalBGEHybridEmbeddingProvider:
     def _hybrid_request_within_budget(
         self, texts: list[str], *, timeout_seconds: float,
     ) -> HybridEmbeddingResult:
-        del texts, timeout_seconds  # Legacy inputs never reach an I/O boundary.
-        raise HybridEmbeddingUnavailable("legacy_retrieval_gateway_retired: use_LocalRetrievalClient")
+        response: httpx.Response | None = None
+        try:
+            body, headers = self._gateway_request({"model": HYBRID_MODEL, "input": texts})
+            if len(body) > MAX_HYBRID_REQUEST_BYTES:
+                raise ValueError("hybrid embedding request exceeds its byte budget")
+            response = self._http.post(
+                f"{self.gateway_url}/v1/hybrid/embeddings",
+                content=body,
+                headers={**headers, **outbound_trace_headers()},
+                timeout=httpx.Timeout(float(timeout_seconds), connect=min(10, float(timeout_seconds))),
+            )
+            if response.status_code != 200:
+                refusal = refusal_before_dispatch(response.status_code, response.headers)
+                if refusal is not None:
+                    raise with_gateway_status(HybridEmbeddingNotDispatched(
+                        f"hybrid gateway refused before dispatch with status {response.status_code}",
+                        status_code=refusal[0],
+                        retry_after_seconds=refusal[1],
+                    ), response.status_code)
+                raise with_gateway_status(
+                    HybridEmbeddingUnavailable(f"hybrid gateway request failed with status {response.status_code}"),
+                    response.status_code,
+                )
+            payload = response.json()
+            if (
+                not isinstance(payload, dict)
+                or payload.get("model") != HYBRID_MODEL
+                or payload.get("model_revision") != MODEL_REVISION
+            ):
+                raise ValueError("hybrid response model provenance is invalid")
+            raw_data = payload.get("data") if isinstance(payload, dict) else None
+            if not isinstance(raw_data, list):
+                raise ValueError("hybrid response data is invalid")
+            indexed = sorted(raw_data, key=lambda value: value["index"])
+            if (
+                any(
+                    not isinstance(item, dict)
+                    or not isinstance(item.get("index"), int)
+                    or isinstance(item.get("index"), bool)
+                    for item in indexed
+                )
+                or [item["index"] for item in indexed] != list(range(len(texts)))
+            ):
+                raise ValueError("hybrid response index sequence is invalid")
+            return HybridEmbeddingResult(tuple(self._entry(item) for item in indexed), payload["model_revision"])
+        except httpx.HTTPError as error:
+            raise HybridEmbeddingUnavailable("hybrid gateway is unreachable") from error
+        except (KeyError, TypeError, ValueError) as error:
+            raise HybridEmbeddingResponseError("hybrid gateway response is invalid") from error
+        finally:
+            if response is not None:
+                response.close()
 
     @staticmethod
     def _entry(raw: object) -> HybridEmbedding:

@@ -1,143 +1,395 @@
-"""Outbound RFC9421 signer and nonce-bound response verifier; no inbound verifier.
+"""Signed service-auth adapter for the Frappe/Raven bridge.
 
-Response nonces use the native SQL inbox. No bridge replay Redis is used.
+This module deliberately delegates RFC 9421 construction and verification to
+the installable ``raven-service-auth`` package.  Frappe configuration contains
+only paths, authority names, and mode flags; key material stays in mode-0600
+keyring files mounted outside the site configuration.
 """
+
+from __future__ import annotations
+
 import asyncio
-import base64
-import hashlib
-import hmac
-import importlib
-import json
-import re
+from dataclasses import dataclass, field
 from functools import lru_cache
+import hmac
+import json
+import secrets
+from typing import Mapping
 from urllib.parse import urlsplit
 
 import frappe
 
-from . import config, storage
-
 
 class BridgeServiceAuthError(RuntimeError):
-    pass
+    """A bridge S2S request cannot be signed or verified safely."""
+
+
+class BridgeServiceAuthUnavailable(BridgeServiceAuthError):
+    """The required durable verifier dependency cannot currently be reached."""
+
+
+@dataclass(frozen=True, slots=True)
+class _BridgeAuthConfiguration:
+    environment: str
+    api_authority: str
+    bridge_authority: str
+    replay_redis_url: str = field(repr=False)
+    allow_insecure_same_host_http: bool
+    outbound_keyring_file: str
+    library_keyring_file: str
+    result_keyring_file: str
+    read_keyring_file: str
+    stream_keyring_file: str
+    # Optional on purpose.  The ADMIN keyring exists only for the identity
+    # retirement confirmation, which is off unless a deployment deliberately
+    # enables it.  Making it required would stop every already-running bench
+    # from passing ``verify_runtime_configuration`` at bootstrap.
+    admin_keyring_file: str | None = None
+    native_feedback_keyring_file: str | None = None
+
+
+def signed_headers(
+    *,
+    method: str,
+    url: str,
+    purpose,
+    site: str,
+    owner_user_id: str | None,
+    channel_id: str | None,
+    body: bytes,
+) -> dict[str, str]:
+    """Return one fresh signed header set for exact outbound bytes.
+
+    The caller must use ``data=body`` unchanged.  A parsed JSON object must not
+    be serialized again after its digest and signature are created.
+    """
+    core = _core()
+    config = _configuration()
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme not in {"https", "http"}
+        or not parsed.netloc
+        or parsed.username
+        or parsed.password
+        or parsed.fragment
+        or parsed.netloc != config.api_authority
+    ):
+        raise BridgeServiceAuthError("configured API authority is invalid")
+    library_purposes = {core.ServicePurpose.LIBRARY, core.ServicePurpose.LIBRARY_ADMIN}
+    native_feedback=purpose is core.ServicePurpose.NATIVE_FEEDBACK
+    if native_feedback:
+        if config.native_feedback_keyring_file is None:raise BridgeServiceAuthError('native feedback keyring is not configured')
+        keyring=config.native_feedback_keyring_file
+    elif purpose is core.ServicePurpose.ADMIN:
+        if config.admin_keyring_file is None:
+            raise BridgeServiceAuthError("Raven admin service authentication is not configured")
+        keyring = config.admin_keyring_file
+    elif purpose in library_purposes:
+        keyring = config.library_keyring_file
+    else:
+        keyring = config.outbound_keyring_file
+    try:
+        settings = _settings(keyring, config.api_authority)
+        return core.sign_service_request(
+            settings=settings,
+            purpose=purpose,
+            site=site,
+            method=method.upper(),
+            transport_url=url,
+            body=body,
+            owner_user_id=owner_user_id,
+            channel_id=channel_id,
+            **({"key_id":_text_conf("raven_chat_bridge_native_feedback_key_id")}if native_feedback else{}),
+        )
+    except Exception as exc:
+        raise BridgeServiceAuthError("Raven service authentication is unavailable") from exc
+
+
+def verify_frappe_request(*, purpose, owner_user_id: str, channel_id: str | None = None):
+    """Verify one API-to-bridge callback/read request and bind its claims.
+
+    ``channel_id`` is the channel the request speaks for.  Passing ``None``
+    selects the **owner-only** variant, for the one operation that genuinely
+    has no channel: identity resolution.  Its semantics mirror the API side's
+    ``require_owner=True, allow_owner_without_channel=True`` rather than
+    inventing a second rule.
+
+    Exactly one requirement changes, and it is a *different* requirement, not
+    a skipped comparison:
+
+    * the channel routing claim must be **absent** instead of equal to a given
+      value.  A signature that carries a channel claim is refused here, so a
+      channel-scoped signature cannot be presented at the channel-less method;
+      and the six channel-bound methods still demand an exact channel match,
+      so a channel-less signature cannot be presented at one of them either.
+
+    Everything that makes the variant sufficient is untouched:
+
+    * the owner claim is still compared byte-for-byte with
+      ``hmac.compare_digest``, and ``require_owner=True`` turns an *absent*
+      owner claim into a verification failure rather than an empty-string
+      match against an empty argument;
+    * ``content-digest`` remains a covered component and is still compared
+      against a digest of the exact received body, so the single request
+      parameter cannot be altered after signing;
+    * ``@method``, ``@authority`` and ``@target-uri`` remain covered, so the
+      signature is bound to this method's own path and cannot be replayed at
+      another one, and the ``Host`` check below still pins the authority;
+    * purpose, site, the key's purpose/site binding, the signature freshness
+      window and single-use nonce consumption are all unchanged.
+    """
+    core = _core()
+    if purpose not in {core.ServicePurpose.RESULT_WRITE, core.ServicePurpose.NATIVE_READ}:
+        raise BridgeServiceAuthError("Raven service request purpose is invalid")
+    config = _configuration()
+    request = getattr(frappe, "request", None)
+    if request is None or getattr(request, "method", "POST").upper() != "POST":
+        raise BridgeServiceAuthError("Raven service request is unauthorized")
+    raw = request.get_data(cache=True)
+    if not isinstance(raw, bytes):
+        raise BridgeServiceAuthError("Raven service request is unauthorized")
+    headers = _headers(request.headers)
+    host = headers.get("host", "")
+    if host != config.bridge_authority:
+        raise BridgeServiceAuthError("Raven service request is unauthorized")
+    scheme = "https" if getattr(request, "is_secure", False) else "http"
+    target = core.ServiceAuthRequest(
+        method="POST",
+        scheme=scheme,
+        authority=host,
+        path=_request_path(request),
+        query=_request_query(request),
+        headers=headers,
+        body=raw,
+    )
+    keyring = config.result_keyring_file if purpose is core.ServicePurpose.RESULT_WRITE else config.read_keyring_file
+    settings = _settings(keyring, config.bridge_authority)
+    try:
+        principal = asyncio.run(
+            _verify(core, target, settings, purpose, _site(), require_channel=channel_id is not None)
+        )
+    except getattr(core, "ServiceAuthUnavailable", RuntimeError) as exc:
+        raise BridgeServiceAuthUnavailable("Raven service authentication is temporarily unavailable") from exc
+    except Exception as exc:
+        raise BridgeServiceAuthError("Raven service request is unauthorized") from exc
+    if not isinstance(owner_user_id, str) or not owner_user_id:
+        raise BridgeServiceAuthError("Raven service request is unauthorized")
+    if not hmac.compare_digest((principal.owner_user_id or "").encode("utf-8"), owner_user_id.encode("utf-8")):
+        raise BridgeServiceAuthError("Raven service request is unauthorized")
+    if channel_id is None:
+        # Absent, not unchecked.  The verifier permits owner+channel under the
+        # owner-only flags, so refusing a channel-bearing signature here is
+        # what stops a channel-scoped signature being reused at this method.
+        if principal.channel_id is not None:
+            raise BridgeServiceAuthError("Raven service request is unauthorized")
+    elif not hmac.compare_digest((principal.channel_id or "").encode("utf-8"), channel_id.encode("utf-8")):
+        raise BridgeServiceAuthError("Raven service request is unauthorized")
+    return principal
+
+
+def signed_stream_headers(*, stream_url: str, site: str) -> dict[str, str]:
+    """Sign a fresh relay WebSocket handshake; no browser identity is present."""
+    core = _core()
+    config = _configuration()
+    parsed = urlsplit(stream_url)
+    if parsed.scheme not in {"ws", "wss"} or parsed.netloc != config.api_authority or parsed.query:
+        raise BridgeServiceAuthError("configured stream authority is invalid")
+    if parsed.scheme == "ws" and not (
+        config.environment == "isolated" and config.allow_insecure_same_host_http
+    ):
+        raise BridgeServiceAuthError("unencrypted Raven stream transport is not allowed")
+    settings = _settings(config.stream_keyring_file, config.api_authority)
+    try:
+        key = settings.signing_key(purpose=core.ServicePurpose.STREAM_RELAY, site=site)
+        return core.sign_http_request(
+            core.ServiceAuthRequest(
+                method="GET", scheme=parsed.scheme, authority=parsed.netloc,
+                path=parsed.path or "/", query="", headers={}, body=b"",
+            ),
+            key=key,
+            owner_user_id=None,
+            channel_id=None,
+            nonce=secrets.token_urlsafe(24),
+            signature_ttl_seconds=settings.signature_ttl_seconds,
+        )
+    except Exception as exc:
+        raise BridgeServiceAuthError("Raven stream authentication is unavailable") from exc
+
+
+def service_purpose(name: str):
+    """Expose only the canonical purpose enum without duplicating protocol values."""
+    try:
+        return _core().ServicePurpose(name)
+    except Exception as exc:
+        raise BridgeServiceAuthError("Raven service purpose is invalid") from exc
+
+
+def verify_runtime_configuration() -> None:
+    """Fail bootstrap when the dedicated replay store is not durable."""
+    core = _core()
+    config = _configuration()
+    for keyring, authority in (
+        (config.outbound_keyring_file, config.api_authority),
+        (config.library_keyring_file, config.api_authority),
+        (config.result_keyring_file, config.bridge_authority),
+        (config.read_keyring_file, config.bridge_authority),
+        (config.stream_keyring_file, config.api_authority),
+    ):
+        _settings(keyring, authority)
+    # Verified only when a deployment opted into it; an unconfigured ADMIN
+    # keyring means the retirement confirmation is off, not that bootstrap
+    # should fail.
+    if config.admin_keyring_file is not None:
+        _settings(config.admin_keyring_file, config.api_authority)
+    asyncio.run(_verify_replay_store(core, config.replay_redis_url))
+
+
+async def _verify(core, request, settings, purpose, site, *, require_channel: bool = True):
+    store = core.RedisReplayStore.from_url(settings.replay_redis_url)
+    try:
+        return await core.verify_http_request(
+            request,
+            settings=settings,
+            purpose=purpose,
+            expected_site=site,
+            replay_store=store,
+            require_owner_channel=require_channel,
+            # Owner-only: the owner claim stays mandatory, only its pairing
+            # with a channel is relaxed.  ``require_owner_channel=False`` on
+            # its own would also admit a request with no owner claim at all.
+            require_owner=not require_channel,
+            allow_owner_without_channel=not require_channel,
+        )
+    finally:
+        await store.close()
+
+
+async def _verify_replay_store(core, url: str) -> None:
+    store = core.RedisReplayStore.from_url(url)
+    try:
+        await store.verify_durable_configuration()
+    finally:
+        await store.close()
 
 
 def _core():
     try:
-        return importlib.import_module('raven_service_auth.service_auth')
-    except ImportError:
-        raise BridgeServiceAuthError('Assistant authentication unavailable') from None
+        from raven_service_auth import service_auth
+    except Exception as exc:
+        raise BridgeServiceAuthError("Raven service authentication package is unavailable") from exc
+    return service_auth
 
 
-def json_bytes(payload):
-    return json.dumps(payload, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode()
+def _configuration() -> _BridgeAuthConfiguration:
+    mode = frappe.conf.get("raven_service_auth_mode")
+    if mode != "signed":
+        raise BridgeServiceAuthError("signed Raven service authentication is required")
+    environment = _text_conf("raven_service_auth_environment")
+    if environment not in {"isolated", "production"}:
+        raise BridgeServiceAuthError("Raven service authentication environment is invalid")
+    return _BridgeAuthConfiguration(
+        environment=environment,
+        api_authority=_text_conf("raven_service_auth_api_authority"),
+        bridge_authority=_text_conf("raven_service_auth_bridge_authority"),
+        replay_redis_url=_text_conf("raven_service_auth_replay_redis_url"),
+        allow_insecure_same_host_http=frappe.conf.get("raven_service_auth_allow_insecure_same_host_http") is True,
+        outbound_keyring_file=_path_conf("raven_service_auth_outbound_keyring_file"),
+        library_keyring_file=_path_conf("raven_service_auth_library_keyring_file"),
+        result_keyring_file=_path_conf("raven_service_auth_result_keyring_file"),
+        read_keyring_file=_path_conf("raven_service_auth_read_keyring_file"),
+        stream_keyring_file=_path_conf("raven_service_auth_stream_keyring_file"),
+        admin_keyring_file=_optional_path_conf("raven_service_auth_admin_keyring_file"),
+        native_feedback_keyring_file=_optional_path_conf("raven_service_auth_native_feedback_keyring_file"),
+    )
 
 
-def service_purpose(name):
-    if name not in ('jobs', 'chat-metadata', 'library-admin', 'result-write'):
-        raise BridgeServiceAuthError('Assistant purpose denied')
-    return _core().ServicePurpose(name)
-
-
-@lru_cache(maxsize=8)
-def _settings(path, authority):
-    # The standalone package's settings require a Redis URI even with an injected
-    # ReplayStore. It is a non-routable placeholder: never opened by this adapter.
-    return _core().ServiceAuthSettings.from_keyring_file(environment='production', authority=authority,
-        keyring_file=path, replay_redis_url='redis://unused-response-ledger.invalid/0')
-
-
-def settings(purpose):
-    if frappe.conf.get('raven_service_auth_mode') != 'signed' or frappe.conf.get('raven_service_auth_environment') != 'production':
-        raise BridgeServiceAuthError('Assistant authentication unavailable')
-    field = {'jobs': 'raven_service_auth_outbound_keyring_file', 'chat-metadata': 'raven_service_auth_outbound_keyring_file',
-             'library-admin': 'raven_service_auth_library_keyring_file', 'result-write': 'assistant_response_keyring_file'}[purpose]
-    path = frappe.conf.get(field)
-    if not isinstance(path, str) or not path.startswith('/'):
-        raise BridgeServiceAuthError('Assistant authentication unavailable')
-    return _settings(path, frappe.conf.get('raven_service_auth_api_authority'))
-
-
-def signed_headers(*, method, url, purpose, site, owner_user_id, channel_id, body):
-    parsed = urlsplit(url)
-    if parsed.scheme != 'https' or parsed.netloc != frappe.conf.get('raven_service_auth_api_authority') or parsed.username or parsed.password or parsed.fragment:
-        raise BridgeServiceAuthError('Assistant authority denied')
-    if purpose.value not in ('jobs', 'chat-metadata', 'library-admin'):
-        raise BridgeServiceAuthError('Assistant purpose denied')
-    if method == 'POST' and parsed.path == '/v2/bridge/control':
-        # The control poll nonce and the authenticated RFC9421 nonce are one
-        # value. Independent random nonces make every valid exchange refuse.
-        nonce = json.loads(body)['poll_nonce']
-        core = _core()
-        facts = core.ServiceAuthRequest(method=method, scheme=parsed.scheme, authority=parsed.netloc,
-            path=parsed.path, query=parsed.query, headers={}, body=body)
-        return core.sign_http_request(facts, key=settings(purpose.value).signing_key(purpose=purpose, site=site),
-            owner_user_id=owner_user_id, channel_id=channel_id, nonce=nonce)
-    return _core().sign_service_request(settings=settings(purpose.value), purpose=purpose, site=site,
-        method=method, transport_url=url, body=body, owner_user_id=owner_user_id, channel_id=channel_id)
-
-
-class ResponseReplayStore:
-    async def consume(self, *, key, ttl_seconds):  # noqa: ARG002 - ReplayStore signature; durable ledger retains nonces
-        name = storage.identity('response-nonce', config.site(), key)
-        # One connection / stream leader at a time; SQL UNIQUE is authoritative
-        # across leaders and process restarts. Savepoint contains only duplicates.
-        frappe.db.savepoint('assistant_response_nonce')
-        try:
-            storage.insert(storage.INBOX, name, site=config.site(), record_kind='event', event_id=name,
-                           payload_digest=key, fence=0, committed_at=storage.utc(storage.now_ms()))
-        except frappe.DuplicateEntryError:
-            frappe.db.rollback(save_point='assistant_response_nonce')
-            return False
-        return True
-
-
-def verify_response(*, method, url, body, headers, site, owner, channel):
-    """Verify a synthetic request over RESPONSE bytes with response-only key."""
+@lru_cache(maxsize=16)
+def _settings(keyring_file: str, authority: str):
     core = _core()
-    parsed = urlsplit(url)
-    normalized = {}
-    for key, value in headers.items():
-        lower = key.lower()
-        if lower in normalized:
-            raise BridgeServiceAuthError('Assistant response denied')
-        normalized[lower] = value
-    request = core.ServiceAuthRequest(method=method, scheme=parsed.scheme, authority=parsed.netloc,
-        path=parsed.path, query=parsed.query, body=body, headers=normalized)
+    config = _configuration()
+    return core.ServiceAuthSettings.from_keyring_file(
+        environment=config.environment,
+        authority=authority,
+        keyring_file=keyring_file,
+        replay_redis_url=config.replay_redis_url,
+        allow_insecure_same_host_http=config.allow_insecure_same_host_http,
+    )
+
+
+def _site() -> str:
+    value = getattr(getattr(frappe, "local", None), "site", None)
+    if not isinstance(value, str) or not value:
+        raise BridgeServiceAuthError("Raven site identity is unavailable")
+    return value
+
+
+def _text_conf(name: str) -> str:
+    value = frappe.conf.get(name)
+    if not isinstance(value, str) or not value or len(value) > 255 or any(ord(char) < 33 for char in value):
+        raise BridgeServiceAuthError("Raven service authentication configuration is invalid")
+    return value
+
+
+def _path_conf(name: str) -> str:
+    value = frappe.conf.get(name)
+    if (
+        not isinstance(value, str)
+        or not value.startswith("/")
+        or len(value) > 512
+        or any(ord(char) < 32 or ord(char) == 127 for char in value)
+    ):
+        raise BridgeServiceAuthError("Raven service authentication keyring path is invalid")
+    return value
+
+
+def _optional_path_conf(name: str) -> str | None:
+    """Return a configured keyring path, or ``None`` when the key is absent.
+
+    An absent key is *not* an invalid one.  A present but malformed key still
+    fails closed through ``_path_conf``, so a typo cannot silently disable the
+    purpose it was meant to enable.
+    """
+    value = frappe.conf.get(name)
+    if value is None or value == "":
+        return None
+    return _path_conf(name)
+
+
+def _headers(values: Mapping | object) -> dict[str, str]:
     try:
-        principal = asyncio.run(core.verify_http_request(request, settings=settings('result-write'),
-            purpose=service_purpose('result-write'), expected_site=site, replay_store=ResponseReplayStore(),
-            require_owner_channel=owner is not None))
-        if (principal.owner_user_id, principal.channel_id) != (owner, channel):
-            raise BridgeServiceAuthError('Assistant response denied')
-    except Exception:  # noqa: BLE001 - public refusal contains no claims or exception text
-        raise BridgeServiceAuthError('Assistant response denied') from None
+        items = values.items()  # type: ignore[union-attr]
+    except Exception as exc:
+        raise BridgeServiceAuthError("Raven service request is unauthorized") from exc
+    result: dict[str, str] = {}
+    for name, value in items:
+        if not isinstance(name, str) or not isinstance(value, str):
+            raise BridgeServiceAuthError("Raven service request is unauthorized")
+        normalized = name.lower()
+        if normalized in result or len(value) > 8192 or any(ord(char) < 32 for char in value):
+            raise BridgeServiceAuthError("Raven service request is unauthorized")
+        result[normalized] = value
+    return result
 
 
-WAKE_PATH = '/v1/wake'
-WAKE_PURPOSE = 'assistant-wake-v1'
+def _request_path(request) -> str:
+    value = getattr(request, "path", None)
+    if not isinstance(value, str) or not value.startswith("/"):
+        raise BridgeServiceAuthError("Raven service request is unauthorized")
+    return value
 
 
-def wake_signature(key, site, timestamp, nonce):
-    if (len(key) != 32 or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,255}', site)
-            or not re.fullmatch(r'[0-9]{10}', str(timestamp))
-            or not re.fullmatch(r'[a-f0-9]{32}', nonce)):
-        raise ValueError('wake_auth_invalid')
-    data = '\n'.join((WAKE_PURPOSE, 'POST', WAKE_PATH, site, str(timestamp), nonce, hashlib.sha256(b'{}').hexdigest()))
-    return hmac.new(key, data.encode('ascii'), hashlib.sha256).hexdigest()
+def _request_query(request) -> str:
+    value = getattr(request, "query_string", b"")
+    if isinstance(value, bytes):
+        try:
+            return value.decode("ascii")
+        except UnicodeDecodeError as exc:
+            raise BridgeServiceAuthError("Raven service request is unauthorized") from exc
+    if isinstance(value, str) and value.isascii():
+        return value
+    raise BridgeServiceAuthError("Raven service request is unauthorized")
 
 
-def wake_key_from_ring(ring, key_id=None):
-    key_id = ring['active_key_id'] if key_id is None else key_id
-    if not isinstance(key_id, str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}', key_id):
-        raise ValueError('wake_key_invalid')
-    key = base64.b64decode(ring['keys'][key_id], validate=True)
-    if len(key) != 32:
-        raise ValueError('wake_key_invalid')
-    return key_id, key
-
-
-def wake_headers(ring, site, timestamp, nonce):
-    key_id, key = wake_key_from_ring(ring)
-    return {'X-Wake-Purpose': WAKE_PURPOSE, 'X-Wake-Site': site, 'X-Wake-Time': str(timestamp),
-            'X-Wake-Nonce': nonce, 'X-Wake-Key': key_id,
-            'X-Wake-Signature': wake_signature(key, site, timestamp, nonce), 'Content-Type': 'application/json'}
+def json_bytes(payload: Mapping[str, object]) -> bytes:
+    """Serialize once; callers sign and transmit these exact UTF-8 bytes."""
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")

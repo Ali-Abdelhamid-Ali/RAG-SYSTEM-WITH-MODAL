@@ -14,9 +14,9 @@ no longer refuses, so that is not what keeps this file free.)
 from __future__ import annotations
 
 import ast
+from dataclasses import asdict, replace
 import hashlib
 import json
-from dataclasses import asdict, replace
 from pathlib import Path
 
 import httpx
@@ -25,14 +25,11 @@ import pytest
 from scr.helper import MAX_EMBEDDING_BATCH_SIZE
 from scr.prompt_budget import CONSERVATIVE_TOKEN_COUNTER
 from scr.shared.service_auth import MAX_SIGNED_BODY_BYTES
-
-# The semantic-chunking policy is the last consumer that used to restate the
-# ceiling. Imported here so the AST proof below is backed by the real default.
-from scr.stores.documents.semantic_chunker import SemanticChunkPolicy
 from scr.stores.embeddings.batching import (
     DEFAULT_EMBEDDING_REQUEST_TIMEOUT_SECONDS,
     EMBEDDING_RETRY_MAX_DEPTH,
     HYBRID_SERVICE_MAX_INPUTS,
+    HYBRID_SERVICE_MAX_REQUEST_BYTES,
     HYBRID_SERVICE_MAX_TEXT_CHARACTERS,
     MAX_EMBEDDING_BATCH_TEXTS,
     MAX_EMBEDDING_BATCH_TOKENS,
@@ -60,6 +57,10 @@ from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import (
     HybridEmbeddingUnavailable,
     ModalBGEHybridEmbeddingProvider,
 )
+# The semantic-chunking policy is the last consumer that used to restate the
+# ceiling. Imported here so the AST proof below is backed by the real default.
+from scr.stores.documents.semantic_chunker import SemanticChunkPolicy
+
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 SOURCE_ROOT = REPOSITORY_ROOT / "scr"
@@ -166,10 +167,10 @@ def _declared_batch_numbers(path: Path) -> set[tuple[str, int]]:
                     found.add((node.target.id, node.value.value))
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             arguments = node.args
-            pairs = list(zip([argument.arg for argument in arguments.kwonlyargs], arguments.kw_defaults, strict=True))
+            pairs = list(zip([argument.arg for argument in arguments.kwonlyargs], arguments.kw_defaults))
             positional = arguments.posonlyargs + arguments.args
             pairs += list(
-                zip([argument.arg for argument in positional[len(positional) - len(arguments.defaults):]], arguments.defaults, strict=True)
+                zip([argument.arg for argument in positional[len(positional) - len(arguments.defaults):]], arguments.defaults)
             )
             for name, default in pairs:
                 if name in _BATCH_PARAMETER_NAMES and isinstance(default, ast.Constant) and isinstance(default.value, int):
@@ -294,7 +295,7 @@ def _mirrored_constants(path: Path) -> dict[str, int]:
                 if isinstance(target, ast.Name):
                     try:
                         found[target.id] = int(eval(compile(ast.Expression(node.value), "<const>", "eval"), {}, {}))
-                    except Exception:  # noqa: BLE001 -- some historical AST defaults cannot be evaluated
+                    except Exception:
                         continue
     return found
 
@@ -324,9 +325,37 @@ def _settings_field_defaults(path: Path, class_name: str) -> dict[str, int]:
     return found
 
 
-def test_modal_generation_has_no_retrieval_batch_capacity():
-    from scr.gpu_modal.query_path_inference.generation_http import create_app
-    assert {"/v1/embeddings", "/v1/hybrid/embeddings", "/v1/rerank"}.isdisjoint(route.path for route in create_app().routes)
+def test_the_hybrid_route_ceilings_fit_inside_the_live_query_service() -> None:
+    """The client may only send what the one deployed service accepts.
+
+    ``/v1/embeddings`` and ``/v1/hybrid/embeddings`` are served by
+    ``rag-query-path-inference`` (``scr/gpu_modal/query_path_inference``).  It
+    is deployed separately and must not be imported into the API image, so its
+    limits are read here by parsing the real sources.  Drift that would let the
+    client build a batch the service refuses fails this test instead of
+    producing gateway 400s the first time a wide batch is sent under load.
+    """
+
+    serving_root = SOURCE_ROOT / "gpu_modal" / "query_path_inference"
+    settings = _settings_field_defaults(serving_root / "config.py", "QueryPathSettings")
+    served = _mirrored_constants(serving_root / "http_server.py")
+
+    # Both embedding routes refuse more than ``max_inputs`` texts per request.
+    assert HYBRID_SERVICE_MAX_INPUTS <= settings["max_inputs"]
+    assert hybrid_gateway_ceilings().max_texts <= settings["max_inputs"]
+    # Both routes read the body through ``MAX_MODEL_REQUEST_BYTES``.
+    assert HYBRID_SERVICE_MAX_REQUEST_BYTES == served["MAX_MODEL_REQUEST_BYTES"]
+    assert hybrid_gateway_ceilings().max_request_bytes <= served["MAX_MODEL_REQUEST_BYTES"]
+    # The service rejects (never truncates) a query above ``embedding_max_length``.
+    assert settings["embedding_max_length"] == MAX_EMBEDDING_TOKENS_PER_TEXT
+    # ``HYBRID_SERVICE_MAX_TEXT_CHARACTERS`` has no serving counterpart: the
+    # live service bounds a request by bytes and tokens only, so the character
+    # ceiling is a client-side bound that can only make a batch smaller.
+
+    # The gateway's request deadline is the other value that cannot be
+    # imported.
+    gateway = (SOURCE_ROOT / "gpu_modal" / "gateway" / "config.py").read_text(encoding="utf-8")
+    assert f'_positive_float("GATEWAY_REQUEST_TIMEOUT_SECONDS", "{MAX_EMBEDDING_REQUEST_TIMEOUT_SECONDS}")' in gateway
 
 
 def test_the_retained_manifest_validator_mirrors_this_ceiling_exactly() -> None:
@@ -835,5 +864,3 @@ def test_widening_the_hybrid_batch_halves_the_ledger_units_per_document() -> Non
 
     assert at_eight == 8 and now == 4
     assert now * 2 == at_eight
-
-from test.scr.gpu_modal.conftest import approved_manifest as approved_manifest  # noqa: E402, F401

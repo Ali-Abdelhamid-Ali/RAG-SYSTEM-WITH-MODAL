@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import importlib
 import inspect
+from pathlib import Path
 import sys
 import types
-from pathlib import Path
 
 import pytest
 
@@ -80,9 +80,6 @@ def test_downloads_and_the_gpu_fallback_are_separate_apps(monkeypatch) -> None:
         assert "min_containers" not in options and "buffer_containers" not in options  # no warm floor
     installs = [args for label, args, _k in log if label.endswith(".pip_install")]
     assert installs[0] == tuple(module.core.DOWNLOAD_PACKAGES)
-    # CPU adoption imports the snapshot lifecycle through deployment; it must
-    # work without the serving/GPU image supplying this runtime dependency.
-    assert {"httpx>=0.28,<1", "fastapi>=0.115,<1", "uvicorn>=0.30,<1", "pillow>=12.3.0,<13"} <= set(installs[0])
     assert set(module.core.QUANTIZE_PACKAGES) <= set(installs[1])
     assert [(args, kwargs) for label, args, kwargs in log if label == "modal.App"] == [
         ((module.ACCOUNT.PREPARE2_APP,), {"include_source": False})] * 2
@@ -108,16 +105,9 @@ def test_each_function_prepares_on_its_volume_and_commits_it(monkeypatch, name, 
 
     monkeypatch.setattr(module.core, "prepare_artifact_at", fake_prepare)
     log.clear()
-    spec = {"key": "MedMO-8B-FP8", "volume": "medmo-model", "allow_patterns": None, "ignore_patterns": ("onnx/*",)}
+    spec = {"key": "bge-m3", "volume": "rag-models", "allow_patterns": None, "ignore_patterns": ("onnx/*",)}
 
-    assert getattr(module, name)(spec, True) == {"key": "MedMO-8B-FP8", "status": "prepared"}
-    assert seen["root"] == Path("/volumes/medmo-model") and seen["force"] is True and callable(seen["download"])
+    assert getattr(module, name)(spec, True) == {"key": "bge-m3", "status": "prepared"}
+    assert seen["root"] == Path("/volumes/rag-models") and seen["force"] is True and callable(seen["download"])
     assert (seen["quantize"] is module.core._requantize_medmo) is quantizes
     assert [label for label, _a, _k in log] == ["modal.Volume.from_name().commit"]
-
-
-def test_legacy_modal_retrieval_preparation_is_refused(monkeypatch):
-    module, _ = _import(monkeypatch)
-    for name in ('prepare_artifact', 'requantize_artifact'):
-        with pytest.raises(ValueError, match='retired'):
-            getattr(module, name)({'key': 'bge-m3', 'volume': 'rag-models'})

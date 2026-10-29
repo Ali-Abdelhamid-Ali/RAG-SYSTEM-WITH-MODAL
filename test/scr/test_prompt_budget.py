@@ -233,11 +233,41 @@ def test_arabic_and_english_of_the_same_token_count_get_the_same_budget_decision
         assert decide(arabic) == decide(english)
 
 
-def test_the_offline_word_estimate_is_not_used_for_any_serving_budget():
-    from pathlib import Path
-    source = Path("scr/runner/dispatcher.py").read_text()
-    assert "validate_inference_bytes" in source
-    assert "word_estimate" not in source
+def test_the_offline_word_estimate_is_not_used_for_any_serving_budget() -> None:
+    """``count_tokens`` must stay out of every serving path.
+
+    It is retained only for offline chunk sizing.  For Arabic it reports a
+    fraction of the real cost, so a serving budget built on it can overflow.
+    """
+    from scr.stores.documents.token_count import count_tokens
+
+    word_estimate = count_tokens(_ARABIC_SENTENCE)
+    conservative = CONSERVATIVE_TOKEN_COUNTER.count(_ARABIC_SENTENCE)
+    # The historical incoherence: the two estimators disagree by a large
+    # factor for Arabic, yet both used to be compared to the same ceiling.
+    assert conservative > word_estimate * 5
+
+    serving_consumers = [
+        _SOURCE_ROOT / "stores" / "library" / "retrieval_context.py",
+        _SOURCE_ROOT / "stores" / "library" / "evaluation_runtime.py",
+        _SOURCE_ROOT / "stores" / "Orchestration" / "memory_store.py",
+        # The live chat answer path.  ``stores/Orchestration/graph.py`` held
+        # this place until the legacy RAG graph was retired on 2026-10-06.
+        _SOURCE_ROOT / "integrations" / "raven_chat_service.py",
+        _SOURCE_ROOT / "integrations" / "vision_context_policy.py",
+        _SOURCE_ROOT / "integrations" / "raven_job_service.py",
+        _BUDGET_MODULE,
+    ]
+    for path in serving_consumers:
+        assert "from scr.stores.documents.token_count import" not in path.read_text(
+            encoding="utf-8"
+        ), f"{path} must not budget a served prompt with the offline word estimate"
+
+    # The module says so itself, so a future reader cannot miss it.
+    docstring = ast.get_docstring(
+        ast.parse((_SOURCE_ROOT / "stores" / "documents" / "token_count.py").read_text())
+    )
+    assert docstring is not None and "NEVER valid for a serving prompt budget" in docstring
 
 
 # ---------------------------------------------------------------------------

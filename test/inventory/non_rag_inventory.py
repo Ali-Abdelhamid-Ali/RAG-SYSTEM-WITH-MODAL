@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DB_ROOT = PROJECT_ROOT / "scr" / "DB"
 MIGRATIONS_ROOT = PROJECT_ROOT / "alembic" / "versions"
@@ -21,27 +22,6 @@ BRIDGE_ROOT = PROJECT_ROOT / "infrastructure" / "frappe_raven_chat_bridge"
 ARTIFACT_ROOT = PROJECT_ROOT / "infrastructure"
 
 CLASSIFICATION_BY_PREFIX = {
-    "scr/integrations/library_writer.py": "library_writer_composition",
-    "scr/stores/library/push_v2.py": "assistant_v2_library_push",
-    "scr/stores/library/sandbox.py": "isolated_extraction",
-    "scr/stores/library/writer_runtime.py": "library_writer_composition",
-    "scr/shared/secret_keys.py": "purpose_bound_aes_keys",
-    "scr/DB/clock.py": "database_clock",
-    "scr/stores/library/sql_v2.py": "assistant_v2_sql_ledger",
-    "scr/shared/v2_http.py": "assistant_v2_http_refusal",
-    "scr/gpu_modal/manifest.py": "model_deployment_contract",
-    "scr/shared/assistant_v2.py": "assistant_v2_identity",
-    "scr/stores/library/v2_runtime.py": "assistant_v2_library",
-    "scr/stores/library/retrieval_v2.py": "assistant_v2_library",
-    "scr/stores/library/tuple_schema.py": "assistant_v2_library",
-    "scr/stores/library/reindex_v2.py": "assistant_v2_library",
-    "scr/stores/library/qdrant_boundary.py": "assistant_v2_library",
-    "scr/stores/library/mediated_writer.py": "assistant_v2_library",
-    "scr/stores/library/indexing_v2.py": "assistant_v2_library",
-    "scr/stores/library/encrypted_text.py": "assistant_v2_library",
-    "scr/runner/": "assistant_v2_runner",
-    "scr/exchange/": "assistant_v2_exchange",
-    "scr/permits/": "assistant_v2_authority",
     "scr/DB/config.py": "database_configuration",
     "scr/DB/__init__.py": "package_marker",
     "scr/DB/database.py": "database_session",
@@ -55,7 +35,6 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/DB/validation.py": "database_validation",
     "scr/DB/diagnose.py": "database_test_support",
     "scr/gpu_modal/gateway/": "gateway_http",
-    "scr/gpu_modal/schedule/": "generation_service_hours",
     "scr/gpu_modal/shared/": "model_runtime_support",
     "scr/integrations/chat_": "canonical_chat_api",
     "scr/integrations/browser_auth/": "raven_browser_auth",
@@ -103,7 +82,6 @@ CLASSIFICATION_BY_PREFIX = {
     # its pure name table (2026-10-11, GPU pass).  Run by an operator, never
     # imported by a serving app, so they are tooling like ``tools/``.
     "scr/gpu_modal/prepare2": "operational_tooling",
-    "scr/gpu_modal/prepare_retrieval.py": "operational_tooling",
     "scr/gpu_modal/account_names.py": "operational_tooling",
     "scr/helper/__init__.py": "environment_settings",
     "scr/integrations/__init__.py": "package_marker",
@@ -137,7 +115,6 @@ CLASSIFICATION_BY_PREFIX = {
     # signal. `test_no_source_path_is_unclassified` now fails on a fall-through.
     "scr/gpu_modal/bge_m3_hybrid_inference/": "model_serving",
     "scr/gpu_modal/query_path_inference/": "model_serving",
-    "scr/gpu_modal/retrieval_server/": "model_serving",
     "scr/integrations/api_documentation.py": "api_documentation",
     "scr/integrations/library_access.py": "library_access_adapter",
     "scr/integrations/library_api.py": "library_api",
@@ -284,382 +261,523 @@ RETIRED_NATIVE_HEAD_SYMBOL_PREFIXES = (
 )
 # Explicitly mapped authored tests. Everything else remains planned or
 # structurally inapplicable; this is not a coverage approximation.
-AUTHORED_BEHAVIOR_TESTS = {'infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/transport_tls.py:bridge_tls_verify': ('test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_transport_tls.py::test_default_and_none_verify',
-                                                                                                  'test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_transport_tls.py::test_invalid_config_is_safe_and_closed',
-                                                                                                  'test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_transport_tls.py::test_spaces_apostrophe_valid_bundle'),
- 'scr/DB/alembic_ownership.py:owned_table_name': 'test/scr/DB/test_alembic_ownership.py::test_owned_table_name_rejects_erp_tables',
- 'scr/DB/config.py:DatabaseConfigurationError': 'test/scr/DB/test_config.py::test_settings_reject_invalid_driver_missing_database_and_boolean_pool_values',
- 'scr/DB/config.py:DatabaseSettings': ('test/scr/DB/test_config.py::test_connection_modes_enforce_loopback_boundary',
-                                       'test/scr/DB/test_config.py::test_settings_reject_invalid_driver_missing_database_and_boolean_pool_values'),
- 'scr/DB/config.py:DatabaseSettings.__post_init__': 'test/scr/DB/test_config.py::test_settings_reject_invalid_driver_missing_database_and_boolean_pool_values',
- 'scr/DB/config.py:DatabaseSettings.from_environment': 'test/scr/DB/test_config.py::test_from_environment_reads_only_database_keys',
- 'scr/DB/config.py:DatabaseSettings.validate': 'test/scr/DB/test_config.py::test_connection_modes_enforce_loopback_boundary',
- 'scr/DB/config.py:_database_values_from_file': 'test/scr/DB/test_config.py::test_from_environment_reads_only_database_keys',
- 'scr/DB/config.py:_environment_int': 'test/scr/DB/test_config.py::test_environment_process_values_override_file_and_reject_invalid_pool_or_mode',
- 'scr/DB/config.py:_is_loopback_host': 'test/scr/DB/test_config.py::test_connection_modes_enforce_loopback_boundary',
- 'scr/DB/config.py:_non_negative_int': 'test/scr/DB/test_config.py::test_settings_reject_invalid_driver_missing_database_and_boolean_pool_values',
- 'scr/DB/config.py:_normalized_connection_mode': 'test/scr/DB/test_config.py::test_environment_process_values_override_file_and_reject_invalid_pool_or_mode',
- 'scr/DB/config.py:_positive_int': 'test/scr/DB/test_config.py::test_settings_reject_invalid_driver_missing_database_and_boolean_pool_values',
- 'scr/DB/config.py:_validate_connection_mode': 'test/scr/DB/test_config.py::test_connection_modes_enforce_loopback_boundary',
- 'scr/DB/crud/answer_read_model.py:AnswerReadModel.require_delivered_answer': 'test/scr/DB/crud/test_answer_read_model.py::test_delivered_answer_is_verified_against_state_kind_owner_text_and_digest',
- 'scr/DB/crud/conversation_activity.py:ConversationActivityConflict': 'test/scr/DB/crud/test_conversation_activity.py::test_conversation_activity_errors_keep_the_base_classes_the_routes_map',
- 'scr/DB/crud/conversation_activity.py:ConversationActivityNotFound': 'test/scr/DB/crud/test_conversation_activity.py::test_conversation_activity_errors_keep_the_base_classes_the_routes_map',
- 'scr/DB/crud/conversation_activity.py:ConversationActivityRateLimited': 'test/scr/DB/crud/test_conversation_activity.py::test_conversation_activity_errors_keep_the_base_classes_the_routes_map',
- 'scr/DB/crud/conversation_activity.py:NativeConversationEventLedger.admit': ('test/scr/DB/crud/test_conversation_activity.py::test_the_event_ledger_keeps_the_dropped_unique_keys_rules',),
- 'scr/DB/crud/conversation_activity.py:NativeConversationEventLedger.forget': ('test/scr/DB/crud/test_conversation_activity.py::test_the_event_ledger_forgets_an_uncommitted_admission_and_evicts_oldest_first',),
- 'scr/DB/crud/memory.py:ChatMemoryRepository.add_native_approved_fact': 'test/scr/DB/crud/test_memory.py::test_native_approved_fact_replays_exactly_and_cross_owner_expiry_is_denied',
- 'scr/DB/crud/memory.py:ChatMemoryRepository.compare_and_set_native_summary': 'test/scr/DB/crud/test_memory.py::test_native_memory_fact_expiry_touch_delete_and_state_cas_are_owner_site_fenced',
- 'scr/DB/crud/memory.py:ChatMemoryRepository.delete_native_fact': 'test/scr/DB/crud/test_memory.py::test_native_memory_fact_expiry_touch_delete_and_state_cas_are_owner_site_fenced',
- 'scr/DB/crud/memory.py:ChatMemoryRepository.ensure_native_conversation_state': 'test/scr/DB/crud/test_memory.py::test_ensure_native_state_commits_default_title_without_approval',
- 'scr/DB/crud/memory.py:ChatMemoryRepository.ensure_native_conversation_state_locked': 'test/scr/DB/crud/test_memory.py::test_native_state_lock_promotes_only_neutral_state_and_rejects_conflicting_upsert',
- 'scr/DB/crud/memory.py:ChatMemoryRepository.invalidate_native_summary_if_fenced': 'test/scr/DB/crud/test_memory.py::test_native_summary_invalidation_is_owner_channel_watermark_cas_and_preserves_other_state',
- 'scr/DB/crud/memory.py:ChatMemoryRepository.list_active_native_facts': 'test/scr/DB/crud/test_memory.py::test_native_fact_cap_and_expiry_validation_preserve_existing_facts',
- 'scr/DB/crud/memory.py:ChatMemoryRepository.load_native_conversation_memory': 'test/scr/DB/crud/test_memory.py::test_native_memory_fact_expiry_touch_delete_and_state_cas_are_owner_site_fenced',
- 'scr/DB/crud/memory.py:ChatMemoryRepository.set_native_title_if_not_manual': 'test/scr/DB/crud/test_memory.py::test_native_memory_fact_expiry_touch_delete_and_state_cas_are_owner_site_fenced',
- 'scr/DB/crud/memory.py:ChatMemoryRepository.touch_facts_used_in_prompt': 'test/scr/DB/crud/test_memory.py::test_prompt_fact_touch_marks_only_the_students_own_rendered_facts',
- 'scr/DB/crud/memory.py:ChatMemoryRepository.upsert_native_conversation_state': 'test/scr/DB/crud/test_memory.py::test_native_state_lock_promotes_only_neutral_state_and_rejects_conflicting_upsert',
- 'scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository._validated_cited_labels': ('test/scr/DB/crud/test_native_answer_evidence.py::test_cited_labels_are_a_duplicate_free_subset_of_the_sent_labels',
-                                                                                                  'test/scr/DB/crud/test_native_answer_evidence.py::test_a_source_label_must_equal_its_rank_label'),
- 'scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository.list_delivered_native_library_citations': ('test/scr/DB/crud/test_native_answer_evidence.py::test_only_the_cited_candidate_is_read_back_and_the_rest_stay_for_audit',
-                                                                                                                  'test/scr/DB/crud/test_native_answer_evidence.py::test_an_answer_that_cites_nothing_displays_no_citation'),
- 'scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository.list_delivered_native_library_citations_for_reply': ('test/scr/DB/crud/test_native_answer_evidence.py::test_only_the_cited_candidate_is_read_back_and_the_rest_stay_for_audit',
-                                                                                                                            'test/scr/DB/crud/test_native_answer_evidence.py::test_an_answer_that_cites_nothing_displays_no_citation'),
- 'scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository.native_library_citation_state_for_reply': 'test/scr/DB/crud/test_native_answer_evidence.py::test_reply_citation_state_retries_only_a_selected_answer_before_delivery_receipt',
- 'scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository.record_native_library_retrieval_results': ('test/scr/DB/crud/test_native_answer_evidence.py::test_native_library_retrieval_readback_preserves_per_hit_qdrant_provenance',
-                                                                                                                  'test/scr/DB/crud/test_native_answer_evidence.py::test_native_library_cross_page_provenance_round_trips_replays_and_rejects_changed_spans',
-                                                                                                                  'test/scr/DB/crud/test_native_answer_evidence.py::test_only_the_cited_candidate_is_read_back_and_the_rest_stay_for_audit',
-                                                                                                                  'test/scr/DB/crud/test_native_answer_evidence.py::test_invalid_cited_labels_write_no_row',
-                                                                                                                  'test/scr/DB/crud/test_native_answer_evidence.py::test_cited_labels_are_required_with_no_default'),
- 'scr/DB/crud/ownership.py:ChatNotFound': 'test/scr/DB/crud/test_ownership.py::test_chat_not_found_is_still_the_permission_error_routes_map_to_404',
- 'scr/DB/crud/ownership.py:DevSessionOwner.__post_init__': 'test/scr/DB/crud/test_ownership.py::test_dev_session_owner_normalizes_only_a_sha256_digest',
- 'scr/DB/crud/raven_provenance.py:canonical_raven_provenance_key': 'test/scr/DB/crud/test_raven_provenance.py::test_provenance_key_is_order_sensitive_and_rejects_empty_identity',
- 'scr/DB/database.py:create_database_engine': 'test/scr/DB/test_database.py::test_engine_factory_builds_a_hidden_parameter_mariadb_engine_without_connecting',
- 'scr/DB/database.py:create_session_factory': 'test/scr/DB/test_database.py::test_session_factory_uses_read_committed_without_opening_a_connection',
- 'scr/DB/diagnose.py:main': 'test/scr/DB/test_diagnose.py::test_diagnostic_checks_only_select_one_then_disposes',
- 'scr/DB/external_user.py:ExternalUserNameContract': 'test/scr/DB/test_external_user.py::test_standard_external_user_contract_accepts_only_frappe_name_shape',
- 'scr/DB/external_user.py:ensure_standard_user_name_contract': 'test/scr/DB/test_external_user.py::test_standard_external_user_contract_accepts_only_frappe_name_shape',
- 'scr/DB/external_user.py:validate_external_user_name': 'test/scr/DB/test_external_user.py::test_validate_external_user_name_reads_schema_metadata_only',
- 'scr/DB/schemas/conversation_activity.py:NativeChatEventCreate': 'test/scr/DB/schemas/test_conversation_activity.py::test_native_event_accepts_only_bounded_ui_event_kinds',
- 'scr/DB/schemas/conversation_activity.py:NativeMessageFeedbackUpsert': 'test/scr/DB/schemas/test_conversation_activity.py::test_native_feedback_rejects_an_unbounded_reason_code',
- 'scr/DB/schemas/native_library.py:outside_sources_declared': ('test/scr/DB/schemas/test_native_library.py::test_outside_sources_declarations_are_stripped_from_the_start_only',),
- 'scr/DB/schemas/native_library.py:strip_outside_sources_declarations': ('test/scr/DB/schemas/test_native_library.py::test_outside_sources_declarations_are_stripped_from_the_start_only',),
- 'scr/DB/schemas/raven_provenance.py:RavenConversationRef': 'test/scr/DB/schemas/test_raven_provenance.py::test_native_reference_rejects_whitespace_and_control_identifier_forms',
- 'scr/DB/schemas/raven_provenance.py:RavenMessageRef': 'test/scr/DB/schemas/test_raven_provenance.py::test_native_reference_rejects_whitespace_and_control_identifier_forms',
- 'scr/DB/validation.py:validate_access_user_id': 'test/scr/DB/test_validation.py::test_validate_access_user_id_enforces_erp_key_limit',
- 'scr/DB/validation.py:validate_analytics_choice': 'test/scr/DB/test_validation.py::test_validation_rejects_boolean_counts_and_preserves_only_explicit_choices',
- 'scr/DB/validation.py:validate_analytics_detail': 'test/scr/DB/test_validation.py::test_memory_and_analytics_detail_limits_are_independent',
- 'scr/DB/validation.py:validate_analytics_identifier': 'test/scr/DB/test_validation.py::test_validate_analytics_identifier_distinguishes_nullable_from_required',
- 'scr/DB/validation.py:validate_bounded_identifier': 'test/scr/DB/test_validation.py::test_validate_bounded_identifier_enforces_per_field_ceiling',
- 'scr/DB/validation.py:validate_chat_title': 'test/scr/DB/test_validation.py::test_validation_rejects_boolean_counts_and_preserves_only_explicit_choices',
- 'scr/DB/validation.py:validate_dev_session_digest': 'test/scr/DB/test_validation.py::test_dev_session_digest_is_normalized_but_never_accepts_a_raw_token',
- 'scr/DB/validation.py:validate_job_failure_kind': 'test/scr/DB/test_validation.py::test_validate_job_failure_kind_keeps_null_distinct_from_empty',
- 'scr/DB/validation.py:validate_job_site': 'test/scr/DB/test_validation.py::test_validate_job_site_requires_nonempty_bounded_site',
- 'scr/DB/validation.py:validate_job_source_identifier': 'test/scr/DB/test_validation.py::test_validation_rejects_boolean_counts_and_preserves_only_explicit_choices',
- 'scr/DB/validation.py:validate_memory_fact_content': 'test/scr/DB/test_validation.py::test_memory_and_analytics_detail_limits_are_independent',
- 'scr/DB/validation.py:validate_memory_fact_kind': 'test/scr/DB/test_validation.py::test_validation_rejects_boolean_counts_and_preserves_only_explicit_choices',
- 'scr/DB/validation.py:validate_non_negative_int': 'test/scr/DB/test_validation.py::test_validation_rejects_boolean_counts_and_preserves_only_explicit_choices',
- 'scr/DB/validation.py:validate_raven_identifier': 'test/scr/DB/test_validation.py::test_validate_raven_identifier_is_the_native_reference_rule_bounded_in_characters',
- 'scr/DB/validation.py:validate_text_content': 'test/scr/DB/test_validation.py::test_text_validation_is_utf8_byte_bounded',
- 'scr/DB/validation.py:validate_uuid': 'test/scr/DB/test_validation.py::test_validate_uuid_requires_uuid_instance',
- 'scr/controllers/basecontroller.py:BadRequest': 'test/scr/controllers/test_basecontroller.py::test_domain_errors_expose_only_safe_status_and_default_code',
- 'scr/controllers/basecontroller.py:DependencyUnavailable': 'test/scr/controllers/test_basecontroller.py::test_domain_errors_expose_only_safe_status_and_default_code',
- 'scr/controllers/basecontroller.py:DomainError': 'test/scr/controllers/test_basecontroller.py::test_domain_errors_expose_only_safe_status_and_default_code',
- 'scr/controllers/basecontroller.py:Forbidden': 'test/scr/controllers/test_basecontroller.py::test_domain_errors_expose_only_safe_status_and_default_code',
- 'scr/gpu_modal/gateway/app.py:_timed_upstream_stream': ('test/scr/gpu_modal/gateway/test_app.py::test_timed_stream_logs_first_byte_and_clean_terminal_totals',
-                                                         'test/scr/gpu_modal/gateway/test_app.py::test_timed_stream_logs_error_terminal_without_stream_content_or_error_text',
-                                                         'test/scr/gpu_modal/gateway/test_app.py::test_timed_stream_logs_client_cancellation_and_releases_admission'),
- 'scr/gpu_modal/gateway/telemetry.py:StreamMeter': 'test/scr/gpu_modal/gateway/test_telemetry.py::test_stream_meter_times_content_events_only_and_keeps_the_last_usage',
- 'scr/gpu_modal/gateway/telemetry.py:StreamMeter.__init__': 'test/scr/gpu_modal/gateway/test_telemetry.py::test_stream_meter_times_content_events_only_and_keeps_the_last_usage',
- 'scr/gpu_modal/gateway/telemetry.py:StreamMeter._event': ('test/scr/gpu_modal/gateway/test_telemetry.py::test_stream_meter_times_content_events_only_and_keeps_the_last_usage',
-                                                           'test/scr/gpu_modal/gateway/test_telemetry.py::test_stream_meter_ignores_malformed_events_and_holds_a_split_event_until_its_boundary'),
- 'scr/gpu_modal/gateway/telemetry.py:StreamMeter.feed': ('test/scr/gpu_modal/gateway/test_telemetry.py::test_stream_meter_bounds_an_unterminated_event_instead_of_buffering_it',
-                                                         'test/scr/gpu_modal/gateway/test_telemetry.py::test_stream_meter_ignores_malformed_events_and_holds_a_split_event_until_its_boundary'),
- 'scr/gpu_modal/gateway/telemetry.py:StreamMeter.finish': ('test/scr/gpu_modal/gateway/test_telemetry.py::test_finish_records_usage_once_and_reports_only_transport_failures',
-                                                           'test/scr/gpu_modal/gateway/test_telemetry.py::test_finish_without_a_breaker_callback_does_not_raise_on_a_transport_failure'),
- 'scr/gpu_modal/gateway/telemetry.py:TenantLabels': 'test/scr/gpu_modal/gateway/test_telemetry.py::test_tenant_labels_are_bounded_and_reject_unsafe_identifiers',
- 'scr/gpu_modal/gateway/telemetry.py:TenantLabels.__init__': 'test/scr/gpu_modal/gateway/test_telemetry.py::test_tenant_labels_are_bounded_and_reject_unsafe_identifiers',
- 'scr/gpu_modal/gateway/telemetry.py:TenantLabels.label': ('test/scr/gpu_modal/gateway/test_telemetry.py::test_tenant_labels_are_bounded_and_reject_unsafe_identifiers',
-                                                           'test/scr/gpu_modal/gateway/test_telemetry.py::test_tenant_labels_reject_overlong_identifiers_without_spending_a_slot'),
- 'scr/gpu_modal/gateway/telemetry.py:_has_content': 'test/scr/gpu_modal/gateway/test_telemetry.py::test_stream_meter_times_content_events_only_and_keeps_the_last_usage',
- 'scr/gpu_modal/gateway/telemetry.py:record_usage': 'test/scr/gpu_modal/gateway/test_telemetry.py::test_record_usage_meters_both_kinds_or_counts_the_response_as_unmetered',
- 'scr/gpu_modal/gateway/telemetry.py:usage_counts': 'test/scr/gpu_modal/gateway/test_telemetry.py::test_usage_counts_accept_only_non_negative_integers',
- 'scr/gpu_modal/gateway/telemetry.py:usage_from_json_body': ('test/scr/gpu_modal/gateway/test_telemetry.py::test_usage_from_json_body_parses_only_json_bodies',
-                                                             'test/scr/gpu_modal/gateway/test_telemetry.py::test_usage_from_json_body_does_not_parse_an_oversized_body'),
- 'scr/integrations/model_gateway_readiness.py:ModelGatewayReadiness.state': ('test/scr/integrations/test_model_gateway_readiness.py::test_the_probe_is_a_bare_unauthenticated_get_with_no_body',
-                                                                             'test/scr/integrations/test_model_gateway_readiness.py::test_an_unreachable_gateway_is_unknown_never_an_exception'),
- 'scr/integrations/model_gateway_readiness.py:ModelGatewayWarmer.wake': ('test/scr/integrations/test_model_gateway_readiness.py::test_the_warmer_dedupes_per_conversation_singleflights_and_rate_limits',
-                                                                         'test/scr/integrations/test_model_gateway_readiness.py::test_a_wake_in_flight_absorbs_every_other_wake_and_close_cancels_it',
-                                                                         'test/scr/integrations/test_model_gateway_readiness.py::test_a_disabled_warmer_or_one_outside_a_loop_does_nothing'),
- 'scr/integrations/model_gateway_readiness.py:WakeOnOpenSettings.from_environment': 'test/scr/integrations/test_model_gateway_readiness.py::test_wake_on_open_settings_are_strict',
- 'scr/integrations/model_gateway_readiness.py:classify_readiness_response': 'test/scr/integrations/test_model_gateway_readiness.py::test_only_a_reachable_booting_upstream_counts_as_a_cold_start',
- 'scr/integrations/model_gateway_readiness.py:cold_start_budget_seconds_from_environment': 'test/scr/integrations/test_model_gateway_readiness.py::test_cold_start_settings_have_defaults_bounds_and_an_off_switch',
- 'scr/integrations/model_gateway_readiness.py:readiness_url': ('test/scr/integrations/test_model_gateway_readiness.py::test_the_readiness_url_refuses_a_credentialed_or_malformed_base',
-                                                               'test/scr/integrations/test_model_gateway_readiness.py::test_the_readiness_url_is_the_base_plus_readyz'),
- 'scr/integrations/model_telemetry.py:TraceModelRunRecorder.finish': ('test/scr/integrations/test_model_telemetry.py::test_a_finished_call_is_filed_under_its_job_with_every_traced_field',
-                                                                      'test/scr/integrations/test_model_telemetry.py::test_a_run_reaches_the_job_trace_through_the_bounded_sink'),
- 'scr/integrations/model_telemetry.py:TraceModelRunRecorder.start': ('test/scr/integrations/test_model_telemetry.py::test_capture_never_blocks_a_call_and_never_raises',),
- 'scr/integrations/model_telemetry.py:model_run_fact': ('test/scr/integrations/test_model_telemetry.py::test_unknown_usage_stays_null_and_a_failure_keeps_its_kind',),
- 'scr/integrations/raven_native_history.py:NativeRavenReadFacade.get_header': 'test/scr/integrations/test_raven_native_history.py::test_native_facade_preserves_root_parent_reference_and_newest_page_cursor',
- 'scr/integrations/raven_native_history.py:NativeRavenReadFacade.history_through_source': 'test/scr/integrations/test_raven_native_history.py::test_history_through_source_requires_current_verified_final_role_and_chronology',
- 'scr/integrations/raven_native_history.py:NativeRavenReadFacade.list_messages': ('test/scr/integrations/test_raven_native_history.py::test_native_facade_preserves_root_parent_reference_and_newest_page_cursor',
-                                                                                  'test/scr/integrations/test_raven_native_history.py::test_native_facade_rejects_cross_owner_bot_mismatch_and_bad_cursor_order'),
- 'scr/integrations/raven_native_source.py:RavenNativeJobLifecycle.revalidate_delivery_source': 'test/scr/integrations/test_raven_native_source.py::test_native_lifecycle_revalidation_rejects_a_true_edit_but_not_same_revision',
- 'scr/integrations/raven_native_source.py:RavenNativeSourceAdapter.verify_candidate': ('test/scr/integrations/test_raven_native_source.py::test_source_adapter_preserves_verified_parent_root_and_nullable_thread_title',
-                                                                                       'test/scr/integrations/test_raven_native_source.py::test_source_adapter_rejects_wrong_owner_role_or_non_plain_transcript'),
- 'scr/integrations/raven_native_source.py:deterministic_native_conversation_state_id': 'test/scr/integrations/test_raven_native_source.py::test_conversation_state_identity_is_stable_and_site_scoped',
- 'scr/integrations/raven_persistence.py:RavenPersistenceAdapter.chat_id_for_channel': 'test/scr/integrations/test_raven_persistence.py::test_chat_id_derivation_is_unchanged_and_site_bound',
- 'scr/integrations/raven_persistence.py:RavenPersistenceSettings': 'test/scr/integrations/test_raven_persistence.py::test_raven_persistence_settings_rejects_untrusted_site_or_namespace',
- 'scr/integrations/raven_persistence.py:SQLAlchemyRavenChatCrud.verify_schema': ('test/scr/integrations/test_raven_persistence.py::test_native_readiness_uses_one_mariadb_metadata_query_and_current_head',
-                                                                                 'test/scr/integrations/test_raven_persistence.py::test_native_readiness_fails_closed_for_missing_owned_column_or_stale_head',
-                                                                                 'test/scr/integrations/test_raven_persistence.py::test_readiness_checks_the_native_contract_whatever_the_flag_says',
-                                                                                 'test/scr/integrations/test_raven_persistence.py::test_native_readiness_rejects_every_head_without_the_cited_column',
-                                                                                 'test/scr/integrations/test_raven_persistence.py::test_native_readiness_requires_the_cited_column_at_the_current_head'),
- 'scr/library_errors.py:LibraryAccessDenied': ('test/scr/test_library_errors.py::test_every_leaf_is_a_library_error_and_a_runtime_error_but_not_another_leaf',
-                                               'test/scr/test_library_errors.py::test_access_denied_is_not_swallowed_by_a_not_found_or_conflict_handler'),
- 'scr/library_errors.py:LibraryConflict': 'test/scr/test_library_errors.py::test_every_leaf_is_a_library_error_and_a_runtime_error_but_not_another_leaf',
- 'scr/library_errors.py:LibraryError': 'test/scr/test_library_errors.py::test_every_leaf_is_a_library_error_and_a_runtime_error_but_not_another_leaf',
- 'scr/library_errors.py:LibraryNotFound': 'test/scr/test_library_errors.py::test_every_leaf_is_a_library_error_and_a_runtime_error_but_not_another_leaf',
- 'scr/observability.py:ObservabilitySpan.end': 'test/scr/test_observability.py::test_a_real_finished_span_reaches_a_span_processor_with_its_error_status',
- 'scr/observability.py:ObservabilitySpan.mark_error': 'test/scr/test_observability.py::test_otel_parent_is_reconstructed_without_recording_exception_text',
- 'scr/observability.py:SafeStageTimer.__exit__': ('test/scr/test_observability.py::test_stage_timer_context_manager_emits_success_terminal',
-                                                  'test/scr/test_observability.py::test_stage_timer_context_manager_emits_cancelled_terminal',
-                                                  'test/scr/test_observability.py::test_stage_timer_context_manager_records_failure_class_without_suppressing'),
- 'scr/observability.py:SafeStageTimer.begin': 'test/scr/test_observability.py::test_safe_stage_timer_emits_utc_begin_and_monotonic_terminal',
- 'scr/observability.py:SafeStageTimer.end': ('test/scr/test_observability.py::test_safe_stage_timer_emits_utc_begin_and_monotonic_terminal',
-                                             'test/scr/test_observability.py::test_stage_timer_context_manager_emits_success_terminal',
-                                             'test/scr/test_observability.py::test_stage_timer_context_manager_emits_cancelled_terminal'),
- 'scr/observability.py:SafeStageTimer.fail': 'test/scr/test_observability.py::test_stage_timer_context_manager_records_failure_class_without_suppressing',
- 'scr/observability.py:_JsonMetricFormatter.format': ('test/scr/test_observability.py::test_json_formatter_resanitizes_a_forged_metric_sentinel',
-                                                      'test/scr/test_observability.py::test_json_formatter_preserves_only_safe_deferred_sql_fields'),
- 'scr/observability.py:bind_correlation_context': 'test/scr/test_observability.py::test_context_isolated_across_parallel_tasks_and_to_thread',
- 'scr/observability.py:configure_observability_identity': 'test/scr/test_observability.py::test_safe_namespace_logging_is_idempotent_without_root_configuration',
- 'scr/observability.py:correlation_context': 'test/scr/test_observability.py::test_context_isolated_across_parallel_tasks_and_to_thread',
- 'scr/observability.py:current_correlation_context': 'test/scr/test_observability.py::test_context_isolated_across_parallel_tasks_and_to_thread',
- 'scr/observability.py:log_metric': ('test/scr/test_observability.py::test_log_metric_keeps_only_allowlisted_scalar_metadata',
-                                     'test/scr/test_observability.py::test_log_metric_redacts_untrusted_newlines_and_nested_exception',
-                                     'test/scr/test_observability.py::test_log_metric_returns_false_when_handler_raises',
-                                     'test/scr/test_observability.py::test_unattributed_sql_polling_is_debug_but_active_or_failed_sql_remains_visible'),
- 'scr/observability.py:reset_correlation_context': 'test/scr/test_observability.py::test_context_isolated_across_parallel_tasks_and_to_thread',
- 'scr/observability.py:start_observability_span': ('test/scr/test_observability.py::test_otel_parent_is_reconstructed_without_recording_exception_text',
-                                                   'test/scr/test_observability.py::test_a_real_finished_span_reaches_a_span_processor_with_its_error_status'),
- 'scr/routes/schemes/common.py:HealthResponse': 'test/scr/routes/schemes/test_common.py::test_the_shared_envelopes_require_their_fields',
- 'scr/routes/schemes/common.py:JobAcceptedResponse': 'test/scr/routes/schemes/test_common.py::test_acceptance_and_deletion_defaults_are_the_documented_states',
- 'scr/routes/schemes/common.py:LibraryDeletionResponse': 'test/scr/routes/schemes/test_common.py::test_acceptance_and_deletion_defaults_are_the_documented_states',
- 'scr/routes/schemes/data.py:PrivateFileListResponse': 'test/scr/routes/schemes/test_data.py::test_private_file_list_reads_attributes_and_defaults_to_an_empty_unknown_page',
- 'scr/routes/schemes/data.py:PrivateFileResponse': 'test/scr/routes/schemes/test_data.py::test_private_file_list_reads_attributes_and_defaults_to_an_empty_unknown_page',
- 'scr/routes/schemes/library.py:LibraryChapterCreateRequest': ('test/scr/routes/schemes/test_library.py::test_the_three_command_models_are_closed_and_the_responses_are_not',
-                                                               'test/scr/routes/schemes/test_library.py::test_chapter_create_bounds_every_field',
-                                                               'test/scr/routes/schemes/test_library.py::test_chapter_create_and_display_title_accept_their_upper_bounds'),
- 'scr/routes/schemes/library.py:LibraryDisplayTitleRequest': ('test/scr/routes/schemes/test_library.py::test_the_three_command_models_are_closed_and_the_responses_are_not',
-                                                              'test/scr/routes/schemes/test_library.py::test_chapter_create_and_display_title_accept_their_upper_bounds'),
- 'scr/routes/schemes/library.py:LibraryNodeResponse': 'test/scr/routes/schemes/test_library.py::test_node_resource_and_version_responses_parse_ids_and_leave_optionals_unset',
- 'scr/routes/schemes/library.py:LibraryResourceListResponse': 'test/scr/routes/schemes/test_library.py::test_list_and_tree_responses_default_to_independent_empty_lists',
- 'scr/routes/schemes/library.py:LibraryResourceResponse': 'test/scr/routes/schemes/test_library.py::test_node_resource_and_version_responses_parse_ids_and_leave_optionals_unset',
- 'scr/routes/schemes/library.py:LibraryTreeResponse': 'test/scr/routes/schemes/test_library.py::test_list_and_tree_responses_default_to_independent_empty_lists',
- 'scr/routes/schemes/library.py:LibraryVersionListResponse': 'test/scr/routes/schemes/test_library.py::test_list_and_tree_responses_default_to_independent_empty_lists',
- 'scr/routes/schemes/library.py:LibraryVersionPreviewChunkResponse': 'test/scr/routes/schemes/test_library.py::test_version_preview_nests_chunks_and_source_spans_and_defaults_to_untruncated',
- 'scr/routes/schemes/library.py:LibraryVersionPreviewResponse': 'test/scr/routes/schemes/test_library.py::test_version_preview_nests_chunks_and_source_spans_and_defaults_to_untruncated',
- 'scr/routes/schemes/library.py:LibraryVersionPreviewSourceSpanResponse': 'test/scr/routes/schemes/test_library.py::test_version_preview_nests_chunks_and_source_spans_and_defaults_to_untruncated',
- 'scr/routes/schemes/library.py:LibraryVersionResponse': 'test/scr/routes/schemes/test_library.py::test_node_resource_and_version_responses_parse_ids_and_leave_optionals_unset',
- 'scr/routes/schemes/library.py:LibraryWebStageRequest': ('test/scr/routes/schemes/test_library.py::test_the_three_command_models_are_closed_and_the_responses_are_not',
-                                                          'test/scr/routes/schemes/test_library.py::test_web_stage_requires_an_http_url_and_a_bounded_idempotency_key'),
- 'scr/routes/schemes/process.py:ProcessStatusResponse': 'test/scr/routes/schemes/test_process.py::test_process_status_requires_its_subject_and_leaves_error_code_unset_by_default',
- 'scr/routes/schemes/project.py:AcademicResourceResponse': 'test/scr/routes/schemes/test_project.py::test_academic_resource_response_leaves_exam_id_unset_by_default',
- 'scr/routes/schemes/project.py:PublicationRequest': 'test/scr/routes/schemes/test_project.py::test_publication_request_is_closed_and_types_the_optional_version',
- 'scr/runner/dispatcher.py:Dispatcher.run_once': 'test/end_to_end/test_a0_offline_flow.py::test_a0_offline_flow',
- 'scr/shared/service_auth.py:RedisReplayStore.verify_durable_configuration': 'test/scr/shared/test_service_auth.py::test_replay_durability_rejects_a_non_always_or_evicting_configuration',
- 'scr/shared/service_auth.py:ServiceAuthSettings.from_environment': ('test/scr/shared/test_service_auth.py::test_environment_configuration_fails_closed_except_for_explicit_development_mode',
-                                                                     'test/scr/shared/test_service_auth.py::test_all_signed_settings_entrypoints_apply_the_same_transport_and_replay_guards'),
- 'scr/shared/service_auth.py:ServiceAuthSettings.from_keyring_file': 'test/scr/shared/test_service_auth.py::test_all_signed_settings_entrypoints_apply_the_same_transport_and_replay_guards',
- 'scr/shared/service_auth.py:ServiceAuthSettings.key': 'test/scr/shared/test_service_auth.py::test_incoming_active_signature_survives_retirement_until_deadline_but_never_consumes_denied_nonces',
- 'scr/shared/service_auth.py:ServiceAuthSettings.validate': 'test/scr/shared/test_service_auth.py::test_all_signed_settings_entrypoints_apply_the_same_transport_and_replay_guards',
- 'scr/shared/service_auth.py:sign_http_request': ('test/scr/shared/test_service_auth.py::test_signed_round_trip_binds_exact_raw_path_query_body_and_claims',
-                                                  'test/scr/shared/test_service_auth.py::test_outbound_host_override_binds_effective_receiving_authority_in_isolated_mode'),
- 'scr/shared/service_auth.py:sign_service_request': 'test/scr/shared/test_service_auth.py::test_outbound_host_override_binds_effective_receiving_authority_in_isolated_mode',
- 'scr/shared/service_auth.py:verify_http_request': ('test/scr/shared/test_service_auth.py::test_signed_request_rejects_authority_query_claim_or_body_tampering',
-                                                    'test/scr/shared/test_service_auth.py::test_nonce_replay_and_replay_outage_are_distinct_fail_closed_outcomes',
-                                                    'test/scr/shared/test_service_auth.py::test_signed_request_rejects_method_path_scope_digest_or_algorithm_tampering',
-                                                    'test/scr/shared/test_service_auth.py::test_incoming_active_signature_survives_retirement_until_deadline_but_never_consumes_denied_nonces'),
- 'scr/stores/Orchestration/memory_store.py:SQLChatMemoryOrchestrator.assemble_with_metadata': 'test/scr/stores/Orchestration/test_memory_store.py::test_native_memory_load_owner_expiry_order_and_prompt_assembly',
- 'scr/stores/access/backend_client.py:StudentAccessContext': 'test/scr/stores/access/test_backend_client.py::test_student_access_context_keeps_its_role_verbatim_and_identity_is_immutable',
- 'scr/stores/access/identity_retirement.py:AdminBearerSettings.from_environment': ('test/scr/stores/access/test_identity_retirement.py::test_the_admin_bearer_is_read_only_outside_signed_mode_and_never_echoed',),
- 'scr/stores/access/identity_retirement.py:install_admin_bearer_settings': ('test/scr/stores/access/test_identity_retirement.py::test_the_admin_bearer_is_read_only_outside_signed_mode_and_never_echoed',),
- 'scr/stores/documents/extraction.py:DocumentExtractionRejected': 'test/scr/stores/documents/test_extraction.py::test_rejection_codes_are_a_closed_vocabulary_and_never_carry_a_caller_string',
- 'scr/stores/documents/extraction.py:DocumentExtractionRejected.__init__': 'test/scr/stores/documents/test_extraction.py::test_rejection_codes_are_a_closed_vocabulary_and_never_carry_a_caller_string',
- 'scr/stores/documents/extraction.py:_bounded_pdf_comparison': ('test/scr/stores/documents/test_extraction.py::test_real_child_output_timeout_and_failure_are_bounded',
-                                                                'test/scr/stores/documents/test_extraction.py::test_bounded_child_returns_exact_bytes',
-                                                                'test/scr/stores/documents/test_extraction.py::test_timeout_reaps_actual_child'),
- 'scr/stores/documents/extraction.py:_check_arabic_pdf_quality': ('test/scr/stores/documents/test_extraction.py::test_sensitive_text_compares_ordered_exact_tokens',
-                                                                  'test/scr/stores/documents/test_extraction.py::test_nonsensitive_text_does_not_require_poppler',
-                                                                  'test/scr/stores/documents/test_extraction.py::test_sensitive_page_missing_comparator_fails_explicitly',
-                                                                  'test/scr/stores/documents/test_extraction.py::test_document_deadline_and_output_budget_are_shared'),
- 'scr/stores/documents/extraction.py:_pdf_bidi_class': 'test/scr/stores/documents/test_pdf_logical_order.py::test_bidi_classes_come_from_unicode_not_a_hand_table',
- 'scr/stores/documents/extraction.py:_pdf_page_glyphs': 'test/scr/stores/documents/test_pdf_logical_order.py::test_glyph_count_is_bounded',
- 'scr/stores/documents/extraction.py:_pdf_rtl_page_text': 'test/scr/stores/documents/test_pdf_logical_order.py::test_unverifiable_order_without_numbers_keeps_the_existing_text',
- 'scr/stores/documents/extraction.py:_pdf_visual_line_to_logical': ('test/scr/stores/documents/test_pdf_logical_order.py::test_inverse_reordering_round_trips_clinical_strings',
-                                                                    'test/scr/stores/documents/test_pdf_logical_order.py::test_reordering_never_alters_a_number_on_random_lines',
-                                                                    'test/scr/stores/documents/test_pdf_logical_order.py::test_a_reordering_that_would_change_a_number_is_refused'),
- 'scr/stores/documents/extraction.py:_require_regular_bounded_file': ('test/scr/stores/documents/test_extraction.py::test_docx_archive_fence_rejects_absent_empty_and_malformed_sources_before_any_parser',
-                                                                      'test/scr/stores/documents/test_extraction.py::test_source_size_bound_is_checked_from_metadata'),
- 'scr/stores/documents/extraction.py:_validate_office_archive': 'test/scr/stores/documents/test_extraction.py::test_docx_archive_fence_rejects_absent_empty_and_malformed_sources_before_any_parser',
- 'scr/stores/documents/extraction.py:load_docx_documents': ('test/scr/stores/documents/test_docx_review.py::test_direct_number_id_preserves_inherited_nested_level_or_rejects',
-                                                            'test/scr/stores/documents/test_docx_review.py::test_external_entity_is_rejected_without_expanding_local_file',
-                                                            'test/scr/stores/documents/test_docx_review.py::test_alternate_content_cannot_concatenate_choice_and_fallback'),
- 'scr/stores/documents/extraction.py:load_pdf_documents': ('test/scr/stores/documents/test_extraction.py::test_real_shaped_pdf_fixture_rejects_recorded_parser_disagreement',
-                                                           'test/scr/stores/documents/test_pdf_logical_order.py::test_each_line_is_extracted_exactly_in_logical_order',
-                                                           'test/scr/stores/documents/test_pdf_logical_order.py::test_unverifiable_order_on_a_numeric_rtl_page_fails_closed'),
- 'scr/stores/documents/extraction.py:validate_docx_archive': ('test/scr/stores/documents/test_extraction.py::test_docx_archive_fence_rejects_absent_empty_and_malformed_sources_before_any_parser',
-                                                              'test/scr/stores/documents/test_extraction.py::test_source_size_bound_is_checked_from_metadata'),
- 'scr/stores/documents/pdf_quality_policy.py:_implementation_source_digest': ('test/scr/stores/documents/test_pdf_quality_policy.py::test_implementation_digest_binds_both_source_files_by_name_and_bytes',
-                                                                              'test/scr/stores/documents/test_pdf_quality_policy.py::test_implementation_digest_fails_closed_on_missing_empty_or_oversized_sources'),
- 'scr/stores/documents/pdf_quality_policy.py:pdf_extraction_quality_policy_evidence': ('test/scr/stores/documents/test_pdf_quality_policy.py::test_policy_fingerprint_tracks_actual_lexeme_configuration',
-                                                                                       'test/scr/stores/documents/test_pdf_quality_policy.py::test_evidence_is_deterministic_and_carries_only_digests_not_patterns'),
- 'scr/stores/documents/token_count.py:count_tokens': 'test/scr/stores/documents/test_token_count.py::test_count_tokens_uses_the_deterministic_unicode_regex_contract',
- 'scr/stores/library/audit_log.py:queue_library_audit': ('test/scr/stores/library/test_audit_log.py::test_an_audit_event_is_logged_once_and_only_after_commit',
-                                                         'test/scr/stores/library/test_audit_log.py::test_a_rolled_back_mutation_leaves_no_audit_line',
-                                                         'test/scr/stores/library/test_audit_log.py::test_the_actor_identity_never_reaches_the_event_and_bad_input_is_refused',
-                                                         'test/scr/stores/library/test_audit_log.py::test_the_production_formatter_keeps_the_audit_fields'),
- 'scr/stores/library/chunk_provenance.py:_validate_common': ('test/scr/stores/library/test_chunk_provenance.py::test_a_fingerprint_that_does_not_match_the_recorded_policy_is_refused',
-                                                             'test/scr/stores/library/test_chunk_provenance.py::test_an_unknown_algorithm_or_an_extra_top_level_field_is_refused'),
- 'scr/stores/library/chunk_provenance.py:_validate_langchain': ('test/scr/stores/library/test_chunk_provenance.py::test_langchain_policy_bounds_are_enforced',
-                                                                'test/scr/stores/library/test_chunk_provenance.py::test_langchain_provenance_pins_the_hard_cap_and_package_version',
-                                                                'test/scr/stores/library/test_chunk_provenance.py::test_a_chunk_larger_than_its_recorded_max_tokens_is_refused'),
- 'scr/stores/library/chunk_provenance.py:_validate_legacy': ('test/scr/stores/library/test_chunk_provenance.py::test_legacy_policy_bounds_are_enforced',
-                                                             'test/scr/stores/library/test_chunk_provenance.py::test_the_retired_chunkers_widest_recorded_batch_still_reads_back',
-                                                             'test/scr/stores/library/test_chunk_provenance.py::test_each_algorithm_accepts_only_its_own_boundary_reasons'),
- 'scr/stores/library/chunk_provenance.py:read_chunk_semantic_metadata': ('test/scr/stores/library/test_chunk_provenance.py::test_a_manifest_without_semantic_provenance_reads_back_its_plain_fields',
-                                                                         'test/scr/stores/library/test_chunk_provenance.py::test_plain_fields_and_half_present_provenance_are_refused',
-                                                                         'test/scr/stores/library/test_chunk_provenance.py::test_both_recorded_algorithms_are_accepted_and_returned_normalized'),
- 'scr/stores/library/contracts.py:LibraryActor.is_moderator': 'test/scr/stores/library/test_contracts.py::test_only_the_moderator_role_carries_publication_authority',
- 'scr/stores/library/contracts.py:LibraryActor.permits_course': 'test/scr/stores/library/test_contracts.py::test_course_permission_is_exact_membership_in_the_verified_grants',
- 'scr/stores/library/contracts.py:canonical_course_ref': ('test/scr/stores/library/test_contracts.py::test_course_ref_is_a_stable_opaque_digest_of_encoded_components',
-                                                          'test/scr/stores/library/test_contracts.py::test_course_ref_rejects_an_out_of_range_or_non_integer_study_level',
-                                                          'test/scr/stores/library/test_contracts.py::test_course_ref_rejects_blank_control_oversized_or_non_string_components'),
- 'scr/stores/library/contracts.py:validate_relative_original_path': ('test/scr/stores/library/test_contracts.py::test_relative_original_path_is_normalized',
-                                                                     'test/scr/stores/library/test_contracts.py::test_relative_original_path_refuses_host_paths_and_traversal'),
- 'scr/stores/library/encrypted_text.py:EncryptedTextStore.read': 'test/end_to_end/test_a0_offline_flow.py::test_a0_offline_flow',
- 'scr/stores/library/retrieval_context.py:AuthorizedLibraryRetrievalService.retrieve': ('test/scr/stores/library/test_retrieval_context.py::test_retrieve_refuses_an_invalid_rerank_query_before_any_lease',
-                                                                                        'test/scr/stores/library/test_retrieval_context.py::test_retrieve_without_a_rerank_query_reranks_the_search_query',
-                                                                                        'test/scr/stores/library/test_retrieval_context.py::test_capture_binds_the_search_query_and_the_reranker_query_separately'),
- 'scr/stores/library/retrieval_context.py:NativeLibraryContextAssembler.prepare': ('test/scr/stores/library/test_retrieval_context.py::test_prepare_builds_a_general_prompt_only_for_no_context',
-                                                                                   'test/scr/stores/library/test_retrieval_context.py::test_reranker_receives_the_bare_question_while_search_keeps_the_labelled_query',
-                                                                                   'test/scr/stores/library/test_retrieval_context.py::test_reranker_receives_the_unlabelled_anchor_for_an_explicit_follow_up',
-                                                                                   'test/scr/stores/library/test_retrieval_context.py::test_reranker_receives_the_rewrite_only_when_the_rewrite_is_used',
-                                                                                   'test/scr/stores/library/test_retrieval_context.py::test_a_clarification_reaches_neither_search_nor_the_reranker'),
- 'scr/stores/library/retrieval_context.py:apply_outside_sources_declaration': ('test/scr/stores/library/test_retrieval_context.py::test_apply_outside_sources_declaration_prefixes_once',),
- 'scr/stores/library/retrieval_context.py:build_native_rerank_query': ('test/scr/stores/library/test_retrieval_context.py::test_build_native_rerank_query_bounds_and_validation',
-                                                                       'test/scr/stores/library/test_retrieval_context.py::test_build_native_rerank_query_keeps_the_question_once_at_the_bound',
-                                                                       'test/scr/stores/library/test_retrieval_context.py::test_build_native_rerank_query_refuses_invalid_input',
-                                                                       'test/scr/stores/library/test_native_topic_switch.py::test_standalone_new_intent_is_not_outvoted_by_prior_who_question',
-                                                                       'test/scr/stores/library/test_native_topic_switch.py::test_real_referential_followup_retains_nearest_user_topic_without_assistant_claims'),
- 'scr/stores/library/retrieval_context.py:build_outside_sources_prompt': ('test/scr/stores/library/test_retrieval_context.py::test_outside_sources_prompt_carries_no_source_and_keeps_the_question_last',
-                                                                          'test/scr/stores/library/test_retrieval_context.py::test_outside_sources_prompt_trims_the_oldest_history_and_refuses_what_cannot_fit'),
- 'scr/stores/library/retrieval_context.py:outside_sources_declaration': ('test/scr/stores/library/test_retrieval_context.py::test_outside_sources_declarations_are_fixed_and_carry_no_citation_marker',),
- 'scr/stores/library/retrieval_context.py:source_grounded_prompt_contract_evidence': ('test/scr/stores/library/test_retrieval_context.py::test_prompt_contract_digest_covers_the_declarations_and_the_general_instructions',
-                                                                                      'test/scr/stores/library/test_retrieval_context.py::test_clarification_grammar_changes_policy_fingerprint'),
- 'scr/stores/library/retrieval_v2.py:RunnerRetrieval.rerank': 'test/end_to_end/test_a0_offline_flow.py::test_a0_offline_flow',
- 'scr/stores/library/retrieval_v2.py:RunnerRetrieval.search': 'test/end_to_end/test_a0_offline_flow.py::test_a0_offline_flow',
- 'scr/stores/library/search_pipeline.py:HybridLibrarySearchPipeline.search': ('test/scr/stores/library/test_search_pipeline.py::test_hybrid_search_rejects_mixed_profiles_before_provider_or_qdrant_io',
-                                                                              'test/scr/stores/library/test_search_pipeline.py::test_student_facing_search_never_requests_the_recall_sweep'),
- 'scr/stores/library/search_pipeline.py:LibrarySearchPipeline.close': ('test/scr/stores/library/test_search_pipeline.py::test_search_pipeline_closes_its_owned_provider_and_qdrant_transports',),
- 'scr/stores/library/search_pipeline.py:_safe_qdrant_read': ('test/scr/stores/library/test_search_pipeline.py::test_safe_qdrant_read_retries_only_transport_failures_inside_the_shared_deadline',
-                                                             'test/scr/stores/library/test_search_pipeline.py::test_safe_qdrant_read_does_not_retry_library_contract_errors'),
- 'scr/stores/library/search_pipeline.py:_validated_search_profile': ('test/scr/stores/library/test_search_pipeline.py::test_search_refuses_an_unknown_or_non_query_profile_before_embedding_or_qdrant_io',),
- 'scr/stores/library/search_pipeline.py:build_library_search_embedding_http_client': ('test/scr/stores/library/test_search_pipeline.py::test_search_embedding_transport_reserves_time_for_bounded_qdrant_work',),
- 'scr/stores/library/worker.py:main': 'test/scr/stores/library/test_worker.py::test_worker_entry_runs_only_provisioning_for_the_one_shot_argument',
- 'scr/stores/library/worker.py:provision_library_qdrant_from_environment': 'test/scr/stores/library/test_worker.py::test_qdrant_provisioning_step_provisions_only_and_closes',
- 'scr/trace_export.py:BoundedIngestionTraceSink': ('test/scr/test_trace_export.py::test_the_ingestion_sink_drops_when_full_and_never_raises',
-                                                   'test/scr/test_trace_export.py::test_the_ingestion_drain_thread_exports_and_stops'),
- 'scr/trace_export.py:JobTraceFactBuffer': ('test/scr/test_trace_export.py::test_the_fact_buffer_maps_safe_metric_events_to_stage_spans',
-                                            'test/scr/test_trace_export.py::test_the_fact_buffer_is_bounded_and_evicts_the_oldest_job'),
- 'scr/trace_export.py:JobTraceFactBuffer.record_model_run': ('test/scr/test_trace_export.py::test_model_runs_reach_the_record_through_the_fact_buffer_bounded_per_job',),
- 'scr/trace_export.py:build_ingestion_trace': ('test/scr/test_trace_export.py::test_an_ingestion_attempt_builds_one_tree_with_its_chunks',
-                                               'test/scr/test_trace_export.py::test_chunk_spans_are_capped_but_the_count_is_not'),
- 'scr/trace_redaction.py:_cloud_full_text_approval': ('test/scr/test_trace_redaction.py::test_any_value_other_than_the_exact_literal_refuses_startup',
-                                                      'test/scr/test_trace_redaction.py::test_full_mode_on_a_cloud_endpoint_starts_only_with_the_exact_approval_literal',
-                                                      'test/scr/test_trace_redaction.py::test_accepting_any_value_as_approval_makes_the_refusal_test_fail'),
- 'scr/trace_redaction.py:_resolve_endpoint': ('test/scr/test_trace_redaction.py::test_enabled_without_an_endpoint_uses_the_hosted_langsmith_default',
-                                              'test/scr/test_trace_redaction.py::test_langsmith_endpoint_is_the_fallback_and_must_agree_with_ours'),
- 'tools/evaluate_chunk_reranking.py:_bounded_input': 'test/tools/test_evaluate_chunk_reranking.py::test_bounded_input_reads_up_to_four_mebibytes_and_refuses_more',
- 'tools/evaluate_chunk_reranking.py:_cached_rerank': ('test/tools/test_evaluate_chunk_reranking.py::test_rerank_cache_is_fail_closed_and_marks_non_end_to_end_evidence',
-                                                      'test/tools/test_evaluate_chunk_reranking.py::test_a_cached_rerank_response_must_cover_every_document_with_a_finite_score',
-                                                      'test/tools/test_evaluate_chunk_reranking.py::test_a_valid_cached_rerank_response_is_returned_in_document_order'),
- 'tools/evaluate_chunk_reranking.py:_held_out_comparison': ('test/tools/test_evaluate_chunk_reranking.py::test_rerank_cache_is_fail_closed_and_marks_non_end_to_end_evidence',
-                                                            'test/tools/test_evaluate_chunk_reranking.py::test_a_held_out_comparison_without_regression_still_never_activates_a_policy'),
- 'tools/evaluate_chunk_reranking.py:_metrics': 'test/tools/test_evaluate_chunk_reranking.py::test_metrics_score_reciprocal_rank_and_recall_and_report_an_empty_split_as_unmeasured',
- 'tools/evaluate_chunk_reranking.py:_rows_by_split': 'test/tools/test_evaluate_chunk_reranking.py::test_rows_are_split_into_development_and_held_out_and_never_mixed',
- 'tools/evaluate_chunk_reranking.py:_write_calibration_proposal': ('test/tools/test_evaluate_chunk_reranking.py::test_calibration_proposal_separates_only_bound_development_and_never_overwrites',
-                                                                   'test/tools/test_evaluate_chunk_reranking.py::test_calibration_overlap_reports_no_cutoff_or_artifact'),
- 'tools/evaluate_chunk_reranking.py:main': ('test/tools/test_evaluate_chunk_reranking.py::test_existing_rerank_cli_validates_capture_without_replay_or_dispatch',
-                                            'test/tools/test_evaluate_chunk_reranking.py::test_calibration_cli_early_return_has_no_cache_or_dispatch',
-                                            'test/tools/test_evaluate_chunk_reranking.py::test_calibration_mode_refuses_partial_or_combined_arguments_before_reading_anything',
-                                            'test/tools/test_evaluate_chunk_reranking.py::test_calibration_capture_bindings_must_be_unique_case_id_path_pairs',
-                                            'test/tools/test_evaluate_chunk_reranking.py::test_runtime_parity_replay_reranks_on_the_bare_question_construction'),
- 'tools/evaluate_chunk_reranking.py:propose_calibration': ('test/tools/test_evaluate_chunk_reranking.py::test_calibration_proposal_refuses_unreviewed_or_validation_inputs',
-                                                           'test/tools/test_evaluate_chunk_reranking.py::test_calibration_proposal_separates_only_bound_development_and_never_overwrites',
-                                                           'test/tools/test_evaluate_chunk_reranking.py::test_calibration_proposal_rejects_unbound_capture',
-                                                           'test/tools/test_evaluate_chunk_reranking.py::test_calibration_overlap_reports_no_cutoff_or_artifact'),
- 'tools/evaluate_semantic_chunking.py:evaluation_rerank_query': ('test/tools/test_evaluate_semantic_chunking.py::test_rerank_query_modes_keep_historical_keys_and_drop_runtime_labels',),
- 'tools/evaluate_semantic_chunking.py:load_signed_retrieval_rerank_capture': ('test/tools/test_evaluate_semantic_chunking.py::test_signed_capture_binds_runtime_query_revisions_and_candidate_identity',
-                                                                              'test/tools/test_evaluate_semantic_chunking.py::test_signed_capture_v1_is_refused_as_predating_bare_question_reranking',
-                                                                              'test/tools/test_evaluate_semantic_chunking.py::test_signed_capture_v2_without_a_rerank_query_hash_is_refused',
-                                                                              'test/tools/test_evaluate_semantic_chunking.py::test_signed_capture_refuses_a_rerank_query_hash_that_does_not_match_the_runtime'),
- 'tools/production/provision_owned_replay_tls.py:main': ('test/tools/production/test_provision_owned_replay_tls.py::test_real_certificate_chain_san_and_wrong_ca_ip_refused',
-                                                         'test/tools/production/test_provision_owned_replay_tls.py::test_private_material_not_mounted_and_modes_acl_tls_settings',
-                                                         'test/tools/production/test_provision_owned_replay_tls.py::test_provisioning_refuses_overwrite_existing_secret_root'),
- 'tools/production/provision_owned_replay_tls.py:write_private': ('test/tools/production/test_provision_owned_replay_tls.py::test_private_material_not_mounted_and_modes_acl_tls_settings',),
- 'tools/setup_langgraph_memory.py:main': ('test/tools/test_setup_langgraph_memory.py::test_default_mode_only_verifies_and_never_installs',
-                                          'test/tools/test_setup_langgraph_memory.py::test_apply_installs_the_checkpointer_tables_before_verifying_them',
-                                          'test/tools/test_setup_langgraph_memory.py::test_a_failed_readiness_check_reports_nothing_and_still_disposes_the_engine',
-                                          'test/tools/test_setup_langgraph_memory.py::test_unknown_arguments_are_refused_before_any_database_work'),
- 'tools/verify_chat_schema_postflight.py:_matches_owner_trigger': 'test/tools/test_verify_chat_schema_postflight.py::test_owner_trigger_matcher_requires_every_ownership_guard',
- 'tools/verify_chat_schema_postflight.py:main': ('test/tools/test_verify_chat_schema_postflight.py::test_native_postflight_accepts_only_the_retained_metadata_contract',
-                                                 'test/tools/test_verify_chat_schema_postflight.py::test_postflight_fails_closed_for_stale_revision_and_missing_owned_column',
-                                                 'test/tools/test_verify_chat_schema_postflight.py::test_postflight_fails_closed_when_a_provenance_trigger_differs',
-                                                 'test/tools/test_verify_chat_schema_postflight.py::test_native_postflight_reads_only_the_guarded_disposable_native_head')}
-AUTHORED_MODULE_TESTS = {'infrastructure/frappe_raven_chat_bridge/setup.py': ('test/infrastructure/frappe_raven_chat_bridge/test_setup.py::test_bridge_package_metadata_declares_only_runtime_dependencies',),
- 'tools/production/build_owned_ops.py': ('test/tools/production/test_owned_lifecycle.py::test_ops_artifact_renders_versioned_unit_paths',
-                                         'test/tools/production/test_owned_lifecycle.py::test_tar_metadata_root_owned_and_no_mac_identity'),
- 'tools/production/owned_port_guard.py': ('test/tools/production/test_owned_lifecycle.py::test_guard_valid_and_only_owned_atomic_transaction',
-                                          'test/tools/production/test_owned_lifecycle.py::test_guard_rejects_semantic_drift',
-                                          'test/tools/production/test_owned_lifecycle.py::test_failed_atomic_precheck_does_not_apply'),
- 'tools/production/owned_replay_health.py': ('test/tools/production/test_owned_lifecycle.py::test_replay_health_resp_fail_closed',
-                                             'test/tools/production/test_owned_lifecycle.py::test_resp_deep_nesting_rejected'),
- 'tools/production/owned_stack.py': ('test/tools/production/test_owned_lifecycle.py::test_compose_fails_closed',
-                                     'test/tools/production/test_owned_lifecycle.py::test_guard_failure_prevents_any_compose',
-                                     'test/tools/production/test_owned_lifecycle.py::test_runtime_refuses_replaced_approved_container',
-                                     'test/tools/production/test_owned_lifecycle.py::test_stop_writers_first_replay_last_and_verify_each_group'),
- 'tools/production/render_owned_replay.py': ('test/tools/production/test_owned_lifecycle.py::test_replay_tls_acl_storage_resources',
-                                             'test/tools/production/test_owned_lifecycle.py::test_replay_rejects_unapproved_inputs'),
- 'tools/production/render_owned_stack_plan.py': ('test/tools/production/test_owned_lifecycle.py::test_plan_output_private_even_umask022',)}
+AUTHORED_BEHAVIOR_TESTS = {
+    "scr/DB/config.py:DatabaseSettings.from_environment": "test/scr/DB/test_config.py::test_from_environment_reads_only_database_keys",
+    "scr/DB/database.py:create_database_engine": "test/scr/DB/test_database.py::test_engine_factory_builds_a_hidden_parameter_mariadb_engine_without_connecting",
+    "scr/DB/database.py:create_session_factory": "test/scr/DB/test_database.py::test_session_factory_uses_read_committed_without_opening_a_connection",
+    "scr/DB/diagnose.py:main": "test/scr/DB/test_diagnose.py::test_diagnostic_checks_only_select_one_then_disposes",
+    "scr/DB/alembic_ownership.py:owned_table_name": "test/scr/DB/test_alembic_ownership.py::test_owned_table_name_rejects_erp_tables",
+    "scr/DB/external_user.py:ensure_standard_user_name_contract": "test/scr/DB/test_external_user.py::test_standard_external_user_contract_accepts_only_frappe_name_shape",
+    "scr/DB/external_user.py:validate_external_user_name": "test/scr/DB/test_external_user.py::test_validate_external_user_name_reads_schema_metadata_only",
+    "scr/DB/validation.py:validate_text_content": "test/scr/DB/test_validation.py::test_text_validation_is_utf8_byte_bounded",
+    "scr/DB/validation.py:validate_dev_session_digest": "test/scr/DB/test_validation.py::test_dev_session_digest_is_normalized_but_never_accepts_a_raw_token",
+    "scr/DB/validation.py:validate_non_negative_int": "test/scr/DB/test_validation.py::test_validation_rejects_boolean_counts_and_preserves_only_explicit_choices",
+    "scr/DB/validation.py:validate_chat_title": "test/scr/DB/test_validation.py::test_validation_rejects_boolean_counts_and_preserves_only_explicit_choices",
+    "scr/DB/validation.py:validate_memory_fact_kind": "test/scr/DB/test_validation.py::test_validation_rejects_boolean_counts_and_preserves_only_explicit_choices",
+    "scr/DB/validation.py:validate_job_source_identifier": "test/scr/DB/test_validation.py::test_validation_rejects_boolean_counts_and_preserves_only_explicit_choices",
+    "scr/DB/validation.py:validate_analytics_choice": "test/scr/DB/test_validation.py::test_validation_rejects_boolean_counts_and_preserves_only_explicit_choices",
+    "scr/DB/crud/raven_provenance.py:canonical_raven_provenance_key": "test/scr/DB/crud/test_raven_provenance.py::test_provenance_key_is_order_sensitive_and_rejects_empty_identity",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.accept_native_answer_in_transaction": "test/scr/DB/crud/test_jobs.py::test_native_acceptance_replay_is_idempotent_but_same_job_id_cannot_change_source",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.claim_next_generation": (
+        "test/scr/DB/crud/test_jobs.py::test_native_generation_and_delivery_fences_preserve_one_durable_answer",
+        "test/scr/DB/crud/test_jobs.py::test_native_channel_waits_for_confirmed_receipt_but_not_other_channels_or_terminal_failure",
+        "test/scr/DB/crud/test_jobs.py::test_native_stale_delivery_terminal_releases_a_newer_revision_of_the_same_source",
+    ),
+    "scr/DB/crud/jobs.py:RagChatJobRepository.mark_generation_started": "test/scr/DB/crud/test_jobs.py::test_native_generation_and_delivery_fences_preserve_one_durable_answer",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.persist_native_answer_if_fenced": (
+        "test/scr/DB/crud/test_jobs.py::test_native_generation_and_delivery_fences_preserve_one_durable_answer",
+        # M5.3: an ``outside_sources`` answer must open with its declaration.
+        "test/scr/DB/crud/test_jobs.py::test_an_outside_sources_answer_without_its_declaration_is_refused",
+    ),
+    "scr/DB/crud/jobs.py:RagChatJobRepository.claim_next_delivery": "test/scr/DB/crud/test_jobs.py::test_native_generation_and_delivery_fences_preserve_one_durable_answer",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.record_native_delivery_receipt": "test/scr/DB/crud/test_jobs.py::test_native_generation_and_delivery_fences_preserve_one_durable_answer",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.record_native_delivery_receipt_and_enqueue_followups": "test/scr/DB/crud/test_jobs.py::test_native_receipt_enqueues_one_title_and_coalesces_summary_for_the_matching_revision",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.accept_or_coalesce_native_summary": "test/scr/DB/crud/test_jobs.py::test_native_receipt_enqueues_one_title_and_coalesces_summary_for_the_matching_revision",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.mark_ambiguous_failure": "test/scr/DB/crud/test_jobs.py::test_native_uncertain_and_pre_dispatch_transitions_are_fenced_and_owner_scoped",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.cancel_uncertain_answer": "test/scr/DB/crud/test_jobs.py::test_native_uncertain_and_pre_dispatch_transitions_are_fenced_and_owner_scoped",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.reschedule_pre_dispatch": "test/scr/DB/crud/test_jobs.py::test_native_uncertain_and_pre_dispatch_transitions_are_fenced_and_owner_scoped",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.reschedule_known_rejection": "test/scr/DB/crud/test_jobs.py::test_native_uncertain_and_pre_dispatch_transitions_are_fenced_and_owner_scoped",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.fail_pre_dispatch_if_budget_exhausted": "test/scr/DB/crud/test_jobs.py::test_native_pre_dispatch_retry_budget_is_fenced_and_does_not_use_delivery_attempts",
+    "scr/DB/crud/jobs.py:PreDispatchRescheduleResult": "test/scr/DB/crud/test_jobs.py::test_native_pre_dispatch_retry_budget_is_fenced_and_does_not_use_delivery_attempts",
+    # ق-ل: the read model ``answering`` publishes for ``analytics`` and, through
+    # its own port, ``conversation``.
+    "scr/DB/crud/answer_read_model.py:AnswerReadModel.require_delivered_answer": "test/scr/DB/crud/test_answer_read_model.py::test_delivered_answer_is_verified_against_state_kind_owner_text_and_digest",
+    "scr/DB/crud/memory.py:ChatMemoryRepository.ensure_native_conversation_state": "test/scr/DB/crud/test_memory.py::test_ensure_native_state_commits_default_title_without_approval",
+    "scr/DB/crud/memory.py:ChatMemoryRepository.add_native_approved_fact": "test/scr/DB/crud/test_memory.py::test_native_approved_fact_replays_exactly_and_cross_owner_expiry_is_denied",
+    "scr/DB/crud/memory.py:ChatMemoryRepository.delete_native_fact": "test/scr/DB/crud/test_memory.py::test_native_memory_fact_expiry_touch_delete_and_state_cas_are_owner_site_fenced",
+    "scr/DB/crud/memory.py:ChatMemoryRepository.load_native_conversation_memory": "test/scr/DB/crud/test_memory.py::test_native_memory_fact_expiry_touch_delete_and_state_cas_are_owner_site_fenced",
+    "scr/DB/crud/memory.py:ChatMemoryRepository.set_native_title_if_not_manual": "test/scr/DB/crud/test_memory.py::test_native_memory_fact_expiry_touch_delete_and_state_cas_are_owner_site_fenced",
+    "scr/DB/crud/memory.py:ChatMemoryRepository.compare_and_set_native_summary": "test/scr/DB/crud/test_memory.py::test_native_memory_fact_expiry_touch_delete_and_state_cas_are_owner_site_fenced",
+    "scr/DB/crud/memory.py:ChatMemoryRepository.invalidate_native_summary_if_fenced": "test/scr/DB/crud/test_memory.py::test_native_summary_invalidation_is_owner_channel_watermark_cas_and_preserves_other_state",
+    "scr/DB/crud/memory.py:ChatMemoryRepository.ensure_native_conversation_state_locked": "test/scr/DB/crud/test_memory.py::test_native_state_lock_promotes_only_neutral_state_and_rejects_conflicting_upsert",
+    "scr/DB/crud/memory.py:ChatMemoryRepository.upsert_native_conversation_state": "test/scr/DB/crud/test_memory.py::test_native_state_lock_promotes_only_neutral_state_and_rejects_conflicting_upsert",
+    "scr/DB/crud/memory.py:ChatMemoryRepository.list_active_native_facts": "test/scr/DB/crud/test_memory.py::test_native_fact_cap_and_expiry_validation_preserve_existing_facts",
+    "scr/DB/crud/ownership.py:DevSessionOwner.__post_init__": "test/scr/DB/crud/test_ownership.py::test_dev_session_owner_normalizes_only_a_sha256_digest",
+    "scr/DB/crud/ownership.py:ChatNotFound": "test/scr/DB/crud/test_ownership.py::test_chat_not_found_is_still_the_permission_error_routes_map_to_404",
+    "scr/DB/crud/memory.py:ChatMemoryRepository.touch_facts_used_in_prompt": "test/scr/DB/crud/test_memory.py::test_prompt_fact_touch_marks_only_the_students_own_rendered_facts",
+    # ق-ل: event and feedback writes moved to ``conversation``.  M8.2: the
+    # event is no longer stored; the state row and the ledger rules remain.
+    "scr/DB/crud/conversation_activity.py:NativeConversationActivityRepository.record_event": (
+        "test/scr/DB/crud/test_conversation_activity.py::test_native_event_creates_the_conversation_state_row_and_stores_no_event",
+        "test/scr/DB/crud/test_conversation_activity.py::test_native_event_replay_is_deduplicated_and_reuses_the_one_state_row",
+        "test/scr/integrations/test_chat_metadata_api.py::test_metadata_route_responses_are_unchanged_by_the_conversation_writer_move",
+    ),
+    "scr/DB/crud/conversation_activity.py:NativeConversationEventLedger.admit": (
+        "test/scr/DB/crud/test_conversation_activity.py::test_the_event_ledger_keeps_the_dropped_unique_keys_rules",
+    ),
+    "scr/DB/crud/conversation_activity.py:NativeConversationEventLedger.forget": (
+        "test/scr/DB/crud/test_conversation_activity.py::test_the_event_ledger_forgets_an_uncommitted_admission_and_evicts_oldest_first",
+    ),
+    # M8.2 (2026-10-12): model calls are captured in process for the trace.
+    "scr/integrations/model_telemetry.py:TraceModelRunRecorder.start": (
+        "test/scr/integrations/test_model_telemetry.py::test_capture_never_blocks_a_call_and_never_raises",
+    ),
+    "scr/integrations/model_telemetry.py:TraceModelRunRecorder.finish": (
+        "test/scr/integrations/test_model_telemetry.py::test_a_finished_call_is_filed_under_its_job_with_every_traced_field",
+        "test/scr/integrations/test_model_telemetry.py::test_a_run_reaches_the_job_trace_through_the_bounded_sink",
+    ),
+    "scr/integrations/model_telemetry.py:model_run_fact": (
+        "test/scr/integrations/test_model_telemetry.py::test_unknown_usage_stays_null_and_a_failure_keeps_its_kind",
+    ),
+    "scr/trace_export.py:JobTraceFactBuffer.record_model_run": (
+        "test/scr/test_trace_export.py::test_model_runs_reach_the_record_through_the_fact_buffer_bounded_per_job",
+    ),
+    "scr/stores/library/audit_log.py:queue_library_audit": (
+        "test/scr/stores/library/test_audit_log.py::test_an_audit_event_is_logged_once_and_only_after_commit",
+        "test/scr/stores/library/test_audit_log.py::test_a_rolled_back_mutation_leaves_no_audit_line",
+        "test/scr/stores/library/test_audit_log.py::test_the_actor_identity_never_reaches_the_event_and_bad_input_is_refused",
+        "test/scr/stores/library/test_audit_log.py::test_the_production_formatter_keeps_the_audit_fields",
+    ),
+    "scr/stores/access/identity_retirement.py:AdminBearerSettings.from_environment": (
+        "test/scr/stores/access/test_identity_retirement.py::test_the_admin_bearer_is_read_only_outside_signed_mode_and_never_echoed",
+    ),
+    "scr/stores/access/identity_retirement.py:install_admin_bearer_settings": (
+        "test/scr/stores/access/test_identity_retirement.py::test_the_admin_bearer_is_read_only_outside_signed_mode_and_never_echoed",
+    ),
+    "scr/DB/crud/conversation_activity.py:NativeConversationActivityRepository.set_feedback": (
+        "test/scr/DB/crud/test_conversation_activity.py::test_native_feedback_writer_commits_only_a_verified_delivered_assistant_reply",
+        "test/scr/DB/crud/test_conversation_activity.py::test_feedback_is_written_only_after_the_injected_verifier_proves_a_delivered_answer",
+        "test/scr/integrations/test_chat_metadata_api.py::test_metadata_route_responses_are_unchanged_by_the_conversation_writer_move",
+    ),
+    "scr/DB/crud/conversation_activity.py:ConversationActivityConflict": "test/scr/DB/crud/test_conversation_activity.py::test_conversation_activity_errors_keep_the_base_classes_the_routes_map",
+    "scr/DB/crud/conversation_activity.py:ConversationActivityNotFound": "test/scr/DB/crud/test_conversation_activity.py::test_conversation_activity_errors_keep_the_base_classes_the_routes_map",
+    "scr/DB/crud/conversation_activity.py:ConversationActivityRateLimited": "test/scr/DB/crud/test_conversation_activity.py::test_conversation_activity_errors_keep_the_base_classes_the_routes_map",
+    # ق-ل: retrieval provenance and citations moved to ``answering``.
+    "scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository.record_native_library_retrieval_results": (
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_native_library_retrieval_readback_preserves_per_hit_qdrant_provenance",
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_native_library_cross_page_provenance_round_trips_replays_and_rejects_changed_spans",
+        # M5.8: ``cited`` marks only the labels the delivered answer cites.
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_only_the_cited_candidate_is_read_back_and_the_rest_stay_for_audit",
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_invalid_cited_labels_write_no_row",
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_cited_labels_are_required_with_no_default",
+    ),
+    "scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository._validated_cited_labels": (
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_cited_labels_are_a_duplicate_free_subset_of_the_sent_labels",
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_a_source_label_must_equal_its_rank_label",
+    ),
+    "scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository.list_delivered_native_library_citations": (
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_only_the_cited_candidate_is_read_back_and_the_rest_stay_for_audit",
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_an_answer_that_cites_nothing_displays_no_citation",
+    ),
+    "scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository.list_delivered_native_library_citations_for_reply": (
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_only_the_cited_candidate_is_read_back_and_the_rest_stay_for_audit",
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_an_answer_that_cites_nothing_displays_no_citation",
+    ),
+    # These run the real recorder body; the worker tests below stub it out.
+    "scr/integrations/raven_job_service.py:NativeRavenJobGenerationHandler._record_native_library_retrieval": (
+        "test/scr/integrations/test_raven_job_service.py::test_recording_library_retrieval_passes_the_cited_labels_to_the_repository_unchanged",
+        "test/scr/integrations/test_raven_job_service.py::test_recording_library_retrieval_requires_the_cited_labels",
+    ),
+    # M5.8: the worker chooses the cited labels it hands the recorder.
+    "scr/integrations/raven_job_service.py:NativeRavenJobGenerationHandler._generate_answer": (
+        "test/scr/integrations/test_raven_job_service.py::test_native_library_prompt_persists_only_valid_final_citations_and_records_sources",
+        "test/scr/integrations/test_raven_job_service.py::test_structured_answer_records_exactly_its_declared_citations_as_cited",
+        "test/scr/integrations/test_raven_job_service.py::test_free_text_answer_records_exactly_the_labels_it_shows_as_cited",
+        "test/scr/integrations/test_raven_job_service.py::test_structured_answer_displays_only_declared_labels_its_text_marks",
+        "test/scr/integrations/test_raven_job_service.py::test_structured_answer_declaring_citations_without_any_inline_marker_displays_none",
+        "test/scr/integrations/test_raven_job_service.py::test_structured_grouped_marker_naming_an_undeclared_label_fails_without_persisting",
+        # M5.3: zero displayed citations -> ``outside_sources`` + declaration.
+        "test/scr/integrations/test_raven_job_service.py::test_library_answer_with_no_displayed_citation_is_outside_sources_with_the_declaration",
+        "test/scr/integrations/test_raven_job_service.py::test_library_answer_citing_a_sent_source_has_no_declaration",
+        "test/scr/integrations/test_raven_job_service.py::test_unknown_only_citations_are_stripped_then_declared_outside_sources",
+        "test/scr/integrations/test_raven_job_service.py::test_structured_declared_but_unmarked_citations_are_outside_sources",
+        "test/scr/integrations/test_raven_job_service.py::test_a_model_written_declaration_is_not_repeated",
+        "test/scr/integrations/test_raven_job_service.py::test_native_library_no_context_answers_once_from_general_knowledge_under_the_declaration",
+        "test/scr/integrations/test_raven_job_service.py::test_general_knowledge_answer_never_shows_a_marker_with_no_source",
+        "test/scr/integrations/test_raven_job_service.py::test_native_library_no_context_without_a_general_prompt_fails_closed",
+        "test/scr/integrations/test_raven_job_service.py::test_unresolved_reference_clarification_stays_model_free",
+        "test/scr/integrations/test_raven_job_service.py::test_plain_chat_without_a_library_selection_is_never_declared",
+        "test/scr/integrations/test_raven_job_service.py::test_a_declared_answer_over_the_byte_limit_fails_closed",
+        # M5.3 review fixes.
+        "test/scr/integrations/test_raven_job_service.py::test_educational_image_requires_structured_and_persists_honest_evidence",
+        "test/scr/integrations/test_raven_job_service.py::test_a_general_answer_that_is_only_markers_fails_closed",
+        "test/scr/integrations/test_raven_job_service.py::test_a_model_copied_declaration_in_any_language_is_replaced_by_one_in_the_question_language",
+        "test/scr/integrations/test_raven_job_service.py::test_a_model_copied_declaration_before_a_cited_answer_is_removed",
+        "test/scr/integrations/test_raven_job_service.py::test_a_reply_that_is_only_a_copied_declaration_is_an_empty_answer",
+        "test/scr/integrations/test_raven_job_service.py::test_a_structured_clarification_with_sources_and_no_citation_is_declared_today",
+    ),
+    "scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository.native_library_citation_state_for_reply": "test/scr/DB/crud/test_native_answer_evidence.py::test_reply_citation_state_retries_only_a_selected_answer_before_delivery_receipt",
+    "scr/stores/Orchestration/memory_store.py:SQLChatMemoryOrchestrator.assemble_with_metadata": "test/scr/stores/Orchestration/test_memory_store.py::test_native_memory_load_owner_expiry_order_and_prompt_assembly",
+    "tools/verify_medmo_stream.py:_settings": (
+        "test/tools/test_verify_medmo_stream.py::test_settings_requires_explicit_gateway_credentials",
+        "test/tools/test_verify_medmo_stream.py::test_settings_uses_only_probe_values_and_bounded_client_configuration",
+    ),
+    "tools/verify_medmo_stream.py:_probe": "test/tools/test_verify_medmo_stream.py::test_probe_collects_only_graph_deltas_and_closes_the_fake_client",
+    "tools/verify_medmo_stream.py:main": (
+        "test/tools/test_verify_medmo_stream.py::test_main_requires_live_acknowledgement_and_bounds_arguments",
+        "test/tools/test_verify_medmo_stream.py::test_main_reports_only_error_classification_when_probe_fails",
+    ),
+    "scr/integrations/raven_job_contract.py:deterministic_job_id": "test/scr/integrations/test_raven_job_contract.py::test_revision_zero_preserves_legacy_identity_and_positive_revision_is_distinct",
+    "scr/integrations/raven_job_service.py:RavenJobDispatcher.run_forever": "test/scr/integrations/test_raven_job_service.py::test_run_forever_runs_only_the_generation_and_delivery_loops_and_stops_cleanly",
+    "scr/integrations/raven_persistence.py:require_native_persistence_mode": (
+        "test/scr/integrations/test_raven_persistence.py::test_the_mode_check_accepts_native_spellings_and_refuses_the_retired_mode",
+        "test/scr/integrations/test_environment_bool_parity.py::test_the_runtime_accepts_exactly_the_spellings_the_migration_gate_accepts",
+        "test/scr/integrations/test_environment_bool_parity.py::test_no_input_is_decided_differently_by_the_api_and_the_dispatcher",
+    ),
+    "scr/integrations/raven_persistence.py:RavenPersistenceAdapter.chat_id_for_channel": "test/scr/integrations/test_raven_persistence.py::test_chat_id_derivation_is_unchanged_and_site_bound",
+    "scr/integrations/raven_persistence.py:RavenPersistenceSettings": "test/scr/integrations/test_raven_persistence.py::test_raven_persistence_settings_rejects_untrusted_site_or_namespace",
+    "scr/integrations/raven_persistence.py:SQLAlchemyRavenChatCrud.verify_schema": (
+        "test/scr/integrations/test_raven_persistence.py::test_native_readiness_uses_one_mariadb_metadata_query_and_current_head",
+        "test/scr/integrations/test_raven_persistence.py::test_native_readiness_fails_closed_for_missing_owned_column_or_stale_head",
+        "test/scr/integrations/test_raven_persistence.py::test_readiness_checks_the_native_contract_whatever_the_flag_says",
+        "test/scr/integrations/test_raven_persistence.py::test_native_readiness_rejects_every_head_without_the_cited_column",
+        "test/scr/integrations/test_raven_persistence.py::test_native_readiness_requires_the_cited_column_at_the_current_head",
+    ),
+    "scr/controllers/basecontroller.py:DomainError": "test/scr/controllers/test_basecontroller.py::test_domain_errors_expose_only_safe_status_and_default_code",
+    "scr/controllers/basecontroller.py:BadRequest": "test/scr/controllers/test_basecontroller.py::test_domain_errors_expose_only_safe_status_and_default_code",
+    "scr/controllers/basecontroller.py:Forbidden": "test/scr/controllers/test_basecontroller.py::test_domain_errors_expose_only_safe_status_and_default_code",
+    "scr/controllers/basecontroller.py:DependencyUnavailable": "test/scr/controllers/test_basecontroller.py::test_domain_errors_expose_only_safe_status_and_default_code",
+    "scr/stores/access/backend_client.py:StudentAccessContext": "test/scr/stores/access/test_backend_client.py::test_student_access_context_keeps_its_role_verbatim_and_identity_is_immutable",
+    "scr/integrations/raven_native_source.py:RavenNativeSourceAdapter": "test/scr/integrations/test_raven_native_source.py",
+    "scr/integrations/raven_native_history.py:NativeRavenReadFacade": "test/scr/integrations/test_raven_native_history.py",
+    "scr/integrations/chat_resources.py:NativeChatResourceService": "test/scr/integrations/test_chat_resources.py",
+    "scr/integrations/chat_api.py:install_chat_api_routes": "test/scr/integrations/test_chat_api.py",
+    "scr/integrations/chat_memory_api.py:approve_fact": "test/scr/integrations/test_chat_memory_api.py::test_signed_native_memory_routes_commit_list_expire_and_delete_against_disposable_mariadb",
+    "scr/integrations/chat_memory_api.py:delete_fact": "test/scr/integrations/test_chat_memory_api.py::test_signed_native_memory_routes_commit_list_expire_and_delete_against_disposable_mariadb",
+    "scr/integrations/chat_metadata_api.py:record_chat_event": "test/scr/integrations/test_chat_metadata_api.py::test_signed_native_metadata_routes_commit_deduplicate_feedback_clear_and_owner_deny",
+    "scr/integrations/chat_metadata_api.py:set_chat_message_feedback": "test/scr/integrations/test_chat_metadata_api.py::test_signed_native_metadata_routes_commit_deduplicate_feedback_clear_and_owner_deny",
+    "scr/integrations/service_auth.py:require_service_request": "test/scr/integrations/test_service_auth.py",
+    "scr/shared/service_auth.py:verify_http_request": "test/scr/shared/test_service_auth.py",
+    "scr/main.py:RequestObservabilityMiddleware": "test/scr/test_main.py::test_request_observability_uses_safe_route_labels_and_a_validated_trace_id",
+    "scr/main.py:_close_lifespan_resources": "test/scr/test_main.py::test_lifespan_cleanup_attempts_every_resource_after_one_close_failure",
+    "scr/stores/documents/token_count.py:count_tokens": "test/scr/stores/documents/test_token_count.py::test_count_tokens_uses_the_deterministic_unicode_regex_contract",
+    "scr/integrations/streaming/websocket_api.py:raven_stream": "test/scr/integrations/streaming/test_websocket_api.py",
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:deliver_job_result": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py",
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/overrides.py:BridgeRavenMessage.handle_ai_message": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_overrides.py",
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/native_reader.py": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py",
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_relay.py:RavenStreamRelay": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_relay.py",
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_adapter.py:NativeBinding": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_adapter.py",
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/service_auth.py:signed_headers": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_service_auth.py",
+    "tools/verify_chat_schema_postflight.py:_matches_owner_trigger": "test/tools/test_verify_chat_schema_postflight.py::test_owner_trigger_matcher_requires_every_ownership_guard",
+    "tools/verify_chat_schema_postflight.py:main": (
+        "test/tools/test_verify_chat_schema_postflight.py::test_current_legacy_postflight_rejects_the_native_head_and_disposes_engine",
+        "test/tools/test_verify_chat_schema_postflight.py::test_postflight_fails_closed_for_stale_revision_and_missing_owned_column",
+        "test/tools/test_verify_chat_schema_postflight.py::test_postflight_fails_closed_when_a_provenance_trigger_differs",
+    ),
+}
 # Audited DB mappings added only where the named test makes an explicit
 # behavior assertion through the public constructor, validator, or repository
 # flow.  Private helpers remain pending unless their behavior is independently
 # asserted rather than merely traversed as implementation detail.
+AUTHORED_BEHAVIOR_TESTS.update({
+    "scr/DB/config.py:DatabaseConfigurationError": "test/scr/DB/test_config.py::test_settings_reject_invalid_driver_missing_database_and_boolean_pool_values",
+    "scr/DB/config.py:DatabaseSettings": (
+        "test/scr/DB/test_config.py::test_connection_modes_enforce_loopback_boundary",
+        "test/scr/DB/test_config.py::test_settings_reject_invalid_driver_missing_database_and_boolean_pool_values",
+    ),
+    "scr/DB/config.py:DatabaseSettings.__post_init__": "test/scr/DB/test_config.py::test_settings_reject_invalid_driver_missing_database_and_boolean_pool_values",
+    "scr/DB/config.py:DatabaseSettings.validate": "test/scr/DB/test_config.py::test_connection_modes_enforce_loopback_boundary",
+    "scr/DB/config.py:_database_values_from_file": "test/scr/DB/test_config.py::test_from_environment_reads_only_database_keys",
+    "scr/DB/config.py:_normalized_connection_mode": "test/scr/DB/test_config.py::test_environment_process_values_override_file_and_reject_invalid_pool_or_mode",
+    "scr/DB/config.py:_validate_connection_mode": "test/scr/DB/test_config.py::test_connection_modes_enforce_loopback_boundary",
+    "scr/DB/config.py:_is_loopback_host": "test/scr/DB/test_config.py::test_connection_modes_enforce_loopback_boundary",
+    "scr/DB/config.py:_environment_int": "test/scr/DB/test_config.py::test_environment_process_values_override_file_and_reject_invalid_pool_or_mode",
+    "scr/DB/config.py:_positive_int": "test/scr/DB/test_config.py::test_settings_reject_invalid_driver_missing_database_and_boolean_pool_values",
+    "scr/DB/config.py:_non_negative_int": "test/scr/DB/test_config.py::test_settings_reject_invalid_driver_missing_database_and_boolean_pool_values",
+    "scr/DB/external_user.py:ExternalUserNameContract": "test/scr/DB/test_external_user.py::test_standard_external_user_contract_accepts_only_frappe_name_shape",
+    "scr/DB/validation.py:validate_memory_fact_content": "test/scr/DB/test_validation.py::test_memory_and_analytics_detail_limits_are_independent",
+    "scr/DB/validation.py:validate_analytics_detail": "test/scr/DB/test_validation.py::test_memory_and_analytics_detail_limits_are_independent",
+    "scr/DB/schemas/conversation_activity.py:NativeChatEventCreate": "test/scr/DB/schemas/test_conversation_activity.py::test_native_event_accepts_only_bounded_ui_event_kinds",
+    "scr/DB/schemas/conversation_activity.py:NativeMessageFeedbackUpsert": "test/scr/DB/schemas/test_conversation_activity.py::test_native_feedback_rejects_an_unbounded_reason_code",
+    "scr/DB/schemas/raven_provenance.py:RavenConversationRef": "test/scr/DB/schemas/test_raven_provenance.py::test_native_reference_rejects_whitespace_and_control_identifier_forms",
+    "scr/DB/schemas/raven_provenance.py:RavenMessageRef": "test/scr/DB/schemas/test_raven_provenance.py::test_native_reference_rejects_whitespace_and_control_identifier_forms",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.job_key_for": "test/scr/DB/crud/test_jobs.py::test_native_thread_title_intent_keeps_actual_first_source_and_revision",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.accept_native_thread_title_intent": "test/scr/DB/crud/test_jobs.py::test_native_thread_title_intent_keeps_actual_first_source_and_revision",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.fail_pre_dispatch": "test/scr/DB/crud/test_jobs.py::test_native_channel_waits_for_confirmed_receipt_but_not_other_channels_or_terminal_failure",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.fail_delivery_terminal": "test/scr/DB/crud/test_jobs.py::test_native_stale_delivery_terminal_releases_a_newer_revision_of_the_same_source",
+})
 
 
+AUTHORED_BEHAVIOR_TESTS.update({
+    "scr/observability.py:log_metric": (
+        "test/scr/test_observability.py::test_log_metric_keeps_only_allowlisted_scalar_metadata",
+        "test/scr/test_observability.py::test_log_metric_redacts_untrusted_newlines_and_nested_exception",
+        "test/scr/test_observability.py::test_log_metric_returns_false_when_handler_raises",
+        "test/scr/test_observability.py::test_unattributed_sql_polling_is_debug_but_active_or_failed_sql_remains_visible",
+    ),
+    "scr/observability.py:SafeStageTimer.begin": "test/scr/test_observability.py::test_safe_stage_timer_emits_utc_begin_and_monotonic_terminal",
+    "scr/observability.py:SafeStageTimer.end": (
+        "test/scr/test_observability.py::test_safe_stage_timer_emits_utc_begin_and_monotonic_terminal",
+        "test/scr/test_observability.py::test_stage_timer_context_manager_emits_success_terminal",
+        "test/scr/test_observability.py::test_stage_timer_context_manager_emits_cancelled_terminal",
+    ),
+    "scr/observability.py:SafeStageTimer.__exit__": (
+        "test/scr/test_observability.py::test_stage_timer_context_manager_emits_success_terminal",
+        "test/scr/test_observability.py::test_stage_timer_context_manager_emits_cancelled_terminal",
+        "test/scr/test_observability.py::test_stage_timer_context_manager_records_failure_class_without_suppressing",
+    ),
+    "scr/gpu_modal/gateway/app.py:_timed_upstream_stream": (
+        "test/scr/gpu_modal/gateway/test_app.py::test_timed_stream_logs_first_byte_and_clean_terminal_totals",
+        "test/scr/gpu_modal/gateway/test_app.py::test_timed_stream_logs_error_terminal_without_stream_content_or_error_text",
+        "test/scr/gpu_modal/gateway/test_app.py::test_timed_stream_logs_client_cancellation_and_releases_admission",
+    ),
+})
 
 # Monitoring mappings name only concrete assertion-backed behavior. They do
 # not claim exporter deployment, external collector delivery, or SQL tracing.
+AUTHORED_BEHAVIOR_TESTS.update({
+    "scr/observability.py:bind_correlation_context": "test/scr/test_observability.py::test_context_isolated_across_parallel_tasks_and_to_thread",
+    "scr/observability.py:reset_correlation_context": "test/scr/test_observability.py::test_context_isolated_across_parallel_tasks_and_to_thread",
+    "scr/observability.py:current_correlation_context": "test/scr/test_observability.py::test_context_isolated_across_parallel_tasks_and_to_thread",
+    "scr/observability.py:correlation_context": "test/scr/test_observability.py::test_context_isolated_across_parallel_tasks_and_to_thread",
+    "scr/observability.py:ObservabilitySpan.mark_error": "test/scr/test_observability.py::test_otel_parent_is_reconstructed_without_recording_exception_text",
+    "scr/observability.py:ObservabilitySpan.end": "test/scr/test_observability.py::test_a_real_finished_span_reaches_a_span_processor_with_its_error_status",
+    "scr/observability.py:start_observability_span": (
+        "test/scr/test_observability.py::test_otel_parent_is_reconstructed_without_recording_exception_text",
+        "test/scr/test_observability.py::test_a_real_finished_span_reaches_a_span_processor_with_its_error_status",
+    ),
+    "scr/observability.py:outbound_trace_headers": "test/scr/integrations/test_raven_chat_service.py::test_signed_gateway_request_adds_active_traceparent_only_after_service_headers",
+    "scr/observability.py:_JsonMetricFormatter.format": (
+        "test/scr/test_observability.py::test_json_formatter_resanitizes_a_forged_metric_sentinel",
+        "test/scr/test_observability.py::test_json_formatter_preserves_only_safe_deferred_sql_fields",
+    ),
+    "scr/observability.py:configure_observability_identity": "test/scr/test_observability.py::test_safe_namespace_logging_is_idempotent_without_root_configuration",
+    "scr/observability.py:SafeStageTimer.fail": "test/scr/test_observability.py::test_stage_timer_context_manager_records_failure_class_without_suppressing",
+    "scr/integrations/raven_chat_service.py:MedMoHttpChatClient._gateway_request": (
+        "test/scr/integrations/test_raven_chat_service.py::test_signed_gateway_request_uses_one_exact_utf8_json_body",
+        "test/scr/integrations/test_raven_chat_service.py::test_signed_gateway_request_adds_active_traceparent_only_after_service_headers",
+    ),
+    "scr/main.py:_safe_request_id": "test/scr/test_main.py::test_request_observability_uses_safe_route_labels_and_a_validated_trace_id",
+    "scr/main.py:RequestObservabilityMiddleware": (
+        "test/scr/test_main.py::test_request_observability_uses_safe_route_labels_and_a_validated_trace_id",
+        "test/scr/test_main.py::test_pure_asgi_middleware_finishes_streaming_response_without_cross_task_context_error",
+        "test/scr/test_main.py::test_observability_span_failures_never_override_a_valid_response",
+    ),
+    "scr/main.py:RequestObservabilityMiddleware.__call__": (
+        "test/scr/test_main.py::test_request_observability_uses_safe_route_labels_and_a_validated_trace_id",
+        "test/scr/test_main.py::test_pure_asgi_middleware_records_send_failure_without_raw_exception",
+        "test/scr/test_main.py::test_observability_span_failures_never_override_a_valid_response",
+    ),
+})
 
 # Auth and stream mappings below name only assertions that exercise the
 # concrete boundary behaviour.  Redis store recovery remains explicitly
 # opt-in; the publisher tests here cover only disabled and failure isolation.
+AUTHORED_BEHAVIOR_TESTS.update({
+    "scr/shared/service_auth.py:ServiceAuthSettings.from_environment": (
+        "test/scr/shared/test_service_auth.py::test_environment_configuration_fails_closed_except_for_explicit_development_mode",
+        "test/scr/shared/test_service_auth.py::test_all_signed_settings_entrypoints_apply_the_same_transport_and_replay_guards",
+    ),
+    "scr/shared/service_auth.py:ServiceAuthSettings.from_keyring_file": "test/scr/shared/test_service_auth.py::test_all_signed_settings_entrypoints_apply_the_same_transport_and_replay_guards",
+    "scr/shared/service_auth.py:ServiceAuthSettings.validate": "test/scr/shared/test_service_auth.py::test_all_signed_settings_entrypoints_apply_the_same_transport_and_replay_guards",
+    "scr/shared/service_auth.py:ServiceAuthSettings.key": "test/scr/shared/test_service_auth.py::test_incoming_active_signature_survives_retirement_until_deadline_but_never_consumes_denied_nonces",
+    "scr/shared/service_auth.py:RedisReplayStore.verify_durable_configuration": "test/scr/shared/test_service_auth.py::test_replay_durability_rejects_a_non_always_or_evicting_configuration",
+    "scr/shared/service_auth.py:sign_http_request": (
+        "test/scr/shared/test_service_auth.py::test_signed_round_trip_binds_exact_raw_path_query_body_and_claims",
+        "test/scr/shared/test_service_auth.py::test_outbound_host_override_binds_effective_receiving_authority_in_isolated_mode",
+    ),
+    "scr/shared/service_auth.py:sign_service_request": "test/scr/shared/test_service_auth.py::test_outbound_host_override_binds_effective_receiving_authority_in_isolated_mode",
+    "scr/shared/service_auth.py:verify_http_request": (
+        "test/scr/shared/test_service_auth.py::test_signed_request_rejects_authority_query_claim_or_body_tampering",
+        "test/scr/shared/test_service_auth.py::test_nonce_replay_and_replay_outage_are_distinct_fail_closed_outcomes",
+        "test/scr/shared/test_service_auth.py::test_signed_request_rejects_method_path_scope_digest_or_algorithm_tampering",
+        "test/scr/shared/test_service_auth.py::test_incoming_active_signature_survives_retirement_until_deadline_but_never_consumes_denied_nonces",
+    ),
+    "scr/integrations/streaming/event_store.py:RavenStreamPublisher.enabled": "test/scr/integrations/streaming/test_event_store.py::test_preview_publisher_is_an_explicit_noop_when_disabled_and_propagates_store_failure",
+    "scr/integrations/streaming/event_store.py:RavenStreamPublisher.publish": "test/scr/integrations/streaming/test_event_store.py::test_preview_publisher_is_an_explicit_noop_when_disabled_and_propagates_store_failure",
+    "scr/integrations/streaming/websocket_api.py:raven_stream": (
+        "test/scr/integrations/streaming/test_websocket_api.py::test_stream_rejects_missing_wrong_purpose_and_replayed_signed_handshakes",
+        "test/scr/integrations/streaming/test_websocket_api.py::test_pending_subscription_receives_a_later_snapshot_and_unsubscribe_stops_its_pump",
+        "test/scr/integrations/streaming/test_websocket_api.py::test_unsubscribe_during_an_inflight_snapshot_never_restores_or_delivers_the_subscription",
+        "test/scr/integrations/streaming/test_websocket_api.py::test_resubscribe_same_job_fences_an_inflight_old_cursor_poll",
+        "test/scr/integrations/streaming/test_websocket_api.py::test_initial_resume_replay_finishes_before_the_pump_observes_its_cursor",
+        "test/scr/integrations/streaming/test_websocket_api.py::test_stream_store_decode_failure_closes_the_relay_without_leaking_its_pump",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:deliver_job_result": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_unsigned_callback_with_missing_form_fields_reaches_safe_validation",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_callback_stale_revision_or_digest_is_denied_before_any_reply_write",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_callback_wrong_thread_owner_or_bot_is_denied_before_any_reply_write",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_callback_rejects_an_unexpected_deterministic_reply_id_before_source_or_reply_work",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_callback_success_returns_the_confirmed_receipt_and_emits_only_safe_timing_metadata",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:_require_callback_request": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_callback_authentication_uses_only_the_service_request_verifier",
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:_locked_current_callback_source": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_locked_callback_source_requires_the_current_revision_and_exact_question_digest",
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:_send_once_as_student_bot": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_deterministic_reply_duplicate_accepts_exact_normalized_text_and_rejects_changed_data",
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:_assert_same_reply": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_deterministic_reply_duplicate_accepts_exact_normalized_text_and_rejects_changed_data",
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:_enqueue_handoff": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_enqueue_handoff_defers_the_current_revision_until_after_the_raven_transaction",
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:call_chat_service": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_handoff_acceptance_marks_only_the_matching_revision_after_a_deterministic_202_receipt",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_handoff_failures_are_retryable_without_accepting_or_delivering",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_stale_handoff_worker_cannot_overwrite_a_newer_source_revision",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:_session_owner_for_thread": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_foreign_thread_metadata_actions_never_call_the_canonical_api",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_owner_derived_feedback_uses_canonical_locator_and_metadata_scope",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:_canonical_chat_json": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_owner_derived_feedback_uses_canonical_locator_and_metadata_scope",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_history_uses_an_owner_derived_canonical_cursor_request_and_rejects_an_excessive_limit",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:get_chat_history": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_foreign_thread_metadata_actions_never_call_the_canonical_api",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_history_uses_an_owner_derived_canonical_cursor_request_and_rejects_an_excessive_limit",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:set_message_feedback": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_foreign_thread_metadata_actions_never_call_the_canonical_api",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_owner_derived_feedback_uses_canonical_locator_and_metadata_scope",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:record_chat_event": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_foreign_thread_metadata_actions_never_call_the_canonical_api",
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:approve_memory_fact": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_foreign_thread_metadata_actions_never_call_the_canonical_api",
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:handoff_status": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_foreign_thread_metadata_actions_never_call_the_canonical_api",
+})
 
 # Replace former file-presence shorthand with the exact asserted callable
 # where a narrow test exists.  Broader classes deliberately remain pending.
+for _file_only_mapping in (
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/native_reader.py",
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/overrides.py:BridgeRavenMessage.handle_ai_message",
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/service_auth.py:signed_headers",
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_adapter.py:NativeBinding",
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_relay.py:RavenStreamRelay",
+    "scr/integrations/chat_api.py:install_chat_api_routes",
+    "scr/integrations/chat_resources.py:NativeChatResourceService",
+    "scr/integrations/raven_native_history.py:NativeRavenReadFacade",
+    "scr/integrations/raven_native_source.py:RavenNativeSourceAdapter",
+    "scr/integrations/service_auth.py:require_service_request",
+    "scr/main.py:RequestObservabilityMiddleware",
+):
+    AUTHORED_BEHAVIOR_TESTS.pop(_file_only_mapping, None)
 
+AUTHORED_BEHAVIOR_TESTS.update({
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/native_reader.py:_payload": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_native_reader_payload_preserves_verified_source_revision",
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/overrides.py:BridgeRavenMessage.handle_ai_message": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_overrides.py::test_initial_direct_message_handoff_uses_first_source_revision",
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/service_auth.py:signed_headers": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_service_auth.py::test_signed_outbound_uses_exact_unicode_bytes_and_hides_replay_url",
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_adapter.py:_session_student": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_adapter.py::test_relay_registration_requires_a_current_enabled_student",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_adapter.py::test_relay_registration_rejects_logged_out_disabled_or_role_revoked_session",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_relay.py:RavenStreamRelay._connection_headers": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_relay.py::test_relay_uses_fresh_header_provider_and_limits_authorization_ttl",
+    "scr/integrations/chat_api.py:install_chat_api_routes": (
+        "test/scr/integrations/test_chat_api.py::test_signed_canonical_header_route_uses_metadata_scope_and_never_uses_a_cookie",
+        "test/scr/integrations/test_chat_api.py::test_signed_title_and_history_route_composition_preserves_page_cursor",
+    ),
+    "scr/integrations/chat_resources.py:NativeChatResourceService.get_header": "test/scr/integrations/test_chat_resources.py::test_native_resource_service_forwards_only_verified_access_and_bound_cursor",
+    "scr/integrations/chat_resources.py:NativeChatResourceService.list_messages": (
+        "test/scr/integrations/test_chat_resources.py::test_native_history_cursor_round_trip_is_bound_to_owner_site_and_channel",
+        "test/scr/integrations/test_chat_resources.py::test_native_resource_service_rejects_local_or_wrong_site_before_reader_call",
+        "test/scr/integrations/test_chat_resources.py::test_native_resource_service_forwards_only_verified_access_and_bound_cursor",
+        "test/scr/integrations/test_chat_resources.py::test_native_resource_service_rejects_tampered_cursor_before_reader_call",
+    ),
+    "scr/integrations/chat_resources.py:NativeChatResourceService.rename": "test/scr/integrations/test_chat_resources.py::test_native_resource_service_forwards_only_verified_access_and_bound_cursor",
+    "scr/integrations/raven_native_history.py:NativeRavenReadFacade.get_header": "test/scr/integrations/test_raven_native_history.py::test_native_facade_preserves_root_parent_reference_and_newest_page_cursor",
+    "scr/integrations/raven_native_history.py:NativeRavenReadFacade.list_messages": (
+        "test/scr/integrations/test_raven_native_history.py::test_native_facade_preserves_root_parent_reference_and_newest_page_cursor",
+        "test/scr/integrations/test_raven_native_history.py::test_native_facade_rejects_cross_owner_bot_mismatch_and_bad_cursor_order",
+    ),
+    "scr/integrations/raven_native_history.py:NativeRavenReadFacade.history_through_source": "test/scr/integrations/test_raven_native_history.py::test_history_through_source_requires_current_verified_final_role_and_chronology",
+    "scr/integrations/raven_native_source.py:RavenNativeSourceAdapter.verify_candidate": (
+        "test/scr/integrations/test_raven_native_source.py::test_source_adapter_preserves_verified_parent_root_and_nullable_thread_title",
+        "test/scr/integrations/test_raven_native_source.py::test_source_adapter_rejects_wrong_owner_role_or_non_plain_transcript",
+    ),
+    "scr/integrations/raven_native_source.py:RavenNativeJobLifecycle.revalidate_delivery_source": "test/scr/integrations/test_raven_native_source.py::test_native_lifecycle_revalidation_rejects_a_true_edit_but_not_same_revision",
+    "scr/integrations/raven_native_source.py:deterministic_native_conversation_state_id": "test/scr/integrations/test_raven_native_source.py::test_conversation_state_identity_is_stable_and_site_scoped",
+    "scr/integrations/service_auth.py:require_service_request": (
+        "test/scr/integrations/test_service_auth.py::test_adapter_verifies_exact_raw_target_before_framework_decodes_it",
+        "test/scr/integrations/test_service_auth.py::test_adapter_rejects_duplicate_sensitive_headers_before_signature_work",
+        "test/scr/integrations/test_service_auth.py::test_adapter_maps_replay_outage_to_safe_503",
+    ),
+    "tools/verify_chat_schema_postflight.py:main": (
+        "test/tools/test_verify_chat_schema_postflight.py::test_native_postflight_accepts_only_the_retained_metadata_contract",
+        "test/tools/test_verify_chat_schema_postflight.py::test_postflight_fails_closed_for_stale_revision_and_missing_owned_column",
+        "test/tools/test_verify_chat_schema_postflight.py::test_postflight_fails_closed_when_a_provenance_trigger_differs",
+        "test/tools/test_verify_chat_schema_postflight.py::test_native_postflight_reads_only_the_guarded_disposable_native_head",
+    ),
+})
 
-
+AUTHORED_BEHAVIOR_TESTS.update({
+    "scr/DB/validation.py:validate_uuid": "test/scr/DB/test_validation.py::test_validate_uuid_requires_uuid_instance",
+    "scr/DB/validation.py:validate_job_site": "test/scr/DB/test_validation.py::test_validate_job_site_requires_nonempty_bounded_site",
+    "scr/DB/validation.py:validate_job_failure_kind": "test/scr/DB/test_validation.py::test_validate_job_failure_kind_keeps_null_distinct_from_empty",
+    "scr/DB/validation.py:validate_access_user_id": "test/scr/DB/test_validation.py::test_validate_access_user_id_enforces_erp_key_limit",
+    "scr/DB/validation.py:validate_analytics_identifier": "test/scr/DB/test_validation.py::test_validate_analytics_identifier_distinguishes_nullable_from_required",
+    "scr/DB/validation.py:validate_bounded_identifier": "test/scr/DB/test_validation.py::test_validate_bounded_identifier_enforces_per_field_ceiling",
+    # ``MAX_RAVEN_IDENTIFIER_LENGTH`` is a module constant, not an inventoried
+    # symbol (``_iter_symbols`` records classes and functions only), so it has
+    # no key here; the same test pins it to 255.
+    "scr/DB/validation.py:validate_raven_identifier": "test/scr/DB/test_validation.py::test_validate_raven_identifier_is_the_native_reference_rule_bounded_in_characters",
+})
 
 # The identity boundary: one whitelisted bridge method replaces every direct
 # read of the university's schema, plus the owner-only signature variant it
 # needs and the hook that produces a retirement confirmation.
+AUTHORED_BEHAVIOR_TESTS.update({
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/native_reader.py:library_identity": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_dotted_path_is_exactly_what_the_client_pins_at_startup",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_authenticates_owner_only_and_never_claims_a_channel",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_response_matches_the_client_contract_and_echoes_the_owner",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_denies_an_unknown_or_disabled_user_with_no_partial_body",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_refuses_a_list_that_exceeds_the_bound_the_client_declares",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_keeps_every_identity_out_of_logs_metrics_and_errors",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/native_reader.py:_bounded_values": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_refuses_a_list_that_exceeds_the_bound_the_client_declares",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/native_reader.py:_submitted_enrollment": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_returns_a_whole_body_when_the_bench_has_no_enrolment",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_refuses_an_ambiguous_student_record_rather_than_picking_one",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/native_reader.py:_identity": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_echo_rejects_a_whitespace_variant_instead_of_normalizing_it",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/native_reader.py:_user_is_enabled": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_denies_an_unknown_or_disabled_user_with_no_partial_body",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/service_auth.py:verify_frappe_request": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_service_auth.py::test_owner_only_verification_requires_the_owner_claim_and_refuses_a_channel_claim",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_service_auth.py::test_channel_requiring_verification_is_unchanged_for_the_six_reader_methods",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_service_auth.py::test_owner_only_signature_still_covers_the_body_digest_and_the_request_target",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/identity_retirement.py:confirm_user_retirement": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_identity_retirement.py::test_user_deletion_queues_exactly_one_confirmation_and_only_after_the_commit",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_identity_retirement.py::test_user_deletion_is_off_without_explicit_configuration_and_can_never_raise",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/identity_retirement.py:post_retirement_confirmation": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_identity_retirement.py::test_retirement_confirmation_posts_an_admin_signed_retired_state_only",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_identity_retirement.py::test_retirement_confirmation_fails_closed_without_an_admin_keyring",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/identity_retirement.py:confirmation_reference": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_identity_retirement.py::test_confirmation_reference_satisfies_the_api_contract_and_is_not_derived_from_the_identity",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/identity_retirement.py:retirement_confirmation_enabled": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_identity_retirement.py::test_user_deletion_is_off_without_explicit_configuration_and_can_never_raise",
+    ),
+})
 
 # The live library HTTP surface, classified on 2026-10-06 (see the
 # ``RAG_ONLY_PATH_PARTS`` note): the mount and the scheme contracts have
 # mirror tests authored for them; the route handlers' own tests are at their
 # mirror paths but not yet mapped symbol by symbol.
+AUTHORED_BEHAVIOR_TESTS.update({
+    "scr/routes/__init__.py:register_rag_routes": "test/scr/routes/test___init__.py::test_register_rag_routes_mounts_exactly_the_four_routers_once_under_v1",
+    "scr/routes/schemes/data.py:PrivateFileResponse": "test/scr/routes/schemes/test_data.py::test_private_file_list_reads_attributes_and_defaults_to_an_empty_unknown_page",
+    "scr/routes/schemes/data.py:PrivateFileListResponse": "test/scr/routes/schemes/test_data.py::test_private_file_list_reads_attributes_and_defaults_to_an_empty_unknown_page",
+    "scr/routes/schemes/process.py:ProcessStatusResponse": "test/scr/routes/schemes/test_process.py::test_process_status_requires_its_subject_and_leaves_error_code_unset_by_default",
+    "scr/routes/schemes/project.py:PublicationRequest": "test/scr/routes/schemes/test_project.py::test_publication_request_is_closed_and_types_the_optional_version",
+    "scr/routes/schemes/project.py:AcademicResourceResponse": "test/scr/routes/schemes/test_project.py::test_academic_resource_response_leaves_exam_id_unset_by_default",
+    "scr/routes/schemes/common.py:JobAcceptedResponse": "test/scr/routes/schemes/test_common.py::test_acceptance_and_deletion_defaults_are_the_documented_states",
+    "scr/routes/schemes/common.py:LibraryDeletionResponse": "test/scr/routes/schemes/test_common.py::test_acceptance_and_deletion_defaults_are_the_documented_states",
+    "scr/routes/schemes/common.py:HealthResponse": "test/scr/routes/schemes/test_common.py::test_the_shared_envelopes_require_their_fields",
+})
 
 # The eleven ``missing_required_mirror`` files, resolved on 2026-10-06 (last-fixes
 # pass).  Where an existing feature test already covered the module it was moved
@@ -668,6 +786,177 @@ AUTHORED_MODULE_TESTS = {'infrastructure/frappe_raven_chat_bridge/setup.py': ('t
 # out of ``test_evaluate_semantic_chunking.py``); otherwise a behaviour test was
 # written at the mirror path.  Only symbols a named test actually asserts are
 # mapped; the rest of ``extraction.py`` stays pending.
+AUTHORED_BEHAVIOR_TESTS.update({
+    "scr/gpu_modal/gateway/telemetry.py:TenantLabels": "test/scr/gpu_modal/gateway/test_telemetry.py::test_tenant_labels_are_bounded_and_reject_unsafe_identifiers",
+    "scr/gpu_modal/gateway/telemetry.py:TenantLabels.__init__": "test/scr/gpu_modal/gateway/test_telemetry.py::test_tenant_labels_are_bounded_and_reject_unsafe_identifiers",
+    "scr/gpu_modal/gateway/telemetry.py:TenantLabels.label": (
+        "test/scr/gpu_modal/gateway/test_telemetry.py::test_tenant_labels_are_bounded_and_reject_unsafe_identifiers",
+        "test/scr/gpu_modal/gateway/test_telemetry.py::test_tenant_labels_reject_overlong_identifiers_without_spending_a_slot",
+    ),
+    "scr/gpu_modal/gateway/telemetry.py:usage_counts": "test/scr/gpu_modal/gateway/test_telemetry.py::test_usage_counts_accept_only_non_negative_integers",
+    "scr/gpu_modal/gateway/telemetry.py:record_usage": "test/scr/gpu_modal/gateway/test_telemetry.py::test_record_usage_meters_both_kinds_or_counts_the_response_as_unmetered",
+    "scr/gpu_modal/gateway/telemetry.py:usage_from_json_body": (
+        "test/scr/gpu_modal/gateway/test_telemetry.py::test_usage_from_json_body_parses_only_json_bodies",
+        "test/scr/gpu_modal/gateway/test_telemetry.py::test_usage_from_json_body_does_not_parse_an_oversized_body",
+    ),
+    "scr/gpu_modal/gateway/telemetry.py:_has_content": "test/scr/gpu_modal/gateway/test_telemetry.py::test_stream_meter_times_content_events_only_and_keeps_the_last_usage",
+    "scr/gpu_modal/gateway/telemetry.py:StreamMeter": "test/scr/gpu_modal/gateway/test_telemetry.py::test_stream_meter_times_content_events_only_and_keeps_the_last_usage",
+    "scr/gpu_modal/gateway/telemetry.py:StreamMeter.__init__": "test/scr/gpu_modal/gateway/test_telemetry.py::test_stream_meter_times_content_events_only_and_keeps_the_last_usage",
+    "scr/gpu_modal/gateway/telemetry.py:StreamMeter.feed": (
+        "test/scr/gpu_modal/gateway/test_telemetry.py::test_stream_meter_bounds_an_unterminated_event_instead_of_buffering_it",
+        "test/scr/gpu_modal/gateway/test_telemetry.py::test_stream_meter_ignores_malformed_events_and_holds_a_split_event_until_its_boundary",
+    ),
+    "scr/gpu_modal/gateway/telemetry.py:StreamMeter._event": (
+        "test/scr/gpu_modal/gateway/test_telemetry.py::test_stream_meter_times_content_events_only_and_keeps_the_last_usage",
+        "test/scr/gpu_modal/gateway/test_telemetry.py::test_stream_meter_ignores_malformed_events_and_holds_a_split_event_until_its_boundary",
+    ),
+    "scr/gpu_modal/gateway/telemetry.py:StreamMeter.finish": (
+        "test/scr/gpu_modal/gateway/test_telemetry.py::test_finish_records_usage_once_and_reports_only_transport_failures",
+        "test/scr/gpu_modal/gateway/test_telemetry.py::test_finish_without_a_breaker_callback_does_not_raise_on_a_transport_failure",
+    ),
+    "scr/library_errors.py:LibraryError": "test/scr/test_library_errors.py::test_every_leaf_is_a_library_error_and_a_runtime_error_but_not_another_leaf",
+    "scr/library_errors.py:LibraryAccessDenied": (
+        "test/scr/test_library_errors.py::test_every_leaf_is_a_library_error_and_a_runtime_error_but_not_another_leaf",
+        "test/scr/test_library_errors.py::test_access_denied_is_not_swallowed_by_a_not_found_or_conflict_handler",
+    ),
+    "scr/library_errors.py:LibraryConflict": "test/scr/test_library_errors.py::test_every_leaf_is_a_library_error_and_a_runtime_error_but_not_another_leaf",
+    "scr/library_errors.py:LibraryNotFound": "test/scr/test_library_errors.py::test_every_leaf_is_a_library_error_and_a_runtime_error_but_not_another_leaf",
+    "scr/routes/schemes/library.py:LibraryNodeResponse": "test/scr/routes/schemes/test_library.py::test_node_resource_and_version_responses_parse_ids_and_leave_optionals_unset",
+    "scr/routes/schemes/library.py:LibraryTreeResponse": "test/scr/routes/schemes/test_library.py::test_list_and_tree_responses_default_to_independent_empty_lists",
+    "scr/routes/schemes/library.py:LibraryChapterCreateRequest": (
+        "test/scr/routes/schemes/test_library.py::test_the_three_command_models_are_closed_and_the_responses_are_not",
+        "test/scr/routes/schemes/test_library.py::test_chapter_create_bounds_every_field",
+        "test/scr/routes/schemes/test_library.py::test_chapter_create_and_display_title_accept_their_upper_bounds",
+    ),
+    "scr/routes/schemes/library.py:LibraryDisplayTitleRequest": (
+        "test/scr/routes/schemes/test_library.py::test_the_three_command_models_are_closed_and_the_responses_are_not",
+        "test/scr/routes/schemes/test_library.py::test_chapter_create_and_display_title_accept_their_upper_bounds",
+    ),
+    "scr/routes/schemes/library.py:LibraryResourceResponse": "test/scr/routes/schemes/test_library.py::test_node_resource_and_version_responses_parse_ids_and_leave_optionals_unset",
+    "scr/routes/schemes/library.py:LibraryResourceListResponse": "test/scr/routes/schemes/test_library.py::test_list_and_tree_responses_default_to_independent_empty_lists",
+    "scr/routes/schemes/library.py:LibraryVersionResponse": "test/scr/routes/schemes/test_library.py::test_node_resource_and_version_responses_parse_ids_and_leave_optionals_unset",
+    "scr/routes/schemes/library.py:LibraryVersionListResponse": "test/scr/routes/schemes/test_library.py::test_list_and_tree_responses_default_to_independent_empty_lists",
+    "scr/routes/schemes/library.py:LibraryVersionPreviewSourceSpanResponse": "test/scr/routes/schemes/test_library.py::test_version_preview_nests_chunks_and_source_spans_and_defaults_to_untruncated",
+    "scr/routes/schemes/library.py:LibraryVersionPreviewChunkResponse": "test/scr/routes/schemes/test_library.py::test_version_preview_nests_chunks_and_source_spans_and_defaults_to_untruncated",
+    "scr/routes/schemes/library.py:LibraryVersionPreviewResponse": "test/scr/routes/schemes/test_library.py::test_version_preview_nests_chunks_and_source_spans_and_defaults_to_untruncated",
+    "scr/routes/schemes/library.py:LibraryWebStageRequest": (
+        "test/scr/routes/schemes/test_library.py::test_the_three_command_models_are_closed_and_the_responses_are_not",
+        "test/scr/routes/schemes/test_library.py::test_web_stage_requires_an_http_url_and_a_bounded_idempotency_key",
+    ),
+    "scr/stores/documents/extraction.py:DocumentExtractionRejected": "test/scr/stores/documents/test_extraction.py::test_rejection_codes_are_a_closed_vocabulary_and_never_carry_a_caller_string",
+    "scr/stores/documents/extraction.py:DocumentExtractionRejected.__init__": "test/scr/stores/documents/test_extraction.py::test_rejection_codes_are_a_closed_vocabulary_and_never_carry_a_caller_string",
+    "scr/stores/documents/extraction.py:_require_regular_bounded_file": (
+        "test/scr/stores/documents/test_extraction.py::test_docx_archive_fence_rejects_absent_empty_and_malformed_sources_before_any_parser",
+        "test/scr/stores/documents/test_extraction.py::test_source_size_bound_is_checked_from_metadata",
+    ),
+    "scr/stores/documents/extraction.py:_validate_office_archive": "test/scr/stores/documents/test_extraction.py::test_docx_archive_fence_rejects_absent_empty_and_malformed_sources_before_any_parser",
+    "scr/stores/documents/extraction.py:validate_docx_archive": (
+        "test/scr/stores/documents/test_extraction.py::test_docx_archive_fence_rejects_absent_empty_and_malformed_sources_before_any_parser",
+        "test/scr/stores/documents/test_extraction.py::test_source_size_bound_is_checked_from_metadata",
+    ),
+    "scr/stores/documents/extraction.py:_check_arabic_pdf_quality": (
+        "test/scr/stores/documents/test_extraction.py::test_sensitive_text_compares_ordered_exact_tokens",
+        "test/scr/stores/documents/test_extraction.py::test_nonsensitive_text_does_not_require_poppler",
+        "test/scr/stores/documents/test_extraction.py::test_sensitive_page_missing_comparator_fails_explicitly",
+        "test/scr/stores/documents/test_extraction.py::test_document_deadline_and_output_budget_are_shared",
+    ),
+    "scr/stores/documents/extraction.py:_bounded_pdf_comparison": (
+        "test/scr/stores/documents/test_extraction.py::test_real_child_output_timeout_and_failure_are_bounded",
+        "test/scr/stores/documents/test_extraction.py::test_bounded_child_returns_exact_bytes",
+        "test/scr/stores/documents/test_extraction.py::test_timeout_reaps_actual_child",
+    ),
+    "scr/stores/documents/extraction.py:load_pdf_documents": (
+        "test/scr/stores/documents/test_extraction.py::test_real_shaped_pdf_fixture_rejects_recorded_parser_disagreement",
+        "test/scr/stores/documents/test_pdf_logical_order.py::test_each_line_is_extracted_exactly_in_logical_order",
+        "test/scr/stores/documents/test_pdf_logical_order.py::test_unverifiable_order_on_a_numeric_rtl_page_fails_closed",
+    ),
+    "scr/stores/documents/extraction.py:_pdf_visual_line_to_logical": (
+        "test/scr/stores/documents/test_pdf_logical_order.py::test_inverse_reordering_round_trips_clinical_strings",
+        "test/scr/stores/documents/test_pdf_logical_order.py::test_reordering_never_alters_a_number_on_random_lines",
+        "test/scr/stores/documents/test_pdf_logical_order.py::test_a_reordering_that_would_change_a_number_is_refused",
+    ),
+    "scr/stores/documents/extraction.py:_pdf_rtl_page_text": "test/scr/stores/documents/test_pdf_logical_order.py::test_unverifiable_order_without_numbers_keeps_the_existing_text",
+    "scr/stores/documents/extraction.py:_pdf_page_glyphs": "test/scr/stores/documents/test_pdf_logical_order.py::test_glyph_count_is_bounded",
+    "scr/stores/documents/extraction.py:_pdf_bidi_class": "test/scr/stores/documents/test_pdf_logical_order.py::test_bidi_classes_come_from_unicode_not_a_hand_table",
+    "scr/stores/documents/extraction.py:load_docx_documents": (
+        "test/scr/stores/documents/test_docx_review.py::test_direct_number_id_preserves_inherited_nested_level_or_rejects",
+        "test/scr/stores/documents/test_docx_review.py::test_external_entity_is_rejected_without_expanding_local_file",
+        "test/scr/stores/documents/test_docx_review.py::test_alternate_content_cannot_concatenate_choice_and_fallback",
+    ),
+    "scr/stores/documents/pdf_quality_policy.py:_implementation_source_digest": (
+        "test/scr/stores/documents/test_pdf_quality_policy.py::test_implementation_digest_binds_both_source_files_by_name_and_bytes",
+        "test/scr/stores/documents/test_pdf_quality_policy.py::test_implementation_digest_fails_closed_on_missing_empty_or_oversized_sources",
+    ),
+    "scr/stores/documents/pdf_quality_policy.py:pdf_extraction_quality_policy_evidence": (
+        "test/scr/stores/documents/test_pdf_quality_policy.py::test_policy_fingerprint_tracks_actual_lexeme_configuration",
+        "test/scr/stores/documents/test_pdf_quality_policy.py::test_evidence_is_deterministic_and_carries_only_digests_not_patterns",
+    ),
+    "scr/stores/library/chunk_provenance.py:read_chunk_semantic_metadata": (
+        "test/scr/stores/library/test_chunk_provenance.py::test_a_manifest_without_semantic_provenance_reads_back_its_plain_fields",
+        "test/scr/stores/library/test_chunk_provenance.py::test_plain_fields_and_half_present_provenance_are_refused",
+        "test/scr/stores/library/test_chunk_provenance.py::test_both_recorded_algorithms_are_accepted_and_returned_normalized",
+    ),
+    "scr/stores/library/chunk_provenance.py:_validate_common": (
+        "test/scr/stores/library/test_chunk_provenance.py::test_a_fingerprint_that_does_not_match_the_recorded_policy_is_refused",
+        "test/scr/stores/library/test_chunk_provenance.py::test_an_unknown_algorithm_or_an_extra_top_level_field_is_refused",
+    ),
+    "scr/stores/library/chunk_provenance.py:_validate_legacy": (
+        "test/scr/stores/library/test_chunk_provenance.py::test_legacy_policy_bounds_are_enforced",
+        "test/scr/stores/library/test_chunk_provenance.py::test_the_retired_chunkers_widest_recorded_batch_still_reads_back",
+        "test/scr/stores/library/test_chunk_provenance.py::test_each_algorithm_accepts_only_its_own_boundary_reasons",
+    ),
+    "scr/stores/library/chunk_provenance.py:_validate_langchain": (
+        "test/scr/stores/library/test_chunk_provenance.py::test_langchain_policy_bounds_are_enforced",
+        "test/scr/stores/library/test_chunk_provenance.py::test_langchain_provenance_pins_the_hard_cap_and_package_version",
+        "test/scr/stores/library/test_chunk_provenance.py::test_a_chunk_larger_than_its_recorded_max_tokens_is_refused",
+    ),
+    "scr/stores/library/contracts.py:LibraryActor.is_moderator": "test/scr/stores/library/test_contracts.py::test_only_the_moderator_role_carries_publication_authority",
+    "scr/stores/library/contracts.py:LibraryActor.permits_course": "test/scr/stores/library/test_contracts.py::test_course_permission_is_exact_membership_in_the_verified_grants",
+    "scr/stores/library/contracts.py:canonical_course_ref": (
+        "test/scr/stores/library/test_contracts.py::test_course_ref_is_a_stable_opaque_digest_of_encoded_components",
+        "test/scr/stores/library/test_contracts.py::test_course_ref_rejects_an_out_of_range_or_non_integer_study_level",
+        "test/scr/stores/library/test_contracts.py::test_course_ref_rejects_blank_control_oversized_or_non_string_components",
+    ),
+    "scr/stores/library/contracts.py:validate_relative_original_path": (
+        "test/scr/stores/library/test_contracts.py::test_relative_original_path_is_normalized",
+        "test/scr/stores/library/test_contracts.py::test_relative_original_path_refuses_host_paths_and_traversal",
+    ),
+    "tools/evaluate_chunk_reranking.py:_metrics": "test/tools/test_evaluate_chunk_reranking.py::test_metrics_score_reciprocal_rank_and_recall_and_report_an_empty_split_as_unmeasured",
+    "tools/evaluate_chunk_reranking.py:_rows_by_split": "test/tools/test_evaluate_chunk_reranking.py::test_rows_are_split_into_development_and_held_out_and_never_mixed",
+    "tools/evaluate_chunk_reranking.py:_held_out_comparison": (
+        "test/tools/test_evaluate_chunk_reranking.py::test_rerank_cache_is_fail_closed_and_marks_non_end_to_end_evidence",
+        "test/tools/test_evaluate_chunk_reranking.py::test_a_held_out_comparison_without_regression_still_never_activates_a_policy",
+    ),
+    "tools/evaluate_chunk_reranking.py:_cached_rerank": (
+        "test/tools/test_evaluate_chunk_reranking.py::test_rerank_cache_is_fail_closed_and_marks_non_end_to_end_evidence",
+        "test/tools/test_evaluate_chunk_reranking.py::test_a_cached_rerank_response_must_cover_every_document_with_a_finite_score",
+        "test/tools/test_evaluate_chunk_reranking.py::test_a_valid_cached_rerank_response_is_returned_in_document_order",
+    ),
+    "tools/evaluate_chunk_reranking.py:_bounded_input": "test/tools/test_evaluate_chunk_reranking.py::test_bounded_input_reads_up_to_four_mebibytes_and_refuses_more",
+    "tools/evaluate_chunk_reranking.py:propose_calibration": (
+        "test/tools/test_evaluate_chunk_reranking.py::test_calibration_proposal_refuses_unreviewed_or_validation_inputs",
+        "test/tools/test_evaluate_chunk_reranking.py::test_calibration_proposal_separates_only_bound_development_and_never_overwrites",
+        "test/tools/test_evaluate_chunk_reranking.py::test_calibration_proposal_rejects_unbound_capture",
+        "test/tools/test_evaluate_chunk_reranking.py::test_calibration_overlap_reports_no_cutoff_or_artifact",
+    ),
+    "tools/evaluate_chunk_reranking.py:_write_calibration_proposal": (
+        "test/tools/test_evaluate_chunk_reranking.py::test_calibration_proposal_separates_only_bound_development_and_never_overwrites",
+        "test/tools/test_evaluate_chunk_reranking.py::test_calibration_overlap_reports_no_cutoff_or_artifact",
+    ),
+    "tools/evaluate_chunk_reranking.py:main": (
+        "test/tools/test_evaluate_chunk_reranking.py::test_existing_rerank_cli_validates_capture_without_replay_or_dispatch",
+        "test/tools/test_evaluate_chunk_reranking.py::test_calibration_cli_early_return_has_no_cache_or_dispatch",
+        "test/tools/test_evaluate_chunk_reranking.py::test_calibration_mode_refuses_partial_or_combined_arguments_before_reading_anything",
+        "test/tools/test_evaluate_chunk_reranking.py::test_calibration_capture_bindings_must_be_unique_case_id_path_pairs",
+        "test/tools/test_evaluate_chunk_reranking.py::test_runtime_parity_replay_reranks_on_the_bare_question_construction",
+    ),
+    "tools/setup_langgraph_memory.py:main": (
+        "test/tools/test_setup_langgraph_memory.py::test_default_mode_only_verifies_and_never_installs",
+        "test/tools/test_setup_langgraph_memory.py::test_apply_installs_the_checkpointer_tables_before_verifying_them",
+        "test/tools/test_setup_langgraph_memory.py::test_a_failed_readiness_check_reports_nothing_and_still_disposes_the_engine",
+        "test/tools/test_setup_langgraph_memory.py::test_unknown_arguments_are_refused_before_any_database_work",
+    ),
+})
 
 # The Raven chat composition root (2026-10-06).  The standalone-app tests moved
 # with ``create_raven_chat_app`` to the new module's 1:1 mirror
@@ -677,6 +966,21 @@ AUTHORED_MODULE_TESTS = {'infrastructure/frappe_raven_chat_bridge/setup.py': ('t
 # installer, the training-pair provider and the conversation-state adapter are
 # exercised end to end (``test/api_flow``, ``test/end_to_end``) but no unit
 # test names them, so they stay pending rather than being claimed.
+AUTHORED_BEHAVIOR_TESTS.update({
+    "scr/integrations/raven_chat_app.py:create_raven_chat_app": (
+        "test/scr/integrations/test_raven_chat_app.py::test_the_standalone_app_mounts_the_identity_retirement_route",
+        "test/scr/integrations/test_raven_chat_app.py::test_the_standalone_openapi_leaves_no_operation_without_a_security_block",
+        "test/scr/integrations/test_raven_chat_app.py::test_the_standalone_app_enforcement_is_unchanged_by_the_documented_schema",
+        "test/scr/integrations/test_environment_bool_parity.py::test_an_explicit_false_refuses_the_standalone_app_before_it_builds_anything",
+    ),
+    "scr/integrations/raven_chat_app.py:_standalone_signed_middleware_intercepts": (
+        "test/scr/integrations/test_raven_chat_app.py::test_the_standalone_openapi_names_the_signed_scheme_on_every_enforced_route",
+    ),
+    "scr/integrations/raven_chat_app.py:initialize_raven_chat_service": (
+        "test/scr/integrations/test_environment_bool_parity.py::test_no_input_is_decided_differently_by_the_api_and_the_dispatcher",
+        "test/scr/integrations/test_environment_bool_parity.py::test_an_unset_flag_is_native_at_every_site",
+    ),
+})
 
 # Query-time library search, split out of ``pipeline.py`` into
 # ``search_pipeline.py`` (the ``retrieval`` slice) by the library/retrieval pass
@@ -686,18 +990,765 @@ AUTHORED_MODULE_TESTS = {'infrastructure/frappe_raven_chat_bridge/setup.py': ('t
 # ``test_search_returns_the_pre_split_rankings_for_fixed_queries``.
 # First-question fixes (2026-10-11): readiness/wake, failure notice, summary
 # threshold, auxiliary pricing and the one-shot Qdrant provisioning step.
+AUTHORED_BEHAVIOR_TESTS.update({
+    "scr/integrations/model_gateway_readiness.py:classify_readiness_response": "test/scr/integrations/test_model_gateway_readiness.py::test_only_a_reachable_booting_upstream_counts_as_a_cold_start",
+    "scr/integrations/model_gateway_readiness.py:readiness_url": (
+        "test/scr/integrations/test_model_gateway_readiness.py::test_the_readiness_url_refuses_a_credentialed_or_malformed_base",
+        "test/scr/integrations/test_model_gateway_readiness.py::test_the_readiness_url_is_the_base_plus_readyz",
+    ),
+    "scr/integrations/model_gateway_readiness.py:ModelGatewayReadiness.state": (
+        "test/scr/integrations/test_model_gateway_readiness.py::test_the_probe_is_a_bare_unauthenticated_get_with_no_body",
+        "test/scr/integrations/test_model_gateway_readiness.py::test_an_unreachable_gateway_is_unknown_never_an_exception",
+    ),
+    "scr/integrations/model_gateway_readiness.py:ModelGatewayWarmer.wake": (
+        "test/scr/integrations/test_model_gateway_readiness.py::test_the_warmer_dedupes_per_conversation_singleflights_and_rate_limits",
+        "test/scr/integrations/test_model_gateway_readiness.py::test_a_wake_in_flight_absorbs_every_other_wake_and_close_cancels_it",
+        "test/scr/integrations/test_model_gateway_readiness.py::test_a_disabled_warmer_or_one_outside_a_loop_does_nothing",
+    ),
+    "scr/integrations/model_gateway_readiness.py:cold_start_budget_seconds_from_environment": "test/scr/integrations/test_model_gateway_readiness.py::test_cold_start_settings_have_defaults_bounds_and_an_off_switch",
+    "scr/integrations/model_gateway_readiness.py:WakeOnOpenSettings.from_environment": "test/scr/integrations/test_model_gateway_readiness.py::test_wake_on_open_settings_are_strict",
+    "scr/integrations/raven_job_service.py:native_summary_compaction_needed": "test/scr/integrations/test_raven_job_service.py::test_a_summary_is_due_only_when_the_prompt_budget_or_the_history_page_requires_it",
+    "scr/integrations/raven_job_service.py:RavenJobDispatcher._defer_for_cold_model": (
+        "test/scr/integrations/test_raven_job_service.py::test_a_cold_model_reschedules_the_answer_without_counting_a_rejection_and_announces_once",
+        "test/scr/integrations/test_raven_job_service.py::test_the_cold_wait_has_a_hard_bound_after_which_the_answer_proceeds",
+        "test/scr/integrations/test_raven_job_service.py::test_a_deferred_claim_holds_no_owner_slot_and_never_reaches_the_handler",
+    ),
+    "scr/integrations/raven_job_service.py:RavenJobDispatcher._run_claimed_failure_notice": (
+        "test/scr/integrations/test_raven_job_service.py::test_every_terminal_failure_delivers_the_closed_arabic_notice_through_the_signed_callback",
+        "test/scr/integrations/test_raven_job_service.py::test_a_terminal_bridge_refusal_abandons_the_notice_and_a_transient_one_retries",
+    ),
+    "scr/integrations/raven_job_contract.py:failure_notice_text": "test/scr/integrations/test_raven_job_contract.py::test_the_failure_notice_is_a_closed_deterministic_arabic_vocabulary",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.claim_next_failure_notice": "test/scr/DB/crud/test_jobs.py::test_failure_notice_claims_only_recent_noticeable_failures_and_is_fenced",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.abandon_failure_notice": "test/scr/DB/crud/test_jobs.py::test_an_abandoned_failure_notice_is_never_claimed_again",
+    # M13 F4: the operator's way out of a stuck ``uncertain`` answer.
+    "scr/DB/crud/jobs.py:RagChatJobRepository.list_uncertain_answers": "test/scr/DB/crud/test_jobs.py::test_an_operator_resolves_only_a_stale_uncertain_answer_and_the_thread_moves_with_a_notice",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.resolve_uncertain_answer_by_operator": (
+        "test/scr/DB/crud/test_jobs.py::test_an_operator_resolves_only_a_stale_uncertain_answer_and_the_thread_moves_with_a_notice",
+        "test/scr/DB/crud/test_jobs.py::test_an_uncertain_answer_with_intact_durable_text_is_released_for_delivery",
+        "test/scr/DB/crud/test_jobs.py::test_an_uncertain_answer_with_a_broken_digest_is_failed_not_delivered",
+        "test/scr/DB/crud/test_jobs.py::test_an_operator_resolves_a_quarantined_expired_generation_and_the_old_fence_is_dead",
+        "test/scr/DB/crud/test_jobs.py::test_a_resolved_answer_with_a_bound_reply_owes_no_notice",
+    ),
+    "scr/DB/crud/jobs.py:UncertainAnswerJob": "test/scr/DB/crud/test_jobs.py::test_an_operator_resolves_only_a_stale_uncertain_answer_and_the_thread_moves_with_a_notice",
+    "scr/DB/crud/jobs.py:UncertainResolution": "test/scr/DB/crud/test_jobs.py::test_an_operator_resolves_only_a_stale_uncertain_answer_and_the_thread_moves_with_a_notice",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.skip_native_summary_if_fenced": "test/scr/DB/crud/test_jobs.py::test_a_summary_with_nothing_to_compact_completes_without_writing_state",
+    "scr/integrations/raven_chat_service.py:_require_completion_ledger_category": "test/scr/integrations/test_raven_chat_service.py::test_a_completion_category_must_match_its_model_run_kind",
+    "scr/stores/library/worker.py:provision_library_qdrant_from_environment": "test/scr/stores/library/test_worker.py::test_qdrant_provisioning_step_provisions_only_and_closes",
+    "scr/stores/library/worker.py:main": "test/scr/stores/library/test_worker.py::test_worker_entry_runs_only_provisioning_for_the_one_shot_argument",
+    "scr/integrations/raven_chat_app.py:install_model_wake_on_open": "test/scr/integrations/test_raven_chat_app.py::test_wake_on_open_is_installed_by_the_composition_root_and_can_be_switched_off",
+    "scr/integrations/chat_metadata_api.py:_notify_conversation_opened": "test/scr/integrations/test_chat_metadata_api.py::test_a_committed_open_hands_only_identifiers_to_the_wake_hook_and_never_fails_the_route",
+})
 
 
+AUTHORED_BEHAVIOR_TESTS.update({
+    "scr/stores/library/search_pipeline.py:LibrarySearchPipeline.search": (
+        "test/scr/stores/library/test_search_pipeline.py::test_search_embeds_once_and_uses_only_leased_scope_filters",
+        "test/scr/stores/library/test_search_pipeline.py::test_search_fails_at_the_total_deadline_before_another_version_query",
+        "test/scr/stores/library/test_search_pipeline.py::test_search_does_not_start_a_qdrant_read_when_the_shared_deadline_expires_before_dispatch",
+        "test/scr/stores/library/test_search_pipeline.py::test_dense_search_rejects_hybrid_candidates_before_embedding_or_qdrant_io",
+        "test/scr/stores/library/test_search_pipeline.py::test_search_refuses_when_any_returned_point_came_from_another_model",
+        "test/scr/stores/library/test_search_pipeline.py::test_search_returns_the_pre_split_rankings_for_fixed_queries",
+    ),
+    "scr/stores/library/search_pipeline.py:LibrarySearchPipeline.search_with_query_vector": (
+        "test/scr/stores/library/test_search_pipeline.py::test_search_execution_exposes_only_the_ephemeral_dense_vector_for_immediate_post_processing",
+        "test/scr/stores/library/test_search_pipeline.py::test_search_reports_how_many_returned_points_still_need_a_reindex",
+        "test/scr/stores/library/test_search_pipeline.py::test_a_query_over_what_the_library_wrote_returns_exactly_what_the_read_port_returns",
+    ),
+    "scr/stores/library/search_pipeline.py:LibrarySearchPipeline.close": (
+        "test/scr/stores/library/test_search_pipeline.py::test_search_pipeline_closes_its_owned_provider_and_qdrant_transports",
+    ),
+    "scr/stores/library/search_pipeline.py:HybridLibrarySearchPipeline.search": (
+        "test/scr/stores/library/test_search_pipeline.py::test_hybrid_search_rejects_mixed_profiles_before_provider_or_qdrant_io",
+        "test/scr/stores/library/test_search_pipeline.py::test_student_facing_search_never_requests_the_recall_sweep",
+    ),
+    "scr/stores/library/search_pipeline.py:HybridLibrarySearchPipeline.search_with_query_vectors": (
+        "test/scr/stores/library/test_search_pipeline.py::test_hybrid_search_batches_authorized_versions_by_scope_then_globally_fuses_raw_results",
+        "test/scr/stores/library/test_search_pipeline.py::test_a_query_over_what_the_library_wrote_returns_exactly_what_the_read_port_returns",
+        "test/scr/stores/library/test_search_pipeline.py::test_search_returns_the_pre_split_rankings_for_fixed_queries",
+    ),
+    "scr/stores/library/search_pipeline.py:_validated_search_profile": (
+        "test/scr/stores/library/test_search_pipeline.py::test_search_refuses_an_unknown_or_non_query_profile_before_embedding_or_qdrant_io",
+    ),
+    "scr/stores/library/search_pipeline.py:_safe_qdrant_read": (
+        "test/scr/stores/library/test_search_pipeline.py::test_safe_qdrant_read_retries_only_transport_failures_inside_the_shared_deadline",
+        "test/scr/stores/library/test_search_pipeline.py::test_safe_qdrant_read_does_not_retry_library_contract_errors",
+    ),
+    "scr/stores/library/search_pipeline.py:build_library_search_embedding_http_client": (
+        "test/scr/stores/library/test_search_pipeline.py::test_search_embedding_transport_reserves_time_for_bounded_qdrant_work",
+    ),
+    "scr/stores/library/search_pipeline.py:LibraryPipelineReadiness.check_ready": (
+        "test/scr/stores/library/test_qdrant.py::test_api_readiness_path_performs_zero_provisioning_calls",
+        "test/scr/stores/library/test_search_pipeline.py::test_a_query_over_what_the_library_wrote_returns_exactly_what_the_read_port_returns",
+    ),
+    "scr/stores/library/search_pipeline.py:HybridLibraryPipelineReadiness.check_ready": (
+        "test/scr/stores/library/test_hybrid_qdrant.py::test_hybrid_api_readiness_path_performs_zero_provisioning_calls",
+        "test/scr/stores/library/test_search_pipeline.py::test_a_query_over_what_the_library_wrote_returns_exactly_what_the_read_port_returns",
+    ),
+})
 
 # M3.4 (plan item 1.3): the opt-in GPU student simulation harness. Every key is
 # a symbol the mapped test calls; the harness's own live path is never run
 # by the suite (subprocess and the real network transports are poisoned).
+AUTHORED_BEHAVIOR_TESTS.update({
+    "tools/student_simulation/questions.py:load_question_file": (
+        "test/tools/student_simulation/test_questions.py::test_the_shipped_smoke_file_has_five_questions_in_the_planned_order",
+        "test/tools/student_simulation/test_questions.py::test_json_and_yaml_forms_load_to_the_same_model",
+        "test/tools/student_simulation/test_questions.py::test_unknown_key_is_refused",
+        "test/tools/student_simulation/test_questions.py::test_missing_key_is_refused",
+        "test/tools/student_simulation/test_questions.py::test_wrong_schema_version_is_refused",
+        "test/tools/student_simulation/test_questions.py::test_more_than_twenty_questions_are_refused",
+        "test/tools/student_simulation/test_questions.py::test_duplicate_question_ids_are_refused",
+        "test/tools/student_simulation/test_questions.py::test_a_conversation_cannot_open_with_a_follow_up",
+        "test/tools/student_simulation/test_questions.py::test_yaml_tags_are_not_executed",
+        "test/tools/student_simulation/test_questions.py::test_duplicate_keys_are_refused_in_both_formats",
+        "test/tools/student_simulation/test_questions.py::test_symlink_and_oversize_files_are_refused",
+        "test/tools/student_simulation/test_questions.py::test_a_refusal_never_echoes_the_question_text",
+    ),
+    "tools/student_simulation/questions.py:Student._synthetic_only": (
+        "test/tools/student_simulation/test_questions.py::test_a_non_synthetic_owner_is_refused",
+    ),
+    "tools/student_simulation/questions.py:Question._text_is_not_blank": (
+        "test/tools/student_simulation/test_questions.py::test_empty_and_over_limit_text_is_refused",
+    ),
+    "tools/student_simulation/questions.py:Question._reason_needs_feedback": (
+        "test/tools/student_simulation/test_questions.py::test_a_reason_code_needs_feedback_and_a_valid_shape",
+    ),
+    "tools/student_simulation/questions.py:Expectations._bounds_are_ordered": (
+        "test/tools/student_simulation/test_questions.py::test_strict_types_refuse_coercion",
+    ),
+    "tools/student_simulation/questions.py:QuestionFile._file_wide_rules": (
+        "test/tools/student_simulation/test_questions.py::test_duplicate_question_ids_are_refused",
+        "test/tools/student_simulation/test_questions.py::test_an_id_that_repeats_a_word_of_a_question_is_refused",
+        "test/tools/student_simulation/test_questions.py::test_more_than_twenty_questions_are_refused",
+    ),
+    "tools/student_simulation/questions.py:question_fragments": (
+        "test/tools/student_simulation/test_questions.py::test_question_fragments_are_lowercase_words_of_four_or_more_letters",
+    ),
+    "tools/student_simulation/guard.py:preflight": (
+        "test/tools/student_simulation/test_guard.py::test_without_opt_in_preflight_refuses_before_any_side_effect",
+        "test/tools/student_simulation/test_guard.py::test_a_full_preflight_passes_without_waking_sending_or_stopping",
+        "test/tools/student_simulation/test_guard.py::test_preflight_never_creates_a_lock_or_state_file_on_the_host",
+        "test/tools/student_simulation/test_guard.py::test_the_allocation_must_be_confirmed_exactly",
+        "test/tools/student_simulation/test_guard.py::test_a_window_shorter_than_the_planned_run_is_refused",
+        "test/tools/student_simulation/test_guard.py::test_a_stack_spending_another_envelope_is_refused",
+        "test/tools/student_simulation/test_guard.py::test_an_unavailable_stream_is_refused",
+        "test/tools/student_simulation/test_guard.py::test_preflight_refuses_a_file_no_envelope_can_admit_before_any_side_effect",
+    ),
+    "tools/student_simulation/guard.py:planned_paid_calls": (
+        "test/tools/student_simulation/test_guard.py::test_planned_paid_calls_counts_one_title_per_conversation_and_a_summary_per_question_at_worst",
+    ),
+    "tools/student_simulation/guard.py:minimum_envelope": (
+        "test/tools/student_simulation/test_guard.py::test_planned_paid_calls_counts_one_title_per_conversation_and_a_summary_per_question_at_worst",
+    ),
+    "tools/student_simulation/guard.py:embedding_retry_margin": (
+        "test/tools/student_simulation/test_guard.py::test_planned_paid_calls_counts_one_title_per_conversation_and_a_summary_per_question_at_worst",
+        "test/tools/student_simulation/test___main__.py::test_plan_without_prewake_plans_one_embedding_retry_per_question",
+    ),
+    "tools/student_simulation/guard.py:plan_refusals": (
+        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_worst_case_above_the_ledgers_own_cap",
+        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_run_that_cannot_fit_the_ledgers_four_hour_window",
+        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_limit_above_a_category_ceiling",
+        "test/tools/student_simulation/test_guard.py::test_preflight_refuses_a_file_no_envelope_can_admit_before_any_side_effect",
+    ),
+    "tools/student_simulation/guard.py:run_seconds_needed": (
+        "test/tools/student_simulation/test_guard.py::test_the_window_gate_at_default_timeouts_admits_every_plan_the_money_cap_admits",
+        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_run_that_cannot_fit_the_ledgers_four_hour_window",
+    ),
+    "tools/student_simulation/guard.py:check_window": (
+        "test/tools/student_simulation/test_guard.py::test_a_window_shorter_than_the_planned_run_is_refused",
+        "test/tools/student_simulation/test_guard.py::test_the_window_gate_at_default_timeouts_admits_every_plan_the_money_cap_admits",
+    ),
+    "tools/student_simulation/guard.py:read_envelope": (
+        "test/tools/student_simulation/test_guard.py::test_an_envelope_outside_the_serving_ledger_directory_is_refused",
+        "test/tools/student_simulation/test_guard.py::test_each_envelope_refusal_is_reported_with_its_ledger_code",
+    ),
+    "tools/student_simulation/guard.py:load_keyring": (
+        "test/tools/student_simulation/test_guard.py::test_a_non_private_or_wrong_purpose_keyring_is_refused",
+        "test/tools/student_simulation/test_guard.py::test_the_stream_keyring_must_hold_only_the_relay_purpose",
+    ),
+    "tools/student_simulation/guard.py:check_budget": (
+        "test/tools/student_simulation/test_guard.py::test_insufficient_budget_is_refused_and_worst_case_only_warns",
+    ),
+    "tools/student_simulation/guard.py:check_modal": (
+        "test/tools/student_simulation/test_guard.py::test_modal_check_exit_one_and_two_both_refuse",
+        "test/tools/student_simulation/test_guard.py::test_an_undeployed_live_app_is_refused_and_the_tool_never_deploys",
+        "test/tools/student_simulation/test_guard.py::test_a_stopped_live_app_is_not_deployed",
+    ),
+    "tools/student_simulation/guard.py:compose_container": (
+        "test/tools/student_simulation/test_guard.py::test_a_stack_that_is_not_running_is_refused",
+    ),
+    "tools/student_simulation/guard.py:api_ready": (
+        "test/tools/student_simulation/test_guard.py::test_an_api_that_is_not_ready_is_refused",
+        "test/tools/student_simulation/test_guard.py::test_the_readiness_probe_never_goes_through_an_environment_proxy",
+    ),
+    "tools/student_simulation/guard.py:check_bench": (
+        "test/tools/student_simulation/test_guard.py::test_a_bench_without_the_fixture_is_refused",
+    ),
+    "tools/student_simulation/guard.py:image_warning": (
+        "test/tools/student_simulation/test_guard.py::test_an_api_image_older_than_head_is_a_warning_not_a_refusal",
+    ),
+    "tools/student_simulation/guard.py:_docker_runner": (
+        "test/tools/student_simulation/test_guard.py::test_the_default_runners_use_fixed_argv_lists_without_a_shell",
+    ),
+    "tools/student_simulation/guard.py:_check_tool": (
+        "test/tools/student_simulation/test_guard.py::test_the_default_runners_use_fixed_argv_lists_without_a_shell",
+    ),
+    "tools/student_simulation/guard.py:default_deps": (
+        "test/tools/student_simulation/test_guard.py::test_the_default_runners_use_fixed_argv_lists_without_a_shell",
+    ),
+    "tools/student_simulation/guard.py:PreflightRefused.__init__": (
+        "test/tools/student_simulation/test_guard.py::test_the_refusal_vocabulary_is_closed",
+    ),
+    "tools/student_simulation/driver.py:run_simulation": (
+        "test/tools/student_simulation/test_driver.py::test_a_full_simulated_run_signs_each_route_with_its_purpose",
+        "test/tools/student_simulation/test_driver.py::test_the_question_text_reaches_the_bench_only_on_stdin",
+        "test/tools/student_simulation/test_driver.py::test_no_output_contains_question_or_answer_text",
+        "test/tools/student_simulation/test_driver.py::test_a_bench_status_with_extra_keys_is_refused_without_printing_them",
+        "test/tools/student_simulation/test_driver.py::test_per_question_cost_is_the_ledger_delta_after_quiescence",
+        "test/tools/student_simulation/test_driver.py::test_feedback_is_sent_with_the_configured_value_and_reason",
+        "test/tools/student_simulation/test_driver.py::test_expectations_are_report_only_unless_strict_quality",
+        "test/tools/student_simulation/test_driver.py::test_a_refused_preflight_touches_nothing_and_exits_two",
+        "test/tools/student_simulation/test_driver.py::test_sigterm_raises_into_the_run_and_still_tears_down",
+        "test/tools/student_simulation/test_driver.py::test_sigint_and_sigterm_are_ignored_during_the_teardown_and_restored_after",
+        "test/tools/student_simulation/test_driver.py::test_a_second_run_is_refused_while_the_lock_is_held",
+        "test/tools/student_simulation/test_driver.py::test_no_question_is_sent_that_could_outlive_the_envelope_window",
+        "test/tools/student_simulation/test_driver.py::test_a_job_that_is_not_delivered_fails_the_run_and_still_tears_down",
+        "test/tools/student_simulation/test_driver.py::test_a_failed_handoff_before_the_thread_skips_the_rest_of_the_conversation",
+        "test/tools/student_simulation/test_driver.py::test_a_stage_failing_after_the_thread_appeared_does_not_orphan_the_conversation",
+        "test/tools/student_simulation/test_driver.py::test_a_feedback_answer_other_than_updated_fails_the_question",
+        "test/tools/student_simulation/test_driver.py::test_a_memory_fact_missing_from_the_listing_is_not_listed",
+        "test/tools/student_simulation/test_driver.py::test_a_history_with_a_message_the_run_did_not_send_is_a_mismatch",
+        "test/tools/student_simulation/test_driver.py::test_a_report_that_is_not_text_free_is_refused_and_raises_the_exit",
+        "test/tools/student_simulation/test_driver.py::test_a_stale_job_is_terminal_and_is_not_polled_until_the_question_timeout",
+        "test/tools/student_simulation/test_driver.py::test_every_failed_ledger_snapshot_fails_the_run_and_leaves_the_cost_null",
+        "test/tools/student_simulation/test_driver.py::test_one_failed_snapshot_nulls_only_that_questions_cost",
+        "test/tools/student_simulation/test_driver.py::test_a_failed_log_read_fails_the_question_and_leaves_server_stages_null",
+        "test/tools/student_simulation/test_driver.py::test_server_stage_latencies_come_from_this_jobs_dispatcher_log_lines",
+        "test/tools/student_simulation/test_driver.py::test_negative_driver_branches_fail_with_their_own_code",
+        "test/tools/student_simulation/test_driver.py::test_a_title_that_is_not_generated_is_reported_as_such",
+        "test/tools/student_simulation/test_driver.py::test_a_report_directory_that_is_not_ours_or_not_private_refuses_the_run",
+        "test/tools/student_simulation/test_driver.py::test_the_terminal_job_states_are_exactly_the_public_terminal_states",
+    ),
+    "tools/student_simulation/driver.py:teardown": (
+        "test/tools/student_simulation/test_driver.py::test_teardown_stops_the_live_app_by_name_even_when_a_stage_raises",
+        "test/tools/student_simulation/test_driver.py::test_containers_that_never_reach_zero_exit_four",
+        "test/tools/student_simulation/test_driver.py::test_a_failed_stop_exits_four_and_prints_the_manual_command",
+        "test/tools/student_simulation/test_driver.py::test_check_tool_exit_two_is_not_ok_and_exits_four",
+        "test/tools/student_simulation/test_driver.py::test_check_tool_exit_one_exits_four",
+        "test/tools/student_simulation/test_driver.py::test_memory_facts_created_by_the_run_are_deleted_in_teardown",
+        "test/tools/student_simulation/test_driver.py::test_a_teardown_step_that_raises_cannot_skip_the_stop_or_the_check",
+        "test/tools/student_simulation/test_driver.py::test_a_memory_fact_that_was_not_deleted_fails_the_cleanup",
+        "test/tools/student_simulation/test_driver.py::test_jobs_still_running_are_polled_before_the_final_ledger_snapshot",
+        "test/tools/student_simulation/test_driver.py::test_an_app_still_listed_live_after_the_stop_is_not_zero_containers",
+    ),
+    "tools/student_simulation/driver.py:prewake": (
+        "test/tools/student_simulation/test_driver.py::test_prewake_polls_the_gateway_until_ready_and_records_the_cold_start",
+        "test/tools/student_simulation/test_driver.py::test_an_open_gateway_circuit_fails_the_wake_fast_and_still_tears_down",
+        "test/tools/student_simulation/test_driver.py::test_a_gateway_that_never_becomes_ready_fails_the_wake_at_the_timeout",
+        "test/tools/student_simulation/test_driver.py::test_a_verified_200_without_any_pool_is_not_a_wake",
+        "test/tools/student_simulation/test_driver.py::test_no_prewake_sends_no_gateway_probe_before_the_first_question",
+        "test/tools/student_simulation/test_driver.py::test_an_unverified_200_is_not_a_wake",
+        "test/tools/student_simulation/test_driver.py::test_a_verified_200_with_a_pool_not_ready_is_not_a_wake",
+        "test/tools/student_simulation/test_driver.py::test_an_app_already_warm_reports_no_cold_start",
+        "test/tools/student_simulation/test_driver.py::test_a_cold_app_is_recorded_as_cold_at_start",
+    ),
+    "tools/student_simulation/driver.py:chat_id_for_thread": (
+        "test/tools/student_simulation/test_driver.py::test_the_chat_id_is_the_apis_own_derivation",
+    ),
+    "tools/student_simulation/driver.py:expected_reply_name": (
+        "test/tools/student_simulation/test_driver.py::test_the_reply_is_matched_by_its_deterministic_name_not_by_age",
+    ),
+    "tools/student_simulation/driver.py:_pick_reply": (
+        "test/tools/student_simulation/test_driver.py::test_the_reply_is_matched_by_its_deterministic_name_not_by_age",
+        "test/tools/student_simulation/test_driver.py::test_without_a_name_match_there_is_no_reply_rather_than_a_guess",
+        "test/tools/student_simulation/test_driver.py::test_the_streamed_reply_name_is_accepted_when_it_matches",
+    ),
+    "tools/student_simulation/driver.py:SignedApi.__init__": (
+        "test/tools/student_simulation/test_driver.py::test_a_proxy_in_the_environment_never_carries_signed_requests",
+    ),
+    "tools/student_simulation/stream.py:consume_job_stream": (
+        "test/tools/student_simulation/test_stream.py::test_a_lease_close_reconnects_and_resubscribes_after_the_last_seq_and_epoch",
+        "test/tools/student_simulation/test_stream.py::test_a_gap_waits_for_the_next_snapshot",
+        "test/tools/student_simulation/test_stream.py::test_reconnects_are_bounded",
+        "test/tools/student_simulation/test_stream.py::test_ttft_is_the_first_nonempty_delta",
+        "test/tools/student_simulation/test_stream.py::test_frames_keep_lengths_not_text",
+        "test/tools/student_simulation/test_stream.py::test_the_real_connector_reconnects_after_the_lease_closes_the_socket",
+        "test/tools/student_simulation/test_stream.py::test_a_failed_real_handshake_is_unavailable_not_an_error",
+    ),
+    "tools/student_simulation/stream.py:observe_frame": (
+        "test/tools/student_simulation/test_stream.py::test_a_gap_waits_for_the_next_snapshot",
+        "test/tools/student_simulation/test_stream.py::test_frames_keep_lengths_not_text",
+    ),
+    "tools/student_simulation/stream.py:websockets_connector": (
+        "test/tools/student_simulation/test_stream.py::test_the_real_connector_disables_proxies_and_bounds_the_handshake_and_frames",
+        "test/tools/student_simulation/test_stream.py::test_the_real_connector_reconnects_after_the_lease_closes_the_socket",
+        "test/tools/student_simulation/test_stream.py::test_a_failed_real_handshake_is_unavailable_not_an_error",
+        "test/tools/student_simulation/test_stream.py::test_the_installed_websockets_client_accepts_the_proxy_argument",
+    ),
+    "tools/student_simulation/stream.py:_WebsocketsConnection.recv": (
+        "test/tools/student_simulation/test_stream.py::test_connection_closed_becomes_stream_closed_with_its_code",
+        "test/tools/student_simulation/test_stream.py::test_the_real_connector_reconnects_after_the_lease_closes_the_socket",
+    ),
+    "tools/student_simulation/stream.py:_WebsocketsConnection.send": (
+        "test/tools/student_simulation/test_stream.py::test_connection_closed_becomes_stream_closed_with_its_code",
+    ),
+    "tools/student_simulation/stream.py:connect_factory": (
+        "test/tools/student_simulation/test_stream.py::test_the_connector_gets_the_service_host_in_the_uri_and_the_published_port_as_socket",
+    ),
+    "tools/student_simulation/stream.py:signed_stream_headers": (
+        "test/tools/student_simulation/test_stream.py::test_the_handshake_is_signed_for_ws_scheme_and_stream_relay_purpose",
+    ),
+    "tools/student_simulation/stream.py:stream_handshake_ok": (
+        "test/tools/student_simulation/test_stream.py::test_the_handshake_is_signed_for_ws_scheme_and_stream_relay_purpose",
+        "test/tools/student_simulation/test_stream.py::test_the_real_connector_disables_proxies_and_bounds_the_handshake_and_frames",
+    ),
+    "tools/student_simulation/stream.py:StreamWorker.finish": (
+        "test/tools/student_simulation/test_stream.py::test_the_worker_runs_on_its_own_thread_and_reports_failures_by_type",
+    ),
+    "tools/student_simulation/reports.py:write_text_free_json": (
+        "test/tools/student_simulation/test_reports.py::test_text_free_writer_refuses_spaces_arabic_and_question_substrings",
+        "test/tools/student_simulation/test_reports.py::test_the_writer_refuses_a_question_text_anywhere_including_keys",
+        "test/tools/student_simulation/test_reports.py::test_reports_are_written_0600_in_a_0700_directory_atomically",
+        "test/tools/student_simulation/test_reports.py::test_opaque_hex_identifiers_are_exempt_from_the_question_word_rule_only",
+    ),
+    "tools/student_simulation/reports.py:report_base": (
+        "test/tools/student_simulation/test_reports.py::test_report_dir_outside_the_simulation_directory_is_refused",
+    ),
+    "tools/student_simulation/reports.py:prepare_report_base": (
+        "test/tools/student_simulation/test_reports.py::test_an_existing_report_directory_is_never_chmod_ed_and_must_already_be_private",
+        "test/tools/student_simulation/test_driver.py::test_a_report_directory_that_is_not_ours_or_not_private_refuses_the_run",
+    ),
+    "tools/student_simulation/reports.py:resolve_report_directory": (
+        "test/tools/student_simulation/test_reports.py::test_reports_are_written_0600_in_a_0700_directory_atomically",
+        "test/tools/student_simulation/test_reports.py::test_an_existing_report_directory_is_never_chmod_ed_and_must_already_be_private",
+    ),
+    "tools/student_simulation/reports.py:percentile_nearest_rank": (
+        "test/tools/student_simulation/test_reports.py::test_percentiles_use_nearest_rank_and_ignore_nulls",
+    ),
+    "tools/student_simulation/reports.py:summarize": (
+        "test/tools/student_simulation/test_reports.py::test_percentiles_use_nearest_rank_and_ignore_nulls",
+    ),
+    "tools/student_simulation/reports.py:answer_language": (
+        "test/tools/student_simulation/test_reports.py::test_answer_language_thresholds",
+    ),
+    "tools/student_simulation/reports.py:modal_estimate": (
+        "test/tools/student_simulation/test_reports.py::test_modal_estimate_uses_the_prepare2_rate_and_window",
+    ),
+    "tools/student_simulation/reports.py:parse_stage_metrics": (
+        "test/tools/student_simulation/test_reports.py::test_log_parser_keeps_only_allowlisted_integer_fields_for_this_job",
+    ),
+    "tools/student_simulation/reports.py:stage_latencies": (
+        "test/tools/student_simulation/test_reports.py::test_log_parser_keeps_only_allowlisted_integer_fields_for_this_job",
+        "test/tools/student_simulation/test_reports.py::test_a_title_or_summary_stage_end_for_the_same_job_does_not_change_answer_latency",
+    ),
+    "tools/student_simulation/reports.py:question_quality": (
+        "test/tools/student_simulation/test_reports.py::test_cited_vs_displayed_label_sets",
+        "test/tools/student_simulation/test_reports.py::test_a_missing_source_is_null_not_zero",
+    ),
+    "tools/student_simulation/reports.py:question_latency": (
+        "test/tools/student_simulation/test_reports.py::test_a_missing_source_is_null_not_zero",
+    ),
+    "tools/student_simulation/reports.py:build_cost_receipt": (
+        "test/tools/student_simulation/test_reports.py::test_cost_receipt_deltas_and_remaining_cap",
+        "test/tools/student_simulation/test_reports.py::test_a_missing_source_is_null_not_zero",
+        "test/tools/student_simulation/test_reports.py::test_the_cost_receipt_is_provisional_unless_every_job_settled_before_the_final_snapshot",
+    ),
+    "tools/student_simulation/reports.py:build_quality_report": (
+        "test/tools/student_simulation/test_reports.py::test_quality_totals_and_latency_slo_are_informational",
+    ),
+    "tools/student_simulation/reports.py:build_latency_report": (
+        "test/tools/student_simulation/test_reports.py::test_quality_totals_and_latency_slo_are_informational",
+        "test/tools/student_simulation/test_reports.py::test_a_warm_or_unknown_start_reports_no_cold_start",
+        "test/tools/student_simulation/test_reports.py::test_a_cold_start_without_prewake_is_the_first_delivery",
+        "test/tools/student_simulation/test_reports.py::test_the_error_rate_slo_counts_every_question_not_delivered_cleanly",
+        "test/tools/student_simulation/test_reports.py::test_the_cold_first_question_without_prewake_is_kept_out_of_the_warm_slos",
+    ),
+    "tools/student_simulation/reports.py:build_run_manifest": (
+        "test/tools/student_simulation/test_reports.py::test_quality_totals_and_latency_slo_are_informational",
+    ),
+    "tools/student_simulation/bench_probe.py:main": (
+        "test/tools/student_simulation/test_bench_probe.py::test_ask_prepares_a_selection_then_sends_with_its_token_as_the_student",
+        "test/tools/student_simulation/test_bench_probe.py::test_status_emits_counts_only_never_the_reply_text",
+        "test/tools/student_simulation/test_bench_probe.py::test_check_reports_booleans_and_a_course_count",
+        "test/tools/student_simulation/test_bench_probe.py::test_usage_and_failures_print_codes_only",
+        "test/tools/student_simulation/test_bench_probe.py::test_the_source_compiles_and_imports_frappe_only_inside_main",
+        "test/tools/student_simulation/test_bench_probe.py::test_status_without_the_handoff_field_falls_back_to_the_rooted_thread",
+    ),
+    "tools/student_simulation/bench_probe.py:reply_counts": (
+        "test/tools/student_simulation/test_bench_probe.py::test_status_emits_counts_only_never_the_reply_text",
+    ),
+    "tools/student_simulation/ledger_probe.py:main": (
+        "test/tools/student_simulation/test_ledger_probe.py::test_verify_returns_the_digest_approved_envelope_returns",
+        "test/tools/student_simulation/test_ledger_probe.py::test_a_refusal_is_reported_by_code_only",
+        "test/tools/student_simulation/test_ledger_probe.py::test_snapshot_keys_are_exactly_the_ledger_state_fields",
+        "test/tools/student_simulation/test_ledger_probe.py::test_the_probe_never_reserves_or_writes_state",
+        "test/tools/student_simulation/test_ledger_probe.py::test_unknown_commands_are_usage_errors",
+    ),
+    "tools/student_simulation/gateway_probe.py:main": (
+        "test/tools/student_simulation/test_gateway_probe.py::test_it_requests_readyz_with_probe_upstream_and_emits_pool_states_only",
+        "test/tools/student_simulation/test_gateway_probe.py::test_a_503_body_is_reduced_to_upstream_and_circuit",
+        "test/tools/student_simulation/test_gateway_probe.py::test_an_unreachable_gateway_is_status_zero_and_a_garbled_body_has_no_pools",
+    ),
+    "tools/student_simulation/gateway_probe.py:reduce_readiness": (
+        "test/tools/student_simulation/test_gateway_probe.py::test_an_unreachable_gateway_is_status_zero_and_a_garbled_body_has_no_pools",
+        "test/tools/student_simulation/test_gateway_probe.py::test_an_unverified_200_keeps_verified_false",
+    ),
+    "tools/student_simulation/__main__.py:main": (
+        "test/tools/student_simulation/test___main__.py::test_plan_runs_offline_and_prints_the_minimum_envelope",
+        "test/tools/student_simulation/test___main__.py::test_plan_refuses_an_invalid_question_file",
+        "test/tools/student_simulation/test___main__.py::test_run_without_yes_refuses",
+        "test/tools/student_simulation/test___main__.py::test_run_without_opt_in_exits_two_and_touches_nothing",
+        "test/tools/student_simulation/test___main__.py::test_unknown_subcommand_and_bad_timeouts_are_usage_errors",
+        "test/tools/student_simulation/test___main__.py::test_a_report_dir_outside_cache_is_refused_before_preflight",
+        "test/tools/student_simulation/test___main__.py::test_preflight_and_run_through_the_cli",
+        "test/tools/student_simulation/test___main__.py::test_plan_without_prewake_plans_one_embedding_retry_per_question",
+        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_worst_case_above_the_ledgers_own_cap",
+        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_run_that_cannot_fit_the_ledgers_four_hour_window",
+        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_limit_above_a_category_ceiling",
+    ),
+})
 
 # M9.1 (MVP-2.4): the answer evaluation set, its export to simulation shards and the pure evaluator.
+AUTHORED_BEHAVIOR_TESTS.update({
+    "tools/student_simulation/questions.py:parse_strict_document": (
+        "test/tools/student_simulation/test_questions.py::test_parse_strict_document_refuses_duplicates_tags_and_oversize",
+        "test/tools/student_simulation/test_questions.py::test_a_document_nested_past_the_recursion_limit_is_refused_as_unparseable",
+        "test/tools/answer_evaluation/test_evalset.py::test_symlink_oversize_tag_and_duplicate_keys_are_refused",
+        "test/tools/answer_evaluation/test_evalset.py::test_a_deeply_nested_set_is_refused_as_unparseable_not_raised",
+    ),
+    "tools/student_simulation/reports.py:title_digest": (
+        "test/tools/student_simulation/test_reports.py::test_title_digest_normalizes_whitespace_case_and_nfc",
+        "test/tools/student_simulation/test_reports.py::test_quality_rows_carry_title_digests_not_titles",
+        "test/tools/student_simulation/test_driver.py::test_displayed_titles_are_kept_as_digests_in_the_label_order_and_never_as_text",
+    ),
+    "tools/student_simulation/reports.py:displayed_title_digests": (
+        "test/tools/student_simulation/test_reports.py::test_quality_rows_carry_title_digests_not_titles",
+        "test/tools/student_simulation/test_driver.py::test_title_digests_follow_the_reported_labels_when_the_api_order_differs",
+    ),
+    "tools/answer_evaluation/evalset.py:load_evaluation_set": (
+        "test/tools/answer_evaluation/test_evalset.py::test_the_seed_loads_and_meets_the_plan_distribution",
+        "test/tools/answer_evaluation/test_evalset.py::test_json_and_yaml_forms_load_to_the_same_model",
+        "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code",
+        "test/tools/answer_evaluation/test_evalset.py::test_symlink_oversize_tag_and_duplicate_keys_are_refused",
+        "test/tools/answer_evaluation/test_evalset.py::test_a_refusal_never_echoes_question_text_or_titles",
+        "test/tools/answer_evaluation/test_evalset.py::test_the_set_question_ceiling_is_implied_by_the_conversation_bounds",
+    ),
+    "tools/answer_evaluation/evalset.py:EvaluationQuestion._kind_and_behavior_agree": (
+        "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code",
+        "test/tools/answer_evaluation/test_evalset.py::test_clarify_is_refused_for_an_in_source_question_by_its_own_rule",
+    ),
+    "tools/answer_evaluation/evalset.py:EvaluationConversation._opens_with_a_fresh_question": (
+        "test/tools/answer_evaluation/test_evalset.py::test_a_follow_up_cannot_open_a_conversation",
+    ),
+    "tools/answer_evaluation/evalset.py:EvaluationSet._file_wide_rules": (
+        "test/tools/answer_evaluation/test_evalset.py::test_file_wide_rules_are_refused",
+        "test/tools/answer_evaluation/test_evalset.py::test_an_id_that_repeats_a_word_of_a_reference_answer_only_is_refused",
+        "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code",
+    ),
+    "tools/answer_evaluation/evalset.py:MedicalReview._only_a_sample_is_reviewed": (
+        "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code",
+    ),
+    "tools/answer_evaluation/evalset.py:ExpectedSource._pages_are_positive": (
+        "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code",
+    ),
+    "tools/answer_evaluation/evalset.py:distribution": (
+        "test/tools/answer_evaluation/test_evalset.py::test_the_seed_loads_and_meets_the_plan_distribution",
+        "test/tools/answer_evaluation/test_evalset.py::test_the_distribution_report_flags_each_target",
+    ),
+    "tools/answer_evaluation/evalset.py:plan_distribution_violations": (
+        "test/tools/answer_evaluation/test_evalset.py::test_the_seed_loads_and_meets_the_plan_distribution",
+        "test/tools/answer_evaluation/test_evalset.py::test_the_distribution_report_flags_each_target",
+    ),
+    "tools/answer_evaluation/evalset.py:simulation_kind": (
+        "test/tools/answer_evaluation/test_export.py::test_the_kind_mapping_and_the_derived_expectation",
+    ),
+    "tools/answer_evaluation/evalset.py:set_fragments": (
+        "test/tools/answer_evaluation/test_evalset.py::test_an_id_that_repeats_a_word_of_a_reference_answer_only_is_refused",
+        "test/tools/answer_evaluation/test___main__.py::test_the_output_is_text_free",
+    ),
+    "tools/answer_evaluation/export.py:build_shards": (
+        "test/tools/answer_evaluation/test_export.py::test_every_shard_is_bounded_whole_and_in_order",
+        "test/tools/answer_evaluation/test_export.py::test_a_shard_grows_only_while_the_simulation_plan_admits_it",
+        "test/tools/answer_evaluation/test_export.py::test_a_tighter_question_limit_splits_more_and_never_splits_a_conversation",
+        "test/tools/answer_evaluation/test_evalset.py::test_every_seed_shard_round_trips_through_the_simulation_loader",
+        "test/tools/answer_evaluation/test_export.py::test_more_shards_than_the_index_admits_are_refused",
+    ),
+    "tools/answer_evaluation/export.py:derived_expect": (
+        "test/tools/answer_evaluation/test_export.py::test_the_kind_mapping_and_the_derived_expectation",
+        "test/tools/answer_evaluation/test_export.py::test_the_shard_expectations_load_as_the_simulations_own_expectations",
+    ),
+    "tools/answer_evaluation/export.py:render_shard": (
+        "test/tools/answer_evaluation/test_export.py::test_the_export_is_deterministic_byte_for_byte",
+    ),
+    "tools/answer_evaluation/export.py:export_directory": (
+        "test/tools/answer_evaluation/test_export.py::test_an_out_dir_outside_the_answer_evaluation_tree_is_refused_and_nothing_is_written",
+        "test/tools/answer_evaluation/test_export.py::test_a_symlinked_or_non_private_out_dir_is_refused",
+    ),
+    "tools/answer_evaluation/export.py:prepare_export_directory": (
+        "test/tools/answer_evaluation/test_export.py::test_a_symlinked_or_non_private_out_dir_is_refused",
+        "test/tools/answer_evaluation/test_export.py::test_files_are_written_0600_in_a_0700_directory",
+    ),
+    "tools/answer_evaluation/export.py:build_index": (
+        "test/tools/answer_evaluation/test_export.py::test_the_index_binds_the_set_and_each_shard_by_digest",
+    ),
+    "tools/answer_evaluation/export.py:write_shards": (
+        "test/tools/answer_evaluation/test_export.py::test_the_index_binds_the_set_and_each_shard_by_digest",
+        "test/tools/answer_evaluation/test_export.py::test_the_export_is_deterministic_byte_for_byte",
+        "test/tools/answer_evaluation/test_export.py::test_an_out_dir_holding_other_files_is_refused",
+        "test/tools/answer_evaluation/test_export.py::test_files_are_written_0600_in_a_0700_directory",
+        "test/tools/answer_evaluation/test_export.py::test_a_round_trip_mismatch_refuses_before_the_index_is_written",
+        "test/tools/answer_evaluation/test_export.py::test_a_shard_the_simulation_loader_refuses_on_read_back_is_never_indexed",
+        "test/tools/answer_evaluation/test_export.py::test_the_index_may_carry_its_own_vocabulary_when_a_question_uses_those_words",
+        "test/tools/answer_evaluation/test_export.py::test_a_destination_the_system_will_not_write_raises_oserror_not_a_refusal_code",
+    ),
+    "tools/answer_evaluation/runs.py:load_shards_index": (
+        "test/tools/answer_evaluation/test_runs.py::test_a_wrong_schema_or_type_is_refused_by_path_and_code",
+        "test/tools/answer_evaluation/test_runs.py::test_a_deeply_nested_report_or_index_is_refused_as_unparseable",
+    ),
+    "tools/answer_evaluation/runs.py:load_run": (
+        "test/tools/answer_evaluation/test_runs.py::test_a_symlinked_run_directory_or_report_is_refused",
+        "test/tools/answer_evaluation/test_runs.py::test_an_oversized_report_or_duplicate_keys_are_refused",
+        "test/tools/answer_evaluation/test_runs.py::test_a_wrong_schema_or_type_is_refused_by_path_and_code",
+        "test/tools/answer_evaluation/test_runs.py::test_quality_rows_may_grow_without_breaking_the_reader",
+        "test/tools/answer_evaluation/test_runs.py::test_a_row_without_title_digests_is_accepted_as_null",
+        "test/tools/answer_evaluation/test_runs.py::test_a_run_directory_without_its_manifest_is_refused_as_not_a_regular_file",
+        "test/tools/answer_evaluation/test_runs.py::test_a_manifest_option_of_the_wrong_type_is_refused_by_path_and_code",
+    ),
+    "tools/answer_evaluation/runs.py:bind_runs": (
+        "test/tools/answer_evaluation/test_runs.py::test_a_clean_binding_returns_one_row_per_question",
+        "test/tools/answer_evaluation/test_runs.py::test_a_partial_set_of_runs_binds_only_what_ran",
+        "test/tools/answer_evaluation/test_runs.py::test_an_index_of_another_set_is_refused",
+        "test/tools/answer_evaluation/test_runs.py::test_a_run_of_a_file_that_is_not_an_indexed_shard_is_refused",
+        "test/tools/answer_evaluation/test_runs.py::test_rows_must_be_exactly_the_shards_questions",
+        "test/tools/answer_evaluation/test_runs.py::test_a_row_whose_language_or_kind_differs_from_the_set_is_refused",
+        "test/tools/answer_evaluation/test_runs.py::test_the_same_shard_in_two_runs_is_refused",
+        "test/tools/answer_evaluation/test_runs.py::test_an_index_whose_shards_are_not_exactly_the_sets_questions_is_refused",
+        "test/tools/answer_evaluation/test_runs.py::test_a_strict_quality_run_that_exited_non_zero_is_refused",
+    ),
+    "tools/answer_evaluation/metrics.py:evaluate": (
+        "test/tools/answer_evaluation/test_metrics.py::test_perfect_rows_give_exact_figures_per_language_and_pass",
+        "test/tools/answer_evaluation/test_metrics.py::test_a_rate_with_nothing_to_measure_is_null_not_zero",
+        "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+        "test/tools/answer_evaluation/test_metrics.py::test_the_negative_declaration_gate_passes_at_equality_and_fails_just_below",
+        "test/tools/answer_evaluation/test_metrics.py::test_a_language_with_no_negative_question_is_unmeasured_and_does_not_pass",
+        "test/tools/answer_evaluation/test_metrics.py::test_incomplete_coverage_never_passes_and_partial_names_what_was_scored",
+        "test/tools/answer_evaluation/test_metrics.py::test_an_undelivered_negative_question_leaves_the_declaration_denominator_and_blocks_a_pass",
+        "test/tools/answer_evaluation/test_metrics.py::test_a_set_where_only_one_negative_per_language_was_delivered_never_passes",
+        "test/tools/answer_evaluation/test_metrics.py::test_a_run_that_did_not_exit_zero_or_no_run_evidence_blocks_a_pass",
+        "test/tools/answer_evaluation/test_metrics.py::test_the_question_row_reports_finish_length_only_for_a_delivered_answer",
+        "test/tools/answer_evaluation/test_metrics.py::test_unmeasured_displayed_sources_leave_the_gate_unmet",
+        "test/tools/answer_evaluation/test_metrics.py::test_provisional_follows_the_set_status",
+        "test/tools/answer_evaluation/test_metrics.py::test_an_undelivered_question_is_not_counted_as_a_violation",
+        "test/tools/answer_evaluation/test_metrics.py::test_answers_whose_every_citation_is_fabricated_fail_the_uncited_gate",
+        "test/tools/answer_evaluation/test_metrics.py::test_a_citation_whose_displayed_sources_are_unknown_proves_nothing",
+        "test/tools/answer_evaluation/test_metrics.py::test_every_question_row_of_a_perfect_run_is_exact",
+    ),
+    "tools/answer_evaluation/metrics.py:ratio": (
+        "test/tools/answer_evaluation/test_metrics.py::test_a_rate_with_nothing_to_measure_is_null_not_zero",
+    ),
+    "tools/answer_evaluation/metrics.py:uncited_undeclared": (
+        "test/tools/answer_evaluation/test_metrics.py::test_uncited_and_undeclared_counts_only_unproven_declarations",
+        "test/tools/answer_evaluation/test_metrics.py::test_the_outcome_subsets_name_real_outcomes_and_leave_model_a_violation_when_uncited",
+        "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+        "test/tools/answer_evaluation/test_metrics.py::test_answers_whose_every_citation_is_fabricated_fail_the_uncited_gate",
+        "test/tools/answer_evaluation/test_metrics.py::test_a_citation_whose_displayed_sources_are_unknown_proves_nothing",
+    ),
+    "tools/answer_evaluation/metrics.py:citation_valid": (
+        "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+        "test/tools/answer_evaluation/test_metrics.py::test_every_question_row_of_a_perfect_run_is_exact",
+        "test/tools/answer_evaluation/test_metrics.py::test_answers_whose_every_citation_is_fabricated_fail_the_uncited_gate",
+    ),
+    "tools/answer_evaluation/metrics.py:source_hit": (
+        "test/tools/answer_evaluation/test_metrics.py::test_expected_source_hit_by_digest_with_unverified_sources_and_missing_digests",
+        "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+        "test/tools/answer_evaluation/test_metrics.py::test_every_question_row_of_a_perfect_run_is_exact",
+    ),
+    "tools/answer_evaluation/metrics.py:expected_digests": (
+        "test/tools/answer_evaluation/test_metrics.py::test_expected_source_hit_by_digest_with_unverified_sources_and_missing_digests",
+    ),
+    "tools/answer_evaluation/metrics.py:build_report": (
+        "test/tools/answer_evaluation/test_metrics.py::test_the_report_document_carries_the_set_and_runs",
+        "test/tools/answer_evaluation/test___main__.py::test_score_passes_on_perfect_runs_and_writes_the_document",
+    ),
+    "tools/answer_evaluation/metrics.py:report_exempt": (
+        "test/tools/answer_evaluation/test___main__.py::test_the_output_is_text_free",
+    ),
+    "tools/answer_evaluation/__main__.py:main": (
+        "test/tools/answer_evaluation/test___main__.py::test_validate_accepts_the_seed_and_prints_no_text",
+        "test/tools/answer_evaluation/test___main__.py::test_validate_refuses_a_broken_set_without_echoing_it",
+        "test/tools/answer_evaluation/test___main__.py::test_require_plan_distribution_makes_a_deviation_a_refusal",
+        "test/tools/answer_evaluation/test___main__.py::test_export_writes_shards_and_an_index_and_prints_plan_commands_without_running_them",
+        "test/tools/answer_evaluation/test___main__.py::test_export_refuses_a_destination_outside_its_tree",
+        "test/tools/answer_evaluation/test___main__.py::test_score_passes_on_perfect_runs_and_writes_the_document",
+        "test/tools/answer_evaluation/test___main__.py::test_score_exits_one_when_a_gate_fails",
+        "test/tools/answer_evaluation/test___main__.py::test_score_exits_two_on_a_binding_refusal",
+        "test/tools/answer_evaluation/test___main__.py::test_score_exits_three_when_incomplete_and_zero_or_one_with_allow_partial",
+        "test/tools/answer_evaluation/test___main__.py::test_score_never_exits_zero_when_most_questions_were_not_delivered",
+        "test/tools/answer_evaluation/test___main__.py::test_score_never_exits_zero_when_a_run_did_not_exit_zero",
+        "test/tools/answer_evaluation/test___main__.py::test_a_report_that_would_carry_question_words_is_refused_not_printed",
+        "test/tools/answer_evaluation/test___main__.py::test_a_deeply_nested_input_is_refused_with_exit_two_not_a_traceback",
+        "test/tools/answer_evaluation/test___main__.py::test_the_negative_declaration_threshold_is_bounded",
+        "test/tools/answer_evaluation/test___main__.py::test_a_set_whose_id_repeats_a_reference_word_is_refused_before_anything",
+        "test/tools/answer_evaluation/test___main__.py::test_score_refuses_an_out_directory_outside_the_simulation_tree",
+        "test/tools/answer_evaluation/test___main__.py::test_the_evaluator_imports_no_network_or_process_module",
+        "test/tools/answer_evaluation/test___main__.py::test_export_refuses_a_student_source_that_is_not_synthetic_with_exit_two",
+        "test/tools/answer_evaluation/test___main__.py::test_export_turns_an_unwritable_destination_into_a_fixed_refusal",
+        "test/tools/answer_evaluation/test___main__.py::test_score_turns_an_unwritable_out_directory_into_a_fixed_refusal",
+        "test/tools/answer_evaluation/test___main__.py::test_score_refuses_a_strict_quality_run_that_exited_non_zero",
+        "test/tools/answer_evaluation/test___main__.py::test_only_a_full_lowercase_hex_git_head_reaches_the_output",
+    ),
+    "tools/answer_evaluation/evalset.py:Source._titles_are_bounded": (
+        "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code",
+        "test/tools/answer_evaluation/test_evalset.py::test_a_title_at_the_length_limit_is_accepted_and_titles_are_compared_exactly",
+    ),
+    "tools/answer_evaluation/metrics.py:behavior_matches": (
+        "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+        "test/tools/answer_evaluation/test_metrics.py::test_every_question_row_of_a_perfect_run_is_exact",
+    ),
+    "tools/answer_evaluation/export.py:index_exempt": (
+        "test/tools/answer_evaluation/test_export.py::test_the_index_may_carry_its_own_vocabulary_when_a_question_uses_those_words",
+    ),
+    "tools/answer_evaluation/__main__.py:build_parser": (
+        "test/tools/answer_evaluation/test___main__.py::test_the_negative_declaration_threshold_is_bounded",
+        "test/tools/answer_evaluation/test___main__.py::test_export_refuses_a_student_source_that_is_not_synthetic_with_exit_two",
+        "test/tools/answer_evaluation/test___main__.py::test_score_exits_three_when_incomplete_and_zero_or_one_with_allow_partial",
+    ),
+    "tools/answer_evaluation/runs.py:RunManifest.strict_quality": (
+        "test/tools/answer_evaluation/test_runs.py::test_a_strict_quality_run_that_exited_non_zero_is_refused",
+    ),
+})
 
 # M5.3 (decision ق-ت): answers that are not from the selected sources.
+AUTHORED_BEHAVIOR_TESTS.update({
+    "scr/DB/schemas/native_library.py:strip_outside_sources_declarations": (
+        "test/scr/DB/schemas/test_native_library.py::test_outside_sources_declarations_are_stripped_from_the_start_only",
+    ),
+    "scr/DB/schemas/native_library.py:outside_sources_declared": (
+        "test/scr/DB/schemas/test_native_library.py::test_outside_sources_declarations_are_stripped_from_the_start_only",
+    ),
+    "scr/integrations/raven_job_service.py:_structured_answer_instruction": (
+        "test/scr/integrations/test_raven_job_service.py::test_the_visual_observation_contract_carries_no_general_knowledge_rule",
+    ),
+    "scr/stores/library/retrieval_context.py:build_outside_sources_prompt": (
+        "test/scr/stores/library/test_retrieval_context.py::test_outside_sources_prompt_carries_no_source_and_keeps_the_question_last",
+        "test/scr/stores/library/test_retrieval_context.py::test_outside_sources_prompt_trims_the_oldest_history_and_refuses_what_cannot_fit",
+    ),
+    "scr/stores/library/retrieval_context.py:outside_sources_declaration": (
+        "test/scr/stores/library/test_retrieval_context.py::test_outside_sources_declarations_are_fixed_and_carry_no_citation_marker",
+    ),
+    "scr/stores/library/retrieval_context.py:apply_outside_sources_declaration": (
+        "test/scr/stores/library/test_retrieval_context.py::test_apply_outside_sources_declaration_prefixes_once",
+    ),
+    "scr/stores/library/retrieval_context.py:source_grounded_prompt_contract_evidence": (
+        "test/scr/stores/library/test_retrieval_context.py::test_prompt_contract_digest_covers_the_declarations_and_the_general_instructions",
+        "test/scr/stores/library/test_retrieval_context.py::test_clarification_grammar_changes_policy_fingerprint",
+    ),
+    "scr/stores/library/retrieval_context.py:NativeLibraryContextAssembler.prepare": (
+        "test/scr/stores/library/test_retrieval_context.py::test_prepare_builds_a_general_prompt_only_for_no_context",
+        "test/scr/stores/library/test_retrieval_context.py::test_reranker_receives_the_bare_question_while_search_keeps_the_labelled_query",
+        "test/scr/stores/library/test_retrieval_context.py::test_reranker_receives_the_unlabelled_anchor_for_an_explicit_follow_up",
+        "test/scr/stores/library/test_retrieval_context.py::test_reranker_receives_the_rewrite_only_when_the_rewrite_is_used",
+        "test/scr/stores/library/test_retrieval_context.py::test_a_clarification_reaches_neither_search_nor_the_reranker",
+    ),
+    # M9.7 (MVP-2.3): the reranker reads the student's bare question.
+    "scr/stores/library/retrieval_context.py:build_native_rerank_query": (
+        "test/scr/stores/library/test_retrieval_context.py::test_build_native_rerank_query_bounds_and_validation",
+        "test/scr/stores/library/test_retrieval_context.py::test_build_native_rerank_query_keeps_the_question_once_at_the_bound",
+        "test/scr/stores/library/test_retrieval_context.py::test_build_native_rerank_query_refuses_invalid_input",
+        "test/scr/stores/library/test_native_topic_switch.py::test_standalone_new_intent_is_not_outvoted_by_prior_who_question",
+        "test/scr/stores/library/test_native_topic_switch.py::test_real_referential_followup_retains_nearest_user_topic_without_assistant_claims",
+    ),
+    "scr/stores/library/retrieval_context.py:AuthorizedLibraryRetrievalService.retrieve": (
+        "test/scr/stores/library/test_retrieval_context.py::test_retrieve_refuses_an_invalid_rerank_query_before_any_lease",
+        "test/scr/stores/library/test_retrieval_context.py::test_retrieve_without_a_rerank_query_reranks_the_search_query",
+        "test/scr/stores/library/test_retrieval_context.py::test_capture_binds_the_search_query_and_the_reranker_query_separately",
+    ),
+    "tools/evaluate_semantic_chunking.py:evaluation_rerank_query": (
+        "test/tools/test_evaluate_semantic_chunking.py::test_rerank_query_modes_keep_historical_keys_and_drop_runtime_labels",
+    ),
+    "tools/evaluate_semantic_chunking.py:load_signed_retrieval_rerank_capture": (
+        "test/tools/test_evaluate_semantic_chunking.py::test_signed_capture_binds_runtime_query_revisions_and_candidate_identity",
+        "test/tools/test_evaluate_semantic_chunking.py::test_signed_capture_v1_is_refused_as_predating_bare_question_reranking",
+        "test/tools/test_evaluate_semantic_chunking.py::test_signed_capture_v2_without_a_rerank_query_hash_is_refused",
+        "test/tools/test_evaluate_semantic_chunking.py::test_signed_capture_refuses_a_rerank_query_hash_that_does_not_match_the_runtime",
+    ),
+    "scr/integrations/raven_job_service.py:_native_answer_decision": (
+        "test/scr/integrations/test_raven_job_service.py::test_native_answer_decision_for_outside_sources",
+        "test/scr/integrations/test_raven_job_service.py::test_outside_sources_cannot_carry_a_visual_observation",
+        "test/scr/integrations/test_raven_job_service.py::test_native_answer_decision_keeps_retrieval_diagnostics_and_bounds_hostile_citations",
+        "test/scr/integrations/test_raven_job_service.py::test_native_answer_decision_reports_bounded_sentence_citation_coverage_without_grading_claims",
+    ),
+    "scr/integrations/raven_metadata_service.py:_public_terminal_answer_metadata": (
+        "test/scr/integrations/test_raven_metadata_service.py::test_metadata_publishes_outside_sources_as_is",
+        "test/scr/integrations/test_raven_metadata_service.py::test_metadata_withholds_a_broken_outside_sources_terminal",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_relay.py:raven_ui_terminal": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_relay.py::test_relay_accepts_outside_sources_and_projects_it_for_the_frozen_ui",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_relay.py::test_relay_projection_leaves_every_earlier_outcome_unchanged",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_relay.py:_terminal_answer_metadata": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_relay.py::test_relay_refuses_a_broken_outside_sources_event",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_relay.py::test_clarification_terminal_metadata_roundtrip_and_mismatch",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:_safe_terminal_answer_metadata": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_outside_sources_terminal_is_projected_for_the_frozen_ui",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_a_broken_outside_sources_terminal_is_dropped",
+    ),
+})
 
 # M8.1 (2026-10-12): LangSmith full-text tracing, the owner's opt-in.
+AUTHORED_BEHAVIOR_TESTS.update({
+    "scr/trace_redaction.py:_cloud_full_text_approval": (
+        "test/scr/test_trace_redaction.py::test_any_value_other_than_the_exact_literal_refuses_startup",
+        "test/scr/test_trace_redaction.py::test_full_mode_on_a_cloud_endpoint_starts_only_with_the_exact_approval_literal",
+        "test/scr/test_trace_redaction.py::test_accepting_any_value_as_approval_makes_the_refusal_test_fail",
+    ),
+    "scr/trace_redaction.py:_resolve_endpoint": (
+        "test/scr/test_trace_redaction.py::test_enabled_without_an_endpoint_uses_the_hosted_langsmith_default",
+        "test/scr/test_trace_redaction.py::test_langsmith_endpoint_is_the_fallback_and_must_agree_with_ours",
+    ),
+    "scr/trace_export.py:JobTraceFactBuffer": (
+        "test/scr/test_trace_export.py::test_the_fact_buffer_maps_safe_metric_events_to_stage_spans",
+        "test/scr/test_trace_export.py::test_the_fact_buffer_is_bounded_and_evicts_the_oldest_job",
+    ),
+    "scr/trace_export.py:build_ingestion_trace": (
+        "test/scr/test_trace_export.py::test_an_ingestion_attempt_builds_one_tree_with_its_chunks",
+        "test/scr/test_trace_export.py::test_chunk_spans_are_capped_but_the_count_is_not",
+    ),
+    "scr/trace_export.py:BoundedIngestionTraceSink": (
+        "test/scr/test_trace_export.py::test_the_ingestion_sink_drops_when_full_and_never_raises",
+        "test/scr/test_trace_export.py::test_the_ingestion_drain_thread_exports_and_stops",
+    ),
+    "scr/trace_langsmith.py:build_langsmith_runs": (
+        "test/scr/test_trace_langsmith.py::test_one_answer_becomes_one_langsmith_run_tree",
+        "test/scr/test_trace_langsmith.py::test_full_mode_shows_question_rewrite_documents_prompt_answer_tokens_and_model",
+        "test/scr/test_trace_langsmith.py::test_one_ingestion_attempt_becomes_one_run_tree_with_every_chunk",
+    ),
+    "scr/trace_langsmith.py:LangSmithSettings": (
+        "test/scr/test_trace_langsmith.py::test_the_api_key_never_appears_in_any_rendering",
+        "test/scr/test_trace_langsmith.py::test_a_missing_or_malformed_key_refuses_without_echoing_it",
+    ),
+    "scr/trace_langsmith.py:refuse_ambient_langchain_tracing": (
+        "test/scr/test_trace_langsmith.py::test_langchain_ambient_tracing_is_refused_because_it_bypasses_the_boundary",
+    ),
+    "scr/trace_langsmith.py:LangSmithTraceExporter": (
+        "test/scr/test_trace_langsmith.py::test_export_hands_every_run_to_the_client_in_parent_first_order",
+        "test/scr/test_trace_langsmith.py::test_the_default_client_gets_the_key_and_the_classified_endpoint",
+    ),
+    "scr/integrations/raven_job_trace_loader.py:SqlAlchemyJobTraceLoader": (
+        "test/scr/integrations/test_raven_job_trace_loader.py::test_the_loader_reads_every_recorded_fact_of_a_delivered_answer",
+        "test/scr/integrations/test_raven_job_trace_loader.py::test_identifiers_only_loads_no_text_at_all",
+        "test/scr/integrations/test_raven_job_trace_loader.py::test_the_loader_writes_nothing",
+    ),
+    "scr/integrations/raven_job_service.py:NativeRavenJobGenerationHandler._record_trace_retrieval_query": (
+        "test/scr/integrations/test_raven_job_service_trace_wiring.py::test_the_handler_hands_the_search_query_to_the_sink",
+        "test/scr/integrations/test_raven_job_service_trace_wiring.py::test_a_failing_query_recorder_never_disturbs_generation",
+    ),
+    "scr/stores/library/worker.py:_IngestionTrace": (
+        "test/scr/stores/library/test_worker_ingestion_trace.py::test_a_completed_index_job_submits_one_trace_with_its_chunks",
+        "test/scr/stores/library/test_worker_ingestion_trace.py::test_a_failed_index_job_submits_a_failed_trace_with_its_code",
+    ),
+})
 
 # M3.4: the local dev signing console (tools/dev_console), development only.
 _DEV_CONSOLE_APP = "test/tools/dev_console/test_app.py::"
@@ -706,10 +1757,183 @@ _DEV_CONSOLE_SIGNING = "test/tools/dev_console/test_signing.py::"
 _DEV_CONSOLE_CHUNKS = "test/tools/dev_console/test_chunks.py::"
 _DEV_CONSOLE_INGRESS = "test/tools/dev_console/test_ingress.py::"
 _DEV_CONSOLE_MAIN = "test/tools/dev_console/test___main__.py::"
+AUTHORED_BEHAVIOR_TESTS.update({
+    "scr/integrations/service_auth.py:service_route_policy": (
+        "test/scr/integrations/test_service_auth.py::test_service_route_policy_is_the_gate_own_decision_for_a_path",
+    ),
+    "tools/dev_console/config.py:require_loopback_bind": (
+        _DEV_CONSOLE_CONFIG + "test_only_exactly_loopback_18090_is_accepted",
+        _DEV_CONSOLE_CONFIG + "test_every_other_bind_is_refused",
+    ),
+    "tools/dev_console/config.py:require_local_site": (
+        _DEV_CONSOLE_CONFIG + "test_a_site_other_than_the_local_one_is_refused",
+    ),
+    "tools/dev_console/config.py:require_api_url": (
+        _DEV_CONSOLE_CONFIG + "test_a_non_local_target_is_refused_without_echoing_the_value",
+    ),
+    "tools/dev_console/config.py:require_api_authority": (
+        _DEV_CONSOLE_CONFIG + "test_a_non_local_target_is_refused_without_echoing_the_value",
+    ),
+    "tools/dev_console/config.py:require_local_qdrant_url": (
+        _DEV_CONSOLE_CONFIG + "test_a_non_local_target_is_refused_without_echoing_the_value",
+    ),
+    "tools/dev_console/config.py:require_local_database_url": (
+        _DEV_CONSOLE_CONFIG + "test_a_non_local_target_is_refused_without_echoing_the_value",
+    ),
+    "tools/dev_console/config.py:validate_synthetic_user": (
+        _DEV_CONSOLE_CONFIG + "test_a_non_synthetic_user_is_refused",
+    ),
+    "tools/dev_console/config.py:validate_channel": (
+        _DEV_CONSOLE_CONFIG + "test_a_malformed_channel_is_refused",
+    ),
+    "tools/dev_console/config.py:identity_by_key": (
+        _DEV_CONSOLE_CONFIG + "test_every_offered_identity_is_synthetic_with_unique_keys",
+    ),
+    "tools/dev_console/config.py:ConsoleSettings.from_environment": (
+        _DEV_CONSOLE_CONFIG + "test_defaults_target_the_isolated_api_by_its_bridge_name",
+        _DEV_CONSOLE_CONFIG + "test_host_mode_settings_are_accepted",
+    ),
+    "tools/dev_console/signing.py:purpose_for_path": (
+        _DEV_CONSOLE_SIGNING + "test_every_rendered_operation_has_the_purpose_the_api_documents_for_it",
+        _DEV_CONSOLE_SIGNING + "test_the_set_equality_detects_a_gate_that_drops_a_family",
+    ),
+    "tools/dev_console/signing.py:claims_for": (
+        _DEV_CONSOLE_SIGNING + "test_claims_follow_the_gate_policy_of_each_family",
+    ),
+    "tools/dev_console/signing.py:_load_keyring": (
+        _DEV_CONSOLE_SIGNING + "test_a_keyring_for_another_site_stops_the_console",
+        _DEV_CONSOLE_SIGNING + "test_an_unsafe_or_wrong_keyring_is_refused_without_quoting_it",
+        _DEV_CONSOLE_SIGNING + "test_a_symlinked_keyring_is_refused",
+    ),
+    "tools/dev_console/signing.py:ConsoleSigner.from_keyring_dir": (
+        _DEV_CONSOLE_SIGNING + "test_all_bridge_keyrings_load_and_a_missing_one_only_drops_its_purposes",
+    ),
+    "tools/dev_console/signing.py:ConsoleSigner.sign": (
+        _DEV_CONSOLE_APP + "test_each_purpose_family_is_signed_so_the_real_server_gate_accepts_it",
+        _DEV_CONSOLE_APP + "test_a_signature_the_server_cannot_verify_comes_back_as_the_servers_own_401",
+    ),
+    "tools/dev_console/chunks.py:QdrantChunkReader.chunks": (
+        _DEV_CONSOLE_CHUNKS + "test_qdrant_chunks_of_one_version_are_ordered_and_reads_only",
+        _DEV_CONSOLE_CHUNKS + "test_qdrant_chunks_by_resource_cover_every_version",
+        _DEV_CONSOLE_CHUNKS + "test_exactly_one_selector_is_required",
+    ),
+    "tools/dev_console/chunks.py:make_read_only_engine": (
+        _DEV_CONSOLE_CHUNKS + "test_the_console_engine_cannot_write",
+    ),
+    "tools/dev_console/chunks.py:read_only_statement": (
+        _DEV_CONSOLE_CHUNKS + "test_the_server_side_read_only_statement_per_dialect",
+    ),
+    "tools/dev_console/chunks.py:manifest_chunks": (
+        _DEV_CONSOLE_CHUNKS + "test_manifest_parsing_and_length_summary",
+    ),
+    "tools/dev_console/chunks.py:summarize_lengths": (
+        _DEV_CONSOLE_CHUNKS + "test_manifest_parsing_and_length_summary",
+    ),
+    "tools/dev_console/chunks.py:DatabaseChunkReader.version": (
+        _DEV_CONSOLE_CHUNKS + "test_database_view_returns_the_manifest_chunks_in_order",
+    ),
+    "tools/dev_console/chunks.py:DatabaseChunkReader.recent_versions": (
+        _DEV_CONSOLE_CHUNKS + "test_database_view_returns_the_manifest_chunks_in_order",
+    ),
+    "tools/dev_console/app.py:annotate_openapi": (
+        _DEV_CONSOLE_APP + "test_the_served_openapi_is_the_apis_own_document_annotated_with_purposes",
+        _DEV_CONSOLE_APP + "test_annotate_openapi_never_mutates_the_upstream_document",
+    ),
+    "tools/dev_console/app.py:_resolve_identity": (
+        _DEV_CONSOLE_APP + "test_a_request_the_identity_cannot_sign_is_refused_before_the_api",
+        _DEV_CONSOLE_APP + "test_a_custom_synthetic_user_and_an_explicit_channel_are_signed_as_given",
+    ),
+    "tools/dev_console/app.py:_read_bounded_body": (
+        _DEV_CONSOLE_APP + "test_an_oversized_body_is_refused_before_signing",
+    ),
+    "tools/dev_console/app.py:create_console_app.relay": (
+        _DEV_CONSOLE_APP + "test_each_purpose_family_is_signed_so_the_real_server_gate_accepts_it",
+        _DEV_CONSOLE_APP + "test_a_foreign_site_is_refused_and_nothing_reaches_the_api",
+        _DEV_CONSOLE_APP + "test_browser_credentials_and_routing_headers_are_never_relayed",
+        _DEV_CONSOLE_APP + "test_an_ungated_health_probe_is_relayed_unsigned",
+        _DEV_CONSOLE_APP + "test_no_key_appears_in_any_log_or_response",
+    ),
+    "tools/dev_console/app.py:create_console_app.chunks": (
+        _DEV_CONSOLE_CHUNKS + "test_the_chunks_endpoint_combines_both_sources_read_only",
+        _DEV_CONSOLE_CHUNKS + "test_a_failing_source_is_a_fixed_code_never_its_message",
+    ),
+    "tools/dev_console/ingress.py:require_container_ingress": (
+        _DEV_CONSOLE_INGRESS + "test_the_ingress_refuses_to_start_on_a_host",
+    ),
+    "tools/dev_console/ingress.py:forward": (
+        _DEV_CONSOLE_INGRESS + "test_bytes_reach_the_console_socket_unchanged_and_come_back",
+        _DEV_CONSOLE_INGRESS + "test_a_missing_console_socket_closes_the_connection_quietly",
+    ),
+    "tools/dev_console/__main__.py:main": (
+        _DEV_CONSOLE_MAIN + "test_a_non_loopback_or_other_port_bind_never_reaches_uvicorn",
+        _DEV_CONSOLE_MAIN + "test_the_default_serve_binds_exactly_loopback_18090_without_access_logs",
+        _DEV_CONSOLE_MAIN + "test_the_compose_mode_listens_on_a_private_unix_socket_only",
+    ),
+    "tools/dev_console/__main__.py:require_private_socket_path": (
+        _DEV_CONSOLE_MAIN + "test_a_socket_directory_others_can_enter_is_refused",
+    ),
+})
 
 # A packaging/config module can have observable module-level behavior without
 # declaring an AST class/function. Keep that evidence separate from symbol
 # mappings instead of inventing a fake callable name.
+AUTHORED_MODULE_TESTS = {
+    "infrastructure/frappe_raven_chat_bridge/setup.py": (
+        "test/infrastructure/frappe_raven_chat_bridge/test_setup.py::test_bridge_package_metadata_declares_only_runtime_dependencies",
+    ),
+    # M13 T14: the operator tool is tested end to end through its command
+    # line in one file (the plan's ``test/tools/test_lms_sync.py``), not per module.
+    "tools/lms_sync/__main__.py": (
+        "test/tools/test_lms_sync.py::test_plan_reads_the_catalogue_and_listings_and_writes_nothing_but_its_report",
+        "test/tools/test_lms_sync.py::test_run_without_yes_refuses_and_touches_nothing",
+        "test/tools/test_lms_sync.py::test_run_yes_queues_one_full_sync_and_status_reports_it",
+        "test/tools/test_lms_sync.py::test_status_and_report_after_a_sync_with_a_partial_and_an_unreadable_pdf",
+    ),
+    "tools/lms_sync/operations.py": (
+        "test/tools/test_lms_sync.py::test_plan_reads_the_catalogue_and_listings_and_writes_nothing_but_its_report",
+        "test/tools/test_lms_sync.py::test_the_chunk_estimate_takes_the_larger_of_the_window_and_the_measured_density",
+        "test/tools/test_lms_sync.py::test_a_shared_report_directory_is_refused_and_not_chmodded",
+        "test/tools/test_lms_sync.py::test_status_and_report_after_a_sync_with_a_partial_and_an_unreadable_pdf",
+    ),
+    # M13 F4: the stuck-answer operator tool, tested through its command line.
+    "tools/chat_jobs/__main__.py": (
+        "test/tools/test_chat_jobs.py::test_resolve_without_yes_refuses_and_opens_no_database",
+        "test/tools/test_chat_jobs.py::test_bad_arguments_are_refused_before_the_database",
+        "test/tools/test_chat_jobs.py::test_the_thread_pseudonym_is_keyed_and_never_the_channel",
+        "test/tools/test_chat_jobs.py::test_list_and_resolve_an_uncertain_answer_end_to_end",
+        "test/tools/test_chat_jobs.py::test_a_cut_listing_says_it_is_cut",
+        "test/tools/test_chat_jobs.py::test_a_failed_commit_is_reported_as_unknown_not_as_unchanged",
+        "test/tools/test_chat_jobs.py::test_each_written_outcome_tells_the_operator_what_follows",
+    ),
+    # P4's offline scenario suite exercises these operational modules through
+    # their real entry points. It is not a claim that every symbol is tested.
+    "tools/production/owned_port_guard.py": (
+        "test/tools/production/test_owned_lifecycle.py::test_guard_valid_and_only_owned_atomic_transaction",
+        "test/tools/production/test_owned_lifecycle.py::test_guard_rejects_semantic_drift",
+        "test/tools/production/test_owned_lifecycle.py::test_failed_atomic_precheck_does_not_apply",
+    ),
+    "tools/production/owned_stack.py": (
+        "test/tools/production/test_owned_lifecycle.py::test_compose_fails_closed",
+        "test/tools/production/test_owned_lifecycle.py::test_guard_failure_prevents_any_compose",
+        "test/tools/production/test_owned_lifecycle.py::test_runtime_refuses_replaced_approved_container",
+        "test/tools/production/test_owned_lifecycle.py::test_stop_writers_first_replay_last_and_verify_each_group",
+    ),
+    "tools/production/render_owned_replay.py": (
+        "test/tools/production/test_owned_lifecycle.py::test_replay_tls_acl_storage_resources",
+        "test/tools/production/test_owned_lifecycle.py::test_replay_rejects_unapproved_inputs",
+    ),
+    "tools/production/owned_replay_health.py": (
+        "test/tools/production/test_owned_lifecycle.py::test_replay_health_resp_fail_closed",
+        "test/tools/production/test_owned_lifecycle.py::test_resp_deep_nesting_rejected",
+    ),
+    "tools/production/build_owned_ops.py": (
+        "test/tools/production/test_owned_lifecycle.py::test_ops_artifact_renders_versioned_unit_paths",
+        "test/tools/production/test_owned_lifecycle.py::test_tar_metadata_root_owned_and_no_mac_identity",
+    ),
+    "tools/production/render_owned_stack_plan.py": (
+        "test/tools/production/test_owned_lifecycle.py::test_plan_output_private_even_umask022",
+    ),
+}
 
 # P1's one-to-one mirror tests directly call the scoped TLS helper. The
 # packaging checks in that file are separate evidence, not a second behavior
@@ -941,24 +2165,21 @@ def _iter_symbols(path: Path) -> Iterable[Symbol]:
     return found
 
 
-def _model_columns(path: Path) -> list[tuple[str, list[str]]]:
+def _model_columns(path: Path) -> tuple[str, list[str]] | None:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    found, inherited = [], {}
     for node in tree.body:
         if not isinstance(node, ast.ClassDef):
             continue
-        table, columns = None, []
-        for base in node.bases:
-            columns.extend(inherited.get(ast.unparse(base), []))
+        table: str | None = None
+        columns: list[str] = []
         for statement in node.body:
             if isinstance(statement, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "__tablename__" for target in statement.targets):
                 table = _literal_string(statement.value)
             elif isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name) and "Mapped[" in ast.unparse(statement.annotation):
                 columns.append(statement.target.id)
-        inherited[node.name] = list(dict.fromkeys(columns))
         if table:
-            found.append((table, inherited[node.name]))
-    return found
+            return table, columns
+    return None
 
 
 def _write_candidates() -> dict[str, list[str]]:
@@ -969,28 +2190,26 @@ def _write_candidates() -> dict[str, list[str]]:
         scopes: list[str] = []
 
         class Visitor(ast.NodeVisitor):
-            def __init__(self, relative=relative, scopes=scopes):
-                self.relative, self.scopes = relative, scopes
             def _function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-                self.scopes.append(node.name)
+                scopes.append(node.name)
                 self.generic_visit(node)
-                self.scopes.pop()
+                scopes.pop()
             visit_FunctionDef = _function
             visit_AsyncFunctionDef = _function
             def visit_Assign(self, node: ast.Assign) -> None:
                 for target in node.targets:
                     if isinstance(target, ast.Attribute):
-                        candidates[target.attr].add(f"{self.relative}:{'.'.join(self.scopes) or '<module>'}")
+                        candidates[target.attr].add(f"{relative}:{'.'.join(scopes) or '<module>'}")
                 self.generic_visit(node)
             def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
                 if isinstance(node.target, ast.Attribute):
-                    candidates[node.target.attr].add(f"{self.relative}:{'.'.join(self.scopes) or '<module>'}")
+                    candidates[node.target.attr].add(f"{relative}:{'.'.join(scopes) or '<module>'}")
                 self.generic_visit(node)
             def visit_Call(self, node: ast.Call) -> None:
                 if isinstance(node.func, ast.Name) and node.func.id in {"Chat", "Message", "RagChatJob", "UserMemoryFact", "MessageFeedback", "RetrievalResult"}:
                     for keyword in node.keywords:
                         if keyword.arg:
-                            candidates[keyword.arg].add(f"{self.relative}:{'.'.join(self.scopes) or '<module>'}")
+                            candidates[keyword.arg].add(f"{relative}:{'.'.join(scopes) or '<module>'}")
                 self.generic_visit(node)
         Visitor().visit(tree)
     return {column: sorted(values) for column, values in sorted(candidates.items())}
@@ -1195,7 +2414,9 @@ def build_inventory() -> dict[str, Any]:
     models: dict[str, dict[str, Any]] = {}
     writers = _write_candidates()
     for path in sorted((DB_ROOT / "models").glob("*.py")):
-        for table, columns in _model_columns(path):
+        parsed = _model_columns(path)
+        if parsed:
+            table, columns = parsed
             active = table not in {"chats", "messages"}
             models[table] = {
                 "path": _relative(path),
@@ -1320,27 +2541,6 @@ GPU_PLATFORM_EXEMPTION = frozenset({
 })
 
 MODULE_BY_PREFIX: dict[str, str] = {
-    "scr/integrations/library_writer.py": COMPOSITION_ROOT_MODULE,
-    "scr/stores/library/push_v2.py": "library",
-    "scr/stores/library/sandbox.py": "library",
-    "scr/stores/library/writer_runtime.py": COMPOSITION_ROOT_MODULE,
-    "scr/DB/clock.py": PLATFORM_MODULE,
-    "scr/DB/models/library_v2.py": "library",
-    "scr/stores/library/sql_v2.py": "library",
-    "scr/stores/library/v2_runtime.py": COMPOSITION_ROOT_MODULE,
-    "scr/stores/library/retrieval_v2.py": "retrieval",
-    "scr/stores/library/tuple_schema.py": "library",
-    "scr/stores/library/reindex_v2.py": "library",
-    "scr/stores/library/qdrant_boundary.py": "library",
-    "scr/stores/library/mediated_writer.py": "library",
-    "scr/stores/library/indexing_v2.py": "library",
-    "scr/stores/library/encrypted_text.py": "library",
-    "scr/runner/": "answering",
-    "scr/exchange/": "answering",
-    "scr/permits/": "answering",
-    "scr/DB/models/assistant_v2.py": "answering",
-    "scr/DB/models/permit_window.py": "answering",
-
     # --- composition root: wiring and run-mode entry points -------------
     # ``scr/main.py`` is the API composition root; the other three are the
     # supervisor/worker/evaluation run-mode entry points, which exist only to

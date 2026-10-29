@@ -6,15 +6,15 @@ reads a runtime env file.
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
+import re
 
 import pytest
 import yaml
 from prometheus_client import REGISTRY
 
 import scr.gpu_modal.gateway.app  # noqa: F401  (registers every gateway series)
-from scr.gpu_modal.gateway.config import GatewaySettings
+from scr.gpu_modal.gateway.config import GatewaySettings, plan_admission
 
 ROOT = Path(__file__).resolve().parents[4]
 QUERY_OVERLAY = ROOT / "infrastructure" / "raven_isolated" / "query.gateway.activate.compose.yml"
@@ -49,12 +49,21 @@ def test_replica_count_and_admission_divisor_read_the_same_variable_and_default_
 def test_the_query_overlay_defaults_form_one_shared_pool_with_coherent_per_replica_budgets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    environment = _load(QUERY_OVERLAY)['services']['raven-isolated-query-gateway']['environment']
+    environment = _load(QUERY_OVERLAY)["services"]["raven-isolated-query-gateway"]["environment"]
+    url_variables = {environment[name] for name in ("MEDMO_SERVER_URL", "BGE_SERVER_URL", "RERANKER_SERVER_URL", "HYBRID_BGE_SERVER_URL")}
+    assert len({_DEFAULT.match(value).group("name") for value in url_variables}) == 1  # Phase 1: one upstream
     for name, value in environment.items():
-        dummy = 'https://query.example.invalid' if name.endswith('_URL') else 'k'*32
+        dummy = "https://query.example.invalid" if name.endswith("_URL") else "k" * 32
         monkeypatch.setenv(name, _resolved(value, dummy))
-    with pytest.raises(ValueError):
-        GatewaySettings.from_env()
+    for name in ("GATEWAY_SERVICE_AUTH_MODE", "GATEWAY_ENVIRONMENT", "GATEWAY_SERVICE_AUTH_SITE"):
+        monkeypatch.setenv(name, environment[name])
+
+    settings = GatewaySettings.from_env()
+    (pool,) = plan_admission(settings).pools
+    assert pool.label == "chat+embedding+hybrid+rerank"
+    assert pool.readiness_path == "/readyz"
+    assert (settings.replicas, pool.capacity, pool.interactive_reserve, pool.batch_ceiling) == (2, 4, 2, 2)
+    assert settings.request_timeout_seconds == 600
 
 
 def test_prometheus_discovers_every_gateway_replica_by_dns_and_the_gpu_free_variant_does_not() -> None:

@@ -8,15 +8,13 @@ The gate is bounded disagreement routing, not a general Arabic correctness
 oracle.  ``test_pdf_logical_order.py`` and ``test_docx_review.py`` remain
 feature suites for the same module.
 """
-import sys
-from pathlib import Path
-from time import monotonic
 from zipfile import ZipFile
-
+from pathlib import Path
+import subprocess
+import sys
+from time import monotonic
 import pytest
-
 from scr.stores.documents import extraction as e
-
 
 @pytest.mark.parametrize(('primary','comparison','reject'), [
     ('لا توجد حمى. الجرعة ١٢٫٥ ملغ.', 'لا توجد حمى. الجرعة ١٢٫٥ ملغ.', False),
@@ -90,22 +88,13 @@ def test_real_shaped_pdf_fixture_rejects_recorded_parser_disagreement(monkeypatc
     assert error.value.code=='extraction_quality_uncertain'
     assert source.read_bytes()==before
 
-def test_timeout_reaps_actual_child(monkeypatch):
+def test_timeout_reaps_actual_child(tmp_path):
     import os
-    children=[]
-    original=e.subprocess.Popen
-    def record_child(*args, **kwargs):
-        child=original(*args, **kwargs)
-        children.append(child.pid)
-        return child
-    # Observe the actual PID in the parent even if interpreter startup itself
-    # consumes the deadline. The process and its termination remain real.
-    monkeypatch.setattr(e.subprocess,'Popen',record_child)
-    script='import time;time.sleep(10)'
+    pidfile=tmp_path/'pid'
+    script='import os,time,pathlib;pathlib.Path('+repr(str(pidfile))+').write_text(str(os.getpid()));time.sleep(10)'
     with pytest.raises(e.DocumentExtractionRejected):
         e._bounded_pdf_comparison([sys.executable,'-c',script],deadline=monotonic()+0.3,max_bytes=100)
-    assert len(children)==1
-    with pytest.raises(ProcessLookupError):os.kill(children[0],0)
+    with pytest.raises(ProcessLookupError):os.kill(int(pidfile.read_text()),0)
 
 
 

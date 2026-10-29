@@ -172,10 +172,24 @@ def redactor(mode: str = IDENTIFIERS_ONLY, key: bytes = KEY) -> TraceRedactor:
 # ---------------------------------------------------------------------------
 
 
-def test_identifiers_only_exports_no_byte_of_question_answer_file_name_or_arabic_text():
-    from scr.trace_redaction import TraceExportSettings, TraceConfigurationRefused
-    with pytest.raises(TraceConfigurationRefused):
-        TraceExportSettings(enabled=True)
+def test_identifiers_only_exports_no_byte_of_question_answer_file_name_or_arabic_text() -> None:
+    trace = redactor().redact_trace(hostile_trace())
+
+    assert_no_student_bytes(trace)
+    assert trace is not None
+    assert [span.name for span in trace.spans] == ["job", "model_run", "evidence"]
+    root = dict(trace.root.attributes)
+    # Only typed survivors, and the anti-vacuity check: something did survive.
+    assert root["evidence_selected"] == 3
+    assert root["valid_citation_count"] == 2
+    assert root["total_tokens"] == 512
+    assert root["answer_outcome"] == "model"
+    assert set(root) == {
+        "evidence_selected", "valid_citation_count", "total_tokens", "answer_outcome",
+        "student_pseudonym", "conversation_pseudonym", "question_pseudonym",
+    }
+    for key in ("student_pseudonym", "conversation_pseudonym", "question_pseudonym"):
+        assert re.fullmatch(r"[0-9a-f]{32}", root[key])
 
 
 def test_every_string_that_survives_is_a_uuid_hex_timestamp_or_closed_vocabulary_value() -> None:
@@ -288,10 +302,29 @@ def _key_file(tmp_path: Path, content: bytes = KEY + b"\n", mode: int = 0o600) -
     return str(path)
 
 
-def test_full_mode_with_a_cloud_endpoint_refuses_startup():
-    from scr.trace_redaction import TraceExportSettings, TraceConfigurationRefused
-    with pytest.raises(TraceConfigurationRefused):
-        TraceExportSettings(enabled=True)
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://api.smith.langchain.com",
+        "https://eu.api.smith.langchain.com/otel",
+        "https://smith.langchain.com",
+        "https://langsmith.com",
+        "https://traces.example.org",
+        "https://8.8.8.8",
+        "https://169.254.169.254",
+    ],
+)
+def test_full_mode_with_a_cloud_endpoint_refuses_startup(endpoint: str, tmp_path: Path) -> None:
+    environ = {
+        "RAG_TRACE_EXPORT_ENABLED": "true", "RAG_TRACE_REDACTION_MODE": "full", "RAG_TRACE_ENDPOINT": endpoint,
+        "RAG_TRACE_PSEUDONYM_KEY_FILE": _key_file(tmp_path),
+    }
+    with pytest.raises(TraceConfigurationRefused, match="full"):
+        TraceExportSettings.from_environment(environ)
+    # Refused even while tracing is disabled: the combination is loud the day
+    # it is written, not the day someone enables export.
+    with pytest.raises(TraceConfigurationRefused, match="full"):
+        TraceExportSettings.from_environment({**environ, "RAG_TRACE_EXPORT_ENABLED": "false"})
 
 
 def test_a_self_hosted_declaration_cannot_turn_a_hosted_saas_domain_into_ours(tmp_path: Path) -> None:
@@ -322,16 +355,21 @@ def test_endpoint_classification_is_conservative(endpoint: str, declared: bool, 
     assert classify_trace_endpoint(endpoint, self_hosted_declared=declared) == expected
 
 
-def test_full_mode_with_a_declared_self_hosted_endpoint_starts():
-    from scr.trace_redaction import TraceExportSettings, TraceConfigurationRefused
-    with pytest.raises(TraceConfigurationRefused):
-        TraceExportSettings(enabled=True)
+def test_full_mode_with_a_declared_self_hosted_endpoint_starts(tmp_path: Path) -> None:
+    settings = TraceExportSettings.from_environment({
+        "RAG_TRACE_EXPORT_ENABLED": "true", "RAG_TRACE_REDACTION_MODE": "full",
+        "RAG_TRACE_ENDPOINT": "https://langsmith.internal.university.example",
+        "RAG_TRACE_ENDPOINT_SELF_HOSTED": "true", "RAG_TRACE_PSEUDONYM_KEY_FILE": _key_file(tmp_path),
+    })
+    assert settings.mode == FULL and settings.endpoint_class == "self_hosted"
 
 
-def test_identifiers_only_is_the_default_and_may_use_a_cloud_endpoint():
-    from scr.trace_redaction import TraceExportSettings, TraceConfigurationRefused
-    with pytest.raises(TraceConfigurationRefused):
-        TraceExportSettings(enabled=True)
+def test_identifiers_only_is_the_default_and_may_use_a_cloud_endpoint(tmp_path: Path) -> None:
+    settings = TraceExportSettings.from_environment({
+        "RAG_TRACE_EXPORT_ENABLED": "true", "RAG_TRACE_ENDPOINT": "https://api.smith.langchain.com",
+        "RAG_TRACE_PSEUDONYM_KEY_FILE": _key_file(tmp_path),
+    })
+    assert settings.mode == IDENTIFIERS_ONLY and settings.endpoint_class == "cloud"
 
 
 def test_tracing_is_disabled_by_default_and_reads_no_key_file() -> None:
@@ -389,10 +427,17 @@ def test_a_symlinked_key_file_refuses_startup(tmp_path: Path) -> None:
         })
 
 
-def test_the_key_is_never_rendered_by_settings_or_redactor():
-    from scr.trace_redaction import TraceExportSettings, TraceConfigurationRefused
-    with pytest.raises(TraceConfigurationRefused):
-        TraceExportSettings(enabled=True)
+def test_the_key_is_never_rendered_by_settings_or_redactor(tmp_path: Path) -> None:
+    secret = b"S3cr3t-pseudonym-key-material-0123456789"
+    settings = TraceExportSettings.from_environment({
+        "RAG_TRACE_EXPORT_ENABLED": "true", "RAG_TRACE_ENDPOINT": "http://localhost:1984",
+        "RAG_TRACE_PSEUDONYM_KEY_FILE": _key_file(tmp_path, secret),
+    })
+    assert settings.pseudonym_key == secret
+    rendered = repr(settings) + str(settings) + repr(TraceRedactor.from_settings(settings))
+    rendered += repr(redaction._PseudonymKey(secret))
+    assert "S3cr3t" not in rendered and "pseudonym-key-material" not in rendered
+    assert str(len(secret)) not in repr(settings)
 
 
 # ---------------------------------------------------------------------------
@@ -441,10 +486,14 @@ def test_canonicalisation_is_the_identity_layers_own_rule() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_every_key_the_logging_policy_knows_is_validated_by_it_first():
-    from scr.trace_redaction import TraceExportSettings, TraceConfigurationRefused
-    with pytest.raises(TraceConfigurationRefused):
-        TraceExportSettings(enabled=True)
+def test_every_key_the_logging_policy_knows_is_validated_by_it_first() -> None:
+    import scr.observability as observability
+
+    for key, kind in IDENTIFIER_FIELDS.items():
+        if key in observability._SAFE_FIELDS:
+            assert kind.startswith("obs"), f"{key} bypasses scr/observability.py's policy"
+        else:
+            assert not kind.startswith("obs"), key
 
 
 def test_a_value_the_logging_policy_rejects_is_never_exported(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -514,10 +563,16 @@ def test_neutralising_the_redactor_makes_the_leak_checks_fail(mutation: str, mon
         assert_no_student_bytes(trace)
 
 
-def test_removing_the_cloud_refusal_makes_the_refusal_test_fail():
-    from scr.trace_redaction import TraceExportSettings, TraceConfigurationRefused
-    with pytest.raises(TraceConfigurationRefused):
-        TraceExportSettings(enabled=True)
+def test_removing_the_cloud_refusal_makes_the_refusal_test_fail(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    original = TraceExportSettings.__post_init__
+
+    def without_cloud_rule(self: TraceExportSettings) -> None:
+        object.__setattr__(self, "endpoint_class", "self_hosted")
+        original(self)
+
+    monkeypatch.setattr(TraceExportSettings, "__post_init__", without_cloud_rule)
+    with pytest.raises(pytest.fail.Exception):
+        test_full_mode_with_a_cloud_endpoint_refuses_startup("https://api.smith.langchain.com", tmp_path)
 
 
 def test_dropping_trailing_space_canonicalisation_makes_the_pseudonym_test_fail(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -572,10 +627,18 @@ def test_the_approval_literal_is_the_one_in_the_code() -> None:
     assert redaction.ENV_CLOUD_FULL_TEXT == "RAG_TRACE_CLOUD_FULL_TEXT"
 
 
-def test_full_mode_on_a_cloud_endpoint_starts_only_with_the_exact_approval_literal():
-    from scr.trace_redaction import TraceExportSettings, TraceConfigurationRefused
-    with pytest.raises(TraceConfigurationRefused):
-        TraceExportSettings(enabled=True)
+@pytest.mark.parametrize(
+    "endpoint",
+    ["https://api.smith.langchain.com", "https://eu.api.smith.langchain.com", "https://traces.example.org"],
+)
+def test_full_mode_on_a_cloud_endpoint_starts_only_with_the_exact_approval_literal(endpoint: str, tmp_path: Path) -> None:
+    settings = TraceExportSettings.from_environment(
+        _cloud_full_environ(tmp_path, RAG_TRACE_ENDPOINT=endpoint, RAG_TRACE_CLOUD_FULL_TEXT=APPROVAL)
+    )
+    assert settings.mode == FULL and settings.endpoint_class == "cloud" and settings.cloud_full_text_approved is True
+    # The same configuration without the literal is the original refusal, unchanged.
+    with pytest.raises(TraceConfigurationRefused, match="full"):
+        TraceExportSettings.from_environment(_cloud_full_environ(tmp_path, RAG_TRACE_ENDPOINT=endpoint))
 
 
 @pytest.mark.parametrize(
@@ -600,22 +663,26 @@ def test_the_refusal_never_echoes_the_value_it_read(tmp_path: Path) -> None:
     assert "S3cr3t" not in str(refused.value)
 
 
-def test_an_empty_approval_is_no_approval():
-    from scr.trace_redaction import TraceExportSettings, TraceConfigurationRefused
-    with pytest.raises(TraceConfigurationRefused):
-        TraceExportSettings(enabled=True)
+def test_an_empty_approval_is_no_approval(tmp_path: Path) -> None:
+    with pytest.raises(TraceConfigurationRefused, match="full"):
+        TraceExportSettings.from_environment(_cloud_full_environ(tmp_path, RAG_TRACE_CLOUD_FULL_TEXT=""))
 
 
-def test_the_approval_is_not_needed_for_self_hosted_or_identifiers_only():
-    from scr.trace_redaction import TraceExportSettings, TraceConfigurationRefused
-    with pytest.raises(TraceConfigurationRefused):
-        TraceExportSettings(enabled=True)
+def test_the_approval_is_not_needed_for_self_hosted_or_identifiers_only(tmp_path: Path) -> None:
+    self_hosted = TraceExportSettings.from_environment(_cloud_full_environ(tmp_path, RAG_TRACE_ENDPOINT="http://localhost:1984"))
+    assert self_hosted.endpoint_class == "self_hosted" and self_hosted.cloud_full_text_approved is False
+    identifiers = TraceExportSettings.from_environment(
+        _cloud_full_environ(tmp_path, RAG_TRACE_REDACTION_MODE="identifiers_only", RAG_TRACE_CLOUD_FULL_TEXT=APPROVAL)
+    )
+    assert identifiers.mode == IDENTIFIERS_ONLY
+    # Approving cloud text does not widen identifiers_only: it still drops every text key.
+    trace = TraceRedactor.from_settings(identifiers).redact_trace(hostile_trace())
+    assert_no_student_bytes(trace)
 
 
-def test_the_approval_never_reaches_a_rendering():
-    from scr.trace_redaction import TraceExportSettings, TraceConfigurationRefused
-    with pytest.raises(TraceConfigurationRefused):
-        TraceExportSettings(enabled=True)
+def test_the_approval_never_reaches_a_rendering(tmp_path: Path) -> None:
+    settings = TraceExportSettings.from_environment(_cloud_full_environ(tmp_path, RAG_TRACE_CLOUD_FULL_TEXT=APPROVAL))
+    assert APPROVAL not in repr(settings) and "cloud_full_text_approved=True" in repr(settings)
 
 
 def test_a_directly_built_settings_object_cannot_skip_the_approval() -> None:
@@ -632,16 +699,28 @@ def test_a_directly_built_settings_object_cannot_skip_the_approval() -> None:
     assert approved.cloud_full_text_approved is True
 
 
-def test_accepting_any_value_as_approval_makes_the_refusal_test_fail():
-    from scr.trace_redaction import TraceExportSettings, TraceConfigurationRefused
-    with pytest.raises(TraceConfigurationRefused):
-        TraceExportSettings(enabled=True)
+def test_accepting_any_value_as_approval_makes_the_refusal_test_fail(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Mutation check: a permissive approval parser must turn the refusal test red."""
+
+    monkeypatch.setattr(redaction, "_cloud_full_text_approval", lambda raw: bool(raw))
+    with pytest.raises(pytest.fail.Exception):
+        test_any_value_other_than_the_exact_literal_refuses_startup("true", tmp_path)
 
 
-def test_dropping_the_approval_condition_makes_the_no_literal_test_fail():
-    from scr.trace_redaction import TraceExportSettings, TraceConfigurationRefused
-    with pytest.raises(TraceConfigurationRefused):
-        TraceExportSettings(enabled=True)
+def test_dropping_the_approval_condition_makes_the_no_literal_test_fail(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Mutation check: a settings object that ignores the approval flag must turn the test red."""
+
+    original = TraceExportSettings.__post_init__
+
+    def always_approved(self: TraceExportSettings) -> None:
+        object.__setattr__(self, "cloud_full_text_approved", True)
+        original(self)
+
+    monkeypatch.setattr(TraceExportSettings, "__post_init__", always_approved)
+    with pytest.raises(pytest.fail.Exception):
+        test_full_mode_on_a_cloud_endpoint_starts_only_with_the_exact_approval_literal(
+            "https://api.smith.langchain.com", tmp_path
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -649,16 +728,26 @@ def test_dropping_the_approval_condition_makes_the_no_literal_test_fail():
 # ---------------------------------------------------------------------------
 
 
-def test_enabled_without_an_endpoint_uses_the_hosted_langsmith_default():
-    from scr.trace_redaction import TraceExportSettings, TraceConfigurationRefused
-    with pytest.raises(TraceConfigurationRefused):
-        TraceExportSettings(enabled=True)
+def test_enabled_without_an_endpoint_uses_the_hosted_langsmith_default(tmp_path: Path) -> None:
+    settings = TraceExportSettings.from_environment({
+        "RAG_TRACE_EXPORT_ENABLED": "true", "RAG_TRACE_PSEUDONYM_KEY_FILE": _key_file(tmp_path),
+    })
+    assert settings.endpoint == "https://api.smith.langchain.com" and settings.endpoint_class == "cloud"
+    assert TraceExportSettings.from_environment({}).endpoint is None
 
 
-def test_langsmith_endpoint_is_the_fallback_and_must_agree_with_ours():
-    from scr.trace_redaction import TraceExportSettings, TraceConfigurationRefused
-    with pytest.raises(TraceConfigurationRefused):
-        TraceExportSettings(enabled=True)
+def test_langsmith_endpoint_is_the_fallback_and_must_agree_with_ours(tmp_path: Path) -> None:
+    base = {"RAG_TRACE_EXPORT_ENABLED": "true", "RAG_TRACE_PSEUDONYM_KEY_FILE": _key_file(tmp_path)}
+    eu = TraceExportSettings.from_environment({**base, "LANGSMITH_ENDPOINT": "https://eu.api.smith.langchain.com"})
+    assert eu.endpoint == "https://eu.api.smith.langchain.com" and eu.endpoint_class == "cloud"
+    same = TraceExportSettings.from_environment({
+        **base, "LANGSMITH_ENDPOINT": "http://localhost:1984/", "RAG_TRACE_ENDPOINT": "http://localhost:1984",
+    })
+    assert same.endpoint == "http://localhost:1984"
+    with pytest.raises(TraceConfigurationRefused, match="same endpoint"):
+        TraceExportSettings.from_environment({
+            **base, "LANGSMITH_ENDPOINT": "https://api.smith.langchain.com", "RAG_TRACE_ENDPOINT": "http://localhost:1984",
+        })
 
 
 def test_full_mode_classifies_the_langsmith_endpoint_too(tmp_path: Path) -> None:

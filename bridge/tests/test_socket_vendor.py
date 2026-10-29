@@ -1,24 +1,11 @@
-"""A0 replacement: legacy surface is refused by absence, including all guest RPCs.
-
-Old scenario names are retained in retired_test_cases.json for review. Shared
-A0 runtime tests cover owner/revoke/transaction/TLS behavior on replacements.
-"""
-import ast
+from hashlib import sha256
 from pathlib import Path
 
-
-def test_legacy_rpc_surface_is_absent():
-    root = next(parent for parent in Path(__file__).resolve().parents if (parent / 'bridge/raven_chat_bridge').is_dir())
-    package = root / 'bridge/raven_chat_bridge'
-    allowed = {'api_bootstrap.get_assistant_bootstrap', 'lms_entry.open_assistant', 'vault.view_answer', 'library_actions.library_tree',
-               'library_actions.save_library_selection', 'commissioning.linkage_status',
-               'commissioning.acceptance_chain', 'commissioning.acceptance_revocation_state'}
-    actual = set()
-    for path in package.rglob('*.py'):
-        for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                for decorator in node.decorator_list:
-                    if isinstance(decorator, ast.Call) and ast.unparse(decorator.func) == 'frappe.whitelist':
-                        assert not any(item.arg == 'allow_guest' and ast.literal_eval(item.value) for item in decorator.keywords)
-                        actual.add(path.stem + '.' + node.name)
-    assert actual == allowed
+BASE=Path(__file__).resolve().parents[1]/'raven_chat_bridge/public/js'
+def test_isolated_socket_vendor_retains_exact_reviewed_original_bytes():
+    raw=(BASE/'socket_client.js').read_bytes()
+    original=raw.split(b'const exports=module.exports;\n',1)[1].rsplit(b'\nObject.defineProperty(root,',1)[0]
+    assert sha256(original).hexdigest()=='83df4abc7eec941f1d29ae254e80bac0bb82d398fbe2e8ee4ea2a7efc8e704f1'
+    assert b'4.7.2' in original
+    assert b'MIT License' in (BASE/'SOCKET_IO_LICENSE.txt').read_bytes()
+    assert b'"ravenChatBridgeSocketIO"' in raw

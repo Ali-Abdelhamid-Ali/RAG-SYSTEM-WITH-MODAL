@@ -1,4 +1,4 @@
-"""Metadata-only cold-start phase markers for query and generation runtimes.
+"""Cold-start phase markers for the co-resident query container.
 
 Each marker is one JSON line on stdout, ``{"coldstart_phase": <name>, "unix": <seconds>}``,
 so ``modal app logs --timestamps`` can be lined up against SGLang's own
@@ -12,13 +12,13 @@ timeline.  Printing can never fail startup.
 from __future__ import annotations
 
 import json
-import os
 import time
 from collections.abc import Callable
 
-#: Closed vocabulary across normal/capture/restore startup paths. Platform
-#: allocation and restoration precede application callbacks; these markers
-#: alone cannot split capacity wait or the platform's restore duration.
+#: Every phase the startup path reports, in the order a normal cold start
+#: reaches them.  The markers are emitted by the serving process only
+#: (``http_server.main`` and ``QueryRuntime.start``); ``deployment.py`` is
+#: untouched, so Modal's own container-start log line is the outer boundary.
 PHASES: tuple[str, ...] = (
     "http_server_imported",
     "runtime_start_begin",
@@ -29,13 +29,6 @@ PHASES: tuple[str, ...] = (
     "query_providers_ready",
     "runtime_measurements_done",
     "hybrid_self_check_done",
-    "generation_init_begin",
-    "generation_engine_ready",
-    "generation_transport_ready",
-    "snapshot_prepare_begin",
-    "snapshot_prepared",
-    "snapshot_restore_begin",
-    "snapshot_engine_ready",
 )
 _KNOWN = frozenset(PHASES)
 
@@ -53,10 +46,4 @@ def mark(phase: str, *, clock: Callable[[], float] = time.time, emit: Callable[[
 
 
 def _print(line: str) -> None:
-    descriptor = os.environ.get('ASSISTANT_EXECUTION_AUDIT_FD')
-    if descriptor is not None and descriptor.isdecimal():
-        fd = int(descriptor)
-        os.set_blocking(fd, False)
-        os.write(fd, line.encode() + b'\n')
-        return
     print(line, flush=True)

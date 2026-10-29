@@ -2,9 +2,6 @@ from __future__ import annotations
 
 import pytest
 from pydantic import ValidationError
-import tomllib
-
-from scr.gpu_modal.manifest import DEFAULT_MANIFEST
 
 from scr.gpu_modal.query_path_inference.config import (
     QUERY_PARAMETER_DOCS,
@@ -13,6 +10,7 @@ from scr.gpu_modal.query_path_inference.config import (
     QueryRuntimeMeasurements,
 )
 from scr.gpu_modal.query_path_inference.deployment import settings_environment
+
 
 _REVISION = "a" * 40
 
@@ -25,17 +23,13 @@ def test_query_settings_use_the_user_approved_single_l4_starting_profile() -> No
     settings = _settings()
 
     assert settings.modal_gpu == "L4"
-    # These class defaults are captured from the checked-in operator policy at
-    # import time; a separately approved max1 policy must not be forced to max4.
-    reviewed = tomllib.loads(DEFAULT_MANIFEST.read_text())
-    assert (settings.min_containers, settings.max_containers, settings.buffer_containers) == tuple(
-        reviewed[key] for key in ('min_containers', 'max_containers', 'buffer_containers'))
+    assert (settings.min_containers, settings.max_containers, settings.buffer_containers) == (1, 1, 0)
     assert settings.schedules_enabled is False
     assert settings.embedding_max_length == settings.index_embedding_max_length == 8192
     assert settings.flag_embedding_version == "1.4.2"
     assert settings.effective_sglang_quantization == "auto"
-    assert settings.max_inputs == 1
-    assert settings.target_inputs == 1
+    assert settings.max_inputs == 48
+    assert settings.target_inputs == 32
     assert settings.startup_timeout_seconds == 900
     assert settings.request_timeout_seconds == 660
     assert settings.end_to_end_timeout_seconds == 600
@@ -52,7 +46,7 @@ def test_query_settings_reject_invalid_cross_field_capacity_and_timeout_relation
     with pytest.raises(ValidationError, match="target_inputs"):
         _settings(target_inputs=48)
     with pytest.raises(ValidationError, match="max_inputs"):
-        _settings(max_inputs=1, sglang_max_running_requests=2)
+        _settings(max_inputs=31)
     with pytest.raises(ValidationError, match="end_to_end_timeout"):
         _settings(end_to_end_timeout_seconds=661)
     with pytest.raises(ValidationError, match="retrieval_timeout"):
@@ -164,7 +158,7 @@ def test_runtime_measurements_only_validate_observed_capacity() -> None:
 
     with pytest.raises(RuntimeError, match="KV-pool"):
         settings.validate_runtime_measurements(
-            QueryRuntimeMeasurements(kv_pool_tokens=0, observed_peak_context_tokens=100)
+            QueryRuntimeMeasurements(kv_pool_tokens=100, observed_peak_context_tokens=100)
         )
     with pytest.raises(RuntimeError, match="cold start"):
         settings.validate_runtime_measurements(QueryRuntimeMeasurements(cold_start_seconds=900))

@@ -1,7 +1,8 @@
-"""Retired generation-gateway reranker dispatch; use LocalRetrievalClient."""
+"""Application-side BGE reranker client that communicates only with the gateway."""
 
 from __future__ import annotations
 
+import json
 import math
 import os
 from dataclasses import dataclass
@@ -9,8 +10,14 @@ from dataclasses import dataclass
 import httpx
 
 from scr.model_cost_ledger import paid_call_guard
+from scr.observability import outbound_trace_headers
 from scr.shared.service_auth import (
+    ServiceAuthConfigurationError,
+    ServiceAuthError,
     ServiceAuthSettings,
+    ServicePurpose,
+    legacy_development_mode_enabled,
+    sign_service_request,
 )
 
 from ..reranker_interface import RerankerInterface
@@ -68,8 +75,38 @@ class ModalBGEReranker(RerankerInterface):
             self._http.close()
 
     def _gateway_request(self, payload: dict[str, object]) -> tuple[bytes, dict[str, str]]:
-        del payload  # Legacy inputs never reach an I/O boundary.
-        raise RuntimeError("legacy_retrieval_gateway_retired: use_LocalRetrievalClient")
+        """Serialize once and authenticate the exact bytes sent to the gateway."""
+
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        settings = self._service_auth_settings or ServiceAuthSettings.from_environment()
+        if settings.mode == "signed":
+            site = os.getenv("RAVEN_CHAT_SITE", "").strip()
+            if not site:
+                raise RuntimeError("RAVEN_CHAT_SITE is required for signed reranker gateway requests")
+            # A configured primary is mandatory only when the keyring has
+            # more than one eligible Gateway principal.  With exactly one,
+            # leaving this unset preserves the legacy single-principal path;
+            # ServiceAuthSettings then selects that unique key itself.
+            key_id = os.getenv("RAVEN_CHAT_GATEWAY_KEY_ID", "").strip() or None
+            try:
+                return body, sign_service_request(
+                    settings=settings,
+                    purpose=ServicePurpose.GATEWAY,
+                    site=site,
+                    method="POST",
+                    transport_url=f"{self.gateway_url}/v1/rerank",
+                    body=body,
+                    owner_user_id=None,
+                    channel_id=None,
+                    key_id=key_id,
+                )
+            except (ServiceAuthConfigurationError, ServiceAuthError) as error:
+                raise RuntimeError("Reranker gateway signing is unavailable") from error
+        if not legacy_development_mode_enabled():
+            raise RuntimeError("Reranker gateway service authentication is not configured")
+        if not self.gateway_api_key or any(character in self.gateway_api_key for character in "\r\n"):
+            raise RuntimeError("MODEL_GATEWAY_API_KEY is required in development mode")
+        return body, {"Authorization": f"Bearer {self.gateway_api_key}", "content-type": "application/json"}
 
     def score(self, query: str, documents: list[str]) -> list[float]:
         return list(self.score_with_provenance(query, documents).scores)
@@ -87,5 +124,54 @@ class ModalBGEReranker(RerankerInterface):
             return self._score_within_budget(query, documents)
 
     def _score_within_budget(self, query: str, documents: list[str]) -> RerankerScoreResult:
-        del query, documents  # Legacy inputs never reach an I/O boundary.
-        raise RuntimeError("legacy_retrieval_gateway_retired: use_LocalRetrievalClient")
+        response: httpx.Response | None = None
+        try:
+            body, headers = self._gateway_request(
+                {"model": "bge-reranker-v2-m3", "query": query, "documents": documents}
+            )
+            headers = {**headers, **outbound_trace_headers()}
+            response = self._http.post(f"{self.gateway_url}/v1/rerank", content=body, headers=headers)
+        except httpx.HTTPError as error:
+            raise RuntimeError("Reranker gateway is unreachable") from error
+        try:
+            if response.status_code != 200:
+                failure = RuntimeError(f"Reranker gateway request failed with status {response.status_code}")
+                # The status travels by attribute name, the contract of
+                # ``scr.stores.embeddings.gateway_admission.with_gateway_status``:
+                # the dispatcher waits out a cold model on a 502/503/504.
+                failure.gateway_status_code = response.status_code  # type: ignore[attr-defined]
+                raise failure
+            payload = response.json()
+            if isinstance(payload, list):
+                data = payload
+            elif isinstance(payload, dict):
+                data = payload.get("data") or payload.get("results")
+            else:
+                raise ValueError("missing rerank results")
+            if not isinstance(data, list):
+                raise ValueError("missing rerank results")
+            if not all(isinstance(item, dict) and type(item.get("index")) is int for item in data):
+                raise ValueError("invalid rerank indexes")
+            indexed = sorted(data, key=lambda item: item["index"])
+            indexes = [item["index"] for item in indexed]
+            scores = [item.get("relevance_score", item.get("score")) for item in indexed]
+            try:
+                finite_scores = [math.isfinite(float(score)) for score in scores]
+            except (TypeError, ValueError, OverflowError):
+                finite_scores = []
+            if (
+                indexes != list(range(len(documents)))
+                or len(scores) != len(documents)
+                or any(not isinstance(score, (int, float)) or isinstance(score, bool) for score in scores)
+                or len(finite_scores) != len(scores) or not all(finite_scores)
+            ):
+                raise ValueError("unexpected reranker score count")
+            revision = payload.get("model_revision") if isinstance(payload, dict) else None
+            if not (isinstance(revision, str) and len(revision) == 40 and all(char in "0123456789abcdef" for char in revision)):
+                revision = None
+            return RerankerScoreResult(tuple(float(score) for score in scores), revision)
+        except (KeyError, TypeError, ValueError) as error:
+            raise RuntimeError("Reranker gateway response is invalid") from error
+        finally:
+            if response is not None:
+                response.close()

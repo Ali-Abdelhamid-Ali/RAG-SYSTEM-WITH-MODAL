@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from scr.gpu_modal.gateway.config import MAX_CHAT_IMAGE_REQUEST_BYTES, GatewaySettings
+from scr.gpu_modal.gateway.config import GatewaySettings, MAX_CHAT_IMAGE_REQUEST_BYTES
 from scr.shared.service_auth import MAX_GATEWAY_CHAT_IMAGE_SIGNED_BODY_BYTES
 
 
@@ -11,9 +11,9 @@ def _gateway_environment(monkeypatch: pytest.MonkeyPatch, **overrides: str) -> N
         "GATEWAY_API_KEY": "a" * 32,
         "GATEWAY_API_KEYS": "",
         "MODAL_PROXY_TOKEN": "modal-proxy-token",
-        "MEDMO_SERVER_URL": "https://university--generation.modal.run",
-        "BGE_SERVER_URL": "http://127.0.0.2:8080",
-        "RERANKER_SERVER_URL": "http://127.0.0.3:8080",
+        "MEDMO_SERVER_URL": "https://medmo.example.invalid",
+        "BGE_SERVER_URL": "https://embedding.example.invalid",
+        "RERANKER_SERVER_URL": "https://reranker.example.invalid",
     }
     values.update(overrides)
     for key, value in values.items():
@@ -28,29 +28,6 @@ def test_gateway_rejects_non_finite_timeout_values(monkeypatch: pytest.MonkeyPat
         GatewaySettings.from_env()
 
 
-def test_gateway_generation_sampling_defaults_and_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
-    _gateway_environment(monkeypatch)
-    assert (GatewaySettings.from_env().generation_temperature, GatewaySettings.from_env().generation_top_p,
-            GatewaySettings.from_env().generation_top_k) == (0.0, 1.0, -1)
-
-    _gateway_environment(monkeypatch, GATEWAY_GENERATION_TEMPERATURE="0.25", GATEWAY_GENERATION_TOP_P="0.9",
-                         GATEWAY_GENERATION_TOP_K="20")
-    settings = GatewaySettings.from_env()
-    assert (settings.generation_temperature, settings.generation_top_p, settings.generation_top_k) == (0.25, 0.9, 20)
-
-
-@pytest.mark.parametrize(
-    ("name", "value"),
-    [("GATEWAY_GENERATION_TEMPERATURE", "NaN"), ("GATEWAY_GENERATION_TEMPERATURE", "2.1"),
-     ("GATEWAY_GENERATION_TOP_P", "0"), ("GATEWAY_GENERATION_TOP_P", "1.1"),
-     ("GATEWAY_GENERATION_TOP_K", "-2"), ("GATEWAY_GENERATION_TOP_K", "1.5")],
-)
-def test_gateway_rejects_invalid_generation_sampling_settings(monkeypatch: pytest.MonkeyPatch, name: str, value: str) -> None:
-    _gateway_environment(monkeypatch, **{name: value})
-    with pytest.raises(ValueError, match=name):
-        GatewaySettings.from_env()
-
-
 def test_gateway_keyring_is_bounded_ascii_unique_and_not_rendered(monkeypatch: pytest.MonkeyPatch) -> None:
     first, second = "a" * 32, "b" * 32
     _gateway_environment(monkeypatch, GATEWAY_API_KEYS=f"{first},{second}")
@@ -60,12 +37,6 @@ def test_gateway_keyring_is_bounded_ascii_unique_and_not_rendered(monkeypatch: p
     assert settings.api_keys == (first, second)
     assert first not in repr(settings)
     assert "modal-proxy-token" not in repr(settings)
-
-
-def test_development_still_requires_a_bearer_key(monkeypatch):
-    _gateway_environment(monkeypatch, GATEWAY_API_KEY="", GATEWAY_API_KEYS="", GATEWAY_SERVICE_AUTH_MODE="development")
-    with pytest.raises(ValueError, match="GATEWAY_API_KEY or GATEWAY_API_KEYS is required"):
-        GatewaySettings.from_env()
 
 
 @pytest.mark.parametrize(
@@ -101,8 +72,7 @@ def test_gateway_allows_only_a_bounded_larger_chat_image_envelope(monkeypatch: p
 
 
 def test_gateway_image_transport_cap_matches_the_scoped_signed_envelope() -> None:
-    assert MAX_CHAT_IMAGE_REQUEST_BYTES == 262144
-    assert MAX_CHAT_IMAGE_REQUEST_BYTES <= MAX_GATEWAY_CHAT_IMAGE_SIGNED_BODY_BYTES
+    assert MAX_CHAT_IMAGE_REQUEST_BYTES == MAX_GATEWAY_CHAT_IMAGE_SIGNED_BODY_BYTES
 
 
 def test_gateway_rejects_chat_image_envelope_smaller_than_general_limit(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -183,7 +153,7 @@ def test_the_gateway_config_imports_nothing_from_the_monolith() -> None:
             imported.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
             imported.add(node.module)
-    assert not {name for name in imported if name.startswith("scr") and not name.startswith("scr.gpu_modal")}
+    assert not {name for name in imported if name.startswith("scr")}
 
 
 def test_readyz_upstream_probing_is_off_unless_explicitly_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -202,14 +172,25 @@ def test_readyz_probe_flag_rejects_tolerant_spellings(monkeypatch: pytest.Monkey
 
 
 def test_pool_priority_breaker_and_replica_settings_parse_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    _gateway_environment(monkeypatch, BGE_SERVER_URL='http://127.0.0.2:8080', RERANKER_SERVER_URL='http://127.0.0.2:8080',
-        GATEWAY_REPLICAS='2', GATEWAY_POOL_OVERRIDES='embedding+rerank=16/8',
-        GATEWAY_POOL_MAX_INFLIGHT='12', GATEWAY_POOL_INTERACTIVE_RESERVE='6', GATEWAY_BREAKER_FAILURE_THRESHOLD='3')
+    _gateway_environment(
+        monkeypatch,
+        BGE_SERVER_URL="https://medmo.example.invalid",
+        RERANKER_SERVER_URL="https://medmo.example.invalid",
+        GATEWAY_REPLICAS="2",
+        GATEWAY_POOL_MAX_INFLIGHT="12",
+        GATEWAY_POOL_INTERACTIVE_RESERVE="6",
+        GATEWAY_POOL_OVERRIDES="rerank+chat+embedding=16/8",
+        GATEWAY_BREAKER_FAILURE_THRESHOLD="3",
+        GATEWAY_READYZ_PROBE_UPSTREAMS=" FALSE ",
+        GATEWAY_BATCH_RETRY_AFTER_SECONDS="9",
+    )
     settings = GatewaySettings.from_env()
-    assert settings.pool_overrides == (('embedding+rerank', 16, 8),)
-    assert settings.replicas == 2 and settings.breaker_failure_threshold == 3
-    retrieval = next(p for p in gateway_config.plan_admission(settings).pools if p.label == 'embedding+rerank')
-    assert (retrieval.capacity, retrieval.interactive_reserve, retrieval.batch_ceiling) == (8, 4, 4)
+    assert settings.pool_overrides == (("chat+embedding+rerank", 16, 8),)
+    assert settings.readyz_probe_upstreams is False
+    assert (settings.replicas, settings.breaker_failure_threshold, settings.batch_retry_after_seconds) == (2, 3, 9)
+    (pool,) = gateway_config.plan_admission(settings).pools
+    assert (pool.capacity, pool.interactive_reserve, pool.batch_ceiling) == (8, 4, 4)
+    assert "medmo.example.invalid" not in repr(settings)
 
 
 @pytest.mark.parametrize(
@@ -247,80 +228,3 @@ def test_queue_wait_must_fit_inside_the_aligned_request_window(monkeypatch: pyte
     # The deployed 600 s query window with the defaults is coherent.
     _gateway_environment(monkeypatch, GATEWAY_REQUEST_TIMEOUT_SECONDS="600", GATEWAY_POOL_QUEUE_WAIT_SECONDS="0.05")
     assert GatewaySettings.from_env().request_timeout_seconds == 600
-
-
-def test_proxy_token_file_takes_precedence_and_is_not_rendered(monkeypatch, tmp_path):
-    _gateway_environment(monkeypatch)
-    token = tmp_path / 'proxy-token'
-    token.write_text('synthetic-mounted-token')
-    monkeypatch.setenv('MODAL_PROXY_TOKEN_FILE', str(token))
-    settings = GatewaySettings.from_env()
-    assert settings.modal_proxy_token == 'synthetic-mounted-token'
-    assert 'synthetic-mounted-token' not in repr(settings)
-
-
-@pytest.mark.parametrize('content', ['', 'token with spaces', 'token\nsecond-line'])
-def test_invalid_mounted_token_never_falls_back_to_environment(monkeypatch, tmp_path, content):
-    _gateway_environment(monkeypatch)
-    token = tmp_path / 'proxy-token'
-    token.write_text(content)
-    monkeypatch.setenv('MODAL_PROXY_TOKEN_FILE', str(token))
-    with pytest.raises(ValueError, match='TOKEN_FILE'):
-        GatewaySettings.from_env()
-
-
-def test_missing_token_file_fails_closed_even_with_environment_token(monkeypatch, tmp_path):
-    _gateway_environment(monkeypatch)
-    monkeypatch.setenv('MODAL_PROXY_TOKEN_FILE', str(tmp_path / 'absent'))
-    with pytest.raises(ValueError, match='TOKEN_FILE'):
-        GatewaySettings.from_env()
-
-
-def test_ci_modal_credentials_never_replace_runtime_proxy_token(monkeypatch):
-    _gateway_environment(monkeypatch, MODAL_PROXY_TOKEN='')
-    monkeypatch.setenv('MODAL_TOKEN_ID', 'synthetic-ci-token-id')
-    monkeypatch.setenv('MODAL_TOKEN_SECRET', 'synthetic-ci-secret')
-    with pytest.raises(ValueError, match='MODAL_PROXY_TOKEN'):
-        GatewaySettings.from_env()
-
-
-def test_missing_deployment_manifest_fails_closed(monkeypatch, tmp_path):
-    _gateway_environment(monkeypatch)
-    monkeypatch.setenv('ASSISTANT_MODAL_MANIFEST', str(tmp_path / 'absent.toml'))
-    with pytest.raises(ValueError, match='manifest'):
-        GatewaySettings.from_env()
-
-
-@pytest.mark.parametrize('destination', ['https://openai.com', 'https://other--generation.modal.run',
-    'https://university--generation.modal.run/redirect', 'http://university--generation.modal.run'])
-def test_generation_egress_is_exact_manifest_url(monkeypatch, destination):
-    _gateway_environment(monkeypatch, MEDMO_SERVER_URL=destination)
-    with pytest.raises(ValueError, match='manifest Modal URL'):
-        GatewaySettings.from_env()
-
-
-@pytest.mark.parametrize('destination', ['https://openai.com', 'https://university--generation.modal.run',
-    'http://0.0.0.0:8080', 'http://user:secret@retrieval:8080', 'http://retrieval:8080/?redirect=1'])
-def test_retrieval_must_remain_local(monkeypatch, destination):
-    _gateway_environment(monkeypatch, BGE_SERVER_URL=destination)
-    with pytest.raises(ValueError, match='local retrieval'):
-        GatewaySettings.from_env()
-
-
-def test_all_retrieval_routes_can_use_one_configured_local_service(monkeypatch):
-    _gateway_environment(monkeypatch)
-    monkeypatch.setenv('LOCAL_RETRIEVAL_URL', 'http://retrieval:8080')
-    settings = GatewaySettings.from_env()
-    assert settings.embedding_url == settings.reranker_url == settings.hybrid_embedding_url == 'http://retrieval:8080'
-
-
-@pytest.mark.parametrize('suffix', ['', '/', ':443', '?', '#', '\n'])
-def test_direct_generation_url_requires_exact_unmodified_manifest_pin(monkeypatch, approved_manifest, suffix):
-    url = 'https://university--university-assistant-generation-prod-server.eu-west.modal.direct'
-    approved_manifest.write_text(approved_manifest.read_text().replace('https://university--generation.modal.run', url))
-    _gateway_environment(monkeypatch, MEDMO_SERVER_URL=url + suffix)
-    if suffix:
-        with pytest.raises(ValueError, match='manifest Modal URL'):
-            GatewaySettings.from_env()
-    else:
-        assert GatewaySettings.from_env().medmo_url == url

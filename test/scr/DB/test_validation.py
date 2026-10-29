@@ -179,7 +179,26 @@ def _answer_outcome_mirrors() -> dict[str, frozenset[str]]:
     from typing import get_args
 
     import scr.trace_redaction as trace_redaction
-    return {"scr/trace_redaction.py": frozenset(trace_redaction._ANSWER_OUTCOMES)}
+    import tools.student_simulation.reports as simulation_reports
+    from tools.student_simulation.questions import Outcome
+
+    relay = Path(__file__).resolve().parents[3] / (
+        "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_relay.py"
+    )
+    relay_values: frozenset[str] | None = None
+    for node in ast.parse(relay.read_text(encoding="utf-8")).body:
+        if (
+            isinstance(node, ast.Assign)
+            and [getattr(target, "id", None) for target in node.targets] == ["_ANSWER_OUTCOMES"]
+        ):
+            relay_values = frozenset(ast.literal_eval(node.value.args[0]))
+    assert relay_values is not None, "the bridge relay no longer declares _ANSWER_OUTCOMES"
+    return {
+        "scr/trace_redaction.py": frozenset(trace_redaction._ANSWER_OUTCOMES),
+        "bridge stream_relay.py": relay_values,
+        "tools/student_simulation Outcome": frozenset(get_args(Outcome)),
+        "tools/student_simulation reports": frozenset(simulation_reports.OUTCOME_VALUES),
+    }
 
 
 def _mismatched_mirrors(canonical: frozenset[str], mirrors: dict[str, frozenset[str]]) -> list[str]:

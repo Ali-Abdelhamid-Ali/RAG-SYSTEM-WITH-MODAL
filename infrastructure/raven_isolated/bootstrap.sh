@@ -286,7 +286,6 @@ fi
 if [ ! -d apps/raven_chat_bridge ]; then
   mkdir -p apps/raven_chat_bridge
   tar --exclude="__pycache__" --exclude="*.pyc" --exclude="*.egg-info" \
-    --exclude="raven_chat_bridge/wsgi_s2s_guard.py" \
     -C /workspace/raven-chat-bridge -cf - . | tar -C apps/raven_chat_bridge -xf -
 fi
 
@@ -294,9 +293,9 @@ fi
 # every isolated restart.  The initial app copy above is intentionally
 # one-time, so it cannot on its own deliver a later hook fix.  This explicit
 # manifest owns bridge code, package metadata and pinned runtime assets; it never copies runtime config,
-# keyrings, site data, or any Raven source.  The staged WSGI body guard is
-# deliberately excluded both here and in the initial archive until a separate
-# ingress decision wires it in.  Every other Python file of the bridge
+# keyrings, site data, or any Raven source. The opt-in WSGI guard and Gunicorn
+# config ship with the app; copying them does not activate an ingress hook.
+# Every Python file of the bridge
 # package is listed: native_reader.py and lms_entry.py import lms_read at
 # module level and hooks.py names lms_sync_notify and identity_retirement by
 # dotted path, so one missing file is an ImportError in a bench process
@@ -311,23 +310,19 @@ bridge_python_files=(
   raven_chat_bridge/browser_handoff.py
   raven_chat_bridge/browser_library.py
   raven_chat_bridge/browser_submit.py
-  raven_chat_bridge/commissioning.py
-  raven_chat_bridge/config.py
-  raven_chat_bridge/control.py
-  raven_chat_bridge/doctype_guard.py
   raven_chat_bridge/events.py
-  raven_chat_bridge/files.py
   raven_chat_bridge/hooks.py
+  raven_chat_bridge/gunicorn_config.py
   raven_chat_bridge/identity_retirement.py
   raven_chat_bridge/library_actions.py
   raven_chat_bridge/library_fixture.py
   raven_chat_bridge/library_selection.py
   raven_chat_bridge/lms_access.py
   raven_chat_bridge/lms_compatibility.py
-  raven_chat_bridge/lms_entry.py
-  raven_chat_bridge/lms_fixture.py
   raven_chat_bridge/lms_placement.py
   raven_chat_bridge/lms_policy.py
+  raven_chat_bridge/lms_entry.py
+  raven_chat_bridge/lms_fixture.py
   raven_chat_bridge/lms_read.py
   raven_chat_bridge/lms_sync_notify.py
   raven_chat_bridge/managed_visibility.py
@@ -337,32 +332,16 @@ bridge_python_files=(
   raven_chat_bridge/notice_scope.py
   raven_chat_bridge/overrides.py
   raven_chat_bridge/pilot_scope.py
-  raven_chat_bridge/policy.py
   raven_chat_bridge/provisioning.py
   raven_chat_bridge/raven_chat_bridge/__init__.py
-  raven_chat_bridge/raven_chat_bridge/doctype/__init__.py
-  raven_chat_bridge/raven_chat_bridge/doctype/assistant_answer_vault/__init__.py
-  raven_chat_bridge/raven_chat_bridge/doctype/assistant_answer_vault/assistant_answer_vault.py
-  raven_chat_bridge/raven_chat_bridge/doctype/assistant_inbox_receipt/__init__.py
-  raven_chat_bridge/raven_chat_bridge/doctype/assistant_inbox_receipt/assistant_inbox_receipt.py
-  raven_chat_bridge/raven_chat_bridge/doctype/assistant_outbox/__init__.py
-  raven_chat_bridge/raven_chat_bridge/doctype/assistant_outbox/assistant_outbox.py
-  raven_chat_bridge/raven_chat_bridge/doctype/assistant_policy_lock/__init__.py
-  raven_chat_bridge/raven_chat_bridge/doctype/assistant_policy_lock/assistant_policy_lock.py
-  raven_chat_bridge/raven_chat_bridge/doctype/assistant_tombstone/__init__.py
-  raven_chat_bridge/raven_chat_bridge/doctype/assistant_tombstone/assistant_tombstone.py
   raven_chat_bridge/raven_message_guard.py
   raven_chat_bridge/service_auth.py
-  raven_chat_bridge/storage.py
   raven_chat_bridge/stream_adapter.py
   raven_chat_bridge/stream_relay.py
   raven_chat_bridge/timing.py
-  raven_chat_bridge/transport.py
   raven_chat_bridge/transport_tls.py
   raven_chat_bridge/ui_actions.py
-  raven_chat_bridge/v2_models.py
-  raven_chat_bridge/v2_rules.py
-  raven_chat_bridge/vault.py
+  raven_chat_bridge/wsgi_s2s_guard.py
 )
 bridge_runtime_assets=(
   raven_chat_bridge/modules.txt
@@ -374,7 +353,7 @@ bridge_runtime_assets=(
   raven_chat_bridge/public/js/socket_client.js
   pyproject.toml
   MANIFEST.in
-  vendor/raven_service_auth-0.2.0-py3-none-any.whl
+  vendor/raven_service_auth-0.1.2-py3-none-any.whl
 )
 bridge_source_changed=0
 for bridge_file in "${bridge_python_files[@]}" "${bridge_runtime_assets[@]}"; do
@@ -464,7 +443,7 @@ for text in tomllib.loads(Path(sys.argv[1]).read_text())["project"]["dependencie
     except PackageNotFoundError:
         raise SystemExit("isolated bridge dependency readiness failed: missing distribution")
     if requirement.url:
-        if requirement.name != "raven-service-auth" or installed != "0.2.0":
+        if requirement.name != "raven-service-auth" or installed != "0.1.2":
             raise SystemExit("isolated bridge dependency readiness failed: pinned SDK")
     elif not requirement.specifier.contains(installed,prereleases=True):
         raise SystemExit("isolated bridge dependency readiness failed: version constraint")

@@ -9,13 +9,11 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import JSON, BigInteger, Index, Integer, String, Text, UniqueConstraint, text
-from sqlalchemy.dialects.mysql import VARCHAR
+from sqlalchemy import Index, Integer, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from scr.DB.external_user import ERP_USER_NAME
-
-from .base import UTC_DATETIME, Base, utc_now, utc_timestamp
+from ..external_user import ERP_USER_NAME
+from .base import Base, UTC_DATETIME, utc_now, utc_timestamp
 from .raven_provenance import RAVEN_IDENTIFIER
 
 
@@ -44,7 +42,7 @@ class RagChatJob(Base):
     # Bridge-owned edit revision for native sources.  Legacy and pre-revision
     # jobs remain zero, preserving their existing deterministic identifiers.
     source_revision: Mapped[int] = mapped_column(
-        BigInteger(), nullable=False, default=0, server_default=text("0")
+        Integer(), nullable=False, default=0, server_default=text("0")
     )
     question: Mapped[str | None] = mapped_column(Text(), nullable=True)
     # Exact SHA-256 of the validated UTF-8 question.  Callbacks use this to
@@ -79,8 +77,9 @@ class RagChatJob(Base):
     # historic rows; provider-generated answers record ``model`` on write.
     answer_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # Canonical, server-derived terminal answer quality metadata. It holds no
-    # source text/IDs, prompt, user content, or browser value; detailed source
-    # provenance remains in retrieval_results.
+    # source text, prompt, user content, or browser value; it also stores the
+    # exact native LMS lesson IDs required for delivery reauthorization.
+    # Detailed chunk provenance remains in retrieval_results.
     answer_decision_json: Mapped[str | None] = mapped_column(Text(), nullable=True)
     # A summary request is coalesced per chat.  Calls received while its job
     # is pending or running increment this generation so a completion can
@@ -120,30 +119,7 @@ class RagChatJob(Base):
     completed_at: Mapped[datetime | None] = mapped_column(UTC_DATETIME, nullable=True)
     failure_kind: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
-    # v2 records reuse the existing ledger for jobs, inbox acks and stream
-    # leadership/sequence allocation. Legacy fields remain for rollback only.
-    record_kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
-    v2_site: Mapped[str | None] = mapped_column(String(255).with_variant(VARCHAR(255, charset="ascii", collation="ascii_bin"), "mysql", "mariadb"))
-    v2_owner: Mapped[str | None] = mapped_column(String(128).with_variant(VARCHAR(128, charset="ascii", collation="ascii_bin"), "mysql", "mariadb"))
-    v2_channel: Mapped[str | None] = mapped_column(String(128).with_variant(VARCHAR(128, charset="ascii", collation="ascii_bin"), "mysql", "mariadb"))
-    wire_job_id: Mapped[str | None] = mapped_column(String(128).with_variant(VARCHAR(128, charset="ascii", collation="ascii_bin"), "mysql", "mariadb"))
-    purpose: Mapped[str | None] = mapped_column(String(24))
-    event_id: Mapped[str | None] = mapped_column(String(128))
-    idempotency_key: Mapped[str | None] = mapped_column(String(64))
-    payload_digest: Mapped[str | None] = mapped_column(String(64))
-    ack_json: Mapped[dict | None] = mapped_column(JSON)
-    envelope_json: Mapped[dict | None] = mapped_column(JSON)
-    stream_sequence: Mapped[int | None] = mapped_column(BigInteger)
-    stream_generation: Mapped[str | None] = mapped_column(String(64))
-    deadline_at: Mapped[datetime | None] = mapped_column(UTC_DATETIME)
-    expires_at: Mapped[datetime | None] = mapped_column(UTC_DATETIME)
-
     __table_args__ = (
-        UniqueConstraint("v2_site", "wire_job_id", "source_revision", "v2_owner", "v2_channel", name="uq_v2_job_binding"),
-        UniqueConstraint("v2_site", "wire_job_id", name="uq_v2_wire_job"),
-        UniqueConstraint("v2_site", "purpose", "idempotency_key", name="uq_v2_event_key"),
-        UniqueConstraint("v2_site", "purpose", "event_id", name="uq_v2_event_id"),
-        Index("ix_v2_job_retention", "expires_at"),
         Index("ix_rag_chat_jobs_claim_generation", "state", "available_at", "accepted_at", "id"),
         Index("ix_rag_chat_jobs_claim_delivery", "state", "lease_expires_at", "accepted_at", "id"),
         Index(

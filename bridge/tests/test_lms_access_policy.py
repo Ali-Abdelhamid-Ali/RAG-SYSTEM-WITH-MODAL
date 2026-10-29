@@ -1,11 +1,9 @@
 """Portable contract tests; native adapters are explicit doubles, not a bench."""
-import ast
 import importlib
 import sys
 import types
-from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
-from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
 import pytest
@@ -22,9 +20,9 @@ def bridge(monkeypatch):
               'raven_chat_bridge_require_student_record': 0,
               'raven_chat_bridge_lms_sync_principal': 'sync-principal'}
     f.PermissionError = PermissionError
+    f.get_installed_apps = lambda: []
     f.ValidationError = ValueError
-    f.whitelist = lambda **_kw: lambda fn: fn
-    f.get_installed_apps = lambda: ['frappe', 'lms', 'raven_chat_bridge']
+    f.whitelist = lambda **kw: lambda fn: fn
     user = ContextVar('test_user', default='Guest')
     class Session:
         @property
@@ -46,10 +44,10 @@ def bridge(monkeypatch):
         raise AssertionError(dt)
     f.get_all = get_all
     f.db = types.SimpleNamespace(
-        get_all=lambda *_a, **_k: ['LMS Student'],
-        get_value=lambda _dt, _name, field: 1 if field == 'enabled' else 'Website User',
-        exists=lambda _dt, _filters: False)
-    f.get_meta = lambda _dt: types.SimpleNamespace(has_field=lambda _name: False)
+        get_all=lambda *a, **k: ['LMS Student'],
+        get_value=lambda dt, name, field: 1 if field == 'enabled' else 'Website User',
+        exists=lambda dt, filters: False)
+    f.get_meta = lambda dt: types.SimpleNamespace(has_field=lambda name: False)
     def has_column(dt, name):
         # Existing field counterexamples below replace get_value with metadata rows.
         try:
@@ -57,14 +55,14 @@ def bridge(monkeypatch):
         except TypeError:
             return False
     f.db.has_column = has_column
-    f.db.get_column_index = lambda *_a, **_kw: {'Key_name': 'synthetic_unique_index'}
+    f.db.get_column_index = lambda *a, **kw: {'Key_name': 'synthetic_unique_index'}
     monkeypatch.setitem(sys.modules, 'frappe', f)
     for name in ['lms', 'lms.lms', 'lms.lms.utils', 'lms.lms.permissions']:
         monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
     utils = sys.modules['lms.lms.utils']
-    utils.get_membership = lambda _course: {'member': f.session.user} if state['enrolled'] else None
+    utils.get_membership = lambda course: {'member': f.session.user} if state['enrolled'] else None
     permissions = sys.modules['lms.lms.permissions']
-    permissions.get_lesson_gate = lambda _course: (state['locked'].get(f.session.user, set()), None)
+    permissions.get_lesson_gate = lambda course: (state['locked'].get(f.session.user, set()), None)
     module = importlib.import_module('raven_chat_bridge.lms_access')
     return module, f, state, permissions
 
@@ -82,7 +80,7 @@ def test_native_gate_is_owner_specific_fresh_and_context_restored(bridge):
 
 def test_native_exception_denies_and_restores_context(bridge):
     m, f, _, permissions = bridge
-    def fail(_course): raise RuntimeError('native unavailable')
+    def fail(course): raise RuntimeError('native unavailable')
     permissions.get_lesson_gate = fail
     with pytest.raises(PermissionError): m.allowed_lms_lessons('student-a', 'C', ['L1'])
     assert f.session.user == 'Guest'
@@ -91,7 +89,7 @@ def test_native_exception_denies_and_restores_context(bridge):
 def test_parallel_request_local_users_do_not_mix(bridge):
     m, f, _, permissions = bridge
     barrier = Barrier(2)
-    def gate(_course):
+    def gate(course):
         barrier.wait(timeout=5)
         return ({'L2'} if f.session.user == 'student-a' else set(), None)
     permissions.get_lesson_gate = gate
@@ -142,14 +140,16 @@ def test_explicit_student_record_policy_and_service_identity(bridge):
     with pytest.raises(PermissionError): m.allowed_lms_lessons('sync-principal', 'C', ['L1'])
 
 
-def test_endpoint_requires_explicit_contract_and_exact_response(bridge):
-    """Legacy endpoint/per-student schema removed; cannot grant via old state."""
-    package = Path(__file__).resolve().parents[1] / 'raven_chat_bridge'
-    for filename in ('lms_access.py', 'native_reader.py', 'native_feedback.py', 'provisioning.py'):
-        tree = ast.parse((package / filename).read_text())
-        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
-                       for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) for d in node.decorator_list)
-    assert not hasattr(bridge[0], 'authorize_lms_lessons')
+def test_endpoint_requires_explicit_contract_and_exact_response(bridge, monkeypatch):
+    m, _, _, _ = bridge
+    events = importlib.import_module('raven_chat_bridge.events')
+    calls = []
+    monkeypatch.setattr(events, '_require_callback_request', lambda **kw: calls.append(kw))
+    with pytest.raises(PermissionError): m.authorize_lms_lessons(owner_user_id='student-a', course='C', lessons=['L1'])
+    answer = m.authorize_lms_lessons(owner_user_id='student-a', course='C', lessons=['L2', 'L1'], contract_version='lms-access-v1')
+    assert set(answer) == {'contract_version', 'owner_user_id', 'course', 'allowed_lessons', 'checked_at'}
+    assert answer['allowed_lessons'] == ['L1'] and answer['checked_at'].endswith('Z')
+    assert calls[-1]['channel_id'] is None and calls[-1]['require_channel_claim'] is False
 
 
 def test_private_chat_file_is_not_republished_by_lesson_link(bridge, monkeypatch):
@@ -157,7 +157,7 @@ def test_private_chat_file_is_not_republished_by_lesson_link(bridge, monkeypatch
     read = importlib.import_module('raven_chat_bridge.lms_read')
     chat = {'name': 'chat-file', 'file_name': 'a.pdf', 'file_url': '/private/files/a.pdf', 'attached_to_doctype': 'Raven Message', 'is_private': 1}
     assert read._is_instructor_file(chat) is True
-    monkeypatch.setattr(read, '_file_path', lambda _name: pytest.fail('chat bytes opened'))
+    monkeypatch.setattr(read, '_file_path', lambda name: pytest.fail('chat bytes opened'))
     assert read._attachment(chat) is None
     academic = dict(chat, name='academic-copy', attached_to_doctype='Course Lesson', attached_to_name='L1', attached_to_field='content')
     assert read._is_instructor_file(academic) is False
@@ -165,14 +165,16 @@ def test_private_chat_file_is_not_republished_by_lesson_link(bridge, monkeypatch
     assert read._is_private_raven_file(chat) and not read._is_private_raven_file(academic)
 
 
-def test_optional_wsgi_registry_covers_new_contract_routes(bridge):
-    """Legacy endpoint/per-student schema removed; cannot grant via old state."""
-    package = Path(__file__).resolve().parents[1] / 'raven_chat_bridge'
-    for filename in ('lms_access.py', 'native_reader.py', 'native_feedback.py', 'provisioning.py'):
-        tree = ast.parse((package / filename).read_text())
-        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
-                       for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) for d in node.decorator_list)
-    assert not hasattr(bridge[0], 'authorize_lms_lessons')
+def test_optional_wsgi_registry_covers_new_contract_routes():
+    # Static registry check only: this portable image has no Werkzeug/Frappe.
+    import ast
+    from pathlib import Path
+    tree = ast.parse((Path(__file__).resolve().parents[1] / 'raven_chat_bridge/wsgi_s2s_guard.py').read_text())
+    assignment = next(node for node in tree.body if isinstance(node, ast.Assign)
+                      and any(isinstance(target, ast.Name) and target.id == 'S2S_METHODS' for target in node.targets))
+    methods = ast.literal_eval(assignment.value.args[0])
+    assert {'raven_chat_bridge.lms_access.authorize_lms_lessons',
+            'raven_chat_bridge.native_reader.library_identity'} <= methods
 
 
 def test_compatibility_denies_disabled_policy_before_native_imports(bridge):
@@ -183,31 +185,30 @@ def test_compatibility_denies_disabled_policy_before_native_imports(bridge):
         compat.assert_native_compatibility()
 
 
-def test_recovery_guard_runs_before_schema_mutation(bridge):
-    """Legacy endpoint/per-student schema removed; cannot grant via old state."""
-    package = Path(__file__).resolve().parents[1] / 'raven_chat_bridge'
-    for filename in ('lms_access.py', 'native_reader.py', 'native_feedback.py', 'provisioning.py'):
-        tree = ast.parse((package / filename).read_text())
-        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
-                       for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) for d in node.decorator_list)
-    assert not hasattr(bridge[0], 'authorize_lms_lessons')
+def test_recovery_guard_runs_before_schema_mutation(bridge, monkeypatch):
+    _, _, _, _ = bridge
+    p = importlib.import_module('raven_chat_bridge.provisioning')
+    compat = importlib.import_module('raven_chat_bridge.lms_compatibility')
+    def fail(**kw): raise ValueError('native schema mismatch')
+    monkeypatch.setattr(compat, 'assert_native_compatibility', fail)
+    monkeypatch.setattr(p, 'ensure_student_bot_custom_field', lambda: pytest.fail('mutation before guard'))
+    with pytest.raises(ValueError, match='native schema mismatch'): p.provision_lifecycle_schema()
 
 
 def test_late_owned_field_conflict_preflight_is_read_only(bridge):
-    """Legacy endpoint/per-student schema removed; cannot grant via old state."""
-    package = Path(__file__).resolve().parents[1] / 'raven_chat_bridge'
-    for filename in ('lms_access.py', 'native_reader.py', 'native_feedback.py', 'provisioning.py'):
-        tree = ast.parse((package / filename).read_text())
-        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
-                       for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) for d in node.decorator_list)
-    assert not hasattr(bridge[0], 'authorize_lms_lessons')
+    _, f, _, _ = bridge
+    p = importlib.import_module('raven_chat_bridge.provisioning')
+    target = p._FEEDBACK_FIELDS[-1]['fieldname']
+    f.db.get_value = lambda dt, filters, fields, **kw: {'fieldtype': 'Unexpected'} if filters['fieldname'] == target else None
+    f.get_doc = lambda *a, **kw: pytest.fail('preflight wrote a field')
+    with pytest.raises(ValueError, match='conflicts'): p._preflight_owned_fields(selection=True)
 
 
 def test_compatibility_schema_and_closed_install_policy(bridge, monkeypatch):
     _, f, _, permissions = bridge
     compat = importlib.import_module('raven_chat_bridge.lms_compatibility')
-    def gate(course): return set(), None  # noqa: ARG001 - native signature is inspected
-    def membership(course, member=None): return None  # noqa: ARG001 - native signature is inspected
+    def gate(course): return set(), None
+    def membership(course, member=None): return None
     def send(channel_id, content=None, files=None, client_id=None, is_reply=False,
              linked_message=None, send_silently=False, link_doctype=None, link_document=None): pass
     permissions.get_lesson_gate = gate
@@ -225,6 +226,15 @@ def test_compatibility_schema_and_closed_install_policy(bridge, monkeypatch):
     f.get_meta = meta
     f.conf['raven_chat_bridge_enabled'] = 0
     compat.assert_native_compatibility(installing=True)
+    f.conf['raven_chat_bridge_patch_features'] = True
+    with pytest.raises(ValueError,match='selection tokens'):compat.assert_native_compatibility()
+    def extended(channel_id, content=None, files=None, client_id=None, is_reply=False,
+                 linked_message=None, send_silently=False, link_doctype=None, link_document=None,
+                 library_selection_token=None): pass
+    sys.modules['raven.api.raven_message'].send_message_with_attachments = extended
+    compat.assert_native_compatibility()
+    f.conf['raven_chat_bridge_patch_features'] = False
+    compat.assert_native_compatibility(installing=True)
     missing.add(('LMS Course Progress', 'lesson'))
     with pytest.raises(ValueError, match='schema'): compat.assert_native_compatibility()
     missing.clear()
@@ -233,70 +243,81 @@ def test_compatibility_schema_and_closed_install_policy(bridge, monkeypatch):
 
 
 def test_writable_student_user_field_is_rejected_before_write(bridge):
-    """Legacy endpoint/per-student schema removed; cannot grant via old state."""
-    package = Path(__file__).resolve().parents[1] / 'raven_chat_bridge'
-    for filename in ('lms_access.py', 'native_reader.py', 'native_feedback.py', 'provisioning.py'):
-        tree = ast.parse((package / filename).read_text())
-        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
-                       for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) for d in node.decorator_list)
-    assert not hasattr(bridge[0], 'authorize_lms_lessons')
+    _, f, _, _ = bridge
+    p = importlib.import_module('raven_chat_bridge.provisioning')
+    f.db.get_value = lambda dt, filters, fields, **kw: (
+        {'fieldtype': 'Link', 'options': 'User', 'unique': 1, 'read_only': 0}
+        if filters['dt'] == 'Raven Bot' else None)
+    f.get_doc = lambda *a, **kw: pytest.fail('preflight wrote schema')
+    with pytest.raises(ValueError, match='conflicts'): p._preflight_owned_fields(selection=False)
 
 
 def test_request_time_student_mapping_rejects_writable_schema(bridge):
-    """Legacy endpoint/per-student schema removed; cannot grant via old state."""
-    package = Path(__file__).resolve().parents[1] / 'raven_chat_bridge'
-    for filename in ('lms_access.py', 'native_reader.py', 'native_feedback.py', 'provisioning.py'):
-        tree = ast.parse((package / filename).read_text())
-        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
-                       for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) for d in node.decorator_list)
-    assert not hasattr(bridge[0], 'authorize_lms_lessons')
+    _, f, _, _ = bridge
+    p = importlib.import_module('raven_chat_bridge.provisioning')
+    f.db.get_value = lambda *a, **kw: {'fieldtype': 'Link', 'options': 'User', 'unique': 1, 'read_only': 0}
+    with pytest.raises(ValueError, match='read-only'): p._require_student_bot_custom_field()
 
 
 def test_malformed_activation_never_breaks_native_message_hook(bridge):
-    """Legacy endpoint/per-student schema removed; cannot grant via old state."""
-    package = Path(__file__).resolve().parents[1] / 'raven_chat_bridge'
-    for filename in ('lms_access.py', 'native_reader.py', 'native_feedback.py', 'provisioning.py'):
-        tree = ast.parse((package / filename).read_text())
-        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
-                       for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) for d in node.decorator_list)
-    assert not hasattr(bridge[0], 'authorize_lms_lessons')
+    _, f, _, _ = bridge
+    events = importlib.import_module('raven_chat_bridge.events')
+    f.conf['raven_chat_bridge_enabled'] = 'true'
+    f.get_all = lambda *a, **kw: pytest.fail('disabled hook read data')
+    events.enqueue_student_message(types.SimpleNamespace())
+    events.enqueue_edited_student_message(types.SimpleNamespace())
+    assert events._feature_enabled() is False
 
 
-def test_every_feedback_security_property_conflict_stops_before_ddl(bridge):
-    """Legacy endpoint/per-student schema removed; cannot grant via old state."""
-    package = Path(__file__).resolve().parents[1] / 'raven_chat_bridge'
-    for filename in ('lms_access.py', 'native_reader.py', 'native_feedback.py', 'provisioning.py'):
-        tree = ast.parse((package / filename).read_text())
-        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
-                       for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) for d in node.decorator_list)
-    assert not hasattr(bridge[0], 'authorize_lms_lessons')
+@pytest.mark.parametrize('property_name', ['hidden', 'read_only', 'no_copy', 'options', 'default'])
+def test_every_feedback_security_property_conflict_stops_before_ddl(bridge, monkeypatch, property_name):
+    _, f, _, _ = bridge
+    p = importlib.import_module('raven_chat_bridge.provisioning')
+    compat = importlib.import_module('raven_chat_bridge.lms_compatibility')
+    monkeypatch.setattr(compat, 'assert_native_compatibility', lambda **kw: None)
+    # Isolate metadata preflight here; native compatibility has separate tests.
+    spec = dict(p._feedback_field_specs()[-1])
+    spec[property_name] = 0 if property_name in {'hidden', 'read_only', 'no_copy'} else 'unexpected'
+    f.db.get_value = lambda dt, filters, fields, **kw: spec if filters['fieldname'] == spec['fieldname'] else None
+    for name in ['ensure_student_bot_custom_field', 'ensure_message_handoff_custom_fields', 'ensure_native_feedback_custom_fields']:
+        monkeypatch.setattr(p, name, lambda: pytest.fail('DDL before feedback conflict detected'))
+    with pytest.raises(ValueError, match='conflicts'): p.provision_lifecycle_schema()
 
 
-def test_handoff_implicit_empty_options_conflict_is_preflighted(bridge):
-    """Legacy endpoint/per-student schema removed; cannot grant via old state."""
-    package = Path(__file__).resolve().parents[1] / 'raven_chat_bridge'
-    for filename in ('lms_access.py', 'native_reader.py', 'native_feedback.py', 'provisioning.py'):
-        tree = ast.parse((package / filename).read_text())
-        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
-                       for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) for d in node.decorator_list)
-    assert not hasattr(bridge[0], 'authorize_lms_lessons')
+def test_handoff_implicit_empty_options_conflict_is_preflighted(bridge, monkeypatch):
+    _, f, _, _ = bridge
+    p = importlib.import_module('raven_chat_bridge.provisioning')
+    spec = dict(next(s for s in p._handoff_field_specs() if s['fieldtype'] == 'Data'))
+    spec['options'] = 'unexpected'
+    f.db.get_value = lambda dt, filters, fields, **kw: spec if filters['fieldname'] == spec['fieldname'] else None
+    f.get_doc = lambda *a, **kw: pytest.fail('preflight wrote schema')
+    with pytest.raises(ValueError, match='conflicts'): p._preflight_owned_fields(selection=False)
 
 
-def test_native_schema_collision_and_index_gaps_stop_before_any_write(bridge):
-    """Legacy endpoint/per-student schema removed; cannot grant via old state."""
-    package = Path(__file__).resolve().parents[1] / 'raven_chat_bridge'
-    for filename in ('lms_access.py', 'native_reader.py', 'native_feedback.py', 'provisioning.py'):
-        tree = ast.parse((package / filename).read_text())
-        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
-                       for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) for d in node.decorator_list)
-    assert not hasattr(bridge[0], 'authorize_lms_lessons')
+@pytest.mark.parametrize('collision', ['standard_field', 'stray_column', 'missing_owned_column', 'missing_unique_index'])
+def test_native_schema_collision_and_index_gaps_stop_before_any_write(bridge, monkeypatch, collision):
+    _, f, _, _ = bridge
+    p = importlib.import_module('raven_chat_bridge.provisioning')
+    compat = importlib.import_module('raven_chat_bridge.lms_compatibility')
+    monkeypatch.setattr(compat, 'assert_native_compatibility', lambda **kw: None)
+    target = p.STUDENT_USER_FIELD
+    existing = {'fieldtype': 'Link', 'options': 'User', 'unique': 1, 'read_only': 1}
+    f.db.get_value = lambda dt, filters, fields, **kw: existing if filters['fieldname'] == target and collision.startswith('missing_') else None
+    f.get_meta = lambda dt: types.SimpleNamespace(has_field=lambda name: name == target and collision == 'standard_field')
+    f.db.has_column = lambda dt, name: name == target and collision in {'stray_column', 'missing_unique_index'}
+    f.db.get_column_index = lambda *a, **kw: None
+    for name in ['ensure_student_bot_custom_field', 'ensure_message_handoff_custom_fields', 'ensure_native_feedback_custom_fields']:
+        monkeypatch.setattr(p, name, lambda: pytest.fail('schema mutation before collision/index guard'))
+    with pytest.raises(ValueError): p.provision_lifecycle_schema()
 
 
 def test_existing_owned_mapping_requires_actual_single_column_unique_index(bridge):
-    """Legacy endpoint/per-student schema removed; cannot grant via old state."""
-    package = Path(__file__).resolve().parents[1] / 'raven_chat_bridge'
-    for filename in ('lms_access.py', 'native_reader.py', 'native_feedback.py', 'provisioning.py'):
-        tree = ast.parse((package / filename).read_text())
-        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
-                       for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) for d in node.decorator_list)
-    assert not hasattr(bridge[0], 'authorize_lms_lessons')
+    _, f, _, _ = bridge
+    p = importlib.import_module('raven_chat_bridge.provisioning')
+    f.db.get_value = lambda dt, filters, fields, **kw: (
+        {'fieldtype': 'Link', 'options': 'User', 'unique': 1, 'read_only': 1}
+        if filters['fieldname'] == p.STUDENT_USER_FIELD else None)
+    calls = []
+    f.db.get_column_index = lambda *a, **kw: calls.append((a, kw)) or {'Key_name': 'native_unique'}
+    p._preflight_owned_fields(selection=False)
+    assert calls == [(('tabRaven Bot', p.STUDENT_USER_FIELD), {'unique': True})]

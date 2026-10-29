@@ -110,14 +110,14 @@ def test_metrics_relays_sglang_and_reports_wrapper_series() -> None:
         for expected in (
             "rag_query_sglang_metrics_up 1",
             "rag_query_runtime_ready 1",
-            "rag_query_http_admission_capacity 1",
+            "rag_query_http_admission_capacity 48",
             "rag_query_local_gpu_semaphore_limit 2",
             "rag_query_local_gpu_semaphore_in_use 1",
             "rag_query_local_gpu_queue_waiting 3",
             "rag_query_local_gpu_queue_waiting_limit 64",
             'rag_query_refusals_total{stage="local_gpu_queue"} 5',
             'rag_query_refusals_total{stage="http_admission"} 0',
-            "rag_query_configured_max_running_requests 1",
+            "rag_query_configured_max_running_requests 32",
             "rag_query_sglang_effective_max_running_requests 32",
             "rag_query_kv_values_per_token 73728",
             "rag_query_kv_element_bytes 2",
@@ -125,7 +125,7 @@ def test_metrics_relays_sglang_and_reports_wrapper_series() -> None:
             'rag_query_kv_dtype_resolution{basis="sglang_kv_pool_bytes"} 1',
             "rag_query_kv_pool_tokens_at_startup 47000",
             "rag_query_kv_pool_requests_at_context_length 5",
-            'rag_query_kv_guard_projection{assumed_peak="context_length"} 0',
+            'rag_query_kv_guard_projection{assumed_peak="context_length"} 1',
             'rag_query_gpu_process_memory_bytes{owner="sglang_process_tree"} 16',
             'rag_query_gpu_process_memory_bytes{owner="wrapper_process"} 3',
             'rag_query_gpu_device_memory_bytes{kind="total"} 24',
@@ -172,7 +172,7 @@ def test_metrics_answers_while_every_admission_token_is_held_and_counts_refusals
         assert refused.status_code == 503
         response = await _get(app, "GET", METRICS_PATH)
         assert response.status_code == 200
-        assert "rag_query_http_admission_in_use 1" in response.text
+        assert "rag_query_http_admission_in_use 48" in response.text
         assert 'rag_query_refusals_total{stage="http_admission"} 1' in response.text
         # The scrape itself neither took nor returned an admission token.
         assert app.state.admission_tokens.qsize() == 0

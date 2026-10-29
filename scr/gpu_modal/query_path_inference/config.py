@@ -1,7 +1,9 @@
-"""Manifest-backed generation settings plus undeployed legacy retrieval test knobs.
+"""Validated, query-only serving settings for the co-resident Modal process.
 
-The deployment validates settings against the manifest; RAG_QUERY overrides
-cannot silently change capacity, digests, snapshots or the production floor.
+These are starting values supplied by the user, not measured capacity claims.
+Deployment code owns Modal decorators, scheduled autoscaling, SGLang launch, and
+runtime measurement.  This module deliberately does not alter indexing or any
+Qdrant collection contract.
 """
 
 from __future__ import annotations
@@ -14,10 +16,6 @@ from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-
-from scr.gpu_modal.manifest import load_manifest
-
-_DEPLOYMENT = load_manifest()
 
 _ENV_PREFIX = "RAG_QUERY_"
 
@@ -102,11 +100,11 @@ class QueryPathSettings(BaseModel):
     vision_wire_diagnostic_request_id: str | None = Field(
         None, description="One canonical request UUID for one metadata-only last-hop capture per container; off by default."
     )
-    verify_medmo_content: bool = _DEPLOYMENT.verify_medmo_content
-    medmo_content_manifest_sha256: str | None = _DEPLOYMENT.content_manifest_sha256
-    min_containers: int = Field(_DEPLOYMENT.min_containers, ge=0, description="Warm-container floor; fixed at one pending measurements.")
-    max_containers: int = Field(_DEPLOYMENT.max_containers, ge=1, description="Container ceiling; fixed at one pending measurements.")
-    buffer_containers: int = Field(_DEPLOYMENT.buffer_containers, ge=0, description="Extra warm containers while active; disabled initially.")
+    verify_medmo_content: bool = False
+    medmo_content_manifest_sha256: str | None = None
+    min_containers: int = Field(1, ge=0, description="Warm-container floor; fixed at one pending measurements.")
+    max_containers: int = Field(1, ge=1, description="Container ceiling; fixed at one pending measurements.")
+    buffer_containers: int = Field(0, ge=0, description="Extra warm containers while active; disabled initially.")
     # A warm floor is a *serving* choice with a continuous price: while the app
     # is deployed, min_containers=1 holds a warm L4 and bills even with zero
     # application calls.  A non-serving phase -- repair, testing, a paused
@@ -118,20 +116,20 @@ class QueryPathSettings(BaseModel):
         False,
         description="Explicit non-serving cost gate; permits min_containers=0 at the price of a cold model load per request.",
     )
-    scaledown_window_seconds: int = Field(_DEPLOYMENT.scaledown_window, ge=2, le=1_200, description="Idle scale-down window in seconds.")
+    scaledown_window_seconds: int = Field(600, ge=2, le=1_200, description="Idle scale-down window in seconds.")
     request_timeout_seconds: int = Field(660, ge=1, description="Modal input execution timeout in seconds.")
     body_read_timeout_seconds: float = Field(5.0, gt=0, le=60, allow_inf_nan=False, description="Bounded request body read deadline before model dispatch.")
     startup_timeout_seconds: int = Field(900, ge=1, description="Maximum model/process startup time in seconds.")
     enable_memory_snapshot: bool = Field(
-        _DEPLOYMENT.memory_snapshot,
-        description="GPU snapshot experiment; must match the explicit manifest opt-in.",
+        False,
+        description="CPU snapshot experiment gate; disabled until L4 measurement confirms behavior.",
     )
     schedules_enabled: bool = Field(
         False,
         description="Scheduled autoscaling gate; disabled because work/exam periods are not yet defined.",
     )
-    max_inputs: int = Field(_DEPLOYMENT.max_concurrency, ge=1, description="Maximum Modal inputs accepted concurrently per container.")
-    target_inputs: int = Field(_DEPLOYMENT.target_concurrency, ge=1, description="Modal autoscaling target input count; must stay below max_inputs.")
+    max_inputs: int = Field(48, ge=1, description="Maximum Modal inputs accepted concurrently per container.")
+    target_inputs: int = Field(32, ge=1, description="Modal autoscaling target input count; must stay below max_inputs.")
 
     # SGLang process policy.  Deployment must verify these flags against pinned SGLang 0.5.19 --help.
     sglang_quantization: Literal["auto", "fp8"] = Field(
@@ -153,7 +151,7 @@ class QueryPathSettings(BaseModel):
     # enforce the one-GPU invariant in the relationship validator below.
     sglang_tensor_parallel_size: int = Field(1, ge=1, description="Single-GPU tensor-parallel size.")
     sglang_mem_fraction_static: float = Field(0.75, gt=0, lt=1, description="SGLang static model/KV memory fraction.")
-    sglang_max_running_requests: int = Field(_DEPLOYMENT.max_concurrency, ge=1, description="Maximum simultaneous SGLang generations.")
+    sglang_max_running_requests: int = Field(32, ge=1, description="Maximum simultaneous SGLang generations.")
     sglang_context_length: int = Field(8_192, ge=1, description="Maximum prompt plus completion token context.")
     max_new_tokens: int = Field(512, ge=1, description="Maximum generated completion tokens.")
     sglang_chunked_prefill_size: int = Field(4_096, ge=1, description="Maximum tokens per SGLang prefill chunk.")
@@ -290,8 +288,8 @@ class QueryPathSettings(BaseModel):
             raise ValueError("min_containers cannot exceed max_containers")
         if self.buffer_containers > self.max_containers:
             raise ValueError("buffer_containers cannot exceed max_containers")
-        if self.target_inputs > self.max_inputs:
-            raise ValueError("target_inputs must be no greater than max_inputs")
+        if self.target_inputs >= self.max_inputs:
+            raise ValueError("target_inputs must be lower than max_inputs")
         if self.max_inputs < self.sglang_max_running_requests:
             raise ValueError("max_inputs must be at least sglang_max_running_requests")
         if self.max_new_tokens >= self.sglang_context_length:
@@ -352,18 +350,7 @@ class QueryPathSettings(BaseModel):
             for field_name in cls.model_fields
             if f"{_ENV_PREFIX}{field_name.upper()}" in source
         }
-        manifest = load_manifest()
-        defaults = dict(modal_gpu=manifest.gpu, min_containers=manifest.min_containers,
-                        max_containers=manifest.max_containers, buffer_containers=manifest.buffer_containers,
-                        target_inputs=manifest.target_concurrency, max_inputs=manifest.max_concurrency,
-                        sglang_max_running_requests=manifest.max_concurrency,
-                        scaledown_window_seconds=manifest.scaledown_window,
-                        startup_timeout_seconds=manifest.startup_timeout,
-                        request_timeout_seconds=manifest.request_timeout,
-                        enable_memory_snapshot=manifest.memory_snapshot,
-                        verify_medmo_content=manifest.verify_medmo_content,
-                        medmo_content_manifest_sha256=manifest.content_manifest_sha256)
-        return cls.model_validate({**defaults, **values})
+        return cls.model_validate(values)
 
     def runtime_measurement_requirements(self) -> tuple[str, ...]:
         """Explicitly list constraints that cannot be proven from static config."""
@@ -453,8 +440,8 @@ class QueryPathSettings(BaseModel):
 # field definitions so an operator cannot accidentally document a different knob.
 QUERY_PARAMETER_DOCS: tuple[ParameterDoc, ...] = (
     ParameterDoc("modal_gpu", "GPU type per container.", "Never without a measured deployment change.", "Never without a measured deployment change.", "One GPU is required because tensor parallel size is one."),
-    ParameterDoc("min_containers / max_containers / buffer_containers", "Warm-pool floor, ceiling, and active-load spare containers.", "Increase to reduce cold starts after cost/latency measurement.", "Decrease to reduce reserved GPU cost.", "The production manifest requires min1/max4/buffer0; schedules are disabled."),
-    ParameterDoc("allow_scale_to_zero", "Explicit gate permitting a scale-to-zero (min=0) serving deployment for a non-serving phase.", "Enable only while nobody is being served, to stop a warm L4 billing continuously.", "Keep disabled for any student-facing serving deployment.", "This legacy flag is refused by deployment. Select ASSISTANT_MODAL_PROFILE=non-serving-test explicitly; this profile refuses generation requests."),
+    ParameterDoc("min_containers / max_containers / buffer_containers", "Warm-pool floor, ceiling, and active-load spare containers.", "Increase to reduce cold starts after cost/latency measurement.", "Decrease to reduce reserved GPU cost.", "The approved start is one fixed L4 container; schedules are disabled."),
+    ParameterDoc("allow_scale_to_zero", "Explicit gate permitting a scale-to-zero (min=0) serving deployment for a non-serving phase.", "Enable only while nobody is being served, to stop a warm L4 billing continuously.", "Keep disabled for any student-facing serving deployment.", "Deployment requires min_containers=0 exactly when this is enabled; max=1/buffer=0 stay mandatory either way. Scaling to zero trades continuous idle cost for an unmeasured cold model load on the first request."),
     ParameterDoc("scaledown_window_seconds", "Idle time before excess containers scale down.", "Increase for less churn and fewer cold starts.", "Decrease for lower idle cost.", "Only affects containers above min_containers, so it is the idle-cost knob that matters once allow_scale_to_zero is enabled."),
     ParameterDoc("request_timeout_seconds / startup_timeout_seconds", "Modal input and process-start limits.", "Increase only after measured slow but healthy work.", "Decrease to fail unhealthy work sooner.", "The default profile uses Modal 660s and startup 900s; E2E cannot exceed request timeout."),
     ParameterDoc("max_inputs / target_inputs", "Modal hard input limit and autoscaling target.", "Increase after concurrency/OOM measurements.", "Decrease when queueing or GPU contention grows.", "target_inputs is below max_inputs; max_inputs is at least SGLang running requests."),

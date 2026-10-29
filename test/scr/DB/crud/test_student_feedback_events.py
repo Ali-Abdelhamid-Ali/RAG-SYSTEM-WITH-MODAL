@@ -112,13 +112,23 @@ def test_cap_rolls_back_feedback_too(feedback_engine,monkeypatch):
 
 
 def test_default_off_worker_never_opens_session():
-    from pathlib import Path
-    assert not Path("scr/integrations/student_feedback_delivery.py").exists()
+    from scr.integrations.student_feedback_delivery import StudentFeedbackDeliveryWorker
+    def forbidden():pytest.fail('disabled feedback opened database')
+    assert StudentFeedbackDeliveryWorker(forbidden,SimpleNamespace(enabled=False),None).run_once()is False
 
 
-def test_remote_failure_retries_same_id_without_secret_log():
-    from pathlib import Path
-    assert not Path("scr/integrations/student_feedback_delivery.py").exists()
+def test_remote_failure_retries_same_id_without_secret_log(feedback_engine,caplog):
+    from scr.integrations.student_feedback_delivery import StudentFeedbackDeliveryWorker
+    _,source=seed(feedback_engine)
+    with Session(feedback_engine)as session:
+        with session.begin():write(session,source,'like')
+    class Exporter:
+        def student_feedback_scope(self,settings):return'a'*64
+        def deliver_student_feedback(self,event,settings,*,owner_user_id):raise RuntimeError('PRIVATE SECRET FAKE TOKEN')
+    assert StudentFeedbackDeliveryWorker(sessionmaker(feedback_engine),SimpleNamespace(enabled=True),Exporter(),owner_reader=lambda session,job_id:AnswerReadModel(session).student_feedback_trace_owner(job_id)).run_once()
+    assert'PRIVATE SECRET'not in caplog.text
+    with Session(feedback_engine)as session:
+        row=session.scalar(select(Event));assert row.status=='pending'and row.attempts==1 and row.failure_code=='remote_delivery_unconfirmed'
 
 
 def test_rapid_queued_revision_inherits_predecessor_bound_destination(feedback_engine):

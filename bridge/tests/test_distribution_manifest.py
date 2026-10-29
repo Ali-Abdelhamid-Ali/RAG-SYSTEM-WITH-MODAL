@@ -1,6 +1,5 @@
 """Exercise setuptools MANIFEST rules without building or installing a package."""
 from pathlib import Path
-
 from setuptools._distutils.filelist import FileList
 
 BASE = Path(__file__).resolve().parents[1]
@@ -28,14 +27,8 @@ def test_manifest_covers_all_actual_public_runtime_assets_without_widening():
     css = "raven_chat_bridge/public/js/library_panel.css"
     assert css in runtime
     unreviewed = {
+        "raven_chat_bridge/public/js/unreviewed.css",
         "raven_chat_bridge/public/js/notes.md",
         "tests/fixtures/native_feedback_sources/unreviewed.md",
     }
     assert set(selected(template, sorted(runtime | unreviewed | {NOTICE}))) == runtime | {NOTICE}
-
-
-def test_manifest_includes_export_contracts_without_backend_or_secrets():
-    template = (BASE / "MANIFEST.in").read_text()
-    allowed = {"contracts/assistant_v2/control.json", "raven_chat_bridge/doctype/assistant/assistant.json"}
-    forbidden = {"scr/main.py", "infrastructure/production/compose.yml", ".env.production", "contracts/.env"}
-    assert set(selected(template, sorted(allowed | forbidden))) == allowed

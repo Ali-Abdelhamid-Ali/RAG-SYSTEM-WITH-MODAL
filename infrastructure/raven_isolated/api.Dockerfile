@@ -20,16 +20,20 @@ RUN apt-get update \
 COPY --chown=appuser:appuser scr /app/scr
 COPY --chown=appuser:appuser alembic /app/alembic
 COPY --chown=appuser:appuser alembic.ini /app/alembic.ini
-# A0 contracts and bounded maintenance helpers; no callback/pull/stream tools.
-COPY --chown=appuser:appuser contracts /app/contracts
+# M13 T14: the LMS sync operator tool, run with
+# `docker compose exec <library worker> python -m tools.lms_sync`.  Only this
+# package of tools/ ships (it imports scr/ and itself, nothing else).  /app is
+# root-owned, so its reports go to RAVEN_LMS_SYNC_REPORT_DIR: a 0700 directory
+# owned by appuser that a fresh named volume mounted on it inherits.
+COPY --chown=appuser:appuser tools/lms_sync /app/tools/lms_sync
 COPY --chown=appuser:appuser tools/production/semantic_preflight.py /app/tools/production/semantic_preflight.py
-COPY --chown=appuser:appuser infrastructure/production/runtime_guard.py infrastructure/production/dr.py /app/infrastructure/production/
-# The local production build overlay must ship the same startup policy path.
-COPY --chown=appuser:appuser infrastructure/production/runtime_guard.py infrastructure/production/dr.py /opt/rag/
+# M13 F4: the stuck-answer operator tool, run in the dispatcher's container:
+# `docker compose -f infrastructure/raven_isolated/api.compose.yml exec
+# rag-chat-native-dispatcher python -m tools.chat_jobs list-uncertain`
+# (production: `dc exec dispatcher ...`, RUNBOOK §12).
+# It imports scr/ and itself only, and writes nothing to disk.
+COPY --chown=appuser:appuser tools/chat_jobs /app/tools/chat_jobs
+RUN install -d -m 0700 -o appuser -g appuser /var/lib/raven-lms-sync
 
-# Private release staging can create owner-only source directories. Recovery
-# uses UID 0 with ALL capabilities dropped, so code must be traversable.
-# These paths contain only the reviewed COPY allowlist, never runtime secrets.
-RUN chmod -R a+rX /app /opt/rag
 USER 10001
 CMD ["uvicorn", "scr.main:app", "--host", "0.0.0.0", "--port", "8080", "--no-proxy-headers"]

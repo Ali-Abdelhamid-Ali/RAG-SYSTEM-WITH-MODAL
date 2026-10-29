@@ -15,18 +15,16 @@ import asyncio
 import base64
 import binascii
 import hashlib
+from io import BytesIO
 import json
 import logging
 import os
 import secrets
-import ssl
 import struct
 import time
 import uuid
 import warnings
 from contextlib import asynccontextmanager
-from io import BytesIO
-from pathlib import Path
 from typing import Any, AsyncIterator
 
 import httpx
@@ -36,22 +34,18 @@ from PIL import Image, UnidentifiedImageError
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 from starlette.datastructures import Headers, MutableHeaders
 
-from contracts.assistant_v2.models import ErrorCode, Refusal
-from contracts.assistant_v2.rules import canonical_json
-from scr.gpu_modal.manifest import load_manifest
-from scr.gpu_modal.schedule.state import ClosedHoursRefusal, closed_hours
 from scr.observability import (
     configure_observability_identity,
     configure_safe_namespace_logging,
     current_correlation_context,
     log_metric,
+    outbound_trace_headers,
     start_observability_span,
     suppress_unsafe_transport_loggers,
     validate_traceparent,
 )
 
 from . import telemetry
-from .acceptance import CanaryUnreachable, GatewayAcceptance
 from .admission import (
     OPEN,
     AdmissionRefused,
@@ -64,6 +58,7 @@ from .admission import (
 )
 from .config import (
     FALLBACK_GRACEFUL_ERROR,
+    GatewaySettings,
     MAX_CHAT_IMAGE_ASPECT_RATIO,
     MAX_CHAT_IMAGE_BYTES,
     MAX_CHAT_IMAGE_PIXELS,
@@ -73,32 +68,14 @@ from .config import (
     ROUTE_EMBEDDING,
     ROUTE_HYBRID,
     ROUTE_RERANK,
-    GatewaySettings,
     PoolPlan,
     plan_admission,
 )
-from .permits import consume_at_dispatch, parse_inference_json, seal_result, validate_before_readiness, validate_envelope
-from .retrieval_policy import validate_cloud_request
-from .wake import route as wake_route
 
 LOGGER = logging.getLogger("modal_gateway")
 MEDMO_MODEL = "medmo-8b-fp8"
 EMBEDDING_MODEL = "bge-m3"
 RERANKER_MODEL = "bge-reranker-v2-m3"
-
-
-def _deployment_evidence():
-    try:
-        manifest = load_manifest()
-        manifest.require_ready()
-    except ValueError:
-        return {'deployment': None}
-    fields = ('app_name', 'deployment_id', 'workspace', 'model_id', 'content_manifest_sha256',
-              'tokenizer_sha256', 'image_digest', 'template_digest', 'policy_version', 'policy_digest',
-              'compute_region', 'routing_region', 'gpu', 'approval_version', 'cold_start_policy', 'cold_start_approval_version',
-              'min_containers', 'max_containers',
-              'buffer_containers', 'target_concurrency', 'max_concurrency')
-    return {'deployment': {key: (manifest.runtime_image_digest if key == 'image_digest' else getattr(manifest, key)) for key in fields}}
 HYBRID_EMBEDDING_MODEL = "bge-m3-hybrid-v1"
 
 REQUESTS = Counter("gateway_requests_total", "Gateway requests", ("route", "status"))
@@ -147,10 +124,6 @@ class _AllocationRefused(HTTPException):
     """The paid-call guard refused.  Not an upstream failure: no breaker event."""
 
 
-class _CanaryTransportFailed(HTTPException):
-    """One exact job entered the injected unreachable transport."""
-
-
 def _graceful_error(error: HTTPException) -> HTTPException:
     """The one implemented fallback: the same explicit, fast, structured error.
 
@@ -191,7 +164,7 @@ def _upstream_failure(request: Request, permit: BreakerPermit, pool_label: str, 
     the fallback policy.
     """
 
-    if isinstance(error, (_AllocationRefused, _CanaryTransportFailed)) or error.status_code < 500:
+    if isinstance(error, _AllocationRefused) or error.status_code < 500:
         return error
     permit.failure()
     return _fallback(request, pool_label, _failure_reason(error.status_code), error)
@@ -205,6 +178,7 @@ def _upstream_headers(settings: GatewaySettings, request_id: str) -> dict[str, s
     return {
         "Authorization": f"Bearer {settings.modal_proxy_token}",
         "X-Request-ID": request_id,
+        **outbound_trace_headers(),
     }
 
 
@@ -275,8 +249,8 @@ async def _json_body(request: Request) -> dict[str, Any]:
     body = b"".join(chunks)
     request.state.gateway_raw_body_bytes = len(body)
     try:
-        parsed = parse_inference_json(body) if request.url.path == '/v1/chat/completions' else json.loads(body)
-    except (TypeError, ValueError, RecursionError):
+        parsed = json.loads(body)
+    except (TypeError, ValueError):
         raise _error(400, "Request body must be JSON", "invalid_request_error") from None
     if not isinstance(parsed, dict):
         raise _error(400, "Request body must be an object", "invalid_request_error")
@@ -579,11 +553,8 @@ def _evaluation_allocation(request: Request, service: str, *, charge: str | None
     """
     if not getattr(request.app.state, "evaluation_budget_enabled", False):
         return
-    from scr.stores.library.evaluation_budget import (  # noqa: PLC0415 -- optional budget adapter
-        BudgetRefused,
-        approved_allocation,
-        require_configured_v2_budget,
-        reserve_allocation_call,
+    from scr.stores.library.evaluation_budget import (
+        BudgetRefused, approved_allocation, require_configured_v2_budget, reserve_allocation_call,
     )
     try:
         path = require_configured_v2_budget()
@@ -661,14 +632,7 @@ async def _post_with_cold_start_retry(
                 # the remaining cold-start window.
                 timeout=httpx.Timeout(request_timeout, connect=min(settings.connect_timeout_seconds, request_timeout)),
             )
-            if service == MEDMO_MODEL:
-                await consume_at_dispatch(request)
-            observer = getattr(request.app.state, 'acceptance_controller', None)
-            if service == MEDMO_MODEL and observer is not None:
-                upstream = await observer.send(request.app.state.http, built,
-                    envelope=request.state.generation_envelope, http_request_id=request.state.request_id, stream=stream)
-            else:
-                upstream = await request.app.state.http.send(built, stream=stream)
+            upstream = await request.app.state.http.send(built, stream=stream)
         except httpx.HTTPError as error:
             _gateway_stage(
                 "stage_failure", stage="upstream_headers" if stream else "upstream_response",
@@ -688,8 +652,6 @@ async def _post_with_cold_start_retry(
                 int((time.perf_counter() - upstream_started) * 1000),
             )
             UPSTREAM_REQUESTS.labels(service, "network_error").inc()
-            if isinstance(error, CanaryUnreachable):
-                raise _CanaryTransportFailed(502, 'Canary transport unreachable') from None
             raise _error(502, "Modal model service is unreachable") from None
         # Count every received response, including 503s followed by a retry.
         # Client-side timeouts can otherwise leave real upstream attempts invisible.
@@ -783,9 +745,6 @@ class _MedMoReadinessGate:
         attempt = 0
         health_http_total_ms = 0
         last_health_status: int | None = None
-        saw_unavailable = False
-        cycle_started: float | None = None
-        cycle_ready = False
         last_health_error_class: str | None = None
 
         def log_not_dispatched(*, lock_wait_ms: int) -> None:
@@ -849,9 +808,6 @@ class _MedMoReadinessGate:
                 if remaining <= 0:
                     log_not_dispatched(lock_wait_ms=lock_wait_ms)
                     raise _admission_error(503, "Modal model service is still warming", retry_after="2")
-                if attempt == 0:
-                    cycle_started = time.perf_counter()
-                    telemetry.WAKE_CYCLES.inc()
                 attempt += 1
                 started = time.perf_counter()
                 try:
@@ -892,16 +848,10 @@ class _MedMoReadinessGate:
                     raise _admission_error(503, "Modal model service is unavailable before dispatch", retry_after="2") from None
                 status_code = response.status_code
                 last_health_status = status_code
-                saw_unavailable = saw_unavailable or status_code == 503
                 duration_ms = int((time.perf_counter() - started) * 1000)
                 health_http_total_ms += duration_ms
                 await response.aclose()
                 if 200 <= status_code < 300:
-                    elapsed = max(0.0, time.perf_counter() - cycle_started)
-                    cycle_ready = True
-                    telemetry.READINESS_SECONDS.observe(elapsed)
-                    if saw_unavailable:
-                        telemetry.COLD_READY_SECONDS.observe(elapsed)
                     self._ready_until = _cold_start_monotonic() + settings.medmo_readiness_ttl_seconds
                     UPSTREAM_REQUESTS.labels(MEDMO_MODEL, "health_" + str(status_code)).inc()
                     _gateway_stage(
@@ -938,8 +888,6 @@ class _MedMoReadinessGate:
                 COLD_START_RETRIES.labels(MEDMO_MODEL).inc()
                 await asyncio.sleep(min(2 ** (attempt - 1), 16, remaining))
         finally:
-            if cycle_started is not None and not cycle_ready:
-                telemetry.WAKE_FAILURES.inc()
             self._lock.release()
 
 
@@ -973,7 +921,7 @@ async def _timed_upstream_stream(
             if meter is not None:
                 try:
                     meter.feed(chunk)
-                except Exception:  # noqa: BLE001 -- telemetry failure must never release content or reject inference
+                except Exception:
                     meter = None
             if chunk:
                 byte_count += len(chunk)
@@ -1014,7 +962,7 @@ async def _timed_upstream_stream(
             if meter is not None:
                 try:
                     meter.finish(transport_result)
-                except Exception:  # noqa: BLE001 -- telemetry failure must never release content or reject inference
+                except Exception:
                     pass
             stream_elapsed_ms = int((time.perf_counter() - stream_started) * 1000)
             fields = [
@@ -1087,7 +1035,7 @@ class _UpstreamReadiness:
 
     async def report(self, app: FastAPI, request_id: str, *, probe: bool) -> dict[str, str]:
         states = await asyncio.gather(*(self._state(app, pool, request_id, probe=probe) for pool in self.pools))
-        return {pool.label: state for pool, state in zip(self.pools, states, strict=True)}
+        return {pool.label: state for pool, state in zip(self.pools, states)}
 
     async def _state(self, app: FastAPI, pool: PoolPlan, request_id: str, *, probe: bool) -> str:
         if app.state.breakers[pool.label].state == OPEN:
@@ -1111,7 +1059,6 @@ class _UpstreamReadiness:
         settings: GatewaySettings = app.state.settings
         timeout = settings.readyz_probe_timeout_seconds
         started = time.perf_counter()
-        telemetry.EXPLICIT_PROBES.inc()
         try:
             probe = app.state.http.build_request(
                 "GET",
@@ -1137,60 +1084,16 @@ class _UpstreamReadiness:
 
 
 def _service_map(settings: GatewaySettings) -> dict[str, str]:
-    services = {MEDMO_MODEL: "disabled" if settings.generation_mode == "disabled" else "configured", EMBEDDING_MODEL: "configured", RERANKER_MODEL: "configured"}
+    services = {MEDMO_MODEL: "configured", EMBEDDING_MODEL: "configured", RERANKER_MODEL: "configured"}
     services[HYBRID_EMBEDDING_MODEL] = "configured" if settings.hybrid_embedding_url else "disabled"
     return services
 
 
-def create_app(settings: GatewaySettings | None = None, *, transport: httpx.AsyncBaseTransport | None = None, permit_consumer=None, result_sealer=None) -> FastAPI:
+def create_app(settings: GatewaySettings | None = None, *, transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     configured = settings
-    retrieval_token = ''
-    retrieval_proxy_token = ''
-
-    async def _check_egress(outbound: httpx.Request) -> None:
-        active = configured or GatewaySettings.from_env()
-        try:
-            active.validate_egress()
-        except ValueError:
-            raise httpx.RequestError('egress policy unavailable') from None
-        generation_destinations = ({active.medmo_url + '/v1/chat/completions',
-                                    active.medmo_url + active.medmo_readiness_path}
-                                   if active.generation_mode == 'strict' else set())
-        allowed = {base + suffix for base, suffix in (
-            (active.embedding_url, '/v1/embeddings'), (active.reranker_url, '/v1/rerank'),
-            (active.hybrid_embedding_url, '/v1/hybrid/embeddings'),
-            (active.embedding_url, active.retrieval_readiness_path),
-            (active.reranker_url, active.retrieval_readiness_path),
-            (active.hybrid_embedding_url, active.retrieval_readiness_path)) if base} | generation_destinations
-        if str(outbound.url) not in allowed:
-            raise httpx.RequestError('egress destination refused')
-        # Proxy credentials never leave toward local retrieval, even if a
-        # disabled deployment's placeholder MEDMO_SERVER_URL is a local URL.
-        cloud_retrieval = {base + suffix for backend, base, route in (
-            (active.embedding_backend, active.embedding_url, '/v1/embeddings'),
-            (active.reranker_backend, active.reranker_url, '/v1/rerank')) if backend == 'modal'
-            for suffix in (route, active.retrieval_readiness_path)}
-        if str(outbound.url) in cloud_retrieval:
-            outbound.headers['authorization'] = 'Bearer ' + retrieval_proxy_token
-            outbound.headers.pop('traceparent', None)
-            outbound.headers.pop('tracestate', None)
-        elif str(outbound.url) not in generation_destinations:
-            outbound.headers.pop('authorization', None)
-            if retrieval_token:
-                outbound.headers['authorization'] = 'Bearer ' + retrieval_token
-            if outbound.method == 'POST':
-                priority = json.loads(outbound.content).get('priority', 'interactive')
-                outbound.headers['x-retrieval-priority'] = priority
-        if str(outbound.url).endswith('/v1/chat/completions'):
-            outbound.headers.pop('traceparent', None)
-            outbound.headers.pop('tracestate', None)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        nonlocal retrieval_token, retrieval_proxy_token
-        for flag in ('RAG_TRACE_EXPORT_ENABLED', 'LANGSMITH_TRACING', 'LANGCHAIN_TRACING_V2', 'LANGCHAIN_TRACING'):
-            if os.getenv(flag, '').strip().lower() in {'true', '1', 'yes', 'on'}:
-                raise RuntimeError('profile_disabled')
         configure_safe_namespace_logging("modal_gateway")
         suppress_unsafe_transport_loggers()
         active_settings = configured or GatewaySettings.from_env()
@@ -1198,41 +1101,15 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             service_name="model-gateway",
             environment=active_settings.environment,
         )
-        active_settings.validate_egress()
-        if 'modal' in {active_settings.reranker_backend, active_settings.embedding_backend}:
-            retrieval_proxy_token = Path(os.environ['GATEWAY_RETRIEVAL_PROXY_TOKEN_FILE']).read_text().strip()
-            if len(retrieval_proxy_token) < 32 or not retrieval_proxy_token.isascii() or any(c.isspace() for c in retrieval_proxy_token):
-                raise RuntimeError('retrieval proxy credential unavailable')
-        app.state.retrieval_configuration = None
-        if os.getenv('RETRIEVAL_TOKEN_FILE') or os.getenv('ASSISTANT_RETRIEVAL_MANIFEST_FILE'):
-            try:
-                token_path = Path(os.environ['RETRIEVAL_TOKEN_FILE'])
-                pins_path = Path(os.environ['ASSISTANT_RETRIEVAL_MANIFEST_FILE'])
-                if token_path.stat().st_size > 4096 or pins_path.stat().st_size > 65536:
-                    raise ValueError
-                retrieval_token = token_path.read_text().strip()
-                if len(retrieval_token) < 32 or not retrieval_token.isascii() or any(c.isspace() for c in retrieval_token):
-                    raise ValueError
-                configuration = json.loads(pins_path.read_bytes())
-                for role in ('embedding', 'reranker'):
-                    if not isinstance(configuration[role], dict):
-                        raise ValueError
-                app.state.retrieval_configuration = configuration
-            except (KeyError, OSError, ValueError, TypeError):
-                raise RuntimeError('local retrieval configuration unavailable') from None
         app.state.settings = active_settings
-        app.state.permit_consumer = permit_consumer
-        app.state.result_sealer = result_sealer
-        acceptance_file = os.getenv('ASSISTANT_GATEWAY_ACCEPTANCE_FILE')
-        app.state.acceptance_controller = GatewayAcceptance(acceptance_file) if acceptance_file else None
         budget_flag = os.getenv("RAVEN_EVALUATION_BUDGET_V2_ENABLED", "false").lower()
         if budget_flag not in {"true", "false"}:
             raise RuntimeError("invalid evaluation budget enable flag")
         app.state.evaluation_budget_enabled = budget_flag == "true"
         if app.state.evaluation_budget_enabled:
-            from scr.stores.library.evaluation_budget import require_configured_v2_budget  # noqa: PLC0415 -- optional budget adapter
+            from scr.stores.library.evaluation_budget import require_configured_v2_budget
             require_configured_v2_budget()
-        app.state.http = httpx.AsyncClient(verify=ssl.create_default_context(cafile=os.getenv("SSL_CERT_FILE")), timeout=httpx.Timeout(active_settings.request_timeout_seconds, connect=active_settings.connect_timeout_seconds), follow_redirects=False, transport=transport, trust_env=False, event_hooks={"request": [_check_egress]})
+        app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(active_settings.request_timeout_seconds, connect=active_settings.connect_timeout_seconds), follow_redirects=False, transport=transport)
         # Raises ValueError for any budget the replicas could jointly exceed.
         plan = plan_admission(active_settings)
         app.state.admission_plan = plan
@@ -1281,9 +1158,8 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
         try:
             if active_settings.service_auth_mode == "signed":
                 try:
-                    from raven_service_auth.service_auth import ServiceAuthSettings  # noqa: PLC0415 -- standalone signed runtime dependency
-
-                    from .service_auth import verify_gateway_startup  # noqa: PLC0415 -- signed runtime only
+                    from raven_service_auth.service_auth import ServiceAuthSettings
+                    from .service_auth import verify_gateway_startup
 
                     app.state.service_auth_settings = ServiceAuthSettings.from_environment()
                     if (
@@ -1301,31 +1177,13 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             yield
         finally:
             await app.state.http.aclose()
-            if getattr(app.state, "assistant_close", None):
-                app.state.assistant_close()
 
     app = FastAPI(title="Modal Model Gateway", version="1.1.0", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
-    @app.exception_handler(HTTPException)
-    async def typed_error(request, error):
-        if getattr(request.app.state, 'settings', configured).service_auth_mode != 'signed':
-            return JSONResponse({'detail': error.detail}, status_code=error.status_code, headers=error.headers)
-        code = {400: ErrorCode.INVALID_CONTRACT, 401: ErrorCode.AUTH_INVALID, 403: ErrorCode.NOT_AUTHORIZED,
-                404: ErrorCode.RETIRED_ROUTE, 410: ErrorCode.PERMIT_EXPIRED, 413: ErrorCode.SIZE_LIMIT,
-                429: ErrorCode.BUDGET_EXCEEDED}.get(error.status_code, ErrorCode.UNAVAILABLE)
-        body = Refusal(contract='assistant-v2', code=code, request_id=uuid.uuid4().hex,
-                       retryable=code in {ErrorCode.PERMIT_EXPIRED, ErrorCode.BUDGET_EXCEEDED, ErrorCode.UNAVAILABLE})
-        return Response(canonical_json(body.model_dump(mode='json')), status_code=error.status_code,
-                        media_type='application/json', headers={**(error.headers or {}), 'Cache-Control': 'no-store'})
-
     app.add_middleware(_GatewayRequestContextMiddleware)
-
-    app.state.wake_upstream_headers = _upstream_headers
-    app.state.wake_allocate = lambda request: _evaluation_allocation(request, MEDMO_MODEL, charge=COLD_START_CHARGE)
-    app.add_api_route("/v1/wake", wake_route, methods=["POST"], include_in_schema=False)
 
     async def require_api_key(request: Request) -> None:
         if request.app.state.settings.service_auth_mode == "signed":
-            from .service_auth import verify_gateway_request  # noqa: PLC0415 -- signed runtime only
+            from .service_auth import verify_gateway_request
 
             request.state.api_key_id = await verify_gateway_request(request)
         else:
@@ -1344,7 +1202,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
                 traceparent=validate_traceparent(request.headers.get("traceparent")),
                 request_id=request.state.request_id,
             )
-        except Exception:  # noqa: BLE001 -- telemetry failures are content-free
+        except Exception:
             # Telemetry must never reject a valid model request.  The lifespan
             # still pins the required dependencies for normal deployments.
             return
@@ -1373,7 +1231,6 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
     async def liveness() -> dict[str, str]:
         return {"status": "ok"}
 
-    @app.get("/health/ready", include_in_schema=False)
     @app.get("/readyz", include_in_schema=False)
     async def readiness(request: Request) -> JSONResponse:
         """Ready only when every pool's upstream model is verified (or unverifiable) and its circuit is not open.
@@ -1385,30 +1242,21 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
         """
 
         requested = request.query_params.getlist(READYZ_PROBE_PARAMETER)
-        if app.state.settings.wake_enabled and requested:
-            # In min0 wake mode all paid readiness traffic must pass the
-            # purpose-specific signed route, never a public health URL.
-            raise _error(410, "Use authenticated wake readiness", "invalid_request_error")
         if requested not in ([], [READYZ_PROBE_UPSTREAM]):
             raise _error(400, "probe must be exactly 'upstream'", "invalid_request_error")
-        if closed_hours():
-            return JSONResponse(ClosedHoursRefusal(request_id=request.state.request_id).model_dump(mode='json'),
-                                status_code=503, headers={'Cache-Control': 'no-store'})
         health: _UpstreamReadiness = app.state.upstream_health
-        probe = False if app.state.settings.wake_enabled else health.probes(requested=bool(requested))
+        probe = health.probes(requested=bool(requested))
         states = await health.report(app, request.state.request_id, probe=probe)
         ready = all(state in {"ready", "unverified"} for state in states.values())
         return JSONResponse(
             {
                 "status": "ready" if ready else "not_ready",
                 "verified": probe,
-                "generation": "enabled" if app.state.settings.generation_mode == "strict" else "disabled",
                 "pools": {
                     label: {"upstream": state, "circuit": app.state.breakers[label].state}
                     for label, state in states.items()
                 },
                 "services": _service_map(app.state.settings),
-                **(_deployment_evidence() if app.state.settings.generation_mode == 'strict' else {'deployment': None}),
             },
             status_code=200 if ready else 503,
         )
@@ -1448,18 +1296,6 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
         retry_upstream_503: bool = True,
         require_medmo_readiness: bool = False,
     ) -> Response:
-        configuration = request.app.state.retrieval_configuration
-        role = 'reranker' if service == RERANKER_MODEL else 'embedding'
-        backend = request.app.state.settings.reranker_backend if role == 'reranker' else request.app.state.settings.embedding_backend
-        if service != MEDMO_MODEL and (backend == 'modal' or 'cloud_approval' in body):
-            body = validate_cloud_request(request, body, role)
-        if service == RERANKER_MODEL and backend == 'modal':
-            # A0: redispatch requires a fresh native text-rerank checkpoint.
-            # The gateway cannot obtain one; return 503 to the trusted caller.
-            retry_upstream_503 = False
-        if service != MEDMO_MODEL and configuration is not None:
-            pin = configuration['reranker' if service == RERANKER_MODEL else 'embedding']
-            body = {**body, **pin, 'model': body['model'], 'priority': _priority(request)}
         pool_label = _pool_for(request, service).label
         permit = _breaker_admit(request, service)
         global_wait_started = time.perf_counter()
@@ -1509,44 +1345,6 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
                     route=SERVICE_ROUTE[service],
                     usage=telemetry.usage_from_json_body(upstream.content, upstream.headers.get("content-type")),
                 )
-            if service == MEDMO_MODEL:
-                if not 200 <= upstream.status_code < 300:
-                    raise _error(upstream.status_code, 'Generation unavailable')
-                # Seal only the bounded answer, never the OpenAI transport envelope.
-                try:
-                    upstream_body = upstream.json()
-                    choice = upstream_body["choices"][0]
-                    answer = choice["message"]["content"]
-                    if not isinstance(answer, str) or not answer.strip():
-                        raise ValueError
-                except (KeyError, IndexError, TypeError, ValueError):
-                    raise _error(503, "Generation response unavailable") from None
-                usage = upstream_body.get('usage')
-                usage = usage if isinstance(usage, dict) else {}
-
-                def non_negative_int(value: object) -> int | None:
-                    return value if type(value) is int and value >= 0 else None
-
-                finish_reason = choice.get('finish_reason')
-                finish_reason = finish_reason if isinstance(finish_reason, str) and len(finish_reason) <= 128 else None
-                answer_bytes = answer.encode('utf-8')
-                envelope = request.state.generation_envelope
-                request.state.generation_provenance = {
-                    'gateway_request_id': request.state.request_id, 'permit_id': envelope.permit.permit_id,
-                    'model_id': envelope.manifest.pins.model_id, 'model_digest': envelope.manifest.pins.model_digest,
-                    'deployment': envelope.manifest.deployment.model_dump(mode='json'),
-                    'upstream_status': upstream.status_code,
-                    # May be absent on Servers. Never invent a platform ID.
-                    'execution_id': upstream.headers.get('x-university-execution-id') or upstream.headers.get('x-modal-call-id'),
-                }
-                _gateway_stage('generation_decoding', stage='generation', request_id=request.state.request_id,
-                    outcome='success', finish_reason=finish_reason, prompt_tokens=non_negative_int(usage.get('prompt_tokens')),
-                    completion_tokens=non_negative_int(usage.get('completion_tokens')), answer_chars=len(answer),
-                    answer_bytes=len(answer_bytes), answer_sha256=hashlib.sha256(answer_bytes).hexdigest(),
-                    max_tokens=body['max_tokens'], temperature=body['temperature'], top_p=body['top_p'], top_k=body['top_k'])
-                sealed = await seal_result(request, answer_bytes)
-                telemetry.SEALED_ANSWERS.inc()
-                return JSONResponse(sealed, headers={"Cache-Control": "no-store"})
             return Response(content=upstream.content, status_code=upstream.status_code, media_type=upstream.headers.get("content-type", "application/json"))
         finally:
             # No-op when already settled; otherwise this request produced no
@@ -1559,27 +1357,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request, _: None = Depends(throttle)) -> Response:
         body = await _json_body(request)
-        body = validate_envelope(request, body)
-        if request.app.state.settings.generation_mode == 'disabled':
-            # Keep the permit unconsumed: no generation has started. The
-            # authenticated refusal traverses the usual response and
-            # evidence middleware, and the runner persists its failure state.
-            telemetry.ADMISSION_REFUSALS.labels(telemetry.NO_POOL, request.state.priority, 'generation_disabled').inc()
-            _gateway_stage('stage_failure', stage='admission', request_id=request.state.request_id,
-                           outcome='failure', error_class='GenerationDisabled')
-            LOGGER.info('gateway_generation_refused request_id=%s reason=generation_disabled permit=not_consumed',
-                        request.state.request_id)
-            refusal = Refusal(contract='assistant-v2', code=ErrorCode.UNAVAILABLE,
-                              request_id=request.state.generation_envelope.request_id, retryable=False)
-            return JSONResponse(refusal.model_dump(mode='json'), status_code=503,
-                                headers={'Cache-Control': 'no-store', 'X-RAG-Dispatch-State': 'not-dispatched',
-                                         'X-RAG-Refusal-Reason': 'generation_disabled'})
-        validate_before_readiness(request)
-        if closed_hours():
-            refusal = ClosedHoursRefusal(request_id=request.state.generation_envelope.request_id)
-            return JSONResponse(refusal.model_dump(mode='json'), status_code=503,
-                                headers={'Cache-Control': 'no-store', 'X-RAG-Dispatch-State': 'not-dispatched',
-                                         'X-RAG-Refusal-Reason': 'closed_hours'})
+        _validate_chat_image_payload(request, body)
         if body.setdefault("model", MEDMO_MODEL) != MEDMO_MODEL:
             raise _model_error(MEDMO_MODEL)
         url = request.app.state.settings.medmo_url + "/v1/chat/completions"

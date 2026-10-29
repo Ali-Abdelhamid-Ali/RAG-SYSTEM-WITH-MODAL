@@ -12,9 +12,14 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 def test_active_database_scope_has_only_retained_native_tables() -> None:
-    from scr.DB.alembic_ownership import V2_OWNED_TABLES, V2_RETIRED_TABLES
-    assert ACTIVE_OWNED_TABLES == {"rag_chat_jobs", *LIBRARY_OWNED_TABLES, *V2_OWNED_TABLES}
-    assert not V2_RETIRED_TABLES & ACTIVE_OWNED_TABLES
+    assert ACTIVE_OWNED_TABLES == {
+        "rag_chat_jobs",
+        "user_memory_facts",
+        "message_feedback",
+        "retrieval_results",
+        *LIBRARY_OWNED_TABLES, *BROWSER_AUTH_OWNED_TABLES,
+        "rag_student_feedback_events", "rag_student_feedback_gate",
+    }
     assert {"chats", "messages"} <= HISTORICAL_OWNED_TABLES
     assert {"chats", "messages"}.isdisjoint(ACTIVE_OWNED_TABLES)
 

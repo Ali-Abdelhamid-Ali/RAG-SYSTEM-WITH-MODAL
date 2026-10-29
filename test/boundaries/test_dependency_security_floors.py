@@ -164,11 +164,6 @@ MANIFESTS = frozenset(
     {
         "requirements-api.txt",
         "requirements-chat.txt",
-        "requirements-release.txt",
-        "infrastructure/images/api.Dockerfile",
-        "infrastructure/retrieval/Dockerfile",
-        "infrastructure/retrieval/requirements-input.txt",
-        "infrastructure/retrieval/requirements-lock.txt",
         "requirements-test.txt",
         "scr/requirements.txt",
         "scr/gpu_modal/gateway/requirements.txt",
@@ -177,8 +172,6 @@ MANIFESTS = frozenset(
         "infrastructure/raven_isolated/api.Dockerfile",
         "scr/gpu_modal/gateway/Dockerfile",
         "scr/gpu_modal/query_path_inference/Dockerfile",
-        "scr/gpu_modal/retrieval_server/Dockerfile",
-        "scr/gpu_modal/query_path_inference/requirements-generation.txt",
         "pyproject.toml",
         "scr/pyproject.toml",
         "scr/shared/pyproject.toml",
@@ -190,6 +183,10 @@ MANIFESTS = frozenset(
 
 # Reviewed and temporary.  Each entry must still be below the floor.
 DEFERRED_BELOW_FLOOR: dict[tuple[str, str], str] = {
+    ("scr/gpu_modal/query_path_inference/Dockerfile", "pillow"): (
+        "MVP-6.2b: Modal GPU image (sglang base); needs prepare2 plan before/after "
+        "and GPU validation under an approved envelope"
+    ),
     ("scr/gpu_modal/prepare2_modal.py", "pillow"): (
         "MVP-6.2b: Modal quantization image (quantize_image) installs "
         "scr/gpu_modal/prepare2.py QUANTIZE_PACKAGES, a bare \"pillow\"; Modal "
@@ -955,10 +952,7 @@ def test_the_real_manifests_are_parsed_and_not_vacuous() -> None:
     def names(path: str) -> set[str]:
         return {found.package for found in parsed[path]}
 
-    assert {"fastapi", "uvicorn", "pillow", "pydantic", "httpx"} <= names("scr/gpu_modal/query_path_inference/requirements-generation.txt")
-    assert "flagembedding" not in names("scr/gpu_modal/query_path_inference/requirements-generation.txt")
-    assert 'pip install --no-cache-dir -r /tmp/requirements-generation.txt' in (
-        ROOT / "scr/gpu_modal/query_path_inference/Dockerfile").read_text()
+    assert {"flagembedding", "fastapi", "uvicorn", "pillow"} <= names("scr/gpu_modal/query_path_inference/Dockerfile")
     assert {"http-message-signatures", "requests", "redis"} <= names("scr/shared/pyproject.toml")
     assert {"websockets", "redis"} <= names("bridge/setup.py")
     assert {"websockets"} <= names("bridge/pyproject.toml")

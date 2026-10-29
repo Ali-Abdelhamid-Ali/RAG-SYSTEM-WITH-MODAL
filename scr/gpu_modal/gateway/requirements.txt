@@ -8,11 +8,3 @@ structlog>=26.1,<27.0
 # Security floor (MVP-6.2a): 12.3.0 is the first release that fixes all 18
 # pip-audit advisories against 11.3.0. test/boundaries/test_dependency_security_floors.py pins it.
 pillow>=12.3.0,<13
-
-SQLAlchemy>=2,<3
-PyMySQL>=1.1,<2
-python-dotenv>=1.2,<2
-pydantic>=2,<3
-cryptography>=46,<51
-# Optional evaluation budget imports the library facade (including tuple filters).
-qdrant-client>=1.13,<1.15

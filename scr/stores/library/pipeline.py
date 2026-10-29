@@ -12,20 +12,19 @@ publishes the point-format facts a reader must check (``dense_point_provenance``
 from __future__ import annotations
 
 import json
-import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+import tempfile
 from typing import Literal, Mapping, Sequence
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zipfile import BadZipFile, ZipFile
 
 from langchain_core.documents import Document
 
-from scr.gpu_modal.bge_m3_hybrid_inference.model_provenance import MODEL_REVISION as HYBRID_MODEL_REVISION
 from scr.helper import MAX_UPLOAD_BYTES
 from scr.stores.documents.extraction import LMS_PAGE_SKIP_REASONS
 from scr.stores.documents.ingestion_graph import build_document_ingestion_graph
@@ -33,18 +32,23 @@ from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import ModalBGEEm
 from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import (
     ModalBGEHybridEmbeddingProvider,
 )
+from scr.gpu_modal.bge_m3_hybrid_inference.model_provenance import MODEL_REVISION as HYBRID_MODEL_REVISION
 
-from .chunk_provenance import read_chunk_semantic_metadata
 from .contracts import LMS_EXTRACTION_POLICY_VERSION, ClaimedIndexContext, LibraryConflict, VersionDraft
 from .hybrid_qdrant import (
     HYBRID_INDEX_PROFILE,
+    HYBRID_STUDENT_COLLECTION,
+    HYBRID_UNIVERSITY_COLLECTION,
     HybridLibraryVectorPoint,
     LibraryHybridQdrantStore,
 )
 from .qdrant import (
     LibraryQdrantStore,
     LibraryVectorPoint,
+    STUDENT_COLLECTION,
+    UNIVERSITY_COLLECTION,
 )
+from .storage import LibraryOriginalStore
 from .source_spans import (
     SourceSpan,
     normalize_chunk_page_metadata,
@@ -52,7 +56,8 @@ from .source_spans import (
     read_manifest_chunk_page_metadata,
     validate_spans_against_documents,
 )
-from .storage import LibraryOriginalStore
+from .chunk_provenance import read_chunk_semantic_metadata
+
 
 EMBEDDING_MODEL = "bge-m3"
 #: Dense-vector provenance stamped on every new dense point and checked on read.
@@ -353,8 +358,21 @@ def dense_point_provenance(payload: Mapping[str, object]) -> Literal["stamped", 
 
 
 def count_unstamped_dense_points(store: LibraryQdrantStore) -> dict[str, int]:
-    del store  # Legacy inputs never reach an I/O boundary.
-    raise LibraryConflict("legacy_index_retired: complete_tuple_filter_required")
+    """Exact per-collection count of dense points with no model stamp.
+
+    The re-index driver: read-only (Qdrant ``count``), never modifies a point.
+    A point counts when ``embedding_model`` is absent, null or empty.
+    """
+
+    from qdrant_client.models import Filter, IsEmptyCondition, PayloadField
+
+    unstamped = Filter(must=[IsEmptyCondition(is_empty=PayloadField(key="embedding_model"))])
+    return {
+        collection_name: int(
+            store._client.count(collection_name=collection_name, count_filter=unstamped, exact=True).count
+        )
+        for collection_name in (STUDENT_COLLECTION, UNIVERSITY_COLLECTION)
+    }
 
 
 def build_vector_points(
@@ -364,8 +382,64 @@ def build_vector_points(
     vectors: list[list[float]],
     extraction_manifest: str,
 ) -> tuple[str, list[LibraryVectorPoint]]:
-    del context, chunks, vectors, extraction_manifest  # Legacy inputs never reach an I/O boundary.
-    raise LibraryConflict("legacy_payload_retired: use_TupleIndexPipeline")
+    """Bind BGE outputs to the exact versioned, access-scoped chunk payload."""
+
+    if len(chunks) != len(vectors) or not chunks:
+        raise LibraryConflict("embedding count does not match extracted chunks")
+    if not isinstance(extraction_manifest, str) or not extraction_manifest:
+        raise LibraryConflict("library immutable extraction manifest is invalid")
+    # Neighbor expansion may only join points from this exact immutable
+    # extraction snapshot.  Hash the persisted canonical JSON rather than a
+    # reconstructed chunk list, so page/document boundaries stay fenced.
+    extraction_manifest_digest = sha256(extraction_manifest.encode("utf-8")).hexdigest()
+    if context.scope == "private":
+        if not context.owner_user_id:
+            raise LibraryConflict("private library version has no owner")
+        collection_name = STUDENT_COLLECTION
+    elif context.scope == "public":
+        collection_name = UNIVERSITY_COLLECTION
+    else:
+        raise LibraryConflict("library version scope is invalid")
+    points: list[LibraryVectorPoint] = []
+    for expected_index, (chunk, vector) in enumerate(zip(chunks, vectors, strict=True)):
+        if chunk.index != expected_index or not chunk.text.strip():
+            raise LibraryConflict("extracted chunk is invalid")
+        payload: dict[str, object] = {
+            "payload_version": PAYLOAD_VERSION,
+            "source": context.source_kind,
+            "source_name": context.source_name,
+            "scope": context.scope,
+            "resource_id": str(context.resource_id),
+            "version_id": str(context.version_id),
+            "text_digest": sha256(chunk.text.encode("utf-8")).hexdigest(),
+            "extraction_manifest_digest": extraction_manifest_digest,
+            "course_ref": context.course_ref,
+            "chapter_ref": context.chapter_ref,
+            "chunk_index": chunk.index,
+            "page": chunk.page,
+            "pages": list(chunk.pages),
+            "source_spans": [span.as_dict() for span in chunk.source_spans],
+            "text": chunk.text,
+            # Which model produced this vector.  Read back by
+            # ``dense_point_provenance`` on every dense search.
+            "embedding_model": EMBEDDING_MODEL,
+            "embedding_model_revision": DENSE_EMBEDDING_MODEL_REVISION,
+            **lms_payload_fields(context),
+        }
+        if context.scope == "private":
+            payload["owner_user_id"] = context.owner_user_id
+        points.append(
+            LibraryVectorPoint(
+                id=deterministic_point_id(
+                    collection_name=collection_name,
+                    version_id=context.version_id,
+                    chunk_index=chunk.index,
+                ),
+                vector=tuple(float(value) for value in vector),
+                payload=payload,
+            )
+        )
+    return collection_name, points
 
 
 def build_hybrid_vector_points(
@@ -375,8 +449,56 @@ def build_hybrid_vector_points(
     embeddings: Sequence[object],
     extraction_manifest: str,
 ) -> tuple[str, list[HybridLibraryVectorPoint]]:
-    del context, chunks, embeddings, extraction_manifest  # Legacy inputs never reach an I/O boundary.
-    raise LibraryConflict("legacy_payload_retired: use_TupleIndexPipeline")
+    """Bind dense+sparse BGE outputs to an immutable hybrid-version payload."""
+
+    if context.index_profile != HYBRID_INDEX_PROFILE:
+        raise LibraryConflict("hybrid index profile is required")
+    if len(chunks) != len(embeddings) or not chunks or not extraction_manifest:
+        raise LibraryConflict("hybrid embedding count does not match extracted chunks")
+    if context.scope == "private":
+        if not context.owner_user_id:
+            raise LibraryConflict("private library version has no owner")
+        collection_name = HYBRID_STUDENT_COLLECTION
+    elif context.scope == "public":
+        collection_name = HYBRID_UNIVERSITY_COLLECTION
+    else:
+        raise LibraryConflict("library version scope is invalid")
+    manifest_digest = sha256(extraction_manifest.encode("utf-8")).hexdigest()
+    points: list[HybridLibraryVectorPoint] = []
+    for expected_index, (chunk, embedding) in enumerate(zip(chunks, embeddings, strict=True)):
+        dense = getattr(embedding, "dense", None)
+        sparse_indices = getattr(embedding, "sparse_indices", None)
+        sparse_values = getattr(embedding, "sparse_values", None)
+        if chunk.index != expected_index or not isinstance(dense, tuple) or not isinstance(sparse_indices, tuple) or not isinstance(sparse_values, tuple):
+            raise LibraryConflict("hybrid embedding output is invalid")
+        payload: dict[str, object] = {
+            "payload_version": PAYLOAD_VERSION,
+            "index_profile": HYBRID_INDEX_PROFILE,
+            "embedding_model": HYBRID_EMBEDDING_MODEL,
+            "embedding_model_revision": HYBRID_MODEL_REVISION,
+            "source": context.source_kind,
+            "source_name": context.source_name,
+            "scope": context.scope,
+            "resource_id": str(context.resource_id),
+            "version_id": str(context.version_id),
+            "text_digest": sha256(chunk.text.encode("utf-8")).hexdigest(),
+            "extraction_manifest_digest": manifest_digest,
+            "course_ref": context.course_ref,
+            "chapter_ref": context.chapter_ref,
+            "chunk_index": chunk.index,
+            "page": chunk.page,
+            "pages": list(chunk.pages),
+            "source_spans": [span.as_dict() for span in chunk.source_spans],
+            "text": chunk.text,
+            **lms_payload_fields(context),
+        }
+        if context.scope == "private":
+            payload["owner_user_id"] = context.owner_user_id
+        points.append(HybridLibraryVectorPoint(
+            id=deterministic_point_id(collection_name=collection_name, version_id=context.version_id, chunk_index=chunk.index),
+            dense=dense, sparse_indices=sparse_indices, sparse_values=sparse_values, payload=payload,
+        ))
+    return collection_name, points
 
 
 class LibraryIndexPipeline:

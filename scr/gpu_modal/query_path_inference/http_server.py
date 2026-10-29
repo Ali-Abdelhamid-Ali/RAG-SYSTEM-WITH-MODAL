@@ -918,22 +918,13 @@ async def _validate_chat_payload(body: dict[str, Any], *, max_new_tokens: int) -
     if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 1 <= max_tokens <= max_new_tokens:
         raise HTTPException(status_code=400, detail=f"max_tokens must be between 1 and {max_new_tokens}")
     body["max_tokens"] = max_tokens
-    # Sampling is gateway-owned.  Do not let callers introduce an unreviewed
-    # decoding knob or multiply work under one durable request ID.
-    allowed = {"model", "messages", "rid", "max_tokens", "stream", "response_format", "temperature", "top_p", "top_k"}
-    if set(body).difference(allowed):
-        raise HTTPException(status_code=400, detail="unsupported sampling option")
-    for key, lower, upper, lower_inclusive in (("temperature", 0.0, 2.0, True), ("top_p", 0.0, 1.0, False)):
-        if key not in body:
-            continue
-        value = body[key]
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value > upper or (value < lower if lower_inclusive else value <= lower):
-            interval = f"[{lower}, {upper}]" if lower_inclusive else f"({lower}, {upper}]"
-            raise HTTPException(status_code=400, detail=f"{key} must be finite and within {interval}")
-    if "top_k" in body:
-        top_k = body["top_k"]
-        if isinstance(top_k, bool) or not isinstance(top_k, int) or top_k < -1:
-            raise HTTPException(status_code=400, detail="top_k must be an integer at least -1")
+    # The local process serves one durable Raven job per request.  Multiple
+    # completions would multiply generation work while sharing one request ID,
+    # telemetry record, cancellation target, and 512-token policy.
+    completions = body.get("n", 1)
+    if isinstance(completions, bool) or not isinstance(completions, int) or completions != 1:
+        raise HTTPException(status_code=400, detail="n must be exactly 1")
+    body["n"] = 1
     messages = body.get("messages")
     if not isinstance(messages, list) or not messages or len(messages) > MAX_CHAT_MESSAGES:
         raise HTTPException(status_code=400, detail="messages must contain 1..64 items")

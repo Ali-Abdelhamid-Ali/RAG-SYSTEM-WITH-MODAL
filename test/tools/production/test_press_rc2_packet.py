@@ -53,7 +53,7 @@ class PacketTests(unittest.TestCase):
             audit.verify(AuditFake(), packet.require, 'different')
 
     def test_receipts_are_exclusive_private_and_atomic(self):
-        with tempfile.TemporaryDirectory(dir=Path(tempfile.gettempdir()).resolve()) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             os.chmod(tmp, 0o700)
             path = Path(tmp) / 'one.json'
             receipts.reserve(path, {'state': 'RESERVED'})
@@ -64,7 +64,7 @@ class PacketTests(unittest.TestCase):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_receipts_reject_symlink_or_public_parent(self):
-        with tempfile.TemporaryDirectory(dir=Path(tempfile.gettempdir()).resolve()) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             os.chmod(tmp, 0o755)
             with self.assertRaises(ValueError):
                 receipts.reserve(Path(tmp) / 'one', {})

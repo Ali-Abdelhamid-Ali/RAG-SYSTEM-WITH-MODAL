@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import json
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
+import json
 from types import SimpleNamespace
 
 import httpx
@@ -22,9 +22,9 @@ from scr.gpu_modal.gateway.app import (
     _evaluation_allocation,
     _timed_upstream_stream,
     _validate_chat_image_payload,
+    create_app,
 )
 from scr.gpu_modal.gateway.config import GatewaySettings
-from test.scr.gpu_modal.gateway.wire_helpers import create_app_with_permits, inference_body
 
 
 def _gateway_settings() -> GatewaySettings:
@@ -33,9 +33,9 @@ def _gateway_settings() -> GatewaySettings:
         api_key=key,
         api_keys=(key,),
         modal_proxy_token="modal-proxy-token",
-        medmo_url="https://university--generation.modal.run",
-        embedding_url="http://127.0.0.2:8080",
-        reranker_url="http://127.0.0.3:8080",
+        medmo_url="https://medmo.example.invalid",
+        embedding_url="https://embedding.example.invalid",
+        reranker_url="https://reranker.example.invalid",
     )
 
 
@@ -149,7 +149,7 @@ def test_chat_image_validation_accepts_one_bounded_png_data_uri() -> None:
 
 
 def test_hybrid_endpoint_stays_disabled_without_an_explicit_upstream() -> None:
-    app = create_app_with_permits(_gateway_settings())
+    app = create_app(_gateway_settings())
     with TestClient(app) as client:
         response = client.post(
             "/v1/hybrid/embeddings",
@@ -162,9 +162,9 @@ def test_hybrid_endpoint_stays_disabled_without_an_explicit_upstream() -> None:
 
 
 def test_configured_hybrid_endpoint_relays_only_its_explicit_model() -> None:
-    settings = replace(_gateway_settings(), hybrid_embedding_url="http://127.0.0.4:8080")
+    settings = replace(_gateway_settings(), hybrid_embedding_url="https://hybrid.example.invalid")
     transport = _RecordingTransport([httpx.Response(200, json={"object": "list", "data": []})])
-    with TestClient(create_app_with_permits(settings, transport=transport)) as client:
+    with TestClient(create_app(settings, transport=transport)) as client:
         response = client.post(
             "/v1/hybrid/embeddings",
             headers=_auth_headers(),
@@ -179,7 +179,7 @@ def test_configured_hybrid_endpoint_relays_only_its_explicit_model() -> None:
     assert response.status_code == 200
     assert wrong_model.status_code == 400
     assert [(request.method, request.url.host, request.url.path) for request in transport.requests] == [
-        ("POST", "127.0.0.4", "/v1/hybrid/embeddings"),
+        ("POST", "hybrid.example.invalid", "/v1/hybrid/embeddings"),
     ]
 
 
@@ -395,17 +395,30 @@ def test_chat_image_validation_rejects_multiple_or_invalid_image_parts() -> None
 
 
 def test_chat_only_allows_the_larger_envelope_for_a_valid_image() -> None:
-    transport = _RecordingTransport([])
-    with TestClient(create_app_with_permits(_gateway_settings(), transport=transport)) as client:
-        response = client.post('/v1/chat/completions', headers=_auth_headers(), json={'model': MEDMO_MODEL, 'messages': [{'role': 'user', 'content': _tiny_png_data_uri()}]})
-    assert response.status_code == 403
-    assert transport.requests == []
+    settings = replace(_gateway_settings(), max_request_bytes=512, max_chat_image_request_bytes=2048)
+    transport = _RecordingTransport([
+        httpx.Response(200, json={"status": "ready"}),
+        httpx.Response(200, json={"id": "safe-response"}),
+    ])
+    payload = {
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "inspect"},
+            {"type": "image_url", "image_url": {"url": _tiny_png_data_uri()}},
+        ]}],
+    }
+    with TestClient(create_app(settings, transport=transport)) as client:
+        response = client.post("/v1/chat/completions", headers=_auth_headers(), json=payload)
+
+    assert response.status_code == 200
+    assert [(item.method, item.url.path) for item in transport.requests] == [
+        ("GET", "/readyz"), ("POST", "/v1/chat/completions"),
+    ]
 
 
 def test_embedding_keeps_the_general_envelope_limit() -> None:
     settings = replace(_gateway_settings(), max_request_bytes=32, max_chat_image_request_bytes=1024)
     transport = _RecordingTransport([])
-    with TestClient(create_app_with_permits(settings, transport=transport)) as client:
+    with TestClient(create_app(settings, transport=transport)) as client:
         response = client.post(
             "/v1/embeddings", headers=_auth_headers(),
             content=b'{"input":"this exceeds the general endpoint body limit"}',
@@ -437,7 +450,7 @@ def test_gateway_authentication_accepts_one_valid_bearer_key_without_exposing_it
 
 
 def test_gateway_health_returns_401_for_missing_or_invalid_bearer_without_reaching_modal() -> None:
-    with TestClient(create_app_with_permits(_gateway_settings())) as client:
+    with TestClient(create_app(_gateway_settings())) as client:
         missing = client.get("/health")
         invalid = client.get("/health", headers={"Authorization": "Bearer " + "b" * 32})
 
@@ -463,7 +476,7 @@ def test_gateway_accepts_traceparent_only_after_bearer_authentication(monkeypatc
 
     monkeypatch.setattr(gateway_app, "start_observability_span", start)
     traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
-    with TestClient(create_app_with_permits(_gateway_settings())) as client:
+    with TestClient(create_app(_gateway_settings())) as client:
         rejected = client.get("/health", headers={"traceparent": traceparent})
         accepted = client.get("/health", headers={**_auth_headers(), "traceparent": traceparent})
 
@@ -474,33 +487,96 @@ def test_gateway_accepts_traceparent_only_after_bearer_authentication(monkeypatc
 
 
 def test_gateway_marks_handled_authenticated_http_failure_on_the_span(monkeypatch: pytest.MonkeyPatch) -> None:
-    transport = _RecordingTransport([])
-    with TestClient(create_app_with_permits(_gateway_settings(), transport=transport)) as client:
-        response = client.post('/v1/chat/completions', headers=_auth_headers(), json={'model': 'unknown', 'messages': []})
-    assert response.status_code == 403
-    assert transport.requests == []
+    """A validation 400 is a failed request even though FastAPI handles it."""
+    import scr.gpu_modal.gateway.app as gateway_app
+
+    ended: list[BaseException | None] = []
+
+    class _Span:
+        def end(self, error: BaseException | None = None) -> None:
+            ended.append(error)
+
+    monkeypatch.setattr(gateway_app, "start_observability_span", lambda *_args, **_kwargs: _Span())
+    with TestClient(create_app(_gateway_settings())) as client:
+        response = client.post(
+            "/v1/chat/completions",
+            headers=_auth_headers(),
+            json={"model": "wrong-model", "messages": []},
+        )
+
+    assert response.status_code == 400
+    assert len(ended) == 1
+    assert type(ended[0]).__name__ == "_GatewayHttpFailure"
 
 
 def test_gateway_stream_keeps_authenticated_trace_context_until_transport_closes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    transport = httpx.MockTransport(lambda request: pytest.fail('stream must never dispatch'))
-    with TestClient(create_app_with_permits(_gateway_settings(), transport=transport)) as client:
-        response = client.post('/v1/chat/completions', headers=_auth_headers(), json=inference_body(stream=True))
-    assert response.status_code == 403
+    """The pure ASGI wrapper owns the span until the complete streaming body exits."""
+    import scr.gpu_modal.gateway.app as gateway_app
+
+    traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+    stream = _ByteStream([b"data: [DONE]\n\n"])
+    transport = _RecordingTransport([
+        httpx.Response(200, json={"status": "ready"}),
+        httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=stream),
+    ])
+    ended_after_close: list[bool] = []
+    emitted: list[tuple[str, dict[str, object]]] = []
+
+    class _Span:
+        def end(self, _error: BaseException | None = None) -> None:
+            ended_after_close.append(stream.closed)
+
+    monkeypatch.setattr(gateway_app, "start_observability_span", lambda *_args, **_kwargs: _Span())
+    monkeypatch.setattr(gateway_app, "log_metric", lambda event, **fields: emitted.append((event, fields)) or True)
+
+    with TestClient(create_app(_gateway_settings(), transport=transport)) as client:
+        response = client.post(
+            "/v1/chat/completions",
+            headers={**_auth_headers(), "traceparent": traceparent},
+            json={"messages": [{"role": "user", "content": "question"}], "stream": True},
+        )
+
+    assert response.status_code == 200
+    assert response.content == b"data: [DONE]\n\n"
+    assert ended_after_close == [True]
+    assert any(event == "stage_end" and fields.get("stage") == "stream_closed" for event, fields in emitted)
 
 
 def test_gateway_stream_metrics_inherit_authenticated_trace_id(monkeypatch: pytest.MonkeyPatch) -> None:
-    transport = httpx.MockTransport(lambda request: pytest.fail('stream must never dispatch'))
-    with TestClient(create_app_with_permits(_gateway_settings(), transport=transport)) as client:
-        response = client.post('/v1/chat/completions', headers=_auth_headers(), json=inference_body(stream=True))
-    assert response.status_code == 403
+    """Admission and stream-close records share the accepted W3C trace ID."""
+    import scr.gpu_modal.gateway.app as gateway_app
+
+    trace_id = "fedcba9876543210fedcba9876543210"
+    traceparent = f"00-{trace_id}-0123456789abcdef-01"
+    emitted: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(gateway_app, "log_metric", lambda event, **fields: emitted.append((event, fields)) or True)
+    transport = _RecordingTransport([
+        httpx.Response(200, json={"status": "ready"}),
+        httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_ByteStream([b"data: [DONE]\n\n"])),
+    ])
+
+    with TestClient(create_app(_gateway_settings(), transport=transport)) as client:
+        response = client.post(
+            "/v1/chat/completions",
+            headers={**_auth_headers(), "traceparent": traceparent},
+            json={"messages": [{"role": "user", "content": "question"}], "stream": True},
+        )
+
+    assert response.status_code == 200
+    stages = [
+        fields for event, fields in emitted
+        if event == "stage_end" and fields.get("stage") in {"admission", "stream_closed"}
+    ]
+    assert {fields.get("stage") for fields in stages} == {"admission", "stream_closed"}
+    assert all(fields.get("trace_id") == trace_id for fields in stages)
 
 
 def test_authenticated_chat_body_limit_rejects_before_any_readiness_or_generation_dispatch() -> None:
     settings = replace(_gateway_settings(), max_request_bytes=32, max_chat_image_request_bytes=32)
     transport = _RecordingTransport([])
-    with TestClient(create_app_with_permits(settings, transport=transport)) as client:
+    with TestClient(create_app(settings, transport=transport)) as client:
         response = client.post(
             "/v1/chat/completions",
             headers=_auth_headers(),
@@ -530,11 +606,11 @@ def test_readiness_retries_only_its_get_probe_and_never_reposts_a_generation(mon
         cold_start_retry_max_attempts=2,
     )
 
-    with TestClient(create_app_with_permits(settings, transport=transport)) as client:
+    with TestClient(create_app(settings, transport=transport)) as client:
         response = client.post(
             "/v1/chat/completions",
             headers=_auth_headers(),
-            json=inference_body(legacy={"messages": [{"role": "user", "content": "question"}]}),
+            json={"messages": [{"role": "user", "content": "question"}]},
         )
 
     assert response.status_code == 503
@@ -562,11 +638,11 @@ def test_readiness_terminal_failure_logs_bounded_attempt_and_status_evidence_bef
         cold_start_retry_max_attempts=1,
     )
 
-    with TestClient(create_app_with_permits(settings, transport=transport)) as client:
+    with TestClient(create_app(settings, transport=transport)) as client:
         response = client.post(
             "/v1/chat/completions",
             headers=_auth_headers(),
-            json=inference_body(legacy={"messages": [{"role": "user", "content": "question"}]}),
+            json={"messages": [{"role": "user", "content": "question"}]},
         )
 
     assert response.status_code == 503
@@ -587,11 +663,11 @@ def test_query_readyz_refusal_is_proven_pre_dispatch_without_a_generation_post()
         cold_start_retry_max_attempts=1,
     )
 
-    with TestClient(create_app_with_permits(settings, transport=transport)) as client:
+    with TestClient(create_app(settings, transport=transport)) as client:
         response = client.post(
             "/v1/chat/completions",
             headers=_auth_headers(),
-            json=inference_body(legacy={"messages": [{"role": "user", "content": "question"}]}),
+            json={"messages": [{"role": "user", "content": "question"}]},
         )
 
     assert response.status_code == 503
@@ -600,10 +676,31 @@ def test_query_readyz_refusal_is_proven_pre_dispatch_without_a_generation_post()
 
 
 def test_streamed_sse_bytes_are_relayed_exactly_and_admission_is_released_after_consumer_close() -> None:
-    transport = httpx.MockTransport(lambda request: pytest.fail('stream must never dispatch'))
-    with TestClient(create_app_with_permits(_gateway_settings(), transport=transport)) as client:
-        response = client.post('/v1/chat/completions', headers=_auth_headers(), json=inference_body(stream=True))
-    assert response.status_code == 403
+    chunks = [b"data: {\"delta\":\"A\"}\n\n", b"data: [DONE]\n\n"]
+    stream = _ByteStream(chunks)
+    transport = _RecordingTransport(
+        [
+            httpx.Response(200, json={"status": "ready"}),
+            lambda request: httpx.Response(200, stream=stream, headers={"content-type": "text/event-stream"}),
+        ]
+    )
+    settings = replace(_gateway_settings(), max_inflight_requests=1, max_inflight_chat=1)
+    app = create_app(settings, transport=transport)
+
+    with TestClient(app) as client:
+        with client.stream(
+            "POST",
+            "/v1/chat/completions",
+            headers=_auth_headers(),
+            json={"messages": [{"role": "user", "content": "question"}], "stream": True},
+        ) as response:
+            assert response.status_code == 200
+            assert response.read() == b"".join(chunks)
+        assert app.state.global_limit._value == 1
+        chat_pool = app.state.route_pools["chat"]
+        assert (chat_pool.inflight, chat_pool.by_route["chat"]) == (0, 0)
+
+    assert stream.closed is True
 
 
 def test_stream_transport_error_releases_admission_without_inserting_or_retrying_content() -> None:
@@ -637,7 +734,6 @@ def test_signed_gateway_accepts_one_rfc9421_request_and_rejects_its_replay(
     import os
 
     from raven_service_auth import service_auth
-
     from scr.gpu_modal.gateway import service_auth as gateway_auth
 
     keyring = tmp_path / "gateway-keyring.json"
@@ -690,7 +786,7 @@ def test_signed_gateway_accepts_one_rfc9421_request_and_rejects_its_replay(
     settings = replace(
         _gateway_settings(), service_auth_mode="signed", environment="isolated", service_auth_site="raven.localhost",
     )
-    with TestClient(create_app_with_permits(settings)) as client:
+    with TestClient(create_app(settings)) as client:
         accepted = client.get("/health", headers=headers)
         replayed = client.get("/health", headers=headers)
         bearer_only = client.get("/health", headers={"Authorization": "Bearer " + "a" * 32})

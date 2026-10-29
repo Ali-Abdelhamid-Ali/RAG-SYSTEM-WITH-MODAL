@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
@@ -151,13 +152,35 @@ def test_insertion_order_is_reconciled_and_delayed_epoch_never_purges_future():
     assert state(resources, later, epoch=3)
 
 
+def test_unicode_memory_respects_all_schema_headers_and_only_reports_whole_facts():
+    from uuid import uuid4
+    from scr.integrations.raven_job_service import _native_library_additional_instruction
+    resources, facts = Checkpoints(), Facts()
+    fact_contents = {}
+    for _ in range(24):
+        key, content = str(uuid4()), "اشرح باختصار وبالعربية " * 12
+        fact_contents[key] = content
+        facts.put(facts.namespace, key, {"kind": "preference", "content": content})
+    question = source(content="السؤال الحالي لا يتم اختصاره " * 15)
+    headers = [(_native_library_additional_instruction(structured=structured, has_image=image) or "")
+        for structured in (False, True) for image in (False, True)]
+    budget = 4000 - 2 - max(len(value.encode()) for value in headers)
+    result = service(resources, facts).assemble(access=StudentAccessContext("student-a", "student", ()),
+        site=question.site, channel_id=question.conversation_channel_id, selection_epoch=1, sources=(question,),
+        summary="ملخص سابق موثوق المصدر " * 400, summary_version=1, summary_watermark="prior-reply", system_byte_budget=budget)
+    assert result.assembled.messages[-1].content == question.content
+    for header in headers:
+        assert len((header + "\n\n" + result.additional_system_instruction).encode()) <= 4000
+    assert result.assembled.used_fact_ids
+    for key in result.assembled.used_fact_ids:
+        assert fact_contents[key] in result.additional_system_instruction
+    assert len(result.assembled.used_fact_ids) < 24
 
 
 def test_framework_memory_reaches_budgeted_grounded_prompt_without_becoming_evidence():
     from uuid import uuid4
-
+    from scr.stores.library.retrieval_context import build_source_grounded_prompt, LibrarySource, LibrarySelection, RetrievalDecision
     from scr.stores.library.contracts import LibraryConflict
-    from scr.stores.library.retrieval_context import LibrarySelection, LibrarySource, RetrievalDecision, build_source_grounded_prompt
     resources, facts = Checkpoints(), Facts()
     facts.put(facts.namespace, str(uuid4()), {"kind": "preference", "content": "Prefer brief explanations"})
     question = source(content="What does the retina detect?")

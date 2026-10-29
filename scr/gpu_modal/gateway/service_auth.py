@@ -7,6 +7,8 @@ rate limiter keys on the verified service key ID.
 
 from __future__ import annotations
 
+from typing import Mapping
+
 from fastapi import HTTPException, Request
 from raven_service_auth import service_auth
 
@@ -94,7 +96,6 @@ async def _bounded_raw_body(request: Request, limit: int) -> bytes:
 def _unique_headers(raw_headers) -> dict[str, str]:
     """Reject duplicates for every signed/routing header before verification."""
     protected = {
-        "x-wake-purpose", "x-wake-site", "x-wake-time", "x-wake-nonce", "x-wake-key", "x-wake-signature",
         "host", "content-digest", "signature", "signature-input", "x-raven-version",
         "x-raven-purpose", "x-raven-site", "x-chat-owner", "x-raven-channel", "authorization",
     }

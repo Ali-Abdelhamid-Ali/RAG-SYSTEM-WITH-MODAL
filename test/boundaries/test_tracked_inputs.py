@@ -105,7 +105,16 @@ PUBLISHED_CONTRACT_DOCS = frozenset({
     "docs/integration/RC2_IMAGE_POLICY.ar.md",
     "docs/integration/RC2_PRESS_EXECUTION.ar.md",
 })
-TRACKED_DOC_FILES = TRACKED_DOC_INPUTS | PUBLISHED_CONTRACT_DOCS
+PUBLISHED_RELEASE_DOCS = frozenset({
+    "docs/releases/mvp-0.0.2/REPORT.ar.md",
+    "docs/releases/mvp-0.0.2/ENDPOINT-ACCEPTANCE.json",
+    "docs/releases/mvp-0.0.2/DEPLOYMENT-GATE.ar.md",
+    "docs/releases/mvp-0.0.2/NATIVE-SOURCE-PINS.json",
+    "docs/releases/mvp-0.0.2/DEPLOYMENT-PREFLIGHT-20261020.json",
+    "docs/releases/mvp-0.0.2/DEPLOYMENT-REFRESH-20261020.ar.md",
+    "docs/releases/mvp-0.0.2/MANAGED-PREPARSER.ar.md",
+})
+TRACKED_DOC_FILES = TRACKED_DOC_INPUTS | PUBLISHED_CONTRACT_DOCS | PUBLISHED_RELEASE_DOCS
 
 #: The personal medical image: its own .gitignore line must keep it out.
 ATTACHMENT = "docs/attachments/whatsapp-image-2026-09-21-15-10-21.jpeg"
@@ -444,7 +453,19 @@ def _listed_files(*pathspecs: str, cwd: Path = ROOT) -> list[str]:
     deleted = _git("ls-files", "-z", "--deleted", "--", *pathspecs, cwd=cwd)
     assert deleted.returncode == 0, deleted.stderr
     gone = {rel for rel in deleted.stdout.split("\0") if rel}
-    files = sorted({rel for rel in listed.stdout.split("\0") if rel and not (cwd / rel).is_dir()} - gone)
+    files = {rel for rel in listed.stdout.split("\0") if rel} - gone
+    alias = 'infrastructure/frappe_raven_chat_bridge'
+    if alias in files:
+        # A single reviewed directory alias replaced the legacy tracked tree.
+        # Scan its canonical tracked files once; no other directory symlink is
+        # silently ignored or traversed, and a changed target must fail closed.
+        link = cwd / alias
+        canonical = cwd / 'bridge'
+        assert link.is_symlink() and os.readlink(link) == '../bridge', 'canonical bridge alias changed'
+        assert canonical.is_dir() and not canonical.is_symlink() and link.resolve() == canonical.resolve(), 'canonical bridge alias target is invalid'
+        files.remove(alias)
+        files.update(_listed_files('bridge', cwd=cwd))
+    files = sorted(files)
     missing = [rel for rel in files if not (cwd / rel).is_file()]
     assert missing == [], f"git lists files that are not on disk: {missing}"
     return files
@@ -519,6 +540,9 @@ def test_each_tracked_docs_input_exists_and_is_not_ignored(oracle: Path, path: s
     "docs/integration/new-note.md",
     "docs/integration/BACKEND_FASTAPI_CONTRACTS_20261016.ar.md.bak",
     "docs/integration/OTHER_CONTRACT.ar.md",
+    "docs/releases/mvp-0.0.2/OTHER.md",
+    "docs/releases/mvp-0.0.2/REPORT.ar.md.bak",
+    "docs/releases/mvp-0.0.3/REPORT.ar.md",
     "docs/adr/0001-anything.md",
     "docs/implementation/verification-status.md",
     "docs/implementation/sub/nested.md",
@@ -782,3 +806,20 @@ def test_the_reader_listing_keeps_non_ascii_file_names(tmp_path: Path) -> None:
     names = _listed_files("test", cwd=repo)
     assert names == ["test/قراءة.py"], names
     assert doc_paths_in_python((repo / names[0]).read_text(encoding="utf-8")) == {"docs/env-contract.md"}
+
+
+def test_reader_listing_expands_only_the_exact_canonical_bridge_alias(tmp_path):
+    repo=tmp_path/'repo';_init_repo(repo)
+    (repo/'infrastructure').mkdir();(repo/'bridge').mkdir()
+    (repo/'bridge'/'reader.py').write_text("INPUT='docs/env-contract.md'\n")
+    (repo/'infrastructure'/'frappe_raven_chat_bridge').symlink_to('../bridge',target_is_directory=True)
+    assert _listed_files('infrastructure',cwd=repo)==['bridge/reader.py']
+    (repo/'infrastructure'/'unknown').symlink_to('../bridge',target_is_directory=True)
+    with pytest.raises(AssertionError,match='not on disk'):_listed_files('infrastructure',cwd=repo)
+
+
+def test_reader_listing_rejects_a_changed_canonical_bridge_alias(tmp_path):
+    repo=tmp_path/'repo';_init_repo(repo)
+    (repo/'infrastructure').mkdir();(repo/'bridge').mkdir();(repo/'other').mkdir()
+    (repo/'infrastructure'/'frappe_raven_chat_bridge').symlink_to('../other',target_is_directory=True)
+    with pytest.raises(AssertionError,match='alias changed'):_listed_files('infrastructure',cwd=repo)

@@ -1,7 +1,19 @@
 {
   "additionalProperties": false,
-  "description": "Body of the signed ``lms_file`` call: one byte range of one listed attachment.\n\n``file`` must be a listed attachment of a lesson whose course is published.\nThe answer is the raw bytes of ``[offset, offset + length)``, clipped at the\nend of the file, as a binary download (module docstring), never JSON.",
+  "description": "Body of the signed ``lms_file`` call: one byte range of one listed attachment.\n\n``file`` must be a listed attachment of a lesson whose course is published.\nRequired digest and size bind each range to the same whole-file version.\nThe answer is the raw bytes of ``[offset, offset + length)``, clipped at the\nend of the file, as a binary download (module docstring), never JSON.",
   "properties": {
+    "expected_digest": {
+      "description": "Lowercase SHA-256 hex digest.",
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Expected Digest",
+      "type": "string"
+    },
+    "expected_size": {
+      "maximum": 52428800,
+      "minimum": 1,
+      "title": "Expected Size",
+      "type": "integer"
+    },
     "file": {
       "maxLength": 140,
       "minLength": 1,
@@ -32,6 +44,8 @@
   "required": [
     "owner_user_id",
     "file",
+    "expected_digest",
+    "expected_size",
     "offset",
     "length"
   ],

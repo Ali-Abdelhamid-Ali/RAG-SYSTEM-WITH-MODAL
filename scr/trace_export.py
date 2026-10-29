@@ -1039,7 +1039,6 @@ def job_trace_sink_from_environment(
     factory.  Enabled: both factories are required.
     """
 
-    refuse_trace_configuration()
     settings = TraceExportSettings.from_environment(environ)
     if not settings.enabled:
         return NULL_JOB_TRACE_SINK
@@ -1066,7 +1065,6 @@ def job_trace_sink_from_settings(
 ) -> JobTraceSink:
     """Build the bounded sink from already validated settings and ports."""
 
-    refuse_trace_configuration()
     if not settings.enabled:
         return NULL_JOB_TRACE_SINK
     return BoundedJobTraceSink(
@@ -1437,7 +1435,6 @@ def ingestion_trace_sink_from_environment(
     Disabled (the default): the null sink, and the factory is never called.
     """
 
-    refuse_trace_configuration()
     settings = TraceExportSettings.from_environment(environ)
     if not settings.enabled:
         return NULL_INGESTION_TRACE_SINK
@@ -1486,11 +1483,3 @@ __all__ = [
     "running_job_trace_sink",
 ]
 
-
-
-def refuse_trace_configuration():
-    """A0 tracing is disabled even if legacy SDK environment flags are set."""
-    import os
-    for name in ("RAG_TRACE_EXPORT_ENABLED", "LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2", "LANGCHAIN_TRACING"):
-        if os.getenv(name, "").strip().lower() in {"true", "1", "yes", "on"}:
-            raise TraceConfigurationRefused("profile_disabled")

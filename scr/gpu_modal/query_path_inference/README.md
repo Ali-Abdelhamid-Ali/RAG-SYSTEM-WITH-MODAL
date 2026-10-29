@@ -1,165 +1,96 @@
-# Generation Server
+# Co-resident query path
 
-[Deployment policy and integration contract](../../../infrastructure/modal/README.md)
-are authoritative. `deployment.py` registers only the authenticated university
-Modal `Server`; `generation_http.py` starts SGLang and exposes generation only.
-`config.py` reads the shared manifest and refuses serving overrides that drift
-from its resource, digest or concurrency policy.
+This is an additive, query-only Modal service. One L4 replica runs MedMO through
+SGLang plus one local BGE-M3 instance and one local BGE reranker instance. It does not own
+authorization, Qdrant, leases, indexing, collections, or answer persistence;
+the local backend retains those responsibilities.
 
-The old co-resident `runtime.py`, `http_server.py`, `providers.py` and their
-observability helpers are retained for migration/regression tests. They are
-never started by deployment or `prepare2`. No BGE/reranker Volume is mounted.
+The serving profile is one L4 container (`min=1`, `max=1`, `buffer=0`) with
+scheduled autoscaling disabled. The separately named one-off diagnostic app
+uses `min=0`, `max=1` so it can never reserve a second warm GPU alongside
+serving. These are candidate settings, not measured capacity guarantees. The
+SGLang checkpoint uses its mounted compressed-tensors FP8 format with `auto`
+loader behavior; no separate FP8 requantization flag is applied.
 
-The approved image must contain this package and its pinned content manifest.
-Startup verifies every recorded weight/tokenizer file before HTTP readiness.
-Runtime supplies no provider fallback, tools, prompt persistence or streaming.
-Memory snapshots are disabled by default; the experiment below captures only
-clean model initialization. Model quality, GPU fit, image compatibility, throughput and live
-residency still require an approved account-level acceptance run.
+The `max=1` / `buffer=0` **ceiling is an unconditional invariant** and
+deployment refuses any override of it: one GPU holds SGLang plus the
+co-resident BGE-M3 and reranker in a single Uvicorn worker, and
+`uvicorn_workers` and `sglang_tensor_parallel_size` are separately validated to
+exactly one.
 
-## Opt-in GPU memory snapshots (WP-GPU-SNAPSHOT, code only)
+The `min=1` **floor is a serving choice, and the cost and saturation review
+this table used to defer to has now been done.** Computed from the published
+L4 rate (not a bill), a warm floor costs about **$0.80/hour and $19.18/day at
+zero traffic** — it bills continuously while the app is deployed, with no
+application calls, and that cost is invisible to both `modal app list` and the
+call ledger. Break-even against cold starts is roughly **540 cold starts per
+day**, so for any phase that is not serving students the floor is pure loss.
+A non-serving phase therefore opts out explicitly:
 
-`infrastructure/modal/manifest.toml` owns `memory_snapshot = false`. Omission
-also means false; strings/integers are refused. To commission a candidate,
-review an explicit change to `true`; `prepare2 plan --json` prints it.
-`RAG_QUERY_ENABLE_MEMORY_SNAPSHOT` must match the manifest and cannot enable
-the feature independently. Resource/concurrency/region defaults are unchanged.
-
-Exact APIs verified offline against **Modal SDK 1.6.2** in the shared Python
-3.12 venv (`inspect.signature(modal.App.server)` and `modal.enter`):
-
-```python
-app.server(
-    # ...existing approved image, identity, regions, limits and authentication...
-    enable_memory_snapshot=True,
-    experimental_options={"enable_gpu_snapshot": True},
-)(SnapshotServer)
-
-@modal.enter(snap=True)  # clean model initialization, before capture
-def prepare_snapshot(self): ...
-
-@modal.enter()  # snap=False; fresh runtime resources, after restore
-def start(self): ...
+```
+RAG_QUERY_ALLOW_SCALE_TO_ZERO=true
+RAG_QUERY_MIN_CONTAINERS=0
 ```
 
-The public registration name remains `Server`. SDK 1.6.2 refuses `snap=True`
-hooks with snapshots off, so two importable lifecycle classes are necessary.
-Bootstrap uses the ordinary, non-serving class and disables snapshots even
-when the manifest opts in. No `App.cls`/Function/web_server transport migration.
-API references: [App.server](https://modal.com/docs/sdk/py/latest/App#server),
-[memory snapshots](https://modal.com/docs/guide/memory-snapshots).
+Both are required and must agree; deployment refuses a half-applied opt-out, so
+the gate cannot be set while a warm container keeps billing. The floor remains
+the default, because scaling to zero makes the first request pay an
+**unmeasured** cold model load (70–160 s on the nearest evidence available).
+Note that scaling to zero does not make idle cost vanish: `scaledown_window_seconds`
+defaults to **600**, so the container stays up ten minutes after the last
+request. `docs/modal-warm-floor-tradeoff.md` records the full reasoning,
+the evidence behind the cold-start range, and the retry interactions.
 
-Capture verifies pinned weights/tokenizer, builds a temporary vision overlay,
-then starts SGLang on **127.0.0.1:8000**. Only built-in synthetic engine warmup
-runs. `--enable-memory-saver --enable-weights-cpu-backup` and a local POST `{}`
-to `/release_memory_occupation` prepare the engine for capture. Restore posts
-`{}` to `/resume_memory_occupation`, checks real engine health, and re-verifies
-mounted content before starting the transport on 8080. Unsupported memory
-APIs or engine failures close the candidate; no silent second engine launch.
-The parent owns the restored process; the new HTTP child attaches by PID and
-creates its own HTTP client. Audit pipes/threads and execution UUIDs/timestamps
-are created after restore. Re-entering capture on an initialized container is
-refused. Memory-control routes are absent from the public transport.
+| Setting | Initial value | What it controls | Change only after |
+| --- | ---: | --- | --- |
+| GPU / tensor parallelism | L4 / 1 | One GPU per replica | A measured replacement profile |
+| `max/buffer_containers` | 1 / 0 | One-replica ceiling (unconditional invariant) | A measured replacement profile; never an override |
+| `min_containers` | 1 | Warm floor; bills continuously while deployed | Cost review done — opt out per phase via `allow_scale_to_zero` |
+| `allow_scale_to_zero` | off | Explicit non-serving opt-out of the warm floor | Enable only while no student is being served |
+| `scaledown_window_seconds` | 600 | Idle time before a container above the floor stops | The idle-cost knob once the gate is on |
+| Scheduled scaling | off | No calendar-driven scaling is active | Explicit dates and measurements |
+| `max_inputs` / target | 48 / 32 | HTTP hard-admission cap / Modal concurrency target | Queue and GPU-contention evidence |
+| SGLang context / output | 8192 / 512 | Prompt-plus-output and reply cap | A model-quality and memory measurement |
+| SGLang static memory fraction | 0.75 | Model/KV reservation | Actual combined L4 memory evidence |
+| BGE max length / dimension | 8192 / 1024 | Must match the active index contract | An explicit reindex/profile migration |
+| Rerank input / retained | 50 / 5 | Backend candidate handling | Retrieval-quality and latency evidence |
+| Startup / request / end-to-end | 900 / 660 / 600 seconds | Process startup, Modal request, and query deadlines | Healthy tail-latency evidence |
+| Retrieval / Qdrant / lease | 60 / 3 / 720 seconds | Backend read and lease limits | Backend safety review |
 
-References: [Modal's SGLang example](https://modal.com/docs/examples/sglang_snapshot),
-[SGLang v0.5.19 flags](https://github.com/sgl-project/sglang/blob/v0.5.19/python/sglang/srt/server_args.py),
-[v0.5.19 memory HTTP APIs](https://github.com/sgl-project/sglang/blob/v0.5.19/python/sglang/srt/entrypoints/http_server.py).
-These are source/API checks, not a successful MedMo capture/restore measurement.
+The deployment checks the pinned BGE and reranker revisions and the
+server-owned SHA-256 of `model_contract.json` before it starts SGLang. Hybrid
+routing needs a separate, hash-pinned parity receipt proving the local BGE
+output matches the active hybrid profile; dense+sparse output by itself is not
+enough to enable it.
 
-No gateway/native/application credential, runtime endpoint file, request,
-permit, replay state or student KV belongs in the snapshot. The Server never
-loads proxy-token or runtime-endpoint files: those remain gateway/operator
-resources outside the container and are used only at runtime after model
-restore, when issuing authenticated traffic. Deploy options inject only
-reviewed non-secret model settings; misplaced application credential/runtime
-environment variables are refused before model preparation. Child environments
-are allowlisted. Do not mount credential files into the image/weights Volume.
-Platform-owned identity/runtime state still requires a live platform privacy
-review; source tests cannot certify the contents of a platform snapshot.
+The service starts a single Uvicorn worker. Its Modal endpoint is authenticated
+by Modal; the local backend applies its existing signed request authorization
+before calling it. Admission failures return a bounded retryable response before
+model work begins.
 
-GPU snapshots are alpha. This candidate retains TP=1, checkpoint quantization
-auto, disabled radix reuse and existing CUDA-graph flags. FP8 support on L4
-does not prove kernel/graph checkpoint compatibility. Verify the pinned
-MedMo/SGLang/CUDA image on each approved GPU; the official Qwen/H100 example
-does not establish L4 or L40S compatibility. `TORCHINDUCTOR_COMPILE_THREADS=1`
-is confined to the snapshot engine child. Test graphs enabled first; disabling
-them requires a separate reviewed candidate and latency/quality comparison.
-CPU weight backup can increase RSS, storage and restore traffic. No latency
-improvement or GPU fallback support is claimed by this WP.
+## Observability (`GET /metrics`)
 
-Bind each acceptance record to image/model/tokenizer/runtime/GPU/region and
-deployment pins. Redeploy after any pin or relevant rotation change; Volume
-changes alone do not invalidate Modal snapshots. Re-verification after restore
-fails closed if content drifted. Confirm fresh capture/recapture happens before
-traffic, snapshot residency/retention/deletion, and platform snapshot-use
-metadata. Never recapture a container that has served students. Rollback is an
-explicit manifest change to false plus reviewed pin refresh/redeployment, using
-the normal cold initialization path. It is not an automatic provider fallback.
+The wrapper on 8080 serves Prometheus text. It does not take an HTTP admission
+token, so a scrape still works when the server is saturated. Only one scrape
+runs at a time, with an 8 s deadline. The response has two parts:
 
-## External cold-start evidence (no live calls)
+* **Relayed SGLang series.** SGLang's loopback `127.0.0.1:8000/metrics` is
+  filtered through a closed allowlist of families and label names in
+  `serving_metrics.SGLANG_RELAYED_FAMILIES`. The names come from the tagged
+  SGLang v0.5.19 source. The waiting-queue gauge is `sglang:num_queue_reqs`;
+  `num_requests_waiting` is a vLLM name and does not exist here. Live KV use is
+  `sglang:kv_used_tokens`, `sglang:kv_available_tokens`,
+  `sglang:kv_evictable_tokens` and `sglang:token_usage`, against the constant
+  `sglang:max_total_num_tokens`.
+* **Wrapper series (`rag_query_*`).** These cover the local FlagEmbedding
+  semaphore and queue, refusals by stage, and KV sizing:
+  `rag_query_kv_bytes_per_token` is present only once SGLang's own pool bytes
+  or a concrete dtype resolve the element width. They also cover GPU memory
+  attribution. Every label vocabulary is closed (`serving_metrics.WRAPPER_SERIES`).
 
-`prepare2 measure-coldstart` imports **metadata-only operator observations**;
-it does not wake a GPU, poll, generate, read credentials or certify platform
-metadata. Both its input and new output must resolve outside the repository;
-output is exclusive-create, mode 0600. It refuses unknown fields and stale
-deployment/image/snapshot pins, and prints only durations/completeness.
-
-```sh
-python -m scr.gpu_modal.prepare2 measure-coldstart \
-  --timeline-file /PRIVATE_OPERATOR_DIR/coldstart-observation.json \
-  --output /PRIVATE_OPERATOR_DIR/coldstart-evidence.json
-```
-
-Input shape (replace identities with the current plan and times with actual
-observations; these numbers are illustrative only):
-
-```json
-{
-  "schema": "university-modal-coldstart-observation-v1",
-  "deployment_id": "CURRENT_DEPLOYMENT_ID",
-  "runtime_image_digest": "CURRENT_PLAN_RUNTIME_IMAGE_DIGEST",
-  "memory_snapshot": false,
-  "snapshot_observation": "disabled",
-  "events_ms": {
-    "wake": 1000, "allocated": 101000, "init_started": 105000,
-    "engine_ready": 125000, "http_ready": 127000,
-    "generation_sent": null, "first_token": null
-  }
-}
-```
-
-Use synchronized UTC milliseconds for one container/run. `wake` is the first
-authenticated wake, `allocated` the platform allocation event, `init_started`
-the actual model-load/restore start, `engine_ready` real engine readiness,
-and `http_ready` authenticated transport readiness. Collect allocation and
-restore-start from the platform; never derive them from total HTTP latency.
-The post-restore hook begins **after platform restoration**, so its
-`snapshot_restore_begin` marker alone cannot measure restore time. If those
-platform observations are unavailable, no component measurement is established.
-
-Fixed `coldstart_phase`/`unix` markers identify capture initialization,
-normal engine load, resumed engine health and public transport readiness.
-The HTTP child sends these closed records through the fresh audit pipe; engine
-stdout/stderr remain discarded. The relay rejects extra fields, unknown phases
-and nonfinite timestamps.
-Never feed raw logs to this helper. With snapshots enabled, observation is
-`captured`, `restored` or `unconfirmed` from the operator's platform evidence;
-speed alone proves nothing. The report explicitly says
-`platform_verified_by_helper=false`.
-
-Durations separate capacity wait, container boot, restore/weights load,
-transport readiness and total wake-to-ready. `first_token` is measured from
-`generation_sent` using an approved synthetic engine observer **after** restore.
-The non-streaming completion API does not reveal true TTFT: leave unobserved
-times null (`complete=false`), never substitute completion time. No prompt or
-generated token is accepted in the input or written to evidence. Pair reports
-with independently retained platform metadata and approved synthetic runs;
-compare baseline/capture/restore separately, including capacity wait. Live
-capture/restore, ≥20 restores per approved GPU, canary privacy, peak capacity,
-first-token, RSS/VRAM, and cost acceptance remain deployment work.
-
-See the [capacity contract](../../../infrastructure/modal/README.md) for explicit min0 approvals, FP8 GPU
-allocation candidates, snapshot policy fields and schedule concurrency. Current
-production defaults are preserved. The approved snapshot policy additionally
-requires explicit `memory_snapshot = true` to activate the landed lifecycle;
-L40S allocation remains blocked pending actual-GPU execution evidence.
+The memory figures are bounded by what one process allows.
+`rag_query_gpu_process_memory_bytes{owner="wrapper_process"}` and
+`rag_query_wrapper_cuda_allocator_bytes` are **BGE-M3, the reranker and their
+activations combined**. Only `rag_query_model_resident_weight_bytes{model=...}`
+is per model, and it counts weights only. FlagEmbedding 1.4.2 moves weights to
+the GPU on first use, so this figure reads 0 until then.

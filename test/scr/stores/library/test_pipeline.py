@@ -6,30 +6,37 @@ to ``scr/stores/library/search_pipeline.py`` (2026-10-06).
 
 from __future__ import annotations
 
-import json
 from dataclasses import replace
 from hashlib import sha256
 from io import BytesIO
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
-from scr.stores.embeddings.batching import (
-    MAX_EMBEDDING_TOKENS_PER_TEXT,
-)
 from scr.stores.library.contracts import ClaimedIndexContext, LibraryConflict
+from scr.stores.embeddings.batching import (
+    HYBRID_SERVICE_MAX_INPUTS,
+    MAX_EMBEDDING_BATCH_TEXTS,
+    MAX_EMBEDDING_TOKENS_PER_TEXT,
+    hybrid_gateway_ceilings,
+)
+from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import BGEProviderUnavailable
 from scr.stores.library.pipeline import (
     LibraryExtractedChunk,
     LibraryIndexPipeline,
-    build_hybrid_vector_points,
     build_vector_points,
+    build_hybrid_vector_points,
+    deterministic_point_id,
     extract_retained_snapshot,
     extract_staged_file,
     validate_docx_archive,
 )
 from scr.stores.library.qdrant import (
+    STUDENT_COLLECTION,
+    UNIVERSITY_COLLECTION,
     VECTOR_SIZE,
 )
 from scr.stores.library.storage import LibraryOriginalStore
@@ -134,7 +141,6 @@ def test_extract_staged_file_verifies_immutable_bytes_and_records_safe_manifest(
 
 def test_semantic_chunker_provenance_survives_staging_and_retained_snapshot(tmp_path: Path) -> None:
     from langchain_core.documents import Document
-
     from scr.stores.documents.semantic_chunker import SemanticChunkPolicy, SemanticDocumentChunker
 
     context = _context()
@@ -228,7 +234,6 @@ def test_library_chunk_converts_non_string_boundary_reason_to_library_conflict()
 
 
 def test_real_pdf_page_survives_loader_manifest_and_qdrant_payload(tmp_path: Path) -> None:
-    from scr.stores.library.core import LibraryConflict
     """Page provenance is exercised through PyPDFLoader, not a Document fake."""
 
     originals = LibraryOriginalStore(tmp_path)
@@ -249,23 +254,24 @@ def test_real_pdf_page_survives_loader_manifest_and_qdrant_payload(tmp_path: Pat
     )
 
     draft, chunks = extract_staged_file(context=context, originals=originals)
-    with pytest.raises(LibraryConflict, match="legacy_payload_retired"):
-        build_vector_points(
-                context=context,
-                chunks=chunks,
-                vectors=[[0.5] * VECTOR_SIZE for _ in chunks],
-                extraction_manifest=draft.extraction_manifest or "",
-            )
+    _, points = build_vector_points(
+        context=context,
+        chunks=chunks,
+        vectors=[[0.5] * VECTOR_SIZE for _ in chunks],
+        extraction_manifest=draft.extraction_manifest or "",
+    )
 
     assert chunks[0].page == 0
     assert '"format":"library-extraction-v3"' in (draft.extraction_manifest or "")
     assert '"page":0' in (draft.extraction_manifest or "")
     assert '"pages":[0]' in (draft.extraction_manifest or "")
     assert '"documents":[{"end":19,"index":0,"page":0,"start":0}]' in (draft.extraction_manifest or "")
+    assert points[0].payload["page"] == 0
+    assert points[0].payload["pages"] == [0]
+    assert points[0].payload["source_spans"] == []
 
 
 def test_cross_page_spans_survive_staging_retention_and_both_vector_payloads(tmp_path: Path) -> None:
-    from scr.stores.library.core import LibraryConflict
     """The semantic preview convention reaches immutable worker artifacts."""
 
     from langchain_core.documents import Document
@@ -310,16 +316,20 @@ def test_cross_page_spans_survive_staging_retention_and_both_vector_payloads(tmp
     _retained_draft, retained_chunks = extract_retained_snapshot(retained)
     assert retained_chunks == chunks
 
-    with pytest.raises(LibraryConflict, match="legacy_payload_retired"):
-        build_vector_points(
-                context=context, chunks=chunks, vectors=[[0.5] * VECTOR_SIZE], extraction_manifest=draft.extraction_manifest or "",
-            )
-    with pytest.raises(LibraryConflict, match="legacy_payload_retired"):
-        build_hybrid_vector_points(
-                context=context, chunks=chunks,
-                embeddings=[SimpleNamespace(dense=(0.5,) * VECTOR_SIZE, sparse_indices=(1,), sparse_values=(0.25,))],
-                extraction_manifest=draft.extraction_manifest or "",
-            )
+    _dense_collection, dense_points = build_vector_points(
+        context=context, chunks=chunks, vectors=[[0.5] * VECTOR_SIZE], extraction_manifest=draft.extraction_manifest or "",
+    )
+    _hybrid_collection, hybrid_points = build_hybrid_vector_points(
+        context=context, chunks=chunks,
+        embeddings=[SimpleNamespace(dense=(0.5,) * VECTOR_SIZE, sparse_indices=(1,), sparse_values=(0.25,))],
+        extraction_manifest=draft.extraction_manifest or "",
+    )
+    for payload in (dense_points[0].payload, hybrid_points[0].payload):
+        assert payload["page"] is None
+        assert payload["pages"] == [0, 1]
+        assert payload["source_spans"] == [
+            {"page": 0, "start": 0, "end": 5}, {"page": 1, "start": 7, "end": 13},
+        ]
 
 
 @pytest.mark.parametrize("record", [
@@ -391,6 +401,55 @@ def test_reindex_without_the_exact_retained_manifest_fails_closed() -> None:
         pipeline.prepare(context)
 
 
+def test_pipeline_binds_private_payload_and_batches_before_qdrant() -> None:
+    context = _context()
+    qdrant, embedder = _Qdrant(), _Embedder()
+    pipeline = LibraryIndexPipeline(originals=SimpleNamespace(), qdrant=qdrant, embedder=embedder, graph=None)
+
+    heartbeats: list[str] = []
+    manifest = '{"format":"library-extraction-v2","chunks":[{"index":0,"page":1,"text":"first"},{"index":1,"page":2,"text":"second"}]}'
+    collection, points = pipeline.index(
+        context=context,
+        chunks=[
+            LibraryExtractedChunk(index=0, text="first", page=1),
+            LibraryExtractedChunk(index=1, text="second", page=2),
+        ],
+        extraction_manifest=manifest,
+        heartbeat=lambda: heartbeats.append("renew"),
+    )
+
+    assert collection == STUDENT_COLLECTION
+    assert embedder.batches == [["first", "second"]]
+    assert qdrant.provisioned == 1
+    assert qdrant.calls[0][0] == STUDENT_COLLECTION
+    assert points[0].payload["owner_user_id"] == context.owner_user_id
+    assert points[0].id == deterministic_point_id(collection_name=STUDENT_COLLECTION, version_id=context.version_id, chunk_index=0)
+    assert points[0].payload["text"] == "first"
+    assert points[0].payload["extraction_manifest_digest"] == sha256(manifest.encode("utf-8")).hexdigest()
+    # One renewal before embedding, one before provisioning, and one at the
+    # vector-store batch boundary.
+    assert heartbeats == ["renew", "renew", "renew"]
+
+
+def test_vector_points_reject_missing_private_owner_and_mismatched_outputs() -> None:
+    context = _context()
+    without_owner = replace(context, owner_user_id=None)
+    with pytest.raises(LibraryConflict, match="no owner"):
+        build_vector_points(
+            context=without_owner,
+            chunks=[LibraryExtractedChunk(index=0, text="one", page=None)],
+            vectors=[[0.2] * VECTOR_SIZE],
+            extraction_manifest='{"format":"library-extraction-v2","chunks":[]}',
+        )
+    with pytest.raises(LibraryConflict, match="count"):
+        build_vector_points(
+            context=context,
+            chunks=[LibraryExtractedChunk(index=0, text="one", page=None)],
+            vectors=[],
+            extraction_manifest='{"format":"library-extraction-v2","chunks":[]}',
+        )
+
+
 def test_docx_validation_rejects_renamed_or_expansion_prone_archives() -> None:
     import zipfile
 
@@ -424,15 +483,56 @@ def test_profile_aware_pipeline_refuses_hybrid_before_dense_provider_or_qdrant_i
     assert qdrant.provisioned == 0
 
 
+@pytest.mark.parametrize("count", [1, 17])
+def test_profile_aware_pipeline_routes_hybrid_only_to_new_store_with_pinned_payload(count):
+    class _HybridEmbedder:
+        def __init__(self): self.calls = []
+        def embed_texts(self, texts, *, timeout_seconds):
+            self.calls.append((list(texts), timeout_seconds))
+            return [SimpleNamespace(dense=(0.2,) * VECTOR_SIZE, sparse_indices=(5,), sparse_values=(0.4,)) for _ in texts]
+
+    class _HybridQdrant:
+        def __init__(self): self.provisioned = 0; self.calls = []
+        def provision(self): self.provisioned += 1
+        def upsert_verified(self, **kwargs): self.calls.append(kwargs)
+
+    context = replace(_context(), index_profile="hybrid-v1")
+    dense_qdrant, dense_embedder = _Qdrant(), _Embedder()
+    hybrid_qdrant, hybrid_embedder = _HybridQdrant(), _HybridEmbedder()
+    pipeline = LibraryIndexPipeline(
+        originals=SimpleNamespace(), qdrant=dense_qdrant, embedder=dense_embedder,
+        hybrid_qdrant=hybrid_qdrant, hybrid_embedder=hybrid_embedder,
+    )
+    chunks = [LibraryExtractedChunk(index=i, text=f"chunk {i}", page=2) for i in range(count)]
+    manifest = json.dumps({"format": "library-extraction-v2", "chunks": [{"index":c.index,"page":c.page,"text":c.text} for c in chunks]})
+    collection, points = pipeline.index(
+        context=context, chunks=chunks, extraction_manifest=manifest,
+    )
+
+    assert collection == "student_materials_hybrid_v1"
+    assert dense_embedder.batches == [] and dense_qdrant.provisioned == 0
+    # The batch width is the one declared ceiling, never a number written here.
+    # It used to be a literal 8 in the pipeline while the deployed hybrid
+    # service accepts HYBRID_SERVICE_MAX_INPUTS, so half of every paid hybrid
+    # call was overhead.
+    width = hybrid_gateway_ceilings().max_texts
+    assert width == min(MAX_EMBEDDING_BATCH_TEXTS, HYBRID_SERVICE_MAX_INPUTS)
+    assert hybrid_embedder.calls == [
+        ([c.text for c in chunks[i:i + width]], 660) for i in range(0, count, width)
+    ]
+    assert len(points) == count
+    assert hybrid_qdrant.provisioned == 1
+    assert hybrid_qdrant.calls[0]["collection_name"] == collection
+    assert points[0].payload["index_profile"] == "hybrid-v1"
+    assert points[0].payload["embedding_model_revision"] == "5617a9f61b028005a4858fdac845db406aefb181"
+
+
 def test_real_docx_table_survives_manifest_and_vector_payload_without_fake_page(tmp_path: Path) -> None:
     import io
-
     from docx import Document as WordDocument
-
-    from scr.stores.library.core import LibraryConflict
     word = WordDocument(); word.add_paragraph('Check dose before treatment', style='List Number'); word.add_paragraph('Do not exceed 12.5 mg', style='List Number'); table = word.add_table(rows=2, cols=3)
-    for row, values in zip(table.rows, [('Drug', 'Dose', 'Note'), ('A', '', 'not 125 mg')], strict=True):
-        for cell, value in zip(row.cells, values, strict=True): cell.text = value
+    for row, values in zip(table.rows, [('Drug', 'Dose', 'Note'), ('A', '', 'not 125 mg')]):
+        for cell, value in zip(row.cells, values): cell.text = value
     data = io.BytesIO(); word.save(data)
     originals = LibraryOriginalStore(tmp_path); context = _context()
     relative, digest = originals.write_private_original(resource_id=context.resource_id,
@@ -448,24 +548,25 @@ def test_real_docx_table_survives_manifest_and_vector_payload_without_fake_page(
     )
     draft, chunks = extract_staged_file(context=context, originals=originals,
         graph=build_document_ingestion_graph(chunker=chunker))
-    with pytest.raises(LibraryConflict, match="legacy_payload_retired"):
-        build_vector_points(context=context, chunks=chunks,
-                vectors=[[0.5] * VECTOR_SIZE for _ in chunks], extraction_manifest=draft.extraction_manifest or '')
+    _, points = build_vector_points(context=context, chunks=chunks,
+        vectors=[[0.5] * VECTOR_SIZE for _ in chunks], extraction_manifest=draft.extraction_manifest or '')
     assert 'A\t\tnot 125 mg' in draft.extracted_text
-    assert any('A\t\tnot 125 mg' in chunk.text for chunk in chunks)
+    assert any('A\t\tnot 125 mg' in p.payload['text'] for p in points)
     assert all(c.page is None for c in chunks)
+    assert all(p.payload.get('page') is None for p in points)
 
     manifest = json.loads(draft.extraction_manifest or "")
     assert manifest["chunks"][0]["chunking"]["algorithm"] == "langchain-experimental-semantic-v1"
     assert manifest["chunks"][0]["source_spans"]
+    assert points[0].payload["source_spans"] == manifest["chunks"][0]["source_spans"]
 
     assert '1. Check dose before treatment\n2. Do not exceed 12.5 mg' in draft.extracted_text
+    assert '1. Check dose before treatment' in points[0].payload['text']
 
 
 def test_semantic_staging_preserves_boundary_whitespace_and_exact_source_spans(tmp_path: Path) -> None:
     """Semantic offsets are exact only when staging does not trim each chunk."""
     from langchain_core.documents import Document
-
     from scr.stores.documents.semantic_chunker import SemanticChunkPolicy, SemanticDocumentChunker
 
     context = _context()
@@ -530,6 +631,89 @@ def test_langchain_semantic_provenance_accepts_native_buffer_zero() -> None:
     assert LibraryExtractedChunk(index=0, text="safe", page=None, token_count=1, boundary_reason="langchain_semantic", chunking=provenance, chunking_fingerprint=fingerprint).chunking == provenance
 
 
+def test_index_matches_each_vector_to_its_own_chunk_by_identifier_not_position() -> None:
+    """Batched ingestion must never pair a vector with a different chunk's text.
+
+    Each vector encodes the exact text it was produced from, so any shift
+    between batches shows up as a point whose vector belongs to a different
+    chunk.  ``index`` used to concatenate every batch's list and then zip it
+    against the chunks, which was correct only while nothing reordered or
+    resplit a batch.  The reordering case itself is proved against the shared
+    planner in ``test/scr/stores/embeddings/test_batching.py``; this covers the
+    real worker path.  A mispairing corrupts the index persistently and
+    silently, and no throughput or latency test would ever see it.
+    """
+
+    class _OrderSensitiveEmbedder:
+        """Returns a vector that encodes the exact text it was given."""
+
+        def __init__(self) -> None:
+            self.batches: list[list[str]] = []
+
+        def embed_texts(self, texts):
+            self.batches.append(list(texts))
+            return [[float(int(text.split()[1]))] * VECTOR_SIZE for text in texts]
+
+    count = 37
+    chunks = [LibraryExtractedChunk(index=i, text=f"chunk {i}", page=1) for i in range(count)]
+    manifest = json.dumps({
+        "format": "library-extraction-v2",
+        "chunks": [{"index": c.index, "page": c.page, "text": c.text} for c in chunks],
+    })
+    qdrant, embedder = _Qdrant(), _OrderSensitiveEmbedder()
+    pipeline = LibraryIndexPipeline(originals=SimpleNamespace(), qdrant=qdrant, embedder=embedder, graph=None)
+
+    _, points = pipeline.index(context=_context(), chunks=chunks, extraction_manifest=manifest)
+
+    assert len(embedder.batches) >= 1
+    # Every point carries the vector built from its own text.
+    for index, point in enumerate(points):
+        assert point.payload["text"] == f"chunk {index}"
+        assert point.vector == tuple([float(index)] * VECTOR_SIZE)
+
+
+def test_index_retries_only_the_failed_portion_of_a_batch() -> None:
+    """A wider batch must not make one bad chunk cost the whole batch again.
+
+    The cost ledger accounts per HTTP call, so re-sending a whole batch would
+    make a wider batch consume *more* paid units per document than a narrow
+    one -- the opposite of why batching exists.  The failing batch is bisected
+    and only the failing halves are re-sent.
+    """
+
+    class _FlakyEmbedder:
+        def __init__(self) -> None:
+            self.batches: list[list[str]] = []
+            self.failed_once = False
+
+        def embed_texts(self, texts):
+            self.batches.append(list(texts))
+            if not self.failed_once and len(texts) > 1:
+                self.failed_once = True
+                raise BGEProviderUnavailable("BGE gateway is unreachable")
+            return [[0.5] * VECTOR_SIZE for _ in texts]
+
+    chunks = [LibraryExtractedChunk(index=i, text=f"chunk {i}", page=1) for i in range(8)]
+    manifest = json.dumps({
+        "format": "library-extraction-v2",
+        "chunks": [{"index": c.index, "page": c.page, "text": c.text} for c in chunks],
+    })
+    qdrant, embedder = _Qdrant(), _FlakyEmbedder()
+    pipeline = LibraryIndexPipeline(originals=SimpleNamespace(), qdrant=qdrant, embedder=embedder, graph=None)
+
+    _, points = pipeline.index(context=_context(), chunks=chunks, extraction_manifest=manifest)
+
+    assert len(points) == 8
+    # The whole batch once, then its two halves -- and the first attempt is
+    # never repeated, which is what "only the failed portion" means.
+    assert embedder.batches[0] == [chunk.text for chunk in chunks]
+    assert embedder.batches[1:] == [
+        [chunk.text for chunk in chunks[:4]],
+        [chunk.text for chunk in chunks[4:]],
+    ]
+    assert embedder.batches.count([chunk.text for chunk in chunks]) == 1
+
+
 def test_index_refuses_a_chunk_over_the_embedding_model_context_before_dispatch() -> None:
     """An over-long chunk is refused, never truncated into a wrong vector."""
 
@@ -551,13 +735,30 @@ def test_index_refuses_a_chunk_over_the_embedding_model_context_before_dispatch(
 # Dense embedding provenance: stamped on write, tolerated-when-absent on read.
 # ---------------------------------------------------------------------------
 
-from scr.gpu_modal.bge_m3_hybrid_inference.model_provenance import MODEL_REVISION as _PINNED_BGE_REVISION  # noqa: E402
 from scr.stores.library.pipeline import (  # noqa: E402
+    DENSE_EMBEDDING_MODEL_REVISION,
+    EMBEDDING_MODEL,
     count_unstamped_dense_points,
     dense_point_provenance,
 )
+from scr.gpu_modal.bge_m3_hybrid_inference.model_provenance import MODEL_REVISION as _PINNED_BGE_REVISION  # noqa: E402
 
 _STAMP = {"embedding_model": "bge-m3", "embedding_model_revision": _PINNED_BGE_REVISION}
+
+
+def test_every_new_dense_point_is_stamped_with_model_and_revision() -> None:
+    context = _context()
+    _, points = build_vector_points(
+        context=context,
+        chunks=[LibraryExtractedChunk(index=0, text="one", page=None), LibraryExtractedChunk(index=1, text="two", page=None)],
+        vectors=[[0.5] * VECTOR_SIZE, [0.25] * VECTOR_SIZE],
+        extraction_manifest="{}",
+    )
+    assert (EMBEDDING_MODEL, DENSE_EMBEDDING_MODEL_REVISION) == ("bge-m3", _PINNED_BGE_REVISION)
+    for point in points:
+        assert {key: point.payload[key] for key in _STAMP} == _STAMP
+        # A freshly written point always reads back as stamped.
+        assert dense_point_provenance(point.payload) == "stamped"
 
 
 def test_a_point_written_before_stamping_is_tolerated_as_unstamped() -> None:
@@ -579,13 +780,20 @@ def test_a_point_from_another_model_or_a_partial_stamp_is_refused(payload) -> No
         dense_point_provenance(payload)
 
 
-@pytest.mark.parametrize('builder', [build_vector_points,build_hybrid_vector_points])
-def test_retired_plaintext_payload_builders_refuse_all_legacy_contexts(builder):
-    kwargs={'vectors':[[0.1]*1024]} if builder is build_vector_points else {'embeddings':[]}
-    with pytest.raises(LibraryConflict,match='legacy_payload_retired'):
-        builder(context=_context(),chunks=[LibraryExtractedChunk(index=0,text='TEST-CANARY',page=None)],extraction_manifest='{}',**kwargs)
+def test_unstamped_points_are_counted_per_dense_collection_read_only() -> None:
+    from qdrant_client.models import IsEmptyCondition
 
+    calls: list[dict] = []
 
-def test_retired_global_vector_scan_requires_complete_tuple_scope():
-    with pytest.raises(LibraryConflict,match='complete_tuple_filter_required'):
-        count_unstamped_dense_points(SimpleNamespace())
+    class _Client:
+        def count(self, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(count=3 if kwargs["collection_name"] == STUDENT_COLLECTION else 0)
+
+    store = SimpleNamespace(_client=_Client())
+    assert count_unstamped_dense_points(store) == {STUDENT_COLLECTION: 3, UNIVERSITY_COLLECTION: 0}
+    assert [call["collection_name"] for call in calls] == [STUDENT_COLLECTION, UNIVERSITY_COLLECTION]
+    for call in calls:
+        assert call["exact"] is True
+        (condition,) = call["count_filter"].must
+        assert isinstance(condition, IsEmptyCondition) and condition.is_empty.key == "embedding_model"

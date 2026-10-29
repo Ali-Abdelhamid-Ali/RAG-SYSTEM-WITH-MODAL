@@ -1,24 +1,21 @@
-"""A0 replacement: legacy surface is refused by absence, including all guest RPCs.
-
-Old scenario names are retained in retired_test_cases.json for review. Shared
-A0 runtime tests cover owner/revoke/transaction/TLS behavior on replacements.
-"""
+"""Pinned handler source branch with an explicit Response dependency double."""
 import ast
+from hashlib import sha256
+import json
 from pathlib import Path
+from types import SimpleNamespace as NS
+from response_double import ResponseDouble as Response
 
 
-def test_legacy_rpc_surface_is_absent():
-    root = next(parent for parent in Path(__file__).resolve().parents if (parent / 'bridge/raven_chat_bridge').is_dir())
-    package = root / 'bridge/raven_chat_bridge'
-    allowed = {'api_bootstrap.get_assistant_bootstrap', 'lms_entry.open_assistant', 'vault.view_answer', 'library_actions.library_tree',
-               'library_actions.save_library_selection', 'commissioning.linkage_status',
-               'commissioning.acceptance_chain', 'commissioning.acceptance_revocation_state'}
-    actual = set()
-    for path in package.rglob('*.py'):
-        for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                for decorator in node.decorator_list:
-                    if isinstance(decorator, ast.Call) and ast.unparse(decorator.func) == 'frappe.whitelist':
-                        assert not any(item.arg == 'allow_guest' and ast.literal_eval(item.value) for item in decorator.keywords)
-                        actual.add(path.stem + '.' + node.name)
-    assert actual == allowed
+def test_pinned_native_handler_preserves_binary_headers_without_json_wrapper():
+    path=Path(__file__).with_name('fixtures')/'pinned_response_handle.py.fixture'
+    manifest=json.loads(path.with_suffix('.manifest.json').read_text())
+    assert sha256(path.read_bytes()).hexdigest()==manifest['fixture_sha256']
+    node=next(n for n in ast.parse(path.read_text()).body if isinstance(n,ast.FunctionDef))
+    assert sha256((ast.get_source_segment(path.read_text(),node)+'\n').encode()).hexdigest()==manifest['function_source_sha256']
+    response=Response(b'%PDF-synthetic',mimetype='application/pdf',headers={'X-Raven-File-SHA256':'a'*64})
+    native=NS(local=NS(form_dict=NS(cmd='raven_chat_bridge.api.read_browser_private_pdf')),response={})
+    namespace={'frappe':native,'Response':Response,'execute_cmd':lambda cmd:response}
+    exec(compile(path.read_text(),str(path),'exec'),namespace)
+    assert namespace['handle']() is response
+    assert response.headers['X-Raven-File-SHA256']=='a'*64 and native.response=={}

@@ -15,12 +15,7 @@ services:
     environment:
       GATEWAY_API_KEY: ${GATEWAY_API_KEY:?GATEWAY_API_KEY is required}
       GATEWAY_API_KEYS: ${GATEWAY_API_KEYS:-}
-      MODAL_PROXY_TOKEN_FILE: /run/secrets/modal_proxy_token
-      ASSISTANT_MODAL_MANIFEST: /run/policy/modal.toml
-      LOCAL_RETRIEVAL_URL: ${LOCAL_RETRIEVAL_URL:-http://retrieval:8080}
-      GATEWAY_SERVICE_AUTH_MODE: signed
-      GATEWAY_ENVIRONMENT: production
-      GATEWAY_SERVICE_AUTH_SITE: ${GATEWAY_SERVICE_AUTH_SITE:?site is required}
+      MODAL_PROXY_TOKEN: ${MODAL_PROXY_TOKEN:?MODAL_PROXY_TOKEN is required}
       MEDMO_SERVER_URL: ${MEDMO_SERVER_URL:?MEDMO_SERVER_URL is required}
       BGE_SERVER_URL: ${BGE_SERVER_URL:?BGE_SERVER_URL is required}
       RERANKER_SERVER_URL: ${RERANKER_SERVER_URL:?RERANKER_SERVER_URL is required}
@@ -31,10 +26,7 @@ services:
       GATEWAY_RETRIEVAL_READINESS_PATH: ${GATEWAY_RETRIEVAL_READINESS_PATH:-/health}
       GATEWAY_REQUEST_TIMEOUT_SECONDS: ${GATEWAY_REQUEST_TIMEOUT_SECONDS:-660}
       GATEWAY_CONNECT_TIMEOUT_SECONDS: ${GATEWAY_CONNECT_TIMEOUT_SECONDS:-10}
-      GATEWAY_GENERATION_TEMPERATURE: ${GATEWAY_GENERATION_TEMPERATURE:-0.0}
-      GATEWAY_GENERATION_TOP_P: ${GATEWAY_GENERATION_TOP_P:-1.0}
-      GATEWAY_GENERATION_TOP_K: ${GATEWAY_GENERATION_TOP_K:--1}
-      GATEWAY_MAX_REQUEST_BYTES: ${GATEWAY_MAX_REQUEST_BYTES:-262144}
+      GATEWAY_MAX_REQUEST_BYTES: ${GATEWAY_MAX_REQUEST_BYTES:-10485760}
       # Per process (gateway sockets/memory), not a GPU budget.
       GATEWAY_MAX_INFLIGHT_REQUESTS: ${GATEWAY_MAX_INFLIGHT_REQUESTS:-32}
       GATEWAY_REPLICAS: ${GATEWAY_REPLICAS:-2}
@@ -47,7 +39,7 @@ services:
       GATEWAY_POOL_QUEUE_WAIT_SECONDS: ${GATEWAY_POOL_QUEUE_WAIT_SECONDS:-0.05}
       GATEWAY_BATCH_RETRY_AFTER_SECONDS: ${GATEWAY_BATCH_RETRY_AFTER_SECONDS:-5}
       # Per-route ceilings inside the route's pool (global, divided by replicas).
-      GATEWAY_MAX_INFLIGHT_CHAT: ${GATEWAY_MAX_INFLIGHT_CHAT:-4}
+      GATEWAY_MAX_INFLIGHT_CHAT: ${GATEWAY_MAX_INFLIGHT_CHAT:-6}
       GATEWAY_MAX_INFLIGHT_EMBEDDING: ${GATEWAY_MAX_INFLIGHT_EMBEDDING:-8}
       GATEWAY_MAX_INFLIGHT_RERANK: ${GATEWAY_MAX_INFLIGHT_RERANK:-8}
       GATEWAY_RATE_LIMIT_REQUESTS_PER_MINUTE: ${GATEWAY_RATE_LIMIT_REQUESTS_PER_MINUTE:-120}
@@ -76,9 +68,6 @@ services:
       # presets and their RAG_LEGACY_GPU_WARM_FLOOR_* opt-in were removed on
       # 2026-10-06 and are read by nothing; their record is
       # docs/modal-retired-gpu-profiles.md.  Do not allow-list them here.
-    volumes:
-      - ${MODAL_PROXY_TOKEN_HOST_FILE:?mounted proxy token is required}:/run/secrets/modal_proxy_token:ro
-      - ${ASSISTANT_MODAL_HOST_MANIFEST:?approved manifest is required}:/run/policy/modal.toml:ro
     # One loopback port per replica: two replicas cannot share one host
     # port.  In-network callers use http://gateway:8000, which Docker DNS
     # resolves to every replica.  Widen the range with GATEWAY_REPLICAS.

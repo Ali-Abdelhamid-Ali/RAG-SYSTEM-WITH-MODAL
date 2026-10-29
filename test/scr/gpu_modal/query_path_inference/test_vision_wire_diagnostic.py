@@ -23,7 +23,7 @@ def _body():
         {"role": "system", "content": "SYSTEM_SECRET"},
         {"role": "user", "content": [{"type": "text", "text": "USER_SECRET"},
             {"type": "image_url", "image_url": {"url": uri}}]}],
-        "max_tokens": 512, "stream": True, "response_format": {"private": "SCHEMA_SECRET"},
+        "max_tokens": 512, "n": 1, "stream": True, "response_format": {"private": "SCHEMA_SECRET"},
         "UNKNOWN_SECRET_KEY": "UNKNOWN_SECRET_VALUE"}, raw, uri
 
 

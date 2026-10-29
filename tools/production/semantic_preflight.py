@@ -4,13 +4,12 @@ import hashlib
 import json
 import os
 import posixpath
+from pathlib import Path
 import stat
 import sys
-from pathlib import Path
 
 from scr.stores.library.ingestion_construction import (
-    SemanticConfigurationMismatch,
-    build_configured_library_ingestion_graph,
+    SemanticConfigurationMismatch, build_configured_library_ingestion_graph,
 )
 
 REVISION='5617a9f61b028005a4858fdac845db406aefb181'
@@ -19,7 +18,7 @@ SIZE=17098108
 PATH='/run/rag-public/bge-m3-tokenizer.json'
 class Refused(Exception):pass
 class NeverDispatch:
-    def embed_texts(self,*_args,**_kwargs):raise Refused('unexpected_embedding')
+    def embed_texts(self,*args,**kwargs):raise Refused('unexpected_embedding')
 
 def checked_artifact(path=PATH):
     path=Path(path)
@@ -62,17 +61,15 @@ def check_binding(config,artifact):
 
 def main():
     parser=argparse.ArgumentParser();m=parser.add_mutually_exclusive_group(required=True);m.add_argument('--check-only',action='store_true');m.add_argument('--exec-worker',action='store_true');m.add_argument('--binding-only',action='store_true');parser.add_argument('--artifact');a=parser.parse_args()
-    if a.exec_worker:
-        print(json.dumps({'state': 'STOP_SEMANTIC_DEPLOYMENT_GATE', 'error_class': 'legacy_worker_retired'}))
-        return 2
     try:
         if a.binding_only:
             raw=sys.stdin.buffer.read(1024*1024+1)
             if len(raw)>1024*1024:raise Refused('compose_input_cap')
             result=check_binding(json.loads(raw),a.artifact)
         else:result=check(startup=a.exec_worker)
-    except Exception as error:  # noqa: BLE001 -- report only fixed exception class, never artifact content
+    except Exception as error:
         print(json.dumps({'state':'STOP_SEMANTIC_DEPLOYMENT_GATE','error_class':type(error).__name__}));return 2
     print(json.dumps(result),flush=True)
+    if a.exec_worker:os.execv(sys.executable,[sys.executable,'-m','scr.integrations.lms_sync_app'])
     return 0
 if __name__=='__main__':raise SystemExit(main())

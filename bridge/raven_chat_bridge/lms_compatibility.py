@@ -33,6 +33,22 @@ _REQUIRED_LINKS = {
     ('Lesson Reference', 'lesson'): ('Link', 'Course Lesson'),
 }
 
+_COMPOSE_ARGUMENTS = ('channel_id', 'content', 'files', 'client_id', 'is_reply',
+                      'linked_message', 'send_silently', 'link_doctype', 'link_document')
+
+
+def native_compose_supports_selection(native_send):
+    """Accept only the known original composer or its optional-token extension."""
+    parameters = tuple(inspect.signature(native_send).parameters.values())
+    names = tuple(parameter.name for parameter in parameters)
+    defaults = (inspect.Parameter.empty, None, None, None, False, None, False, None, None)
+    if (names not in (_COMPOSE_ARGUMENTS, (*_COMPOSE_ARGUMENTS, 'library_selection_token'))
+            or any(parameter.kind is not inspect.Parameter.POSITIONAL_OR_KEYWORD for parameter in parameters)
+            or tuple(parameter.default for parameter in parameters[:9]) != defaults
+            or (len(parameters) == 10 and parameters[-1].default is not None)):
+        raise frappe.ValidationError('Native Raven message API is incompatible')
+    return len(parameters) == 10
+
 
 def assert_native_compatibility(*, installing=False):
     """Validate actual installed APIs/schema, never upgrade dependencies or apps."""
@@ -41,9 +57,9 @@ def assert_native_compatibility(*, installing=False):
         raise frappe.ValidationError('Active LMS assistant requires lesson authorization')
     # Validate the policy even while disabled; malformed config cannot be armed.
     pilot_scope.config_bool('raven_chat_bridge_lms_access_required', True)
-    from lms.lms.permissions import get_lesson_gate  # noqa: PLC0415 - preflight only
-    from lms.lms.utils import get_membership  # noqa: PLC0415 - preflight only
-    from raven.api.raven_message import send_message_with_attachments  # noqa: PLC0415 - preflight only
+    from lms.lms.permissions import get_lesson_gate
+    from lms.lms.utils import get_membership
+    from raven.api.raven_message import send_message_with_attachments
 
     for distribution, major in [('frappe', '16'), ('lms', '2'), ('raven', '3')]:
         if version(distribution).split('.')[0] != major:
@@ -60,9 +76,9 @@ def assert_native_compatibility(*, installing=False):
         raise frappe.ValidationError('Native LMS lesson gate is incompatible')
     if list(inspect.signature(get_membership).parameters) != ['course', 'member']:
         raise frappe.ValidationError('Native LMS membership is incompatible')
-    expected = ['channel_id', 'content', 'files', 'client_id', 'is_reply', 'linked_message', 'send_silently', 'link_doctype', 'link_document']
-    if list(inspect.signature(send_message_with_attachments).parameters) != expected:
-        raise frappe.ValidationError('Native Raven message API is incompatible')
+    token_capable = native_compose_supports_selection(send_message_with_attachments)
+    if pilot_scope.config_bool('raven_chat_bridge_patch_features') and not token_capable:
+        raise frappe.ValidationError('Native Raven composer must support library selection tokens')
     if installing:
         switches = ('raven_chat_bridge_enabled', 'raven_chat_bridge_browser_auth_enabled',
                     'raven_chat_bridge_identity_retirement_enabled', 'raven_chat_bridge_patch_features')

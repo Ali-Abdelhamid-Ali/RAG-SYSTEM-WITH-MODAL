@@ -104,12 +104,9 @@ def test_the_gateway_admission_plan_from_the_manifest_matches_the_compose_deploy
             monkeypatch.setenv(name, "site.example.invalid")
         else:
             monkeypatch.setenv(name, "k" * 32)
-    monkeypatch.setenv("MEDMO_SERVER_URL", "https://university--generation.modal.run")
-    for key in ("BGE_SERVER_URL", "HYBRID_BGE_SERVER_URL", "RERANKER_SERVER_URL"):
-        monkeypatch.setenv(key, "https://retrieval")
     settings = GatewaySettings.from_env()
-    pool = next(pool for pool in plan_admission(settings).pools if pool.label == "chat")
-    assert pool.label == "chat"
+    (pool,) = plan_admission(settings).pools
+    assert pool.label == "chat+embedding+hybrid+rerank"
     assert (settings.replicas, pool.capacity, pool.interactive_reserve, pool.batch_ceiling) == (2, 4, 2, 2)
     assert settings.readyz_probe_upstreams is False
 
@@ -252,5 +249,3 @@ def test_resource_requests_are_absent_rather_than_invented(path: Path) -> None:
     for document in yaml.safe_load_all(path.read_text()):
         if document and document["kind"] == "Deployment":
             assert "resources" not in _container(document)
-
-from test.scr.gpu_modal.conftest import approved_manifest as approved_manifest  # noqa: E402, F401

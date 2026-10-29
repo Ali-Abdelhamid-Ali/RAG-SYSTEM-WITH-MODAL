@@ -1,17 +1,30 @@
-"""Retired generation-gateway embedding dispatch; use LocalRetrievalClient.
-Pure batch planning helpers remain available to offline extraction tools."""
+"""Application-side BGE client that communicates only with the model gateway."""
 
 from __future__ import annotations
 
-import json
-import os
 from dataclasses import replace as dataclass_replace
+import json
+import math
+import os
 
 import httpx
 
 from scr.model_cost_ledger import paid_call_guard
+from scr.observability import outbound_trace_headers
 from scr.shared.service_auth import (
+    ServiceAuthConfigurationError,
+    ServiceAuthError,
     ServiceAuthSettings,
+    ServicePurpose,
+    legacy_development_mode_enabled,
+    sign_service_request,
+)
+
+from ..EmbeddingInterface import EmbeddingInterface
+from scr.stores.embeddings.gateway_admission import (
+    GatewayRefusedBeforeDispatch,
+    refusal_before_dispatch,
+    with_gateway_status,
 )
 from scr.stores.embeddings.batching import (
     DEFAULT_EMBEDDING_REQUEST_TIMEOUT_SECONDS,
@@ -24,11 +37,6 @@ from scr.stores.embeddings.batching import (
     embed_batched,
     plan_embedding_batches,
 )
-from scr.stores.embeddings.gateway_admission import (
-    GatewayRefusedBeforeDispatch,
-)
-
-from ..EmbeddingInterface import EmbeddingInterface
 
 EMBEDDING_MODEL = "bge-m3"
 
@@ -135,8 +143,38 @@ class ModalBGEEmbeddingProvider(EmbeddingInterface):
             self._http.close()
 
     def _gateway_request(self, payload: dict[str, object]) -> tuple[bytes, dict[str, str]]:
-        del payload  # Legacy inputs never reach an I/O boundary.
-        raise BGEProviderUnavailable("legacy_retrieval_gateway_retired: use_LocalRetrievalClient")
+        """Serialize once and authenticate the exact bytes sent to the gateway."""
+
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        settings = self._service_auth_settings or ServiceAuthSettings.from_environment()
+        if settings.mode == "signed":
+            site = os.getenv("RAVEN_CHAT_SITE", "").strip()
+            if not site:
+                raise BGEProviderUnavailable("RAVEN_CHAT_SITE is required for signed BGE gateway requests")
+            # A configured primary is mandatory only when the keyring has
+            # more than one eligible Gateway principal.  With exactly one,
+            # leaving this unset preserves the legacy single-principal path;
+            # ServiceAuthSettings then selects that unique key itself.
+            key_id = os.getenv("RAVEN_CHAT_GATEWAY_KEY_ID", "").strip() or None
+            try:
+                return body, sign_service_request(
+                    settings=settings,
+                    purpose=ServicePurpose.GATEWAY,
+                    site=site,
+                    method="POST",
+                    transport_url=f"{self.gateway_url}/v1/embeddings",
+                    body=body,
+                    owner_user_id=None,
+                    channel_id=None,
+                    key_id=key_id,
+                )
+            except (ServiceAuthConfigurationError, ServiceAuthError) as error:
+                raise BGEProviderUnavailable("BGE gateway signing is unavailable") from error
+        if not legacy_development_mode_enabled():
+            raise BGEProviderUnavailable("BGE gateway service authentication is not configured")
+        if not self.gateway_api_key or any(character in self.gateway_api_key for character in "\r\n"):
+            raise BGEProviderUnavailable("MODEL_GATEWAY_API_KEY is required in development mode")
+        return body, {"Authorization": f"Bearer {self.gateway_api_key}", "content-type": "application/json"}
 
     def embed_query(self, text: str) -> list[float]:
         if not text.strip():
@@ -271,5 +309,46 @@ class ModalBGEEmbeddingProvider(EmbeddingInterface):
             return self._embed_texts_within_budget(texts)
 
     def _embed_texts_within_budget(self, texts: list[str]) -> list[list[float]]:
-        del texts  # Legacy inputs never reach an I/O boundary.
-        raise BGEProviderUnavailable("legacy_retrieval_gateway_retired: use_LocalRetrievalClient")
+        try:
+            body, headers = self._gateway_request({"model": "bge-m3", "input": texts})
+            # Correlation metadata is added only after the signed service
+            # envelope is complete. It is never an authorization component.
+            headers = {**headers, **outbound_trace_headers()}
+            response = self._http.post(f"{self.gateway_url}/v1/embeddings", content=body, headers=headers)
+        except httpx.HTTPError as error:
+            raise BGEProviderUnavailable("BGE gateway is unreachable") from error
+        try:
+            if response.status_code != 200:
+                refusal = refusal_before_dispatch(response.status_code, response.headers)
+                if refusal is not None:
+                    raise with_gateway_status(BGEProviderNotDispatched(
+                        f"BGE gateway refused before dispatch with status {response.status_code}",
+                        status_code=refusal[0],
+                        retry_after_seconds=refusal[1],
+                    ), response.status_code)
+                raise with_gateway_status(
+                    BGEProviderUnavailable(f"BGE gateway request failed with status {response.status_code}"),
+                    response.status_code,
+                )
+            data = response.json()["data"]
+            if not isinstance(data, list):
+                raise ValueError("missing embedding data")
+            indexed = sorted(data, key=lambda item: item["index"])
+            indexes = [item["index"] for item in indexed]
+            vectors = [item["embedding"] for item in indexed]
+            if (
+                indexes != list(range(len(texts)))
+                or len(vectors) != len(texts)
+                or any(
+                    not isinstance(vector, list)
+                    or not vector
+                    or any(not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(float(value)) for value in vector)
+                    for vector in vectors
+                )
+            ):
+                raise ValueError("unexpected embedding count")
+            return [[float(value) for value in vector] for vector in vectors]
+        except (KeyError, TypeError, ValueError) as error:
+            raise BGEProviderResponseError("BGE gateway response is invalid") from error
+        finally:
+            response.close()

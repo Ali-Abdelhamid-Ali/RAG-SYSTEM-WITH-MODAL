@@ -1,11 +1,3 @@
-# RC2 متقاعد — مرجع تاريخي فقط
-
-أوامر mutation/monitor القديمة مرفوضة الآن في CLI قبل Frappe import أو قراءة spec/receipt.
-البديل [Press A₀ runbook](../../../infrastructure/production/RUNBOOK.md) و
-[أدوات rollout](../../press_rollout/README.md). audit/plan قراءة تاريخية فقط؛ baseline bench
-000027 وcommit ebf7743 وعتبة60GiB أدناه قديمة، ليست أدلة أو إعدادات rollout الجديدة.
-package/spec digests أدناه تاريخية وغير صالحة بعد تعديل الحزمة. لا تنفذ الأوامر التالية.
-
 # مراجعة نافذة Press RC2 قبل التنفيذ
 
 الحالة: أدوات محلية مختبرة؛ لا موافقة تشغيل إنتاج ولا إثبات build. ينفذ Root وحده بعد مراجعة source والتوقيعات وspec. registration فقط أصبحت spec الخاصة بها concrete من facts؛ source/candidate/build الجديدة غير موجودة بعد ولا تُخمن هوياتها.

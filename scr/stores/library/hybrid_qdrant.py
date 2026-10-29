@@ -1,29 +1,45 @@
-"""Retired hybrid Qdrant adapter; runtime search, scroll and writes refuse.
-V2 dense/sparse/neighbor operations use QdrantBoundary. Pure RRF helpers remain.
+"""Isolated named-vector storage for the experimental BGE-M3 hybrid profile.
+
+This module deliberately does not modify the existing dense collections.  A
+version must be durably assigned ``hybrid-v1`` by the SQL core before a worker
+uses these physical collections.
 """
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from hashlib import sha256
-from typing import Iterable, Mapping, Protocol
+import json
+import math
+from typing import Any, Iterable, Mapping, Protocol
 from uuid import UUID
 
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
+    Distance,
+    FieldCondition,
+    Filter,
+    FilterSelector,
+    MatchAny,
+    MatchValue,
     PayloadSchemaType,
+    PointStruct,
+    SparseVector,
 )
 
 from scr.gpu_modal.bge_m3_hybrid_inference.model_provenance import MODEL_REVISION as HYBRID_MODEL_REVISION
 from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import HYBRID_MODEL
 
 from .qdrant import (
-    SEARCH_PROFILE_LIVE,
-    VECTOR_SIZE,
     LibraryAdjacentChunk,
     LibraryQdrantError,
+    SEARCH_PROFILE_LIVE,
+    VECTOR_SIZE,
+    build_library_qdrant_client,
     close_library_qdrant_client,
+    library_dense_vector_params,
+    library_optimizers_config,
     library_search_params,
+    library_sparse_vector_params,
     require_known_collection,
     validate_lms_payload_fields,
 )
@@ -148,26 +164,98 @@ class LibraryHybridQdrantStore:
     """
 
     def __init__(self, *, url: str | None = None, api_key: str | None = None, client: QdrantClient | None = None) -> None:
-        # Retained for import compatibility only; never resolve ambient credentials.
-        del url, api_key  # Retired credentials are never resolved or used.
+        if client is None:
+            # The dense store owns the one bounded client shape; sharing it
+            # keeps this hybrid path from drifting back to an unbounded
+            # timeout on a student-facing retrieval call.
+            client = build_library_qdrant_client(
+                url=url, api_key=api_key, error_type=HybridQdrantError
+            )
         self._client = client
 
     def close(self) -> None:
         close_library_qdrant_client(self._client)
 
     def provision(self) -> None:
-        raise HybridQdrantError("legacy_index_retired: complete_tuple_filter_and_mediated_writer_required")
+        existing = {item.name for item in self._client.get_collections().collections}
+        for name, indexes in _HYBRID_INDEXES.items():
+            if name not in existing:
+                # The dense tuning must be attached to the ``dense`` named
+                # vector.  Qdrant silently ignores a collection-level
+                # ``hnsw_config`` for named vectors, so passing it there would
+                # look configured and do nothing.
+                self._client.create_collection(
+                    collection_name=name,
+                    vectors_config={HYBRID_DENSE_VECTOR: library_dense_vector_params()},
+                    sparse_vectors_config={HYBRID_SPARSE_VECTOR: library_sparse_vector_params()},
+                    optimizers_config=library_optimizers_config(),
+                )
+            self._validate_collection(name)
+            schema = getattr(self._client.get_collection(name), "payload_schema", None)
+            if schema is None:
+                raise HybridQdrantError("Qdrant did not return hybrid payload-index metadata")
+            for field, kind in indexes.items():
+                if field not in schema:
+                    self._client.create_payload_index(collection_name=name, field_name=field, field_schema=kind, wait=True)
+            self._validate_indexes(name, indexes)
 
     def verify_ready(self) -> None:
-        raise HybridQdrantError("legacy_index_retired: complete_tuple_filter_and_mediated_writer_required")
+        existing = {item.name for item in self._client.get_collections().collections}
+        if set(_HYBRID_INDEXES) - existing:
+            raise HybridQdrantError("hybrid Qdrant collections are not provisioned")
+        for name, indexes in _HYBRID_INDEXES.items():
+            self._validate_collection(name)
+            self._validate_indexes(name, indexes)
 
     def upsert_verified(self, *, collection_name: str, points: Iterable[HybridLibraryVectorPoint], heartbeat=None) -> None:
-        del collection_name, points, heartbeat  # Legacy inputs never reach an I/O boundary.
-        raise HybridQdrantError("legacy_index_retired: complete_tuple_filter_and_mediated_writer_required")
+        self._require_collection(collection_name)
+        materialized = list(points)
+        if not materialized:
+            raise HybridQdrantError("hybrid index requires at least one chunk")
+        expected: dict[str, str] = {}
+        structs: list[PointStruct] = []
+        ids: list[str] = []
+        for point in materialized:
+            point_id = str(point.id)
+            if point_id in expected:
+                raise HybridQdrantError("hybrid point IDs must be unique")
+            self._validate_dense(point.dense)
+            self._validate_sparse(point.sparse_indices, point.sparse_values)
+            payload = dict(point.payload)
+            self._validate_payload(payload, collection_name=collection_name)
+            try:
+                expected[point_id] = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            except (TypeError, ValueError) as error:
+                raise HybridQdrantError("hybrid payload is not JSON-safe") from error
+            vector: dict[str, Any] = {HYBRID_DENSE_VECTOR: list(point.dense)}
+            if point.sparse_indices:
+                vector[HYBRID_SPARSE_VECTOR] = SparseVector(indices=list(point.sparse_indices), values=list(point.sparse_values))
+            structs.append(PointStruct(id=point_id, vector=vector, payload=payload))
+            ids.append(point_id)
+        for start in range(0, len(structs), MAX_HYBRID_UPSERT_POINTS):
+            if heartbeat is not None:
+                heartbeat()
+            batch, batch_ids = structs[start : start + MAX_HYBRID_UPSERT_POINTS], ids[start : start + MAX_HYBRID_UPSERT_POINTS]
+            self._client.upsert(collection_name=collection_name, points=batch, wait=True)
+            returned = self._client.retrieve(collection_name=collection_name, ids=batch_ids, with_payload=True, with_vectors=False)
+            actual = {str(point.id): dict(point.payload or {}) for point in returned}
+            if set(actual) != set(batch_ids):
+                raise HybridQdrantError("hybrid Qdrant readback did not contain every indexed chunk")
+            for point_id in batch_ids:
+                try:
+                    canonical = json.dumps(actual[point_id], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                except (TypeError, ValueError) as error:
+                    raise HybridQdrantError("hybrid Qdrant readback payload is not JSON-safe") from error
+                if canonical != expected[point_id]:
+                    raise HybridQdrantError("hybrid Qdrant readback did not preserve chunk provenance")
 
     def delete_version(self, *, collection_name: str, version_id: UUID) -> None:
-        del collection_name, version_id  # Legacy inputs never reach an I/O boundary.
-        raise HybridQdrantError("legacy_index_retired: complete_tuple_filter_and_mediated_writer_required")
+        self._require_collection(collection_name)
+        self._client.delete(
+            collection_name=collection_name,
+            points_selector=FilterSelector(filter=Filter(must=[FieldCondition(key="version_id", match=MatchValue(value=str(version_id)))])),
+            wait=True,
+        )
 
     def search_authorized_version(
         self,
@@ -184,8 +272,63 @@ class LibraryHybridQdrantStore:
         timeout_seconds: int | None = None,
         search_profile: str = SEARCH_PROFILE_LIVE,
     ) -> list[HybridRawSearchHit]:
-        del collection_name, vector_name, version_id, course_ref, limit, dense_query, sparse_indices, sparse_values, owner_user_id, timeout_seconds, search_profile  # Legacy inputs never reach an I/O boundary.
-        raise HybridQdrantError("legacy_index_retired: complete_tuple_filter_and_mediated_writer_required")
+        """Run one profile- and authorization-filtered raw vector query."""
+        self._require_collection(collection_name)
+        search_params = self._search_params(vector_name, search_profile)
+        if vector_name == HYBRID_DENSE_VECTOR:
+            if dense_query is None:
+                raise HybridQdrantError("hybrid dense query is missing")
+            self._validate_dense(dense_query)
+            query: list[float] | SparseVector = list(dense_query)
+        elif vector_name == HYBRID_SPARSE_VECTOR:
+            self._validate_sparse(sparse_indices, sparse_values, allow_empty=False)
+            query = SparseVector(indices=list(sparse_indices), values=list(sparse_values))
+        else:
+            raise HybridQdrantError("hybrid query vector is invalid")
+        if not isinstance(course_ref, str) or not course_ref or not 1 <= limit <= 100:
+            raise HybridQdrantError("hybrid search filter is invalid")
+        if timeout_seconds is not None and not 1 <= timeout_seconds <= 120:
+            raise HybridQdrantError("hybrid search timeout is invalid")
+        conditions = [
+            FieldCondition(key="version_id", match=MatchValue(value=str(version_id))),
+            FieldCondition(key="course_ref", match=MatchValue(value=course_ref)),
+            FieldCondition(key="index_profile", match=MatchValue(value=HYBRID_INDEX_PROFILE)),
+        ]
+        if collection_name == HYBRID_STUDENT_COLLECTION:
+            if not isinstance(owner_user_id, str) or not owner_user_id:
+                raise HybridQdrantError("hybrid private search requires an owner filter")
+            conditions.append(FieldCondition(key="owner_user_id", match=MatchValue(value=owner_user_id)))
+        elif owner_user_id is not None:
+            raise HybridQdrantError("hybrid public search must not carry a private owner filter")
+        result = self._client.query_points(
+            collection_name=collection_name,
+            query=query,
+            query_filter=Filter(must=conditions),
+            limit=limit,
+            with_payload=True,
+            with_vectors=False,
+            timeout=timeout_seconds,
+            using=vector_name,
+            search_params=search_params,
+        )
+        points = getattr(result, "points", result)
+        if not isinstance(points, list):
+            raise HybridQdrantError("hybrid Qdrant search response is invalid")
+        hits: list[HybridRawSearchHit] = []
+        for point in points:
+            try:
+                point_id, score, payload = UUID(str(point.id)), float(point.score), dict(point.payload or {})
+            except (TypeError, ValueError, AttributeError) as error:
+                raise HybridQdrantError("hybrid Qdrant search response is invalid") from error
+            if not math.isfinite(score):
+                raise HybridQdrantError("hybrid Qdrant search score is invalid")
+            self._validate_payload(payload, collection_name=collection_name)
+            if payload.get("version_id") != str(version_id) or payload.get("course_ref") != course_ref:
+                raise HybridQdrantError("hybrid Qdrant search crossed an authorization filter")
+            if collection_name == HYBRID_STUDENT_COLLECTION and payload.get("owner_user_id") != owner_user_id:
+                raise HybridQdrantError("hybrid Qdrant search crossed an authorization filter")
+            hits.append(HybridRawSearchHit(point_id, score, payload, collection_name, vector_name))
+        return hits
 
     def search_authorized_versions(
         self,
@@ -202,8 +345,80 @@ class LibraryHybridQdrantStore:
         timeout_seconds: int | None = None,
         search_profile: str = SEARCH_PROFILE_LIVE,
     ) -> list[HybridRawSearchHit]:
-        del collection_name, vector_name, authorized_versions, course_ref, limit, dense_query, sparse_indices, sparse_values, owner_user_id, timeout_seconds, search_profile  # Legacy inputs never reach an I/O boundary.
-        raise HybridQdrantError("legacy_index_retired: complete_tuple_filter_and_mediated_writer_required")
+        """Query all already-authorized versions for one physical scope once.
+
+        The caller groups candidates by their server-verified scope/course and
+        invokes this at most once per physical collection and representation.
+        Every returned point is checked again against the exact version→resource
+        mapping before it crosses the Qdrant boundary.
+        """
+        self._require_collection(collection_name)
+        search_params = self._search_params(vector_name, search_profile)
+        if not authorized_versions or len(authorized_versions) > 100:
+            raise HybridQdrantError("hybrid authorized version set is invalid")
+        normalized: dict[str, str] = {}
+        for version_id, resource_id in authorized_versions.items():
+            if not isinstance(version_id, UUID) or not isinstance(resource_id, UUID):
+                raise HybridQdrantError("hybrid authorized version set is invalid")
+            normalized[str(version_id)] = str(resource_id)
+        if vector_name == HYBRID_DENSE_VECTOR:
+            if dense_query is None:
+                raise HybridQdrantError("hybrid dense query is missing")
+            self._validate_dense(dense_query)
+            query: list[float] | SparseVector = list(dense_query)
+        elif vector_name == HYBRID_SPARSE_VECTOR:
+            self._validate_sparse(sparse_indices, sparse_values, allow_empty=False)
+            query = SparseVector(indices=list(sparse_indices), values=list(sparse_values))
+        else:
+            raise HybridQdrantError("hybrid query vector is invalid")
+        if not isinstance(course_ref, str) or not course_ref or not 1 <= limit <= 100:
+            raise HybridQdrantError("hybrid search filter is invalid")
+        if timeout_seconds is not None and not 1 <= timeout_seconds <= 120:
+            raise HybridQdrantError("hybrid search timeout is invalid")
+        conditions = [
+            FieldCondition(key="version_id", match=MatchAny(any=sorted(normalized))),
+            FieldCondition(key="course_ref", match=MatchValue(value=course_ref)),
+            FieldCondition(key="index_profile", match=MatchValue(value=HYBRID_INDEX_PROFILE)),
+        ]
+        if collection_name == HYBRID_STUDENT_COLLECTION:
+            if not isinstance(owner_user_id, str) or not owner_user_id:
+                raise HybridQdrantError("hybrid private search requires an owner filter")
+            conditions.append(FieldCondition(key="owner_user_id", match=MatchValue(value=owner_user_id)))
+        elif owner_user_id is not None:
+            raise HybridQdrantError("hybrid public search must not carry a private owner filter")
+        result = self._client.query_points(
+            collection_name=collection_name,
+            query=query,
+            query_filter=Filter(must=conditions),
+            limit=limit,
+            with_payload=True,
+            with_vectors=False,
+            timeout=timeout_seconds,
+            using=vector_name,
+            search_params=search_params,
+        )
+        points = getattr(result, "points", result)
+        if not isinstance(points, list):
+            raise HybridQdrantError("hybrid Qdrant search response is invalid")
+        hits: list[HybridRawSearchHit] = []
+        for point in points:
+            try:
+                point_id, score, payload = UUID(str(point.id)), float(point.score), dict(point.payload or {})
+            except (TypeError, ValueError, AttributeError) as error:
+                raise HybridQdrantError("hybrid Qdrant search response is invalid") from error
+            if not math.isfinite(score):
+                raise HybridQdrantError("hybrid Qdrant search score is invalid")
+            self._validate_payload(payload, collection_name=collection_name)
+            version_value = payload.get("version_id")
+            if (
+                version_value not in normalized
+                or payload.get("resource_id") != normalized[version_value]
+                or payload.get("course_ref") != course_ref
+                or (collection_name == HYBRID_STUDENT_COLLECTION and payload.get("owner_user_id") != owner_user_id)
+            ):
+                raise HybridQdrantError("hybrid Qdrant search crossed an authorization filter")
+            hits.append(HybridRawSearchHit(point_id, score, payload, collection_name, vector_name))
+        return hits
 
     def fetch_authorized_adjacent_chunks(
         self,
@@ -217,8 +432,97 @@ class LibraryHybridQdrantStore:
         owner_user_id: str | None = None,
         timeout_seconds: int | None = None,
     ) -> list[LibraryAdjacentChunk]:
-        del collection_name, version_id, resource_id, course_ref, extraction_manifest_digest, neighbor_indexes, owner_user_id, timeout_seconds  # Legacy inputs never reach an I/O boundary.
-        raise HybridQdrantError("legacy_index_retired: complete_tuple_filter_and_mediated_writer_required")
+        """Read the exact manifest-adjacent points of one already-leased version.
+
+        Small-to-big context (M13 T18): a kept source is widened with the chunk
+        before and after it in the same immutable extraction.  That needs no
+        query vector and no score, so this is one filtered ``scroll``, never a
+        similarity search: it can return only the requested chunk indexes of the
+        one version, resource, course, manifest and (for a private source)
+        owner the caller already authorized.  Every point is re-validated.
+
+        Index dependence (T18 review): ``chunk_index`` and ``resource_id`` have
+        no payload index in ``_HYBRID_INDEXES``, so Qdrant narrows by the
+        ``version_id`` (and manifest/course) keyword indexes and checks those
+        two fields on the points of that one version.  That is bounded by one
+        version's chunk count, but it needs Qdrant's strict mode to keep
+        ``unindexed_filtering_retrieve`` allowed (the default).  If strict mode
+        is ever enabled, this read refuses and every source stays unwidened
+        (``*_neighbor_fallback``); add the two indexes in a reviewed,
+        additive provisioning change first (``_validate_indexes`` would then
+        also need existing collections to gain them).
+        """
+        self._require_collection(collection_name)
+        if not isinstance(course_ref, str) or not course_ref:
+            raise HybridQdrantError("hybrid search filter is invalid")
+        if not isinstance(version_id, UUID) or not isinstance(resource_id, UUID):
+            raise HybridQdrantError("hybrid search filter is invalid")
+        if (
+            not isinstance(extraction_manifest_digest, str)
+            or len(extraction_manifest_digest) != 64
+            or any(character not in "0123456789abcdef" for character in extraction_manifest_digest)
+        ):
+            raise HybridQdrantError("hybrid extraction manifest filter is invalid")
+        if (
+            not isinstance(neighbor_indexes, tuple)
+            or not neighbor_indexes
+            or len(neighbor_indexes) > 2
+            or any(not isinstance(index, int) or isinstance(index, bool) or index < 0 for index in neighbor_indexes)
+            or len(set(neighbor_indexes)) != len(neighbor_indexes)
+        ):
+            raise HybridQdrantError("hybrid neighbor indexes are invalid")
+        if timeout_seconds is not None and not 1 <= timeout_seconds <= 120:
+            raise HybridQdrantError("hybrid search timeout is invalid")
+        conditions = [
+            FieldCondition(key="version_id", match=MatchValue(value=str(version_id))),
+            FieldCondition(key="resource_id", match=MatchValue(value=str(resource_id))),
+            FieldCondition(key="course_ref", match=MatchValue(value=course_ref)),
+            FieldCondition(key="index_profile", match=MatchValue(value=HYBRID_INDEX_PROFILE)),
+            FieldCondition(key="extraction_manifest_digest", match=MatchValue(value=extraction_manifest_digest)),
+            FieldCondition(key="chunk_index", match=MatchAny(any=list(neighbor_indexes))),
+        ]
+        if collection_name == HYBRID_STUDENT_COLLECTION:
+            if not isinstance(owner_user_id, str) or not owner_user_id:
+                raise HybridQdrantError("hybrid private search requires an owner filter")
+            conditions.append(FieldCondition(key="owner_user_id", match=MatchValue(value=owner_user_id)))
+        elif owner_user_id is not None:
+            raise HybridQdrantError("hybrid public search must not carry a private owner filter")
+        # One bounded read for both neighbours, so two calls cannot each spend
+        # the caller's whole deadline.
+        result = self._client.scroll(
+            collection_name=collection_name,
+            scroll_filter=Filter(must=conditions),
+            limit=len(neighbor_indexes),
+            with_payload=True,
+            with_vectors=False,
+            timeout=timeout_seconds,
+        )
+        points = result[0] if isinstance(result, tuple) else result
+        if not isinstance(points, list) or len(points) > len(neighbor_indexes):
+            raise HybridQdrantError("hybrid Qdrant adjacent response is invalid")
+        requested = set(neighbor_indexes)
+        chunks: list[LibraryAdjacentChunk] = []
+        seen: set[int] = set()
+        for point in points:
+            try:
+                point_id, payload = UUID(str(point.id)), dict(point.payload or {})
+            except (TypeError, ValueError, AttributeError) as error:
+                raise HybridQdrantError("hybrid Qdrant adjacent response is invalid") from error
+            self._validate_payload(payload, collection_name=collection_name)
+            index = payload.get("chunk_index")
+            if (
+                payload.get("version_id") != str(version_id)
+                or payload.get("resource_id") != str(resource_id)
+                or payload.get("course_ref") != course_ref
+                or payload.get("extraction_manifest_digest") != extraction_manifest_digest
+                or index not in requested
+                or index in seen
+                or (collection_name == HYBRID_STUDENT_COLLECTION and payload.get("owner_user_id") != owner_user_id)
+            ):
+                raise HybridQdrantError("hybrid Qdrant adjacent read crossed an authorization filter")
+            seen.add(index)
+            chunks.append(LibraryAdjacentChunk(point_id, payload, collection_name))
+        return sorted(chunks, key=lambda chunk: chunk.payload["chunk_index"])
 
     @staticmethod
     def _search_params(vector_name: str, search_profile: str):
@@ -239,12 +543,22 @@ class LibraryHybridQdrantStore:
         raise HybridQdrantError("hybrid query vector is invalid")
 
     def _validate_collection(self, name: str) -> None:
-        del name  # Legacy inputs never reach an I/O boundary.
-        raise HybridQdrantError("legacy_index_retired: complete_tuple_filter_and_mediated_writer_required")
+        info = self._client.get_collection(name)
+        vectors = getattr(getattr(getattr(info, "config", None), "params", None), "vectors", None)
+        sparse = getattr(getattr(getattr(info, "config", None), "params", None), "sparse_vectors", None)
+        dense = vectors.get(HYBRID_DENSE_VECTOR) if isinstance(vectors, dict) else None
+        sparse_config = sparse.get(HYBRID_SPARSE_VECTOR) if isinstance(sparse, dict) else None
+        if getattr(dense, "size", None) != VECTOR_SIZE or getattr(dense, "distance", None) != Distance.COSINE or sparse_config is None:
+            raise HybridQdrantError("existing hybrid collection has incompatible vector configuration")
 
     def _validate_indexes(self, name: str, indexes: Mapping[str, PayloadSchemaType]) -> None:
-        del name, indexes  # Legacy inputs never reach an I/O boundary.
-        raise HybridQdrantError("legacy_index_retired: complete_tuple_filter_and_mediated_writer_required")
+        schema = getattr(self._client.get_collection(name), "payload_schema", None)
+        if schema is None:
+            raise HybridQdrantError("Qdrant did not return hybrid payload-index metadata")
+        for field, expected in indexes.items():
+            actual = schema.get(field)
+            if getattr(actual, "data_type", actual) != expected:
+                raise HybridQdrantError("hybrid Qdrant payload indexes are incomplete or incompatible")
 
     @staticmethod
     def _validate_dense(values: tuple[float, ...]) -> None:

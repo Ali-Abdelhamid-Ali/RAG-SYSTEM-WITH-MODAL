@@ -361,8 +361,8 @@ def test_the_module_logs_no_conversation_identifier(caplog) -> None:
 
 # --- wake-on-open through the real gateway ------------------------------------------
 
-_CHAT_UPSTREAM = "https://university--generation.modal.run"
-_RETRIEVAL_UPSTREAM = "https://retrieval"
+_CHAT_UPSTREAM = "https://chat-pool.example.invalid"
+_RETRIEVAL_UPSTREAM = "https://retrieval-pool.example.invalid"
 
 
 class _RecordingUpstream(httpx.AsyncBaseTransport):
@@ -416,7 +416,7 @@ def test_wake_on_open_still_wakes_the_model_through_a_shallow_by_default_gateway
     requests = asyncio.run(_through_the_gateway(wake))
     # The wake reached the chat pool's /readyz on the upstream (the cache
     # absorbed the second, dispatcher-style state() call) ...
-    assert ("GET", "university--generation.modal.run", "/readyz") in requests
+    assert ("GET", "chat-pool.example.invalid", "/readyz") in requests
     assert len(requests) == 2  # one probe per pool, then the gateway's cache
     # ... and the booting upstream is reported as a cold start, not "ready".
     assert outcome == ["starting"]
@@ -431,6 +431,3 @@ def test_a_plain_readyz_through_the_same_gateway_contacts_no_upstream() -> None:
         assert (await client.get("http://gateway.internal:8000/healthz")).status_code == 200
 
     assert asyncio.run(_through_the_gateway(poll)) == []
-
-# These tests use an approved synthetic university deployment, never a live URL.
-from test.scr.gpu_modal.conftest import approved_manifest as approved_manifest  # noqa: E402, F401

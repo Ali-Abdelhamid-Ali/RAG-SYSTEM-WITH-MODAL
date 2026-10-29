@@ -8,23 +8,23 @@ from uuid import uuid4
 import pytest
 
 from scr.stores.library.contracts import LibraryAccessDenied, LibraryActor, LibraryConflict, SearchLease
-from scr.stores.library.core import SearchCaptureChunkProvenance
 from scr.stores.library.hybrid_qdrant import HYBRID_UNIVERSITY_COLLECTION, HybridFusedSearchHit
 from scr.stores.library.management import LibrarySearchCandidate
+from scr.stores.library.core import SearchCaptureChunkProvenance
 from scr.stores.library.qdrant import LibrarySearchHit
 from scr.stores.library.retrieval_context import (
-    SOURCE_GROUNDED_PROMPT_VERSION,
     AuthorizedLibraryRetrievalService,
     BoundedRetrievalPostProcessor,
     ImageObservation,
-    LibraryCourseSelection,
     LibraryRetrievalUnavailable,
     LibrarySelection,
+    LibraryCourseSelection,
     LibrarySource,
-    QueryRewritePolicy,
     RetrievalDecision,
+    QueryRewritePolicy,
     RetrievalPolicy,
     RetrievalPostProcessingPolicy,
+    SOURCE_GROUNDED_PROMPT_VERSION,
     build_source_grounded_prompt,
     no_context_response,
     normalize_citation_markers,
@@ -1295,6 +1295,7 @@ def test_cross_page_retrieval_preserves_source_ranges_in_prompt():
     assert decision.sources[0].pages == (0, 1)
     assert [s.as_dict() for s in decision.sources[0].source_spans] == spans
     prompt = build_source_grounded_prompt(question="At what age?", decision=decision)
+    import json
     header = _first_header(prompt)
     # v6 (M13 T19): the model sees human page numbers and no spans; the
     # zero-based pages and the spans stay on the source for the audit rows.
@@ -1899,6 +1900,7 @@ def test_prompt_contract_digest_covers_the_declarations_and_the_general_instruct
     assert changed_instruction["prompt_contract_sha256"] != before["prompt_contract_sha256"]
 
 
+
 # ---------------------------------------------------------------------------
 # M9.7 (MVP-2.3): the reranker reads the student's bare question.  The search
 # (embedding/Qdrant) query keeps its ``user:`` / ``prior_user_topic:`` labels;
@@ -2169,6 +2171,7 @@ def test_retrieve_without_a_rerank_query_reranks_the_search_query() -> None:
 # ---------------------------------------------------------------------------
 
 from scr.prompt_budget import CONSERVATIVE_TOKEN_COUNTER as _BYTES  # noqa: E402
+from scr.stores.library.neighbors import LibraryManifestNeighbors  # noqa: E402
 from scr.stores.library.qdrant import LibraryAdjacentChunk  # noqa: E402
 from scr.stores.library.retrieval_context import (  # noqa: E402
     DEFAULT_NEIGHBOR_SEEDS,
@@ -2210,29 +2213,6 @@ class _CycleHybridStore:
         return [self.points[index] for index in kwargs["neighbor_indexes"] if index in self.points]
 
 
-class _MaterializedFixtureNeighbors:
-    """Already authorized/materialized chunks for PURE budget/merge tests.
-
-    Actual vector filtering and text permits are tested in test_tuple_boundary,
-    test_neighbors and test_encrypted_text. No retired runtime adapter is used.
-    """
-    def __init__(self, store):
-        self.store = store
-
-    def adjacent(self, *, seeds, candidates, owner_user_id, query_vector, per_seed_limit):
-        del candidates, owner_user_id, query_vector
-        seen = {seed.id for seed in seeds}
-        result = []
-        for seed in seeds:
-            index = seed.payload["chunk_index"]
-            indexes = tuple(i for i in (index - 1, index + 1) if i >= 0)[:per_seed_limit]
-            for chunk in self.store.fetch_authorized_adjacent_chunks(neighbor_indexes=indexes):
-                if chunk.id not in seen:
-                    result.append(chunk)
-                    seen.add(chunk.id)
-        return result
-
-
 class _CycleReranker:
     """Scores so that the hits at the given window positions win, in order."""
 
@@ -2270,7 +2250,7 @@ def _cycle_retrieve(*, hits, store, reranker, policy: RetrievalPolicy | None = N
         management=_Management([candidate], []), search=_Search([]), hybrid_search=hybrid,
         post_processor=BoundedRetrievalPostProcessor(
             reranker=reranker,
-            neighbors=_MaterializedFixtureNeighbors(store),
+            neighbors=LibraryManifestNeighbors(qdrant=object(), hybrid_qdrant=store, deadline_seconds=5),
         ),
     ).retrieve(
         actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
@@ -2648,7 +2628,7 @@ def test_the_post_processor_alone_still_widens_its_kept_order() -> None:
     store = _CycleHybridStore(candidate)
     hits = _cycle_hits(candidate, store, 2)
     processor = BoundedRetrievalPostProcessor(
-        neighbors=_MaterializedFixtureNeighbors(store),
+        neighbors=LibraryManifestNeighbors(qdrant=object(), hybrid_qdrant=store, deadline_seconds=5),
     )
     deferred = processor.process(
         query="q", hits=hits, candidates=[candidate], owner_user_id="student", defer_neighbors=True,
@@ -2659,6 +2639,7 @@ def test_the_post_processor_alone_still_widens_its_kept_order() -> None:
     assert widened.status == "vector_neighbors"
     whole = processor.process(query="q", hits=hits, candidates=[candidate], owner_user_id="student")
     assert list(whole.context_neighbors) == [hits[0].id, hits[1].id]
+
 
 
 # ---------------------------------------------------------------------------

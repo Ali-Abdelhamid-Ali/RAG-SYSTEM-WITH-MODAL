@@ -32,9 +32,10 @@ from scr.DB.models.base import UTC_DATETIME
 
 
 def test_active_database_scope_has_only_retained_native_tables() -> None:
-    from scr.DB.alembic_ownership import V2_OWNED_TABLES, V2_RETIRED_TABLES
-    assert ACTIVE_OWNED_TABLES == {"rag_chat_jobs", *LIBRARY_OWNED_TABLES, *V2_OWNED_TABLES}
-    assert not V2_RETIRED_TABLES & ACTIVE_OWNED_TABLES
+    assert ACTIVE_OWNED_TABLES == {
+        "rag_chat_jobs", "user_memory_facts", "message_feedback", "rag_student_feedback_events", "rag_student_feedback_gate",
+        "retrieval_results", *LIBRARY_OWNED_TABLES, *BROWSER_AUTH_OWNED_TABLES,
+    }
     assert LIBRARY_OWNED_TABLES == {
         "rag_library_nodes", "rag_library_resources", "rag_library_versions",
         "rag_library_jobs", "rag_library_search_leases",
@@ -127,7 +128,7 @@ def test_every_identity_column_in_the_schema_is_registered_with_a_retention_rule
         f"{sorted(discovered - registered)}; registered but absent: "
         f"{sorted(registered - discovered)}"
     )
-    assert len(IDENTITY_COLUMNS) == 5
+    assert len(IDENTITY_COLUMNS) == 11
     assert {rule for _t, _c, rule in IDENTITY_COLUMNS} == {PURGE_ROW, CLEAR_REFERENCE, RETAIN_ROW}
     # Browser auth adds two owned PURGE_ROW identities without ERP FKs.
     # The rules the dropped ERP foreign keys encoded (9 CASCADE, 2 SET NULL,
@@ -135,7 +136,7 @@ def test_every_identity_column_in_the_schema_is_registered_with_a_retention_rule
     # (3 CASCADE: training_examples, chat_events, model_runs; 1 SET NULL:
     # training_examples.reviewer_user_id; 1 RESTRICT: rag_library_audit).
     counts = {rule: sum(1 for _t, _c, r in IDENTITY_COLUMNS if r == rule) for rule in (PURGE_ROW, CLEAR_REFERENCE, RETAIN_ROW)}
-    assert counts == {PURGE_ROW: 2, CLEAR_REFERENCE: 1, RETAIN_ROW: 2}
+    assert counts == {PURGE_ROW: 8, CLEAR_REFERENCE: 1, RETAIN_ROW: 2}
     assert {table for table, _c, _r in IDENTITY_COLUMNS}.isdisjoint(RETIRED_TRACE_TABLES)
     assert {table for table, _c, _r in IDENTITY_COLUMNS} <= ACTIVE_OWNED_TABLES
 

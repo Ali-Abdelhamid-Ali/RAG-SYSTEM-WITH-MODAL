@@ -45,7 +45,7 @@ ENV_PY = ROOT / "alembic" / "env.py"
 # revisions and not of ``env.py``.  Logging is configured when ``env.py`` is
 # imported, before any revision runs, so one renderable step is a complete
 # exercise of the behaviour under test.
-_OFFLINE_RANGE = "20261013_library_utc_default:20261021_native_feedback_cursor"
+_OFFLINE_RANGE = "20261013_library_utc_default:head"
 
 # Every logger this project creates by an explicit name.  ``alembic.ini``
 # configures none of them, so the ``fileConfig`` default disabled all of them
@@ -60,9 +60,14 @@ _OFFLINE_RANGE = "20261013_library_utc_default:20261021_native_feedback_cursor"
 # ``raven.local_chat_orchestration``, ``raven.local_dev_chat``) outlived their
 # modules here until 2026-10-06.
 PROJECT_LOGGERS = (
+    "langsmith.client",
+    "raven.student_feedback",
     "rag.api",
     "rag.identity.retirement",
+    "rag.library.api",
     "rag.metrics",
+    "raven.chat_service",
+    "raven.job_service",
     # First-question fixes (2026-10-11): the gateway readiness probe / warmer.
     "raven.model_gateway_readiness",
     "modal_gateway",

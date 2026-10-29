@@ -245,9 +245,14 @@ class NativeConversationActivityRepository:
         reference = self._assistant_reference(source)
         binding = delivered_answers.require_delivered_answer(answer=reference, content=source.content)
         revision=payload.native_source_revision
-        if revision is not None and any(value is not None for value in (payload.reason_code,payload.detail,payload.suggested_answer)):
-            raise ValueError('native feedback permits enum rating only')
-        digest=sha256(json.dumps([reference.owner_user_id,reference.site,reference.channel_id,reference.message_id,payload.feedback],ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+        # Retain the historical rating-only digest for identical native
+        # reaction retries. Rich feedback binds every optional field so the
+        # same revision cannot silently overwrite a different correction.
+        values = [reference.owner_user_id, reference.site, reference.channel_id, reference.message_id, payload.feedback]
+        rich = [payload.reason_code, payload.detail, payload.suggested_answer]
+        if any(value is not None for value in rich):
+            values.extend(rich)
+        digest = sha256(json.dumps(values, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
         try:cursor=delivered_answers.advance_native_feedback_cursor(binding=binding,revision=revision,digest=digest)
         except ValueError as exc:raise ConversationActivityConflict('native feedback source cursor conflicts')from exc
         acknowledgement=None if revision is None else {'status':'updated','native_source_revision':revision,'current_revision':cursor['current_revision'],'native_source_status':cursor['status']}

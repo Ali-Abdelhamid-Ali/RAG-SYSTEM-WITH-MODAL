@@ -40,11 +40,11 @@ readonly QDRANT_SERVICE="qdrant"
 # The services that write to MariaDB, Qdrant or the originals volume: every
 # long-running service of the app image (the test derives this set from
 # compose.yml and compares it by equality).
-readonly WRITER_SERVICES="api dispatcher library-worker mediated-writer gateway"
+readonly WRITER_SERVICES="api dispatcher library-worker"
 # The only writer of Qdrant (index, re-index, withdraw).  backup.sh always
 # pauses it around the dump and the snapshots, so the two stores describe the
 # same moment even when the api and the dispatcher keep running.
-readonly INDEX_WRITER_SERVICE="mediated-writer"
+readonly INDEX_WRITER_SERVICE="library-worker"
 # alembic/env.py VERSION_TABLE.
 readonly ALEMBIC_VERSION_TABLE="rag_alembic_version"
 readonly BACKUP_NAME_RE='^[0-9]{8}T[0-9]{6}Z$'

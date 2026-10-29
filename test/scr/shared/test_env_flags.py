@@ -49,9 +49,17 @@ def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
 def _hybrid_decision_sites():
     """Return every process-level reader of the hybrid gate, by name."""
 
+    import scr.integrations.raven_job_service as jobs
+    import scr.main as main
     import scr.stores.library.worker as worker
-    return {"worker": worker.library_hybrid_enabled_from_environment, "shared seam": library_hybrid_enabled_from_environment}
 
+    return {
+        "api (scr/main.py)": main._library_hybrid_enabled,
+        "worker (scr/stores/library/worker.py)": worker.library_hybrid_enabled_from_environment,
+        # Both job-service composition paths read the one imported symbol.
+        "job service (scr/integrations/raven_job_service.py)": jobs.library_hybrid_enabled_from_environment,
+        "shared seam": library_hybrid_enabled_from_environment,
+    }
 
 
 def test_the_accepted_value_set_is_only_true_and_false() -> None:
@@ -102,9 +110,22 @@ def test_a_rejected_hybrid_value_fails_identically_in_every_site(monkeypatch, va
     assert set(failures.values()) == {(RuntimeError, f"{HYBRID_VARIABLE} must be true or false")}, failures
 
 
-def test_legacy_library_mounts_are_retired():
-    from scr.main import create_app
-    assert not any(path.startswith("/v1/data") for path in create_app().openapi()["paths"])
+def test_both_library_mount_sites_share_the_one_gate(monkeypatch) -> None:
+    import scr.integrations.library_access as library_access
+    import scr.integrations.raven_job_service as jobs
+
+    assert (
+        library_access.library_runtime_enabled_from_environment
+        is jobs.library_runtime_enabled_from_environment
+        is library_runtime_enabled_from_environment
+    )
+    monkeypatch.delenv(LIBRARY_VARIABLE, raising=False)
+    assert library_runtime_enabled_from_environment() is False
+    monkeypatch.setenv(LIBRARY_VARIABLE, "true")
+    assert library_runtime_enabled_from_environment() is True
+    monkeypatch.setenv(LIBRARY_VARIABLE, "0")
+    with pytest.raises(RuntimeError, match=f"{LIBRARY_VARIABLE} must be true or false"):
+        library_runtime_enabled_from_environment()
 
 
 def _modules_naming(variable: str) -> set[str]:

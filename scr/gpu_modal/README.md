@@ -1,102 +1,121 @@
-# Model gateway and university Modal generation
+# Modal model services and local API gateway
 
-The authoritative setup is [infrastructure/modal/README.md](../../infrastructure/modal/README.md)
-and its single deployment manifest. Production generation is the university
-`university-assistant-generation-prod` Modal Server, MedMo 8B FP8 on L4,
-min1/max4/buffer0 and concurrency1. Account, regions and approvals are mandatory.
+This directory contains the NVIDIA GPU services deployed to Modal and one
+CPU-only FastAPI gateway run through Docker Desktop on a Mac.
 
-The gateway authenticates assistant-v2 inference requests, verifies dependency
-and deployment pins, prioritizes interactive traffic, consumes a fresh permit at
-actual dispatch and returns a sealed ciphertext result. Missing durable permit
-or Vault adapters refuse generation. There is no external provider fallback,
-streaming, prompt logging, persistent prompt cache or runtime CI credential use.
+| Directory | Model | Deployment |
+| --- | --- | --- |
+| `query_path_inference` | **live**: MedMO + BGE-M3 + BGE-reranker co-resident in one replica (`rag-query-path-inference`); serves `/v1/chat/completions`, `/v1/embeddings`, `/v1/hybrid/embeddings` and `/v1/rerank` | see its own `README.md` |
+| `bge_m3_hybrid_inference`, `bge_reranker_v2_m3_inference` | pinned model provenance only (`model_provenance.py`) | no serving app |
+| `gateway` | OpenAI-compatible proxy | Docker on the Mac; no GPU |
+| `prepare2.py`, `prepare2_modal.py` | prepares the Volumes and deploys `rag-query-path-inference` | the only supported deploy path |
 
-Retrieval routes go to the configurable private local retrieval service.
-`prepare2` never deploys or prepares BGE/reranker on Modal. Existing provider,
-observability and co-resident runtime helpers remain only for migration tests;
-they are not part of the generation Server's lifecycle.
+The standalone `medmo-8b-fp8-inference` app and the legacy `gpu_function`
+presets were removed on 2026-10-06; `docs/modal-retired-gpu-profiles.md`
+records their profiles. The separate BGE serving apps (embedding, hybrid,
+reranker), the per-app `prepare.py` scripts and `shared/modal_config.py` were
+deleted on 2026-10-11 (the unused-code pass): one app serves every model, and
+`prepare2` replaced the per-app preparation. Their copies are under
+`.cache/deleted-archive-20261005/unused-code-pass-20261011/` and in git history.
 
-Generation uses **Modal-native builds by default** (`image_source = "modal_build"`).
-There is no generation image push, GHCR credential, pull Secret or owner GitHub
-Action in this path. Modal 1.6.2 builds the reviewed, base-digest-pinned Dockerfile
-using `Image.from_dockerfile(recipe, context_dir=staged_context, ignore=[])`.
-`prepare2` creates a fresh temporary context containing exactly the explicit
-Dockerfile COPY files; `.git`, secrets, weights, caches and unrelated source never
-enter that context. It verifies the three source pins before contacting Modal
-and again immediately before SDK image construction. The recipe is staged
-separately, outside the upload context. Source inclusion remains disabled.
+Modal supplies the NVIDIA driver and GPU. Do not install CUDA or NVIDIA drivers
+on the Mac. The Docker Compose file launches only the gateway and does not
+declare an NVIDIA runtime.
 
-After filling university account, region, policy and data-class approvals, keep
-Bridge generation disabled and the gateway disabled during commissioning:
+## Prepare and deploy
 
-```sh
-python -m scr.gpu_modal.prepare2 pin-image
-git add infrastructure/modal/manifest.toml
-git commit -m "chore(modal): pin reviewed generation build inputs"
-python -m scr.gpu_modal.prepare2 plan --json
-# First plan exits 2 while modal_url is empty; inspect every other pin/approval.
-python -m scr.gpu_modal.prepare2 run --bootstrap --yes
-git add infrastructure/modal/manifest.toml
-git commit -m "chore(modal): pin SDK-resolved generation URL"
-python -m scr.gpu_modal.prepare2 plan --json
+Preparation and deployment are one command, `prepare2`. It fills the
+`medmo-model` and `rag-models` Volumes at pinned revisions, deploys
+`rag-query-path-inference` with scale-to-zero overrides, and writes the
+endpoint URLs and the Modal proxy token to the two generated runtime env files
+the gateway loads (`infrastructure/raven_isolated/api.compose.yml`). Read the
+plan first; it contacts nothing:
+
+```bash
+python -m scr.gpu_modal.prepare2 plan
+```
+
+Running it contacts Modal and can incur cost; check `CLAUDE.md` §2 and run
+`tools/check_modal_runtime_cost.py` first:
+
+```bash
 python -m scr.gpu_modal.prepare2 run --yes
 ```
 
-`pin-image` prints the diff and writes `dockerfile_sha256`,
-`requirements_sha256` and `build_context_sha256`; it does not authorize regions,
-classes or accounts. Re-pin and commit after any serving source, file-mode,
-Dockerfile or requirements change. The deployment policy itself is mounted and
-excluded from the build digest, so pinning `modal_url` does not rebuild source.
-The non-serving bootstrap listener returns 503 and loads no weights. Bootstrap
-resolves the URL through SDK metadata, pins it, then redeploys with strict
-readiness and verifies the URL again. Keep the pin on a second-deploy failure
-and retry normal `run --yes`. A successful bootstrap is not live acceptance.
+Do not run `modal deploy` on `query_path_inference/deployment.py` by hand: the
+code defaults keep a warm L4 floor, and only `prepare2` passes the
+scale-to-zero overrides (`CLAUDE.md` §2.3).
 
-The run prints the SDK-reported image ID and Server object ID and writes a
-mode-0600 `.modal-endpoints.runtime.image.json` beside the external endpoint
-file. `plan` reads matching evidence without network calls (null before a
-successful deploy). Both commands accept `--endpoints-file` for another external
-location. A Modal image ID is not an OCI digest: the existing signed inference
-`image_digest` wire field uses `runtime_image_digest`, a domain-separated SHA256
-of all three source pins. Registry fields stay empty in native mode. Match this
-wire identity in runner/Bridge/Vault pins before enabling traffic.
+The gateway reads these settings (`prepare2` generates the URLs and token; the
+four model URLs all name the one app):
 
-Runtime endpoint and credential files remain mode 0600 outside the repository,
-by default `~/.local/state/makka-ai/modal` (or under `XDG_STATE_HOME`). The
-`--proxy-token-file` run option selects another external credential location.
-Mount matching policy and runtime files in gateway/runner/Bridge; complete
-authenticated readiness, synthetic generation and signed gateway checks before
-enabling generation. No GPU or live acceptance is established by offline tests.
+```dotenv
+MEDMO_SERVER_URL=https://<rag-query-path-inference-url>
+BGE_SERVER_URL=https://<rag-query-path-inference-url>
+HYBRID_BGE_SERVER_URL=https://<rag-query-path-inference-url>
+RERANKER_SERVER_URL=https://<rag-query-path-inference-url>
+MODAL_PROXY_TOKEN=<modal-proxy-token>
+GATEWAY_API_KEY=<long-random-client-key>
+```
 
-Registry deployment remains available with `image_source = "registry"`: clear
-all three build pins, set digest-pinned `image_ref` and matching `image_digest`.
-Outside `docker.io`, `public.ecr.aws`, and `nvcr.io`, supply a named Modal pull
-Secret through `image_pull_secret`; credentials stay outside the manifest.
-The [`generation` release build role](../../tools/release/README.md) remains
-available for optional local verification/OCI export and registry deployments;
-`tools/release/build_images.py` is not required for the native deployment path.
-See the [deployment guide](../../infrastructure/modal/README.md) for details.
+The Modal proxy token remains inside the gateway; clients use only
+`GATEWAY_API_KEY`.
 
-Modal endpoint origins accept both `https://<workspace>--<label>.modal.run` and
-`https://<workspace>--<label>.<routing_region>.modal.direct`. Both bind the approved
-workspace; direct Server origins also bind the manifest routing region and, when
-known, `<app_name>-<lowercased Server name>` (SDK 1.6.2 production example:
-`bdcenter-ai--university-assistant-generation-prod-server.us-east.modal.direct`).
-Retrieval cloud approvals without a Server name bind workspace and routing region;
-the retrieval deployment manifest additionally checks its own app/Server label.
-Compute and routing placement retain their separate manifest approvals. Only
-canonical HTTPS origins are accepted: no ports, credentials, paths (including `/`),
-queries or fragments. `prepare2 run --bootstrap --yes` validates and pins the
-SDK-resolved URL unchanged, then redeploys against that exact pin. Gateway URL
-configuration must match it exactly; rebuild the gateway image for this rule.
-The shared validator is also in the generation build context: rerun
-`prepare2 pin-image` and review its updated build pins before deploying that image.
+For the existing RAG/FastAPI application, add these two separate variables.
+This makes its MedMO, embedding, and reranker clients use the gateway, so the
+application no longer needs `MODAL_PROXY_TOKEN` or the three Modal URLs:
 
+```dotenv
+MODEL_GATEWAY_URL=http://localhost:8000
+MODEL_GATEWAY_API_KEY=<same-value-as-GATEWAY_API_KEY>
+```
 
-See the [capacity contract](../../infrastructure/modal/README.md) for explicit min0 approvals, FP8 GPU
-allocation candidates, snapshot policy fields and schedule concurrency. Current
-production defaults are preserved. The approved snapshot policy additionally
-requires explicit `memory_snapshot = true` to activate the landed lifecycle;
-approved GPU candidates are passed in order to Modal's Server. Independently
-record the allocated device for billing/acceptance; the configured primary GPU
-in deployment receipts does not establish the actual GPU used.
+## Run the gateway on macOS
+
+Install Docker Desktop, start it, then from this directory run:
+
+```bash
+docker compose --env-file ../../.env up --build gateway
+```
+
+The API is available at `http://localhost:8000`. A first request after a model
+has scaled to zero is retried by the gateway for up to 90 seconds. If Modal is
+still unavailable, the client receives `503`; it should retry that status. Stop
+the local gateway with `docker compose down`.
+
+## API examples
+
+The model routes require `Authorization: Bearer $GATEWAY_API_KEY`. `/healthz`
+and `/readyz` are local liveness/readiness routes for Docker orchestration.
+
+```bash
+curl http://localhost:8000/v1/models \
+  -H "Authorization: Bearer $GATEWAY_API_KEY"
+
+curl http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer $GATEWAY_API_KEY" -H "Content-Type: application/json" \
+  -d '{"model":"medmo-8b-fp8","messages":[{"role":"user","content":"Explain anemia simply."}]}'
+
+curl http://localhost:8000/v1/embeddings \
+  -H "Authorization: Bearer $GATEWAY_API_KEY" -H "Content-Type: application/json" \
+  -d '{"model":"bge-m3","input":"medical retrieval text"}'
+
+curl http://localhost:8000/v1/rerank \
+  -H "Authorization: Bearer $GATEWAY_API_KEY" -H "Content-Type: application/json" \
+  -d '{"model":"bge-reranker-v2-m3","query":"iron deficiency","documents":["Iron supports hemoglobin.","Kidney stones can hurt."]}'
+```
+
+Use the chat and embeddings APIs from the OpenAI Python client:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="YOUR_GATEWAY_API_KEY")
+reply = client.chat.completions.create(
+    model="medmo-8b-fp8",
+    messages=[{"role": "user", "content": "Hello"}],
+)
+```
+
+`/v1/rerank` is a documented gateway extension because OpenAI does not define a
+reranking endpoint. It accepts `query`, `documents`, and optional `top_n`.
