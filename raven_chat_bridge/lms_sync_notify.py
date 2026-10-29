@@ -1,1 +1,0 @@
-../bridge/raven_chat_bridge/lms_sync_notify.py

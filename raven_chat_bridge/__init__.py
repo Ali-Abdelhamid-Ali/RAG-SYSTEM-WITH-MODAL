@@ -1,1 +1,0 @@
-../bridge/raven_chat_bridge/__init__.py

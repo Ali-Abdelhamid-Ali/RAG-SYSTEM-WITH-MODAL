@@ -114,10 +114,8 @@ def test_all_http_calls_pass_verify_and_disable_redirects():
     assert count == 4  # Dynamic fifth site exercised through Session.send above.
 
 
-def test_root_and_nested_packaging_include_module():
-    link = BRIDGE.parents[1] / 'raven_chat_bridge/transport_tls.py'
-    assert link.is_symlink()
-    assert link.resolve() == (BRIDGE / 'raven_chat_bridge/transport_tls.py').resolve()
+def test_the_bridge_package_includes_the_module():
+    assert (BRIDGE / 'raven_chat_bridge/transport_tls.py').is_file()
     from setuptools import find_packages
     assert 'raven_chat_bridge' in find_packages(str(BRIDGE))
 

@@ -1,1 +1,0 @@
-../bridge/raven_chat_bridge/browser_handoff.py

@@ -1,1 +1,0 @@
-../bridge/raven_chat_bridge/raven_message_guard.py

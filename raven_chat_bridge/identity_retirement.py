@@ -1,1 +1,0 @@
-../bridge/raven_chat_bridge/identity_retirement.py
