@@ -21,6 +21,7 @@ import pytest
 from sqlalchemy import text
 
 from scr.shared.service_auth import ServicePurpose
+from scr.stores.library.retrieval_context import apply_outside_sources_declaration
 
 from . import _harness as h
 from . import _journey as j
@@ -115,7 +116,9 @@ async def test_a_streamed_answer_arrives_in_order_and_the_relay_closes_cleanly(d
     # text the fake model streamed, chunk boundaries and all.
     streamed = [request for request in api.world.gateway.chat_requests if request.get("stream")]
     assert len(streamed) == 1, "the answer was not generated over the SSE path"
-    assert reply == api.world.gateway._answer_text(streamed[0])
+    # An uncited answer is outside_sources: the delivered text carries the
+    # no-sources footer once (restored RAG behaviour, 3c2b076).
+    assert reply == apply_outside_sources_declaration(api.world.gateway._answer_text(streamed[0]), language="en")
 
     session = WebSocketSession(api.asgi_app, _stream_headers())
     async with anyio.create_task_group() as group:
@@ -161,7 +164,9 @@ async def test_a_streamed_answer_arrives_in_order_and_the_relay_closes_cleanly(d
             preview = frame.get("text") or preview
         previews.append(preview)
     fragments = "".join(frame.get("text") or "" for frame in frames if frame["type"] == "delta")
-    assert fragments == reply, "the delta fragments do not concatenate to the delivered answer"
+    # The no-sources footer is appended once after generation, so the deltas
+    # carry the model text and the delivered reply adds only that footer.
+    assert apply_outside_sources_declaration(fragments, language="en") == reply, "the delta fragments do not concatenate to the delivered answer"
     assert previews[-1] == reply, "the streamed preview does not converge on the delivered answer"
     # The client-visible preview only ever grows by appending.
     assert all(later.startswith(earlier) for earlier, later in zip(previews, previews[1:], strict=False))

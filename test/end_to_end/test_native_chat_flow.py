@@ -58,6 +58,7 @@ from scr.shared.service_auth import (
 )
 from scr.stores.Orchestration.memory_store import SQLChatMemoryOrchestrator
 from scr.stores.access.backend_client import StudentAccessContext
+from scr.stores.library.retrieval_context import apply_outside_sources_declaration
 from test.scr.test_model_cost_ledger import approved_test_envelope
 
 
@@ -356,7 +357,8 @@ def test_signed_native_answer_flow_crosses_route_mariadb_worker_telemetry_and_re
             assert job is not None
             assert (job.state, job.site, job.channel_id, job.source_revision) == ("delivered", _SITE, _CHANNEL, 1)
             assert job.raven_reply_message_id == accepted_payload["reply_message_id"]
-            assert job.answer_content == _ANSWER
+            # Uncited, so outside_sources: the stored answer carries the footer once.
+            assert job.answer_content == apply_outside_sources_declaration(_ANSWER, language="en")
             assert job.accepted_at is not None and job.completed_at is not None and job.completed_at >= job.accepted_at
             # ``model_runs`` was dropped in M8.2: the one model call is
             # captured in process, filed under the job id, for the trace.
