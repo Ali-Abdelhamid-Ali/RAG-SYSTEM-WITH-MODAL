@@ -37,6 +37,7 @@ from .contracts import LMS_RESOURCE_COMPONENTS, LibraryAccessDenied, LibraryConf
 from scr.DB.schemas.native_library import (
     CITED_SOURCES_HEADER,
     OUTSIDE_SOURCES_DECLARATIONS,
+    OUTSIDE_SOURCES_FOOTERS,
     OUTSIDE_SOURCES_SEPARATOR,
     NativeLibrarySelection,
     append_cited_sources_block,
@@ -2240,7 +2241,7 @@ def apply_outside_sources_declaration(answer: str, *, language: str) -> str:
     body = strip_outside_sources_declarations(answer)
     if not body.strip():
         raise LibraryConflict("outside-sources answer is empty")
-    return body.rstrip() + OUTSIDE_SOURCES_SEPARATOR + ("المصادر: لا توجد" if language == "ar" else "Sources: None")
+    return body.rstrip() + OUTSIDE_SOURCES_SEPARATOR + OUTSIDE_SOURCES_FOOTERS[language]
 
 
 def no_context_response(*, language: str) -> str:

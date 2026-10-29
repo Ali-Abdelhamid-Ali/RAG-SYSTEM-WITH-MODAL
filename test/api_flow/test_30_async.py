@@ -175,6 +175,9 @@ async def test_a_streamed_answer_arrives_in_order_and_the_relay_closes_cleanly(d
 async def test_an_outside_sources_answer_streams_the_model_text_then_finishes_on_the_declared_text(db, start_api):
     """M5.3 (ق-ت) over the real stream: the declaration arrives only with ``generation_finished``.
 
+    Since the restored RAG behaviour (3c2b076) the declaration is the closing
+    no-sources footer, not an opening line; everything below holds for it.
+
     The service, not the model, declares an answer that displays no citation,
     and it decides that only after the whole answer is in.  So the deltas carry
     the model's own text, and the terminal ``generation_finished`` frame
@@ -184,9 +187,9 @@ async def test_an_outside_sources_answer_streams_the_model_text_then_finishes_on
     (patch 0002) already applies, since ``generation_finished`` carries the
     whole text.
     """
-    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
+    from scr.DB.schemas.native_library import OUTSIDE_SOURCES_FOOTERS, outside_sources_declared
 
-    declaration = OUTSIDE_SOURCES_DECLARATIONS["en"]
+    footer = j.outside_sources_footer("en")
     api = start_api("native+library", workers=True)
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
     j.bootstrap(ctx)
@@ -211,7 +214,7 @@ async def test_an_outside_sources_answer_streams_the_model_text_then_finishes_on
     finally:
         ctx.gateway.script.cite = "first"
     reply = next(item["reply"] for item in api.world.bridge.deliveries if item["job_id"] == job_id)
-    assert reply.startswith(declaration + "\n\n"), reply[:160]
+    assert reply.endswith(footer) and outside_sources_declared(reply), reply[-160:]
 
     session = WebSocketSession(api.asgi_app, _stream_headers())
     async with anyio.create_task_group() as group:
@@ -230,14 +233,14 @@ async def test_an_outside_sources_answer_streams_the_model_text_then_finishes_on
     model_text = "".join(deltas)
     # No delta carries the declaration, in either language: it is the
     # service's, added after the model finished.
-    assert not any(text in model_text for text in OUTSIDE_SOURCES_DECLARATIONS.values()), model_text[:160]
+    assert not any(text in model_text for text in OUTSIDE_SOURCES_FOOTERS.values()), model_text[-160:]
     [finished] = [frame for frame in frames if frame["type"] == "generation_finished"]
     assert finished.get("answer_outcome") == "outside_sources", finished
     assert finished["text"] == reply
-    assert reply.startswith(declaration + "\n\n")
+    assert reply.endswith(footer)
     # Citation/literal validation may withhold all speculative model deltas.
     if model_text:
-        assert reply == declaration + "\n\n" + model_text
+        assert reply == apply_outside_sources_declaration(model_text, language="en")
     # Fold the frames like the client reducer: the preview converges on the
     # delivered text, and the one non-append step is that final replacement.
     preview, previews = "", []

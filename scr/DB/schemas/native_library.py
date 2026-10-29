@@ -85,6 +85,14 @@ IMAGE_EDUCATIONAL_DECLARATIONS: Mapping[str, str] = MappingProxyType({
     "en": "This is an educational interpretation of the image using general medical knowledge, not a quotation from the selected material.",
 })
 OUTSIDE_SOURCES_SEPARATOR = "\n\n"
+# The footer that closes an outside_sources answer since the restored RAG
+# behaviour (3c2b076): ``<answer>`` + separator + footer, in the question's
+# language.  Declared once here so the renderer (``retrieval_context``), the
+# strip and the check below, and the tests read one value.
+OUTSIDE_SOURCES_FOOTERS: Mapping[str, str] = MappingProxyType({
+    "ar": "المصادر: لا توجد",
+    "en": "Sources: None",
+})
 # Invisible format characters a copied declaration may carry in front of it:
 # zero-width space, non-joiner and joiner, word joiner and the BOM.  None is
 # whitespace to ``str.strip``, so each would hide a leading copy.
@@ -113,7 +121,7 @@ def strip_outside_sources_declarations(text: str) -> str:
     if not isinstance(text, str):
         raise ValueError("outside-sources answer text is invalid")
     remainder = text
-    for footer in ("المصادر: لا توجد", "Sources: None"):
+    for footer in OUTSIDE_SOURCES_FOOTERS.values():
         while remainder.rstrip().endswith("\n\n" + footer):
             remainder = remainder.rstrip()[:-len("\n\n" + footer)]
     while True:
@@ -136,7 +144,7 @@ def outside_sources_declared(content: str) -> bool:
     if not isinstance(content, str):
         return False
     stripped = strip_outside_sources_declarations(content)
-    if stripped != content and any(content.endswith("\n\n" + footer) for footer in ("المصادر: لا توجد", "Sources: None")):
+    if stripped != content and any(content.endswith("\n\n" + footer) for footer in OUTSIDE_SOURCES_FOOTERS.values()):
         return bool(stripped.strip()) and strip_cited_sources_block(stripped) == stripped
     for declaration in (*OUTSIDE_SOURCES_DECLARATIONS.values(), *IMAGE_EDUCATIONAL_DECLARATIONS.values()):
         prefix = declaration + OUTSIDE_SOURCES_SEPARATOR

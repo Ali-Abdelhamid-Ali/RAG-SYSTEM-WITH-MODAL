@@ -920,10 +920,19 @@ class FakeRavenBridge:
         }})
 
     def _m_native_reader_library_identity(self, payload):
+        # The bridge's ``lms-access-v1`` contract (since ``6ff4e8e``): a request
+        # without the exact version is refused, and every body echoes it
+        # (``raven_chat_bridge.native_reader.library_identity`` and
+        # ``lms_access.require_access_contract`` at ``9120b96``).
+        from scr.shared.lms_access import LMS_ACCESS_CONTRACT
+
+        if payload.get("lms_access_contract") != LMS_ACCESS_CONTRACT:
+            return json_response(403, {"exc_type": "PermissionError"})
         user = self.users.get(payload.get("owner_user_id"))
         if user is None:
             return json_response(403, {"exc_type": "PermissionError"})
         return json_response(200, {"message": {
+            "lms_access_contract": LMS_ACCESS_CONTRACT,
             "owner_user_id": user.user_id,
             "enabled": user.enabled,
             "roles": list(user.roles),
@@ -933,6 +942,12 @@ class FakeRavenBridge:
         }})
 
     def _m_events_deliver_job_result(self, payload):
+        # ``events.deliver_job_result`` refused a delivery without the
+        # ``lms-access-v1`` contract (``require_delivery_access`` at ``9120b96``).
+        from scr.shared.lms_access import LMS_ACCESS_CONTRACT
+
+        if payload.get("lms_access_contract") != LMS_ACCESS_CONTRACT:
+            return json_response(403, {"exc_type": "PermissionError"})
         channel = self._owned_channel(payload)
         question = self.message(payload.get("channel_id"), payload.get("question_message_id")) if channel else None
         if channel is None or question is None:

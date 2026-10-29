@@ -27,7 +27,13 @@ from uuid import UUID, uuid4
 import httpx
 
 from scr.shared.service_auth import ServicePurpose
-from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
+from scr.DB.schemas.native_library import (
+    CITED_SOURCES_HEADER,
+    CITED_SOURCES_SEPARATOR,
+    OUTSIDE_SOURCES_FOOTERS,
+    OUTSIDE_SOURCES_SEPARATOR,
+    outside_sources_declared,
+)
 
 from . import _fakes
 from . import _harness as h
@@ -790,13 +796,19 @@ def job_status(ctx: JourneyContext) -> None:
     assert status["updated_at"].endswith("Z")
     terminal = status["terminal"]
     assert terminal is not None and terminal["outcome"] in {"model", "outside_sources"}
-    # M5.3: the declaration is in the delivered text exactly when the outcome
-    # says the answer is not from the selected sources.
     declared = _declared(ctx.ids["reply_text_a"])
-    assert declared == (terminal["outcome"] == "outside_sources"), (terminal, ctx.ids["reply_text_a"][:120])
     if ctx.library:
+        # M5.3: in a library answer the declaration is in the delivered text
+        # exactly when the outcome says it is not from the selected sources.
+        assert declared == (terminal["outcome"] == "outside_sources"), (terminal, ctx.ids["reply_text_a"][-120:])
         # The default script cites the first source sent: a grounded answer.
         assert terminal["outcome"] == "model" and not declared
+    else:
+        # Plain chat has no selected sources, so M5.3's outcome does not apply
+        # (it stays ``model``); since 3c2b076 every uncited reply still closes
+        # with the no-sources footer.
+        assert terminal["outcome"] == "model", terminal
+        assert ctx.ids["reply_text_a"].endswith(outside_sources_footer("en")), ctx.ids["reply_text_a"][-120:]
     # Student B cannot read A's job, even naming A's channel under B's claims.
     other = jobs(ctx, "/v1/raven/jobs/status", status_body(h.STUDENT_B, CHANNEL_A, ctx.ids["q_a"]),
                  owner=h.STUDENT_B, channel=CHANNEL_A)
@@ -853,7 +865,9 @@ def assert_fixture_human_references(reply: str, citations: list[dict]) -> None:
         "My cardiology notes": "Cardiology — cardiology-notes.txt",
         "Heart failure guideline": "Cardiology — Heart failure guideline — Heart failure",
     }
-    opening = "\n\n📚 المصادر:\n"
+    # The server's block since the restored RAG behaviour (3c2b076): no emoji
+    # in the header, one ``• <reference>`` line per displayed citation.
+    opening = CITED_SOURCES_SEPARATOR + CITED_SOURCES_HEADER + "\n"
     body, separator, block = reply.partition(opening)
     assert not _cited_markers(reply), "internal citation label leaked to the student"
     assert bool(separator) is bool(citations)
@@ -861,10 +875,9 @@ def assert_fixture_human_references(reply: str, citations: list[dict]) -> None:
     assert len(lines) == len(citations)
     for line, citation in zip(lines, citations, strict=True):
         expected = names[citation["title"]]
-        # Native renderer chooses icon from source component/format; names and
-        # hierarchy are exact and page absence is independent of that icon.
-        assert line[0] in {"📕", "📝"} and line[1:] == " " + expected, line
-        assert "(" + line + ")" in body, "inline human reference is missing"
+        # Names and hierarchy are exact; a text file has no page.
+        assert line == "• " + expected, line
+        assert "(" + expected + ")" in body, "inline human reference is missing"
         assert citation.get("page_number_zero_based") is None
         assert not citation.get("page_numbers_zero_based")
 
@@ -979,10 +992,16 @@ def reply_relevance(ctx: JourneyContext) -> None:
         assert set(source) & {"title", "text"} == set(), "relevance must stay label-only"
 
 
-def _declared(reply_text: str) -> bool:
-    """Whether a delivered reply opens with the M5.3 outside-sources declaration."""
+def outside_sources_footer(language: str) -> str:
+    """The closing no-sources footer of an outside_sources reply (3c2b076)."""
 
-    return any(reply_text.startswith(text + "\n\n") for text in OUTSIDE_SOURCES_DECLARATIONS.values())
+    return OUTSIDE_SOURCES_SEPARATOR + OUTSIDE_SOURCES_FOOTERS[language]
+
+
+def _declared(reply_text: str) -> bool:
+    """Whether a delivered reply is declared outside the sources (M5.3, by the product's own check)."""
+
+    return outside_sources_declared(reply_text)
 
 
 @step("POST", "/v1/raven/jobs/terminal/reply")
@@ -1008,7 +1027,8 @@ def reply_terminal(ctx: JourneyContext) -> None:
         finally:
             ctx.gateway.script.cite = "first"
         delivered = next(d for d in ctx.bridge.deliveries if d["question_message_id"] == question.message_id)
-        assert delivered["reply"].startswith(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n"), delivered["reply"][:120]
+        assert delivered["reply"].endswith(outside_sources_footer("en")), delivered["reply"][-120:]
+        assert _declared(delivered["reply"]), delivered["reply"][-120:]
         outside = reply_body(h.STUDENT_A, CHANNEL_A, str(delivered["reply_message_id"]))
         terminal = ok(jobs(ctx, "/v1/raven/jobs/terminal/reply", outside, owner=h.STUDENT_A, channel=CHANNEL_A))
         assert terminal["state"] == "available" and terminal["terminal"]["outcome"] == "outside_sources", terminal

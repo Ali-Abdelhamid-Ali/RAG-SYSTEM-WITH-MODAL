@@ -8,8 +8,9 @@ displayed citations are exactly the sources the delivered answer cites, so a
 retrieved source the answer did not cite is kept for audit but never shown
 (M5.8); a model that cites a source it was never sent is refused rather than
 delivered; an answer that displays no citation -- including one to a question
-no excerpt matched, answered once from general knowledge -- opens with the
-fixed outside-sources declaration in the question's language (M5.3, ق-ت);
+no excerpt matched, answered once from general knowledge -- is declared
+outside the sources (M5.3, ق-ت) and, since the restored RAG behaviour
+(3c2b076), closes with the no-sources footer in the question's language;
 and a withdrawn source stops being cited.
 """
 from __future__ import annotations
@@ -23,7 +24,7 @@ from sqlalchemy import text
 from scr.shared.service_auth import ServicePurpose
 
 from scr.integrations.raven_job_contract import FAILURE_NOTICE_GENERAL
-from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
+from scr.DB.schemas.native_library import OUTSIDE_SOURCES_DECLARATIONS, outside_sources_declared
 from . import _fakes
 from . import _harness as h
 from . import _journey as j
@@ -72,7 +73,7 @@ def _is_answer_prompt(request: dict) -> bool:
 
 
 def _declared(reply: str, language: str = "en") -> bool:
-    return reply.startswith(OUTSIDE_SOURCES_DECLARATIONS[language] + "\n\n")
+    return reply.endswith(j.outside_sources_footer(language)) and outside_sources_declared(reply)
 
 
 def test_a_grounded_answer_cites_only_retrieved_authorized_sources(db, start_api):
@@ -81,8 +82,9 @@ def test_a_grounded_answer_cites_only_retrieved_authorized_sources(db, start_api
     assert outcome["status"]["status"] == "delivered", outcome
     assert outcome["status"]["terminal"]["outcome"] == "model"
     delivered = next(d for d in ctx.bridge.deliveries if d["question_message_id"] == message_id)
-    # A cited answer carries no outside-sources declaration (M5.3).
+    # A cited answer carries no outside-sources declaration (M5.3), old or new form.
     assert not any(delivered["reply"].startswith(text) for text in OUTSIDE_SOURCES_DECLARATIONS.values())
+    assert not outside_sources_declared(delivered["reply"])
     sent = _answer_requests(ctx)[-1]
     prompt = json.dumps(sent["messages"], ensure_ascii=False)
     sent_labels = set(_fakes.source_labels(sent["messages"]))
@@ -118,8 +120,16 @@ def test_a_model_citing_a_source_it_was_never_sent_is_refused_not_delivered(db, 
 
 
 @pytest.mark.parametrize("structured", [False, True], ids=["free-text", "structured"])
-def test_no_supporting_evidence_is_deterministic_without_a_model_call(db, start_api, structured):
-    """No matching excerpt yields deterministic clarification, without a paid answer call."""
+def test_no_supporting_evidence_is_answered_once_from_general_knowledge(db, start_api, structured):
+    """A selection with no searchable excerpt is answered once from general knowledge.
+
+    Renamed from ``..._is_deterministic_without_a_model_call``: since the
+    restored RAG behaviour (3c2b076, "an empty text selection is answered from
+    general knowledge"; M5.3 already priced it as one ``answer`` call) the
+    worker sends the v8 general prompt -- no source label -- once, and the
+    answer is ``outside_sources`` with ``fallback_status="no_context"``,
+    closed by the no-sources footer, with no citation shown or recorded.
+    """
 
     ctx = _library(start_api, structured=structured)
     empty = j.ok(j.moderator(ctx, "POST", "/v1/admin/academic-resources/chapters",
@@ -129,13 +139,13 @@ def test_no_supporting_evidence_is_deterministic_without_a_model_call(db, start_
                                private=False)
     assert outcome["status"]["status"] == "delivered", outcome
     assert outcome["status"]["terminal"] == {
-        "outcome": "no_context", "finish_reason": None, "fallback_status": "no_context",
+        "outcome": "outside_sources", "finish_reason": "stop", "fallback_status": "no_context",
     }
     answer_calls = [r for r in ctx.gateway.chat_requests[before:] if _is_answer_prompt(r)]
-    assert answer_calls == [], "no-context must not call the model"
+    assert len(answer_calls) == 1, "no-context is answered by exactly one general-knowledge call"
     assert all(not _fakes.source_labels(r.get("messages") or []) for r in ctx.gateway.chat_requests[before:])
     delivered = next(d for d in ctx.bridge.deliveries if d["question_message_id"] == message_id)
-    assert delivered["reply"] == "I could not find this in the selected sources. Please choose a course, chapter, or relevant source."
+    assert _declared(delivered["reply"]), delivered["reply"][-160:]
     assert "[S" not in delivered["reply"]
     by_question, by_reply, relevance = _displayed(ctx, message_id)
     assert by_question["citations"] == [] and by_reply["citations"] == [] and relevance["sources"] == []
@@ -391,5 +401,5 @@ def test_an_arabic_question_outside_the_sources_is_declared_in_arabic(db, start_
     assert outcome["status"]["terminal"]["outcome"] == "outside_sources"
     delivered = next(d for d in ctx.bridge.deliveries if d["question_message_id"] == message_id)
     assert _declared(delivered["reply"], "ar"), delivered["reply"][:160]
-    assert not delivered["reply"].startswith(OUTSIDE_SOURCES_DECLARATIONS["en"])
+    assert not delivered["reply"].endswith(j.outside_sources_footer("en"))
 

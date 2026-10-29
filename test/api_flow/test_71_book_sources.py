@@ -5,7 +5,7 @@ api-flow-marker: m13-t20-book-sources-v1
 A student lists the books of their courses with ``/كتب``, picks several with
 ``/كتب 1 3``, and a later question searches those books only.  Under every
 library answer that cites a source, the server -- never the model -- appends
-«📚 المصادر» with one line per *displayed* cited label (M5.8), naming the book
+«المصادر» (no emoji since 3c2b076) with one line per *displayed* cited label (M5.8), naming the book
 and its 1-based pages from the stored metadata.  An answer outside the
 sources has no such line, and the line never returns to a later prompt.  The
 model gateway and Raven are the in-process fakes (no network, no paid call).
@@ -17,7 +17,7 @@ import re
 
 from sqlalchemy import text
 
-from scr.DB.schemas.native_library import CITED_SOURCES_HEADER, OUTSIDE_SOURCES_DECLARATIONS
+from scr.DB.schemas.native_library import CITED_SOURCES_HEADER, outside_sources_declared
 from scr.integrations import assistant_commands as commands
 
 from . import _harness as h
@@ -241,7 +241,8 @@ def test_an_uncited_answer_has_no_source_line(db, start_api) -> None:
     ctx.gateway.script = ChatScript(cite="none")
     asked = _send(ctx, "What is the history of cardiology?")
     reply = asked["reply"]
-    assert reply.startswith(OUTSIDE_SOURCES_DECLARATIONS["en"])
+    # Declared outside the sources by the closing no-sources footer (3c2b076).
+    assert reply.endswith(j.outside_sources_footer("en")) and outside_sources_declared(reply), reply[-160:]
     assert CITED_SOURCES_HEADER not in reply and _block(reply) == []
     with ctx.api.app.state.raven_chat_session_factory() as session:
         stored = session.execute(text(

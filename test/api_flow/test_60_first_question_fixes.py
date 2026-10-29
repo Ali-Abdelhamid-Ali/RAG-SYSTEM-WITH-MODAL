@@ -30,6 +30,7 @@ from scr.integrations.raven_job_contract import (
     FAILURE_NOTICE_TEXTS,
 )
 from scr.model_cost_ledger import LEDGER_PATH_ENV, ledger_state
+from scr.shared.lms_access import LMS_ACCESS_CONTRACT
 from uuid import uuid4
 
 from . import _harness as h
@@ -143,8 +144,12 @@ def test_a_failed_library_job_delivers_the_closed_arabic_notice_and_never_feeds_
     assert [d["reply"] for d in notices] == [FAILURE_NOTICE_LIBRARY]
     notice = notices[0]
     # Same signed callback and wire shape as an answer; nothing internal.
+    # ``lms_access_contract``/``lms_source_lessons`` joined the callback with
+    # the native lesson authorization (6ff4e8e); a notice cites no lesson.
     assert set(notice) == {"job_id", "owner_user_id", "channel_id", "question_message_id", "source_revision",
-                           "reply_message_id", "question_digest", "reply"}
+                           "reply_message_id", "question_digest", "reply",
+                           "lms_access_contract", "lms_source_lessons"}
+    assert notice["lms_access_contract"] == LMS_ACCESS_CONTRACT and notice["lms_source_lessons"] == []
     assert "library_context" not in notice["reply"] and "diuretics" not in notice["reply"]
     with api.app.state.raven_chat_session_factory() as session:
         state, failure, reply = session.execute(text(
