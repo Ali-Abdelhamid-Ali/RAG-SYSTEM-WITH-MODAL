@@ -168,34 +168,15 @@ def test_validate_raven_identifier_is_the_native_reference_rule_bounded_in_chara
 
 
 def _answer_outcome_mirrors() -> dict[str, frozenset[str]]:
-    """Every copy of the answer-outcome vocabulary outside ``scr/DB/validation.py``.
-
-    The bridge is a separate Frappe app that imports ``frappe`` at package
-    level, so its set is read from the source with ``ast`` rather than
-    imported.
-    """
-    import ast
-    from pathlib import Path
+    """Every copy of the answer-outcome vocabulary outside ``scr/DB/validation.py``."""
     from typing import get_args
 
     import scr.trace_redaction as trace_redaction
     import tools.student_simulation.reports as simulation_reports
     from tools.student_simulation.questions import Outcome
 
-    relay = Path(__file__).resolve().parents[3] / (
-        "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_relay.py"
-    )
-    relay_values: frozenset[str] | None = None
-    for node in ast.parse(relay.read_text(encoding="utf-8")).body:
-        if (
-            isinstance(node, ast.Assign)
-            and [getattr(target, "id", None) for target in node.targets] == ["_ANSWER_OUTCOMES"]
-        ):
-            relay_values = frozenset(ast.literal_eval(node.value.args[0]))
-    assert relay_values is not None, "the bridge relay no longer declares _ANSWER_OUTCOMES"
     return {
         "scr/trace_redaction.py": frozenset(trace_redaction._ANSWER_OUTCOMES),
-        "bridge stream_relay.py": relay_values,
         "tools/student_simulation Outcome": frozenset(get_args(Outcome)),
         "tools/student_simulation reports": frozenset(simulation_reports.OUTCOME_VALUES),
     }
@@ -223,12 +204,11 @@ def test_answer_outcome_vocabulary_is_declared_once_and_every_mirror_matches() -
 
 
 # The only files allowed to spell the outcome vocabulary out as a literal: the
-# declaration itself and the three mirrors compared above.  Everything else
+# declaration itself and the two mirrors compared above.  Everything else
 # imports a declared set, so a fifth outcome cannot be silently miscounted.
 _OUTCOME_LITERAL_OWNERS = frozenset({
     "scr/DB/validation.py",
     "scr/trace_redaction.py",
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_relay.py",
     "tools/student_simulation/questions.py",
 })
 
@@ -257,7 +237,7 @@ def test_no_module_types_its_own_copy_of_the_answer_outcomes() -> None:
 
     root = Path(__file__).resolve().parents[3]
     files = []
-    for base in ("scr", "tools", "infrastructure/frappe_raven_chat_bridge"):
+    for base in ("scr", "tools"):
         for path in sorted((root / base).rglob("*.py")):
             relative = path.relative_to(root).as_posix()
             if relative not in _OUTCOME_LITERAL_OWNERS:

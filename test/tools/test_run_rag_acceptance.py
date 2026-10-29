@@ -29,7 +29,7 @@ def test_script_path_invocation_imports_the_project_package_without_pythonpath()
 
 
 def test_reviewed_local_manifest_is_gpu_free_and_uses_the_fixed_runner_stages() -> None:
-    value = json.loads((ROOT / "docs/implementation/local-rag-acceptance.manifest.json").read_text())
+    value = json.loads((ROOT / "tools/run_rag_acceptance.manifest.json").read_text())
     manifest = validate_manifest(value)
     assert tuple(stage["name"] for stage in manifest["stages"]) == STAGES
     assert all(not stage["calls_paid_service"] and not stage["mutates_data"] for stage in manifest["stages"])
@@ -84,7 +84,7 @@ def test_the_acceptance_job_runs_the_fixed_runner_through_make_acceptance() -> N
     command = _make_dry_run("acceptance", {"PY": env["PY"], "ACCEPTANCE_OUT": env["ACCEPTANCE_OUT"]})
     assert command == [
         "python", "tools/run_rag_acceptance.py", "--execute",
-        "--manifest", "docs/implementation/local-rag-acceptance.manifest.json",
+        "--manifest", "tools/run_rag_acceptance.manifest.json",
         "--output", ".cache/ci-rag-acceptance",
     ]
 

@@ -18,7 +18,6 @@ from typing import Any, Iterable
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DB_ROOT = PROJECT_ROOT / "scr" / "DB"
 MIGRATIONS_ROOT = PROJECT_ROOT / "alembic" / "versions"
-BRIDGE_ROOT = PROJECT_ROOT / "infrastructure" / "frappe_raven_chat_bridge"
 ARTIFACT_ROOT = PROJECT_ROOT / "infrastructure"
 
 CLASSIFICATION_BY_PREFIX = {
@@ -185,7 +184,6 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/stores/library/source_spans.py": "library_provenance",
     "scr/stores/library/storage.py": "library_core",
     "scr/stores/library/worker.py": "library_ingestion",
-    "infrastructure/frappe_raven_chat_bridge/": "raven_bridge",
     "tools/": "operational_tooling",
 }
 # These are path-level runtime exclusions. Shared files remain inventoried;
@@ -466,12 +464,6 @@ AUTHORED_BEHAVIOR_TESTS = {
     "scr/main.py:_close_lifespan_resources": "test/scr/test_main.py::test_lifespan_cleanup_attempts_every_resource_after_one_close_failure",
     "scr/stores/documents/token_count.py:count_tokens": "test/scr/stores/documents/test_token_count.py::test_count_tokens_uses_the_deterministic_unicode_regex_contract",
     "scr/integrations/streaming/websocket_api.py:raven_stream": "test/scr/integrations/streaming/test_websocket_api.py",
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:deliver_job_result": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py",
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/overrides.py:BridgeRavenMessage.handle_ai_message": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_overrides.py",
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/native_reader.py": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py",
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_relay.py:RavenStreamRelay": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_relay.py",
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_adapter.py:NativeBinding": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_adapter.py",
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/service_auth.py:signed_headers": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_service_auth.py",
     "tools/verify_chat_schema_postflight.py:_matches_owner_trigger": "test/tools/test_verify_chat_schema_postflight.py::test_owner_trigger_matcher_requires_every_ownership_guard",
     "tools/verify_chat_schema_postflight.py:main": (
         "test/tools/test_verify_chat_schema_postflight.py::test_current_legacy_postflight_rejects_the_native_head_and_disposes_engine",
@@ -607,52 +599,11 @@ AUTHORED_BEHAVIOR_TESTS.update({
         "test/scr/integrations/streaming/test_websocket_api.py::test_initial_resume_replay_finishes_before_the_pump_observes_its_cursor",
         "test/scr/integrations/streaming/test_websocket_api.py::test_stream_store_decode_failure_closes_the_relay_without_leaking_its_pump",
     ),
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:deliver_job_result": (
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_unsigned_callback_with_missing_form_fields_reaches_safe_validation",
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_callback_stale_revision_or_digest_is_denied_before_any_reply_write",
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_callback_wrong_thread_owner_or_bot_is_denied_before_any_reply_write",
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_callback_rejects_an_unexpected_deterministic_reply_id_before_source_or_reply_work",
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_callback_success_returns_the_confirmed_receipt_and_emits_only_safe_timing_metadata",
-    ),
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:_require_callback_request": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_callback_authentication_uses_only_the_service_request_verifier",
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:_locked_current_callback_source": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_locked_callback_source_requires_the_current_revision_and_exact_question_digest",
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:_send_once_as_student_bot": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_deterministic_reply_duplicate_accepts_exact_normalized_text_and_rejects_changed_data",
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:_assert_same_reply": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_deterministic_reply_duplicate_accepts_exact_normalized_text_and_rejects_changed_data",
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:_enqueue_handoff": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_enqueue_handoff_defers_the_current_revision_until_after_the_raven_transaction",
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:call_chat_service": (
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_handoff_acceptance_marks_only_the_matching_revision_after_a_deterministic_202_receipt",
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_handoff_failures_are_retryable_without_accepting_or_delivering",
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_stale_handoff_worker_cannot_overwrite_a_newer_source_revision",
-    ),
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:_session_owner_for_thread": (
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_foreign_thread_metadata_actions_never_call_the_canonical_api",
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_owner_derived_feedback_uses_canonical_locator_and_metadata_scope",
-    ),
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:_canonical_chat_json": (
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_owner_derived_feedback_uses_canonical_locator_and_metadata_scope",
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_history_uses_an_owner_derived_canonical_cursor_request_and_rejects_an_excessive_limit",
-    ),
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:get_chat_history": (
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_foreign_thread_metadata_actions_never_call_the_canonical_api",
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_history_uses_an_owner_derived_canonical_cursor_request_and_rejects_an_excessive_limit",
-    ),
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:set_message_feedback": (
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_foreign_thread_metadata_actions_never_call_the_canonical_api",
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_owner_derived_feedback_uses_canonical_locator_and_metadata_scope",
-    ),
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:record_chat_event": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_foreign_thread_metadata_actions_never_call_the_canonical_api",
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:approve_memory_fact": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_foreign_thread_metadata_actions_never_call_the_canonical_api",
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:handoff_status": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_foreign_thread_metadata_actions_never_call_the_canonical_api",
 })
 
 # Replace former file-presence shorthand with the exact asserted callable
 # where a narrow test exists.  Broader classes deliberately remain pending.
 for _file_only_mapping in (
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/native_reader.py",
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/overrides.py:BridgeRavenMessage.handle_ai_message",
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/service_auth.py:signed_headers",
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_adapter.py:NativeBinding",
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_relay.py:RavenStreamRelay",
     "scr/integrations/chat_api.py:install_chat_api_routes",
     "scr/integrations/chat_resources.py:NativeChatResourceService",
     "scr/integrations/raven_native_history.py:NativeRavenReadFacade",
@@ -663,14 +614,6 @@ for _file_only_mapping in (
     AUTHORED_BEHAVIOR_TESTS.pop(_file_only_mapping, None)
 
 AUTHORED_BEHAVIOR_TESTS.update({
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/native_reader.py:_payload": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_native_reader_payload_preserves_verified_source_revision",
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/overrides.py:BridgeRavenMessage.handle_ai_message": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_overrides.py::test_initial_direct_message_handoff_uses_first_source_revision",
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/service_auth.py:signed_headers": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_service_auth.py::test_signed_outbound_uses_exact_unicode_bytes_and_hides_replay_url",
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_adapter.py:_session_student": (
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_adapter.py::test_relay_registration_requires_a_current_enabled_student",
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_adapter.py::test_relay_registration_rejects_logged_out_disabled_or_role_revoked_session",
-    ),
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_relay.py:RavenStreamRelay._connection_headers": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_relay.py::test_relay_uses_fresh_header_provider_and_limits_authorization_ttl",
     "scr/integrations/chat_api.py:install_chat_api_routes": (
         "test/scr/integrations/test_chat_api.py::test_signed_canonical_header_route_uses_metadata_scope_and_never_uses_a_cookie",
         "test/scr/integrations/test_chat_api.py::test_signed_title_and_history_route_composition_preserves_page_cursor",
@@ -725,46 +668,6 @@ AUTHORED_BEHAVIOR_TESTS.update({
 # read of the university's schema, plus the owner-only signature variant it
 # needs and the hook that produces a retirement confirmation.
 AUTHORED_BEHAVIOR_TESTS.update({
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/native_reader.py:library_identity": (
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_dotted_path_is_exactly_what_the_client_pins_at_startup",
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_authenticates_owner_only_and_never_claims_a_channel",
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_response_matches_the_client_contract_and_echoes_the_owner",
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_denies_an_unknown_or_disabled_user_with_no_partial_body",
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_refuses_a_list_that_exceeds_the_bound_the_client_declares",
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_keeps_every_identity_out_of_logs_metrics_and_errors",
-    ),
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/native_reader.py:_bounded_values": (
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_refuses_a_list_that_exceeds_the_bound_the_client_declares",
-    ),
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/native_reader.py:_submitted_enrollment": (
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_returns_a_whole_body_when_the_bench_has_no_enrolment",
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_refuses_an_ambiguous_student_record_rather_than_picking_one",
-    ),
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/native_reader.py:_identity": (
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_echo_rejects_a_whitespace_variant_instead_of_normalizing_it",
-    ),
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/native_reader.py:_user_is_enabled": (
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_denies_an_unknown_or_disabled_user_with_no_partial_body",
-    ),
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/service_auth.py:verify_frappe_request": (
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_service_auth.py::test_owner_only_verification_requires_the_owner_claim_and_refuses_a_channel_claim",
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_service_auth.py::test_channel_requiring_verification_is_unchanged_for_the_six_reader_methods",
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_service_auth.py::test_owner_only_signature_still_covers_the_body_digest_and_the_request_target",
-    ),
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/identity_retirement.py:confirm_user_retirement": (
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_identity_retirement.py::test_user_deletion_queues_exactly_one_confirmation_and_only_after_the_commit",
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_identity_retirement.py::test_user_deletion_is_off_without_explicit_configuration_and_can_never_raise",
-    ),
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/identity_retirement.py:post_retirement_confirmation": (
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_identity_retirement.py::test_retirement_confirmation_posts_an_admin_signed_retired_state_only",
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_identity_retirement.py::test_retirement_confirmation_fails_closed_without_an_admin_keyring",
-    ),
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/identity_retirement.py:confirmation_reference": (
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_identity_retirement.py::test_confirmation_reference_satisfies_the_api_contract_and_is_not_derived_from_the_identity",
-    ),
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/identity_retirement.py:retirement_confirmation_enabled": (
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_identity_retirement.py::test_user_deletion_is_off_without_explicit_configuration_and_can_never_raise",
-    ),
 })
 
 # The live library HTTP surface, classified on 2026-10-06 (see the
@@ -1686,18 +1589,6 @@ AUTHORED_BEHAVIOR_TESTS.update({
         "test/scr/integrations/test_raven_metadata_service.py::test_metadata_publishes_outside_sources_as_is",
         "test/scr/integrations/test_raven_metadata_service.py::test_metadata_withholds_a_broken_outside_sources_terminal",
     ),
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_relay.py:raven_ui_terminal": (
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_relay.py::test_relay_accepts_outside_sources_and_projects_it_for_the_frozen_ui",
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_relay.py::test_relay_projection_leaves_every_earlier_outcome_unchanged",
-    ),
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_relay.py:_terminal_answer_metadata": (
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_relay.py::test_relay_refuses_a_broken_outside_sources_event",
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_relay.py::test_clarification_terminal_metadata_roundtrip_and_mismatch",
-    ),
-    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:_safe_terminal_answer_metadata": (
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_outside_sources_terminal_is_projected_for_the_frozen_ui",
-        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_a_broken_outside_sources_terminal_is_dropped",
-    ),
 })
 
 # M8.1 (2026-10-12): LangSmith full-text tracing, the owner's opt-in.
@@ -1882,9 +1773,6 @@ AUTHORED_BEHAVIOR_TESTS.update({
 # declaring an AST class/function. Keep that evidence separate from symbol
 # mappings instead of inventing a fake callable name.
 AUTHORED_MODULE_TESTS = {
-    "infrastructure/frappe_raven_chat_bridge/setup.py": (
-        "test/infrastructure/frappe_raven_chat_bridge/test_setup.py::test_bridge_package_metadata_declares_only_runtime_dependencies",
-    ),
     # M13 T14: the operator tool is tested end to end through its command
     # line in one file (the plan's ``test/tools/test_lms_sync.py``), not per module.
     "tools/lms_sync/__main__.py": (
@@ -1938,15 +1826,6 @@ AUTHORED_MODULE_TESTS = {
         "test/tools/production/test_owned_lifecycle.py::test_plan_output_private_even_umask022",
     ),
 }
-
-# P1's one-to-one mirror tests directly call the scoped TLS helper. The
-# packaging checks in that file are separate evidence, not a second behavior
-# claim for this symbol.
-AUTHORED_BEHAVIOR_TESTS["infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/transport_tls.py:bridge_tls_verify"] = (
-    "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_transport_tls.py::test_default_and_none_verify",
-    "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_transport_tls.py::test_invalid_config_is_safe_and_closed",
-    "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_transport_tls.py::test_spaces_apostrophe_valid_bundle",
-)
 
 # The synthetic provisioning fixture runs the real main path with only root
 # identity/chown mocked. These tests inspect its actual certificate, ACL and
@@ -2235,7 +2114,6 @@ def _migration_chain() -> list[dict[str, str | None]]:
 
 def _source_paths() -> list[Path]:
     paths = list((PROJECT_ROOT / "scr").rglob("*.py"))
-    paths += list(BRIDGE_ROOT.rglob("*.py"))
     paths += list((PROJECT_ROOT / "tools").rglob("*.py")) if (PROJECT_ROOT / "tools").exists() else []
     return sorted(
         path for path in paths
@@ -2857,7 +2735,6 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/stores/rerankers/": LEGACY_MODULE,
 
     # --- outside the monolith -------------------------------------------
-    "infrastructure/frappe_raven_chat_bridge/": "bridge",
     "tools/": "tooling",
 }
 

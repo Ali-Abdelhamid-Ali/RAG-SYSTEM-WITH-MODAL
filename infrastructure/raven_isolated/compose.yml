@@ -68,12 +68,6 @@ services:
       # reviewed pin it declares.
       - ../../.cache/raven-source:/workspace/raven-source:ro
       - ./bootstrap.sh:/workspace/bootstrap.sh:ro
-      - ../../bridge:/workspace/raven-chat-bridge:ro
-      - ../../scr/shared:/workspace/raven-service-auth:ro
-      - ./.api.runtime.env:/workspace/api.runtime.env:ro
-      - ../raven_frontend/apply_raven_bridge_patch.sh:/workspace/apply_raven_bridge_patch.sh:ro
-      - ../raven_frontend/refresh_raven_patch_tree.sh:/workspace/refresh_raven_patch_tree.sh:ro
-      - ../raven_frontend/patches:/workspace/patches:ro
     ports:
       - "127.0.0.1:18080:8000"
       - "127.0.0.1:19000:9000"
@@ -89,7 +83,6 @@ services:
           # The callback/read client can use this site-routed transport name.
           # It resolves to this synthetic bench only inside the isolated network.
           - raven.localhost
-          - raven-bridge
 
 volumes:
   raven-isolated-mariadb:

@@ -6,7 +6,7 @@ name: Release
 # artifact. There is NO push to any registry and NO deployment of any kind:
 # deploying to the university is prohibited (CLAUDE.md §1.2), and
 # infrastructure/k8s is prepared, never applied. Adding a registry push is a
-# separate, reviewed decision (docs/process/branch-protection.md, section 6,
+# separate, reviewed decision (.github/branch-protection.md, section 6,
 # "Registry push"), and `make check-workflows` (run by the `boundaries` PR
 # check) fails while any workflow logs in to a registry, pushes or deploys.
 #

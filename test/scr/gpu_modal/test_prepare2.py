@@ -456,11 +456,10 @@ def test_a_deploy_env_without_the_approved_scale_down_window_is_refused(monkeypa
 
 
 def test_the_cost_rate_is_the_sourced_one() -> None:
-    doc = (REPOSITORY / "docs" / "modal-warm-floor-tradeoff.md").read_text(encoding="utf-8")
-    plan_doc = (REPOSITORY / "docs" / "implementation" / "unified-rag-plan.md").read_text(encoding="utf-8")
+    # The docs that once sourced these public Modal prices were removed on
+    # 2026-10-29; the rates are pinned here instead (modal.com/pricing, 2026-10-04).
     source = (GPU_MODAL / "prepare2.py").read_text(encoding="utf-8")
-    assert "$0.000222/second" in doc and "L4_USD_PER_SECOND = 0.000222" in source
-    assert "CPU $0.0000131/core/second and RAM $0.00000222/GiB/second" in plan_doc
+    assert "L4_USD_PER_SECOND = 0.000222" in source
     assert "CPU_USD_PER_CORE_SECOND = 0.0000131" in source and "RAM_USD_PER_GIB_SECOND = 0.00000222" in source
 
 

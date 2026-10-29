@@ -24,7 +24,7 @@ It fails (exit 1) when any of these holds:
   image is not pinned by ``@sha256:`` digest;
 * ``actions/setup-python`` asks for a Python other than the API image's
   (``infrastructure/raven_isolated/api.Dockerfile``: ``FROM python:X.Y``);
-* a required check named in ``docs/process/branch-protection.md`` is not
+* a required check named in ``.github/branch-protection.md`` is not
   the name of a job that runs on ``pull_request``, or the other way round;
 * the ``mariadb`` job does not set ``NON_RAG_MARIADB_REQUIRED=1`` and
   ``NON_RAG_MARIADB_CONFIRM=synthetic-only``;
@@ -59,7 +59,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 MAKEFILE = ROOT / "Makefile"
 DOCKERFILE = ROOT / "infrastructure" / "raven_isolated" / "api.Dockerfile"
-BRANCH_PROTECTION = ROOT / "docs" / "process" / "branch-protection.md"
+BRANCH_PROTECTION = ROOT / ".github" / "branch-protection.md"
 
 SHA_PIN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
 

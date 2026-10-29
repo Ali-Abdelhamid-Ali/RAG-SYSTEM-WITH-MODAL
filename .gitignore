@@ -246,50 +246,11 @@ CONTRIBUTING.md
 for test.txt
 
 # --- docs/ ---------------------------------------------------------------
-# docs/ holds local working notes and stays ignored as a whole, EXCEPT the
-# files that a test, a workflow, the Makefile or
-# .github/scripts/check_workflows.py reads by path: without them a clean clone
-# fails `make check-workflows`, `make acceptance`,
-# test/tools/test_run_rag_acceptance.py and test/scr/gpu_modal/test_prepare2.py
-# (plan item M3.2). Git cannot re-include a file whose parent directory is
-# excluded, so each parent directory is re-included and its other entries are
-# excluded again. Machine inputs and explicitly published integration contracts
-# are separately pinned by test/boundaries/test_tracked_inputs.py; no other
-# local notes are re-included.
-/docs/*
-!/docs/modal-warm-floor-tradeoff.md
-!/docs/implementation/
-/docs/implementation/*
-!/docs/implementation/local-rag-acceptance.manifest.json
-!/docs/implementation/unified-rag-plan.md
-!/docs/process/
-/docs/process/*
-!/docs/process/branch-protection.md
-
-# Explicitly published integration contracts; other integration notes stay local.
-!/docs/integration/
-/docs/integration/*
-!/docs/integration/BACKEND_FASTAPI_CONTRACTS_20261016.ar.md
-!/docs/integration/NATIVE_DEPLOYMENT_PREREQUISITES_20261016.ar.md
-!/docs/integration/STUDENT_FEEDBACK_LANGSMITH_DELIVERY_20261016.ar.md
-!/docs/integration/RC2_IMAGE_POLICY.ar.md
-!/docs/integration/RC2_PRESS_EXECUTION.ar.md
-!/docs/releases/
-/docs/releases/*
-!/docs/releases/mvp-0.0.2/
-/docs/releases/mvp-0.0.2/*
-!/docs/releases/mvp-0.0.2/REPORT.ar.md
-!/docs/releases/mvp-0.0.2/ENDPOINT-ACCEPTANCE.json
-!/docs/releases/mvp-0.0.2/DEPLOYMENT-GATE.ar.md
-!/docs/releases/mvp-0.0.2/NATIVE-SOURCE-PINS.json
-!/docs/releases/mvp-0.0.2/DEPLOYMENT-PREFLIGHT-20261020.json
-!/docs/releases/mvp-0.0.2/DEPLOYMENT-REFRESH-20261020.ar.md
-!/docs/releases/mvp-0.0.2/MANAGED-PREPARSER.ar.md
-
-# Personal medical image (patient name and ID visible). Not source; whether
-# it is ever committed is the owner's decision, so it stays out by default,
-# and stays out even if docs/attachments/ is ever re-included above.
-/docs/attachments/whatsapp-image-2026-09-21-15-10-21.jpeg
+# docs/ holds local working notes only and is ignored as a whole. Nothing the
+# code, a test or a workflow reads lives there (since 2026-10-29: the required
+# checks list is .github/branch-protection.md and the acceptance manifest is
+# tools/run_rag_acceptance.manifest.json).
+/docs/
 
 # --- infrastructure/production/ (M13 T21) ---------------------------------
 # The operator's real production values.  Only the *.example files beside

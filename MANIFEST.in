@@ -1,7 +1,0 @@
-include vendor/raven_service_auth-0.1.2-py3-none-any.whl
-recursive-include bridge/raven_chat_bridge *.txt *.json *.js
-include bridge/raven_chat_bridge/public/js/library_panel.css
-include BRIDGE_SOURCE_PROVENANCE.json
-include bridge/THIRD_PARTY_NOTICES.md
-recursive-include bridge/tests *.py *.cjs *.fixture *.json *.txt
-include bridge/tests/fixtures/native_feedback_sources/ATTRIBUTION.ar.md

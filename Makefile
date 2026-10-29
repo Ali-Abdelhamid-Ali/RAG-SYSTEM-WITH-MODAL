@@ -1,7 +1,7 @@
 # The single entry point for every check, local and CI.
 #
 # A developer runs `make <target>`. CI runs the SAME targets (see
-# .github/workflows/*.yml and docs/process/branch-protection.md). There is
+# .github/workflows/*.yml and .github/branch-protection.md). There is
 # deliberately no second invocation path, because a check that CI runs
 # differently from the developer is a check nobody trusts.
 #
@@ -28,7 +28,7 @@ COV_DIR ?= .cache/coverage
 # Where the acceptance runner writes its receipt. The runner refuses an
 # existing directory, so a local run gets a fresh timestamped one.
 ACCEPTANCE_OUT ?= .cache/rag-acceptance-$(shell date -u +%Y%m%dT%H%M%SZ)
-ACCEPTANCE_MANIFEST ?= docs/implementation/local-rag-acceptance.manifest.json
+ACCEPTANCE_MANIFEST ?= tools/run_rag_acceptance.manifest.json
 # The API image CI builds; the release workflow overrides the tag.
 IMAGE ?= rag-api:local
 GITLEAKS ?= gitleaks
@@ -93,7 +93,7 @@ test:
 # The caller supplies NON_RAG_MARIADB_CONFIG and NON_RAG_MARIADB_CONFIRM
 # (`eval "$$(python tools/dev/provision_non_rag_mariadb.py env)"`).
 # Coverage is REPORT ONLY: no --cov-fail-under until a floor is agreed
-# (docs/process/branch-protection.md, "Coverage gate").
+# (.github/branch-protection.md, "Coverage gate").
 test-mariadb:
 	@mkdir -p $(COV_DIR)
 	@NON_RAG_MARIADB_REQUIRED=1 COVERAGE_FILE=$(COV_DIR)/.coverage $(PY) -m pytest -q \

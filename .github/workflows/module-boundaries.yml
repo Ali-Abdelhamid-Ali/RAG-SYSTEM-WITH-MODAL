@@ -1,6 +1,6 @@
 name: Module boundaries
 
-# Required check: `boundaries` (docs/process/branch-protection.md).
+# Required check: `boundaries` (.github/branch-protection.md).
 #
 # Three things can fail here: the boundary ratchet in test/boundaries
 # (`make lint-ratchet`: the recorded violation count may never increase, per

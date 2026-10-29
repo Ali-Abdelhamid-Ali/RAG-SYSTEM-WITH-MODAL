@@ -1,12 +1,12 @@
 name: RAG local acceptance
 
 # Required checks: `acceptance` and `api-image`
-# (docs/process/branch-protection.md).
+# (.github/branch-protection.md).
 #
 # `acceptance` runs the WHOLE suite without MariaDB (the MariaDB-marked tests
 # skip, and the census banner says so) through the reviewed offline runner,
 # tools/run_rag_acceptance.py, whose manifest
-# (docs/implementation/local-rag-acceptance.manifest.json) runs only the
+# (tools/run_rag_acceptance.manifest.json) runs only the
 # `contracts` stage (`python -m pytest -q`). Every GPU, paid, Raven and quality
 # stage is `run: false`, and the runner strips every RAVEN_EVALUATION_* setting
 # from an unpaid stage, so no paid model call is possible here.

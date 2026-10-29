@@ -1,6 +1,6 @@
 name: PR title
 
-# Required check: `pr-title` (docs/process/branch-protection.md).
+# Required check: `pr-title` (.github/branch-protection.md).
 #
 # Squash merge makes the PR title the commit subject on main/dev, so the title
 # is checked, not each branch commit. Two rules (CONTRIBUTING.md):

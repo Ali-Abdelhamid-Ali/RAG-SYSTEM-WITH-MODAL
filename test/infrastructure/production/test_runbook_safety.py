@@ -160,16 +160,6 @@ def test_bench_ca_survives_temporary_secret_cleanup() -> None:
     assert "test -f config/rag-api-ca.crt" in keyrings
 
 
-def test_supervisor_update_is_scoped_to_the_reviewed_worker_program() -> None:
-    bridge = _section("## 7. ", "## 8. ")
-    config = (_ROOT / "infrastructure/frappe_raven_chat_bridge/deploy/ai_chat_worker.conf").read_text(encoding="utf-8")
-    (program,) = re.findall(r"^\[program:([^]]+)\]$", config, re.MULTILINE)
-    update = f"supervisorctl update {program}"
-    assert update in bridge
-    assert bridge.index("supervisorctl reread") < bridge.index("أي تغيير خارج برنامجنا **توقف**") < bridge.index(update)
-    assert "reread && supervisorctl update" not in bridge
-
-
 def test_firewall_timer_stops_only_our_stack_before_removing_protection() -> None:
     rollback = _section("### 3.1 ", "### 3.2 ")
     stop = rollback.index("docker compose --project-name rag-assistant")

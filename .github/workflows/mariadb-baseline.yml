@@ -1,6 +1,6 @@
 name: MariaDB test baseline
 
-# Required check: `mariadb` (docs/process/branch-protection.md).
+# Required check: `mariadb` (.github/branch-protection.md).
 #
 # The database this project ships against is MariaDB. SQLite enforces no
 # foreign keys by default, ignores declared VARCHAR lengths, applies none of
@@ -20,7 +20,7 @@ name: MariaDB test baseline
 # configured, so every paid dispatch site refuses: CLAUDE.md §2.2).
 #
 # COVERAGE IS REPORT ONLY. There is no --cov-fail-under: the floor is a
-# decision recorded as a proposal in docs/process/branch-protection.md.
+# decision recorded as a proposal in .github/branch-protection.md.
 
 on:
   pull_request:
@@ -116,7 +116,7 @@ jobs:
               echo "### Coverage (report only, not a gate)"
               echo ""
               echo "Combined line+branch over scr/, infrastructure/, tools/: **${total}%**."
-              echo "Proposed gate: docs/process/branch-protection.md, \"Coverage gate\"."
+              echo "Proposed gate: .github/branch-protection.md, \"Coverage gate\"."
             } >> "$GITHUB_STEP_SUMMARY"
           else
             echo "no coverage data (the suite did not reach collection)" | tee -a "$GITHUB_STEP_SUMMARY"

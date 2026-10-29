@@ -127,7 +127,7 @@ by path: this file, `docs/implementation/local-rag-acceptance.manifest.json`,
 On the M3.2 branch `make untracked-deps` prints nothing. The rest of `docs/`
 stays ignored: a clean clone showed that no test, workflow or script opens it
 (`docs/env-contract.md` and the others are cited only in comments and
-docstrings), and `test/boundaries/test_tracked_inputs.py` keeps it that way.
+docstrings).
 The paragraph and tables below are the measurement taken before those PRs,
 kept as history.
 

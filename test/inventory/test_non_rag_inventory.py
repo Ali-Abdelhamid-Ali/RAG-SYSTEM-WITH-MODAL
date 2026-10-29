@@ -136,7 +136,7 @@ def test_inventory_separately_plans_non_python_artifact_contracts_without_readin
     inventory = build_inventory()
     artifacts = inventory["artifacts"]
     assert artifacts
-    assert {artifact["classification"] for artifact in artifacts} >= {"container_composition", "frontend_patch"}
+    assert {artifact["classification"] for artifact in artifacts} >= {"container_composition"}
     assert all(artifact["execution_evidence"] == "not_measured" for artifact in artifacts)
     assert all(".runtime.env" not in artifact["path"] and ".service-auth" not in artifact["path"] for artifact in artifacts)
     assert any(

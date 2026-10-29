@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import ast
 import html
-import hashlib
 import io
 import json
 import re
 import subprocess
 from datetime import datetime
-from pathlib import Path
 
 import pytest
 
@@ -233,49 +231,6 @@ def test_the_source_compiles_and_imports_frappe_only_inside_main() -> None:
     ]
     assert nested == [("main", "frappe")]
     assert "scr" not in top_level and "tools" not in top_level
-
-
-def _bridge_reply_contract():
-    """Load just two pure AST functions, never import Frappe or execute module setup."""
-
-    source = Path(__file__).resolve().parents[3] / "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py"
-    tree = ast.parse(source.read_text(encoding="utf-8"))
-    names = {"_safe_raven_html", "_canonical_bridge_reply_text"}
-    functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
-    assert {node.name for node in functions} == names
-    scope = {"escape": html.escape, "unescape": html.unescape, "re": re}
-    exec(compile(ast.Module(body=functions, type_ignores=[]), str(source), "exec"), scope)
-    return scope
-
-
-@pytest.mark.parametrize("plain", [
-    "  CANARY-ANSWER **bold** [S1]  ", "مرحبا 😀\nnext\r\nlast\rend",
-    "<b>literal</b> & \"quotes\" 'single' &lt;", "", "\u00a0e\u0301 é\tline",
-])
-def test_reply_text_digest_matches_exact_bridge_renderer_decoder(plain) -> None:
-    contract = _bridge_reply_contract()
-    raw = contract["_safe_raven_html"](plain)
-    decoded = contract["_canonical_bridge_reply_text"](raw)
-    assert decoded == plain and bench_probe._canonical_bridge_reply_text(raw) == decoded
-    evidence = bench_probe.reply_text_fingerprint(raw, "reply-1")
-    assert evidence == {"reply_text_contract": "raven-bridge-reply-text/1", "reply_text_complete": True,
-                        "reply_text_sha256": hashlib.sha256(plain.encode("utf-8")).hexdigest(),
-                        "reply_text_utf8_bytes": len(plain.encode("utf-8"))}
-    assert "CANARY-ANSWER" not in repr(evidence) + json.dumps(evidence)
-
-
-@pytest.mark.parametrize("raw", [
-    "<p>a<br>b</p>", "<p>a<br/>b<br />c<br\t/>d</p>", "<p>&lt;b&gt;&amp; &#10; &#x1f600;</p>",
-    "<p>a\r\nb\rc</p>", "<p><b>nested</b></p>", "<p>a<BR>b</p>", "<p>a<>b</p>",
-    " <p>a</p>", "<p>a</p>\n", "plain", None, 123,
-])
-def test_reply_text_decoder_does_not_expand_the_bridge_contract(raw) -> None:
-    expected = _bridge_reply_contract()["_canonical_bridge_reply_text"](raw)
-    assert bench_probe._canonical_bridge_reply_text(raw) == expected
-    evidence = bench_probe.reply_text_fingerprint(raw, "reply-1")
-    assert evidence["reply_text_complete"] is (expected is not None)
-    if expected is None:
-        assert evidence["reply_text_sha256"] is None and evidence["reply_text_utf8_bytes"] is None
 
 
 @pytest.mark.parametrize(("raw", "reply_id"), [("<p>\ud800</p>", "reply-1"), ("<p>valid</p>", None),
