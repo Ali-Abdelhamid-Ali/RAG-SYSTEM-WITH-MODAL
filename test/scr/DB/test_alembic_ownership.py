@@ -27,6 +27,8 @@ from scr.DB.alembic_ownership import (
     suppress_external_erp_foreign_keys,
 )
 import scr.DB.models.browser_session  # Register new owned auth metadata explicitly.
+import scr.DB.models.raven_inbox_cursor  # noqa: F401  WS2: the inbox cursor, registered explicitly too.
+import scr.DB.models.student_feedback_event  # noqa: F401
 from scr.DB.models import Base
 from scr.DB.models.base import UTC_DATETIME
 
@@ -34,7 +36,7 @@ from scr.DB.models.base import UTC_DATETIME
 def test_active_database_scope_has_only_retained_native_tables() -> None:
     assert ACTIVE_OWNED_TABLES == {
         "rag_chat_jobs", "user_memory_facts", "message_feedback", "rag_student_feedback_events", "rag_student_feedback_gate",
-        "retrieval_results", *LIBRARY_OWNED_TABLES, *BROWSER_AUTH_OWNED_TABLES,
+        "retrieval_results", *LIBRARY_OWNED_TABLES, *BROWSER_AUTH_OWNED_TABLES, "rag_raven_inbox_cursors",
     }
     assert LIBRARY_OWNED_TABLES == {
         "rag_library_nodes", "rag_library_resources", "rag_library_versions",

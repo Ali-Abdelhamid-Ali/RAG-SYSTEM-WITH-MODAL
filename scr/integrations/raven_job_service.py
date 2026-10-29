@@ -3137,6 +3137,30 @@ class NativeRavenJobGenerationHandler:
                 ChatMemoryRepository(session).touch_facts_used_in_prompt(access=access, fact_ids=[UUID(value) for value in fact_ids])
 
 
+def _receipt_confirms_reply(delivery: Any, receipt: Any, requested_reply_id: UUID) -> bool:
+    """Whether a delivery receipt names the reply this attempt requested.
+
+    The bridge named the Raven reply after the deterministic reply id, so the
+    receipt must carry exactly that name.  A client that declares
+    ``assigns_reply_names`` (WS2, the Frappe REST delivery: Raven names a new
+    message itself) instead echoes the requested id as
+    ``requested_reply_message_id`` and returns Frappe's name, which must be a
+    plain Raven identifier; that name is what the receipt records.
+    """
+
+    actual = getattr(receipt, "raven_reply_message_id", None)
+    if not isinstance(actual, str):
+        return False
+    if getattr(delivery, "assigns_reply_names", False) is not True:
+        return actual == str(requested_reply_id)
+    return (
+        getattr(receipt, "requested_reply_message_id", None) == str(requested_reply_id)
+        and 0 < len(actual.encode("utf-8")) <= 255
+        and actual == actual.strip()
+        and not any(ord(character) < 32 or ord(character) == 127 for character in actual)
+    )
+
+
 class RavenJobDispatcher:
     """Processes ledger work with fenced short SQL operations around all I/O.
 
@@ -3330,7 +3354,7 @@ class RavenJobDispatcher:
                     )
                     return
                 actual_name = getattr(receipt, "raven_reply_message_id", None)
-                if not isinstance(actual_name, str) or actual_name != str(requested_reply_id):
+                if not _receipt_confirms_reply(self._delivery, receipt, requested_reply_id):
                     await self._repo_call(
                         "reschedule_failure_notice", job_id=job.id, lease_fence=job.lease_fence,
                         delay_seconds=self._settings.failure_notice_retry_delay_seconds,
@@ -3648,7 +3672,7 @@ class RavenJobDispatcher:
                 receipt_started = time.monotonic()
                 _stage_timing(job.id, "delivery_receipt", receipt_started, outcome="started")
                 actual_name = getattr(receipt, "raven_reply_message_id", None)
-                if not isinstance(actual_name, str) or actual_name != str(requested_reply_id):
+                if not _receipt_confirms_reply(self._delivery, receipt, requested_reply_id):
                     # A 2xx callback without the committed native
                     # Message.name cannot safely establish delivery.
                     await self._repo_call(

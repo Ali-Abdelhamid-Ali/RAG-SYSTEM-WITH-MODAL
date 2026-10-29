@@ -11,10 +11,11 @@ that joins the ``raven`` adapters to the ``library`` slice's identity types
 (``RestLibraryIdentityClient`` below), the same reason
 ``raven_job_trace_loader.py`` is.
 
-Delivery in ``rest`` mode is two steps ("⏳" then ``PUT``) and has a new
-port, ``delivery.RavenReplyPublisher``; WS2 wires it into the dispatcher.
-Until then a ``rest`` dispatcher refuses to start rather than deliver through
-a bridge that no longer exists.
+Delivery in ``rest`` mode is two steps ("⏳" then ``PUT``) through the
+``delivery.RavenReplyPublisher`` port.  WS2 wires it into the dispatcher
+(``dispatcher_delivery_client`` returns ``rest_delivery.RestRavenDeliveryClient``)
+and into the inbox poller (``inbox_runtime.py``), which replaces the bridge's
+inbound event.
 """
 
 from __future__ import annotations
@@ -32,8 +33,10 @@ from scr.integrations.frappe_rest.identity import (
     StudentDirectoryUnavailable,
 )
 from scr.integrations.frappe_rest.raven_source import build_rest_native_raven_ports
+from scr.integrations.frappe_rest.rest_delivery import RestRavenDeliveryClient
 from scr.integrations.frappe_rest.settings import (
     FrappeRestSettings,
+    RavenInboxSettings,
     RavenIntegrationMode,
     RavenIntegrationSettings,
 )
@@ -41,6 +44,7 @@ from scr.integrations.library_access import (
     LibraryIdentityDenied,
     LibraryIdentityEvidence,
     LibraryIdentityUnavailable,
+    library_student_record_required_from_environment,
 )
 
 __all__ = [
@@ -57,11 +61,12 @@ class RestLibraryIdentityClient:
     """The bridge identity client's three methods, answered from Frappe REST.
 
     ``LibraryIdentityEvidence`` gets ``program=None`` and no programme
-    courses (REST mode grants only through ``LMS Enrollment``), and
-    ``has_student_record=None``: Frappe REST alone does not say whether an
-    Education ``Student`` record exists, so with the default
-    ``RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD=true`` a student is denied until
-    that source is decided (an open question of WS1).
+    courses (REST mode grants only through ``LMS Enrollment``).
+    ``has_student_record`` (WS2 decision) is read from the Education
+    ``Student`` linked to the user, with the service account, only when
+    ``RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD=true`` (the default); a service
+    user that may not read ``Student`` denies, with one clear log line.  With
+    the variable ``false`` it stays ``None`` and is not read.
     """
 
     def __init__(self, directory: FrappeRestStudentDirectory) -> None:
@@ -99,7 +104,7 @@ class RestLibraryIdentityClient:
             program=None,
             course_source_ids=frozenset(),
             lms_course_ids=facts.lms_course_ids,
-            has_student_record=None,
+            has_student_record=facts.has_student_record,
         )
 
 
@@ -112,10 +117,16 @@ class RavenIntegration:
         mode: RavenIntegrationMode,
         rest_settings: FrappeRestSettings | None = None,
         rest_client: FrappeRestClient | None = None,
+        inbox_settings: RavenInboxSettings | None = None,
+        student_record_required: bool | None = None,
     ) -> None:
         if mode == "rest" and rest_settings is None and rest_client is None:
             raise ValueError("rest mode needs FrappeRestSettings")
         self.mode = mode
+        self.inbox_settings = inbox_settings if inbox_settings is not None else RavenInboxSettings()
+        # ``None``: read ``RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD`` once, when
+        # the identity client is first built (rest mode only).
+        self._student_record_required = student_record_required
         self._rest_settings = rest_settings if rest_settings is not None else getattr(rest_client, "settings", None)
         # An injected client (tests, or a caller that owns the pool) is used as is.
         self._client: FrappeRestClient | None = rest_client
@@ -139,18 +150,28 @@ class RavenIntegration:
     def library_identity_client(self) -> RestLibraryIdentityClient:
         """REST identity for the library resolver (rest mode only)."""
 
-        return RestLibraryIdentityClient(FrappeRestStudentDirectory(self.rest_client()))
+        if self._student_record_required is None:
+            self._student_record_required = library_student_record_required_from_environment()
+        return RestLibraryIdentityClient(
+            FrappeRestStudentDirectory(self.rest_client(), student_record_required=self._student_record_required)
+        )
 
     def reply_publisher(self) -> FrappeRestReplyPublisher:
-        """The two-step REST delivery port (built, not yet wired: WS2)."""
+        """The two-step REST delivery port ("⏳", then the final edit)."""
 
         return FrappeRestReplyPublisher(self.rest_client())
 
     def dispatcher_delivery_client(self, *, site: str, service_auth_settings: Any | None = None) -> Any:
-        del site, service_auth_settings
-        raise RuntimeError(
-            "RAVEN_INTEGRATION_MODE=rest: the dispatcher's REST delivery is not wired yet (WS2); "
-            "run the dispatcher with RAVEN_INTEGRATION_MODE=legacy_bridge"
+        """WS2: revalidate the question over REST, then the placeholder and its final edit."""
+
+        if self.mode != "rest":
+            raise RuntimeError("the REST delivery client exists only in rest mode")
+        del service_auth_settings
+        ports = build_rest_native_raven_ports(site=site, client=self.rest_client())
+        return RestRavenDeliveryClient(
+            source_adapter=ports.source_adapter,
+            publisher=self.reply_publisher(),
+            superseded_text=self.inbox_settings.superseded_text,
         )
 
     def close(self) -> None:
@@ -166,7 +187,11 @@ def raven_integration_from_environment(environ: Mapping[str, str] | None = None)
     mode = RavenIntegrationSettings.from_environment(environ).mode
     if mode == "legacy_bridge":
         return RavenIntegration(mode=mode)
-    return RavenIntegration(mode=mode, rest_settings=FrappeRestSettings.from_environment(environ))
+    return RavenIntegration(
+        mode=mode,
+        rest_settings=FrappeRestSettings.from_environment(environ),
+        inbox_settings=RavenInboxSettings.from_environment(environ),
+    )
 
 
 def raven_integration_for(app: Any) -> RavenIntegration:

@@ -120,7 +120,10 @@ BROWSER_AUTH_OWNED_TABLES = frozenset({
     "rag_browser_auth_transactions", "rag_browser_auth_identities", "rag_browser_auth_families",
     "rag_browser_auth_refresh", "rag_browser_auth_access", "rag_browser_auth_gate",
 })
-ACTIVE_OWNED_TABLES = ACTIVE_OWNED_TABLES | LIBRARY_OWNED_TABLES | BROWSER_AUTH_OWNED_TABLES
+# WS2 (2026-10-29, ``20261022_raven_inbox_cursor``): the Raven inbox poller's
+# cursor and lease.  Operational state only: no identity, no student text.
+RAVEN_INBOX_OWNED_TABLES = frozenset({"rag_raven_inbox_cursors"})
+ACTIVE_OWNED_TABLES = ACTIVE_OWNED_TABLES | LIBRARY_OWNED_TABLES | BROWSER_AUTH_OWNED_TABLES | RAVEN_INBOX_OWNED_TABLES
 # Compatibility name for historical tests and handwritten revisions.  It must
 # not be used as the active autogenerate filter.
 OWNED_TABLES = HISTORICAL_OWNED_TABLES
@@ -222,7 +225,10 @@ def owned_table_name(name: str) -> str:
     helper for every table operation they own.
     """
 
-    if name not in HISTORICAL_OWNED_TABLES | LIBRARY_OWNED_TABLES | BROWSER_AUTH_OWNED_TABLES | RETIRED_TRACE_TABLES:
+    if name not in (
+        HISTORICAL_OWNED_TABLES | LIBRARY_OWNED_TABLES | BROWSER_AUTH_OWNED_TABLES | RAVEN_INBOX_OWNED_TABLES
+        | RETIRED_TRACE_TABLES
+    ):
         raise RuntimeError(f"RAG migrations do not own table {name!r}")
     return name
 
@@ -460,6 +466,7 @@ def drop_column_reclaiming_row_size(bind, table: str, column: str) -> None:
 __all__ = [
     "ACTIVE_OWNED_TABLES", "CLEAR_REFERENCE", "ER_TOO_BIG_ROWSIZE",
     "HISTORICAL_OWNED_TABLES", "IDENTITY_COLUMNS", "ACTIVE_IDENTITY_COLUMNS", "BROWSER_AUTH_OWNED_TABLES", "LIBRARY_OWNED_TABLES",
+    "RAVEN_INBOX_OWNED_TABLES",
     "OWNED_TABLES", "PURGE_ROW", "RETAIN_ROW", "RETIRED_TRACE_TABLES", "active_metadata",
     "drop_column_reclaiming_row_size", "external_user_table", "include_name",
     "include_object", "is_row_size_error", "owned_table_name",

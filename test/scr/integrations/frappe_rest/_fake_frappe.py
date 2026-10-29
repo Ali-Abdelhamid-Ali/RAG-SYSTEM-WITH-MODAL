@@ -8,7 +8,9 @@ site would require, so a test also proves which account each call uses.
 
 from __future__ import annotations
 
+import html
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -31,7 +33,7 @@ BEARER = "oauth-bearer-token-value"
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 56
 
 _ASSISTANT_DOCTYPES = {"Raven Channel", "Raven Channel Member", "Raven Message"}
-_SERVICE_DOCTYPES = {"User", "LMS Enrollment", "LMS Course", "Course Lesson"}
+_SERVICE_DOCTYPES = {"User", "LMS Enrollment", "LMS Course", "Course Lesson", "Student"}
 
 
 def settings(**overrides: Any) -> FrappeRestSettings:
@@ -57,10 +59,16 @@ class FakeFrappe:
     requests: list[httpx.Request] = field(default_factory=list)
     failures: list[int] = field(default_factory=list)
     sent: int = 0
+    modified_tick: int = 0
 
     def put(self, doctype: str, document: dict[str, Any]) -> dict[str, Any]:
         self.documents.setdefault(doctype, {})[document["name"]] = document
         return document
+
+    def delete(self, doctype: str, name: str) -> None:
+        """WS2: Raven deleted a message; the REST API answers 404 for it now."""
+
+        del self.documents[doctype][name]
 
     def client(self, **overrides: Any) -> FrappeRestClient:
         return FrappeRestClient(
@@ -104,6 +112,9 @@ class FakeFrappe:
                 return httpx.Response(404, json={"exc_type": "DoesNotExistError"})
             if request.method == "PUT":
                 rows[name] = {**rows[name], **json.loads(request.content), "is_edited": 1}
+                if doctype == "Raven Message" and "text" in rows[name]:
+                    rows[name]["content"] = raven_plain_text(rows[name]["text"])
+                    rows[name]["modified"] = self.edit_timestamp()
             return httpx.Response(200, json={"data": rows[name]})
         return httpx.Response(200, json={"data": self._list(rows.values(), request)})
 
@@ -113,19 +124,31 @@ class FakeFrappe:
     def _require(self, auth: str, expected: FrappeApiCredential) -> None:
         assert self._authorized(auth, expected), "wrong principal for this endpoint"
 
+    def send_timestamp(self) -> str:
+        """``creation``/``modified`` of a message the assistant sends (a hook)."""
+
+        return f"2026-10-29 10:00:{self.sent:02d}.000000"
+
+    def edit_timestamp(self) -> str:
+        """``modified`` after an edit (a hook)."""
+
+        self.modified_tick += 1
+        return f"2026-10-29 11:00:{self.modified_tick:02d}.000000"
+
     def _send(self, body: dict[str, Any]) -> httpx.Response:
         self.sent += 1
         name = f"reply-{self.sent}"
+        stamp = self.send_timestamp()
         document = self.put(
             "Raven Message",
             {
                 "name": name,
                 "owner": ASSISTANT,
-                "creation": f"2026-10-29 10:00:{self.sent:02d}.000000",
-                "modified": f"2026-10-29 10:00:{self.sent:02d}.000000",
+                "creation": stamp,
+                "modified": stamp,
                 "channel_id": body["channel_id"],
                 "text": body["text"],
-                "content": body["text"],
+                "content": raven_plain_text(body["text"]),
                 "message_type": "Text",
                 "is_edited": 0,
                 "is_reply": body["is_reply"],
@@ -149,6 +172,13 @@ class FakeFrappe:
         return [{name: row.get(name) for name in fields} for row in matched[:limit]]
 
 
+def raven_plain_text(text_html: str) -> str:
+    """What Raven stores in ``content`` for a ``text``: the HTML as plain text."""
+
+    text = text_html.replace("<br>", "\n").replace("</p><p>", "\n\n")
+    return html.unescape(re.sub(r"<[^>]+>", "", text))
+
+
 def _match(row: dict[str, Any], key: str, operator: str, value: Any) -> bool:
     actual = row.get(key)
     if operator == "=":
@@ -157,6 +187,12 @@ def _match(row: dict[str, Any], key: str, operator: str, value: Any) -> bool:
         return actual in value
     if operator == "<=":
         return str(actual) <= str(value)
+    if operator == ">=":
+        return str(actual) >= str(value)
+    if operator == ">":
+        return str(actual) > str(value)
+    if operator == "!=":
+        return actual != value
     raise AssertionError(f"unsupported filter operator {operator}")
 
 

@@ -76,7 +76,7 @@ def test_retrieval_document_text_converges_recorded_009_schema_without_losing_le
     command.upgrade(config, "head")
     with migrated_native_schema.connect() as connection:
         columns = {item["name"]: item for item in inspect(connection).get_columns("retrieval_results")}
-        assert connection.execute(text("SELECT version_num FROM rag_alembic_version")).scalar_one() == "20261021_native_feedback_cursor"
+        assert connection.execute(text("SELECT version_num FROM rag_alembic_version")).scalar_one() == "20261022_raven_inbox_cursor"
         assert str(columns["document_id"]["type"]).upper().startswith("TEXT")
         assert connection.execute(text("SELECT document_id FROM retrieval_results WHERE id = :id"), {"id": str(row_id)}).scalar_one() == document_id
         assert inspect(connection).has_table("rag_nonrag_test_sentinel")
@@ -224,6 +224,6 @@ def test_retrieval_document_text_downgrade_survives_an_exhausted_row_size_budget
     with engine.connect() as connection:
         assert connection.execute(
             text("SELECT version_num FROM rag_alembic_version")
-        ).scalar_one() == "20261021_native_feedback_cursor"
+        ).scalar_one() == "20261022_raven_inbox_cursor"
     assert scratch not in columns()
     assert "TEXT" in document_id_type()

@@ -54,6 +54,8 @@ SITE = "api-flow.test"
 API_AUTHORITY = "api.api-flow.test"
 GATEWAY_HOST = "gateway.api-flow.test"
 BRIDGE_HOST = "raven-bridge"
+# WS2: the university site's standard REST API (``RAVEN_INTEGRATION_MODE=rest``).
+FRAPPE_REST_HOST = "frappe.api-flow.test"
 BRIDGE_AUTHORITY = "raven.api-flow.test"
 QDRANT_URL = "http://qdrant.api-flow.test:6333"
 REPLAY_REDIS_URL = "redis://replay.api-flow.test:6379/0"
@@ -150,6 +152,7 @@ RUNTIME_LABELS = tuple(RUNTIMES)
 _SCRUBBED_PREFIXES = (
     "RAVEN_", "MODEL_GATEWAY", "MEDMO_", "GATEWAY_", "QDRANT_", "BGE_", "HYBRID_BGE_",
     "RERANKER_", "EMBEDDING_PROVIDER", "MODAL_", "RAG_", "DATABASE_", "DB_POOL_", "DB_MAX_", "MODEL_PATH",
+    "FRAPPE_REST_",
 )
 
 
@@ -356,6 +359,7 @@ class World:
     gateway: _fakes.FakeGateway
     bridge: _fakes.FakeRavenBridge
     qdrant: Any
+    frappe: _fakes.FakeFrappeRest | None = None
 
 
 def build_world(monkeypatch) -> World:
@@ -370,8 +374,10 @@ def build_world(monkeypatch) -> World:
     router.install(monkeypatch)
     gateway = _fakes.FakeGateway(host=GATEWAY_HOST, site=SITE, keys=tuple(KEYS.values()))
     bridge = _fakes.FakeRavenBridge(host=BRIDGE_HOST, authority=BRIDGE_AUTHORITY, site=SITE, keys=tuple(KEYS.values()))
+    frappe = _fakes.FakeFrappeRest(host=FRAPPE_REST_HOST)
     router.register(GATEWAY_HOST, gateway)
     router.register(BRIDGE_HOST, bridge)
+    router.register(FRAPPE_REST_HOST, frappe)
     monkeypatch.setattr(redis.asyncio, "from_url", _fakes.fake_redis_from_url)
 
     def _sync_redis_refused(*_args, **_kwargs):
@@ -381,7 +387,31 @@ def build_world(monkeypatch) -> World:
     qdrant = _fakes.build_fake_qdrant()
     monkeypatch.setattr(library_qdrant, "build_library_qdrant_client", lambda **_: qdrant)
     LibraryQdrantStore(client=qdrant).provision()
-    return World(router=router, gateway=gateway, bridge=bridge, qdrant=qdrant)
+    return World(router=router, gateway=gateway, bridge=bridge, qdrant=qdrant, frappe=frappe)
+
+
+def rest_mode_environment(world: World, tmp_path: Path) -> dict[str, str]:
+    """``RAVEN_INTEGRATION_MODE=rest`` against ``FakeFrappeRest`` (WS2); test key files only."""
+
+    files: dict[str, str] = {}
+    for name, credential in (("assistant", world.frappe.assistant_key), ("service", world.frappe.service_key)):
+        path = tmp_path / f"frappe-{name}.key"
+        path.write_text(f"{credential.api_key}:{credential.api_secret}\n", encoding="utf-8")
+        path.chmod(0o600)
+        files[name] = str(path)
+    return {
+        "RAVEN_INTEGRATION_MODE": "rest",
+        "FRAPPE_REST_BASE_URL": f"http://{FRAPPE_REST_HOST}",
+        "FRAPPE_REST_ASSISTANT_KEY_FILE": files["assistant"],
+        "FRAPPE_REST_SERVICE_KEY_FILE": files["service"],
+        "FRAPPE_REST_ASSISTANT_USER": world.frappe.assistant,
+        "FRAPPE_REST_BACKOFF_SECONDS": "0",
+        "FRAPPE_REST_BACKOFF_MAX_SECONDS": "0",
+        "FRAPPE_REST_IDENTITY_CACHE_SECONDS": "0",
+        "RAVEN_POLL_SETTLE_SECONDS": "0",
+        "RAVEN_POLL_INITIAL_LOOKBACK_SECONDS": "3600",
+        "RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD": "true",
+    }
 
 
 def populate_raven(bridge: _fakes.FakeRavenBridge) -> None:
@@ -461,6 +491,26 @@ class ApiSession:
 
     def chat_id(self, channel_id: str):
         return self.app.state.chat_service._adapter.chat_id_for_channel(channel_id)
+
+    # -- the Raven REST inbox (WS2) ----------------------------------------
+    def inbox(self):
+        """The production inbox wiring on this started app, built once."""
+
+        runtime = getattr(self, "_inbox_runtime", None)
+        if runtime is None:
+            from scr.integrations.frappe_rest.inbox_runtime import build_raven_inbox
+
+            runtime = build_raven_inbox(self.app, owner="api-flow-inbox")
+            self._inbox_runtime = runtime
+        return runtime
+
+    def poll_inbox(self):
+        """One poll, on the application's own event loop (as the inbox process runs it)."""
+
+        return self.client.portal.call(self.inbox().poller.poll_once)
+
+    def reconcile_inbox(self):
+        return self.client.portal.call(self.inbox().reconciler.reconcile_once)
 
     # -- workers ----------------------------------------------------------
     def start_workers(self) -> None:
@@ -572,11 +622,18 @@ class _AnswerWorker:
         self._future = None
 
     def start(self) -> None:
+        from functools import partial
+
         from anyio.from_thread import start_blocking_portal
 
-        from scr.integrations import raven_job_service
+        from scr.integrations import raven_job_dispatcher, raven_job_service
 
-        entry = raven_job_service.run_native_dispatcher_from_environment
+        # The production composition root's choice of Raven adapters: no
+        # keyword in the default ``legacy_bridge`` mode (exactly as before),
+        # the REST integration in ``rest`` mode (WS2).
+        entry = partial(
+            raven_job_service.run_native_dispatcher_from_environment, **raven_job_dispatcher.raven_integration_ports()
+        )
         self._portal_cm = start_blocking_portal(backend="asyncio")
         portal = self._portal_cm.__enter__()
         self._future = portal.start_task_soon(entry)

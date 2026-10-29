@@ -157,6 +157,10 @@ class RavenDeliveryReceipt:
 
     job_id: UUID
     raven_reply_message_id: str | None
+    #: WS2: set only by a delivery client whose Raven reply name is assigned
+    #: by Frappe (``assigns_reply_names``); it must echo the deterministic
+    #: reply id the dispatcher requested, which then is the idempotency key.
+    requested_reply_message_id: str | None = None
 
 
 class RavenDeliveryError(RuntimeError):

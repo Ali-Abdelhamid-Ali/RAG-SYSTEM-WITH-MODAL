@@ -19,9 +19,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 __all__ = [
     "DEFAULT_PLACEHOLDER_TEXT",
+    "DEFAULT_SUPERSEDED_TEXT",
     "RAVEN_INTEGRATION_MODES",
     "FrappeRestSettings",
     "FrappeRestSettingsError",
+    "RavenInboxSettings",
     "RavenIntegrationMode",
     "RavenIntegrationSettings",
 ]
@@ -36,6 +38,9 @@ DEFAULT_RAVEN_INTEGRATION_MODE: RavenIntegrationMode = "legacy_bridge"
 
 #: The text of the reply the assistant posts before the final answer (WS2).
 DEFAULT_PLACEHOLDER_TEXT = "⏳ بجهّز الإجابة…"
+#: What a placeholder becomes when its question was edited or deleted before
+#: the answer was delivered (WS2): the answer goes to the new revision.
+DEFAULT_SUPERSEDED_TEXT = "تم تعديل السؤال أو حذفه، لذلك لن تُرسل إجابة على هذه النسخة."
 
 _ENV_MODE = "RAVEN_INTEGRATION_MODE"
 
@@ -214,3 +219,92 @@ def _check_number(value: object, bound: _Bound) -> None:
     low_ok = value >= bound.minimum if bound.minimum_inclusive else value > bound.minimum
     if not low_ok or value > bound.maximum or value != value:
         raise FrappeRestSettingsError(f"{bound.env} is out of range")
+
+
+# One table for the inbox poller and reconciler (WS2), like ``_NUMBERS``.
+_INBOX_NUMBERS: dict[str, _Bound] = {
+    "poll_interval_seconds": _Bound("RAVEN_POLL_INTERVAL_SECONDS", 2.0, 0.0, 60.0, minimum_inclusive=False),
+    "page_size": _Bound("RAVEN_POLL_PAGE_SIZE", 50, 1, 500, integer=True),
+    "settle_seconds": _Bound("RAVEN_POLL_SETTLE_SECONDS", 5.0, 0.0, 300.0),
+    "initial_lookback_seconds": _Bound("RAVEN_POLL_INITIAL_LOOKBACK_SECONDS", 300.0, 0.0, 7 * 86_400.0),
+    "backoff_max_seconds": _Bound("RAVEN_POLL_BACKOFF_MAX_SECONDS", 60.0, 1.0, 3600.0),
+    "lease_seconds": _Bound("RAVEN_POLL_LEASE_SECONDS", 30.0, 5.0, 3600.0),
+    "seen_entries": _Bound("RAVEN_POLL_SEEN_ENTRIES", 10_000, 100, 1_000_000, integer=True),
+    "reconcile_interval_seconds": _Bound("RAVEN_RECONCILE_INTERVAL_SECONDS", 300.0, 1.0, 86_400.0),
+    "reconcile_lookback_seconds": _Bound("RAVEN_RECONCILE_LOOKBACK_SECONDS", 1800.0, 0.0, 7 * 86_400.0),
+    "reconcile_grace_seconds": _Bound("RAVEN_RECONCILE_GRACE_SECONDS", 60.0, 0.0, 86_400.0),
+    "reconcile_batch_size": _Bound("RAVEN_RECONCILE_BATCH_SIZE", 100, 1, 1000, integer=True),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class RavenInboxSettings:
+    """The Raven inbox poller and reconciler (WS2); read once at the edge.
+
+    ``poll_interval_seconds``
+        Time between two polls of ``Raven Message`` with the assistant account.
+    ``page_size``
+        Rows one poll reads; a full page is followed at once by the next.
+    ``settle_seconds``
+        The durable cursor never passes ``now - settle_seconds``.  Frappe sets
+        ``modified`` before its transaction commits, so a row can become
+        visible after a later one; those last seconds are read again on the
+        next poll and de-duplicated, never skipped.
+    ``initial_lookback_seconds``
+        Where a first run starts (no cursor row yet), so an install does not
+        answer the whole history.
+    ``backoff_max_seconds``
+        Ceiling of the exponential backoff while Frappe is unavailable.
+    ``lease_seconds``
+        The cursor row's lease: only one poller advances it at a time.
+    ``seen_entries``
+        Size of the in-process de-duplication set of ``(message, revision)``.
+    ``reconcile_*``
+        Every ``reconcile_interval_seconds`` the reconciler re-reads the last
+        ``reconcile_lookback_seconds`` of messages, re-posts the placeholder of
+        every open answer job older than ``reconcile_grace_seconds`` and cancels
+        the ones whose question was deleted, at most ``reconcile_batch_size``
+        jobs per pass.
+    """
+
+    enabled: bool = True
+    poll_interval_seconds: float = 2.0
+    page_size: int = 50
+    settle_seconds: float = 5.0
+    initial_lookback_seconds: float = 300.0
+    backoff_max_seconds: float = 60.0
+    lease_seconds: float = 30.0
+    seen_entries: int = 10_000
+    reconcile_interval_seconds: float = 300.0
+    reconcile_lookback_seconds: float = 1800.0
+    reconcile_grace_seconds: float = 60.0
+    reconcile_batch_size: int = 100
+    superseded_text: str = DEFAULT_SUPERSEDED_TEXT
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.enabled, bool):
+            raise FrappeRestSettingsError("RAVEN_INBOX_ENABLED must be true or false")
+        for field_name, bound in _INBOX_NUMBERS.items():
+            _check_number(getattr(self, field_name), bound)
+        if self.backoff_max_seconds < self.poll_interval_seconds:
+            raise FrappeRestSettingsError("RAVEN_POLL_BACKOFF_MAX_SECONDS must not be below RAVEN_POLL_INTERVAL_SECONDS")
+        if self.lease_seconds <= self.poll_interval_seconds:
+            raise FrappeRestSettingsError("RAVEN_POLL_LEASE_SECONDS must exceed RAVEN_POLL_INTERVAL_SECONDS")
+        if not isinstance(self.superseded_text, str) or not self.superseded_text.strip() or len(self.superseded_text) > 500:
+            raise FrappeRestSettingsError("RAVEN_INBOX_SUPERSEDED_TEXT must be 1..500 characters")
+
+    @classmethod
+    def from_environment(cls, environ: Mapping[str, str] | None = None) -> "RavenInboxSettings":
+        env = os.environ if environ is None else environ
+        raw_enabled = (env.get("RAVEN_INBOX_ENABLED") or "true").strip().lower()
+        if raw_enabled not in {"true", "false"}:
+            raise FrappeRestSettingsError("RAVEN_INBOX_ENABLED must be true or false")
+        numbers = {
+            field_name: _parse_number(env.get(bound.env), bound)
+            for field_name, bound in _INBOX_NUMBERS.items()
+        }
+        return cls(
+            enabled=raw_enabled == "true",
+            superseded_text=env.get("RAVEN_INBOX_SUPERSEDED_TEXT") or DEFAULT_SUPERSEDED_TEXT,
+            **numbers,
+        )

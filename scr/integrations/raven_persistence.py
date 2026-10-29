@@ -47,6 +47,9 @@ RAVEN_PERSISTENCE_NAMESPACE = UUID("6e0b4d40-0dfd-5a56-9760-1df29b4e380b")
 # and ``retrieval_results.model_run_id`` with them; model calls, UI events and
 # library audit are traced, not stored.
 _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
+    "rag_raven_inbox_cursors": {
+        "consumer", "site", "cursor_modified", "cursor_message_id", "lease_owner", "lease_expires_at", "updated_at",
+    },
     "rag_student_feedback_gate": {"id"},
     "rag_student_feedback_events": {
         "id", "job_id", "revision", "rating", "event_state", "supersedes",
@@ -103,7 +106,9 @@ _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
 # ``rag_library_jobs.lms_sync_targets`` (the LMS sync job's scope), so
 # ``20261018`` would fail the first library job query.
 # Browser sessions and durable feedback extend the owned schema; exact head is required.
-_REQUIRED_NATIVE_SCHEMA_REVISION = "20261021_native_feedback_cursor"
+# WS2 (``20261022_raven_inbox_cursor``): the Raven REST inbox poller keeps its
+# cursor in ``rag_raven_inbox_cursors``; the head moves with it.
+_REQUIRED_NATIVE_SCHEMA_REVISION = "20261022_raven_inbox_cursor"
 _COMPATIBLE_NATIVE_SCHEMA_REVISIONS = frozenset({
     _REQUIRED_NATIVE_SCHEMA_REVISION,
 })

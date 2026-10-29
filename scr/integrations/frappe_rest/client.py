@@ -69,6 +69,8 @@ MESSAGE_FIELDS: tuple[str, ...] = (
     "linked_message",
     "is_bot_message",
     "json",
+    # WS2: a question and the image sent with it share one batch id.
+    "message_batch_id",
 )
 
 _IDEMPOTENT_METHODS = frozenset({"GET", "PUT", "HEAD"})
@@ -311,6 +313,13 @@ class FrappeRestClient:
             filters.append(("course", "=", course))
         return self.list_documents(
             "LMS Enrollment", principal="service", filters=filters, fields=("course", "progress"), limit=limit
+        )
+
+    def list_student_records(self, user: str, *, limit: int = 2) -> list[dict[str, Any]]:
+        """Education ``Student`` rows linked to ``user`` (WS2, ``has_student_record``)."""
+
+        return self.list_documents(
+            "Student", principal="service", filters=(("user", "=", user),), fields=("name", "enabled"), limit=limit
         )
 
     def get_course(self, course: str) -> dict[str, Any]:

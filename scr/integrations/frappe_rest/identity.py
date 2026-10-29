@@ -8,6 +8,14 @@ The answer is raven-owned (``FrappeStudentFacts``); the composition root maps
 it onto the library slice's ``LibraryIdentityEvidence``
 (``frappe_rest/composition.py``), so this module imports no business slice.
 
+``has_student_record`` (WS2): only when the composition root asks for it
+(``RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD=true``) the directory also reads the
+Education ``Student`` linked to the user with the service account.  An
+enabled row is ``True``, no row or a disabled one is ``False``.  When the
+service user may not read ``Student`` (403) or the doctype is missing (404),
+the read fails closed (``StudentDirectoryDenied``) and logs one clear error
+naming the missing permission, never the user.  Otherwise it stays ``None``.
+
 Only a complete, well-shaped answer is cached, for
 ``FRAPPE_REST_IDENTITY_CACHE_SECONDS`` on a monotonic clock, in a bounded
 LRU.  A denial or an outage is never cached.  ``fetch_fresh`` and
@@ -16,6 +24,7 @@ LRU.  A denial or an outage is never cached.  ``fetch_fresh`` and
 
 from __future__ import annotations
 
+import logging
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
@@ -42,6 +51,8 @@ __all__ = [
     "StudentDirectoryUnavailable",
     "TtlCache",
 ]
+
+LOGGER = logging.getLogger("rag.raven.frappe_rest")
 
 _MAX_ROLES = 64
 # Frappe's own page bound in ``FrappeRestClient.list_documents``.
@@ -72,6 +83,8 @@ class FrappeStudentFacts:
     enabled: bool
     roles: frozenset[str]
     lms_course_ids: frozenset[str]
+    #: ``None`` unless the directory was asked to read Education ``Student``.
+    has_student_record: bool | None = None
 
 
 class TtlCache(Generic[_K, _V]):
@@ -122,8 +135,17 @@ def _as_directory_errors() -> Iterator[None]:
 class FrappeRestStudentDirectory:
     """``fetch`` / ``fetch_fresh`` / ``authorize_lms_lessons`` over REST."""
 
-    def __init__(self, client: FrappeRestClient, *, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        client: FrappeRestClient,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        student_record_required: bool = False,
+    ) -> None:
+        if not isinstance(student_record_required, bool):
+            raise TypeError("student_record_required must be a bool")
         self._client = client
+        self._student_record_required = student_record_required
         settings = client.settings
         self._cache: TtlCache[str, FrappeStudentFacts] = TtlCache(
             ttl_seconds=settings.identity_cache_seconds,
@@ -159,6 +181,7 @@ class FrappeRestStudentDirectory:
                 enabled=frappe_bool(document.get("enabled")),
                 roles=roles,
                 lms_course_ids=courses,
+                has_student_record=self._student_record(user) if self._student_record_required else None,
             )
 
     def authorize_lms_lessons(self, *, owner_user_id: str, course: str, lessons: tuple[str, ...]) -> frozenset[str]:
@@ -181,6 +204,24 @@ class FrappeRestStudentDirectory:
             rows = self._client.list_course_lessons(name, names=wanted, limit=len(wanted))
             found = {required_name(row.get("name")) for row in rows if row.get("course") == name}
             return frozenset(found & set(wanted))
+
+
+    def _student_record(self, user: str) -> bool:
+        """Whether an enabled Education ``Student`` is linked to ``user``."""
+
+        try:
+            rows = self._client.list_student_records(user, limit=2)
+        except (FrappePermissionDenied, FrappeNotFound) as error:
+            LOGGER.error(
+                "frappe_rest_student_record_unreadable status=%s: the service user cannot read the Student "
+                "doctype, so RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD=true denies every student; grant it read "
+                "on Student or set the variable to false",
+                error.status,
+            )
+            raise StudentDirectoryDenied("Frappe refused the Student record read") from None
+        if len(rows) > 1:
+            raise StudentDirectoryUnavailable("more than one Student record names this user")
+        return bool(rows) and frappe_bool(rows[0].get("enabled", 0))
 
 
 def _roles(value: Any) -> frozenset[str]:

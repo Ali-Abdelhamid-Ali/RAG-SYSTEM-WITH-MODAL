@@ -1,8 +1,9 @@
 """Direct Frappe/Raven REST integration (``raven`` slice, WS1 of 2026-10-29).
 
-The public API of the package.  ``composition.py`` is not re-exported: it is
-the composition root's module that chooses between these adapters and the
-legacy bridge ones by ``RAVEN_INTEGRATION_MODE``.
+The public API of the package.  ``composition.py``, ``rest_delivery.py`` and
+``inbox_runtime.py`` are not re-exported: they are the composition root's
+modules (adapter choice by ``RAVEN_INTEGRATION_MODE``, the dispatcher's REST
+delivery client, and the inbox process wiring, WS2).
 """
 
 from scr.integrations.frappe_rest.client import MESSAGE_FIELDS, CircuitBreaker, FrappeRestClient, Principal
@@ -26,6 +27,19 @@ from scr.integrations.frappe_rest.errors import (
     FrappeRestError,
     FrappeUnavailable,
 )
+from scr.integrations.frappe_rest.inbox import (
+    InboxAcceptance,
+    InboxCursor,
+    InboxCursorStore,
+    InboxQuestion,
+    InboxQuestionAcceptor,
+    InboxUnavailable,
+    OpenAnswerJob,
+    OpenAnswerJobs,
+    RavenInboxPoller,
+    RavenInboxReconciler,
+    RavenInboxService,
+)
 from scr.integrations.frappe_rest.identity import (
     FrappeRestStudentDirectory,
     FrappeStudentFacts,
@@ -43,6 +57,7 @@ from scr.integrations.frappe_rest.settings import (
     RAVEN_INTEGRATION_MODES,
     FrappeRestSettings,
     FrappeRestSettingsError,
+    RavenInboxSettings,
     RavenIntegrationMode,
     RavenIntegrationSettings,
 )
@@ -69,8 +84,20 @@ __all__ = [
     "FrappeRestStudentDirectory",
     "FrappeStudentFacts",
     "FrappeUnavailable",
+    "InboxAcceptance",
+    "InboxCursor",
+    "InboxCursorStore",
+    "InboxQuestion",
+    "InboxQuestionAcceptor",
+    "InboxUnavailable",
+    "OpenAnswerJob",
+    "OpenAnswerJobs",
     "Principal",
     "PublishedReply",
+    "RavenInboxPoller",
+    "RavenInboxReconciler",
+    "RavenInboxService",
+    "RavenInboxSettings",
     "RavenIntegrationMode",
     "RavenIntegrationSettings",
     "RavenReplyError",

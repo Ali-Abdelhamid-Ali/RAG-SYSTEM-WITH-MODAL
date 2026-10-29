@@ -7,7 +7,10 @@ from four slices, and the LangSmith exporter.  Both are inert unless
 
 It also chooses the Raven adapters (WS1): with the default
 ``RAVEN_INTEGRATION_MODE=legacy_bridge`` it passes nothing and the bridge
-clients are built as before; with ``rest`` it passes the REST integration.
+clients are built as before; with ``rest`` it passes the REST integration,
+whose delivery client (WS2) revalidates the question, then turns the "⏳"
+reply into the answer.  The Raven inbox that accepts questions in ``rest``
+mode is its own process, ``python -m scr.raven_inbox``.
 """
 
 from __future__ import annotations

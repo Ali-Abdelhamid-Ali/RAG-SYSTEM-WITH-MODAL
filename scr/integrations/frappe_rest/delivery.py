@@ -12,8 +12,10 @@ reply itself.  Without a bench app the assistant account writes the reply:
    owner (the assistant) can edit it, and Raven publishes ``message_edited``
    in realtime.
 
-``RavenReplyPublisher`` is the port; WS2 wires it into the dispatcher.  It is
-deliberately **not** wired here.
+``RavenReplyPublisher`` is the port.  WS2 wires it into the dispatcher
+(``frappe_rest/rest_delivery.py``) and into the inbox poller (the "⏳" right
+after acceptance).  ``find_reply`` reads an existing reply without creating
+one, for the "question edited or deleted" text a stale placeholder gets.
 """
 
 from __future__ import annotations
@@ -84,6 +86,8 @@ class RavenReplyPublisher(Protocol):
 
     async def publish_final(self, *, reply: PublishedReply, text_html: str) -> PublishedReply: ...
 
+    async def find_reply(self, *, channel_id: str, question_message_id: str, reply_key: str) -> PublishedReply | None: ...
+
     async def close(self) -> None: ...
 
 
@@ -131,8 +135,19 @@ class FrappeRestReplyPublisher:
     async def publish_final(self, *, reply: PublishedReply, text_html: str) -> PublishedReply:
         return await anyio.to_thread.run_sync(lambda: self._publish_final(reply=reply, text_html=text_html))
 
+    async def find_reply(self, *, channel_id: str, question_message_id: str, reply_key: str) -> PublishedReply | None:
+        return await anyio.to_thread.run_sync(
+            lambda: self._find_reply(channel_id=channel_id, question_message_id=question_message_id, reply_key=reply_key)
+        )
+
     async def close(self) -> None:
         self._client.close()
+
+    def _find_reply(self, *, channel_id: str, question_message_id: str, reply_key: str) -> PublishedReply | None:
+        with _as_reply_errors():
+            return self._existing_reply(
+                channel=required_name(channel_id), question=required_name(question_message_id), key=required_name(reply_key)
+            )
 
     def _post_placeholder(self, *, channel_id: str, question_message_id: str, reply_key: str) -> PublishedReply:
         with _as_reply_errors():

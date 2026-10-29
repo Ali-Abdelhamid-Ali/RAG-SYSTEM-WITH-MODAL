@@ -74,10 +74,34 @@ def test_rest_mode_with_a_missing_setting_refuses_at_startup(tmp_path: Path) -> 
         raven_integration_from_environment(env)
 
 
-def test_a_rest_dispatcher_refuses_to_start_until_ws2_wires_delivery() -> None:
+def test_a_rest_dispatcher_gets_the_rest_delivery_client_ws2() -> None:
+    from scr.integrations.frappe_rest.rest_delivery import RestRavenDeliveryClient
+
     integration = RavenIntegration(mode="rest", rest_client=FakeFrappe().client())
-    with pytest.raises(RuntimeError, match="WS2"):
-        integration.dispatcher_delivery_client(site="raven.localhost")
+    delivery = integration.dispatcher_delivery_client(site="raven.localhost")
+    assert isinstance(delivery, RestRavenDeliveryClient) and delivery.assigns_reply_names is True
+    with pytest.raises(RuntimeError, match="rest mode"):
+        RavenIntegration(mode="legacy_bridge").dispatcher_delivery_client(site="raven.localhost")
+
+
+@pytest.mark.parametrize(("required", "rows", "expected"), [
+    (False, [], None),
+    (True, [{"name": "S-1", "user": STUDENT, "enabled": 1}], True),
+    (True, [{"name": "S-1", "user": STUDENT, "enabled": 0}], False),
+    (True, [], False),
+])
+def test_rest_identity_carries_the_student_record_only_when_it_is_required(
+    monkeypatch: pytest.MonkeyPatch, required: bool, rows: list[dict], expected: bool | None
+) -> None:
+    monkeypatch.setenv("RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD", "true" if required else "false")
+    fake = FakeFrappe()
+    fake.put("User", {"name": STUDENT, "enabled": 1, "roles": [{"role": "Student"}]})
+    for row in rows:
+        fake.put("Student", row)
+    integration = RavenIntegration(mode="rest", rest_client=fake.client())
+    assert integration.library_identity_client().fetch_fresh(STUDENT).has_student_record is expected
+    asked = [request for request in fake.requests if "/api/resource/Student" in str(request.url)]
+    assert bool(asked) is required
 
 
 def test_the_integration_is_built_once_per_app() -> None:

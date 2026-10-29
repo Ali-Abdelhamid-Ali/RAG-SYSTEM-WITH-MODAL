@@ -7,7 +7,8 @@ How the allowlist was built (2026-10-06, P11)
    dropped ``model_runs``, ``chat_events``, ``training_examples`` and
    ``rag_library_audit`` with their reviews).
    Browser authentication adds six operational tables; immutable feedback delivery
-   adds two owned tables (2026-10-16), bringing the reviewed schema to 17.
+   adds two owned tables (2026-10-16), bringing the reviewed schema to 17; the
+   Raven inbox cursor (WS2, 2026-10-29) makes it 18.
 2. Each column was read in its model file and given exactly one category
    below.  No column was given ``aggregate``: none stores a value summarised
    over more than one event (a rate, a mean, a per-window count, a rank of a
@@ -86,6 +87,14 @@ _REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
         "operational_control": ("lease_expires_at", "fence", "attempts"),
     },
     "rag_student_feedback_gate": {"key": ("id",)},
+    # WS2 (2026-10-29): the Raven inbox poller's one cursor row and its lease.
+    # ``cursor_modified``/``cursor_message_id`` point at ONE Raven message (the
+    # last one handled); nothing here counts or summarises messages.
+    "rag_raven_inbox_cursors": {
+        "key": ("consumer",), "locator": ("site", "cursor_message_id"),
+        "time": ("cursor_modified", "updated_at"),
+        "operational_control": ("lease_owner", "lease_expires_at"),
+    },
     "rag_chat_jobs": {
         "key": ("id", "job_key"),
         "locator": ("owner_user_id", "site", "channel_id", "question_message_id", "chat_id", "reply_message_id",
@@ -245,6 +254,12 @@ def _reviewed_columns() -> dict[str, dict[str, str]]:
 def _orm_columns() -> dict[str, set[str]]:
     import scr.DB.models  # noqa: F401  -- registers every model on Base.metadata
     import scr.DB.models.rag_library  # noqa: F401
+    # The owned models ``scr.DB.models`` does not import itself (as
+    # ``alembic/env.py`` lists them), so this test does not depend on which
+    # other test happened to import them first (WS2: it did, until now).
+    import scr.DB.models.browser_session  # noqa: F401
+    import scr.DB.models.raven_inbox_cursor  # noqa: F401
+    import scr.DB.models.student_feedback_event  # noqa: F401
     from scr.DB.models.base import Base
 
     return {name: {column.name for column in table.columns} for name, table in Base.metadata.tables.items()}
@@ -285,7 +300,7 @@ def aggregate_findings(columns: dict[str, set[str]]) -> list[str]:
 
 def test_every_orm_column_is_reviewed_and_none_stores_an_aggregate() -> None:
     columns = _orm_columns()
-    assert len(columns) == 17 and sum(len(names) for names in columns.values()) > 150, "anti-vacuity"
+    assert len(columns) == 18 and sum(len(names) for names in columns.values()) > 150, "anti-vacuity"
     assert aggregate_findings(columns) == []
 
 

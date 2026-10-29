@@ -61,6 +61,31 @@ OPERATOR_UNCERTAIN_MIN_AGE_SECONDS = 600
 
 
 @dataclass(frozen=True)
+class OpenNativeAnswer:
+    """One native answer job, as the Raven inbox reconciler reads it (WS2).
+
+    Identifiers only -- never the question or any answer text.  ``state`` is
+    one of ``OPEN_NATIVE_ANSWER_STATES``, or ``failed`` for a silent failure.
+    """
+
+    job_id: UUID
+    owner_user_id: str
+    site: str
+    channel_id: str
+    question_message_id: str
+    source_revision: int
+    state: str
+
+
+#: Answer states the reconciler treats as open: accepted, not yet delivered
+#: or terminally failed.
+OPEN_NATIVE_ANSWER_STATES = frozenset({"pending", "processing", "generating", "answered", "delivering", "uncertain"})
+#: The states a deleted question can still cancel without racing a lease:
+#: ``pending`` (unclaimed) and ``uncertain`` (waiting for an operator).
+_CANCELLABLE_FOR_DELETED_SOURCE = frozenset({"pending", "uncertain"})
+
+
+@dataclass(frozen=True)
 class UncertainAnswerJob:
     """One ``uncertain`` native answer, as the operator tool lists it.
 
@@ -1792,6 +1817,101 @@ class RagChatJobRepository:
         if job is None or job.state != "uncertain":
             return False
         current = _now(now)
+        job.state = "failed"
+        job.lease_expires_at = None
+        job.failure_kind = "cancelled"
+        job.completed_at = current
+        job.updated_at = current
+        return True
+
+    def list_open_native_answers(
+        self, *, site: str, accepted_before: datetime, limit: int = 100
+    ) -> list[OpenNativeAnswer]:
+        """Open native answers of one site accepted before ``accepted_before``, oldest first (WS2).
+
+        Read-only; the Raven inbox reconciler re-posts their placeholders and
+        cancels the ones whose question Raven no longer has.
+        """
+
+        site = validate_job_site(site)
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1_000:
+            raise ValueError("limit must be between 1 and 1000")
+        rows = self._session.scalars(
+            select(RagChatJob)
+            .where(
+                RagChatJob.kind == "answer",
+                RagChatJob.chat_id.is_(None),
+                RagChatJob.site == site,
+                RagChatJob.state.in_(OPEN_NATIVE_ANSWER_STATES),
+                RagChatJob.accepted_at <= normalize_utc(accepted_before).replace(tzinfo=None),
+            )
+            .order_by(RagChatJob.accepted_at.asc(), RagChatJob.id.asc())
+            .limit(limit)
+        ).all()
+        return [
+            OpenNativeAnswer(
+                job_id=row.id, owner_user_id=row.owner_user_id, site=row.site, channel_id=row.channel_id,
+                question_message_id=row.question_message_id, source_revision=row.source_revision, state=row.state,
+            )
+            for row in rows
+        ]
+
+    def list_silent_native_failures(
+        self, *, site: str, completed_after: datetime, limit: int = 100
+    ) -> list[OpenNativeAnswer]:
+        """Recently failed native answers that never get a failure notice (WS2).
+
+        The kinds in ``FAILURE_NOTICE_EXCLUDED_FAILURE_KINDS`` (edited, deleted,
+        cancelled) with no reply recorded.  In ``RAVEN_INTEGRATION_MODE=rest``
+        such a job may have left its "⏳" placeholder in Raven; the inbox
+        reconciler replaces it with the fixed superseded text.  Read-only.
+        """
+
+        site = validate_job_site(site)
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1_000:
+            raise ValueError("limit must be between 1 and 1000")
+        rows = self._session.scalars(
+            select(RagChatJob)
+            .where(
+                RagChatJob.kind == "answer",
+                RagChatJob.chat_id.is_(None),
+                RagChatJob.site == site,
+                RagChatJob.state == "failed",
+                RagChatJob.raven_reply_message_id.is_(None),
+                RagChatJob.failure_kind.in_(FAILURE_NOTICE_EXCLUDED_FAILURE_KINDS),
+                RagChatJob.completed_at > normalize_utc(completed_after).replace(tzinfo=None),
+            )
+            .order_by(RagChatJob.completed_at.asc(), RagChatJob.id.asc())
+            .limit(limit)
+        ).all()
+        return [
+            OpenNativeAnswer(
+                job_id=row.id, owner_user_id=row.owner_user_id, site=row.site, channel_id=row.channel_id,
+                question_message_id=row.question_message_id, source_revision=row.source_revision, state=row.state,
+            )
+            for row in rows
+        ]
+
+    def cancel_native_answer_for_deleted_source(self, *, job_id: UUID, now: datetime | None = None) -> bool:
+        """Cancel an open native answer whose Raven question was deleted (WS2).
+
+        Only an unclaimed ``pending`` job (no live lease) or an ``uncertain``
+        one is cancelled: it becomes ``failed`` with ``failure_kind=cancelled``,
+        which no failure notice follows.  A job a worker holds is left alone;
+        its delivery revalidates the question and ends it terminally.
+        """
+
+        validate_uuid(job_id, "job_id")
+        current = _now(now)
+        job = self._session.scalar(select(RagChatJob).where(RagChatJob.id == job_id).with_for_update())
+        if (
+            job is None
+            or job.kind != "answer"
+            or job.chat_id is not None
+            or job.state not in _CANCELLABLE_FOR_DELETED_SOURCE
+            or (job.state == "pending" and job.lease_expires_at is not None and job.lease_expires_at > current)
+        ):
+            return False
         job.state = "failed"
         job.lease_expires_at = None
         job.failure_kind = "cancelled"

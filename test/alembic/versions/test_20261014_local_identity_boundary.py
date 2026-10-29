@@ -314,7 +314,7 @@ def test_the_whole_schema_migrates_from_base_into_a_database_with_no_erp_object(
             connection.execute(text(f"DROP DATABASE IF EXISTS `{schema}`"))
 
     # ``head`` is now the next revision; this one is its down_revision.
-    assert revision == "20261021_native_feedback_cursor"
+    assert revision == "20261022_raven_inbox_cursor"
     assert not any(name.startswith("tab") for name in tables), sorted(tables)
     assert {name for name in tables if name.startswith("tab")} == set()
     assert not any(str(name).startswith("tab") for name in keys)
@@ -331,6 +331,7 @@ def test_the_whole_schema_migrates_from_base_into_a_database_with_no_erp_object(
     "rag_browser_auth_transactions", "rag_browser_auth_identities",
     "rag_browser_auth_families", "rag_browser_auth_refresh", "rag_browser_auth_access",
     "rag_browser_auth_gate", "rag_student_feedback_events", "rag_student_feedback_gate",
+    "rag_raven_inbox_cursors",
 
     } == tables
     # The provenance and owner triggers are the application-level enforcement

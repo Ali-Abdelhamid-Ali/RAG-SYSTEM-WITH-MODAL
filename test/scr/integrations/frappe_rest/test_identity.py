@@ -104,3 +104,53 @@ def test_the_ttl_cache_is_bounded_and_zero_ttl_disables_it() -> None:
     off: TtlCache[str, int] = TtlCache(ttl_seconds=0, max_entries=2)
     off.put("a", 1)
     assert off.get("a") is None
+
+
+def _student_directory(fake: FakeFrappe) -> FrappeRestStudentDirectory:
+    return FrappeRestStudentDirectory(fake.client(), clock=lambda: 0.0, student_record_required=True)
+
+
+def test_the_student_record_is_read_with_the_service_account_only_when_required() -> None:
+    fake = FakeFrappe()
+    _seed(fake)
+    assert _directory(fake).fetch_fresh(STUDENT).has_student_record is None
+    assert not any(r.url.path.endswith("/api/resource/Student") for r in fake.requests)
+    fake.put("Student", {"name": "EDU-STU-1", "user": STUDENT, "enabled": 1})
+    assert _student_directory(fake).fetch_fresh(STUDENT).has_student_record is True
+    student_reads = [r for r in fake.requests if r.url.path.endswith("/api/resource/Student")]
+    assert student_reads and all(r.headers["authorization"] == SERVICE_KEY.authorization() for r in student_reads)
+
+
+def test_a_disabled_or_missing_student_record_is_false_and_two_are_unavailable() -> None:
+    fake = FakeFrappe()
+    _seed(fake)
+    assert _student_directory(fake).fetch_fresh(STUDENT).has_student_record is False
+    fake.put("Student", {"name": "EDU-STU-1", "user": STUDENT, "enabled": 0})
+    assert _student_directory(fake).fetch_fresh(STUDENT).has_student_record is False
+    fake.put("Student", {"name": "EDU-STU-2", "user": STUDENT, "enabled": 1})
+    with pytest.raises(StudentDirectoryUnavailable):
+        _student_directory(fake).fetch_fresh(STUDENT)
+
+
+def test_a_service_user_that_cannot_read_student_fails_closed_with_a_clear_log(caplog) -> None:
+    import httpx
+
+    fake = FakeFrappe()
+    _seed(fake)
+    original = fake.__call__
+
+    def forbid_student(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/api/resource/Student"):
+            return httpx.Response(403, json={"exc_type": "PermissionError"})
+        return original(request)
+
+    client = fake.client()
+    client._http = httpx.Client(transport=httpx.MockTransport(forbid_student), follow_redirects=False)
+    directory = FrappeRestStudentDirectory(client, clock=lambda: 0.0, student_record_required=True)
+    with caplog.at_level("ERROR", logger="rag.raven.frappe_rest"), pytest.raises(StudentDirectoryDenied):
+        directory.fetch(STUDENT)
+    assert "cannot read the Student doctype" in caplog.text and STUDENT not in caplog.text
+    # A denial is never cached: once the permission exists, the next read succeeds.
+    client._http = fake.client()._http
+    fake.put("Student", {"name": "EDU-STU-1", "user": STUDENT, "enabled": 1})
+    assert directory.fetch(STUDENT).has_student_record is True

@@ -48,7 +48,7 @@ def test_hybrid_retrieval_provenance_columns_are_nullable_at_current_head(migrat
     # hybrid additions; MariaDB otherwise rejects the FLOAT add at its inline
     # row-size boundary.
     assert str(columns["document_id"]["type"]).upper().startswith("TEXT")
-    assert revision == "20261021_native_feedback_cursor"
+    assert revision == "20261022_raven_inbox_cursor"
 
 
 def test_hybrid_retrieval_provenance_downgrade_refuses_recorded_values(monkeypatch) -> None:
@@ -264,6 +264,6 @@ def test_hybrid_retrieval_provenance_repeated_round_trips_no_longer_exhaust_the_
     with engine.connect() as connection:
         assert connection.execute(
             text("SELECT version_num FROM rag_alembic_version")
-        ).scalar_one() == "20261021_native_feedback_cursor"
+        ).scalar_one() == "20261022_raven_inbox_cursor"
     assert scratch not in columns()
     assert {name for name, _datatype in module._COLUMNS} <= columns()

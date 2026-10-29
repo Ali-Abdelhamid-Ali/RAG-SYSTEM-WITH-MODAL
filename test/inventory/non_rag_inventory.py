@@ -59,6 +59,12 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/integrations/frappe_rest/": "frappe_rest_client",
     # ... and its composition module, which picks them by RAVEN_INTEGRATION_MODE.
     "scr/integrations/frappe_rest/composition.py": "application_lifecycle",
+    # WS2 (2026-10-29): the Raven inbox wiring and its process entry point.
+    "scr/integrations/frappe_rest/inbox_runtime.py": "application_lifecycle",
+    "scr/raven_inbox.py": "application_lifecycle",
+    # WS2: the inbox poller's cursor table and its leased store.
+    "scr/DB/models/raven_inbox_cursor.py": "raven_inbox_cursor",
+    "scr/DB/crud/raven_inbox_cursor.py": "raven_inbox_cursor",
     "scr/integrations/streaming/": "stream_transport",
     "scr/observability.py": "observability",
     # Technical infrastructure, gateway-importable under the infrastructure
@@ -2474,6 +2480,18 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # ``raven`` it would import ``library``, placed in ``library`` it would add
     # a ``library -> raven`` edge.
     "scr/integrations/frappe_rest/composition.py": COMPOSITION_ROOT_MODULE,
+    # WS2 (2026-10-29): the dispatcher's REST delivery client joins the raven
+    # reply publisher and source adapter to ``answering``'s delivery contract
+    # (``RavenDeliveryCallback``/``RavenDeliveryReceipt`` and its errors);
+    # the inbox wiring joins the raven poller to ``answering``'s acceptance use
+    # case (``accept_native_job``) and its job repository.  Placed in ``raven``
+    # either would add ``raven -> answering`` edges and close a slice cycle.
+    "scr/integrations/frappe_rest/rest_delivery.py": COMPOSITION_ROOT_MODULE,
+    "scr/integrations/frappe_rest/inbox_runtime.py": COMPOSITION_ROOT_MODULE,
+    # The inbox process entry point (``python -m scr.raven_inbox``): it builds
+    # the app with ``scr.main.create_app``, so it sits beside ``scr/main.py``
+    # rather than in ``scr/integrations`` (a package cycle with ``scr.main``).
+    "scr/raven_inbox.py": COMPOSITION_ROOT_MODULE,
     # `composition_root` is reserved strictly for `scr/main.py` and the
     # run-mode entry points above. `scr/stores/library/evaluation_entrypoint.py`
     # reads like wiring -- its docstring is "Explicit, isolated construction
@@ -2587,6 +2605,9 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # WS1 (2026-10-29): the direct Frappe REST client and its source,
     # identity and delivery adapters; imports only raven and platform.
     "scr/integrations/frappe_rest/": "raven",
+    # WS2: the Raven inbox cursor (model + leased store); raven and platform only.
+    "scr/DB/models/raven_inbox_cursor.py": "raven",
+    "scr/DB/crud/raven_inbox_cursor.py": "raven",
     # M13: pure DTOs of the bridge's LMS reads; imports nothing first-party.
     "scr/integrations/lms_contract.py": "raven",
     # M13: the signed LMS bridge client; imports only raven and platform.

@@ -70,6 +70,10 @@ PROJECT_LOGGERS = (
     "raven.job_service",
     # First-question fixes (2026-10-11): the gateway readiness probe / warmer.
     "raven.model_gateway_readiness",
+    # WS2 (2026-10-29): the Raven REST inbox, its delivery and identity reads.
+    "rag.raven.inbox",
+    "rag.raven.delivery",
+    "rag.raven.frappe_rest",
     "modal_gateway",
     "uvicorn.access",
     "uvicorn.error",

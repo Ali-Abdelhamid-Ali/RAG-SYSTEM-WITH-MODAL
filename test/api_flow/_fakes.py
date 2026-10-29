@@ -20,6 +20,10 @@ production code already uses:
   index metadata local mode does not keep.
 * ``FakeGateway`` and ``FakeRavenBridge`` verify the RFC 9421 signatures the
   application sends, with the real shared verifier, before answering.
+* ``FakeFrappeRest`` (WS2) is the university site's standard REST API for
+  ``RAVEN_INTEGRATION_MODE=rest``: Raven messages, ``send_message`` and the
+  reply ``PUT``, users, LMS enrolments and Education ``Student`` records,
+  each checked against the account (assistant or service) the site requires.
 """
 from __future__ import annotations
 
@@ -942,3 +946,121 @@ class FakeRavenBridge:
             self.post(channel.channel_id, payload["reply"], role="assistant", message_id=reply_id)
         self.deliveries.append(payload)
         return json_response(200, {"message": {"job_id": payload["job_id"], "status": "delivered", "raven_reply_message_id": reply_id}})
+
+
+# ---------------------------------------------------------------------------
+# The university's Frappe/Raven site over its standard REST API (WS2)
+# ---------------------------------------------------------------------------
+#
+# ``FakeRavenBridge`` above answers the deleted bridge's whitelisted methods
+# for the ``legacy_bridge`` mode and stays as it is.  ``FakeFrappeRest`` is
+# the ``rest`` mode's counterpart: the unpatched site, reached only with the
+# assistant account (Raven) and the read-only service account (users, LMS).
+# It reuses the unit tests' ``FakeFrappe`` documents and checks, with real
+# timestamps so the poller's cursor and the history order behave as on a site.
+
+
+class _RavenSite:
+    """``FakeFrappe`` with wall-clock timestamps, built lazily (it imports test helpers)."""
+
+    @staticmethod
+    def build(stamp: Callable[[], str]):
+        from test.scr.integrations.frappe_rest._fake_frappe import FakeFrappe
+
+        class Site(FakeFrappe):
+            def send_timestamp(self) -> str:
+                return stamp()
+
+            def edit_timestamp(self) -> str:
+                return stamp()
+
+        return Site()
+
+
+class FakeFrappeRest:
+    """Raven messages, send/PUT, users, LMS enrolments and Student records, over REST."""
+
+    def __init__(self, *, host: str) -> None:
+        from test.scr.integrations.frappe_rest import _fake_frappe as rest
+
+        self.host = host
+        self.assistant = rest.ASSISTANT
+        self.assistant_key = rest.ASSISTANT_KEY
+        self.service_key = rest.SERVICE_KEY
+        self._lock = threading.RLock()
+        self._last = datetime.now(UTC)
+        self.site = _RavenSite.build(self.stamp)
+
+    # -- clock --------------------------------------------------------------
+    def stamp(self) -> str:
+        """A strictly increasing Frappe ``Datetime`` (site time zone UTC)."""
+
+        with self._lock:
+            now = datetime.now(UTC)
+            self._last = now if now > self._last else self._last + timedelta(microseconds=1)
+            return self._last.replace(tzinfo=None).isoformat(sep=" ", timespec="microseconds")
+
+    # -- world building -------------------------------------------------------
+    def add_user(self, user_id: str, *, roles=("Student",), lms_courses=(), student_record: bool | None = True) -> None:
+        self.site.put("User", {"name": user_id, "enabled": 1, "roles": [{"role": role} for role in roles]})
+        for course in lms_courses:
+            self.site.put("LMS Enrollment", {"name": f"enr-{uuid4().hex[:8]}", "member": user_id, "course": course,
+                                             "progress": 0})
+        if student_record is not None:
+            self.site.put("Student", {"name": f"EDU-STU-{uuid4().hex[:6]}", "user": user_id,
+                                      "enabled": 1 if student_record else 0})
+
+    def dm(self, student: str) -> str:
+        """The student's direct message with the assistant (created once)."""
+
+        channel = f"{student} _ {self.assistant}"
+        if channel not in self.site.documents.get("Raven Channel", {}):
+            self.site.put("Raven Channel", {"name": channel, "is_direct_message": 1, "creation": self.stamp(),
+                                            "last_message_timestamp": None})
+            for index, member in enumerate((student, self.assistant)):
+                self.site.put("Raven Channel Member", {"name": f"{channel}-m{index}", "channel_id": channel,
+                                                       "user_id": member})
+        return channel
+
+    def post(self, channel: str, owner: str, content: str, *, message_type: str = "Text",
+             batch: str | None = None) -> str:
+        """A message a person sends in Raven's UI (Raven fills ``text`` and ``content``)."""
+
+        stamp = self.stamp()
+        name = f"msg-{uuid4().hex[:12]}"
+        self.site.put("Raven Message", {
+            "name": name, "owner": owner, "creation": stamp, "modified": stamp, "channel_id": channel,
+            "text": f"<p>{content}</p>", "content": content, "message_type": message_type, "file": None,
+            "is_edited": 0, "is_reply": 0, "linked_message": None, "is_bot_message": 0, "json": None,
+            "message_batch_id": batch,
+        })
+        self.site.documents["Raven Channel"][channel]["last_message_timestamp"] = stamp
+        return name
+
+    def edit(self, name: str, content: str) -> None:
+        row = self.site.documents["Raven Message"][name]
+        row.update(text=f"<p>{content}</p>", content=content, is_edited=1, modified=self.stamp())
+
+    def delete(self, name: str) -> None:
+        self.site.delete("Raven Message", name)
+
+    def replies(self, question: str) -> list[dict[str, Any]]:
+        """The assistant's replies to one question, oldest first."""
+
+        rows = [row for row in self.site.documents.get("Raven Message", {}).values()
+                if row["owner"] == self.assistant and row.get("linked_message") == question]
+        return sorted(rows, key=lambda row: row["creation"])
+
+    def requests(self, method: str | None = None, path_part: str = "") -> list[httpx.Request]:
+        from urllib.parse import unquote
+
+        return [request for request in self.site.requests
+                if (method is None or request.method == method) and path_part in unquote(request.url.path)]
+
+    # -- transport -------------------------------------------------------------
+    def __call__(self, request: httpx.Request, body: bytes) -> FakeResponse:
+        forwarded = httpx.Request(request.method, request.url, headers=request.headers, content=body)
+        with self._lock:
+            response = self.site(forwarded)
+        return FakeResponse(status=response.status_code, body=response.content,
+                            headers={"content-type": response.headers.get("content-type", "application/json")})
