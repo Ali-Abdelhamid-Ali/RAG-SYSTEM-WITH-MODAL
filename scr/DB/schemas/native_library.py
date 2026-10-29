@@ -113,6 +113,9 @@ def strip_outside_sources_declarations(text: str) -> str:
     if not isinstance(text, str):
         raise ValueError("outside-sources answer text is invalid")
     remainder = text
+    for footer in ("المصادر: لا توجد", "Sources: None"):
+        while remainder.rstrip().endswith("\n\n" + footer):
+            remainder = remainder.rstrip()[:-len("\n\n" + footer)]
     while True:
         candidate = _lstrip_blank(remainder)
         for declaration in (*OUTSIDE_SOURCES_DECLARATIONS.values(), *IMAGE_EDUCATIONAL_DECLARATIONS.values()):
@@ -132,6 +135,9 @@ def outside_sources_declared(content: str) -> bool:
 
     if not isinstance(content, str):
         return False
+    stripped = strip_outside_sources_declarations(content)
+    if stripped != content and any(content.endswith("\n\n" + footer) for footer in ("المصادر: لا توجد", "Sources: None")):
+        return bool(stripped.strip()) and strip_cited_sources_block(stripped) == stripped
     for declaration in (*OUTSIDE_SOURCES_DECLARATIONS.values(), *IMAGE_EDUCATIONAL_DECLARATIONS.values()):
         prefix = declaration + OUTSIDE_SOURCES_SEPARATOR
         if content.startswith(prefix):
@@ -154,9 +160,9 @@ def outside_sources_declared(content: str) -> bool:
 # mirrors, so the renderer (``retrieval_context``), the worker and the
 # repository read one value.
 CITED_SOURCES_SEPARATOR = "\n\n"
-CITED_SOURCES_HEADER = "📚 المصادر:"
+CITED_SOURCES_HEADER = "المصادر:"
 _CITED_SOURCES_OPENING = CITED_SOURCES_SEPARATOR + CITED_SOURCES_HEADER + "\n"
-_CITED_SOURCE_LINE = re.compile(r"(?:\[S[1-9][0-9]?\] \S|[📕📑📝] \S)[^\n]*")
+_CITED_SOURCE_LINE = re.compile(r"(?:\[S[1-9][0-9]?\] \S|[📕📑📝] \S|• \S)[^\n]*")
 
 
 def strip_cited_sources_block(text: str) -> str:
@@ -174,10 +180,11 @@ def strip_cited_sources_block(text: str) -> str:
         raise ValueError("cited-sources answer text is invalid")
     remainder = text
     while True:
-        index = remainder.rfind(_CITED_SOURCES_OPENING)
+        opening = max((_CITED_SOURCES_OPENING, "\n\n📚 المصادر:\n"), key=remainder.rfind)
+        index = remainder.rfind(opening)
         if index < 0:
             return remainder
-        lines = remainder[index + len(_CITED_SOURCES_OPENING):].split("\n")
+        lines = remainder[index + len(opening):].split("\n")
         if not lines or not all(_CITED_SOURCE_LINE.fullmatch(line) for line in lines):
             return remainder
         remainder = remainder[:index]

@@ -1259,8 +1259,27 @@ def _pdf_rtl_page_text(page: object, reader: object, *, extracted_by_pypdf: str)
     return extracted_by_pypdf
 
 
+def _structurally_empty_pdf_page(page: object, reader: object) -> bool:
+    """Prove absence of visible content; never infer blankness from failed OCR."""
+    try:
+        from pypdf.generic import ContentStream
+
+        allowed = {"/Type", "/Parent", "/Resources", "/MediaBox", "/Contents",
+                   "/CropBox", "/Rotate", "/Tabs"}
+        if set(page.keys()) - allowed:
+            return False
+        resources = page.get("/Resources", {})
+        resources = resources.get_object() if hasattr(resources, "get_object") else resources
+        if not isinstance(resources, Mapping) or resources:
+            return False
+        stream = page.get_contents()
+        return stream is None or not ContentStream(stream, reader).operations
+    except Exception:
+        return False
+
+
 def load_pdf_documents(source: str) -> list[Document]:
-    """Extract PDF page text, OCRing text-empty pages except a solid verso."""
+    """Extract PDF text; preserve proven blank versos without attempting OCR."""
 
     quality_deadline = monotonic() + PDF_QUALITY_TIMEOUT_SECONDS
     path = Path(source)
@@ -1293,7 +1312,10 @@ def load_pdf_documents(source: str) -> list[Document]:
     _check_arabic_pdf_quality(path, extracted, deadline=quality_deadline)
     decorative_blank_indices = {
         index for index, text in enumerate(extracted)
-        if not text and _decorative_pdf_full_page_fill(reader.pages[index], reader)
+        if not text and (
+            _decorative_pdf_full_page_fill(reader.pages[index], reader)
+            or (any(extracted) and _structurally_empty_pdf_page(reader.pages[index], reader))
+        )
     }
     blank_indices = [index for index, text in enumerate(extracted) if not text and index not in decorative_blank_indices]
     capability: OcrCapabilities | None = None

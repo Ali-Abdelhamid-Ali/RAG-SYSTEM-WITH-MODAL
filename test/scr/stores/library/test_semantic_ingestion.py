@@ -97,7 +97,7 @@ def test_semantic_document_timeout_defaults_and_override_are_policy_bound(tmp_pa
     assert provider.calls == []
 
 
-@pytest.mark.parametrize('value', ['0', '-1', '1800.1', '1801', 'nan', 'inf', '-inf', '', 'true', 'not-a-timeout'])
+@pytest.mark.parametrize('value', ['0', '-1', '7200.1', '7201', 'nan', 'inf', '-inf', '', 'true', 'not-a-timeout'])
 def test_semantic_document_timeout_invalid_fails_without_provider(tmp_path, monkeypatch, value):
     _configure(tmp_path, monkeypatch)
     monkeypatch.setenv('RAVEN_LIBRARY_SEMANTIC_DOCUMENT_TIMEOUT_SECONDS', value)
@@ -105,3 +105,36 @@ def test_semantic_document_timeout_invalid_fails_without_provider(tmp_path, monk
     with pytest.raises(ValueError, match='semantic document timeout'):
         build_library_ingestion_graph(hybrid_embedder=provider)
     assert provider.calls == []
+
+
+def test_large_document_semantic_limits_are_explicit_and_fingerprinted(tmp_path, monkeypatch):
+    _configure(tmp_path, monkeypatch)
+    monkeypatch.setattr('scr.stores.library.semantic_ingestion.build_document_ingestion_graph',
+                        lambda *, chunker, processing_timeout_seconds: chunker)
+    baseline = build_library_ingestion_graph(hybrid_embedder=Embedder())
+    monkeypatch.setenv('RAVEN_LIBRARY_SEMANTIC_MAX_UNITS', '100000')
+    monkeypatch.setenv('RAVEN_LIBRARY_SEMANTIC_MAX_CHARACTERS', '50000000')
+    larger = build_library_ingestion_graph(hybrid_embedder=Embedder())
+    assert larger.policy.max_units == 100000
+    assert larger.policy.max_characters == 50000000
+    assert larger.fingerprint != baseline.fingerprint
+    monkeypatch.setenv('RAVEN_LIBRARY_SEMANTIC_MAX_UNITS', '0')
+    with pytest.raises(ValueError, match='resource limit'):
+        build_library_ingestion_graph(hybrid_embedder=Embedder())
+
+
+def test_semantic_adapter_splits_large_utf8_envelopes_before_signing():
+    from scr.stores.library.semantic_ingestion import _SemanticEmbeddingAdapter
+    from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import ModalBGEHybridEmbeddingProvider
+    from scr.shared.service_auth import MAX_SIGNED_BODY_BYTES
+    provider = Embedder()
+    texts = ['ع' * 4000 + str(i) for i in range(16)]
+    assert ModalBGEHybridEmbeddingProvider.request_body_size(texts) > MAX_SIGNED_BODY_BYTES
+    guards = []
+    result = _SemanticEmbeddingAdapter(provider, 60).embed_with_dispatch_guard(
+        texts, before_dispatch=lambda: guards.append(True))
+    assert len(result) == len(texts)
+    assert len(provider.calls) > 1
+    assert [v for batch, _ in provider.calls for v in batch] == texts
+    assert all(ModalBGEHybridEmbeddingProvider.request_body_size(batch) <= MAX_SIGNED_BODY_BYTES for batch, _ in provider.calls)
+    assert len(guards) == len(provider.calls)

@@ -7,6 +7,8 @@ from pathlib import Path
 import tempfile
 from uuid import UUID
 
+from scr.helper import MAX_DOCUMENT_SOURCE_BYTES
+
 from .contracts import LibraryConflict, LibraryNotFound, validate_relative_original_path
 
 
@@ -77,7 +79,7 @@ class LibraryOriginalStore:
 
     def read_original(self, *, relative_path: str, max_bytes: int) -> bytes:
         """Read one staged original through the same path guard used for writes."""
-        if not 1 <= max_bytes <= 64 * 1024 * 1024:
+        if not 1 <= max_bytes <= MAX_DOCUMENT_SOURCE_BYTES:
             raise LibraryConflict("original read limit is invalid")
         path = self._resolve(relative_path)
         try:

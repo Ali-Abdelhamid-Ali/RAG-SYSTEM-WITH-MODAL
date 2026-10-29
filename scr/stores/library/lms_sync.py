@@ -537,6 +537,9 @@ class LmsSyncService:
         confirm_mass_withdrawal: bool = False,
     ) -> LmsSyncReport:
         beat = heartbeat or (lambda: None)
+        local_scope = os.environ.get("RAVEN_LOCAL_LMS_COURSES")
+        if local_scope and os.environ.get("RAVEN_SERVICE_AUTH_ENVIRONMENT") != "isolated":
+            raise RuntimeError("Local LMS scope requires isolated runtime")
         pages = self._read_catalogue(beat)
         courses, chapters, lessons = _catalogue_maps(pages)
         if not courses and not confirm_mass_withdrawal and any(_is_live(state) for state in self._states().values()):
@@ -576,7 +579,14 @@ class LmsSyncService:
                 and course.published is not False
             )
 
-        eligible = sorted(name for name in lessons if placed(name))
+        # Explicit local rehearsal scope, applied before fetching lesson bodies
+        # or staging index jobs. Other deployments retain their existing policy.
+        if local_scope:
+            allowed_courses = frozenset(local_scope.split(","))
+            eligible = sorted(name for name in lessons if placed(name)
+                              and chapters[lessons[name].parent or ""].parent in allowed_courses)
+        else:
+            eligible = sorted(name for name in lessons if placed(name))
         in_scope = self._lessons_in_scope(targets, eligible, lessons, chapters, states)
         restaged: set[UUID] = set()
         for name in in_scope:

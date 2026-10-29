@@ -36,6 +36,7 @@ from qdrant_client.http.exceptions import ApiException, ResponseHandlingExceptio
 
 from scr.DB.config import DatabaseSettings
 from scr.stores.library.ingestion_construction import build_configured_library_ingestion_graph
+from scr.shared import local_gpu_gate
 from scr.shared.env_flags import (
     library_hybrid_enabled_from_environment as _library_hybrid_enabled_from_environment,
 )
@@ -772,8 +773,11 @@ class LibraryWorker:
             raise _CleanupUnavailable("library cleanup dependency is unavailable") from error
 
     def _claim(self) -> tuple[ClaimedLibraryJob, ClaimedIndexContext | ClaimedCleanupContext | None] | None:
+        ready = local_gpu_gate.local_gpu_ready()
         def claim(repository: LibraryRepository):
             options = {"include_lms_sync": True} if self._lms_sync is not None else {}
+            if not ready:
+                options["include_index"] = False
             job = repository.claim_next_job(lease_seconds=self._lease_seconds, allowed_job_ids=self._allowed_job_ids, **options)
             if job is None:
                 return None

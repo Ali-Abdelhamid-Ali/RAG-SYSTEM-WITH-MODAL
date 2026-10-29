@@ -1514,3 +1514,21 @@ def test_known_notices_cannot_narrow_periodic_full_pending(periodic_repository_f
             assert repository.ensure_periodic_lms_sync(interval_seconds=3600) is False
     rows = _periodic_job_rows(factory)
     assert len(rows) == 1 and rows[pending_id]['lms_sync_targets'] is None
+
+
+def test_local_scope_never_fetches_or_indexes_other_course_content(env, monkeypatch):
+    monkeypatch.setenv('RAVEN_SERVICE_AUTH_ENVIRONMENT', 'isolated')
+    monkeypatch.setenv('RAVEN_LOCAL_LMS_COURSES', 'some-other-demo-course')
+    _queue(env)
+    _drain(env)
+    assert all(kind == "catalogue" for kind, _ in env.lms.reads)
+    assert not _resources(env)
+    assert not env.embedder.texts
+
+
+def test_local_scope_still_indexes_explicitly_allowed_course(env, monkeypatch):
+    monkeypatch.setenv('RAVEN_SERVICE_AUTH_ENVIRONMENT', 'isolated')
+    monkeypatch.setenv('RAVEN_LOCAL_LMS_COURSES', COURSE)
+    _queue(env)
+    _drain(env)
+    assert set(_resources(env)) == {'Course Lesson:l1:body', 'Course Lesson:l2:body', 'File:F-1'}

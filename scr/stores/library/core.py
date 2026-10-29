@@ -845,6 +845,7 @@ class LibraryRepository:
 
     def claim_next_job(
         self, *, lease_seconds: int, allowed_job_ids: frozenset[UUID] | None = None, include_lms_sync: bool = False,
+        include_index: bool = True,
     ) -> ClaimedLibraryJob | None:
         """Claim the next due job under a fresh fence.
 
@@ -866,6 +867,8 @@ class LibraryRepository:
             scope = (RagLibraryJob.kind != LMS_SYNC_JOB_KIND,)
         else:
             scope = ()
+        if not include_index:
+            scope = (*scope, RagLibraryJob.kind.not_in(("index", "reindex")))
         now = utc_now()
         expired = self._session.scalar(
             select(RagLibraryJob).where(

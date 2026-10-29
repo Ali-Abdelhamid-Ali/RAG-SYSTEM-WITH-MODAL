@@ -108,6 +108,7 @@ class SemanticDocumentChunker:
             "algorithm": "langchain-experimental-semantic-v1",
             "policy": asdict(self.policy),
             "post_semantic_hard_cap": "exact-token-v1",
+            "pre_semantic_window_cap": "word-boundary-window-v1",
             "langchain_experimental_version": self.langchain_experimental_version,
             "embedding_revision": embedding_revision,
             "tokenizer_revision": tokenizer_revision,
@@ -128,7 +129,15 @@ class SemanticDocumentChunker:
             return []
         if len(re.split(_SENTENCE_SPLIT_REGEX, text)) > self.policy.max_units:
             raise ValueError("semantic unit budget exceeded")
-        native = _native_semantic_chunker_class()(  # actual upstream class
+        sentences = _bounded_semantic_sentences(text, self.token_count, self.policy, deadline)
+        base = _native_semantic_chunker_class()
+
+        class BoundedSentenceChunker(base):
+            def _get_single_sentences_list(self, _text):
+                return sentences
+
+        native_class = base if sentences == re.split(_SENTENCE_SPLIT_REGEX, text) else BoundedSentenceChunker
+        native = native_class(  # upstream distance and breakpoint algorithm
             embeddings=_BoundedEmbeddings(
                 self.embed, self.token_count, self.policy.batch_size, self.policy.embedding_max_tokens, deadline
             ),
@@ -189,6 +198,37 @@ class SemanticDocumentChunker:
     def _check_deadline(deadline: float) -> None:
         if monotonic() >= deadline:
             raise TimeoutError("semantic chunking deadline exceeded")
+
+
+def _bounded_semantic_sentences(text, token_count, policy, deadline):
+    """Split oversized windows at existing whitespace without discarding text."""
+    sentences = re.split(_SENTENCE_SPLIT_REGEX, text)
+    index = 0
+    while index < len(sentences):
+        SemanticDocumentChunker._check_deadline(deadline)
+        start = max(0, index - policy.buffer_size)
+        end = min(len(sentences), index + policy.buffer_size + 1)
+        window = " ".join(sentences[start:end])
+        if _checked_token_count(token_count, window) <= policy.embedding_max_tokens:
+            index += 1
+            continue
+        candidates = []
+        for position in range(start, end):
+            gaps = list(re.finditer(r"\s+", sentences[position].strip()))
+            if gaps:
+                candidates.append((len(sentences[position]), position, gaps))
+        if not candidates:
+            raise ValueError("semantic embedding window exceeds token budget without splitting a word")
+        _, position, gaps = max(candidates)
+        value = sentences[position].strip()
+        gap = min(gaps, key=lambda match: abs(match.start() - len(value) / 2))
+        sentences[position:position + 1] = [value[:gap.start()], value[gap.end():]]
+        if len(sentences) > policy.max_units:
+            raise ValueError("semantic unit budget exceeded")
+        index = max(0, position - policy.buffer_size)
+    if _normalize_whitespace(" ".join(sentences)) != _normalize_whitespace(text):
+        raise ValueError("semantic sentence preparation lost source text")
+    return sentences
 
 
 class _BoundedEmbeddings:

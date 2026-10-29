@@ -783,3 +783,16 @@ def test_worker_extraction_blank_pdf_with_available_ocr_rejects_empty_result(
     with pytest.raises(DocumentExtractionRejected) as error:
         _worker_extract(tmp_path, suffix=".pdf", content=_text_pdf(""), content_type="application/pdf")
     assert error.value.code == "extraction_invalid_document"
+
+
+def test_text_pdf_with_proven_empty_middle_page_keeps_page_numbers_without_ocr(tmp_path, monkeypatch):
+    source = tmp_path / 'empty-verso.pdf'
+    source.write_bytes(_three_page_pdf_with_middle_content(b''))
+    def unexpected_ocr():
+        raise AssertionError('Structurally blank page must not require OCR')
+    monkeypatch.setattr(extraction, 'require_ocr_capabilities', unexpected_ocr)
+    documents = extraction.load_pdf_documents(str(source))
+    assert len(documents) == 3
+    assert documents[1].page_content == ''
+    assert documents[2].metadata['page'] == 2
+    assert 'anchor' in documents[0].page_content

@@ -1043,3 +1043,18 @@ def test_idle_poll_checks_periodic_once_and_keeps_deletion_reconciliation(monkey
     monkeypatch.setattr(worker_module, 'monotonic', lambda: 100.0)
     assert worker.run_once().outcome == 'idle'
     assert repo.calls == ['periodic', 'claim', 'reconcile']
+
+
+def test_local_cold_start_leaves_index_unclaimed_but_reconciles_deletions(monkeypatch):
+    from scr.shared import local_gpu_gate
+    monkeypatch.setattr(local_gpu_gate, 'local_gpu_ready', lambda: False)
+    worker, repo, pipeline, _, _ = _worker(monkeypatch, job=None, context=None)
+    seen = []
+    def claim(**kwargs):
+        seen.append(kwargs)
+        return None
+    repo.claim_next_job = claim
+    assert worker.run_once().outcome == 'idle'
+    assert seen[0]['include_index'] is False
+    assert 'reconcile' in repo.calls
+    assert not pipeline.calls

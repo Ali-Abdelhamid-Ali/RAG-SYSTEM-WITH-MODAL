@@ -7,6 +7,20 @@ import pytest
 
 from scr.stores.library.contracts import LibraryConflict, LibraryNotFound
 from scr.stores.library.storage import LibraryOriginalStore
+from scr.stores.library import storage
+
+
+def test_original_read_accepts_configured_large_limit_and_still_enforces_it(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(storage, "MAX_DOCUMENT_SOURCE_BYTES", 500 * 1024 * 1024)
+    store = LibraryOriginalStore(tmp_path)
+    relative, _ = store.write_private_original(
+        resource_id=uuid4(), version_id=uuid4(), filename="notes.txt", content=b"abc"
+    )
+    assert store.read_original(relative_path=relative, max_bytes=500 * 1024 * 1024) == b"abc"
+    with pytest.raises(LibraryConflict, match="read limit is invalid"):
+        store.read_original(relative_path=relative, max_bytes=500 * 1024 * 1024 + 1)
+    with pytest.raises(LibraryConflict, match="exceeds its read limit"):
+        store.read_original(relative_path=relative, max_bytes=2)
 
 
 def test_original_store_atomically_round_trips_a_bounded_private_original(tmp_path) -> None:

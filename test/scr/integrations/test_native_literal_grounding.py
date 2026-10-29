@@ -3,6 +3,7 @@ import json
 from hashlib import sha256
 import pytest
 from scr.stores.library.literal_grounding import insufficient_literal_response
+from scr.stores.library.retrieval_context import apply_outside_sources_declaration
 from test.scr.integrations.test_raven_job_service import _run_m53_library_answer
 
 NOTES='SYNTHETIC VALIDATION ONLY. Read the attached numeric-control PDF.'
@@ -19,7 +20,9 @@ def test_recorded_notes_cannot_become_a_citation_for_invented_document_values(mo
         question='Which revision and quoted symbol occur in the selected document?')
     assert len(run.generated)==1 and run.generated[0]['on_delta']is None
     [(_,payload)]=run.persisted
-    assert payload['content']==insufficient_literal_response('en')
+    # The uncited answer is outside_sources, so it carries the no-sources footer once.
+    assert payload['content']==apply_outside_sources_declaration(insufficient_literal_response('en'),language='en')
+    assert payload['content'].endswith('\n\nSources: None')
     assert 'revision 1'not in payload['content'] and '"A"'not in payload['content']
     decision=payload['answer_decision']
     assert decision.outcome=='outside_sources' and decision.source_count==1 and decision.valid_citation_count==0

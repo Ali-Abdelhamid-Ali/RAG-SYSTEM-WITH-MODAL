@@ -81,10 +81,10 @@ def build_document_ingestion_graph(
         chunk_overlap=RAG_CHUNK_OVERLAP_TOKENS,
     )
     if isinstance(processing_timeout_seconds, bool):
-        raise ValueError("document processing timeout must be positive and at most 1800 seconds")
+        raise ValueError("document processing timeout must be positive and at most 7200 seconds")
     timeout_seconds = float(INGESTION_TIMEOUT_SECONDS if processing_timeout_seconds is None else processing_timeout_seconds)
-    if not isfinite(timeout_seconds) or not 0 < timeout_seconds <= 1_800:
-        raise ValueError("document processing timeout must be positive and at most 1800 seconds")
+    if not isfinite(timeout_seconds) or not 0 < timeout_seconds <= 7_200:
+        raise ValueError("document processing timeout must be positive and at most 7200 seconds")
 
     def enforce_timeout(state: IngestionState) -> None:
         started_at = state.get("started_at", monotonic())

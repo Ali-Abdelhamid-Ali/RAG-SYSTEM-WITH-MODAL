@@ -48,6 +48,7 @@ from .qdrant import (
     STUDENT_COLLECTION,
     UNIVERSITY_COLLECTION,
 )
+from .semantic_checkpoint import checkpoint_scope
 from .storage import LibraryOriginalStore
 from .source_spans import (
     SourceSpan,
@@ -535,7 +536,8 @@ class LibraryIndexPipeline:
             # not reconstruct chunks from joined text: that would lose PDF
             # page provenance and silently change versioned point boundaries.
             raise LibraryConflict("library retained extraction is missing its immutable manifest")
-        return extract_staged_file(context=context, originals=self._originals, graph=self._graph)
+        with checkpoint_scope(context.version_id, context.original_digest):
+            return extract_staged_file(context=context, originals=self._originals, graph=self._graph)
 
     @staticmethod
     def _chunk_identifiers(chunks: list[LibraryExtractedChunk]) -> list[str]:

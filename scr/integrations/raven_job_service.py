@@ -7,6 +7,10 @@ can be mistaken for durable work after an API restart.
 
 from __future__ import annotations
 
+from scr.shared import local_gpu_gate
+from scr.shared.answer_style import STYLE_INSTRUCTION, is_social_turn, without_emoji
+
+
 from scr.stores.documents.pdf_quality_policy import pdf_extraction_quality_policy_evidence
 from scr.shared.lms_access import LMS_ACCESS_CONTRACT, lms_groups_from_sources, lms_groups_payload
 
@@ -1320,6 +1324,10 @@ class NativeRavenJobGenerationHandler:
             selection_json = getattr(job, "rag_library_selection_json", None)
             selected_image = None
             if selection_json is not None:
+                conversational_selection = NativeLibrarySelection.from_canonical_json(selection_json)
+                if not conversational_selection.images and is_social_turn(source.content):
+                    selection_json = None
+            if selection_json is not None:
                 try:
                     selection = NativeLibrarySelection.from_canonical_json(selection_json)
                 except ValueError as error:
@@ -1343,7 +1351,8 @@ class NativeRavenJobGenerationHandler:
                 if self._library_context_assembler is None:
                     raise LibraryRetrievalUnavailable("library retrieval is not composed")
                 # Selected work proves current authority/availability before readiness.
-                # Empty selection reaches the existing fenced no-context branch below.
+                # An empty text selection is answered from general knowledge, so it
+                # waits for a cold model like any other answer.
                 available = True if self._preview_dispatcher is None else await anyio.to_thread.run_sync(partial(
                     self._library_context_assembler.preflight,
                     owner_user_id=job.owner_user_id, site=job.site, channel_id=job.channel_id,
@@ -1361,7 +1370,8 @@ class NativeRavenJobGenerationHandler:
                         attachment_id=image_reference.attachment_id))
                     if current_image != image_reference:
                         raise NativeRavenSourceStale("native image source changed")
-                if available and self._preview_dispatcher is not None and await self._preview_dispatcher._defer_for_cold_model(job):
+                if ((available or image_reference is None) and self._preview_dispatcher is not None
+                        and await self._preview_dispatcher._defer_for_cold_model(job)):
                     return
                 prior_messages = (native_memory_result.prior_messages if native_memory_result is not None
                     else tuple((item.role, item.content) for item in history))
@@ -1395,6 +1405,7 @@ class NativeRavenJobGenerationHandler:
                 additional_instruction = _native_library_additional_instruction(
                     structured=structured_answer_enabled, has_image=image_reference is not None
                 )
+                additional_instruction = (additional_instruction or "") + "\n" + STYLE_INSTRUCTION
                 if native_memory_result is not None:
                     additional_instruction = (additional_instruction or "") + "\n\n" + native_memory_result.additional_system_instruction
                 try:
@@ -1562,6 +1573,8 @@ class NativeRavenJobGenerationHandler:
                             self._library_context_assembler, "prompt_token_counter", None
                         ),
                     )
+            if library_context is None:
+                model_messages = [ChatMessage(role="system", content=STYLE_INSTRUCTION), *model_messages]
             invocation = ModelInvocation(
                 run_id=uuid4(),
                 chat_id=None,
@@ -1633,7 +1646,7 @@ class NativeRavenJobGenerationHandler:
                 if callback is not None:
                     for fragment in visible:
                         if fragment:
-                            await callback(fragment)
+                            await callback(without_emoji(fragment))
 
             generation_arguments: dict[str, Any] = {
                 "user_id": access.user_id,
@@ -1890,6 +1903,11 @@ class NativeRavenJobGenerationHandler:
                     )
                     self._preview(job, "uncertain", state="uncertain")
                     return
+            answer = without_emoji(answer)
+            if library_context is None:
+                answer = strip_unknown_citations(answer, validate_answer_citations(answer, ()))
+            if citation_valid_count == 0 and selected_image is None:
+                answer = apply_outside_sources_declaration(answer, language="ar" if re.search(r"[\u0600-\u06ff]", source.content) else "en")
             if delta_buffer is not None:
                 # No late unvalidated delta may arrive after the corrected
                 # terminal answer snapshot below.
@@ -3226,6 +3244,9 @@ class RavenJobDispatcher:
     async def _generation_loop(self) -> None:
         while not self._stop.is_set():
             await self._quarantine_expired_generations()
+            if not await anyio.to_thread.run_sync(local_gpu_gate.local_gpu_ready):
+                await asyncio.sleep(2)
+                continue
             job = await self._repo_call(
                 "claim_next_generation",
                 lease_seconds=self._settings.generation_lease_seconds,
@@ -4407,7 +4428,7 @@ def _normalize_title(value: str) -> str | None:
 
     if not isinstance(value, str):
         return None
-    title = " ".join(value.replace("\n", " ").split()).strip(" \"'`“”‘’.,:;!؟؟")
+    title = " ".join(without_emoji(value).replace("\n", " ").split()).strip(" \"'`“”‘’.,:;!؟؟")
     words = title.split()
     if not 1 <= len(words) <= 10 or len(title.encode("utf-8")) > 255:
         return None

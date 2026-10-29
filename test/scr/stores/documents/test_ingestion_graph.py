@@ -50,7 +50,7 @@ def test_explicit_processing_timeout_applies_to_post_chunk_check(tmp_path: Path,
     assert result["chunks"]
 
 
-@pytest.mark.parametrize("value", [True, 0, -1, float("nan"), float("inf"), 1800.1])
+@pytest.mark.parametrize("value", [True, 0, -1, float("nan"), float("inf"), 7200.1])
 def test_processing_timeout_rejects_unbounded_values(value: float) -> None:
     with pytest.raises(ValueError, match="document processing timeout"):
         build_document_ingestion_graph(processing_timeout_seconds=value)

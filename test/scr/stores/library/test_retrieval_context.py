@@ -1584,15 +1584,15 @@ def test_apply_outside_sources_declaration_prefixes_once() -> None:
     from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS, apply_outside_sources_declaration
 
     declared = apply_outside_sources_declaration("General answer.", language="en")
-    assert declared == OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\nGeneral answer."
+    assert declared == _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\nGeneral answer.")
     # Idempotent on the exact prefix (a model that wrote it is not repeated).
     assert apply_outside_sources_declaration(declared, language="en") == declared
     arabic = apply_outside_sources_declaration("إجابة عامة.", language="ar")
-    assert arabic.startswith(OUTSIDE_SOURCES_DECLARATIONS["ar"] + "\n\n")
+    assert arabic.endswith("\n\nالمصادر: لا توجد")
     # A declaration in the other language is replaced, never stacked: the
     # result holds exactly one declaration, in the requested language.
     rewritten = apply_outside_sources_declaration(declared, language="ar")
-    assert rewritten == OUTSIDE_SOURCES_DECLARATIONS["ar"] + "\n\nGeneral answer."
+    assert rewritten == _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS["ar"] + "\n\nGeneral answer.")
     assert OUTSIDE_SOURCES_DECLARATIONS["en"] not in rewritten
     # A reply that is nothing but a declaration has no answer to declare.
     with pytest.raises(LibraryConflict, match="empty"):
@@ -3047,31 +3047,31 @@ def test_the_source_line_names_book_lesson_and_human_page_range() -> None:
     assert _source_line(
         payload_version=2, source_name="guyton-ch58.pdf", resource_title="Guyton Physiology",
         lesson_title="The Retina", component="document", page=None, pages=[43, 44],
-    ) == "[S1] 📕 Guyton Physiology — The Retina — ص 44–45"
+    ) == "[S1] Guyton Physiology — The Retina — ص 44–45"
     # One page; and a book whose lesson title is its own title is not repeated.
     assert _source_line(
         payload_version=2, source_name="atlas.pdf", resource_title="Atlas", lesson_title="Atlas", page=6, pages=[6],
-    ) == "[S1] 📕 Atlas — ص 7"
+    ) == "[S1] Atlas — ص 7"
     # Pages that are not consecutive are listed as ranges.
-    assert _source_line(source_name="book.pdf", page=None, pages=[0, 1, 2, 9]) == "[S1] 📕 book.pdf — ص 1–3، 10"
+    assert _source_line(source_name="book.pdf", page=None, pages=[0, 1, 2, 9]) == "[S1] book.pdf — ص 1–3، 10"
 
 
 def test_the_source_line_numbers_pptx_slides_and_gives_notes_no_page() -> None:
     assert _source_line(
         payload_version=2, source_name="Lecture-3.pptx", resource_title="Retina lecture", component="slides",
         page=6, pages=[6],
-    ) == "[S1] 📑 Retina lecture — شريحة 7"
+    ) == "[S1] Retina lecture — شريحة 7"
     assert _source_line(
         payload_version=2, source_name="Lecture-3.pptx", resource_title="Retina lecture", component="slides",
         page=None, pages=[6, 7],
-    ) == "[S1] 📑 Retina lecture — شرائح 7–8"
+    ) == "[S1] Retina lecture — شرائح 7–8"
     # Lesson notes: the lecture's name, no page -- whatever the payload says.
     assert _source_line(
         payload_version=2, source_name=None, resource_title="Lesson 4 notes", lesson_title="Cardiac cycle",
         component="notes", page=0, pages=[0],
-    ) == "[S1] 📝 Lesson 4 notes — Cardiac cycle"
+    ) == "[S1] Lesson 4 notes — Cardiac cycle"
     # A version-1 point with neither a title nor a page.
-    assert _source_line(page=_ABSENT) == "[S1] 📕 مصدر"
+    assert _source_line(page=_ABSENT) == "[S1] مصدر"
 
 
 def test_the_source_block_lists_only_the_cited_labels_in_prompt_order() -> None:
@@ -3087,14 +3087,14 @@ def test_the_source_block_lists_only_the_cited_labels_in_prompt_order() -> None:
     sources = (first, replace(first, label="S2", resource_title="Book B"), replace(first, label="S3", resource_title="Book C"))
     answered = apply_cited_sources_block("Light [S3] and [S1].", sources=sources, cited_labels=("S3", "S1"))
     assert answered == (
-        "Light (📕 Book C — ص 4) and (📕 Book A — ص 4).\n\n" + CITED_SOURCES_HEADER + "\n📕 Book A — ص 4\n📕 Book C — ص 4"
+        "Light (Book C — ص 4) and (Book A — ص 4).\n\n" + CITED_SOURCES_HEADER + "\n• Book A — ص 4\n• Book C — ص 4"
     )
     # No cited label, no block; a block already there is replaced, never doubled.
     assert apply_cited_sources_block("Plain.", sources=sources, cited_labels=()) == "Plain."
     assert apply_cited_sources_block(answered, sources=sources, cited_labels=("S2",)).endswith(
-        CITED_SOURCES_HEADER + "\n📕 Book B — ص 4"
+        CITED_SOURCES_HEADER + "\n• Book B — ص 4"
     )
-    assert strip_cited_sources_block(answered) == "Light (📕 Book C — ص 4) and (📕 Book A — ص 4)."
+    assert strip_cited_sources_block(answered) == "Light (Book C — ص 4) and (Book A — ص 4)."
     # A label the prompt never carried is a defect, not a line.
     with pytest.raises(LibraryConflict):
         apply_cited_sources_block("Light [S9].", sources=sources, cited_labels=("S9",))
@@ -3236,3 +3236,11 @@ def test_prompt_contract_digest_covers_the_v7_line_and_reminder(monkeypatch, nam
     assert before["prompt_version"] == "raven-native-library-answer-v8"
     monkeypatch.setattr(module, name, value)
     assert module.source_grounded_prompt_contract_evidence()["prompt_contract_sha256"] != before["prompt_contract_sha256"]
+
+
+def _expected_no_source(legacy):
+    from scr.DB.schemas.native_library import OUTSIDE_SOURCES_DECLARATIONS
+    for language, notice in OUTSIDE_SOURCES_DECLARATIONS.items():
+        if legacy.startswith(notice + "\n\n"):
+            return legacy[len(notice)+2:].rstrip() + "\n\n" + ("المصادر: لا توجد" if language == "ar" else "Sources: None")
+    return legacy

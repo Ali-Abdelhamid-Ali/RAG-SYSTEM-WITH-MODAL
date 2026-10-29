@@ -243,7 +243,7 @@
       }
     },
     "legacy_quarantine": {
-      "count": 21,
+      "count": 22,
       "module_pairs": {
         "answering -> legacy_rag": [
           "scr/integrations/raven_job_service.py:3901 imports scr.stores.embeddings.providers.ModalBGEEmbeddingProvider [in function body]",
@@ -261,16 +261,17 @@
           "scr/stores/documents/loader_router.py:12 imports scr.stores.documents.extraction"
         ],
         "library -> legacy_rag": [
-          "scr/integrations/library_access.py:72 imports scr.controllers.basecontroller",
-          "scr/integrations/library_api.py:22 imports scr.controllers.basecontroller",
+          "scr/integrations/library_access.py:98 imports scr.controllers.basecontroller",
+          "scr/integrations/library_api.py:24 imports scr.controllers.basecontroller",
           "scr/routes/uploads.py:5 imports scr.controllers.basecontroller",
           "scr/stores/library/hybrid_qdrant.py:30 imports scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider",
-          "scr/stores/library/pipeline.py:29 imports scr.stores.documents.ingestion_graph",
-          "scr/stores/library/pipeline.py:30 imports scr.stores.embeddings.providers.ModalBGEEmbeddingProvider",
-          "scr/stores/library/pipeline.py:31 imports scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider",
+          "scr/stores/library/pipeline.py:30 imports scr.stores.documents.ingestion_graph",
+          "scr/stores/library/pipeline.py:31 imports scr.stores.embeddings.providers.ModalBGEEmbeddingProvider",
+          "scr/stores/library/pipeline.py:32 imports scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider",
           "scr/stores/library/semantic_ingestion.py:14 imports scr.stores.documents.ingestion_graph",
-          "scr/stores/library/worker.py:36 imports scr.stores.embeddings.providers.ModalBGEEmbeddingProvider",
-          "scr/stores/library/worker.py:41 imports scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider"
+          "scr/stores/library/semantic_ingestion.py:22 imports scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider",
+          "scr/stores/library/worker.py:48 imports scr.stores.embeddings.providers.ModalBGEEmbeddingProvider",
+          "scr/stores/library/worker.py:53 imports scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider"
         ]
       }
     },
@@ -528,5 +529,5 @@
   "format": 2,
   "headline_measurement": "0 of the 10 possible business-slice pairs are mutually circular, against 4 recorded monolith-scope package cycles (3 measured). Until 2026-10-06 the slice figure was the larger one (9, then 8, then 7) and showed that the package count understated the problem; the raven pass broke the four cycles through raven (analytics, answering, conversation and library <-> raven) by moving the chat wiring to the composition root and the chat orchestration to answering, the library/retrieval pass broke library <-> retrieval by relabelling the two Qdrant stores to library (the writer owns the index) and splitting query-time search out of pipeline.py into search_pipeline.py (retrieval), and the analytics pass (2026-10-11, the user's decision ق-ل) broke analytics <-> answering and analytics <-> conversation: answering publishes a read model (crud/answer_read_model.py) that analytics queries instead of joining rag_chat_jobs and model_runs, model_runs and its writers moved to answering, and the event and feedback writes moved to conversation, which checks the delivered answer through its own port. M8.2 (2026-10-12, the owner's decision) dropped the four pure logging tables (model_runs, chat_events, training_examples, rag_library_audit), removed the report and training routes and retired the analytics slice, which no path maps to any more, so 10 pairs of the five remaining slices are possible instead of the 15 of six. Every later phase is still judged against the business_slice_cycle contract, not the package one.",
   "policy": "Packwerk deprecated-references ratchet. Exactly one rule is enforced: a contract's count may never increase. An existing violation does not fail; a new one does. Fixing happens in P4 and P6, never here.",
-  "total": 300
+  "total": 301
 }

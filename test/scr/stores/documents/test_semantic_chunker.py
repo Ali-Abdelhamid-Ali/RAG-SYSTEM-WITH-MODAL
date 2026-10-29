@@ -197,3 +197,14 @@ def test_exact_cap_does_not_treat_decimal_punctuation_as_a_sentence_boundary(mon
     assert chunks[0].page_content == "Value is 3.5 and "
     assert chunks[0].metadata["forced_sentence_split"] is True
     assert "".join(chunk.page_content for chunk in chunks) == text
+
+
+def test_oversized_sentence_windows_split_at_words_without_losing_source():
+    from time import monotonic
+    from scr.stores.documents.semantic_chunker import _bounded_semantic_sentences, SemanticChunkPolicy
+    text = ' '.join(f'word{i}' for i in range(100)) + '. End.'
+    policy = SemanticChunkPolicy(min_tokens=1, max_tokens=8, embedding_max_tokens=8)
+    sentences = _bounded_semantic_sentences(text, lambda value: len(value.split()), policy, monotonic()+10)
+    assert ' '.join(' '.join(sentences).split()) == ' '.join(text.split())
+    for i in range(len(sentences)):
+        assert len(' '.join(sentences[max(0,i-1):i+2]).split()) <= 8

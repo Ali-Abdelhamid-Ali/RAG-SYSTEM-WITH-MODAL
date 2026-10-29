@@ -31,8 +31,8 @@ def test_eligible_private_or_public_scope_preserves_normal_cold_wait(monkeypatch
     assert any(m=='reschedule_pre_dispatch' and k['failure_kind']=='model_cold_start' for m,k in world.calls)
 
 
-def test_unpublished_empty_selection_persists_no_context_without_readiness_or_models(monkeypatch):
-    readiness=_Readiness('starting')
+def _empty_selection_world(monkeypatch,state):
+    readiness=_Readiness(state)
     world=_cold_upstream_world(monkeypatch,failures=0,readiness=readiness)
     handler=world.dispatcher._native_generation_handler
     selection=NativeLibrarySelection.from_canonical_json(world.job.rag_library_selection_json)
@@ -46,14 +46,29 @@ def test_unpublished_empty_selection_persists_no_context_without_readiness_or_mo
     native=[]
     async def native_call(method,**kwargs):
         if method=='reconcile_native_persisted_answer':return False
-        assert method=='persist_native_no_context_answer_if_fenced'
-        native.append(kwargs)
+        native.append((method,kwargs))
     handler._native_call=native_call
+    return readiness,world,calls,native
+
+
+def test_unpublished_empty_selection_waits_for_a_cold_model_before_its_general_answer(monkeypatch):
+    readiness,world,calls,native=_empty_selection_world(monkeypatch,'starting')
     _claims(world,1)
-    assert readiness.require_verified==[] and not world.generated
-    assert len(native)==1 and native[0]['lease_fence']==1
-    assert native[0]['answer_decision'].outcome=='no_context'
-    assert native[0]['answer_decision'].valid_citation_count==0
+    assert readiness.require_verified==[False] and not world.generated and native==[]
+    assert any(m=='reschedule_pre_dispatch' and k['failure_kind']=='model_cold_start' for m,k in world.calls)
+    assert calls==['fresh_actor','metadata_empty']  # no retrieval, rewrite or embedding before the wait.
+
+
+def test_unpublished_empty_selection_is_answered_from_general_knowledge_once_ready(monkeypatch):
+    readiness,world,calls,native=_empty_selection_world(monkeypatch,'ready')
+    _claims(world,1)
+    assert len(world.generated)==1
+    assert [m for m,_ in native]==['persist_native_answer_if_fenced']
+    persisted=native[0][1]
+    assert persisted['lease_fence']==1
+    assert persisted['answer_decision'].outcome=='outside_sources'
+    assert persisted['answer_decision'].valid_citation_count==0
+    assert persisted['content'].endswith('\n\nSources: None')
     assert calls.count('fresh_actor')==2  # observation is rechecked at prepare, never a grant cache.
 
 

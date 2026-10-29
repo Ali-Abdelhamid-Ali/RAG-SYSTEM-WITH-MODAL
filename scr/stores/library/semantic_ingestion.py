@@ -18,25 +18,58 @@ from scr.stores.documents.semantic_chunker import (
     SemanticChunkPolicy,
     SemanticDocumentChunker,
 )
+from scr.stores.embeddings.batching import EmbeddingItem, plan_embedding_batches
+from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import ModalBGEHybridEmbeddingProvider
+from scr.stores.library.semantic_checkpoint import SemanticCheckpoint
 
 
 class _SemanticEmbeddingAdapter:
     """Expose the worker pacer's post-wait deadline guard to LangChain batches."""
 
-    def __init__(self, provider, timeout_seconds):
+    def __init__(self, provider, timeout_seconds, token_count=None, checkpoint=None):
         self._provider, self._timeout_seconds = provider, timeout_seconds
+        self._token_count = token_count
+        self._checkpoint = checkpoint
 
     def __call__(self, texts):
-        return [row.dense for row in self._provider.embed_texts(texts, timeout_seconds=self._timeout_seconds)]
+        return self.embed_with_dispatch_guard(texts, before_dispatch=lambda: None)
 
     def embed_with_dispatch_guard(self, texts, *, before_dispatch):
-        guarded = getattr(self._provider, 'embed_texts_with_dispatch_guard', None)
-        if callable(guarded):
-            rows = guarded(texts, timeout_seconds=self._timeout_seconds, before_dispatch=before_dispatch)
+
+        if self._token_count is None:
+            batches = ModalBGEHybridEmbeddingProvider.plan_batches(texts, timeout_seconds=self._timeout_seconds)
         else:
-            before_dispatch()
-            rows = self._provider.embed_texts(texts, timeout_seconds=self._timeout_seconds)
-        return [row.dense for row in rows]
+            count = self._token_count
+            class PinnedCounter:
+                def count(self, value):
+                    return count(value)
+            plan = plan_embedding_batches(
+                [EmbeddingItem(str(i), value) for i, value in enumerate(texts)],
+                ceilings=ModalBGEHybridEmbeddingProvider.batch_ceilings(timeout_seconds=self._timeout_seconds),
+                body_bytes=ModalBGEHybridEmbeddingProvider.request_body_size,
+                counter=PinnedCounter(),
+            )
+            batches = [[item.text for item in batch] for batch in plan]
+        guarded = getattr(self._provider, 'embed_texts_with_dispatch_guard', None)
+        result = []
+        for batch in batches:
+            cached = self._checkpoint.read(batch) if self._checkpoint else None
+            if cached is not None:
+                before_dispatch()
+                result.extend(cached)
+                continue
+            if callable(guarded):
+                rows = guarded(batch, timeout_seconds=self._timeout_seconds, before_dispatch=before_dispatch)
+            else:
+                before_dispatch()
+                rows = self._provider.embed_texts(batch, timeout_seconds=self._timeout_seconds)
+            if len(rows) != len(batch):
+                raise ValueError("semantic embedding count mismatch")
+            values = [list(row.dense) for row in rows]
+            if self._checkpoint:
+                self._checkpoint.write(batch, values)
+            result.extend(values)
+        return result
 
 
 @dataclass(frozen=True)
@@ -63,6 +96,9 @@ class LibrarySemanticIngestionSettings:
     breakpoint_threshold_type: str
     breakpoint_threshold_amount: str
     buffer_size: str
+    max_units: str = "10000"
+    max_characters: str = "4000000"
+    checkpoint_root: str | None = None
 
     @classmethod
     def from_environment(cls) -> "LibrarySemanticIngestionSettings":
@@ -78,6 +114,9 @@ class LibrarySemanticIngestionSettings:
             breakpoint_threshold_type=os.getenv("RAVEN_LIBRARY_SEMANTIC_BREAKPOINT_TYPE", "percentile"),
             breakpoint_threshold_amount=os.getenv("RAVEN_LIBRARY_SEMANTIC_BREAKPOINT_AMOUNT", "95"),
             buffer_size=os.getenv("RAVEN_LIBRARY_SEMANTIC_BUFFER_SIZE", "1"),
+            max_units=os.getenv("RAVEN_LIBRARY_SEMANTIC_MAX_UNITS", "10000"),
+            max_characters=os.getenv("RAVEN_LIBRARY_SEMANTIC_MAX_CHARACTERS", "4000000"),
+            checkpoint_root=os.getenv("RAVEN_LIBRARY_SEMANTIC_CHECKPOINT_ROOT"),
         )
 
 
@@ -125,8 +164,8 @@ def build_library_ingestion_graph(*, hybrid_embedder, embedding_timeout_seconds=
         document_timeout = float(settings.document_timeout_seconds)
     except (TypeError, ValueError, OverflowError) as error:
         raise ValueError('invalid semantic document timeout') from error
-    if not math.isfinite(document_timeout) or not 0 < document_timeout <= 1800:
-        raise ValueError('semantic document timeout must be positive and at most 1800 seconds')
+    if not math.isfinite(document_timeout) or not 0 < document_timeout <= 7200:
+        raise ValueError('semantic document timeout must be positive and at most 7200 seconds')
     policy = SemanticChunkPolicy(
         min_tokens=int(settings.min_tokens),
         max_tokens=int(settings.max_tokens),
@@ -142,10 +181,14 @@ def build_library_ingestion_graph(*, hybrid_embedder, embedding_timeout_seconds=
         batch_size=MAX_SEMANTIC_EMBEDDING_BATCH_TEXTS,
         embedding_max_tokens=MAX_SEMANTIC_EMBEDDING_TOKENS_PER_TEXT,
         timeout_seconds=document_timeout,
+        max_units=int(settings.max_units),
+        max_characters=int(settings.max_characters),
     )
+    checkpoint = SemanticCheckpoint(settings.checkpoint_root, f'{MODEL_REVISION}:{expected}:dense-window-v1')
     return build_document_ingestion_graph(
         chunker=SemanticDocumentChunker(
-            embed=_SemanticEmbeddingAdapter(hybrid_embedder, embedding_timeout_seconds),
+            embed=_SemanticEmbeddingAdapter(hybrid_embedder, embedding_timeout_seconds,
+                token_count=lambda text: len(tokenizer.encode(text, add_special_tokens=False).ids), checkpoint=checkpoint),
             token_count=lambda text: len(tokenizer.encode(text, add_special_tokens=False).ids),
             embedding_revision=MODEL_REVISION, tokenizer_revision=revision, policy=policy,
         ),

@@ -792,6 +792,13 @@ class NativeLibraryContextAssembler:
                     post_processing_status="not_applicable",
                 ), prompt=None, no_context_answer=clarification if available else no_context_response(language="ar" if _ARABIC.search(question) else "en"), query=query,
                 terminal_outcome="clarification" if available else "no_context",
+                general_prompt=(build_outside_sources_prompt(
+                    question=question, prior_messages=prior_messages,
+                    max_answer_tokens=self._max_answer_tokens,
+                    max_total_tokens=min(MAX_PROMPT_TOTAL_TOKENS, self._serving_context_tokens),
+                    token_counter=self._token_counter,
+                    additional_system_instruction=additional_system_instruction,
+                ) if not available and not selection.images and clarification is None else None),
             )
         query, query_rewrite_status = select_native_retrieval_query(
             question=question,
@@ -1897,7 +1904,7 @@ def cited_source_line(source: LibrarySource) -> str:
         numbers, several = _display_page_ranges(pages)
         one, many = _SOURCE_LINE_UNIT_NAMES[unit]
         parts.append(f"{many if several else one} {numbers}")
-    return f"[{source.label}] {_SOURCE_LINE_ICONS[unit]} {_SOURCE_LINE_DASH.join(parts)}"
+    return f"[{source.label}] {_SOURCE_LINE_DASH.join(parts)}"
 
 
 def _human_cited_source_line(source: LibrarySource) -> str:
@@ -1935,7 +1942,7 @@ def apply_cited_sources_block(
             return ""
         return human(labels)
     body = _GROUPED_CITATION.sub(plain_marker, body)
-    lines = tuple(_human_cited_source_line(source) for source in sources if source.label in cited)
+    lines = tuple("• " + _human_cited_source_line(source) for source in sources if source.label in cited)
     return append_cited_sources_block(body, tuple(dict.fromkeys(lines)))
 
 
@@ -2219,7 +2226,7 @@ def outside_sources_declaration(*, language: str) -> str:
 
 
 def apply_outside_sources_declaration(answer: str, *, language: str) -> str:
-    """Prefix the fixed declaration and one blank line, exactly once.
+    """Append a concise no-sources footer exactly once, removing legacy notices.
 
     Any declaration already opening ``answer``, in either language, is removed
     first (``strip_outside_sources_declarations``), so the result always holds
@@ -2227,13 +2234,13 @@ def apply_outside_sources_declaration(answer: str, *, language: str) -> str:
     declaration refuses: there is no answer to declare.
     """
 
-    declaration = outside_sources_declaration(language=language)
+    outside_sources_declaration(language=language)  # Validate the supported language.
     if not isinstance(answer, str):
         raise LibraryConflict("outside-sources answer is invalid")
     body = strip_outside_sources_declarations(answer)
     if not body.strip():
         raise LibraryConflict("outside-sources answer is empty")
-    return declaration + OUTSIDE_SOURCES_SEPARATOR + body
+    return body.rstrip() + OUTSIDE_SOURCES_SEPARATOR + ("المصادر: لا توجد" if language == "ar" else "Sources: None")
 
 
 def no_context_response(*, language: str) -> str:

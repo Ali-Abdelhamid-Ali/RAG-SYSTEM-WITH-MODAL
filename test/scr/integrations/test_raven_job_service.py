@@ -45,7 +45,7 @@ def _expected_human_split(expected, *, page_overrides=None):
     """
     import re
     body, labels = expected
-    names = {label: f"📕 مصدر — ص {(page_overrides or {}).get(label, int(label[1:])+1)}" for label in labels}
+    names = {label: f"مصدر — ص {(page_overrides or {}).get(label, int(label[1:])+1)}" for label in labels}
     def marker(match):
         group = match.group()[1:-1]
         parts = [p.strip() for p in re.split(r"[,،]", group)]
@@ -55,7 +55,7 @@ def _expected_human_split(expected, *, page_overrides=None):
             return ""
         return match.group()
     body = re.sub(r"\[[^\]\n]+\]", marker, body)
-    return body, tuple(names[label] for label in labels)
+    return _expected_no_source(body), tuple("• " + names[label] for label in labels)
 
 
 def _prompt_order(labels) -> tuple[str, ...]:
@@ -421,7 +421,7 @@ def test_native_worker_sends_prior_turn_after_a_summary_watermark(monkeypatch) -
         ("assistant", prior_answer.content),
         ("user", followup.content),
     ]
-    assert persisted == ["A durable answer"]
+    assert persisted == ["A durable answer\n\nSources: None"]
 
 
 
@@ -704,7 +704,7 @@ def test_native_worker_rebuilds_an_edited_source_without_old_derived_summary(mon
             "expected_watermark_message_id": old_reply.message_id,
         }
     ]
-    assert persisted == ["A durable answer for the revised question."]
+    assert persisted == ["A durable answer for the revised question.\n\nSources: None"]
 
 
 def test_native_summary_rebuilds_edited_context_without_superseded_reply(monkeypatch) -> None:
@@ -1051,7 +1051,7 @@ def test_native_worker_persists_answer_when_preview_publisher_is_unavailable(mon
         source_revision=1, lease_fence=1,
     )
     asyncio.run(handler._generate_answer(job))
-    assert persisted == ["The durable answer"]
+    assert persisted == ["The durable answer\n\nSources: None"]
     assert preview_dispatcher.publish_calls == 1
 
 
@@ -2168,7 +2168,7 @@ def test_library_answer_with_no_displayed_citation_is_outside_sources_with_the_d
     )
     run = _run_m53_library_answer(monkeypatch, raw=raw, question=question, structured=structured)
 
-    expected = OUTSIDE_SOURCES_DECLARATIONS[language] + "\n\n" + model_text
+    expected = _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS[language] + "\n\n" + model_text)
     assert len(run.generated) == 1
     [(method, payload)] = run.persisted
     assert method == "persist_native_answer_if_fenced"
@@ -2210,7 +2210,7 @@ def test_unknown_only_citations_are_stripped_then_declared_outside_sources(monke
     run = _run_m53_library_answer(monkeypatch, raw="The retina converts light [S7].")
 
     [(_method, payload)] = run.persisted
-    assert payload["content"] == OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\nThe retina converts light ."
+    assert payload["content"] == _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\nThe retina converts light .")
     decision = payload["answer_decision"]
     assert (decision.outcome, decision.citation_status, decision.unknown_citation_count) == (
         "outside_sources", "unknown_stripped", 1,
@@ -2226,7 +2226,7 @@ def test_structured_declared_but_unmarked_citations_are_outside_sources(monkeypa
     )
 
     [(_method, payload)] = run.persisted
-    assert payload["content"] == OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\nLight without markers."
+    assert payload["content"] == _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\nLight without markers.")
     assert payload["answer_decision"].outcome == "outside_sources"
     assert run.recorded[0]["cited_labels"] == ()
 
@@ -2238,7 +2238,7 @@ def test_a_model_written_declaration_is_not_repeated(monkeypatch) -> None:
     run = _run_m53_library_answer(monkeypatch, raw=already)
 
     [(_method, payload)] = run.persisted
-    assert payload["content"] == already
+    assert payload["content"] == _expected_no_source(already)
     assert payload["answer_decision"].outcome == "outside_sources"
 
 
@@ -2268,7 +2268,7 @@ def test_native_library_no_context_answers_once_from_general_knowledge_under_the
     [(method, payload)] = run.persisted
     assert method == "persist_native_answer_if_fenced"
     assert payload["answer_reason"] == "model"
-    assert payload["content"] == OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + model_text
+    assert payload["content"] == _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + model_text)
     decision = payload["answer_decision"]
     assert (
         decision.outcome, decision.citation_status, decision.fallback_status, decision.source_count,
@@ -2286,7 +2286,7 @@ def test_general_knowledge_answer_never_shows_a_marker_with_no_source(monkeypatc
     run = _run_m53_library_answer(monkeypatch, raw="General answer [S1].", mode="general")
 
     [(_method, payload)] = run.persisted
-    assert payload["content"] == OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\nGeneral answer ."
+    assert payload["content"] == _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\nGeneral answer .")
     assert payload["answer_decision"].unknown_citation_count == 0
 
 
@@ -2312,7 +2312,7 @@ def test_plain_chat_without_a_library_selection_is_never_declared(monkeypatch) -
 
     assert run.context_calls == []
     [(_method, payload)] = run.persisted
-    assert payload["content"] == "A plain answer with no marker."
+    assert payload["content"] == "A plain answer with no marker.\n\nSources: None"
     assert payload["answer_decision"].outcome == "model"
     assert payload["answer_decision"].prompt_version == "raven-native-answer-v1"
 
@@ -2433,7 +2433,7 @@ def test_a_copied_declaration_behind_an_unknown_marker_and_an_answer_is_declared
         )
 
         [(_method, payload)] = run.persisted
-        assert payload["content"] == OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + model_text
+        assert payload["content"] == _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + model_text)
         assert payload["answer_decision"].outcome == "outside_sources"
 
 
@@ -2447,8 +2447,9 @@ def test_a_copied_declaration_behind_invisible_characters_is_declared_once(monke
     )
 
     [(_method, payload)] = run.persisted
-    assert payload["content"] == OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + model_text
-    assert sum(payload["content"].count(text) for text in OUTSIDE_SOURCES_DECLARATIONS.values()) == 1
+    assert payload["content"] == _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + model_text)
+    assert sum(payload["content"].count(text) for text in OUTSIDE_SOURCES_DECLARATIONS.values()) == 0
+    assert payload["content"].count("Sources: None") + payload["content"].count("المصادر: لا توجد") == 1
 
 
 def test_a_structured_general_prompt_without_its_system_policy_fails_before_dispatch(monkeypatch) -> None:
@@ -2494,8 +2495,9 @@ def test_a_model_copied_declaration_in_any_language_is_replaced_by_one_in_the_qu
     )
 
     [(_method, payload)] = run.persisted
-    assert payload["content"] == OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + model_text
-    assert sum(payload["content"].count(text) for text in OUTSIDE_SOURCES_DECLARATIONS.values()) == 1
+    assert payload["content"] == _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + model_text)
+    assert sum(payload["content"].count(text) for text in OUTSIDE_SOURCES_DECLARATIONS.values()) == 0
+    assert payload["content"].count("Sources: None") + payload["content"].count("المصادر: لا توجد") == 1
     assert payload["answer_decision"].outcome == "outside_sources"
     finished = [kwargs for event, kwargs in run.previews if event == "generation_finished"]
     assert finished[0]["text"] == payload["content"]
@@ -2554,7 +2556,7 @@ def test_a_structured_clarification_with_sources_and_no_citation_is_declared_tod
     )
 
     [(_method, payload)] = run.persisted
-    assert payload["content"] == OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + question
+    assert payload["content"] == _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + question)
     decision = payload["answer_decision"]
     assert (decision.outcome, decision.citation_status, decision.source_count) == ("outside_sources", "missing", 1)
 
@@ -3330,7 +3332,7 @@ def test_structured_answer_declaring_citations_without_any_inline_marker_display
     )
 
     # M5.3: nothing displayed as cited, so the delivered text is declared.
-    assert persisted[0]["content"] == OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\nLight without markers."
+    assert persisted[0]["content"] == _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\nLight without markers.")
     assert recorded[0]["cited_labels"] == ()
     decision = persisted[0]["answer_decision"]
     assert decision.outcome == "outside_sources"
@@ -5885,7 +5887,7 @@ def test_a_free_text_copy_of_the_sources_block_never_counts_as_a_citation(monkey
     raw = "Light without any marker.\n\n" + CITED_SOURCES_HEADER + "\n[S1] 📕 Atlas — ص 4"
     persisted, recorded, _sources = _run_two_source_answer(monkeypatch, raw=raw, structured=False)
 
-    assert persisted[0]["content"] == OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\nLight without any marker."
+    assert persisted[0]["content"] == _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\nLight without any marker.")
     assert recorded[0]["cited_labels"] == ()
     assert persisted[0]["answer_decision"].outcome == "outside_sources"
 
@@ -6172,3 +6174,11 @@ def test_native_image_grammar_tracks_actual_prompt_none_not_no_context_marker(mo
     else:
         assert request['invocation'].prompt_version == 'raven-native-image-interpretation-mixed-v3'
     assert len(run.persisted) == 1
+
+
+def _expected_no_source(legacy):
+    from scr.DB.schemas.native_library import OUTSIDE_SOURCES_DECLARATIONS
+    for language, notice in OUTSIDE_SOURCES_DECLARATIONS.items():
+        if legacy.startswith(notice + "\n\n"):
+            return legacy[len(notice)+2:].rstrip() + "\n\n" + ("المصادر: لا توجد" if language == "ar" else "Sources: None")
+    return legacy
