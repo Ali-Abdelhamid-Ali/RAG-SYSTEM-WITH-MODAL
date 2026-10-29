@@ -22,9 +22,11 @@ _REQUIRED = {
 }
 
 
-def test_the_default_mode_is_the_legacy_bridge() -> None:
-    assert RavenIntegrationSettings.from_environment({}).mode == "legacy_bridge"
-    assert RavenIntegrationSettings.from_environment({"RAVEN_INTEGRATION_MODE": "  "}).mode == "legacy_bridge"
+def test_the_default_mode_is_rest_and_the_bridge_is_an_explicit_choice() -> None:
+    # WS4 (2026-10-29): the default flipped from ``legacy_bridge`` to ``rest``.
+    assert RavenIntegrationSettings.from_environment({}).mode == "rest"
+    assert RavenIntegrationSettings.from_environment({"RAVEN_INTEGRATION_MODE": "  "}).mode == "rest"
+    assert RavenIntegrationSettings.from_environment({"RAVEN_INTEGRATION_MODE": "legacy_bridge"}).mode == "legacy_bridge"
     assert RAVEN_INTEGRATION_MODES == ("legacy_bridge", "rest")
 
 

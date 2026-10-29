@@ -42,12 +42,13 @@ from __future__ import annotations
 import hmac
 import logging
 import os
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict
 from starlette.concurrency import run_in_threadpool
 
+from scr.integrations.api_contracts import ApiErrorResponse
 from scr.integrations.lms_contract import LmsSyncNotice, validate_lms_sync_principal
 from scr.integrations.service_auth import (
     LMS_SYNC_NOTICE_MAX_BYTES,
@@ -61,6 +62,7 @@ __all__ = [
     "LMS_SYNC_NOTIFY_PATH",
     "LMS_SYNC_PRINCIPAL_ENV",
     "LMS_SYNC_ROUTE_PREFIX",
+    "LmsSyncAccepted",
     "install_lms_sync_routes",
     "lms_sync_router",
 ]
@@ -73,6 +75,14 @@ LMS_SYNC_PRINCIPAL_ENV = "RAVEN_LMS_SYNC_PRINCIPAL"
 logger = logging.getLogger("rag.library.api")
 
 lms_sync_router = APIRouter()
+
+
+class LmsSyncAccepted(BaseModel):
+    """The 202 body: the notice was recorded (WS5: an explicit response model)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    accepted: Literal[True] = True
 
 
 async def _require_lms_sync_principal(request: Request) -> str:
@@ -119,18 +129,22 @@ async def _require_lms_sync_principal(request: Request) -> str:
     tags=["admin-lms-sync"],
     operation_id="notify_lms_change",
     summary="Accept one bridge notice that LMS content changed; the sync itself runs later",
+    response_model=LmsSyncAccepted,
     status_code=202,
     responses={
         202: {"description": "Recorded; notices are merged into one later sync."},
-        403: {"description": "The owner claim is not the LMS sync principal."},
-        503: {"description": "No LMS sync requester is installed, or the principal is not configured."},
+        403: {"model": ApiErrorResponse, "description": "The owner claim is not the LMS sync principal."},
+        503: {
+            "model": ApiErrorResponse,
+            "description": "No LMS sync requester is installed, or the principal is not configured.",
+        },
     },
 )
 async def notify_lms_change(
     notice: LmsSyncNotice,
     request: Request,
     _principal: str = Depends(_require_lms_sync_principal),
-) -> JSONResponse:
+) -> LmsSyncAccepted:
     requester: Any = getattr(request.app.state, "lms_sync_requester", None)
     submit = getattr(requester, "request", None)
     if not callable(submit):
@@ -140,7 +154,7 @@ async def notify_lms_change(
     except Exception as error:
         logger.warning("lms_sync_notice_refused error_type=%s", type(error).__name__)
         raise HTTPException(status_code=503, detail="lms_sync_unavailable") from error
-    return JSONResponse(status_code=202, content={"accepted": True})
+    return LmsSyncAccepted()
 
 
 def install_lms_sync_routes(app: Any) -> None:

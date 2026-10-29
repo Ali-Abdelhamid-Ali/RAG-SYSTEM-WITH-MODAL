@@ -47,7 +47,7 @@ services:
       raven-isolated: {}
 
   raven-isolated-api:
-    environment:
+    environment: &library-api-environment
       RAG_LIBRARY_ENABLED: "true"
       RAVEN_LIBRARY_ORIGINAL_ROOT: /var/lib/raven-library/originals
       RAVEN_LIBRARY_QDRANT_URL: ${RAVEN_ISOLATED_LIBRARY_QDRANT_URL:-}
@@ -64,7 +64,11 @@ services:
       # production closes them by default because the LMS sync is the
       # primary source (infrastructure/production/compose.yml, 2026-10-13).
       RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED: ${RAVEN_ISOLATED_LIBRARY_MANUAL_UPLOAD_ENABLED:-true}
-      # Identity for the library path is resolved over one signed HTTP call to
+      # In RAVEN_INTEGRATION_MODE=rest (the default since WS4) identity is read
+      # from Frappe REST with the read-only service account (FRAPPE_REST_* in
+      # api.compose.yml) and the three variables below are not read.  With
+      # legacy_bridge:
+      # identity for the library path is resolved over one signed HTTP call to
       # the bridge; nothing here reads Frappe's database.  The URL is
       # validated at startup -- it must be exactly the whitelisted method
       # path, over HTTPS or the private `raven-bridge` service, with no
@@ -81,13 +85,21 @@ services:
       RAVEN_LIBRARY_IDENTITY_URL: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_URL:-http://raven-bridge:8000/api/method/raven_chat_bridge.native_reader.library_identity}
       RAVEN_LIBRARY_IDENTITY_CACHE_SECONDS: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_CACHE_SECONDS:-30}
       RAVEN_LIBRARY_IDENTITY_TIMEOUT_SECONDS: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_TIMEOUT_SECONDS:-3.0}
-    volumes:
+    volumes: &library-api-volumes
       - raven-isolated-library-originals:/var/lib/raven-library/originals
-    depends_on:
+    depends_on: &library-api-depends-on
       raven-library-originals-init:
         condition: service_completed_successfully
       raven-library-qdrant-init:
         condition: service_completed_successfully
+
+  # WS4: the Raven REST inbox runs the API's composition and lifespan, so it
+  # mounts the same library runtime (the course commands and the course scope
+  # of an accepted question read it).
+  raven-inbox:
+    environment: *library-api-environment
+    volumes: *library-api-volumes
+    depends_on: *library-api-depends-on
 
   # The durable native dispatcher composes selected-source retrieval before
   # any MedMo call. It needs the explicit library gate and isolated Qdrant
@@ -97,10 +109,8 @@ services:
       RAG_LIBRARY_ENABLED: "true"
       RAVEN_LIBRARY_QDRANT_URL: ${RAVEN_ISOLATED_LIBRARY_QDRANT_URL:-}
       RAVEN_LIBRARY_HYBRID_ENABLED: ${RAVEN_LIBRARY_HYBRID_ENABLED:-true}
-      # Same validated-at-startup identity call as the API; see
-      # api.compose.yml for the full rule.  The bridge method does not
-      # exist yet, so the library path stays unavailable (503) until it
-      # ships.
+      # Same validated-at-startup identity call as the API (legacy_bridge
+      # only; rest mode reads FRAPPE_REST_*); see the API block above.
       RAVEN_LIBRARY_IDENTITY_URL: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_URL:-http://raven-bridge:8000/api/method/raven_chat_bridge.native_reader.library_identity}
       RAVEN_LIBRARY_IDENTITY_CACHE_SECONDS: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_CACHE_SECONDS:-30}
       RAVEN_LIBRARY_IDENTITY_TIMEOUT_SECONDS: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_TIMEOUT_SECONDS:-3.0}

@@ -2,7 +2,7 @@
 import asyncio
 import json
 import httpx
-from scr.shared.service_auth import ServicePurpose, sign_service_request
+from scr.shared.service_auth import MAX_SIGNED_BODY_BYTES, ServicePurpose, sign_service_request
 from scr.stores.browser_sessions.contracts import BrowserDenied
 from .context import identifier
 from .oauth_client import ProviderUnavailable, strict_json
@@ -32,7 +32,7 @@ class NativeBrowserHandoff:
                     raw = bytearray()
                     async for chunk in response.aiter_raw():
                         raw.extend(chunk)
-                        if len(raw) > 98304:
+                        if len(raw) > MAX_SIGNED_BODY_BYTES:
                             raise ProviderUnavailable('native_handoff_limit')
                     value = strict_json(raw)
         except (httpx.HTTPError, TimeoutError, ValueError):

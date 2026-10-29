@@ -12,15 +12,23 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator, model_validator
 
 from scr.shared.lms_access import parse_lms_groups
-from scr.DB.validation import MAX_RAVEN_IDENTIFIER_LENGTH, validate_access_user_id, validate_raven_identifier
+from scr.DB.validation import (
+    MAX_ACCESS_USER_ID_LENGTH,
+    MAX_DATABASE_INTEGER,
+    MAX_RAVEN_IDENTIFIER_LENGTH,
+    RagChatJobState,
+    validate_access_user_id,
+    validate_raven_identifier,
+)
 from scr.integrations.raven_persistence import RAVEN_PERSISTENCE_NAMESPACE
 from scr.integrations.frappe_native_reader import CALLBACK_TOKEN_HEADER, RavenDeliverySettings
-from scr.shared.service_auth import ServiceAuthConfigurationError, ServiceAuthError, ServiceAuthSettings, ServicePurpose, legacy_development_mode_enabled, sign_service_request
+from scr.shared.service_auth import MAX_SIGNED_BODY_BYTES, ServiceAuthConfigurationError, ServiceAuthError, ServiceAuthSettings, ServicePurpose, legacy_development_mode_enabled, sign_service_request
 
 
 MAX_QUESTION_CHARS = 12_000
 MAX_REPLY_BYTES = 65_535
-JobStatus = Literal["pending", "processing", "generating", "answered", "delivering", "delivered", "failed", "uncertain"]
+# Declared once in ``scr/DB/validation.py`` beside ``VALID_RAG_CHAT_JOB_STATES``.
+JobStatus = RagChatJobState
 
 
 class RavenLibrarySelectionRequest(BaseModel):
@@ -72,19 +80,19 @@ class RavenJobRequest(BaseModel):
     # before deriving its digest or handing it to the model.
     model_config = ConfigDict(extra="forbid")
 
-    owner_user_id: str = Field(min_length=1, max_length=140)
+    owner_user_id: str = Field(min_length=1, max_length=MAX_ACCESS_USER_ID_LENGTH)
     channel_id: str = Field(min_length=1, max_length=MAX_RAVEN_IDENTIFIER_LENGTH)
     question_message_id: str = Field(min_length=1, max_length=MAX_RAVEN_IDENTIFIER_LENGTH)
     # Assigned exclusively by the trusted Raven bridge.  Legacy clients keep
     # revision zero and therefore retain their original UUID5 identities.
-    source_revision: StrictInt = Field(default=0, ge=0, le=2_147_483_647)
+    source_revision: StrictInt = Field(default=0, ge=0, le=MAX_DATABASE_INTEGER)
     question: str = Field(min_length=1, max_length=MAX_QUESTION_CHARS)
     # IDs only: API resolves current actor/catalog ownership before freezing a
     # NativeLibrarySelection into the durable native job.
     library_selection: RavenLibrarySelectionRequest | None = None
     # An opaque Raven Image message ID only.  FastAPI resolves immutable File
     # evidence over native-read; it never accepts browser bytes or a URL here.
-    image_attachment_id: StrictStr | None = Field(default=None, min_length=1, max_length=255)
+    image_attachment_id: StrictStr | None = Field(default=None, min_length=1, max_length=MAX_RAVEN_IDENTIFIER_LENGTH)
 
     # The repository's own validators, imported rather than restated, so a
     # locator this contract accepts is one the job and provenance stores accept.
@@ -127,10 +135,10 @@ class RavenDeliveryCallback(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     job_id: UUID
-    owner_user_id: str = Field(min_length=1, max_length=140)
-    channel_id: str = Field(min_length=1, max_length=255)
-    question_message_id: str = Field(min_length=1, max_length=255)
-    source_revision: StrictInt = Field(default=0, ge=0, le=2_147_483_647)
+    owner_user_id: str = Field(min_length=1, max_length=MAX_ACCESS_USER_ID_LENGTH)
+    channel_id: str = Field(min_length=1, max_length=MAX_RAVEN_IDENTIFIER_LENGTH)
+    question_message_id: str = Field(min_length=1, max_length=MAX_RAVEN_IDENTIFIER_LENGTH)
+    source_revision: StrictInt = Field(default=0, ge=0, le=MAX_DATABASE_INTEGER)
     reply_message_id: UUID
     question_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     reply: str = Field(min_length=1)
@@ -253,7 +261,7 @@ def deterministic_generation_job_id(
 def _stable_uuid(
     kind: str, site: str, channel_id: str, question_message_id: str, *, source_revision: int = 0
 ) -> UUID:
-    if isinstance(source_revision, bool) or not isinstance(source_revision, int) or not 0 <= source_revision <= 2_147_483_647:
+    if isinstance(source_revision, bool) or not isinstance(source_revision, int) or not 0 <= source_revision <= MAX_DATABASE_INTEGER:
         raise ValueError("source_revision must be a non-negative 32-bit integer")
     values = (kind, site.strip(), channel_id.strip(), question_message_id.strip())
     if not all(values):
@@ -286,7 +294,7 @@ class RavenBridgeDeliveryClient:
     async def deliver(self, payload: RavenDeliveryCallback) -> RavenDeliveryReceipt:
         try:
             body = json.dumps(payload.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-            if len(body) > 98_304:
+            if len(body) > MAX_SIGNED_BODY_BYTES:
                 raise RavenDeliveryTerminal("bridge callback exceeds its encoded byte limit")
             response = await self._client.post(
                 self._settings.callback_url,

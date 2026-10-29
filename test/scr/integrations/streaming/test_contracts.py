@@ -161,3 +161,26 @@ def test_stream_refuses_broken_outside_sources_metadata(invalid) -> None:
     )
     with pytest.raises(ValidationError):
         RavenStreamEvent(**(payload | invalid))
+
+
+def test_ws5_the_stream_reads_the_one_declared_auth_mode_and_keeps_requiring_a_bearer_when_it_is_unset(monkeypatch) -> None:
+    """WS5: one variable and default (``scr.shared.service_auth``); unchanged behaviour.
+
+    Only an *explicitly declared* signed mode exempts the relay from the legacy
+    bearer.  Applying the ``signed`` default here would stop requiring it for
+    an unset mode, which is a behaviour change WS5 deliberately did not make.
+    """
+
+    from scr.shared.service_auth import DEFAULT_SERVICE_AUTH_MODE, declared_service_auth_mode
+
+    settings = RavenStreamSettings(enabled=True, redis_url="redis://127.0.0.1:6379/15", service_token="", site="stream.test")
+    monkeypatch.delenv("RAVEN_SERVICE_AUTH_MODE", raising=False)
+    assert declared_service_auth_mode() is None and DEFAULT_SERVICE_AUTH_MODE == "signed"
+    with pytest.raises(ValueError, match="RAVEN_STREAM_SERVICE_TOKEN"):
+        settings.validate()
+    monkeypatch.setenv("RAVEN_SERVICE_AUTH_MODE", "  ")
+    assert declared_service_auth_mode() == ""
+    with pytest.raises(ValueError, match="RAVEN_STREAM_SERVICE_TOKEN"):
+        settings.validate()
+    monkeypatch.setenv("RAVEN_SERVICE_AUTH_MODE", " Signed ")
+    settings.validate()

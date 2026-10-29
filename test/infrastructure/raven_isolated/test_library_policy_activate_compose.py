@@ -57,8 +57,10 @@ def test_the_default_hybrid_policy_is_the_reviewed_one_and_cannot_be_flipped_by_
         "rag-chat-native-dispatcher",
         "raven-library-worker",
         "raven-library-qdrant-init",
+        # WS4: the Raven REST inbox runs the API's composition, library included.
+        "raven-inbox",
     }
-    for name in ("raven-isolated-api", "rag-chat-native-dispatcher"):
+    for name in ("raven-isolated-api", "rag-chat-native-dispatcher", "raven-inbox"):
         assert services[name]["environment"] == FIRST_QUESTION_RUN_OVERLAY, name
     # The worker indexes uploads and reads only the hybrid switch (no query
     # policy); it must agree with the API's hybrid policy or it refuses hybrid

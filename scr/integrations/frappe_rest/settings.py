@@ -33,8 +33,9 @@ __all__ = [
 #: ``rest`` is the standard Frappe REST API under API-key accounts.
 RavenIntegrationMode = Literal["legacy_bridge", "rest"]
 RAVEN_INTEGRATION_MODES: tuple[str, ...] = get_args(RavenIntegrationMode)
-#: WS1 keeps the old adapters as the default so the current behaviour holds.
-DEFAULT_RAVEN_INTEGRATION_MODE: RavenIntegrationMode = "legacy_bridge"
+#: WS4 (2026-10-29): ``rest`` is the default.  The bridge is deleted, so the
+#: old adapters are reachable only with an explicit ``legacy_bridge``.
+DEFAULT_RAVEN_INTEGRATION_MODE: RavenIntegrationMode = "rest"
 
 #: The text of the reply the assistant posts before the final answer (WS2).
 DEFAULT_PLACEHOLDER_TEXT = "⏳ بجهّز الإجابة…"

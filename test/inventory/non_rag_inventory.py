@@ -151,6 +151,9 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/trace_langsmith.py": "trace_exporter_backend",
     "scr/integrations/raven_job_trace_loader.py": "trace_job_loader",
     "scr/prompt_budget.py": "prompt_budget_governance",
+    # WS5 (2026-10-29): MODEL_GATEWAY_URL and the served model name, declared
+    # once for every model caller.  A leaf with no first-party import.
+    "scr/model_gateway_settings.py": "environment_settings",
     "scr/stores/Orchestration/langgraph_fact_store.py": "chat_memory_runtime",
     "scr/stores/Orchestration/native_checkpoint.py": "chat_memory_runtime",
     "scr/stores/Orchestration/native_langgraph_memory.py": "chat_memory_runtime",
@@ -2514,6 +2517,8 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # exactly that reason.
     "scr/operational_metrics.py": PLATFORM_MODULE,
     "scr/prompt_budget.py": PLATFORM_MODULE,
+    # WS5: shared model-gateway settings; imports nothing first-party.
+    "scr/model_gateway_settings.py": PLATFORM_MODULE,
     # The library failure taxonomy (`LibraryError` and its three subclasses).
     # Physically a top-level leaf with ZERO first-party imports, and that is
     # the whole point: `scr/prompt_budget.py` -- already infrastructure --

@@ -849,3 +849,53 @@ def test_library_runtime_refuses_to_mount_without_a_configured_identity_source(
 
     with pytest.raises(RuntimeError, match="RAVEN_LIBRARY_IDENTITY_URL"):
         initialize_isolated_library_runtime(_app())
+
+
+# ---------------------------------------------------------------------------
+# WS4: in rest mode the production gate asks for FRAPPE_REST_* instead
+# ---------------------------------------------------------------------------
+
+_REST_PRODUCTION = {
+    "FRAPPE_REST_BASE_URL": "https://campus.example.invalid",
+    "FRAPPE_REST_ASSISTANT_KEY_FILE": "/run/frappe-rest/assistant.key",
+    "FRAPPE_REST_SERVICE_KEY_FILE": "/run/frappe-rest/service.key",
+    "FRAPPE_REST_ASSISTANT_USER": "assistant@campus.example.invalid",
+}
+
+
+def _signed_rest_production_environment(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    _signed_production_environment(monkeypatch, tmp_path)
+    # The bridge URLs are not read in rest mode.
+    monkeypatch.delenv("RAVEN_BRIDGE_CALLBACK_URL")
+    monkeypatch.delenv("RAVEN_LIBRARY_IDENTITY_URL")
+    for name, value in _REST_PRODUCTION.items():
+        monkeypatch.setenv(name, value)
+
+
+def test_ws4_the_rest_gate_accepts_a_signed_production_deployment_without_bridge_urls(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    _signed_rest_production_environment(monkeypatch, tmp_path)
+    assert require_library_deployment_environment(integration_mode="rest") == "production"
+    # The bridge mode still needs its two URLs (the default is unchanged).
+    with pytest.raises(RuntimeError, match="RAVEN_BRIDGE_CALLBACK_URL, RAVEN_LIBRARY_IDENTITY_URL"):
+        require_library_deployment_environment()
+
+
+@pytest.mark.parametrize("name", sorted(_REST_PRODUCTION))
+def test_ws4_the_rest_gate_names_each_missing_frappe_rest_setting(
+    name: str, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    _signed_rest_production_environment(monkeypatch, tmp_path)
+    monkeypatch.delenv(name)
+    with pytest.raises(RuntimeError, match=f"requires {name}$"):
+        require_library_deployment_environment(integration_mode="rest")
+
+
+def test_ws4_the_rest_gate_requires_an_https_frappe_base_url(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    _signed_rest_production_environment(monkeypatch, tmp_path)
+    monkeypatch.setenv("FRAPPE_REST_BASE_URL", "http://campus.example.invalid")
+    with pytest.raises(RuntimeError, match="requires an HTTPS FRAPPE_REST_BASE_URL"):
+        require_library_deployment_environment(integration_mode="rest")
+    with pytest.raises(RuntimeError, match="known Raven integration mode"):
+        require_library_deployment_environment(integration_mode="bridge")  # type: ignore[arg-type]

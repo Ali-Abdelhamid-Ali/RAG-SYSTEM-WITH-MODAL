@@ -28,3 +28,8 @@ services:
   rag-chat-native-dispatcher:
     environment: *library-dense-rerank-policy
     volumes: *library-dense-rerank-files
+
+  # WS4: the Raven REST inbox runs the API's composition, library included.
+  raven-inbox:
+    environment: *library-dense-rerank-policy
+    volumes: *library-dense-rerank-files

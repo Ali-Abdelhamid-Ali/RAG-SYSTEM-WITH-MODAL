@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from uuid import uuid4
 
 from dotenv import load_dotenv
@@ -30,7 +32,8 @@ from scr.integrations.browser_auth.composition import install_browser_auth, init
 from scr.integrations.raven_chat_app import (
     close_model_wake_on_open,
     initialize_raven_chat_service,
-    install_raven_chat_routes,
+    install_raven_chat_health_routes,
+    install_raven_job_routes,
 )
 from scr.integrations.api_documentation import install_scalar_documentation
 from scr.integrations.chat_api import install_chat_api_routes
@@ -65,6 +68,7 @@ from scr.integrations.service_auth import (
 from scr.shared.env_flags import (
     library_hybrid_enabled_from_environment,
     library_manual_upload_enabled_from_environment,
+    strict_boolean,
 )
 from scr.shared.service_auth import MAX_SIGNED_BODY_BYTES
 from scr.routes import register_rag_routes
@@ -80,6 +84,43 @@ logger = logging.getLogger("rag.api")
 _HTTP_METHODS = frozenset({"GET", "POST", "PATCH", "DELETE"})
 
 LOCAL_ANONYMOUS_FLAG = "RAVEN_CHAT_ENABLE_LOCAL_ANONYMOUS"
+
+LEGACY_BRIDGE_ROUTES_VARIABLE = "LEGACY_BRIDGE_ROUTES_ENABLED"
+RAVEN_STREAM_VARIABLE = "RAVEN_STREAM_ENABLED"
+API_SURFACE_STATE = "api_surface_settings"
+
+
+@dataclass(frozen=True, slots=True)
+class ApiSurfaceSettings:
+    """Which surfaces of the retired Raven bridge this API mounts (WS4).
+
+    Nothing is deleted; each surface is mounted only when its flag is on, and
+    both default to off now that the bridge is gone (2026-10-29).  Read once,
+    by ``create_app``, strictly (``true``/``false``, blank means the default,
+    anything else refuses startup), and kept on ``app.state``.
+
+    ``legacy_bridge_routes_enabled`` (``LEGACY_BRIDGE_ROUTES_ENABLED``)
+        The bridge's own operations: every ``/v1/raven/jobs*`` route,
+        ``POST /v1/admin/lms-sync/notify`` and
+        ``POST /v1/admin/identity-retirements``.
+    ``raven_stream_enabled`` (``RAVEN_STREAM_ENABLED``)
+        The ``/v1/raven/stream`` relay WebSocket.  The same variable also arms
+        the stream store in the lifespan (``RavenStreamSettings``), so a
+        mounted route always has its store.
+    """
+
+    legacy_bridge_routes_enabled: bool = False
+    raven_stream_enabled: bool = False
+
+    @classmethod
+    def from_environment(cls, environ: Mapping[str, str] | None = None) -> "ApiSurfaceSettings":
+        env = os.environ if environ is None else environ
+        return cls(
+            legacy_bridge_routes_enabled=strict_boolean(
+                LEGACY_BRIDGE_ROUTES_VARIABLE, env.get(LEGACY_BRIDGE_ROUTES_VARIABLE), default=False
+            ),
+            raven_stream_enabled=strict_boolean(RAVEN_STREAM_VARIABLE, env.get(RAVEN_STREAM_VARIABLE), default=False),
+        )
 
 
 def _local_anonymous_requested() -> bool:
@@ -763,7 +804,14 @@ async def _lifespan(app: FastAPI):
     body_error: BaseException | None = None
     try:
         stream_settings = RavenStreamSettings.from_environment()
-        stream_store = RedisRavenStreamEventStore(stream_settings) if stream_settings.enabled else None
+        # WS4: the store exists only while the route is mounted (the same
+        # variable, read once by ``create_app`` into ``ApiSurfaceSettings``).
+        surface = getattr(app.state, API_SURFACE_STATE, None) or ApiSurfaceSettings()
+        stream_store = (
+            RedisRavenStreamEventStore(stream_settings)
+            if stream_settings.enabled and surface.raven_stream_enabled
+            else None
+        )
         if stream_store is not None:
             await stream_store.ping()
         app.state.raven_stream_settings = stream_settings
@@ -792,7 +840,9 @@ async def _lifespan(app: FastAPI):
             initialize_isolated_library_runtime(app)
             if raven_integration.mode == "legacy_bridge"
             else initialize_isolated_library_runtime(
-                app, identity_client_factory=raven_integration.library_identity_client
+                app,
+                identity_client_factory=raven_integration.library_identity_client,
+                integration_mode=raven_integration.mode,
             )
         )
         # M13 T12: the LMS change-notice requester the notify route (T13,
@@ -950,10 +1000,17 @@ def create_app() -> FastAPI:
             status_code=500,
             content=_error_payload(request, error="internal_error", detail="Unexpected server error"),
         )
+    # WS4: the retired bridge's surfaces are mounted only behind their flags,
+    # read once here.  Nothing is deleted; the flags default to off.
+    surface = ApiSurfaceSettings.from_environment()
+    setattr(app.state, API_SURFACE_STATE, surface)
     register_rag_routes(app)
-    install_raven_chat_routes(app)
+    if surface.legacy_bridge_routes_enabled:
+        install_raven_job_routes(app)
+    install_raven_chat_health_routes(app)
     install_browser_auth(app)
-    install_raven_stream_routes(app)
+    if surface.raven_stream_enabled:
+        install_raven_stream_routes(app)
     install_chat_api_routes(app)
     # Feedback is accepted only on a delivered answer; ``answering`` proves it.
     install_chat_metadata_routes(app, delivered_answers=AnswerReadModel)
@@ -974,15 +1031,21 @@ def create_app() -> FastAPI:
     # dependency.  The path lands under the existing
     # ``/v1/admin/`` -> ADMIN purpose policy, so it is signed by the
     # keyring that already exists and adds no auth configuration.
-    install_identity_retirement_route(app)
+    # WS4: a bridge-only operation, mounted only behind
+    # ``LEGACY_BRIDGE_ROUTES_ENABLED``.
+    if surface.legacy_bridge_routes_enabled:
+        install_identity_retirement_route(app)
     # M13 T13: the bridge's LMS change notice.  Mounted here, like every
     # route, and not from the lifespan; it is in both runtimes because the
     # signed middleware gates its path in both.  The handler answers 503
     # ``lms_sync_unavailable`` unless the lifespan put the library runtime's
     # sync requester on ``app.state.lms_sync_requester``
     # (``install_lms_sync_requester``, T12), so a runtime without the library
-    # or with the sync disabled accepts nothing.
-    install_lms_sync_routes(app)
+    # or with the sync disabled accepts nothing.  WS4: the notice came from the
+    # retired bridge, so it is mounted only behind
+    # ``LEGACY_BRIDGE_ROUTES_ENABLED``.
+    if surface.legacy_bridge_routes_enabled:
+        install_lms_sync_routes(app)
     # The interactive reference follows the documentation policy rather than
     # registering itself.  The installer returns early when ``openapi_url`` is
     # None, so an unset auth environment -- which means production -- exposes

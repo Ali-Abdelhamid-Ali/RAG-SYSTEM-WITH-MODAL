@@ -22,6 +22,9 @@ MAX_JOB_FAILURE_KIND_LENGTH = 64
 # Characters: every native Raven identifier column (site, channel, message) is
 # ``VARCHAR(255)`` on ``utf8mb4``.
 MAX_RAVEN_IDENTIFIER_LENGTH = 255
+# Characters: an ERP user name is ``tabUser.name``, ``VARCHAR(140)``
+# (``scr/DB/external_user.py``).
+MAX_ACCESS_USER_ID_LENGTH = 140
 # Value vocabularies are declared ONCE, as a ``Literal`` (P4, 2026-10-06).  The
 # transport contracts annotate with the ``Literal`` and persistence validates
 # against the ``frozenset`` derived from it, so an API value set can never be
@@ -60,9 +63,10 @@ VALID_ANSWER_OUTCOMES = frozenset(get_args(AnswerOutcome))
 VALID_ANSWER_FINISH_REASONS = frozenset(get_args(AnswerFinishReason))
 VALID_ANSWER_FALLBACK_STATUSES = frozenset(get_args(AnswerFallbackStatus))
 VALID_RAG_CHAT_JOB_KINDS = frozenset({"answer", "title", "summary"})
-VALID_RAG_CHAT_JOB_STATES = frozenset(
-    {"pending", "processing", "generating", "answered", "delivering", "delivered", "failed", "uncertain"}
-)
+# The durable ``rag_chat_jobs.state`` vocabulary, also the public job status of
+# ``scr/integrations/raven_job_contract.py`` (``JobStatus``), declared once.
+RagChatJobState = Literal["pending", "processing", "generating", "answered", "delivering", "delivered", "failed", "uncertain"]
+VALID_RAG_CHAT_JOB_STATES = frozenset(get_args(RagChatJobState))
 
 
 def validate_uuid(value: UUID, name: str) -> UUID:
@@ -176,7 +180,7 @@ def validate_access_user_id(value: str) -> str:
     the usable length of any non-Latin identity.
     """
 
-    if not isinstance(value, str) or not value or len(value) > 140:
+    if not isinstance(value, str) or not value or len(value) > MAX_ACCESS_USER_ID_LENGTH:
         raise ValueError("access.user_id must be a non-empty ERP user name up to 140 characters")
     if value != value.strip():
         raise ValueError("access.user_id must not have leading or trailing whitespace")

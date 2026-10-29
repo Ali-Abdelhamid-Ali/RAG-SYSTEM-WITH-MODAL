@@ -31,7 +31,7 @@ services:
 
 
   raven-isolated-api:
-    environment:
+    environment: &api-signed-auth-environment
       RAVEN_NATIVE_FEEDBACK_KEY_ID: ${RAVEN_ISOLATED_NATIVE_FEEDBACK_KEY_ID:?run the isolated keyring generator first}
       RAVEN_SERVICE_AUTH_MODE: signed
       RAVEN_SERVICE_AUTH_ENVIRONMENT: isolated
@@ -39,6 +39,13 @@ services:
       RAVEN_SERVICE_AUTH_KEYRING_FILE: /run/service-auth/api-runtime.json
       RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL: redis://raven-service-auth-replay:6379/0
       RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP: "true"
+    volumes:
+      - raven-isolated-api-auth-keys:/run/service-auth:ro
+
+  # WS4: the Raven REST inbox runs the API's own composition and lifespan,
+  # so it verifies with the same signed settings and keyring as the API.
+  raven-inbox:
+    environment: *api-signed-auth-environment
     volumes:
       - raven-isolated-api-auth-keys:/run/service-auth:ro
 

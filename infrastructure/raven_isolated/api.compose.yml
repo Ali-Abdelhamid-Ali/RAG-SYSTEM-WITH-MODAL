@@ -16,12 +16,40 @@ x-native-runtime: &native-runtime
   RAVEN_CHAT_SERVICE_TOKEN: ${RAVEN_ISOLATED_CHAT_SERVICE_TOKEN:?set a synthetic S2S secret}
   RAVEN_CHAT_REDIS_URL: redis://redis:6379/2
   RAVEN_NATIVE_PERSISTENCE_ENABLED: "true"
-  RAVEN_BRIDGE_CALLBACK_URL: http://raven-bridge:8000/api/method/raven_chat_bridge.events.deliver_job_result
+  # WS4 (2026-10-29): how the backend reaches Raven/Frappe.  ``rest`` (the
+  # default) is the standard Frappe REST API under two API-key accounts: the
+  # assistant account that polls and replies (``python -m scr.raven_inbox``,
+  # the ``raven-inbox`` profile below) and a read-only service account.
+  # ``legacy_bridge`` is the bridge app deleted on 2026-10-29; its clients are
+  # kept and are read only in that mode.
+  RAVEN_INTEGRATION_MODE: ${RAVEN_ISOLATED_INTEGRATION_MODE:-rest}
+  # The synthetic bench, by the site name it routes on (compose.yml alias).
+  FRAPPE_REST_BASE_URL: ${RAVEN_ISOLATED_FRAPPE_REST_BASE_URL:-http://raven.localhost:8000}
+  # The assistant's Raven user (an identifier, not a secret).  Empty refuses
+  # startup in rest mode until the operator creates the account.
+  FRAPPE_REST_ASSISTANT_USER: ${RAVEN_ISOLATED_FRAPPE_REST_ASSISTANT_USER:-}
+  # Paths only: each mode-0600 file holds ``api_key:api_secret`` and lives in
+  # the gitignored host directory .cache/frappe-rest, mounted read-only at
+  # /run/frappe-rest on the services that call Frappe.
+  FRAPPE_REST_ASSISTANT_KEY_FILE: /run/frappe-rest/assistant.key
+  FRAPPE_REST_SERVICE_KEY_FILE: /run/frappe-rest/service.key
+  FRAPPE_REST_SITE_TIMEZONE: ${RAVEN_ISOLATED_FRAPPE_REST_SITE_TIMEZONE:-UTC}
+  # WS4: the retired bridge's operations (``/v1/raven/jobs*``,
+  # ``/v1/admin/lms-sync/notify``, ``/v1/admin/identity-retirements``) are
+  # mounted only when this is true.  Off by default.
+  LEGACY_BRIDGE_ROUTES_ENABLED: ${RAVEN_ISOLATED_LEGACY_BRIDGE_ROUTES_ENABLED:-false}
+  # Read only with RAVEN_INTEGRATION_MODE=legacy_bridge: the deleted bridge's
+  # result callback.  In that mode the code requires a callback token of at
+  # least 32 characters at startup; in rest mode none of the three is read.
+  RAVEN_BRIDGE_CALLBACK_URL: ${RAVEN_ISOLATED_BRIDGE_CALLBACK_URL:-http://raven-bridge:8000/api/method/raven_chat_bridge.events.deliver_job_result}
   RAVEN_BRIDGE_CALLBACK_HOST: raven.localhost
-  RAVEN_BRIDGE_CALLBACK_TOKEN: ${RAVEN_ISOLATED_BRIDGE_CALLBACK_TOKEN:?set a synthetic callback secret}
-  RAVEN_STREAM_ENABLED: ${RAVEN_ISOLATED_STREAM_ENABLED:-true}
+  RAVEN_BRIDGE_CALLBACK_TOKEN: ${RAVEN_ISOLATED_BRIDGE_CALLBACK_TOKEN:-}
+  # WS4: the ``/v1/raven/stream`` relay WebSocket fed the deleted bridge; it is
+  # mounted (and its store armed) only when this is true.  Off by default.
+  # Enabled outside signed mode, the code requires a stream token.
+  RAVEN_STREAM_ENABLED: ${RAVEN_ISOLATED_STREAM_ENABLED:-false}
   RAVEN_STREAM_REDIS_URL: redis://redis:6379/3
-  RAVEN_STREAM_SERVICE_TOKEN: ${RAVEN_ISOLATED_STREAM_TOKEN:?set a synthetic stream secret}
+  RAVEN_STREAM_SERVICE_TOKEN: ${RAVEN_ISOLATED_STREAM_TOKEN:-}
   RAVEN_STREAM_SITE: raven.localhost
   RAVEN_CHAT_REQUEST_TIMEOUT_SECONDS: ${RAVEN_ISOLATED_REQUEST_TIMEOUT_SECONDS:-420}
   RAVEN_CHAT_CONNECT_TIMEOUT_SECONDS: ${RAVEN_ISOLATED_CONNECT_TIMEOUT_SECONDS:-10}
@@ -143,6 +171,8 @@ services:
         required: false
     volumes: &serving-ledger-volume
       - ../../.cache/serving-ledger:/run/raven-serving-ledger
+      # WS4: the Frappe REST key files (paths in x-native-runtime), read-only.
+      - &frappe-rest-key-volume ../../.cache/frappe-rest:/run/frappe-rest:ro
     logging: *isolated-service-logging
     # Process liveness only. Chat dependency/schema readiness is verified
     # separately at /v1/health/chat/ready; the deferred aggregate RAG probe
@@ -175,6 +205,28 @@ services:
       # M8.1: the private trace pseudonym key (RAG_TRACE_PSEUDONYM_KEY_FILE
       # points inside it), read-only.  Empty unless the operator creates it.
       - &langsmith-key-volume ../../.cache/langsmith:/run/raven-langsmith:ro
+      # WS4: rest mode delivers answers over Frappe REST.
+      - *frappe-rest-key-volume
+    logging: *isolated-service-logging
+    restart: "no"
+    depends_on:
+      raven-isolated-gateway:
+        condition: service_healthy
+
+  # WS4: the Raven REST inbox (WS2), an explicit optional profile.  It polls
+  # Raven with the assistant account, accepts each new question as a native
+  # job (the dispatcher answers it) and posts the "⏳" reply; its reconciler
+  # re-reads recent messages.  It runs the API's own composition and
+  # lifespan, so it takes the same environment, and it refuses to start
+  # unless RAVEN_INTEGRATION_MODE=rest.  Start it with ``--profile raven-inbox``;
+  # several replicas are safe (a leased cursor row lets one poll at a time).
+  raven-inbox:
+    <<: *native-image
+    profiles: ["raven-inbox"]
+    command: ["python", "-m", "scr.raven_inbox"]
+    environment: *native-runtime
+    volumes:
+      - *frappe-rest-key-volume
     logging: *isolated-service-logging
     restart: "no"
     depends_on:

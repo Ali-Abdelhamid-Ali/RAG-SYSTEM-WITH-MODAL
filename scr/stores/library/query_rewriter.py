@@ -16,6 +16,7 @@ from typing import Sequence
 
 import httpx
 
+from scr.model_gateway_settings import ModelGatewaySettings
 from scr.model_cost_ledger import paid_call_guard
 from scr.observability import log_metric, outbound_trace_headers
 from scr.shared.service_auth import (
@@ -81,9 +82,9 @@ class ModalMedMoQueryRewriter:
             or not 1 <= float(request_timeout_seconds) <= 30
         ):
             raise ValueError("query rewrite timeout must be between 1 and 30 seconds")
-        self._gateway_url = (gateway_url if gateway_url is not None else os.getenv("MODEL_GATEWAY_URL", "")).strip().rstrip("/")
+        self._gateway_url = (gateway_url if gateway_url is not None else ModelGatewaySettings.from_environment().url).strip().rstrip("/")
         self._site = (site if site is not None else os.getenv("RAVEN_CHAT_SITE", "")).strip()
-        self._model = (model if model is not None else os.getenv("MEDMO_SERVED_MODEL_NAME", "medmo-8b-fp8")).strip()
+        self._model = (model if model is not None else ModelGatewaySettings.from_environment().served_model_name).strip()
         self._service_auth_settings = service_auth_settings
         self._timeout_seconds = float(request_timeout_seconds)
         self._owns_http_client = http_client is None

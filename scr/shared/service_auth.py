@@ -80,11 +80,31 @@ class ServiceAuthUnavailable(ServiceAuthError):
     """A required shared security dependency is unavailable; fail closed."""
 
 
+#: The service-auth mode variable and its default, declared once.  Every reader
+#: goes through ``declared_service_auth_mode`` below.
+SERVICE_AUTH_MODE_VARIABLE = "RAVEN_SERVICE_AUTH_MODE"
+DEFAULT_SERVICE_AUTH_MODE = "signed"
+
+
+def declared_service_auth_mode(environ: Mapping[str, str] | None = None) -> str | None:
+    """The mode the deployment declared, normalised, or ``None`` when unset.
+
+    ``None`` (absent) is not the empty string (set but blank): settings apply
+    ``DEFAULT_SERVICE_AUTH_MODE`` only to an absent variable, so a blank value
+    is still refused as an unknown mode.  Callers that ask "did the deployment
+    explicitly declare signed or development mode?" compare the declared value
+    and never assume the default.
+    """
+
+    raw = (os.environ if environ is None else environ).get(SERVICE_AUTH_MODE_VARIABLE)
+    return None if raw is None else raw.strip().lower()
+
+
 def legacy_development_mode_enabled() -> bool:
     """Return true only for the explicit compatibility mode, never by absence."""
 
     return (
-        os.getenv("RAVEN_SERVICE_AUTH_MODE", "").strip().lower() == "development"
+        declared_service_auth_mode() == "development"
         and os.getenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "").strip().lower() == "development"
     )
 
@@ -161,7 +181,8 @@ class ServiceAuthSettings:
 
     @classmethod
     def from_environment(cls) -> "ServiceAuthSettings":
-        mode = os.getenv("RAVEN_SERVICE_AUTH_MODE", "signed").strip().lower()
+        declared = declared_service_auth_mode()
+        mode = DEFAULT_SERVICE_AUTH_MODE if declared is None else declared
         environment = os.getenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "production").strip().lower()
         authority = os.getenv("RAVEN_SERVICE_AUTH_AUTHORITY", "").strip() or None
         allow_http = os.getenv("RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP", "").strip().lower() == "true"

@@ -238,6 +238,9 @@ def test_the_opted_in_isolated_worker_builds_the_lms_reader(monkeypatch: pytest.
     environment = _rendered_environment({**worker, **activated["environment"]})
     environment["RAVEN_LMS_SYNC_ENABLED"] = "true"
     environment["RAVEN_LMS_SYNC_PRINCIPAL"] = "rag-lms-sync@service.invalid"
+    # WS4: the bridge callback token is optional in Compose now (rest is the
+    # default); this bridge-mode LMS reader needs one, as the operator sets it.
+    environment["RAVEN_BRIDGE_CALLBACK_TOKEN"] = _REQUIRED_PLACEHOLDERS["RAVEN_ISOLATED_BRIDGE_CALLBACK_TOKEN"]
     assert LmsSyncSettings.from_environment(environment).enabled
     _apply(monkeypatch, environment)
     auth = ServiceAuthSettings(
@@ -266,8 +269,87 @@ def test_the_isolated_api_keeps_manual_uploads_open_by_default(monkeypatch: pyte
     api = activation["raven-isolated-api"]["environment"]
     assert api["RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED"] == "${RAVEN_ISOLATED_LIBRARY_MANUAL_UPLOAD_ENABLED:-true}"
     for service, definition in activation.items():
-        if service != "raven-isolated-api":
+        # WS4: the inbox runs the API's own composition, so it shares the
+        # API's library environment (it serves no upload route).
+        if service not in {"raven-isolated-api", "raven-inbox"}:
             assert "RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED" not in (definition.get("environment") or {}), service
     rendered = _rendered_environment({"RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED": api["RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED"]})
     monkeypatch.setenv("RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED", rendered["RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED"])
     assert library_manual_upload_enabled_from_environment() is True
+
+
+# ---------------------------------------------------------------------------
+# WS4 (2026-10-29): rest integration by default, legacy surfaces behind flags
+# ---------------------------------------------------------------------------
+
+_AUTH_ACTIVATE = _ISOLATED / "auth.activate.compose.yml"
+_FRAPPE_REST_KEY_MOUNT = "../../.cache/frappe-rest:/run/frappe-rest:ro"
+
+
+def test_the_runtime_defaults_select_rest_and_keep_every_legacy_surface_off() -> None:
+    from scr.integrations.frappe_rest.settings import RavenIntegrationSettings
+    from scr.main import ApiSurfaceSettings
+
+    environment = _rendered_environment(_api_payload()["x-native-runtime"])
+    assert RavenIntegrationSettings.from_environment(environment).mode == "rest"
+    assert ApiSurfaceSettings.from_environment(environment) == ApiSurfaceSettings(
+        legacy_bridge_routes_enabled=False, raven_stream_enabled=False
+    )
+
+
+def test_the_frappe_rest_defaults_pass_the_settings_validator_once_the_operator_names_the_assistant() -> None:
+    from scr.integrations.frappe_rest.settings import FrappeRestSettings, FrappeRestSettingsError
+
+    environment = _rendered_environment(_api_payload()["x-native-runtime"])
+    # The assistant account is the operator's to create: empty refuses startup.
+    assert environment["FRAPPE_REST_ASSISTANT_USER"] == ""
+    with pytest.raises(FrappeRestSettingsError, match="FRAPPE_REST_ASSISTANT_USER is required in rest mode"):
+        FrappeRestSettings.from_environment(environment)
+    settings = FrappeRestSettings.from_environment({**environment, "FRAPPE_REST_ASSISTANT_USER": "assistant@raven.localhost"})
+    assert settings.base_url == "http://raven.localhost:8000"
+    assert str(settings.assistant_key_file) == "/run/frappe-rest/assistant.key"
+    assert str(settings.service_key_file) == "/run/frappe-rest/service.key"
+
+
+def test_no_frappe_rest_credential_is_a_compose_value() -> None:
+    """Credentials are files; Compose names their paths and nothing else."""
+
+    runtime = _api_payload()["x-native-runtime"]
+    for name, value in runtime.items():
+        if name.startswith("FRAPPE_REST_") and ("KEY" in name or "SECRET" in name or "TOKEN" in name):
+            assert name.endswith("_KEY_FILE") and str(value).startswith("/run/frappe-rest/"), name
+    for compose_file in (_API_COMPOSE, _LIBRARY_ACTIVATE, _AUTH_ACTIVATE):
+        text = compose_file.read_text(encoding="utf-8")
+        assert re.findall(r"^\s*(FRAPPE_REST_\w*(?:KEY|SECRET|TOKEN)\w*):", text, re.MULTILINE) in (
+            [],
+            ["FRAPPE_REST_ASSISTANT_KEY_FILE", "FRAPPE_REST_SERVICE_KEY_FILE"],
+        ), compose_file.name
+
+
+def test_the_bridge_settings_are_optional_now_that_rest_is_the_default() -> None:
+    runtime = _api_payload()["x-native-runtime"]
+    # Read only in legacy_bridge mode, so Compose no longer demands them.
+    for name in ("RAVEN_BRIDGE_CALLBACK_URL", "RAVEN_BRIDGE_CALLBACK_TOKEN", "RAVEN_STREAM_SERVICE_TOKEN"):
+        assert ":?" not in str(runtime[name]), name
+    assert "raven-bridge:8000" in _render(runtime["RAVEN_BRIDGE_CALLBACK_URL"])
+
+
+def test_the_raven_inbox_is_an_optional_profile_with_the_api_environment() -> None:
+    services = _api_payload()["services"]
+    inbox = services["raven-inbox"]
+    assert inbox["profiles"] == ["raven-inbox"]
+    assert inbox["command"] == ["python", "-m", "scr.raven_inbox"]
+    assert inbox["environment"] == _api_payload()["x-native-runtime"]
+    assert inbox["volumes"] == [_FRAPPE_REST_KEY_MOUNT]
+    # The services that call Frappe in rest mode read the key files read-only.
+    for name in ("raven-isolated-api", "rag-chat-native-dispatcher"):
+        assert _FRAPPE_REST_KEY_MOUNT in services[name]["volumes"], name
+    for name in ("raven-isolated-gateway", "raven-isolated-migrate"):
+        assert _FRAPPE_REST_KEY_MOUNT not in services[name].get("volumes", []), name
+    # Overlays give the inbox exactly what they give the API.
+    auth = yaml.safe_load(_AUTH_ACTIVATE.read_text(encoding="utf-8"))["services"]
+    assert auth["raven-inbox"]["environment"] == auth["raven-isolated-api"]["environment"]
+    assert auth["raven-inbox"]["volumes"] == auth["raven-isolated-api"]["volumes"]
+    library = yaml.safe_load(_LIBRARY_ACTIVATE.read_text(encoding="utf-8"))["services"]
+    for key in ("environment", "volumes", "depends_on"):
+        assert library["raven-inbox"][key] == library["raven-isolated-api"][key], key

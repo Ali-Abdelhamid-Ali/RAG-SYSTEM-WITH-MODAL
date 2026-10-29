@@ -9,6 +9,9 @@ def test_module_entrypoint_runs_the_canonical_dispatcher_once(monkeypatch) -> No
     """The process wrapper must not grow a second dispatcher implementation."""
     import scr.integrations.raven_job_service as job_service
 
+    # WS4: ``rest`` is the default; this pins the bridge mode, which adds no keyword.
+    monkeypatch.setenv("RAVEN_INTEGRATION_MODE", "legacy_bridge")
+
     called: list[str] = []
     ports: list[dict] = []
 

@@ -251,3 +251,30 @@ def test_no_module_types_its_own_copy_of_the_answer_outcomes() -> None:
         ("literal.py", 'Kind = Literal["model", "no_context", "outside_sources"]\n'),
     ]
     assert _outcome_literal_sites(planted) == ["metadata.py:1", "reports.py:1", "literal.py:1"]
+
+
+def test_ws5_the_job_state_vocabulary_is_declared_once_and_the_contract_imports_it() -> None:
+    """``JobStatus`` (the public job status) is the stored ``rag_chat_jobs.state`` set itself."""
+
+    from typing import get_args
+
+    from scr.DB.validation import VALID_RAG_CHAT_JOB_STATES, RagChatJobState
+    from scr.integrations.raven_job_contract import JobStatus
+
+    assert JobStatus is RagChatJobState
+    assert VALID_RAG_CHAT_JOB_STATES == frozenset(get_args(RagChatJobState)) == {
+        "pending", "processing", "generating", "answered", "delivering", "delivered", "failed", "uncertain",
+    }
+
+
+def test_ws5_the_contract_limits_are_the_repository_constants() -> None:
+    from scr.DB.validation import MAX_ACCESS_USER_ID_LENGTH, MAX_DATABASE_INTEGER, MAX_RAVEN_IDENTIFIER_LENGTH
+    from scr.integrations.raven_job_contract import RavenDeliveryCallback, RavenJobRequest
+
+    def bound(model, name, kind):
+        return next(getattr(item, kind) for item in model.model_fields[name].metadata if hasattr(item, kind))
+
+    assert bound(RavenJobRequest, "owner_user_id", "max_length") == MAX_ACCESS_USER_ID_LENGTH == 140
+    assert bound(RavenJobRequest, "source_revision", "le") == MAX_DATABASE_INTEGER
+    assert bound(RavenDeliveryCallback, "channel_id", "max_length") == MAX_RAVEN_IDENTIFIER_LENGTH
+    assert bound(RavenDeliveryCallback, "source_revision", "le") == MAX_DATABASE_INTEGER

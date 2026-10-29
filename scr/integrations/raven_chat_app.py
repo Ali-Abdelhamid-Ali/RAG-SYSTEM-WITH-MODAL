@@ -66,6 +66,8 @@ from scr.integrations.raven_chat_service import (
     RavenChatStore,
     RedisLeaseManager,
     ServiceConfigurationError,
+    raven_health_router,
+    raven_jobs_router,
     raven_router,
     accept_native_job,
 )
@@ -87,6 +89,7 @@ from scr.integrations.service_auth import (
     SignedServiceAuthMiddleware,
     close_service_auth,
     documentation_urls,
+    error_envelope,
     initialize_service_auth,
 )
 from scr.shared.service_auth import MAX_SIGNED_BODY_BYTES
@@ -256,12 +259,22 @@ def create_raven_chat_app(
     app.openapi = standalone_openapi  # type: ignore[method-assign]
 
     @app.exception_handler(Exception)
-    async def unexpected(_: Request, error: Exception) -> JSONResponse:
+    async def unexpected(request: Request, error: Exception) -> JSONResponse:
         # Avoid a traceback because database-driver diagnostics can contain SQL
         # parameters, including student content.  This service never logs body
         # fields, tokens, prompts, or model answers.
         LOGGER.error("raven_chat_request_failed type=%s", type(error).__name__)
-        return JSONResponse(status_code=500, content={"detail": "internal_error"})
+        # WS5: the canonical ``ApiErrorResponse`` envelope.  ``detail`` keeps
+        # the fixed code this app always returned, so a client reading it sees
+        # no change; ``error`` and ``request_id`` are added.
+        return JSONResponse(
+            status_code=500,
+            content=error_envelope(
+                error="internal_error",
+                detail="internal_error",
+                request_id=getattr(request.state, "request_id", None),
+            ),
+        )
 
     return app
 
@@ -309,6 +322,19 @@ def _standalone_signed_middleware_intercepts(path: str) -> bool:
 def install_raven_chat_routes(app: FastAPI) -> None:
     """Expose unique Raven jobs, memory, and chat-health routes."""
     app.include_router(raven_router)
+
+
+def install_raven_chat_health_routes(app: FastAPI) -> None:
+    """Expose the two chat health probes only (WS4)."""
+    app.include_router(raven_health_router)
+
+
+def install_raven_job_routes(app: FastAPI) -> None:
+    """Expose the retired bridge's ``/v1/raven/jobs*`` operations (WS4).
+
+    ``scr.main`` calls this only while ``LEGACY_BRIDGE_ROUTES_ENABLED`` is on.
+    """
+    app.include_router(raven_jobs_router)
 
 
 def initialize_raven_chat_service(app: FastAPI) -> tuple[AsyncMedMoClient, LeaseManager] | None:

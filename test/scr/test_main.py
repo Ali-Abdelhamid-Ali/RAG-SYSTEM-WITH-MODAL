@@ -16,6 +16,22 @@ from scr.main import _documentation_urls, _install_openapi_metadata, _render_ope
 from scr.shared.service_auth import ServiceAuthSettings, ServiceKey, ServicePurpose
 
 
+@pytest.fixture(autouse=True)
+def _mount_the_legacy_bridge_routes(monkeypatch) -> None:
+    """WS4: the retired bridge's operations are off by default.
+
+    The composition tests below pin the whole rendered surface, those
+    operations included, so they mount them explicitly.  The default (off) is
+    pinned by the ``test_ws4_*`` tests at the end of this file, which delete
+    the variable first.
+    """
+
+    monkeypatch.setenv("LEGACY_BRIDGE_ROUTES_ENABLED", "true")
+    # ``rest`` is the default since WS4; these lifespan tests compose the
+    # bridge adapters, so they name that mode.
+    monkeypatch.setenv("RAVEN_INTEGRATION_MODE", "legacy_bridge")
+
+
 def test_library_hybrid_switch_defaults_to_dense_and_rejects_ambiguous_values(monkeypatch) -> None:
     monkeypatch.delenv("RAVEN_LIBRARY_HYBRID_ENABLED", raising=False)
     assert main._library_hybrid_enabled() is False
@@ -1737,3 +1753,103 @@ def test_a_malformed_manual_upload_switch_refuses_api_startup(monkeypatch) -> No
     with pytest.raises(RuntimeError, match="RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED must be true or false"):
         library_manual_upload_enabled_from_environment()
     assert main.library_manual_upload_enabled_from_environment is library_manual_upload_enabled_from_environment
+
+
+# ---------------------------------------------------------------------------
+# WS4: the retired bridge's surfaces are mounted only behind their flags
+# ---------------------------------------------------------------------------
+
+_WS4_LEGACY_BRIDGE_OPERATIONS = frozenset(
+    {
+        ("POST", "/v1/raven/jobs"),
+        ("POST", "/v1/raven/jobs/status"),
+        ("POST", "/v1/raven/jobs/citations"),
+        ("POST", "/v1/raven/jobs/citations/reply"),
+        ("POST", "/v1/raven/jobs/relevance/reply"),
+        ("POST", "/v1/raven/jobs/terminal/reply"),
+        ("POST", "/v1/raven/jobs/cancel-uncertain"),
+        ("POST", "/v1/admin/lms-sync/notify"),
+        ("POST", "/v1/admin/identity-retirements"),
+    }
+)
+
+
+def _ws4_rendered_operations(app: FastAPI) -> set[tuple[str, str]]:
+    operations = {
+        (method.upper(), path)
+        for path, methods in app.openapi()["paths"].items()
+        for method in methods
+        if method.upper() in {"GET", "POST", "PUT", "PATCH", "DELETE"}
+    }
+    _assert_the_scan_matched_something(operations, minimum=20)
+    return operations
+
+
+def test_ws4_the_surface_flags_default_to_off_and_parse_strictly(monkeypatch) -> None:
+    for name in ("LEGACY_BRIDGE_ROUTES_ENABLED", "RAVEN_STREAM_ENABLED"):
+        monkeypatch.delenv(name, raising=False)
+    assert main.ApiSurfaceSettings.from_environment() == main.ApiSurfaceSettings(
+        legacy_bridge_routes_enabled=False, raven_stream_enabled=False
+    )
+    assert main.ApiSurfaceSettings.from_environment(
+        {"LEGACY_BRIDGE_ROUTES_ENABLED": " TRUE ", "RAVEN_STREAM_ENABLED": ""}
+    ) == main.ApiSurfaceSettings(legacy_bridge_routes_enabled=True, raven_stream_enabled=False)
+    for name in ("LEGACY_BRIDGE_ROUTES_ENABLED", "RAVEN_STREAM_ENABLED"):
+        with pytest.raises(RuntimeError, match=f"{name} must be true or false"):
+            main.ApiSurfaceSettings.from_environment({name: "1"})
+
+
+def test_ws4_the_legacy_bridge_operations_are_mounted_only_behind_their_flag(monkeypatch) -> None:
+    monkeypatch.delenv("LEGACY_BRIDGE_ROUTES_ENABLED", raising=False)
+    off = _ws4_rendered_operations(create_app())
+    monkeypatch.setenv("LEGACY_BRIDGE_ROUTES_ENABLED", "true")
+    on = _ws4_rendered_operations(create_app())
+    # Exactly the bridge's nine operations move, and nothing else.
+    assert on - off == _WS4_LEGACY_BRIDGE_OPERATIONS
+    assert off <= on
+    # The chat health probes are not bridge operations: always mounted.
+    assert {("GET", "/v1/health/chat/live"), ("GET", "/v1/health/chat/ready")} <= off
+
+
+def test_ws4_the_flag_changes_no_other_rendered_operation(monkeypatch) -> None:
+    monkeypatch.delenv("LEGACY_BRIDGE_ROUTES_ENABLED", raising=False)
+    off = create_app().openapi()["paths"]
+    monkeypatch.setenv("LEGACY_BRIDGE_ROUTES_ENABLED", "true")
+    on = create_app().openapi()["paths"]
+    compared = 0
+    for path, methods in off.items():
+        for method, operation in methods.items():
+            assert on[path][method] == operation, (method, path)
+            compared += 1
+    assert compared >= 20
+
+
+def test_ws4_the_stream_websocket_is_mounted_only_behind_its_flag(monkeypatch) -> None:
+    def paths(routes) -> set[str]:
+        # ``_effective_routes`` keys on HTTP methods; a WebSocket route has none.
+        found: set[str] = set()
+        for route in routes:
+            included = getattr(route, "original_router", None)
+            if included is not None:
+                found |= paths(included.routes)
+            elif getattr(route, "path", None):
+                found.add(route.path)
+        return found
+
+    def stream_mounted(app: FastAPI) -> bool:
+        mounted = paths(app.routes)
+        assert "/v1/health/chat/live" in mounted  # anti-vacuity: the scan sees routes
+        return "/v1/raven/stream" in mounted
+
+    monkeypatch.delenv("RAVEN_STREAM_ENABLED", raising=False)
+    assert not stream_mounted(create_app())
+    monkeypatch.setenv("RAVEN_STREAM_ENABLED", "true")
+    assert stream_mounted(create_app())
+
+
+def test_ws4_browser_auth_stays_off_by_default(monkeypatch) -> None:
+    from scr.integrations.browser_auth.config import BrowserAuthSettings
+
+    monkeypatch.delenv("RAVEN_BROWSER_AUTH_ENABLED", raising=False)
+    assert BrowserAuthSettings.from_environment() is None
+    assert create_app().state.browser_auth_settings is None

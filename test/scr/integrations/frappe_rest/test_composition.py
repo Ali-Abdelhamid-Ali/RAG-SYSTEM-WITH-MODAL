@@ -45,10 +45,11 @@ def _rest_environment(tmp_path: Path) -> dict[str, str]:
     }
 
 
-def test_the_default_builds_the_legacy_bridge_ports_exactly_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_legacy_bridge_mode_builds_the_bridge_ports_exactly_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[dict] = []
     monkeypatch.setattr(composition, "build_native_raven_runtime_ports", lambda **kwargs: calls.append(kwargs) or "legacy")
-    integration = raven_integration_from_environment({})
+    # WS4: ``rest`` is the default, so the bridge mode is named explicitly.
+    integration = raven_integration_from_environment({"RAVEN_INTEGRATION_MODE": "legacy_bridge"})
     assert integration.mode == "legacy_bridge"
     assert integration.native_ports(site="raven.localhost", service_auth_settings="auth") == "legacy"
     assert calls == [{"site": "raven.localhost", "service_auth_settings": "auth"}]
@@ -104,7 +105,8 @@ def test_rest_identity_carries_the_student_record_only_when_it_is_required(
     assert bool(asked) is required
 
 
-def test_the_integration_is_built_once_per_app() -> None:
+def test_the_integration_is_built_once_per_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RAVEN_INTEGRATION_MODE", "legacy_bridge")
     app = SimpleNamespace(state=SimpleNamespace())
     first = raven_integration_for(app)
     assert raven_integration_for(app) is first and app.state.raven_integration is first
@@ -155,11 +157,17 @@ def test_the_library_runtime_takes_the_rest_identity_client_from_the_composition
     assert app.state.rag_library_identity_client is rest_identity
 
 
-def test_the_dispatcher_entry_point_adds_no_keyword_in_the_default_mode(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_the_dispatcher_entry_point_adds_no_keyword_in_the_legacy_bridge_mode(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from scr.integrations import raven_job_dispatcher
 
-    monkeypatch.delenv("RAVEN_INTEGRATION_MODE", raising=False)
+    monkeypatch.setenv("RAVEN_INTEGRATION_MODE", "legacy_bridge")
     assert raven_job_dispatcher.raven_integration_ports() == {}
+    # WS4: the default is ``rest``, which needs its settings.
+    monkeypatch.delenv("RAVEN_INTEGRATION_MODE", raising=False)
+    for key in [name for name in os.environ if name.startswith("FRAPPE_REST_")]:
+        monkeypatch.delenv(key, raising=False)
+    with pytest.raises(FrappeRestSettingsError, match="FRAPPE_REST_BASE_URL is required in rest mode"):
+        raven_job_dispatcher.raven_integration_ports()
     for key, value in _rest_environment(tmp_path).items():
         monkeypatch.setenv(key, value)
     ports = raven_job_dispatcher.raven_integration_ports()

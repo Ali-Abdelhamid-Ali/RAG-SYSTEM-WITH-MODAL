@@ -42,13 +42,16 @@ def _concrete(path: str) -> str:
     return re.sub(r"\{[^}]+\}", "placeholder", path)
 
 
-def test_every_rendered_operation_has_the_purpose_the_api_documents_for_it() -> None:
+def test_every_rendered_operation_has_the_purpose_the_api_documents_for_it(monkeypatch) -> None:
     """Set equality over the rendered schema: the console signs what the gate demands.
 
     Scanned from ``app.openapi()`` (FastAPI defers ``include_router``, so
-    ``app.routes`` would be empty) with an anti-vacuity floor.
+    ``app.routes`` would be empty) with an anti-vacuity floor.  WS4: the
+    retired bridge's operations are mounted explicitly, so every family the
+    console can sign is in the scan.
     """
 
+    monkeypatch.setenv("LEGACY_BRIDGE_ROUTES_ENABLED", "true")
     schema = create_app().openapi()
     documented: dict[tuple[str, str], ServicePurpose | None] = {}
     for path, methods in schema["paths"].items():
@@ -162,7 +165,7 @@ def test_the_set_equality_detects_a_gate_that_drops_a_family(monkeypatch) -> Non
     monkeypatch.setattr(service_auth, "_route_policy", without_chats)
     assert purpose_for_path("/v1/chats/x") is None
     with pytest.raises(AssertionError):
-        test_every_rendered_operation_has_the_purpose_the_api_documents_for_it()
+        test_every_rendered_operation_has_the_purpose_the_api_documents_for_it(monkeypatch)
 
 
 def test_generic_console_cannot_sign_native_source_revision(tmp_path):

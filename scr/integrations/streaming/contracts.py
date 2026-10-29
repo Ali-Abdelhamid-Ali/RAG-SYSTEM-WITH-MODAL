@@ -9,7 +9,11 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
+from scr.shared.service_auth import declared_service_auth_mode
 from scr.DB.validation import (
+    MAX_ACCESS_USER_ID_LENGTH,
+    MAX_DATABASE_INTEGER,
+    MAX_RAVEN_IDENTIFIER_LENGTH,
     VALID_ANSWER_FALLBACK_STATUSES,
     VALID_ANSWER_FINISH_REASONS,
     VALID_ANSWER_OUTCOMES,
@@ -41,11 +45,11 @@ class RavenStreamEvent(BaseModel):
     seq: int = Field(ge=0)
     epoch: str = Field(default="", max_length=64)
     job_id: UUID
-    site: str = Field(min_length=1, max_length=255)
-    owner_user_id: str = Field(min_length=1, max_length=140)
-    channel_id: str = Field(min_length=1, max_length=255)
-    question_message_id: str = Field(min_length=1, max_length=255)
-    source_revision: StrictInt = Field(default=0, ge=0, le=2_147_483_647)
+    site: str = Field(min_length=1, max_length=MAX_RAVEN_IDENTIFIER_LENGTH)
+    owner_user_id: str = Field(min_length=1, max_length=MAX_ACCESS_USER_ID_LENGTH)
+    channel_id: str = Field(min_length=1, max_length=MAX_RAVEN_IDENTIFIER_LENGTH)
+    question_message_id: str = Field(min_length=1, max_length=MAX_RAVEN_IDENTIFIER_LENGTH)
+    source_revision: StrictInt = Field(default=0, ge=0, le=MAX_DATABASE_INTEGER)
     question_digest: str = Field(min_length=64, max_length=64)
     reply_message_id: UUID | None = None
     # A snapshot is a transport recovery hint only.  The durable job endpoint
@@ -137,10 +141,14 @@ class RavenStreamSettings:
         if not self.redis_url.startswith(("redis://", "rediss://")):
             raise ValueError("RAVEN_STREAM_REDIS_URL must be a Redis URL when streaming is enabled")
         # Signed deployments authenticate the relay through the dedicated
-        # service-auth keyring.  The legacy bearer remains required only for
-        # explicitly configured development compatibility.
-        auth_mode = os.getenv("RAVEN_SERVICE_AUTH_MODE", "legacy").strip().lower()
-        if auth_mode != "signed" and (len(self.service_token) < 32 or not self.service_token.isascii()):
+        # service-auth keyring.  The legacy bearer remains required unless the
+        # deployment *explicitly declared* signed mode: an absent
+        # ``RAVEN_SERVICE_AUTH_MODE`` still requires it.  The variable and its
+        # default are declared once in ``scr.shared.service_auth``; this check
+        # deliberately reads the declared value, not the default (WS5: using
+        # the ``signed`` default here would stop requiring the bearer for an
+        # unset mode, a behaviour change).
+        if declared_service_auth_mode() != "signed" and (len(self.service_token) < 32 or not self.service_token.isascii()):
             raise ValueError("RAVEN_STREAM_SERVICE_TOKEN must be an ASCII secret of at least 32 characters")
         if not self.site or len(self.site) > 255:
             raise ValueError("RAVEN_STREAM_SITE is required when streaming is enabled")

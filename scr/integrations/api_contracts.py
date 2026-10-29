@@ -28,6 +28,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 # therefore imported, never restated.
 from scr.DB.validation import (
     MAX_ANALYTICS_DETAIL_BYTES,
+    MAX_DATABASE_INTEGER,
+    MAX_RAVEN_IDENTIFIER_LENGTH,
     MAX_CHAT_TITLE_LENGTH,
     MAX_FEEDBACK_REASON_CODE_LENGTH,
     MAX_FEEDBACK_SUGGESTED_ANSWER_BYTES,
@@ -76,7 +78,7 @@ class MemoryFactCreatePayload(BaseModel):
     # Required, so an omitted source stays the 422 it always was.  A projected
     # ``source_message_id`` is no longer a field: ``extra="forbid"`` refuses it.
     source: Literal["native"]
-    native_source_message_id: str | None = Field(default=None, min_length=1, max_length=255)
+    native_source_message_id: str | None = Field(default=None, min_length=1, max_length=MAX_RAVEN_IDENTIFIER_LENGTH)
     kind: MemoryFactKind = "preference"
     expires_at: datetime | None = None
 
@@ -93,9 +95,9 @@ class MemoryFactCreatePayload(BaseModel):
 
 
 class NativeMemoryFactSourceResponse(BaseModel):
-    site: str = Field(min_length=1, max_length=255)
-    conversation_channel_id: str = Field(min_length=1, max_length=255)
-    message_id: str = Field(min_length=1, max_length=255)
+    site: str = Field(min_length=1, max_length=MAX_RAVEN_IDENTIFIER_LENGTH)
+    conversation_channel_id: str = Field(min_length=1, max_length=MAX_RAVEN_IDENTIFIER_LENGTH)
+    message_id: str = Field(min_length=1, max_length=MAX_RAVEN_IDENTIFIER_LENGTH)
 
 
 class MemoryFactResponse(BaseModel):
@@ -126,7 +128,7 @@ class MemoryFactDeletedResponse(BaseModel):
 
 
 class MessageFeedbackPayload(BaseModel):
-    native_source_revision: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
+    native_source_revision: int | None = Field(default=None, strict=True, ge=1, le=MAX_DATABASE_INTEGER)
     model_config = ConfigDict(extra="forbid")
 
     feedback: MessageFeedbackValue | None = None
@@ -170,13 +172,13 @@ class NativeConversationReferenceResponse(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    site: str = Field(min_length=1, max_length=255)
-    conversation_channel_id: str = Field(min_length=1, max_length=255)
+    site: str = Field(min_length=1, max_length=MAX_RAVEN_IDENTIFIER_LENGTH)
+    conversation_channel_id: str = Field(min_length=1, max_length=MAX_RAVEN_IDENTIFIER_LENGTH)
 
 
 class NativeMessageReferenceResponse(NativeConversationReferenceResponse):
-    message_channel_id: str = Field(min_length=1, max_length=255)
-    message_id: str = Field(min_length=1, max_length=255)
+    message_channel_id: str = Field(min_length=1, max_length=MAX_RAVEN_IDENTIFIER_LENGTH)
+    message_id: str = Field(min_length=1, max_length=MAX_RAVEN_IDENTIFIER_LENGTH)
 
 
 class ChatHeaderResponse(BaseModel):
@@ -240,6 +242,6 @@ class ChatTitlePatch(BaseModel):
 class NativeSourceFeedbackReceipt(BaseModel):
     model_config = ConfigDict(extra='forbid',strict=True)
     status: Literal['updated']
-    native_source_revision: int = Field(ge=1,le=2147483647)
-    current_revision: int = Field(ge=1,le=2147483647)
+    native_source_revision: int = Field(ge=1,le=MAX_DATABASE_INTEGER)
+    current_revision: int = Field(ge=1,le=MAX_DATABASE_INTEGER)
     native_source_status: Literal['applied','duplicate','stale']

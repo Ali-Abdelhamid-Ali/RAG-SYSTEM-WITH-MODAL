@@ -4743,6 +4743,7 @@ async def run_native_dispatcher_from_environment(
             identity_client_factory=(
                 raven_integration.library_identity_client if raven_integration is not None else None
             ),
+            integration_mode=raven_integration.mode if raven_integration is not None else "legacy_bridge",
         )
         native_memory = None
         if _environment_bool("RAVEN_LANGGRAPH_MEMORY_ENABLED", False):
@@ -5218,6 +5219,7 @@ def compose_native_library_context(
     service_auth_settings: Any,
     expected_site: str,
     identity_client_factory: Callable[[], Any] | None = None,
+    integration_mode: str = "legacy_bridge",
 ) -> tuple[Any | None, Any | None, Any | None]:
     """Compose selected-source retrieval only in an isolated or signed production runtime.
 
@@ -5225,13 +5227,19 @@ def compose_native_library_context(
     selected job fails closed if this concrete runtime was not configured.
     ``identity_client_factory`` (WS1) builds the identity client the composition
     root chose; ``None`` keeps the bridge client the resolver builds itself.
+    ``integration_mode`` (WS4) is the composition root's ``RAVEN_INTEGRATION_MODE``;
+    in ``rest`` the production gate asks for ``FRAPPE_REST_*`` instead of the
+    bridge URLs.
     """
 
     if not library_runtime_enabled_from_environment():
         return None, None, None
     from scr.integrations.library_access import RavenLibraryIdentityResolver, require_library_deployment_environment
 
-    require_library_deployment_environment()
+    if integration_mode == "rest":
+        require_library_deployment_environment(integration_mode="rest")
+    else:
+        require_library_deployment_environment()
     from scr.integrations.vision_context_policy import isolated_medmo_vision_context_policy
     from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import ModalBGEEmbeddingProvider
     from scr.stores.library.management import LibraryManagementService

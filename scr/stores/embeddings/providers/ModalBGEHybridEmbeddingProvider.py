@@ -10,6 +10,7 @@ from numbers import Integral, Real
 
 import httpx
 
+from scr.model_gateway_settings import ModelGatewaySettings
 from scr.model_cost_ledger import paid_call_guard
 from scr.observability import outbound_trace_headers
 from scr.shared.service_auth import (
@@ -192,7 +193,7 @@ class ModalBGEHybridEmbeddingProvider:
         service_auth_settings: ServiceAuthSettings | None = None,
         gateway_url: str | None = None,
     ) -> None:
-        self.gateway_url = (gateway_url if gateway_url is not None else os.getenv("MODEL_GATEWAY_URL", "")).strip().rstrip("/")
+        self.gateway_url = (gateway_url if gateway_url is not None else ModelGatewaySettings.from_environment().url).strip().rstrip("/")
         self.gateway_api_key = os.getenv("MODEL_GATEWAY_API_KEY", "").strip()
         self._owns_http_client = http_client is None
         self._service_auth_settings = service_auth_settings

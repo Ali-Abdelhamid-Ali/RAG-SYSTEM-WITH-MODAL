@@ -10,7 +10,7 @@ def test_opt_in_main_mount_uses_browser_boundary_not_service_bearer_fallback(mon
         # No lifespan: secrets, DB and provider are intentionally not initialized.
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://api:8000') as c:
             response=await c.get('/assistant-api/auth/session',headers={'origin':'https://campus.invalid'})
-            assert response.status_code==404 and response.json()=={'detail':'not_found'}
+            assert response.status_code==404 and {k:v for k,v in response.json().items() if k!='request_id'}=={'error':'not_found','detail':'not_found'}
             response=await c.get('/assistant-api/auth/session',headers={'origin':'https://campus.invalid','authorization':'Bearer fake'})
-            assert response.status_code==403 and response.json()=={'detail':'forbidden'}
+            assert response.status_code==403 and {k:v for k,v in response.json().items() if k!='request_id'}=={'error':'forbidden','detail':'forbidden'}
     asyncio.run(scenario())

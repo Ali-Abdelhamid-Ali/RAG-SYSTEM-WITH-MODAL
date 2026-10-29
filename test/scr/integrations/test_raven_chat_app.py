@@ -30,6 +30,13 @@ from scr.shared.service_auth import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _pin_the_legacy_bridge_integration(monkeypatch: pytest.MonkeyPatch) -> None:
+    """WS4: ``rest`` is the default; this standalone app is the bridge's own surface."""
+
+    monkeypatch.setenv("RAVEN_INTEGRATION_MODE", "legacy_bridge")
+
+
 class _Replay:
     async def consume(self, *, key: str, ttl_seconds: int) -> bool:
         return True

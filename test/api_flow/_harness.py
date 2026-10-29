@@ -152,7 +152,7 @@ RUNTIME_LABELS = tuple(RUNTIMES)
 _SCRUBBED_PREFIXES = (
     "RAVEN_", "MODEL_GATEWAY", "MEDMO_", "GATEWAY_", "QDRANT_", "BGE_", "HYBRID_BGE_",
     "RERANKER_", "EMBEDDING_PROVIDER", "MODAL_", "RAG_", "DATABASE_", "DB_POOL_", "DB_MAX_", "MODEL_PATH",
-    "FRAPPE_REST_",
+    "FRAPPE_REST_", "LEGACY_BRIDGE_",
 )
 
 
@@ -197,6 +197,11 @@ def apply_runtime_environment(monkeypatch, runtime: Runtime, *, tmp_path: Path, 
         "RAVEN_LIBRARY_EXACT_MEDMO_TOKENIZER_ENABLED": "false",
         # Both runtimes: the notice route is mounted (and gated) in both.
         "RAVEN_LMS_SYNC_PRINCIPAL": LMS_SYNC_PRINCIPAL,
+        # WS4: the retired bridge's operations are off by default; this
+        # harness drives every operation, so it turns them on explicitly, and
+        # pins the bridge integration (``rest_mode_environment`` overrides it).
+        "LEGACY_BRIDGE_ROUTES_ENABLED": "true",
+        "RAVEN_INTEGRATION_MODE": "legacy_bridge",
     }
     keyring = write_keyring(tmp_path / "api-flow-keyring.json")
     values.update({

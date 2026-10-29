@@ -37,6 +37,8 @@ from scr.integrations.raven_persistence import (
     SQLAlchemyRavenChatCrud,
 )
 from scr.DB.validation import (
+    MAX_ACCESS_USER_ID_LENGTH,
+    MAX_DATABASE_INTEGER,
     MAX_RAVEN_IDENTIFIER_LENGTH,
     AnswerFallbackStatus,
     AnswerFinishReason,
@@ -45,6 +47,7 @@ from scr.DB.validation import (
     validate_raven_identifier,
 )
 from scr.integrations.api_contracts import ApiErrorResponse
+from scr.model_gateway_settings import DEFAULT_SERVED_MODEL_NAME, ModelGatewaySettings
 from scr.integrations.raven_job_contract import (
     GatewayAdmissionRejected,
     RavenJobAccepted,
@@ -107,7 +110,13 @@ MAX_SSE_EVENT_BYTES = 65_536
 MAX_SSE_LINE_BYTES = 65_536
 GATEWAY_DISPATCH_STATE_HEADER = "X-RAG-Dispatch-State"
 GATEWAY_STREAM_TIMEOUT_ERROR_CODE = "stream_timeout"
-raven_router = APIRouter()
+# WS4: the retired bridge's ``/v1/raven/jobs*`` operations and the chat health
+# probes are two routers, so the composition root can mount the jobs only while
+# ``LEGACY_BRIDGE_ROUTES_ENABLED`` is on.  ``raven_router`` (built after the
+# routes below) still holds both, in the original order, for the standalone
+# chat app.
+raven_jobs_router = APIRouter()
+raven_health_router = APIRouter()
 
 
 class ServiceConfigurationError(RuntimeError):
@@ -399,7 +408,7 @@ class RavenChatServiceSettings:
     gateway_key_id: str = ""
     auxiliary_gateway_key_id: str = ""
     cursor_secret: str = ""
-    medmo_model: str = "medmo-8b-fp8"
+    medmo_model: str = DEFAULT_SERVED_MODEL_NAME
     request_timeout_seconds: float = 420.0
     connect_timeout_seconds: float = 10.0
     max_inflight: int = 2
@@ -416,17 +425,18 @@ class RavenChatServiceSettings:
 
     @classmethod
     def from_environment(cls) -> "RavenChatServiceSettings":
+        gateway = ModelGatewaySettings.from_environment()
         settings = cls(
             site=os.getenv("RAVEN_CHAT_SITE", "").strip(),
             service_token=os.getenv("RAVEN_CHAT_SERVICE_TOKEN", "").strip(),
             database_url=os.getenv("DATABASE_URL", "").strip(),
             redis_url=os.getenv("RAVEN_CHAT_REDIS_URL", "").strip(),
-            model_gateway_url=os.getenv("MODEL_GATEWAY_URL", "").strip().rstrip("/"),
+            model_gateway_url=gateway.url,
             model_gateway_api_key=os.getenv("MODEL_GATEWAY_API_KEY", "").strip(),
             gateway_key_id=os.getenv("RAVEN_CHAT_GATEWAY_KEY_ID", "").strip(),
             auxiliary_gateway_key_id=os.getenv("RAVEN_CHAT_AUXILIARY_GATEWAY_KEY_ID", "").strip(),
             cursor_secret=os.getenv("RAVEN_CHAT_CURSOR_SECRET", "").strip(),
-            medmo_model=os.getenv("MEDMO_SERVED_MODEL_NAME", "medmo-8b-fp8").strip(),
+            medmo_model=gateway.served_model_name,
             request_timeout_seconds=_positive_float("RAVEN_CHAT_REQUEST_TIMEOUT_SECONDS", "420"),
             connect_timeout_seconds=_positive_float("RAVEN_CHAT_CONNECT_TIMEOUT_SECONDS", "10"),
             max_inflight=_positive_int("RAVEN_CHAT_MAX_INFLIGHT", "2"),
@@ -536,7 +546,7 @@ class _RepositoryBoundedJobLocator(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    owner_user_id: str = Field(min_length=1, max_length=140)
+    owner_user_id: str = Field(min_length=1, max_length=MAX_ACCESS_USER_ID_LENGTH)
     channel_id: str = Field(min_length=1, max_length=MAX_RAVEN_IDENTIFIER_LENGTH)
 
     @field_validator("owner_user_id")
@@ -552,7 +562,7 @@ class _RepositoryBoundedJobLocator(BaseModel):
 
 class RavenJobStatusRequest(_RepositoryBoundedJobLocator):
     question_message_id: str = Field(min_length=1, max_length=MAX_RAVEN_IDENTIFIER_LENGTH)
-    source_revision: StrictInt = Field(default=0, ge=0, le=2_147_483_647)
+    source_revision: StrictInt = Field(default=0, ge=0, le=MAX_DATABASE_INTEGER)
 
     @field_validator("question_message_id")
     @classmethod
@@ -1618,7 +1628,7 @@ class MedMoHttpChatClient:
 
 
 def _nonnegative_int(value: Any) -> int | None:
-    return value if type(value) is int and 0 <= value <= 2_147_483_647 else None
+    return value if type(value) is int and 0 <= value <= MAX_DATABASE_INTEGER else None
 
 
 def _bounded_provider_text(value: Any, maximum: int) -> str | None:
@@ -2062,7 +2072,7 @@ async def _verify_native_job_subject(request: Request, payload: RavenJobStatusRe
     return source
 
 
-@raven_router.post(
+@raven_jobs_router.post(
     "/v1/raven/jobs",
     response_model=RavenJobAccepted,
     status_code=202,
@@ -2257,7 +2267,7 @@ async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh
         raise HTTPException(status_code=422, detail="invalid_job") from exc
 
 
-@raven_router.post(
+@raven_jobs_router.post(
     "/v1/raven/jobs/status",
     response_model=RavenJobStatusResponse,
     
@@ -2280,7 +2290,7 @@ async def mounted_raven_job_status(
         raise HTTPException(status_code=404, detail="not_found") from exc
 
 
-@raven_router.post(
+@raven_jobs_router.post(
     "/v1/raven/jobs/citations",
     response_model=RavenLibraryCitationsResponse,
     # No ``response_model_exclude_none``: the Raven bridge accepts only
@@ -2310,7 +2320,7 @@ async def mounted_raven_job_citations(
     return RavenLibraryCitationsResponse(citations=citations)
 
 
-@raven_router.post(
+@raven_jobs_router.post(
     "/v1/raven/jobs/citations/reply",
     response_model=RavenLibraryCitationsResponse,
     # Same exact key set as /v1/raven/jobs/citations; see the note there.
@@ -2341,7 +2351,7 @@ async def mounted_raven_reply_citations(
     return RavenLibraryCitationsResponse(**result)
 
 
-@raven_router.post(
+@raven_jobs_router.post(
     "/v1/raven/jobs/relevance/reply",
     response_model=RavenLibraryRelevanceResponse,
     response_model_exclude_none=True,
@@ -2361,7 +2371,7 @@ async def mounted_raven_reply_relevance(
     return RavenLibraryRelevanceResponse(**result)
 
 
-@raven_router.post(
+@raven_jobs_router.post(
     "/v1/raven/jobs/terminal/reply",
     response_model=RavenReplyTerminalResponse,
     tags=["chat-jobs"],
@@ -2391,7 +2401,7 @@ async def mounted_raven_reply_terminal(
     return RavenReplyTerminalResponse(**result)
 
 
-@raven_router.post(
+@raven_jobs_router.post(
     "/v1/raven/jobs/cancel-uncertain",
     response_model=RavenCancelledResponse,
     
@@ -2425,7 +2435,7 @@ async def mounted_cancel_uncertain_job(
     return RavenCancelledResponse(status="cancelled")
 
 
-@raven_router.get(
+@raven_health_router.get(
     "/v1/health/chat/live",
     response_model=RavenHealthResponse,
     tags=["chat-health"],
@@ -2436,7 +2446,7 @@ async def mounted_live() -> RavenHealthResponse:
     return RavenHealthResponse(status="ok")
 
 
-@raven_router.get(
+@raven_health_router.get(
     "/v1/health/chat/ready",
     response_model=RavenHealthResponse,
     tags=["chat-health"],
@@ -2455,6 +2465,12 @@ async def mounted_ready(request: Request) -> RavenHealthResponse:
         LOGGER.warning("raven_chat_readiness_failed type=%s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="not_ready") from exc
     return RavenHealthResponse(status="ready")
+
+
+#: Every Raven route of this module, jobs first then health, as one router.
+#: The same route objects, never copies, so either mounting serves the same
+#: handlers.
+raven_router = APIRouter(routes=[*raven_jobs_router.routes, *raven_health_router.routes])
 
 
 # ---------------------------------------------------------------------------

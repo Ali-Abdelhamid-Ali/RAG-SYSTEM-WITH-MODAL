@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse,RedirectResponse
 from starlette.exceptions import HTTPException
 from starlette.concurrency import run_in_threadpool
 from scr.stores.browser_sessions.contracts import FAMILY_SECONDS,TRANSACTION_SECONDS,BrowserDenied,BrowserRateLimited,navigation_thread
+from scr.integrations.service_auth import error_envelope
 from .oauth_client import ProviderRejected,ProviderUnavailable,strict_json
 
 TRANSACTION_COOKIE='__Host-raven_assistant_transaction'
@@ -75,10 +76,19 @@ def _grant(value):
     if type(value.expires_in) is not int or not 1<=value.expires_in<=120:raise BrowserDenied('access_expired')
     return {'access_token':value.access_token,'token_type':'Bearer','expires_in':value.expires_in}
 
+def _refusal(request,code,status_code):
+    """WS5: every refusal in the canonical ``ApiErrorResponse`` envelope.
+
+    ``detail`` keeps the fixed code this facade always returned, so a client
+    reading it sees no change; ``error`` and the server-minted ``request_id``
+    are added.  Nothing request-derived ever reaches the body.
+    """
+    return JSONResponse(error_envelope(error=code,detail=code,request_id=getattr(request.state,'request_id',None)),status_code=status_code)
+
 def create_browser_auth_app(settings,get_runtime):
     app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
     @app.exception_handler(HTTPException)
-    async def rejected(request,error):return JSONResponse({'detail':'not_found' if error.status_code==404 else 'request_rejected'},status_code=error.status_code)
+    async def rejected(request,error):return _refusal(request,'not_found' if error.status_code==404 else 'request_rejected',error.status_code)
     @app.middleware('http')
     async def boundary(request,call_next):
         try:
@@ -89,12 +99,12 @@ def create_browser_auth_app(settings,get_runtime):
             if not path.startswith('/auth/') and headers.get('cookie'):raise BrowserForbidden('cookies_on_bearer')
             request.state.browser_headers=headers;request.state.browser_cookies=jar
             response=await call_next(request)
-        except BrowserForbidden:response=JSONResponse({'detail':'forbidden'},status_code=403)
-        except (BrowserDenied,ProviderRejected):response=JSONResponse({'detail':'unauthorized'},status_code=401)
-        except BrowserRateLimited:response=JSONResponse({'detail':'rate_limited'},status_code=429)
-        except (ProviderUnavailable,RuntimeError):response=JSONResponse({'detail':'upstream_unavailable'},status_code=503)
-        except (ValueError,TypeError,KeyError,TimeoutError):response=JSONResponse({'detail':'invalid_request'},status_code=422)
-        except Exception:response=JSONResponse({'detail':'unavailable'},status_code=503)
+        except BrowserForbidden:response=_refusal(request,'forbidden',403)
+        except (BrowserDenied,ProviderRejected):response=_refusal(request,'unauthorized',401)
+        except BrowserRateLimited:response=_refusal(request,'rate_limited',429)
+        except (ProviderUnavailable,RuntimeError):response=_refusal(request,'upstream_unavailable',503)
+        except (ValueError,TypeError,KeyError,TimeoutError):response=_refusal(request,'invalid_request',422)
+        except Exception:response=_refusal(request,'unavailable',503)
         response.headers.update({'Cache-Control':'no-store','Pragma':'no-cache','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'})
         return response
     def runtime():

@@ -88,7 +88,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
 from time import monotonic
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -103,6 +103,7 @@ from scr.shared.service_auth import (
     ServiceAuthError,
     ServiceAuthSettings,
     ServicePurpose,
+    declared_service_auth_mode,
     legacy_development_mode_enabled,
     sign_service_request,
 )
@@ -892,17 +893,36 @@ def _cache_seconds(value: str) -> float:
 # Every name a signed production library deployment must set explicitly.  The
 # service-auth defaults (mode ``signed``, environment ``production``) are not
 # accepted as a substitute: the library is mounted only by an explicit choice.
-_PRODUCTION_REQUIRED_SETTINGS = (
+_PRODUCTION_SERVICE_AUTH_SETTINGS = (
     "RAVEN_SERVICE_AUTH_MODE",
     "RAVEN_SERVICE_AUTH_AUTHORITY",
     "RAVEN_SERVICE_AUTH_KEYRING_FILE",
     "RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL",
-    "RAVEN_BRIDGE_CALLBACK_URL",
-    "RAVEN_LIBRARY_IDENTITY_URL",
 )
+#: How the library reaches Raven/Frappe, per ``RAVEN_INTEGRATION_MODE``.  The
+#: composition root names the mode; this module never reads that variable.
+#: ``legacy_bridge``: the deleted bridge app's callback and identity method.
+#: ``rest`` (WS4): the standard Frappe REST API, whose settings are declared in
+#: ``scr/integrations/frappe_rest/settings.py`` (named here, not imported: the
+#: ``library`` slice does not import the ``raven`` adapters).
+LibraryIntegrationMode = Literal["legacy_bridge", "rest"]
+_PRODUCTION_INTEGRATION_SETTINGS: dict[str, tuple[str, ...]] = {
+    "legacy_bridge": ("RAVEN_BRIDGE_CALLBACK_URL", "RAVEN_LIBRARY_IDENTITY_URL"),
+    "rest": (
+        "FRAPPE_REST_BASE_URL",
+        "FRAPPE_REST_ASSISTANT_KEY_FILE",
+        "FRAPPE_REST_SERVICE_KEY_FILE",
+        "FRAPPE_REST_ASSISTANT_USER",
+    ),
+}
+#: The outbound URLs a production library deployment must reach over HTTPS.
+_PRODUCTION_HTTPS_SETTINGS: dict[str, tuple[str, ...]] = {
+    "legacy_bridge": ("RAVEN_BRIDGE_CALLBACK_URL", "RAVEN_LIBRARY_IDENTITY_URL"),
+    "rest": ("FRAPPE_REST_BASE_URL",),
+}
 
 
-def require_library_deployment_environment() -> str:
+def require_library_deployment_environment(*, integration_mode: LibraryIntegrationMode = "legacy_bridge") -> str:
     """Refuse a library runtime outside an isolated or signed production deployment.
 
     The one gate shared by the API (``initialize_isolated_library_runtime``)
@@ -915,6 +935,10 @@ def require_library_deployment_environment() -> str:
     same-host plain-HTTP allowance, and HTTPS for both outbound bridge calls
     (the result callback and the identity method).  ``development`` and any
     other value are refused.  No value is ever echoed into the message.
+
+    ``integration_mode="rest"`` (WS4, chosen by the composition root) asks for
+    the Frappe REST settings (``FRAPPE_REST_*``, HTTPS base URL) instead of the
+    bridge callback and identity URLs; nothing else changes.
     """
 
     environment = os.getenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "").strip().lower()
@@ -924,12 +948,15 @@ def require_library_deployment_environment() -> str:
         raise RuntimeError(
             "RAG library runtime is limited to an explicitly isolated or signed production deployment"
         )
-    missing = [name for name in _PRODUCTION_REQUIRED_SETTINGS if not os.getenv(name, "").strip()]
+    if integration_mode not in _PRODUCTION_INTEGRATION_SETTINGS:
+        raise RuntimeError("RAG library runtime needs a known Raven integration mode")
+    required = (*_PRODUCTION_SERVICE_AUTH_SETTINGS, *_PRODUCTION_INTEGRATION_SETTINGS[integration_mode])
+    missing = [name for name in required if not os.getenv(name, "").strip()]
     if missing:
         raise RuntimeError(
             "RAG library runtime in production requires " + ", ".join(missing)
         )
-    if os.getenv("RAVEN_SERVICE_AUTH_MODE", "").strip().lower() != "signed":
+    if declared_service_auth_mode() != "signed":
         raise RuntimeError("RAG library runtime in production requires RAVEN_SERVICE_AUTH_MODE=signed")
     # Stricter than the service-auth parser, which reads anything but "true"
     # as off: in production only an absent value or the literal "false" is
@@ -939,7 +966,7 @@ def require_library_deployment_environment() -> str:
         raise RuntimeError(
             "RAG library runtime in production refuses RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP"
         )
-    for name in ("RAVEN_BRIDGE_CALLBACK_URL", "RAVEN_LIBRARY_IDENTITY_URL"):
+    for name in _PRODUCTION_HTTPS_SETTINGS[integration_mode]:
         parsed = urlsplit(os.getenv(name, "").strip())
         # The private ``http://raven-bridge`` exception both clients allow is
         # an isolated-stack transport; production has no such service.
@@ -949,7 +976,10 @@ def require_library_deployment_environment() -> str:
 
 
 def initialize_isolated_library_runtime(
-    app: Any, *, identity_client_factory: Callable[[], Any] | None = None
+    app: Any,
+    *,
+    identity_client_factory: Callable[[], Any] | None = None,
+    integration_mode: LibraryIntegrationMode = "legacy_bridge",
 ) -> IsolatedLibraryRuntime | None:
     """Install library ports only for an explicit isolated or signed production deployment.
 
@@ -961,6 +991,8 @@ def initialize_isolated_library_runtime(
     ``identity_client_factory`` (WS1) is the composition root's identity
     client when ``RAVEN_INTEGRATION_MODE=rest``; it is called only once the
     runtime is known to be mounted.  ``None`` keeps the bridge client.
+    ``integration_mode`` selects which production settings the deployment gate
+    requires (``require_library_deployment_environment``).
     """
 
     # One shared parse with the dispatcher's composition path, so the API and
@@ -968,7 +1000,10 @@ def initialize_isolated_library_runtime(
     if not library_runtime_enabled_from_environment():
         app.state.rag_library_runtime = None
         return None
-    require_library_deployment_environment()
+    if integration_mode == "rest":
+        require_library_deployment_environment(integration_mode="rest")
+    else:
+        require_library_deployment_environment()
     root_value = os.getenv("RAVEN_LIBRARY_ORIGINAL_ROOT", "").strip()
     root = Path(root_value)
     if not root_value or not root.is_absolute() or not root.is_dir():
