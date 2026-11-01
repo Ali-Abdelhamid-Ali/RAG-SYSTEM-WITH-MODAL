@@ -1716,6 +1716,8 @@ def test_the_manual_upload_gate_runs_inside_the_signed_gate() -> None:
     app = create_app()
     assert [entry.cls for entry in app.user_middleware] == [
         main.RequestObservabilityMiddleware,
+        # review-fix-a: a no-op unless CHAT_API_AUTH_MODE=frappe_bearer.
+        main.ChatBearerGateMiddleware,
         main.SignedServiceAuthMiddleware,
         ManualUploadGateMiddleware,
     ]

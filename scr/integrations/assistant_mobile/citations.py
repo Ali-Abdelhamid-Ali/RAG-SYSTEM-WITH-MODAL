@@ -1,0 +1,71 @@
+"""The mobile turn's displayed citations (WS3; split out of ``store.py`` in review-fix-a).
+
+``MobileTurnCitationReader`` implements the service's ``TurnCitationReader``
+port: the cited, still-published sources of one delivered answer, in label
+order -- exactly the rows the Raven read path shows -- projected onto the
+contract's fields.  The LMS course and lesson are the Frappe names of the
+library nodes the resource sits under (``source_system="lms"``); a resource
+with no LMS node has none.
+
+A composition-root module: it joins ``retrieval_results`` (``retrieval``)
+with the library tables (``library``) for a job ``answering`` owns, the same
+shape as ``raven_job_trace_loader.py``.  One short read-only session.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from sqlalchemy import select
+
+from scr.DB.models.rag_library import RagLibraryNode, RagLibraryResource
+from scr.DB.models.retrieval_result import RetrievalResult
+from scr.integrations.assistant_mobile.store import TurnCitationRow, TurnJob
+from scr.stores.library.contracts import LMS_SOURCE_SYSTEM
+
+__all__ = ["MobileTurnCitationReader"]
+
+
+class MobileTurnCitationReader:
+    def __init__(self, session_factory: Callable[[], Any]) -> None:
+        self._session_factory = session_factory
+
+    def citations(self, job: TurnJob) -> list[TurnCitationRow]:
+        """The cited, still-published sources of one delivered answer, in label order."""
+
+        with self._session_factory() as session:
+            rows = session.execute(
+                select(RetrievalResult.selected_rank, RagLibraryResource.title, RagLibraryResource.course_ref,
+                       RagLibraryResource.lesson_ref)
+                .join(RagLibraryResource, RagLibraryResource.id == RetrievalResult.rag_library_resource_id)
+                .where(
+                    RetrievalResult.chat_id.is_(None),
+                    RetrievalResult.raven_owner_user_id == job.owner_user_id,
+                    RetrievalResult.raven_site == job.site,
+                    RetrievalResult.raven_channel_id == job.channel_id,
+                    RetrievalResult.raven_query_message_id == job.question_message_id,
+                    RetrievalResult.raven_source_revision == job.source_revision,
+                    RetrievalResult.cited.is_(True),
+                    RagLibraryResource.scope == "public",
+                    RagLibraryResource.publication_state == "published",
+                )
+                .order_by(RetrievalResult.selected_rank.asc())
+            ).all()
+            course_refs = {row.course_ref for row in rows}
+            lesson_refs = {row.lesson_ref for row in rows if row.lesson_ref is not None}
+            courses = dict(session.execute(select(RagLibraryNode.course_ref, RagLibraryNode.source_id).where(
+                RagLibraryNode.source_system == LMS_SOURCE_SYSTEM, RagLibraryNode.kind == "course",
+                RagLibraryNode.course_ref.in_(course_refs),
+            )).all()) if course_refs else {}
+            lessons = dict(session.execute(select(RagLibraryNode.local_alias, RagLibraryNode.source_id).where(
+                RagLibraryNode.source_system == LMS_SOURCE_SYSTEM, RagLibraryNode.kind == "lesson",
+                RagLibraryNode.local_alias.in_(lesson_refs),
+            )).all()) if lesson_refs else {}
+        return [
+            TurnCitationRow(
+                rank=row.selected_rank, title=row.title, course=courses.get(row.course_ref),
+                lesson=lessons.get(row.lesson_ref) if row.lesson_ref is not None else None,
+            )
+            for row in rows
+        ]

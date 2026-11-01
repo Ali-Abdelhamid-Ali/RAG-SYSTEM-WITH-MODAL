@@ -128,6 +128,16 @@ class _Client:
             raise self._evidence
         return self._evidence
 
+    # The rest of ``StudentIdentityPort``: the resolver now takes only a typed port.
+    def fetch_fresh(self, owner_user_id: str) -> object:
+        return self.fetch(owner_user_id)
+
+    def authorize_lms_lessons(self, *, owner_user_id: str, course: str, lessons: tuple[str, ...]) -> frozenset[str]:
+        raise AssertionError("not used by these tests")
+
+    def close(self) -> None:
+        return None
+
 
 def _evidence(
     *,

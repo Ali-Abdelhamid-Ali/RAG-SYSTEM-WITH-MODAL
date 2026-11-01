@@ -47,6 +47,14 @@ from scr.integrations.frappe_rest.identity import (
     StudentDirectoryError,
     StudentDirectoryUnavailable,
 )
+from scr.integrations.frappe_rest.lms_changes import (
+    LMS_CHANGE_SOURCES,
+    LmsChangePoller,
+    LmsChangePollRunner,
+    LmsChangeReport,
+    LmsChangeSink,
+)
+from scr.integrations.frappe_rest.lms_reader import FrappeRestLmsReader
 from scr.integrations.frappe_rest.raven_source import (
     FrappeRestRavenHistory,
     FrappeRestRavenReader,
@@ -57,12 +65,15 @@ from scr.integrations.frappe_rest.settings import (
     RAVEN_INTEGRATION_MODES,
     FrappeRestSettings,
     FrappeRestSettingsError,
+    LmsChangePollSettings,
+    LmsRestReaderSettings,
     RavenInboxSettings,
     RavenIntegrationMode,
     RavenIntegrationSettings,
 )
 
 __all__ = [
+    "LMS_CHANGE_SOURCES",
     "MESSAGE_FIELDS",
     "RAVEN_INTEGRATION_MODES",
     "CircuitBreaker",
@@ -76,6 +87,7 @@ __all__ = [
     "FrappeRequestRejected",
     "FrappeRestClient",
     "FrappeRestError",
+    "FrappeRestLmsReader",
     "FrappeRestRavenHistory",
     "FrappeRestRavenReader",
     "FrappeRestReplyPublisher",
@@ -90,6 +102,12 @@ __all__ = [
     "InboxQuestion",
     "InboxQuestionAcceptor",
     "InboxUnavailable",
+    "LmsChangePollRunner",
+    "LmsChangePollSettings",
+    "LmsChangePoller",
+    "LmsChangeReport",
+    "LmsChangeSink",
+    "LmsRestReaderSettings",
     "OpenAnswerJob",
     "OpenAnswerJobs",
     "Principal",

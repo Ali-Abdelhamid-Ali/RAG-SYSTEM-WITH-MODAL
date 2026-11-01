@@ -76,6 +76,9 @@ PROJECT_LOGGERS = (
     "rag.raven.frappe_rest",
     # WS3 (2026-10-29): the mobile assistant API's startup wiring.
     "rag.assistant.mobile",
+    # review-fix-a (2026-11-01): the REST LMS change poller and its worker wiring.
+    "rag.raven.lms_changes",
+    "rag.library.lms_sync",
     "modal_gateway",
     "uvicorn.access",
     "uvicorn.error",

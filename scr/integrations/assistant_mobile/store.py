@@ -1,19 +1,17 @@
-"""Database reads and writes of the mobile API (WS3).  Short transactions only.
+"""The mobile turn ledger (WS3; ``answering`` since review-fix-a).  Short transactions only.
 
 * ``rag_mobile_assistant_turns`` (``MobileAssistantTurn``): find a turn by
   ``(owner, request_id)``, record a new one, delete one whose job was never
   accepted, count a student's recent turns (the rate limit) and page through
   them newest first.
 * ``rag_chat_jobs``: the state, outcome and answer of a turn's job.
-* ``retrieval_results`` + the library tables: the turn's *displayed*
-  citations -- exactly the rows the Raven read path shows (``cited`` and
-  still published), projected onto the contract's fields.  The LMS course
-  and lesson are the Frappe names of the library nodes the resource sits
-  under (``source_system="lms"``); a resource with no LMS node has none.
 
-A composition-root module: it reads tables of several slices, like
-``raven_job_trace_loader.py``.  Every method opens and closes its own
-session; none holds a transaction across I/O.
+Both tables are ``answering``'s, so this module reads no other slice.  The
+turn's displayed citations join ``retrieval_results`` and the library tables
+of two other slices; that read is ``citations.py`` (composition root), behind
+the service's ``TurnCitationReader`` port, and ``TurnCitationRow`` below is
+the DTO it answers with.  Every method opens and closes its own session;
+none holds a transaction across I/O.
 """
 
 from __future__ import annotations
@@ -31,9 +29,6 @@ from sqlalchemy.exc import IntegrityError
 from scr.DB.models.base import normalize_utc
 from scr.DB.models.mobile_assistant_turn import MobileAssistantTurn
 from scr.DB.models.rag_chat_job import RagChatJob
-from scr.DB.models.rag_library import RagLibraryNode, RagLibraryResource
-from scr.DB.models.retrieval_result import RetrievalResult
-from scr.stores.library.contracts import LMS_SOURCE_SYSTEM
 
 __all__ = [
     "MobileTurnStore",
@@ -80,6 +75,8 @@ class TurnJob:
 
 @dataclass(frozen=True, slots=True)
 class TurnCitationRow:
+    """One displayed citation of a delivered answer (``TurnCitationReader``'s answer)."""
+
     rank: int
     title: str
     course: str | None
@@ -176,7 +173,7 @@ class MobileTurnStore:
             ).all()
             return [_record(row) for row in rows if row.owner_user_id == owner_user_id]
 
-    # -- the job and its citations ---------------------------------------
+    # -- the job -----------------------------------------------------------
 
     def job(self, record: TurnRecord) -> TurnJob | None:
         with self._session_factory() as session:
@@ -189,42 +186,3 @@ class MobileTurnStore:
                 channel_id=row.channel_id, question_message_id=row.question_message_id,
                 source_revision=row.source_revision, question_digest=row.question_digest,
             )
-
-    def citations(self, job: TurnJob) -> list[TurnCitationRow]:
-        """The cited, still-published sources of one delivered answer, in label order."""
-
-        with self._session_factory() as session:
-            rows = session.execute(
-                select(RetrievalResult.selected_rank, RagLibraryResource.title, RagLibraryResource.course_ref,
-                       RagLibraryResource.lesson_ref)
-                .join(RagLibraryResource, RagLibraryResource.id == RetrievalResult.rag_library_resource_id)
-                .where(
-                    RetrievalResult.chat_id.is_(None),
-                    RetrievalResult.raven_owner_user_id == job.owner_user_id,
-                    RetrievalResult.raven_site == job.site,
-                    RetrievalResult.raven_channel_id == job.channel_id,
-                    RetrievalResult.raven_query_message_id == job.question_message_id,
-                    RetrievalResult.raven_source_revision == job.source_revision,
-                    RetrievalResult.cited.is_(True),
-                    RagLibraryResource.scope == "public",
-                    RagLibraryResource.publication_state == "published",
-                )
-                .order_by(RetrievalResult.selected_rank.asc())
-            ).all()
-            course_refs = {row.course_ref for row in rows}
-            lesson_refs = {row.lesson_ref for row in rows if row.lesson_ref is not None}
-            courses = dict(session.execute(select(RagLibraryNode.course_ref, RagLibraryNode.source_id).where(
-                RagLibraryNode.source_system == LMS_SOURCE_SYSTEM, RagLibraryNode.kind == "course",
-                RagLibraryNode.course_ref.in_(course_refs),
-            )).all()) if course_refs else {}
-            lessons = dict(session.execute(select(RagLibraryNode.local_alias, RagLibraryNode.source_id).where(
-                RagLibraryNode.source_system == LMS_SOURCE_SYSTEM, RagLibraryNode.kind == "lesson",
-                RagLibraryNode.local_alias.in_(lesson_refs),
-            )).all()) if lesson_refs else {}
-        return [
-            TurnCitationRow(
-                rank=row.selected_rank, title=row.title, course=courses.get(row.course_ref),
-                lesson=lessons.get(row.lesson_ref) if row.lesson_ref is not None else None,
-            )
-            for row in rows
-        ]

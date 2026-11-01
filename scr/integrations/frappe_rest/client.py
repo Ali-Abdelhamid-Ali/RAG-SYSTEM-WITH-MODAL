@@ -291,15 +291,22 @@ class FrappeRestClient:
         )
         return _data_object(body)
 
-    def download_file(self, file_url: str) -> bytes:
-        """Bytes of a ``/private/files/...`` (or ``/files/...``) URL, bounded."""
+    def download_file(self, file_url: str, *, principal: Principal = "assistant", limit: int | None = None) -> bytes:
+        """Bytes of a ``/private/files/...`` (or ``/files/...``) URL, bounded.
 
+        ``principal`` is the assistant for a chat attachment and the service
+        user for an LMS attachment (review-fix-a); ``limit`` defaults to
+        ``FRAPPE_REST_MAX_FILE_BYTES``.
+        """
+
+        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
+            raise ValueError("file byte limit is invalid")
         return self._request(
             "GET",
             _file_path(file_url),
-            principal="assistant",
+            principal=principal,
             raw=True,
-            limit=self._settings.max_file_bytes,
+            limit=self._settings.max_file_bytes if limit is None else limit,
         )
 
     # -- LMS and users (service principal) --------------------------------

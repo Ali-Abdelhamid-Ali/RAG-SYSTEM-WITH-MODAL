@@ -1,10 +1,17 @@
 """Composition root: choose the Raven adapters by ``RAVEN_INTEGRATION_MODE`` (WS1).
 
-* ``legacy_bridge`` (the default): the existing bridge clients, built exactly
-  as before (``build_native_raven_runtime_ports``, ``RavenLibraryIdentityClient``,
-  ``RavenBridgeDeliveryClient``).  Nothing here changes their construction.
-* ``rest``: the standard Frappe/Raven REST API through one shared
-  ``FrappeRestClient`` (one connection pool, one circuit breaker).
+* ``legacy_bridge``: the existing bridge clients, built exactly as before
+  (``build_native_raven_runtime_ports``, ``RavenLibraryIdentityClient``,
+  ``RavenBridgeDeliveryClient``, ``FrappeLmsReader``).  Nothing here changes
+  their construction.
+* ``rest`` (the default since WS4): the standard Frappe/Raven REST API through
+  one shared ``FrappeRestClient`` (one connection pool, one circuit breaker).
+
+Each family implements the same named ports, so callers never learn which one
+they got (review-fix-a, CLAUDE.md §11.2): ``StudentIdentityPort``
+(``library_access``), ``LmsContentReader`` (``lms_ports``), the message source
+``RavenNativeSourceResolver`` / ``NativeRavenHistoryProvider`` and the
+dispatcher's ``DeliveryPort`` (``raven_job_contract``).
 
 This module is mapped to the composition root because it is the one place
 that joins the ``raven`` adapters to the ``library`` slice's identity types
@@ -31,7 +38,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import replace
 from threading import Lock
 from typing import Any
+from urllib.parse import urlsplit
 
+from scr.helper import MAX_UPLOAD_BYTES
 from scr.integrations.assistant_mobile.channel import (
     MobileChannelDeliveryRouter,
     MobileChannelHistoryRouter,
@@ -45,10 +54,14 @@ from scr.integrations.frappe_rest.identity import (
     StudentDirectoryDenied,
     StudentDirectoryUnavailable,
 )
+from scr.integrations.frappe_rest.lms_changes import LmsChangePoller, LmsChangeSink
+from scr.integrations.frappe_rest.lms_reader import FrappeRestLmsReader
 from scr.integrations.frappe_rest.raven_source import build_rest_native_raven_ports
 from scr.integrations.frappe_rest.rest_delivery import RestRavenDeliveryClient
 from scr.integrations.frappe_rest.settings import (
     FrappeRestSettings,
+    LmsChangePollSettings,
+    LmsRestReaderSettings,
     RavenInboxSettings,
     RavenIntegrationMode,
     RavenIntegrationSettings,
@@ -59,6 +72,8 @@ from scr.integrations.library_access import (
     LibraryIdentityUnavailable,
     library_student_record_required_from_environment,
 )
+from scr.integrations.lms_contract import MAX_LMS_FILE_BYTES
+from scr.integrations.lms_reader import FrappeLmsReader, LmsReaderSettings
 
 __all__ = [
     "RavenIntegration",
@@ -132,11 +147,15 @@ class RavenIntegration:
         rest_client: FrappeRestClient | None = None,
         inbox_settings: RavenInboxSettings | None = None,
         student_record_required: bool | None = None,
+        lms_reader_settings: LmsRestReaderSettings | None = None,
+        lms_change_settings: LmsChangePollSettings | None = None,
     ) -> None:
         if mode == "rest" and rest_settings is None and rest_client is None:
             raise ValueError("rest mode needs FrappeRestSettings")
         self.mode = mode
         self.inbox_settings = inbox_settings if inbox_settings is not None else RavenInboxSettings()
+        self.lms_reader_settings = lms_reader_settings if lms_reader_settings is not None else LmsRestReaderSettings()
+        self.lms_change_settings = lms_change_settings if lms_change_settings is not None else LmsChangePollSettings()
         # ``None``: read ``RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD`` once, when
         # the identity client is first built (rest mode only).
         self._student_record_required = student_record_required
@@ -181,6 +200,35 @@ class RavenIntegration:
             FrappeRestStudentDirectory(self.rest_client(), student_record_required=self._student_record_required)
         )
 
+    def lms_content_reader(self) -> FrappeLmsReader | FrappeRestLmsReader:
+        """The ``LmsContentReader`` of this mode (review-fix-a).
+
+        ``legacy_bridge``: the signed bridge client, from ``LmsReaderSettings``
+        (``RAVEN_BRIDGE_CALLBACK_URL`` and the native-read keyring), exactly
+        as before.  ``rest``: ``FrappeRestLmsReader`` over the shared client
+        and the service account.  Both raise ``LmsReaderUnavailable`` /
+        ``LmsReaderRejected``.
+        """
+
+        if self.mode == "legacy_bridge":
+            return FrappeLmsReader(LmsReaderSettings.from_environment())
+        return FrappeRestLmsReader(
+            self.rest_client(),
+            settings=self.lms_reader_settings,
+            max_file_bytes=min(MAX_LMS_FILE_BYTES, MAX_UPLOAD_BYTES),
+        )
+
+    def lms_change_poller(self, *, cursor_store: Any, sink: LmsChangeSink) -> LmsChangePoller | None:
+        """The REST change poller that replaces the bridge's notice, or ``None`` (off, or legacy)."""
+
+        if self.mode != "rest" or not self.lms_change_settings.enabled:
+            return None
+        client = self.rest_client()
+        site = urlsplit(client.settings.base_url).hostname or client.settings.base_url
+        return LmsChangePoller(
+            client=client, cursor_store=cursor_store, sink=sink, settings=self.lms_change_settings, site=site,
+        )
+
     def reply_publisher(self) -> FrappeRestReplyPublisher:
         """The two-step REST delivery port ("⏳", then the final edit)."""
 
@@ -217,6 +265,8 @@ def raven_integration_from_environment(environ: Mapping[str, str] | None = None)
         mode=mode,
         rest_settings=FrappeRestSettings.from_environment(environ),
         inbox_settings=RavenInboxSettings.from_environment(environ),
+        lms_reader_settings=LmsRestReaderSettings.from_environment(environ),
+        lms_change_settings=LmsChangePollSettings.from_environment(environ),
     )
 
 

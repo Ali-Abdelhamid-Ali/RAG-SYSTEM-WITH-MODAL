@@ -36,13 +36,15 @@ from scr.integrations.raven_chat_app import (
     install_raven_job_routes,
 )
 from scr.integrations.api_documentation import install_scalar_documentation
-from scr.integrations.assistant_mobile.routes import (
-    ASSISTANT_MOBILE_TAG,
+from scr.integrations.assistant_mobile.composition import (
     install_assistant_mobile_routes,
     install_assistant_mobile_service,
 )
+from scr.integrations.assistant_mobile.routes import ASSISTANT_MOBILE_TAG
 from scr.integrations.assistant_mobile.settings import ASSISTANT_MOBILE_API_VARIABLE
+from scr.integrations.chat_access import ChatApiAuthSettings, ChatBearerGateMiddleware
 from scr.integrations.chat_api import install_chat_api_routes
+from scr.integrations.chat_bearer_composition import install_chat_bearer_authenticator
 from scr.integrations.chat_memory_api import install_chat_memory_routes
 from scr.integrations.chat_metadata_api import install_chat_metadata_routes
 from scr.integrations.raven_chat_service import install_library_selection_routes
@@ -63,6 +65,7 @@ from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import Moda
 from scr.integrations.streaming import RavenStreamPublisher, RavenStreamSettings, RedisRavenStreamEventStore
 from scr.integrations.streaming.websocket_api import install_raven_stream_routes
 from scr.integrations.service_auth import (
+    CHAT_BEARER_AUTH_STATE,
     LMS_SYNC_ROUTE_PREFIX,
     SignedServiceAuthMiddleware,
     close_service_auth,
@@ -94,6 +97,8 @@ LOCAL_ANONYMOUS_FLAG = "RAVEN_CHAT_ENABLE_LOCAL_ANONYMOUS"
 LEGACY_BRIDGE_ROUTES_VARIABLE = "LEGACY_BRIDGE_ROUTES_ENABLED"
 RAVEN_STREAM_VARIABLE = "RAVEN_STREAM_ENABLED"
 API_SURFACE_STATE = "api_surface_settings"
+#: review-fix-a: ``ChatApiAuthSettings`` on ``app.state`` (``CHAT_API_AUTH_MODE``).
+CHAT_API_AUTH_SETTINGS_STATE = "chat_api_auth_settings"
 
 
 @dataclass(frozen=True, slots=True)
@@ -897,6 +902,13 @@ async def _lifespan(app: FastAPI):
         # shutdown is reported not ready rather than served.
         app.state.rag_readiness_probe = lambda: _readiness_probe(app)
         await initialize_browser_auth(app)
+        # review-fix-a: ``CHAT_API_AUTH_MODE=frappe_bearer`` -- the chat routes'
+        # token check over the Frappe REST integration (``rest`` mode only;
+        # any other mode refuses startup).  ``service_signature`` (the
+        # default) installs nothing and the signed gate stays the authority.
+        install_chat_bearer_authenticator(
+            app, getattr(app.state, CHAT_API_AUTH_SETTINGS_STATE, None) or ChatApiAuthSettings()
+        )
         # WS3: the mobile assistant's service, once everything it joins (the
         # chat runtime, the native lifecycle, the library and the Frappe REST
         # integration) exists.  ``None`` -- the routes answer 503 -- when the
@@ -989,7 +1001,14 @@ def create_app() -> FastAPI:
     # it, and refuses a closed upload before FastAPI decodes its body.
     app.add_middleware(ManualUploadGateMiddleware)
     app.add_middleware(SignedServiceAuthMiddleware, maximum_bytes=MAX_SIGNED_BODY_BYTES)
+    # review-fix-a: a no-op unless ``CHAT_API_AUTH_MODE=frappe_bearer``; then it
+    # proves the bearer token of a ``/v1/chats*`` request before any body
+    # byte, and the signed gate (inside it) leaves those paths alone.
+    app.add_middleware(ChatBearerGateMiddleware)
     app.add_middleware(RequestObservabilityMiddleware)
+    chat_auth = ChatApiAuthSettings.from_environment()
+    setattr(app.state, CHAT_API_AUTH_SETTINGS_STATE, chat_auth)
+    setattr(app.state, CHAT_BEARER_AUTH_STATE, chat_auth.bearer)
 
     @app.exception_handler(DomainError)
     async def handle_domain_error(request: Request, error: DomainError) -> JSONResponse:

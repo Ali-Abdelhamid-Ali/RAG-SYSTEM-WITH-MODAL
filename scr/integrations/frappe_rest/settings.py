@@ -23,6 +23,8 @@ __all__ = [
     "RAVEN_INTEGRATION_MODES",
     "FrappeRestSettings",
     "FrappeRestSettingsError",
+    "LmsChangePollSettings",
+    "LmsRestReaderSettings",
     "RavenInboxSettings",
     "RavenIntegrationMode",
     "RavenIntegrationSettings",
@@ -309,3 +311,106 @@ class RavenInboxSettings:
             superseded_text=env.get("RAVEN_INBOX_SUPERSEDED_TEXT") or DEFAULT_SUPERSEDED_TEXT,
             **numbers,
         )
+
+
+# -- LMS reads over REST (review-fix-a, 2026-11-01) ---------------------------
+
+#: The ``lms_contract`` file cap (50 MiB), repeated as a literal so this module
+#: stays free of first-party imports; ``FrappeRestLmsReader`` also clamps to
+#: ``min(MAX_LMS_FILE_BYTES, MAX_UPLOAD_BYTES)``.
+_LMS_FILE_CAP = 50 * 1024 * 1024
+
+_LMS_READER_NUMBERS: dict[str, _Bound] = {
+    "page_size": _Bound("FRAPPE_REST_LMS_PAGE_SIZE", 200, 1, 500, integer=True),
+    "max_rows_per_doctype": _Bound("FRAPPE_REST_LMS_MAX_ROWS", 20_000, 1, 1_000_000, integer=True),
+    "max_file_bytes": _Bound("FRAPPE_REST_LMS_MAX_FILE_BYTES", _LMS_FILE_CAP, 1, _LMS_FILE_CAP, integer=True),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class LmsRestReaderSettings:
+    """``FrappeRestLmsReader`` bounds; read once at the edge.
+
+    ``page_size``
+        Rows one ``GET /api/resource/<LMS doctype>`` returns (keyset by name).
+    ``max_rows_per_doctype``
+        A catalogue scan that passes it raises instead of stopping, so a
+        truncated catalogue is never read as the deletion of the rest.
+    ``max_file_bytes``
+        The largest attachment the reader downloads.
+    """
+
+    page_size: int = 200
+    max_rows_per_doctype: int = 20_000
+    max_file_bytes: int = _LMS_FILE_CAP
+
+    def __post_init__(self) -> None:
+        for field_name, bound in _LMS_READER_NUMBERS.items():
+            _check_number(getattr(self, field_name), bound)
+
+    @classmethod
+    def from_environment(cls, environ: Mapping[str, str] | None = None) -> "LmsRestReaderSettings":
+        env = os.environ if environ is None else environ
+        return cls(**{name: _parse_number(env.get(bound.env), bound) for name, bound in _LMS_READER_NUMBERS.items()})
+
+
+_LMS_CHANGE_NUMBERS: dict[str, _Bound] = {
+    "interval_seconds": _Bound("RAVEN_LMS_CHANGE_POLL_INTERVAL_SECONDS", 60.0, 5.0, 3600.0),
+    "lease_seconds": _Bound("RAVEN_LMS_CHANGE_POLL_LEASE_SECONDS", 180.0, 10.0, 7200.0),
+    "settle_seconds": _Bound("RAVEN_LMS_CHANGE_POLL_SETTLE_SECONDS", 5.0, 0.0, 300.0),
+    "initial_lookback_seconds": _Bound(
+        "RAVEN_LMS_CHANGE_POLL_INITIAL_LOOKBACK_SECONDS", 3600.0, 0.0, 30 * 86_400.0
+    ),
+    "page_size": _Bound("RAVEN_LMS_CHANGE_POLL_PAGE_SIZE", 100, 1, 500, integer=True),
+    "max_notices": _Bound("RAVEN_LMS_CHANGE_POLL_MAX_NOTICES", 50, 1, 1000, integer=True),
+    "backoff_max_seconds": _Bound("RAVEN_LMS_CHANGE_POLL_BACKOFF_MAX_SECONDS", 600.0, 5.0, 3600.0),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class LmsChangePollSettings:
+    """The LMS change poller that replaces the bridge's ``doc_events`` notice.
+
+    Only in ``RAVEN_INTEGRATION_MODE=rest`` with ``RAVEN_LMS_SYNC_ENABLED=true``.
+    Every ``interval_seconds`` it lists ``LMS Course``, ``Course Chapter``,
+    ``Course Lesson`` and lesson ``File`` rows whose ``modified`` passed their
+    cursor (``rag_raven_inbox_cursors``, one leased row per doctype) and asks
+    for a targeted sync of each, merged into one debounced job; more than
+    ``max_notices`` changes in one poll ask for one full sync instead.  The
+    cursor never passes ``now - settle_seconds``.  A first run starts
+    ``initial_lookback_seconds`` back.  Reorders and deletions move no
+    ``modified``; the periodic full sync (``RAVEN_LMS_SYNC_INTERVAL_SECONDS``)
+    covers them.
+    """
+
+    enabled: bool = True
+    interval_seconds: float = 60.0
+    lease_seconds: float = 180.0
+    settle_seconds: float = 5.0
+    initial_lookback_seconds: float = 3600.0
+    page_size: int = 100
+    max_notices: int = 50
+    backoff_max_seconds: float = 600.0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.enabled, bool):
+            raise FrappeRestSettingsError("RAVEN_LMS_CHANGE_POLL_ENABLED must be true or false")
+        for field_name, bound in _LMS_CHANGE_NUMBERS.items():
+            _check_number(getattr(self, field_name), bound)
+        if self.lease_seconds <= self.interval_seconds:
+            raise FrappeRestSettingsError(
+                "RAVEN_LMS_CHANGE_POLL_LEASE_SECONDS must exceed RAVEN_LMS_CHANGE_POLL_INTERVAL_SECONDS"
+            )
+        if self.backoff_max_seconds < self.interval_seconds:
+            raise FrappeRestSettingsError(
+                "RAVEN_LMS_CHANGE_POLL_BACKOFF_MAX_SECONDS must not be below RAVEN_LMS_CHANGE_POLL_INTERVAL_SECONDS"
+            )
+
+    @classmethod
+    def from_environment(cls, environ: Mapping[str, str] | None = None) -> "LmsChangePollSettings":
+        env = os.environ if environ is None else environ
+        raw_enabled = (env.get("RAVEN_LMS_CHANGE_POLL_ENABLED") or "true").strip().lower()
+        if raw_enabled not in {"true", "false"}:
+            raise FrappeRestSettingsError("RAVEN_LMS_CHANGE_POLL_ENABLED must be true or false")
+        numbers = {name: _parse_number(env.get(bound.env), bound) for name, bound in _LMS_CHANGE_NUMBERS.items()}
+        return cls(enabled=raw_enabled == "true", **numbers)

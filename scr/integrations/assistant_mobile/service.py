@@ -27,6 +27,14 @@ module only adds what the ``eye_college`` contract needs around that:
 
 Errors leave as ``MobileRefusal`` (a Frappe-shaped HTTP error) or
 ``MobileUnavailable`` (503, retry later); the route renders both.
+
+Slice (review-fix-a): ``answering``.  Every dependency outside it is a port
+this module owns -- ``TokenIdentity`` (the bearer check, ``raven``),
+``EnrollmentReader``, ``SelectionResolver`` (``library``), ``JobAcceptor``,
+``SourceFactory`` (the ``raven`` source adapter), ``TurnCitationReader``
+(``retrieval`` + ``library``) and ``answer_text`` (the stored answer's sources
+block, ``library``) -- and ``composition.py`` wires the adapters.  Each port
+raises only ``MobileRefusal`` / ``MobileUnavailable``.
 """
 
 from __future__ import annotations
@@ -35,15 +43,13 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 from uuid import UUID
 
 import anyio
 from pydantic import ValidationError
 
-from scr.DB.schemas.native_library import strip_cited_sources_block
 from scr.integrations.assistant_commands import parse_assistant_command
-from scr.integrations.assistant_mobile.auth import BearerIdentityVerifier, MobileAuthDenied, MobileAuthUnavailable
 from scr.integrations.assistant_mobile.contract import (
     AssistantAskRequest,
     MobileCitation,
@@ -53,9 +59,8 @@ from scr.integrations.assistant_mobile.contract import (
     turn_payload,
 )
 from scr.integrations.assistant_mobile.settings import AssistantMobileSettings
-from scr.integrations.assistant_mobile.store import MobileTurnStore, TurnExists, TurnJob, TurnRecord
+from scr.integrations.assistant_mobile.store import MobileTurnStore, TurnCitationRow, TurnExists, TurnJob, TurnRecord
 from scr.integrations.raven_job_contract import canonical_question_digest, deterministic_job_id
-from scr.integrations.raven_native_source import RavenNativeSourceError, VerifiedRavenSource
 from scr.shared.mobile_channel import mobile_channel_id, mobile_message_id
 
 __all__ = [
@@ -67,6 +72,8 @@ __all__ = [
     "MobileUnavailable",
     "SelectionResolver",
     "SourceFactory",
+    "TokenIdentity",
+    "TurnCitationReader",
 ]
 
 MAX_LIST_LIMIT = 50
@@ -91,36 +98,63 @@ class MobileUnavailable(Exception):
         self.retry_after_seconds = min(max(int(retry_after_seconds), 1), 60)
 
 
+@runtime_checkable
+class TokenIdentity(Protocol):
+    def verify(self, token: str) -> str:
+        """The user the bearer token belongs to; ``MobileRefusal(401)`` or ``MobileUnavailable``."""
+        ...
+
+
+@runtime_checkable
 class EnrollmentReader(Protocol):
     def is_enrolled(self, *, owner_user_id: str, course: str) -> bool:
         """Live ``LMS Enrollment`` check; raises ``MobileUnavailable`` when it cannot answer."""
         ...
 
 
+@runtime_checkable
 class SelectionResolver(Protocol):
     async def resolve(self, *, owner_user_id: str, course: str, lesson: str | None) -> Any | None:
         """The authorized ``NativeLibrarySelection``, or ``None`` when the course has nothing to search."""
         ...
 
 
+@runtime_checkable
 class JobAcceptor(Protocol):
-    async def accept(self, source: VerifiedRavenSource, *, library_selection: Any) -> UUID: ...
+    async def accept(self, source: Any, *, library_selection: Any) -> UUID:
+        """Write the answer job of a verified source; its job id."""
+        ...
 
 
+@runtime_checkable
 class SourceFactory(Protocol):
     def __call__(
         self, *, owner_user_id: str, channel_id: str, message_id: str, question: str, asked_at: datetime
-    ) -> VerifiedRavenSource: ...
+    ) -> Any:
+        """The verified source of a new question; ``MobileRefusal(417)`` when it cannot be one."""
+        ...
+
+
+@runtime_checkable
+class TurnCitationReader(Protocol):
+    def citations(self, job: TurnJob) -> list[TurnCitationRow]:
+        """The displayed (cited, still published) sources of a delivered answer, in label order."""
+        ...
 
 
 @dataclass
 class AssistantMobileService:
     settings: AssistantMobileSettings
-    verifier: BearerIdentityVerifier
+    verifier: TokenIdentity
     enrollments: EnrollmentReader
     store: MobileTurnStore
     acceptor: JobAcceptor
     source_factory: SourceFactory
+    citation_reader: TurnCitationReader
+    #: The stored answer without its «📚 المصادر» block (the app shows ``citations[]``).
+    answer_text: Callable[[str], str]
+    #: One ``SelectionResolver`` per HTTP request (it reads the request's runtime).
+    selection_factory: Callable[[Any], SelectionResolver]
     site: str
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     monotonic: Callable[[], float] = time.monotonic
@@ -128,12 +162,12 @@ class AssistantMobileService:
     # -- identity ----------------------------------------------------------
 
     async def identify(self, token: str) -> str:
-        try:
-            return await anyio.to_thread.run_sync(self.verifier.verify, token)
-        except MobileAuthDenied:
-            raise MobileRefusal(401, "Not permitted") from None
-        except MobileAuthUnavailable:
-            raise MobileUnavailable("identity unavailable") from None
+        return await anyio.to_thread.run_sync(self.verifier.verify, token)
+
+    def selections(self, request: Any) -> SelectionResolver:
+        """The selection resolver of one HTTP request."""
+
+        return self.selection_factory(request)
 
     # -- POST /v1/assistant/ask ------------------------------------------
 
@@ -201,7 +235,7 @@ class AssistantMobileService:
                 owner_user_id=record.owner_user_id, channel_id=record.channel_id,
                 message_id=mobile_message_id(record.request_id), question=question, asked_at=record.created_at,
             )
-        except RavenNativeSourceError:
+        except MobileRefusal:
             await self._call(self.store.delete_unaccepted, record)
             raise MobileRefusal(417, "The question could not be accepted.") from None
         try:
@@ -265,12 +299,12 @@ class AssistantMobileService:
         answer = None
         citations: tuple[MobileCitation, ...] = ()
         if job is not None and job.state == "delivered":
-            rows = await self._call(self.store.citations, job)
+            rows = await self._call(self.citation_reader.citations, job)
             citations = tuple(
                 MobileCitation(course=row.course or record.course, lesson=row.lesson, title=row.title) for row in rows
             )
             if status in _ANSWER_STATUSES and record.mode == "answer" and job.answer_content:
-                answer = strip_cited_sources_block(job.answer_content)
+                answer = self.answer_text(job.answer_content)
         return TurnView(
             status=status, request_id=record.request_id, course=record.course, lesson=record.lesson,
             turn_id=str(record.job_id), created_at=record.created_at, answer=answer, citations=citations,

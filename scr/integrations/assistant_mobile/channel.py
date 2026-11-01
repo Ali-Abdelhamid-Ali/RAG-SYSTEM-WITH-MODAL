@@ -12,11 +12,12 @@ two of its ports talk to Raven, and for a mobile channel there is no Raven:
   the receipt).  Every row is turned into a ``VerifiedRavenSource`` by the
   same ``RavenNativeSourceAdapter.verify_candidate`` a Raven row passes, so
   the dispatcher's own checks (owner, site, channel, order, revision) apply.
-* **Delivery.**  ``MobileChannelDeliveryRouter`` answers a mobile job's
-  delivery (the answer or the failure notice) with a receipt and no network
-  call: the answer is already stored, and the mobile app reads it with
-  ``GET /v1/assistant/turns/{request_id}``.  The receipt names the requested
-  reply id, which satisfies both receipt rules (``_receipt_confirms_reply``).
+* **Delivery.**  ``MobileChannelDeliveryRouter`` is a ``DeliveryPort``
+  (``raven_job_contract``) over two others: a mobile job goes to
+  ``MobileStoredDelivery`` (``delivery.py``: the answer is already stored, the
+  receipt is issued with no network call, and the app reads it with
+  ``GET /v1/assistant/turns/{request_id}``), every other job to the Raven
+  delivery client.
 
 ``MobileChannelHistoryRouter`` and ``MobileChannelDeliveryRouter`` pass every
 other channel to the Raven port untouched, so Raven is unaffected.  Wired by
@@ -33,7 +34,8 @@ from typing import Any, Literal
 from sqlalchemy import select
 
 from scr.DB.models.rag_chat_job import RagChatJob
-from scr.integrations.raven_job_contract import RavenDeliveryCallback, RavenDeliveryReceipt
+from scr.integrations.assistant_mobile.delivery import MobileStoredDelivery
+from scr.integrations.raven_job_contract import DeliveryPort, RavenDeliveryCallback, RavenDeliveryReceipt
 from scr.integrations.raven_native_source import (
     RavenNativeSourceAdapter,
     RavenNativeSourceCandidate,
@@ -195,20 +197,20 @@ class MobileChannelHistoryRouter:
 
 
 class MobileChannelDeliveryRouter:
-    """``deliver``: a mobile job is stored already (receipt only); any other goes to Raven."""
+    """``DeliveryPort``: a mobile job to ``MobileStoredDelivery``, any other to Raven."""
 
-    def __init__(self, raven: Any) -> None:
+    def __init__(self, raven: DeliveryPort, *, mobile: DeliveryPort | None = None) -> None:
         self._raven = raven
+        self._mobile = mobile if mobile is not None else MobileStoredDelivery()
 
     @property
     def assigns_reply_names(self) -> bool:
         return getattr(self._raven, "assigns_reply_names", False) is True
 
     async def deliver(self, payload: RavenDeliveryCallback) -> RavenDeliveryReceipt:
-        if not is_mobile_channel(payload.channel_id):
-            return await self._raven.deliver(payload)
-        reply = str(payload.reply_message_id)
-        return RavenDeliveryReceipt(job_id=payload.job_id, raven_reply_message_id=reply, requested_reply_message_id=reply)
+        target = self._mobile if is_mobile_channel(payload.channel_id) else self._raven
+        return await target.deliver(payload)
 
     async def close(self) -> None:
+        await self._mobile.close()
         await self._raven.close()

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 import json
-from typing import Literal, Protocol
+from typing import Literal, Protocol, runtime_checkable
 from uuid import UUID, uuid5
 
 from scr.stores.access import StudentAccessContext
@@ -75,8 +75,23 @@ class RavenNativeSourceCandidate:
     source_revision: int = 0
 
 
+@runtime_checkable
 class RavenNativeSourceResolver(Protocol):
-    """Server-only port: prove native membership and assigned-bot binding."""
+    """Server-only port: prove native membership and assigned-bot binding.
+
+    This is the ``MessageSourcePort`` of the integration plan (review-fix-a,
+    CLAUDE.md §11.2): one message by id, proven to belong to the student's
+    conversation with the assistant.  It was already sufficient, so no second
+    port was added; ``MessageSourcePort`` below is its name in the plan.  The
+    history window and the conversation reads are the sibling port
+    ``NativeRavenHistoryProvider`` (``raven_native_history.py``).
+    Implementations, chosen by the composition root:
+
+    * ``legacy_bridge`` -- ``FrappeNativeRavenClient`` (``frappe_native_reader.py``);
+    * ``rest`` -- ``FrappeRestRavenReader`` (``frappe_rest/raven_source.py``);
+    * mobile -- ``MobileTurnHistory`` (``assistant_mobile/channel.py``), the
+      ledger's own record of a mobile conversation.
+    """
 
     def resolve(
         self,
@@ -86,6 +101,10 @@ class RavenNativeSourceResolver(Protocol):
         channel_id: str,
         message_id: str,
     ) -> RavenNativeSourceCandidate: ...
+
+
+#: The plan's name for the message source port (see ``RavenNativeSourceResolver``).
+MessageSourcePort = RavenNativeSourceResolver
 
 
 @dataclass(frozen=True)

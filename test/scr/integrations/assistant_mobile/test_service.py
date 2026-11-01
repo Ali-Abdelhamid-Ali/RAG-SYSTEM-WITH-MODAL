@@ -11,7 +11,9 @@ from uuid import UUID, uuid4
 import anyio
 import pytest
 
+from scr.DB.schemas.native_library import strip_cited_sources_block
 from scr.integrations.assistant_mobile.auth import BearerIdentityVerifier
+from scr.integrations.assistant_mobile.composition import BearerTokenIdentity, MobileQuestionSources
 from scr.integrations.assistant_mobile.service import AssistantMobileService, MobileRefusal, MobileUnavailable
 from scr.integrations.assistant_mobile.settings import AssistantMobileSettings
 from scr.integrations.assistant_mobile.store import TurnCitationRow, TurnExists, TurnJob, TurnRecord
@@ -143,11 +145,16 @@ def _service(store=None, acceptor=None, enrollments=None, *, wait=0.0, **setting
     clock = Clock()
     service = AssistantMobileService(
         settings=AssistantMobileSettings(enabled=True, sync_wait_seconds=wait, poll_interval_seconds=0.05, **settings),
-        verifier=BearerIdentityVerifier(type("R", (), {"get_logged_user": lambda self, token: USER})(), cache_seconds=0),
+        verifier=BearerTokenIdentity(
+            BearerIdentityVerifier(type("R", (), {"get_logged_user": lambda self, token: USER})(), cache_seconds=0)
+        ),
         enrollments=enrollments or Enrollments(),
         store=store,
         acceptor=acceptor if acceptor is not None else Acceptor(store),
         source_factory=_source,
+        citation_reader=store,
+        answer_text=strip_cited_sources_block,
+        selection_factory=lambda request: Selections(),
         site=SITE,
         clock=clock.wall,
         monotonic=clock.monotonic,
@@ -433,7 +440,9 @@ def test_a_refused_token_is_401_and_an_outage_503() -> None:
     for error, expected in ((FrappeAuthError("no", status=401), MobileRefusal), (FrappeUnavailable("down"), MobileUnavailable)):
         def refuse(self, token, error=error):
             raise error
-        service.verifier = BearerIdentityVerifier(type("R", (), {"get_logged_user": refuse})(), cache_seconds=0)
+        service.verifier = BearerTokenIdentity(
+            BearerIdentityVerifier(type("R", (), {"get_logged_user": refuse})(), cache_seconds=0)
+        )
         with pytest.raises(expected):
             anyio.run(service.identify, "token")
 
@@ -446,7 +455,7 @@ def test_a_source_the_adapter_refuses_releases_the_turn_and_is_417() -> None:
     def refuse(**_kwargs):
         raise RavenNativeSourceDenied("invalid native message content")
 
-    service.source_factory = refuse
+    service.source_factory = MobileQuestionSources(refuse)
     with pytest.raises(MobileRefusal) as refused:
         _ask(service, _body())
     assert refused.value.status_code == 417 and store.turns == {}

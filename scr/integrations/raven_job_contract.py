@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from hashlib import sha256
 import json
-from typing import Any, Literal
+from typing import Any, Literal, Protocol, runtime_checkable
 from uuid import UUID, uuid5
 
 import httpx
@@ -171,6 +171,40 @@ class RavenDeliveryReceipt:
     requested_reply_message_id: str | None = None
 
 
+@runtime_checkable
+class DeliveryPort(Protocol):
+    """The dispatcher's one delivery port (review-fix-a, CLAUDE.md §11.2).
+
+    ``RavenJobDispatcher`` hands every stored answer (and every failure
+    notice) to ``deliver`` and records the receipt; it never learns where the
+    answer went.  Owned here, by ``answering``.  The implementations:
+
+    * Raven, ``legacy_bridge`` -- ``RavenBridgeDeliveryClient`` (below): one
+      signed callback to the deleted bridge's ``deliver_job_result``;
+    * Raven, ``rest`` -- ``RestRavenDeliveryClient``
+      (``scr/integrations/frappe_rest/rest_delivery.py``): revalidate the
+      question, the "⏳" reply, then its final edit;
+    * mobile -- ``MobileStoredDelivery``
+      (``scr/integrations/assistant_mobile/delivery.py``): the answer is
+      already stored, so the receipt is issued with no network call;
+    * ``MobileChannelDeliveryRouter`` (``assistant_mobile/channel.py``)
+      composes the last two: mobile channels to the store, the rest to Raven.
+
+    ``deliver`` raises ``RavenDeliveryError`` (retry later),
+    ``RavenDeliveryTerminal`` or ``RavenDeliveryStaleSource`` (end the
+    attempt).  ``assigns_reply_names`` is ``True`` only when the target names
+    the reply itself and echoes the requested id
+    (``RavenDeliveryReceipt.requested_reply_message_id``).
+    """
+
+    @property
+    def assigns_reply_names(self) -> bool: ...
+
+    async def deliver(self, payload: "RavenDeliveryCallback") -> "RavenDeliveryReceipt": ...
+
+    async def close(self) -> None: ...
+
+
 class RavenDeliveryError(RuntimeError):
     """A delivery-only error; callers must not regenerate an answer because of it."""
 
@@ -275,7 +309,13 @@ def _stable_uuid(
 
 
 class RavenBridgeDeliveryClient:
-    """Deliver a durable result to Raven; it does not initiate model generation."""
+    """Deliver a durable result to Raven; it does not initiate model generation.
+
+    The ``legacy_bridge`` implementation of ``DeliveryPort``.
+    """
+
+    #: The bridge inserts the reply under the requested id (name equality).
+    assigns_reply_names = False
 
     def __init__(
         self,

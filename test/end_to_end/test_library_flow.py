@@ -161,6 +161,16 @@ class _StubRavenIdentity:
             has_student_record=True,
         )
 
+    # The rest of ``StudentIdentityPort``: the resolver takes only a typed port.
+    def fetch_fresh(self, owner_user_id: str) -> LibraryIdentityEvidence:
+        return self.fetch(owner_user_id)
+
+    def authorize_lms_lessons(self, *, owner_user_id: str, course: str, lessons: tuple[str, ...]) -> frozenset[str]:
+        return frozenset()
+
+    def close(self) -> None:
+        return None
+
 
 def _resolver(sessions, identity: _StubRavenIdentity) -> RavenLibraryIdentityResolver:
     return RavenLibraryIdentityResolver(sessions, identity_client=identity)

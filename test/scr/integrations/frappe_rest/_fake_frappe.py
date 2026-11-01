@@ -33,7 +33,7 @@ BEARER = "oauth-bearer-token-value"
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 56
 
 _ASSISTANT_DOCTYPES = {"Raven Channel", "Raven Channel Member", "Raven Message"}
-_SERVICE_DOCTYPES = {"User", "LMS Enrollment", "LMS Course", "Course Lesson", "Student"}
+_SERVICE_DOCTYPES = {"User", "LMS Enrollment", "LMS Course", "Course Chapter", "Course Lesson", "Student", "File"}
 
 
 def settings(**overrides: Any) -> FrappeRestSettings:
@@ -56,6 +56,8 @@ class FakeFrappe:
 
     documents: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)
     files: dict[str, bytes] = field(default_factory=dict)
+    #: review-fix-a: LMS attachments, downloaded with the service account.
+    service_files: dict[str, bytes] = field(default_factory=dict)
     requests: list[httpx.Request] = field(default_factory=list)
     failures: list[int] = field(default_factory=list)
     sent: int = 0
@@ -91,6 +93,9 @@ class FakeFrappe:
             if auth != f"Bearer {BEARER}":
                 return httpx.Response(401, json={"exc_type": "AuthenticationError"})
             return httpx.Response(200, json={"message": STUDENT})
+        if path.startswith(("/private/files/", "/files/")) and path in self.service_files:
+            self._require(auth, SERVICE_KEY)
+            return httpx.Response(200, content=self.service_files[path])
         if path.startswith(("/private/files/", "/files/")):
             self._require(auth, ASSISTANT_KEY)
             content = self.files.get(path)

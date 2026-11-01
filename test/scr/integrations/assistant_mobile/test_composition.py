@@ -1,0 +1,181 @@
+"""The mobile API's port adapters and wiring (``composition.py``, review-fix-a; moved from ``test_routes.py``)."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from uuid import uuid4
+
+import anyio
+import pytest
+from fastapi import FastAPI, HTTPException
+
+import scr.integrations.assistant_mobile.composition as composition
+from scr.integrations.assistant_mobile.auth import BearerIdentityVerifier
+from scr.integrations.assistant_mobile.composition import (
+    BearerTokenIdentity,
+    FrappeEnrollmentReader,
+    LifecycleJobAcceptor,
+    MobileQuestionSources,
+    RequestSelectionResolver,
+    build_assistant_mobile_service,
+    install_assistant_mobile_routes,
+)
+from scr.integrations.assistant_mobile.service import (
+    AssistantMobileService,
+    EnrollmentReader,
+    JobAcceptor,
+    MobileRefusal,
+    MobileUnavailable,
+    SelectionResolver,
+    SourceFactory,
+    TokenIdentity,
+    TurnCitationReader,
+)
+from scr.integrations.frappe_rest.errors import FrappeAuthError, FrappeUnavailable
+from scr.integrations.raven_job_service import RavenJobQueueFull, RavenJobServiceError
+from scr.integrations.raven_native_source import RavenNativeSourceDenied
+from scr.stores.library.contracts import canonical_lms_course_ref
+from scr.stores.library.lms_import import lms_node_alias
+
+
+# -- the port adapters -----------------------------------------------------------
+
+
+def test_enrolment_is_one_live_service_read_and_an_error_is_503() -> None:
+    calls = []
+
+    class Client:
+        def list_enrollments(self, user, *, course=None, limit=500):
+            calls.append((user, course, limit))
+            return [{"course": course}] if course == "eye-anatomy" else []
+
+    reader = FrappeEnrollmentReader(Client())
+    assert reader.is_enrolled(owner_user_id="s", course="eye-anatomy") is True
+    assert reader.is_enrolled(owner_user_id="s", course="other") is False
+    assert calls == [("s", "eye-anatomy", 1), ("s", "other", 1)]
+
+    class Down:
+        def list_enrollments(self, *args, **kwargs):
+            raise FrappeUnavailable("down")
+
+    with pytest.raises(MobileUnavailable):
+        FrappeEnrollmentReader(Down()).is_enrolled(owner_user_id="s", course="eye-anatomy")
+
+
+def test_a_whole_course_and_a_lesson_resolve_through_the_existing_validators(monkeypatch) -> None:
+    seen = []
+
+    async def saved(request, *, owner_user_id, course_keys):
+        seen.append(("course", owner_user_id, course_keys))
+        return "whole-course"
+
+    async def native(request, *, owner_user_id, course_ref, lesson_refs):
+        seen.append(("lesson", owner_user_id, course_ref, lesson_refs))
+        return "lesson"
+
+    monkeypatch.setattr(composition, "resolve_saved_course_selection", saved)
+    monkeypatch.setattr(composition, "resolve_native_library_selection", native)
+    resolver = RequestSelectionResolver(object())
+    assert anyio.run(lambda: resolver.resolve(owner_user_id="s", course="eye-anatomy", lesson=None)) == "whole-course"
+    assert anyio.run(lambda: resolver.resolve(owner_user_id="s", course="eye-anatomy", lesson="cornea")) == "lesson"
+    ref = canonical_lms_course_ref("eye-anatomy")
+    assert seen == [("course", "s", (ref,)), ("lesson", "s", ref, (lms_node_alias("lesson", "cornea"),))]
+
+
+@pytest.mark.parametrize(("status", "expected"), [(403, 403), (404, 417), (422, 417), (409, 417)])
+def test_a_library_refusal_maps_onto_the_contract(monkeypatch, status, expected) -> None:
+    async def refuse(request, **kwargs):
+        raise HTTPException(status_code=status, detail="x")
+
+    monkeypatch.setattr(composition, "resolve_native_library_selection", refuse)
+    with pytest.raises(MobileRefusal) as refused:
+        anyio.run(lambda: RequestSelectionResolver(object()).resolve(owner_user_id="s", course="c", lesson="l"))
+    assert refused.value.status_code == expected
+
+
+def test_a_library_outage_is_503(monkeypatch) -> None:
+    async def down(request, **kwargs):
+        raise HTTPException(status_code=503, detail="library_identity_unavailable")
+
+    monkeypatch.setattr(composition, "resolve_saved_course_selection", down)
+    with pytest.raises(MobileUnavailable):
+        anyio.run(lambda: RequestSelectionResolver(object()).resolve(owner_user_id="s", course="c", lesson=None))
+
+
+def test_the_acceptor_uses_the_native_acceptance_use_case() -> None:
+    job_id = uuid4()
+
+    class JobService:
+        def __init__(self, error=None):
+            self.error, self.calls = error, []
+
+        async def accept_verified_raven_source(self, source, **kwargs):
+            self.calls.append((source, kwargs))
+            if self.error is not None:
+                raise self.error
+            return SimpleNamespace(job_id=job_id)
+
+    service = JobService()
+    assert anyio.run(lambda: LifecycleJobAcceptor(service).accept("source", library_selection="sel")) == job_id
+    assert service.calls == [("source", {"library_selection": "sel"})]
+    with pytest.raises(MobileUnavailable):
+        anyio.run(lambda: LifecycleJobAcceptor(JobService(RavenJobQueueFull("full"))).accept("s", library_selection="x"))
+    with pytest.raises(MobileRefusal):
+        anyio.run(lambda: LifecycleJobAcceptor(JobService(RavenJobServiceError("conflict"))).accept("s", library_selection="x"))
+
+
+def test_the_service_is_built_only_in_rest_mode_with_the_runtime(monkeypatch) -> None:
+    app = FastAPI()
+    legacy = SimpleNamespace(mode="legacy_bridge")
+    monkeypatch.setattr(composition, "raven_integration_for", lambda _app: legacy)
+    assert build_assistant_mobile_service(app) is None
+    rest = SimpleNamespace(mode="rest", rest_client=lambda: SimpleNamespace())
+    monkeypatch.setattr(composition, "raven_integration_for", lambda _app: rest)
+    assert build_assistant_mobile_service(app) is None, "no chat runtime yet"
+    app.state.raven_chat_settings = SimpleNamespace(site="college.test")
+    app.state.raven_chat_session_factory = lambda: None
+    app.state.raven_job_service = object()
+    assert build_assistant_mobile_service(app) is None, "no library runtime"
+    app.state.rag_library_runtime = object()
+    service = build_assistant_mobile_service(app)
+    assert isinstance(service, AssistantMobileService) and service.site == "college.test"
+
+
+def test_the_built_service_runs_over_one_adapter_per_port(monkeypatch) -> None:
+    app = FastAPI()
+    rest = SimpleNamespace(mode="rest", rest_client=lambda: SimpleNamespace())
+    monkeypatch.setattr(composition, "raven_integration_for", lambda _app: rest)
+    app.state.raven_chat_settings = SimpleNamespace(site="college.test")
+    app.state.raven_chat_session_factory = lambda: None
+    app.state.raven_job_service = object()
+    app.state.rag_library_runtime = object()
+    service = build_assistant_mobile_service(app)
+    assert isinstance(service.verifier, TokenIdentity) and isinstance(service.enrollments, EnrollmentReader)
+    assert isinstance(service.acceptor, JobAcceptor) and isinstance(service.source_factory, SourceFactory)
+    assert isinstance(service.citation_reader, TurnCitationReader)
+    assert isinstance(service.selections(object()), SelectionResolver)
+
+
+def test_the_token_adapter_turns_a_refusal_into_401_and_an_outage_into_503() -> None:
+    for error, expected in ((FrappeAuthError("no", status=401), MobileRefusal), (FrappeUnavailable("down"), MobileUnavailable)):
+        def refuse(self, token, error=error):
+            raise error
+        identity = BearerTokenIdentity(BearerIdentityVerifier(type("R", (), {"get_logged_user": refuse})(), cache_seconds=0))
+        with pytest.raises(expected):
+            identity.verify("token")
+
+
+def test_a_refused_source_is_a_417() -> None:
+    def refuse(**_kwargs):
+        raise RavenNativeSourceDenied("invalid native message content")
+
+    with pytest.raises(MobileRefusal) as refused:
+        MobileQuestionSources(refuse)(owner_user_id="s")
+    assert refused.value.status_code == 417
+
+
+def test_the_routes_are_mounted_by_the_composition_root() -> None:
+    app = FastAPI()
+    install_assistant_mobile_routes(app)
+    # Against ``app.openapi()``, never an ``app.routes`` walk (CLAUDE.md §10).
+    assert set(app.openapi()["paths"]) == {"/v1/assistant/ask", "/v1/assistant/turns", "/v1/assistant/turns/{request_id}"}

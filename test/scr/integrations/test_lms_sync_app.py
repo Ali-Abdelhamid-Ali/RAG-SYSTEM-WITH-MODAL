@@ -116,7 +116,7 @@ def test_the_run_mode_starts_the_ordinary_worker_with_the_lms_factory(monkeypatc
 
     app_module.main([])
 
-    assert calls == [{"lms_sync_factory": app_module.build_lms_sync}]
+    assert calls == [{"lms_sync_factory": app_module.build_worker_lms_sync}]
     with pytest.raises(SystemExit):
         app_module.main(["--provision-qdrant"])
 
@@ -125,9 +125,10 @@ def test_the_run_mode_starts_the_ordinary_worker_with_the_lms_factory(monkeypatc
 def test_an_enabled_sync_without_a_well_formed_principal_refuses_to_start(principal) -> None:
     """2026-10-13: production turns the sync on by default, so a missing
     principal must stop the worker loudly, before any reader is built, and
-    never echo the value it was given."""
+    never echo the value it was given.  review-fix-a: the principal signs the
+    bridge's reads, so the check is the ``legacy_bridge`` mode's only."""
 
-    environ = {"RAVEN_LMS_SYNC_ENABLED": "true"}
+    environ = {"RAVEN_LMS_SYNC_ENABLED": "true", "RAVEN_INTEGRATION_MODE": "legacy_bridge"}
     if principal is not None:
         environ["RAVEN_LMS_SYNC_PRINCIPAL"] = principal
     built: list[object] = []
@@ -143,6 +144,7 @@ def test_an_enabled_sync_without_a_well_formed_principal_refuses_to_start(princi
 
 def test_the_worker_reads_the_principal_from_the_process_environment(monkeypatch) -> None:
     monkeypatch.setenv("RAVEN_LMS_SYNC_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_INTEGRATION_MODE", "legacy_bridge")
     monkeypatch.delenv("RAVEN_LMS_SYNC_PRINCIPAL", raising=False)
     with pytest.raises(RuntimeError, match="RAVEN_LMS_SYNC_PRINCIPAL"):
         app_module.build_lms_sync(session_factory=lambda: None, originals=SimpleNamespace(), reader_factory=_Reader)
@@ -161,3 +163,83 @@ def test_the_sync_does_not_read_the_manual_upload_switch() -> None:
             reader_factory=_Reader,
         )
         assert result is not None and isinstance(result[0], LmsSyncService)
+
+
+# --- review-fix-a (2026-11-01): the reader by RAVEN_INTEGRATION_MODE ----------
+
+
+class _Integration:
+    def __init__(self, mode: str, *, poller: object | None = None) -> None:
+        self.mode = mode
+        self.built: list[str] = []
+        self._poller = poller
+        from scr.integrations.frappe_rest.settings import LmsChangePollSettings
+
+        self.lms_change_settings = LmsChangePollSettings()
+
+    def lms_content_reader(self) -> _Reader:
+        self.built.append("reader")
+        return _Reader()
+
+    def lms_change_poller(self, *, cursor_store, sink):
+        self.built.append("poller")
+        return self._poller
+
+
+def test_the_rest_mode_needs_no_principal_and_takes_the_integration_reader() -> None:
+    integration = _Integration("rest")
+    result = app_module.build_lms_sync(
+        session_factory=lambda: None, originals=SimpleNamespace(),
+        environ={"RAVEN_LMS_SYNC_ENABLED": "true"}, integration=integration,  # type: ignore[arg-type]
+    )
+    assert result is not None and integration.built == ["reader"]
+    assert result[0]._transient == (LmsReaderUnavailable,)
+
+
+def test_the_rest_mode_is_the_default_and_an_injected_reader_needs_no_principal() -> None:
+    result = app_module.build_lms_sync(
+        session_factory=lambda: None, originals=SimpleNamespace(), environ={"RAVEN_LMS_SYNC_ENABLED": "true"},
+        reader_factory=_Reader,
+    )
+    assert result is not None
+
+
+def test_the_legacy_mode_still_checks_the_principal_before_the_reader() -> None:
+    integration = _Integration("legacy_bridge")
+    with pytest.raises(RuntimeError, match="RAVEN_LMS_SYNC_PRINCIPAL"):
+        app_module.build_lms_sync(
+            session_factory=lambda: None, originals=SimpleNamespace(),
+            environ={"RAVEN_LMS_SYNC_ENABLED": "true"}, integration=integration,  # type: ignore[arg-type]
+        )
+    assert integration.built == []
+
+
+def test_the_worker_factory_starts_the_change_poller_only_when_the_integration_has_one() -> None:
+    class _Poller:
+        released = False
+
+        def poll_once(self):  # pragma: no cover - the runner is not started here
+            raise AssertionError
+
+        def release(self) -> None:
+            self.released = True
+
+    poller = _Poller()
+    integration = _Integration("rest", poller=poller)
+    before = len(app_module._CHANGE_POLL_RUNNERS)
+    result = app_module.build_worker_lms_sync(
+        session_factory=lambda: None, originals=SimpleNamespace(),
+        environ={"RAVEN_LMS_SYNC_ENABLED": "true"}, integration=integration, start=False,  # type: ignore[arg-type]
+    )
+    assert result is not None and integration.built == ["reader", "poller"]
+    runner = app_module._CHANGE_POLL_RUNNERS.pop()
+    assert len(app_module._CHANGE_POLL_RUNNERS) == before
+    runner.stop(timeout=0)
+    assert poller.released
+
+    off = _Integration("legacy_bridge")
+    assert app_module.build_worker_lms_sync(
+        session_factory=lambda: None, originals=SimpleNamespace(),
+        environ={"RAVEN_LMS_SYNC_ENABLED": "false"}, integration=off,  # type: ignore[arg-type]
+    ) is None
+    assert off.built == []

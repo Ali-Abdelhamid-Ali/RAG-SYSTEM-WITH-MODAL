@@ -754,6 +754,10 @@ def test_the_default_on_sync_without_a_principal_refuses_to_start_the_worker() -
 
     values = {name: value for name, value in _example_values().items() if not name.startswith("RAG_LMS_SYNC_")}
     rendered = {name: _render(value, values) for name, value in _environment("library-worker").items()}
+    # review-fix-a: the principal signs the deleted bridge's reads, so only the
+    # ``legacy_bridge`` mode requires it; ``rest`` (the default) reads LMS over
+    # Frappe REST with the service account.
+    rendered["RAVEN_INTEGRATION_MODE"] = "legacy_bridge"
     built: list[object] = []
     with pytest.raises(RuntimeError, match="RAVEN_LMS_SYNC_PRINCIPAL"):
         build_lms_sync(

@@ -36,6 +36,7 @@ import anyio
 import httpx
 
 from scr.integrations.raven_job_contract import (
+    DeliveryPort,
     RavenBridgeDeliveryClient,
     RavenDeliveryCallback,
     RavenDeliveryError,
@@ -3175,7 +3176,7 @@ class RavenJobDispatcher:
         *,
         session_factory: Any,
         chat_service: Any,
-        delivery_client: RavenBridgeDeliveryClient,
+        delivery_client: DeliveryPort,
         settings: RavenJobRuntimeSettings,
         repository_factory: Callable[[Any], Any] | None = None,
         native_worker_store_factory: Callable[[], Any] | None = None,
@@ -3919,7 +3920,7 @@ def create_native_raven_dispatcher(
     *,
     session_factory: Any,
     chat_service: Any,
-    delivery_client: RavenBridgeDeliveryClient,
+    delivery_client: DeliveryPort,
     settings: RavenJobRuntimeSettings,
     history_provider: Any,
     stream_publisher: RavenStreamPublisher | None = None,
@@ -4692,7 +4693,7 @@ async def run_native_dispatcher_from_environment(
         )
     leases = RedisLeaseManager(chat_settings.redis_url)
     llm = _worker_model_client(chat_settings, service_auth_settings, trace_sink)
-    delivery: RavenBridgeDeliveryClient | None = None
+    delivery: DeliveryPort | None = None
     stream_store = None
     ports = None
     library_search_pipeline = None

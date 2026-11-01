@@ -36,6 +36,8 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/gpu_modal/gateway/": "gateway_http",
     "scr/gpu_modal/shared/": "model_runtime_support",
     "scr/integrations/chat_": "canonical_chat_api",
+    # review-fix-a: the chat routes' bearer-mode wiring.
+    "scr/integrations/chat_bearer_composition.py": "application_lifecycle",
     "scr/integrations/browser_auth/": "raven_browser_auth",
     "scr/stores/browser_sessions/": "raven_browser_auth",
     "scr/integrations/api_contracts.py": "api_contract",
@@ -57,6 +59,9 @@ CLASSIFICATION_BY_PREFIX = {
     # WS1 (2026-10-29): the direct Frappe/Raven REST client and the adapters
     # that replace the deleted bridge's reader, identity and delivery calls.
     "scr/integrations/frappe_rest/": "frappe_rest_client",
+    # review-fix-a: the LMS reader over REST and the change poller that
+    # replaces the bridge's LMS change notice.
+    "scr/integrations/frappe_rest/lms_": "frappe_rest_lms",
     # ... and its composition module, which picks them by RAVEN_INTEGRATION_MODE.
     "scr/integrations/frappe_rest/composition.py": "application_lifecycle",
     # WS2 (2026-10-29): the Raven inbox wiring and its process entry point.
@@ -105,6 +110,8 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/DB/models/student_feedback_event.py": "chat_activity_runtime",
     "scr/shared/__init__.py": "package_marker",
     "scr/shared/answer_style.py": "answer_presentation_policy",
+    # review-fix-a: the one ``Authorization: Bearer`` shape parser.
+    "scr/shared/bearer_token.py": "bearer_token_header",
     "scr/shared/env_flags.py": "environment_settings",
     "scr/shared/lms_access.py": "lms_access_contract",
     "scr/shared/local_gpu_gate.py": "local_gpu_readiness_gate",
@@ -2500,12 +2507,23 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # the app with ``scr.main.create_app``, so it sits beside ``scr/main.py``
     # rather than in ``scr/integrations`` (a package cycle with ``scr.main``).
     "scr/raven_inbox.py": COMPOSITION_ROOT_MODULE,
-    # WS3 (2026-10-29): the mobile assistant API.  It joins the Frappe REST
-    # adapters (``raven``), the library selection validators (``library``),
-    # the acceptance use case and job ledger (``answering``) and the citation
-    # read over ``retrieval_results`` and the library tables, so it is wiring,
-    # like ``inbox_runtime.py``; only the composition root imports it.
+    # WS3 (2026-10-29): the mobile assistant API.  review-fix-a (2026-11-01)
+    # split it: the logic, ledger, contract, settings and HTTP handlers are
+    # ``answering`` (below), the bearer check is ``raven``, and only these
+    # stay here -- the port adapters and the service/route wiring
+    # (``composition.py``: Frappe REST ``raven`` + library validators
+    # ``library`` + acceptance ``answering``), the dispatcher's mobile
+    # history/delivery router (``channel.py``: the ``raven`` source adapter
+    # over the ``answering`` job ledger) and the turn's displayed citations
+    # (``citations.py``: ``retrieval_results`` + the library tables, the
+    # ``raven_job_trace_loader.py`` shape).  The package root and any file
+    # not listed below default here.
     "scr/integrations/assistant_mobile/": COMPOSITION_ROOT_MODULE,
+    # review-fix-a (2026-11-01): ``CHAT_API_AUTH_MODE=frappe_bearer``.  It
+    # implements ``chat_access.ChatBearerAuthenticator`` (``conversation``)
+    # from the mobile token check (``raven``) and the ``rag_chat_jobs``
+    # channels (``answering``): wiring by construction.
+    "scr/integrations/chat_bearer_composition.py": COMPOSITION_ROOT_MODULE,
     # `composition_root` is reserved strictly for `scr/main.py` and the
     # run-mode entry points above. `scr/stores/library/evaluation_entrypoint.py`
     # reads like wiring -- its docstring is "Explicit, isolated construction
@@ -2624,6 +2642,11 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # WS2: the Raven inbox cursor (model + leased store); raven and platform only.
     "scr/DB/models/raven_inbox_cursor.py": "raven",
     "scr/DB/crud/raven_inbox_cursor.py": "raven",
+    # review-fix-a (2026-11-01): the mobile API's token check -- Frappe's
+    # ``get_logged_user`` through the REST client, with its cache.  Imports
+    # only ``raven`` and platform; ``chat_access`` (bearer mode) and the
+    # mobile service reach it only through their own ports.
+    "scr/integrations/assistant_mobile/auth.py": "raven",
     # M13: pure DTOs of the bridge's LMS reads; imports nothing first-party.
     "scr/integrations/lms_contract.py": "raven",
     # M13: the signed LMS bridge client; imports only raven and platform.
@@ -2726,6 +2749,18 @@ MODULE_BY_PREFIX: dict[str, str] = {
 
     # --- answering: acceptance, dispatch, generation, contract, stream --
     "scr/integrations/chat_graph.py": "answering",
+    # review-fix-a (2026-11-01): the mobile assistant's use case and what it
+    # owns -- the ``eye_college`` contract, its settings, the turn ledger
+    # (``rag_mobile_assistant_turns`` + the job row, both ``answering``), the
+    # three HTTP handlers and ``MobileStoredDelivery`` (the mobile
+    # ``DeliveryPort``).  Every other slice is reached through the service's
+    # own ports, wired by ``assistant_mobile/composition.py``.
+    "scr/integrations/assistant_mobile/contract.py": "answering",
+    "scr/integrations/assistant_mobile/settings.py": "answering",
+    "scr/integrations/assistant_mobile/store.py": "answering",
+    "scr/integrations/assistant_mobile/service.py": "answering",
+    "scr/integrations/assistant_mobile/routes.py": "answering",
+    "scr/integrations/assistant_mobile/delivery.py": "answering",
     "scr/integrations/raven_job_contract.py": "answering",
     "scr/integrations/raven_job_service.py": "answering",
     # First-question fixes (2026-10-11): the ledger-free gateway readiness

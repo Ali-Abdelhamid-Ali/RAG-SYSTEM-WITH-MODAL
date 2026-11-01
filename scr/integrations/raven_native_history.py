@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal, Protocol
+from typing import Literal, Protocol, runtime_checkable
 
 from scr.stores.access import StudentAccessContext
 
@@ -33,6 +33,7 @@ class NativeHistoryPage:
     has_more: bool
 
 
+@runtime_checkable
 class NativeRavenHistoryProvider(Protocol):
     """A server-side Raven reader that never derives rows from projection IDs.
 

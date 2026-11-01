@@ -450,6 +450,15 @@ class _RoutePolicy:
     maximum_bytes: int = MAX_SIGNED_BODY_BYTES
 
 
+#: review-fix-a: ``app.state`` flag set by ``create_app`` when
+#: ``CHAT_API_AUTH_MODE=frappe_bearer``.  Then ``/v1/chats*`` is the student's
+#: own bearer token's (``chat_access.ChatBearerGateMiddleware``) and this gate
+#: does not intercept it.  The S2S chat policy below is the default
+#: (``service_signature``) and only a ``RAVEN_INTEGRATION_MODE=legacy_bridge``
+#: deployment has a signer for it.
+CHAT_BEARER_AUTH_STATE = "chat_api_bearer_auth"
+
+
 # The bridge's LMS change notice (``scr/integrations/lms_sync_api.py``).  Kept
 # here, beside the route table that enforces it, so the handler imports the
 # route table's facts rather than the other way round.
@@ -514,6 +523,13 @@ def _route_policy(scope) -> _RoutePolicy | None:
         )
     if path.startswith("/v1/admin/"):
         return _RoutePolicy(ServicePurpose.ADMIN, False)
+    # review-fix-a: in ``CHAT_API_AUTH_MODE=frappe_bearer`` the chat routes
+    # have one other authority, the student's bearer token, checked by its
+    # own gate before any body byte; this gate then leaves them alone.
+    if (path == "/v1/chats" or path.startswith("/v1/chats/")) and getattr(
+        getattr(scope.get("app"), "state", None), CHAT_BEARER_AUTH_STATE, False
+    ) is True:
+        return None
     # Unconditional, like every family above.  The canonical chat routers have
     # exactly one authority, the signed bridge, so a request that presents no
     # credential is refused here instead of having its body decoded first.

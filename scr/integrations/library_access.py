@@ -88,7 +88,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
 from time import monotonic
-from typing import Any, Literal
+from typing import Any, Literal, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
 import httpx
@@ -211,6 +211,41 @@ class LibraryIdentityEvidence:
     course_source_ids: frozenset[str]
     lms_course_ids: frozenset[str] = frozenset()
     has_student_record: bool | None = None
+
+
+@runtime_checkable
+class StudentIdentityPort(Protocol):
+    """The library's port onto a student's identity and courses (CLAUDE.md §11.2).
+
+    Owned here, by its consumer (``RavenLibraryIdentityResolver``), and
+    implemented by both adapter families the composition root chooses between
+    by ``RAVEN_INTEGRATION_MODE``:
+
+    * ``legacy_bridge`` -- ``RavenLibraryIdentityClient`` (this module): one
+      signed ``POST`` to the deleted bridge's ``library_identity`` method;
+    * ``rest`` -- ``RestLibraryIdentityClient``
+      (``scr/integrations/frappe_rest/composition.py``): ``User``, ``LMS
+      Enrollment`` and Education ``Student`` over Frappe REST.
+
+    Every method fails closed with ``LibraryIdentityDenied`` (an authorization
+    answer) or ``LibraryIdentityUnavailable`` (an outage or an invalid
+    answer); neither is ever cached.  ``fetch`` may serve a short positive
+    cache, ``fetch_fresh`` and ``authorize_lms_lessons`` always read live.
+    """
+
+    def fetch(self, owner_user_id: str) -> LibraryIdentityEvidence:
+        """The student's evidence, possibly from a short positive cache."""
+        ...
+
+    def fetch_fresh(self, owner_user_id: str) -> LibraryIdentityEvidence:
+        """The student's evidence, read live."""
+        ...
+
+    def authorize_lms_lessons(self, *, owner_user_id: str, course: str, lessons: tuple[str, ...]) -> frozenset[str]:
+        """Live: the subset of ``lessons`` of a published ``course`` the student may read."""
+        ...
+
+    def close(self) -> None: ...
 
 
 def library_student_record_required_from_environment() -> bool:
@@ -437,9 +472,11 @@ class RavenLibraryIdentityResolver:
         self,
         session_factory: Callable[[], Any],
         *,
-        identity_client: Any | None = None,
+        identity_client: StudentIdentityPort | None = None,
         require_student_record: bool | None = None,
     ) -> None:
+        if identity_client is not None and not isinstance(identity_client, StudentIdentityPort):
+            raise TypeError("identity_client must implement StudentIdentityPort")
         self._session_factory = session_factory
         self._require_student_record = (
             library_student_record_required_from_environment()
@@ -448,7 +485,7 @@ class RavenLibraryIdentityResolver:
         # Composed eagerly from the environment when no client is injected, so
         # a misconfigured deployment fails while it is starting rather than on
         # a student's first request.
-        self._identity_client = (
+        self._identity_client: StudentIdentityPort = (
             identity_client
             if identity_client is not None
             else RavenLibraryIdentityClient(RavenLibraryIdentitySettings.from_environment())
@@ -458,18 +495,14 @@ class RavenLibraryIdentityResolver:
         return self._resolve(owner_user_id=owner_user_id, fetch=self._identity_client.fetch)
 
     def resolve_fresh(self, *, owner_user_id: str) -> LibraryActor:
-        fetch = getattr(self._identity_client, "fetch_fresh", None)
-        if not callable(fetch):
-            raise LibraryIdentityUnavailable("fresh library identity is unavailable")
-        return self._resolve(owner_user_id=owner_user_id, fetch=fetch)
+        return self._resolve(owner_user_id=owner_user_id, fetch=self._identity_client.fetch_fresh)
 
     def authorize_lms_lessons(self, *, owner_user_id: str, course: str, lessons: tuple[str, ...]) -> frozenset[str]:
-        authorize = getattr(self._identity_client, "authorize_lms_lessons", None)
-        if not callable(authorize):
-            raise LibraryIdentityUnavailable("native LMS lesson authorization is unavailable")
-        return authorize(owner_user_id=_owner(owner_user_id), course=course, lessons=lessons)
+        return self._identity_client.authorize_lms_lessons(
+            owner_user_id=_owner(owner_user_id), course=course, lessons=lessons
+        )
 
-    def _resolve(self, *, owner_user_id: str, fetch) -> LibraryActor:
+    def _resolve(self, *, owner_user_id: str, fetch: Callable[[str], LibraryIdentityEvidence]) -> LibraryActor:
         owner = _owner(owner_user_id)
         evidence = fetch(owner)
         if not isinstance(evidence, LibraryIdentityEvidence):
@@ -978,7 +1011,7 @@ def require_library_deployment_environment(*, integration_mode: LibraryIntegrati
 def initialize_isolated_library_runtime(
     app: Any,
     *,
-    identity_client_factory: Callable[[], Any] | None = None,
+    identity_client_factory: Callable[[], StudentIdentityPort] | None = None,
     integration_mode: LibraryIntegrationMode = "legacy_bridge",
 ) -> IsolatedLibraryRuntime | None:
     """Install library ports only for an explicit isolated or signed production deployment.

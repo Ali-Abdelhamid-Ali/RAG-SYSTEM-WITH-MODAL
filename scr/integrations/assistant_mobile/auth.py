@@ -1,4 +1,4 @@
-"""Bearer-token identity for the mobile API (WS3, decision P7).
+"""Bearer-token identity for the mobile API and the chat routes (WS3, decision P7; ``raven``).
 
 The mobile app holds an OAuth access token issued by the university site to
 the ``eye_college_mobile`` client (Frappe OAuth2 + PKCE).  The only identity
@@ -21,6 +21,8 @@ from typing import Protocol
 from scr.integrations.frappe_rest.errors import FrappeAuthError, FrappeRestError, FrappeUnavailable
 from scr.integrations.frappe_rest.identity import TtlCache
 from scr.integrations.frappe_rest.parsing import FrappeValueError, required_name
+from scr.shared.bearer_token import MAX_BEARER_TOKEN_LENGTH, BearerTokenMalformed
+from scr.shared.bearer_token import bearer_token as _parse_bearer_token
 
 __all__ = [
     "BearerIdentityVerifier",
@@ -31,7 +33,7 @@ __all__ = [
     "bearer_token",
 ]
 
-MAX_TOKEN_LENGTH = 4_096
+MAX_TOKEN_LENGTH = MAX_BEARER_TOKEN_LENGTH
 _CACHE_ENTRIES = 4_096
 
 
@@ -48,20 +50,15 @@ class LoggedUserReader(Protocol):
 
 
 def bearer_token(authorization: str | None) -> str:
-    """The token of an ``Authorization: Bearer <token>`` header, or ``MobileAuthDenied``."""
+    """The token of an ``Authorization: Bearer <token>`` header, or ``MobileAuthDenied``.
 
-    if not isinstance(authorization, str):
-        raise MobileAuthDenied("no bearer token")
-    scheme, _, token = authorization.strip().partition(" ")
-    token = token.strip()
-    if (
-        scheme.lower() != "bearer"
-        or not token
-        or len(token) > MAX_TOKEN_LENGTH
-        or any(ord(character) < 33 or ord(character) > 126 for character in token)
-    ):
-        raise MobileAuthDenied("malformed bearer token")
-    return token
+    The shape rule is the platform's one parser (``scr/shared/bearer_token.py``).
+    """
+
+    try:
+        return _parse_bearer_token(authorization)
+    except BearerTokenMalformed as error:
+        raise MobileAuthDenied(str(error)) from None
 
 
 class BearerIdentityVerifier:
