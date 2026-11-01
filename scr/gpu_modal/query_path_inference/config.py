@@ -208,7 +208,8 @@ class QueryPathSettings(BaseModel):
     )
     # 8 -> 32 by the owner on 2026-11-01, with the move to L40S (48 GB).
     embedding_batch_size: int = Field(32, ge=1, description="Texts per BGE encode invocation.")
-    rerank_batch_size: int = Field(16, ge=1, description="Query-document pairs per FlagReranker invocation.")
+    # 16 -> 32 by the owner on 2026-11-01 (L40S).
+    rerank_batch_size: int = Field(32, ge=1, description="Query-document pairs per FlagReranker invocation.")
     # The owner raised this to the model's own ceiling on 2026-11-01: at 1,024 a
     # long textbook chunk refused the whole rerank call (400) and the student's
     # question failed.  bge-reranker-v2-m3 accepts 8,192 tokens per pair;
