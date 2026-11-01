@@ -52,6 +52,13 @@ SEED_FILE = STATE_DIR / "seed-courses.json"
 ORIGINALS_DIR = STATE_DIR / "originals"
 PLACEHOLDER_KEYS_DIR = STATE_DIR / "frappe-rest-unused"
 PYTHON = ROOT / ".venv/bin/python"
+# LangSmith tracing (infrastructure/raven_isolated/LANGSMITH.md): the operator's
+# own mode-0600 file, shared with the isolated stack.  Optional; never printed.
+TRACE_FILE = ROOT / "infrastructure/raven_isolated/.langsmith.runtime.env"
+TRACE_KEY_FILE = ROOT / ".cache/langsmith/trace-pseudonym-key"
+TRACE_PREFIXES = ("RAG_TRACE_", "LANGSMITH_")
+# Auto-tracing would bypass the redaction boundary; the services refuse it.
+TRACE_FORBIDDEN = frozenset({"LANGSMITH_TRACING", "LANGSMITH_TRACING_V2"})
 
 API_HOST = "127.0.0.1"
 API_PORT = 18080
@@ -160,14 +167,33 @@ def app_environment(values: dict[str, str]) -> dict[str, str]:
     }
 
 
+def trace_environment() -> dict[str, str]:
+    """The tracing variables of ``TRACE_FILE``, with the key file at its host path; ``{}`` without it."""
+
+    if not TRACE_FILE.is_file():
+        return {}
+    values: dict[str, str] = {}
+    for line in TRACE_FILE.read_text(encoding="utf-8").splitlines():
+        name, sep, value = line.strip().partition("=")
+        if sep and name.startswith(TRACE_PREFIXES) and name not in TRACE_FORBIDDEN:
+            values[name] = value.strip()
+    if values.get("RAG_TRACE_EXPORT_ENABLED", "").lower() == "true":
+        values["RAG_TRACE_PSEUDONYM_KEY_FILE"] = str(TRACE_KEY_FILE)
+    return values
+
+
 def _compose(*args: str, values: dict[str, str]) -> int:
     env = {**os.environ, **values}
     return subprocess.call(["docker", "compose", "-f", str(COMPOSE), *args], env=env, cwd=STACK)
 
 
 def _run_app(argv: list[str], **extra: str) -> int:
-    env = {key: value for key, value in os.environ.items() if not key.startswith(("RAVEN_", "FRAPPE_", "RAG_"))}
+    # Nothing inherited may configure the app or tracing: LangChain auto-tracing
+    # would bypass the redaction boundary; tracing comes from TRACE_FILE only.
+    inherited = ("RAVEN_", "FRAPPE_", "RAG_", "LANGSMITH_", "LANGCHAIN_")
+    env = {key: value for key, value in os.environ.items() if not key.startswith(inherited)}
     env.update(app_environment(read_secrets()))
+    env.update(trace_environment())
     env.update(extra)
     return subprocess.call([str(PYTHON), *argv], env=env, cwd=ROOT)
 
@@ -249,6 +275,14 @@ def cmd_worker(_: argparse.Namespace) -> int:
     return _run_app(["-m", "scr.integrations.lms_sync_app"])
 
 
+def cmd_trace_status(_: argparse.Namespace) -> int:
+    values = trace_environment()
+    enabled = values.get("RAG_TRACE_EXPORT_ENABLED", "").lower() == "true"
+    print(f"tracing: {'on' if enabled else 'off'}; project={values.get('LANGSMITH_PROJECT', '-')}; "
+          f"mode={values.get('RAG_TRACE_REDACTION_MODE', '-')}; key file present={TRACE_KEY_FILE.is_file()}")
+    return 0
+
+
 def cmd_token(args: argparse.Namespace) -> int:
     token = read_secrets()["LOCAL_DEV_TOKEN"]
     # ``--user``: the /v1/assistant/* bearer, ``<token>:<user>``.
@@ -261,7 +295,7 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     for name, handler in (
         ("init", cmd_init), ("up", cmd_up), ("migrate", cmd_migrate), ("seed", cmd_seed), ("api", cmd_api),
-        ("dispatcher", cmd_dispatcher), ("worker", cmd_worker),
+        ("dispatcher", cmd_dispatcher), ("worker", cmd_worker), ("trace-status", cmd_trace_status),
     ):
         commands.add_parser(name).set_defaults(handler=handler)
     bind = commands.add_parser("bind-lesson", help="place an indexed resource in a seeded lesson (no re-embedding)")
