@@ -18,19 +18,18 @@ def _accepted(**overrides: str) -> dict[str, str]:
         guard.TARGET_ENV: "http://127.0.0.1:8000",
         guard.ACKNOWLEDGE_ENV: guard.ACKNOWLEDGE_PHRASE,
         guard.RUN_TIME_ENV: "600",
-        guard.MAX_COST_ENV: "5",
         guard.API_KEY_ENV: KEY,
     }
     environ.update(overrides)
     return {name: value for name, value in environ.items() if value is not None}
 
 
-def test_a_complete_local_environment_is_accepted_and_prints_a_cost_estimate() -> None:
+def test_a_complete_local_environment_is_accepted_and_prints_a_gpu_time_estimate() -> None:
     result = guard.preflight(_accepted(), scenario="steady")
     assert result.ok, result.refusals
     assert result.estimate is not None
-    assert any("Estimated GPU cost" in line for line in result.report)
-    assert any("NOT a bill" in line for line in result.report)
+    assert any("Estimated GPU time" in line for line in result.report)
+    assert not any("$" in line for line in result.report)
     assert guard.NOT_EXECUTED_LABEL in result.report[0]
 
 
@@ -48,9 +47,6 @@ def test_a_complete_local_environment_is_accepted_and_prints_a_cost_estimate() -
         (guard.RUN_TIME_ENV, "", "is required"),
         (guard.RUN_TIME_ENV, "0", "must be positive"),
         (guard.RUN_TIME_ENV, "ten minutes", "whole number"),
-        (guard.MAX_COST_ENV, "", "is required"),
-        (guard.MAX_COST_ENV, "-1", "positive"),
-        (guard.MAX_COST_ENV, "nan", "positive finite"),
         (guard.API_KEY_ENV, "", "is required"),
     ],
 )
@@ -105,23 +101,20 @@ def test_every_refusal_is_reported_not_only_the_first() -> None:
     assert len(result.refusals) >= 4
 
 
-def test_an_estimate_above_the_declared_ceiling_refuses() -> None:
-    estimate = guard.estimate_cost(3600)
-    below = f"{estimate.usd_high / 2:.4f}"
-    result = guard.preflight(_accepted(**{guard.RUN_TIME_ENV: "3600", guard.MAX_COST_ENV: below}), scenario="steady")
-    assert any("exceeds" in refusal for refusal in result.refusals)
+def test_there_is_no_money_cap() -> None:
+    assert not hasattr(guard, "MAX_COST_ENV")
+    result = guard.preflight(_accepted(**{guard.RUN_TIME_ENV: "86400"}), scenario="steady")
+    assert result.ok, result.refusals
 
 
-def test_the_cost_estimate_is_wall_clock_gpu_time_at_the_published_rate() -> None:
-    estimate = guard.estimate_cost(600)
+def test_the_gpu_time_estimate_is_wall_clock_based() -> None:
+    estimate = guard.estimate_gpu_time(600)
     assert estimate.gpu_seconds_low == 600 + guard.DEFAULT_SCALEDOWN_WINDOW_SECONDS
     assert estimate.gpu_seconds_high == estimate.gpu_seconds_low + max(guard.COLD_START_OBSERVATIONS_SECONDS)
-    assert estimate.usd_low == pytest.approx(1200 * 0.000222)
-    two = guard.estimate_cost(600, containers=2)
-    assert two.usd_high == pytest.approx(2 * estimate.usd_high)
-    assert any("CPU" in item for item in estimate.exclusions)
+    two = guard.estimate_gpu_time(600, containers=2)
+    assert two.gpu_seconds_high == pytest.approx(2 * estimate.gpu_seconds_high)
     with pytest.raises(ValueError):
-        guard.estimate_cost(0)
+        guard.estimate_gpu_time(0)
 
 
 def test_the_api_key_value_never_appears_in_the_report() -> None:

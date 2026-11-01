@@ -24,7 +24,7 @@ and is unrelated to these scripts.
 | `locust_ingestion_burst.py` | Bulk ingestion during live chat; checks chat inter-token latency. |
 | `locust_gpu_kill.py` | The GPU pool stopped mid-test **by the operator**, then restored. |
 | `rag_locust_common.py` | The one Locust user, the load shape and the safeguard wiring. Imports Locust. |
-| `rag_loadtest_guard.py` | Pure safeguards and the cost estimate. No Locust, no network. |
+| `rag_loadtest_guard.py` | Pure safeguards and the GPU-time estimate. No Locust, no network. |
 | `rag_loadtest_plan.py` | Pure go/no-go decision combining scenario and safeguards. |
 | `rag_workload.py` | Pure request synthesis, scenario parameters, response classification. |
 
@@ -51,7 +51,7 @@ further natural barrier, not a substitute for the ones below.
 ## Safeguards — all enforced before Locust spawns a user
 
 When Locust imports a scenario file, `install()` evaluates every safeguard,
-prints the report (including the cost estimate) and exits with status 2 on any
+prints the report (including the GPU-time estimate) and exits with status 2 on any
 refusal. Nothing is sent.
 
 | # | Safeguard | Variable |
@@ -59,37 +59,29 @@ refusal. Nothing is sent.
 | 1 | **Explicit target.** No default anywhere; the Locust user class has no `host`. | `RAG_LOADTEST_TARGET` (base URL, no path, no credentials) |
 | 2 | **Modal-looking targets refused** — any host label containing `modal` — unless a *second* confirmation repeats the exact host name. A boolean would be too easy to leave set. | `RAG_LOADTEST_CONFIRM_MODAL_HOST=<that host>` |
 | 3 | **Separate acknowledgement**, an exact phrase. Required for *every* target, including localhost: the target check cannot see through a gateway to the paid GPU behind it. | `RAG_LOADTEST_ACKNOWLEDGE=I-HAVE-AN-APPROVED-PAID-ALLOCATION` |
-| 4 | **Bounded duration and a cost ceiling.** The run time must be declared, and must equal Locust's `--run-time`; the operator declares the most the run may spend, and the run is refused if the estimate's upper end exceeds it. | `RAG_LOADTEST_RUN_TIME_SECONDS`, `RAG_LOADTEST_MAX_COST_USD` |
-| 5 | **Estimated cost printed before starting** (below). | — |
+| 4 | **Bounded duration.** The run time must be declared, and must equal Locust's `--run-time`. There is no money cap (removed by the owner on 2026-11-01). | `RAG_LOADTEST_RUN_TIME_SECONDS` |
+| 5 | **Estimated GPU time printed before starting** (below). | — |
 | 6 | **University assets are never a target**, with no override (CLAUDE.md §1.2). | — |
 | 7 | **`--host` must equal the declared target** (checked at Locust's `init`, again at `test_start`), and the run must be **`--headless`**: the web UI could change the host after the check. | — |
 | 8 | **Every decision is a required parameter.** Think time, user counts and burst shape have no defaults; a missing one refuses the run and names itself. | see below |
 | 9 | The API key is required and **never printed**. | `RAG_LOADTEST_GATEWAY_API_KEY` |
 | 10 | **The scripts never stop, start or deploy anything.** The GPU-kill scenario tells the operator when to act. | — |
 
-### The cost estimate
+### The GPU-time estimate
 
-Modal bills container-seconds, not calls (CLAUDE.md §2.3), so the estimate is
-wall-clock based:
+The estimate is wall-clock based:
 
 ```
 GPU-seconds (low)  = (run time + scale-down window) x GPU containers
 GPU-seconds (high) = low + 160.791 s x GPU containers      (cold start, upper observation)
-USD                = GPU-seconds x $0.000222               (L4, GPU only)
 ```
 
 | Input | Value | Source |
 |---|---|---|
-| L4 price | $0.000222/s, GPU only, checked 2026-10-04 | `docs/implementation/unified-rag-plan.md:296` — **price-list arithmetic, not a bill** |
 | scale-down window | 600 s (override `RAG_LOADTEST_SCALEDOWN_WINDOW_SECONDS`) | `scr/gpu_modal/query_path_inference/config.py:115` |
 | GPU containers | 1 (override `RAG_LOADTEST_GPU_CONTAINERS`) | `max_containers=1` enforced, `deployment.py:92-93` |
 | cold start | 70.610 s and 160.791 s, **not measured for this purpose** | `docs/modal-warm-floor-tradeoff.md` §4 |
 
-**Not included:** Modal CPU and memory (the container's request is not
-configured, so unknown), any region multiplier, the warm floor's own continuous
-cost outside the run (about $0.80/hour while deployed), and the gateway,
-application, database and Redis infrastructure. The figure is a floor on what a
-run costs, not a forecast.
 
 ## Scenarios and their parameters
 

@@ -18,7 +18,6 @@ def _environment(tmp_path: Path, **overrides: str) -> dict[str, str]:
         guard.TARGET_ENV: "http://127.0.0.1:8000",
         guard.ACKNOWLEDGE_ENV: guard.ACKNOWLEDGE_PHRASE,
         guard.RUN_TIME_ENV: "600",
-        guard.MAX_COST_ENV: "5",
         guard.API_KEY_ENV: "k" * 40,
         planning.QUESTION_FILE_ENV: str(questions),
         "RAG_LOADTEST_THINK_TIME_SECONDS": "60",

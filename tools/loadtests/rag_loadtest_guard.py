@@ -20,9 +20,9 @@ So every run must, before Locust spawns a single user:
 3. carry a separate acknowledgement (``RAG_LOADTEST_ACKNOWLEDGE``) whose value
    is an exact phrase, because the target check cannot see through a gateway
    to the paid GPU behind it;
-4. declare a bounded duration and the most the operator accepts to spend; and
-5. print the estimated cost before starting, refusing when the estimate exceeds
-   the declared ceiling.
+4. declare a bounded duration; and
+5. print the estimated GPU time before starting (no money cap: the owner
+   removed every cost cap on 2026-11-01).
 
 This module is pure: it imports nothing from Locust, opens no socket, reads no
 file and mutates nothing.  ``test/tools/loadtests/test_rag_loadtest_guard.py``
@@ -33,7 +33,6 @@ presence only and are never rendered.
 from __future__ import annotations
 
 import ipaddress
-import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
@@ -45,15 +44,10 @@ ACKNOWLEDGE_ENV = "RAG_LOADTEST_ACKNOWLEDGE"
 ACKNOWLEDGE_PHRASE = "I-HAVE-AN-APPROVED-PAID-ALLOCATION"
 MODAL_CONFIRM_ENV = "RAG_LOADTEST_CONFIRM_MODAL_HOST"
 RUN_TIME_ENV = "RAG_LOADTEST_RUN_TIME_SECONDS"
-MAX_COST_ENV = "RAG_LOADTEST_MAX_COST_USD"
 GPU_CONTAINERS_ENV = "RAG_LOADTEST_GPU_CONTAINERS"
 SCALEDOWN_ENV = "RAG_LOADTEST_SCALEDOWN_WINDOW_SECONDS"
 API_KEY_ENV = "RAG_LOADTEST_GATEWAY_API_KEY"
 
-#: Published L4 rate, GPU only, checked 2026-10-04
-#: (docs/implementation/unified-rag-plan.md:296).  Price-list arithmetic,
-#: not a bill.
-L4_USD_PER_SECOND = 0.000222
 #: ``scaledown_window_seconds`` default: a container stays up this long after
 #: the last request (scr/gpu_modal/query_path_inference/config.py:115).
 DEFAULT_SCALEDOWN_WINDOW_SECONDS = 600
@@ -70,14 +64,6 @@ DEFAULT_GPU_CONTAINERS = 1
 #: University assets are read-only and are never contacted (CLAUDE.md 1.2).
 FORBIDDEN_HOSTS = frozenset({"72.60.94.29"})
 
-COST_EXCLUSIONS = (
-    "Modal CPU and memory (the container's requested CPU/RAM is not configured, so unknown)",
-    "any Modal region multiplier",
-    "the warm floor's own continuous cost outside this run (about $0.80/hour while deployed)",
-    "gateway, application, database and Redis infrastructure",
-)
-
-
 @dataclass(frozen=True)
 class Target:
     url: str
@@ -89,17 +75,14 @@ class Target:
 
 
 @dataclass(frozen=True)
-class CostEstimate:
-    """GPU-seconds a run keeps billed, and their price-list cost."""
+class GpuTimeEstimate:
+    """GPU-seconds a run keeps a container up."""
 
     run_time_seconds: int
     containers: int
     scaledown_window_seconds: int
     gpu_seconds_low: float
     gpu_seconds_high: float
-    usd_low: float
-    usd_high: float
-    exclusions: tuple[str, ...] = COST_EXCLUSIONS
 
 
 @dataclass(frozen=True)
@@ -108,7 +91,7 @@ class Preflight:
     report: tuple[str, ...]
     target: Target | None = None
     run_time_seconds: int | None = None
-    estimate: CostEstimate | None = field(default=None)
+    estimate: GpuTimeEstimate | None = field(default=None)
 
     @property
     def ok(self) -> bool:
@@ -176,59 +159,40 @@ def _positive_int(environ: Mapping[str, str], name: str) -> tuple[int | None, st
     return value, None
 
 
-def _positive_float(environ: Mapping[str, str], name: str) -> tuple[float | None, str | None]:
-    raw = environ.get(name)
-    if raw is None or not raw.strip():
-        return None, f"{name} is required"
-    try:
-        value = float(raw.strip())
-    except ValueError:
-        return None, f"{name} must be a number"
-    if not math.isfinite(value) or value <= 0:
-        return None, f"{name} must be a positive finite number"
-    return value, None
 
-
-def estimate_cost(
+def estimate_gpu_time(
     run_time_seconds: int,
     *,
     containers: int = DEFAULT_GPU_CONTAINERS,
     scaledown_window_seconds: int = DEFAULT_SCALEDOWN_WINDOW_SECONDS,
-) -> CostEstimate:
-    """GPU time a run keeps billed: the run, the scale-down tail, and a cold start.
+) -> GpuTimeEstimate:
+    """GPU time a run keeps a container up: the run, the scale-down tail, and a cold start.
 
-    Modal bills container seconds, not calls (CLAUDE.md 2.3), so the estimate
-    is wall-clock based and independent of how many requests succeed.  The low
-    end assumes a warm container; the high end adds the larger of the two
-    cold-start observations.  It covers GPU only, at a published price.
+    The estimate is wall-clock based and independent of how many requests
+    succeed.  The low end assumes a warm container; the high end adds the
+    larger of the two cold-start observations.
     """
 
     if run_time_seconds <= 0 or containers <= 0 or scaledown_window_seconds < 0:
         raise ValueError("run time and containers must be positive; scale-down window non-negative")
     low = float(run_time_seconds + scaledown_window_seconds) * containers
     high = low + max(COLD_START_OBSERVATIONS_SECONDS) * containers
-    return CostEstimate(
+    return GpuTimeEstimate(
         run_time_seconds=run_time_seconds,
         containers=containers,
         scaledown_window_seconds=scaledown_window_seconds,
         gpu_seconds_low=low,
         gpu_seconds_high=high,
-        usd_low=low * L4_USD_PER_SECOND,
-        usd_high=high * L4_USD_PER_SECOND,
     )
 
 
-def render_estimate(estimate: CostEstimate) -> tuple[str, ...]:
+def render_estimate(estimate: GpuTimeEstimate) -> tuple[str, ...]:
     return (
-        "Estimated GPU cost of this run (price-list arithmetic, NOT a bill, NOT a measurement):",
+        "Estimated GPU time of this run (arithmetic, NOT a measurement):",
         f"  GPU containers: {estimate.containers}; run {estimate.run_time_seconds} s"
         f" + scale-down tail {estimate.scaledown_window_seconds} s"
         f" (+ up to {max(COLD_START_OBSERVATIONS_SECONDS):.3f} s cold start, unmeasured)",
         f"  GPU-seconds: {estimate.gpu_seconds_low:,.0f} .. {estimate.gpu_seconds_high:,.0f}",
-        f"  At ${L4_USD_PER_SECOND}/s (L4, GPU only, checked 2026-10-04):"
-        f" ${estimate.usd_low:.2f} .. ${estimate.usd_high:.2f}",
-        "  Not included: " + "; ".join(estimate.exclusions),
-        "  Nothing in the stack caps this spend: Modal bills every GPU second.",
     )
 
 
@@ -263,10 +227,7 @@ def preflight(environ: Mapping[str, str], *, scenario: str, scenario_lines: tupl
 
     run_time, problem = _positive_int(environ, RUN_TIME_ENV)
     if problem:
-        refusals.append(problem + " (a bounded duration is what makes the cost estimate finite)")
-    max_cost, problem = _positive_float(environ, MAX_COST_ENV)
-    if problem:
-        refusals.append(problem + " (the most this run may spend, in USD, declared by the operator)")
+        refusals.append(problem + " (a bounded duration is what makes the GPU-time estimate finite)")
 
     containers = DEFAULT_GPU_CONTAINERS
     if environ.get(GPU_CONTAINERS_ENV, "").strip():
@@ -284,12 +245,8 @@ def preflight(environ: Mapping[str, str], *, scenario: str, scenario_lines: tupl
     report.extend(scenario_lines)
     estimate = None
     if run_time is not None and containers is not None and scaledown is not None:
-        estimate = estimate_cost(run_time, containers=containers, scaledown_window_seconds=scaledown)
+        estimate = estimate_gpu_time(run_time, containers=containers, scaledown_window_seconds=scaledown)
         report.extend(render_estimate(estimate))
-        if max_cost is not None and estimate.usd_high > max_cost:
-            refusals.append(
-                f"estimated upper cost ${estimate.usd_high:.2f} exceeds {MAX_COST_ENV}=${max_cost:.2f}"
-            )
     return Preflight(
         refusals=tuple(refusals),
         report=tuple(report),
@@ -317,7 +274,7 @@ def run_time_matches(declared_seconds: int, locust_run_time: object) -> str | No
 
     if not isinstance(locust_run_time, int) or locust_run_time != declared_seconds:
         return (
-            f"pass --run-time {declared_seconds}s (equal to {RUN_TIME_ENV}); the cost estimate assumes it "
+            f"pass --run-time {declared_seconds}s (equal to {RUN_TIME_ENV}); the GPU-time estimate assumes it "
             "and an unbounded run has no estimate"
         )
     return None

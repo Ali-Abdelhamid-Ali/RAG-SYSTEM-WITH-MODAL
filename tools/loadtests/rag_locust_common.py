@@ -7,7 +7,7 @@ Import-time gate
 ----------------
 Each ``locust_*.py`` scenario calls ``install(<scenario>)`` while Locust is
 still importing it.  ``install`` prints the pre-flight report -- including the
-estimated cost -- and raises ``SystemExit(2)`` on any refusal, so Locust exits
+estimated GPU time -- and raises ``SystemExit(2)`` on any refusal, so Locust exits
 before it creates a runner or spawns a user.  A second gate at Locust's
 ``init`` event checks what only Locust's parsed options know (``--host`` equal
 to the declared target, ``--headless``, ``--run-time`` equal to the declared
