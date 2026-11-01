@@ -5298,28 +5298,22 @@ def _wrapped(cause: BaseException, *, suppress: bool = False):
 @pytest.mark.parametrize(("status", "marked"), [(502, False), (503, False), (503, True), (504, False)])
 def test_a_gateway_502_503_504_from_the_real_embedding_client_is_a_cold_upstream(monkeypatch, status, marked) -> None:
     import scr.integrations.raven_job_service as jobs
-    from scr.model_cost_ledger import LEDGER_PATH_ENV
 
-    monkeypatch.delenv(LEDGER_PATH_ENV, raising=False)
     assert jobs._is_cold_model_upstream_failure(_wrapped(_hybrid_gateway_error(status, marked=marked))) is True
 
 
 @pytest.mark.parametrize("status", [400, 401, 429, 500])
 def test_other_gateway_statuses_keep_their_existing_path(monkeypatch, status) -> None:
     import scr.integrations.raven_job_service as jobs
-    from scr.model_cost_ledger import LEDGER_PATH_ENV
 
-    monkeypatch.delenv(LEDGER_PATH_ENV, raising=False)
     assert jobs._is_cold_model_upstream_failure(_wrapped(_hybrid_gateway_error(status))) is False
 
 
 def test_a_reranker_502_is_a_cold_upstream_even_behind_a_from_none_wrapper(monkeypatch) -> None:
     import httpx
     import scr.integrations.raven_job_service as jobs
-    from scr.model_cost_ledger import LEDGER_PATH_ENV
     from scr.stores.rerankers.providers.modal_bge_reranker import ModalBGEReranker
 
-    monkeypatch.delenv(LEDGER_PATH_ENV, raising=False)
     monkeypatch.setenv("MODEL_GATEWAY_URL", "http://gateway.internal:8000")
     monkeypatch.setenv("RAVEN_CHAT_SITE", "raven.localhost")
     signing = ServiceAuthSettings(
@@ -5446,8 +5440,6 @@ def _cold_upstream_world(
         generated.append(messages)
         return ModelAnswer(text="one answer")
 
-    from scr.model_cost_ledger import LEDGER_PATH_ENV
-    monkeypatch.delenv(LEDGER_PATH_ENV, raising=False)
     monkeypatch.setattr(jobs, "_generate_with_telemetry", generate)
     context = Context()
     handler = jobs.NativeRavenJobGenerationHandler(

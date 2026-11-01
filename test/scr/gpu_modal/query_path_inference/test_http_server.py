@@ -17,9 +17,7 @@ from fastapi.responses import StreamingResponse
 import uvicorn
 
 import scr.gpu_modal.query_path_inference.http_server as http_server
-from scr.model_cost_ledger import LEDGER_PATH_ENV
 from scr.gpu_modal.bge_m3_hybrid_inference.model_provenance import MODEL_REVISION
-from test.scr.test_model_cost_ledger import approved_test_envelope
 from scr.gpu_modal.query_path_inference.config import QueryPathSettings
 from scr.gpu_modal.query_path_inference.http_server import (
     DENSE_EMBEDDING_MODEL,
@@ -223,18 +221,6 @@ def test_module_entrypoint_constructs_the_complete_app_before_invoking_uvicorn(
 def test_embedding_endpoints_preserve_dense_and_hybrid_contracts_and_gate_hybrid(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The application-side hybrid client now reserves from the paid-call
-    # cost ledger before dispatching, and the guard fails closed. This
-    # offline parity check therefore supplies a throwaway allocation of its
-    # own; the request itself still goes to a MockTransport.
-    monkeypatch.setenv(
-        LEDGER_PATH_ENV,
-        str(approved_test_envelope(
-            tmp_path / "cost-ledger",
-            limits={"answer": 0, "auxiliary": 0, "embedding": 16, "rerank": 0},
-            rates={"answer": 1, "auxiliary": 1, "embedding": 1, "rerank": 1},
-        )),
-    )
     async def scenario() -> None:
         receipt = _parity_receipt()
         runtime = _Runtime(parity_receipt=receipt)
@@ -612,19 +598,6 @@ def test_real_raven_client_consumes_query_timeout_event_and_closes_cancelled_str
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The server timeout event reaches the production Raven SSE parser intact."""
-
-    # The production Raven streaming client now reserves from the paid-call
-    # cost ledger before the first byte leaves, and the guard fails closed.
-    # This offline parser check therefore supplies a throwaway allocation of
-    # its own, one unit per stream; the request still goes to a MockTransport.
-    monkeypatch.setenv(
-        LEDGER_PATH_ENV,
-        str(approved_test_envelope(
-            tmp_path / "cost-ledger",
-            limits={"answer": 8, "auxiliary": 0, "embedding": 0, "rerank": 0},
-            rates={"answer": 1, "auxiliary": 1, "embedding": 1, "rerank": 1},
-        )),
-    )
 
     def client_for(stream: httpx.AsyncByteStream) -> MedMoHttpChatClient:
         async def handler(_request: httpx.Request) -> httpx.Response:

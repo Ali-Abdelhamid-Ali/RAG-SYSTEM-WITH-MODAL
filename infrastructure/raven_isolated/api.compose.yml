@@ -147,30 +147,16 @@ services:
   raven-isolated-api:
     <<: *native-image
     environment: *native-runtime
-    # Serving cost ledger (scr/model_cost_ledger.py).  The optional env file
-    # holds only RAVEN_MODEL_COST_LEDGER_PATH, an absolute path under
-    # /run/raven-serving-ledger; the gitignored host directory holds the
-    # approved envelope and the state file the guard writes beside it.  The
-    # API and the dispatcher share that one state file, so they spend one cap.
-    # The ledger is opt-in (M4.12, the owner's decision of 2026-10-12): without
-    # the env file the variable is unset and every paid call runs unmetered,
-    # counted only (rag_paid_calls_total / the paid_call log event); the Modal
-    # workspace budget is then the only money guard.  With the env file the
-    # envelope is enforced and fails closed; there is no other way to switch it.
-    #
-    # LangSmith tracing (M8.1): the second optional, gitignored env file holds
+    # LangSmith tracing (M8.1): the optional, gitignored env file holds
     # only the RAG_TRACE_* / LANGSMITH_* names infrastructure/raven_isolated/
     # LANGSMITH.md lists.  The operator writes it; nothing here holds a value.
     # Without it tracing stays off (the code default).  The API process reads
     # none of these names today -- the dispatcher and the library worker do --
     # it is wired here so all three services share one file.
-    env_file: &serving-ledger-env
-      - path: .serving-ledger.runtime.env
-        required: false
+    env_file: &app-env-files
       - path: .langsmith.runtime.env
         required: false
-    volumes: &serving-ledger-volume
-      - ../../.cache/serving-ledger:/run/raven-serving-ledger
+    volumes:
       # WS4: the Frappe REST key files (paths in x-native-runtime), read-only.
       - &frappe-rest-key-volume ../../.cache/frappe-rest:/run/frappe-rest:ro
     logging: *isolated-service-logging
@@ -199,9 +185,8 @@ services:
     <<: *native-image
     command: ["python", "-m", "scr.integrations.raven_job_dispatcher"]
     environment: *native-runtime
-    env_file: *serving-ledger-env
+    env_file: *app-env-files
     volumes:
-      - ../../.cache/serving-ledger:/run/raven-serving-ledger
       # M8.1: the private trace pseudonym key (RAG_TRACE_PSEUDONYM_KEY_FILE
       # points inside it), read-only.  Empty unless the operator creates it.
       - &langsmith-key-volume ../../.cache/langsmith:/run/raven-langsmith:ro

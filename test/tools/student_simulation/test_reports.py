@@ -7,12 +7,11 @@ import json
 import os
 import stat
 import subprocess
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from scr.gpu_modal import prepare2
 from tools.student_simulation.questions import DEFAULT_QUESTION_FILE, load_question_file, question_fragments
 from tools.student_simulation.reports import (
     LOG_ENUM_FIELDS,
@@ -21,11 +20,9 @@ from tools.student_simulation.reports import (
     ReportDirectoryRefused,
     ReportNotTextFree,
     answer_language,
-    build_cost_receipt,
     build_latency_report,
     build_quality_report,
     build_run_manifest,
-    modal_estimate,
     parse_stage_metrics,
     percentile_nearest_rank,
     prepare_report_base,
@@ -89,25 +86,6 @@ def test_cited_vs_displayed_label_sets() -> None:
 ])
 def test_answer_language_thresholds(arabic, latin, expected) -> None:
     assert answer_language(arabic, latin) == expected
-
-
-def test_modal_estimate_uses_the_prepare2_rate_and_window() -> None:
-    estimate = modal_estimate(
-        wake_requested_at=T0, first_send_at=T0 + timedelta(seconds=300),
-        container_started_at=T0 + timedelta(seconds=250), zero_containers_at=T0 + timedelta(seconds=600),
-        cold_start_seconds=289.0, prewake=True,
-    )
-    assert estimate["l4_usd_per_second"] == prepare2.L4_USD_PER_SECOND
-    assert estimate["gpu_seconds_upper"] == 600 and estimate["gpu_seconds_lower"] == 350
-    assert estimate["usd_upper"] == round(600 * prepare2.L4_USD_PER_SECOND, 6)
-    assert estimate["if_not_stopped_tail_usd"] == round(
-        prepare2.LIVE_SCALEDOWN_WINDOW_SECONDS * prepare2.L4_USD_PER_SECOND, 6
-    )
-    cold = modal_estimate(
-        wake_requested_at=None, first_send_at=T0 + timedelta(seconds=300), container_started_at=None,
-        zero_containers_at=T0 + timedelta(seconds=600), cold_start_seconds=None, prewake=False,
-    )
-    assert cold["gpu_seconds_upper"] == 300 and cold["gpu_seconds_lower"] is None and cold["usd_lower"] is None
 
 
 def test_log_parser_keeps_only_allowlisted_integer_fields_for_this_job() -> None:
@@ -211,10 +189,10 @@ def test_reports_are_written_0600_in_a_0700_directory_atomically(tmp_path: Path)
 
 @pytest.mark.parametrize("requested", [
     "/tmp/student-simulation", "../outside", ".cache", ".cache/../docs", ".cache/runs",
-    # Directories under ``.cache`` this harness does not own: the serving ledger's
-    # bind mount and the SHA256SUMS-governed archive.
-    ".cache/serving-ledger", ".cache/serving-ledger/serving-20261011", ".cache/deleted-archive-20261005",
-    ".cache/student-simulation/../serving-ledger",
+    # Directories under ``.cache`` this harness does not own: another tool's
+    # directory and the SHA256SUMS-governed archive.
+    ".cache/other-tool", ".cache/other-tool/serving-20261011", ".cache/deleted-archive-20261005",
+    ".cache/student-simulation/../other-tool",
 ])
 def test_report_dir_outside_the_simulation_directory_is_refused(tmp_path: Path, requested: str) -> None:
     (tmp_path / ".cache").mkdir()
@@ -228,16 +206,16 @@ def test_report_dir_outside_the_simulation_directory_is_refused(tmp_path: Path, 
     root.mkdir(mode=0o700)
     os.symlink(tmp_path / ".cache", root / "escape")
     with pytest.raises(ReportDirectoryRefused):
-        report_base(tmp_path, ".cache/student-simulation/escape/serving-ledger")
+        report_base(tmp_path, ".cache/student-simulation/escape/other-tool")
 
 
 def test_an_existing_report_directory_is_never_chmod_ed_and_must_already_be_private(tmp_path: Path) -> None:
-    ledger = tmp_path / ".cache" / "serving-ledger"
-    ledger.mkdir(parents=True, mode=0o755)
-    os.chmod(ledger, 0o755)
+    other = tmp_path / ".cache" / "other-tool"
+    other.mkdir(parents=True, mode=0o755)
+    os.chmod(other, 0o755)
     with pytest.raises(ReportDirectoryRefused):
-        prepare_report_base(tmp_path, ".cache/serving-ledger")
-    assert stat.S_IMODE(ledger.stat().st_mode) == 0o755 and list(ledger.iterdir()) == []
+        prepare_report_base(tmp_path, ".cache/other-tool")
+    assert stat.S_IMODE(other.stat().st_mode) == 0o755 and list(other.iterdir()) == []
     root = tmp_path / ".cache" / "student-simulation"
     root.mkdir(mode=0o755)
     os.chmod(root, 0o755)
@@ -265,7 +243,7 @@ def test_opaque_hex_identifiers_are_exempt_from_the_question_word_rule_only(tmp_
     assert "dead" in fragments
     digest = "dead" + "0" * 60
     uuid = "deadbeef-0000-4000-8000-000000000000"
-    document = {"envelope_digest": digest, "questions_sha256": "0" * 28 + "dead" + "0" * 32, "run_id": "dead" + "0" * 28,
+    document = {"questions_digest": digest, "questions_sha256": "0" * 28 + "dead" + "0" * 32, "run_id": "dead" + "0" * 28,
                 "git_head": "dead" + "0" * 36, "job_id": uuid}
     write_text_free_json(tmp_path / "ok.json", document, fragments=fragments)
     assert json.loads((tmp_path / "ok.json").read_text(encoding="utf-8")) == document
@@ -288,31 +266,6 @@ def test_a_missing_source_is_null_not_zero() -> None:
             assert value is None, key
     quality = question_quality(bare)
     assert quality["answer_language"] is None and quality["language_matches_question"] is None
-    receipt = build_cost_receipt(
-        envelope={"allocation_id": "a", "max_estimated_micro_usd": 10}, envelope_digest="d", before=None,
-        after=None, observations=[bare], planned={"answer": {"expected": 1, "worst": 1}}, modal={},
-    )
-    assert receipt["run_total"] == {"delta_units_by_category": None, "delta_micro_usd": None}
-    assert receipt["remaining_micro_usd"] is None and receipt["per_question"][0]["delta_micro_usd"] is None
-
-
-def test_cost_receipt_deltas_and_remaining_cap() -> None:
-    envelope = {"allocation_id": "alloc-1", "max_estimated_micro_usd": 8_650_000, "starts_at": "s", "expires_at": "e",
-                "limits": {"answer": 5}, "estimated_micro_usd_per_call": {"answer": 650_000}}
-    before = {"committed_micro_usd": 0, "units_by_category": {"answer": 0, "auxiliary": 0}, "reserved_rows": 0,
-              "settled_rows": 0}
-    after = {"committed_micro_usd": 1_300_000, "units_by_category": {"answer": 1, "auxiliary": 1},
-             "reserved_rows": 0, "settled_rows": 2}
-    receipt = build_cost_receipt(
-        envelope=envelope, envelope_digest="ab" * 32, before=before, after=after,
-        observations=[_observation(ledger_before=before, ledger_after=after)],
-        planned={"answer": {"expected": 1, "worst": 1}, "auxiliary": {"expected": 1, "worst": 2}}, modal={"x": 1},
-    )
-    assert receipt["run_total"]["delta_micro_usd"] == 1_300_000
-    assert receipt["actual"] == {"answer": 1, "auxiliary": 1}
-    assert receipt["remaining_micro_usd"] == 7_350_000
-    assert receipt["planned"] == {"expected": {"answer": 1, "auxiliary": 1}, "worst": {"answer": 1, "auxiliary": 2}}
-    assert receipt["note"] == "reservation-ceiling-not-an-invoice"
 
 
 def test_quality_totals_and_latency_slo_are_informational() -> None:
@@ -365,19 +318,6 @@ def test_a_title_or_summary_stage_end_for_the_same_job_does_not_change_answer_la
                                             "duration_ms": 9_999, "kind": kind})
         assert stage_latencies(parse_stage_metrics([other, answer_line], JOB))["rerank"] == 80
         assert stage_latencies(parse_stage_metrics([other], JOB))["rerank"] is None
-
-
-def test_the_cost_receipt_is_provisional_unless_every_job_settled_before_the_final_snapshot() -> None:
-    envelope = {"allocation_id": "alloc-1", "max_estimated_micro_usd": 8_750_000}
-    after = {"committed_micro_usd": 950_000, "units_by_category": {"answer": 1}}
-    common = dict(envelope=envelope, envelope_digest="ab" * 32, before={"committed_micro_usd": 0}, observations=[],
-                  planned={}, modal={})
-    final = build_cost_receipt(after=after, outstanding_jobs=0, **common)
-    assert (final["outstanding_jobs"], final["provisional"]) == (0, False)
-    running = build_cost_receipt(after=after, outstanding_jobs=2, **common)
-    assert (running["outstanding_jobs"], running["provisional"]) == (2, True)
-    assert build_cost_receipt(after=after, outstanding_jobs=None, **common)["provisional"] is True
-    assert build_cost_receipt(after=None, outstanding_jobs=0, **common)["provisional"] is True
 
 
 def _failed(observation: QuestionObservation, code: str = "question_timeout") -> QuestionObservation:

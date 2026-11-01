@@ -29,7 +29,7 @@ PYTHON_DOTENV_DISABLED=1 python -m tools.fastapi_modal_validation extract --fixt
 
 مفاتيح JSON وفق `ServiceAuthSettings` هي قائمة عناصر، لكل عنصر `key_id,purpose,site,secret,status,not_after`؛ secret base64 يُولد عشوائيًا داخل provision ولا يطبع. لا تنشئ هذه الأداة مفاتيح. receiver api يحتاج jobs/chat-metadata المطابقين، gateway يحتاج gateway، والـworker/dispatcher يحتاج native-read/result-write/gateway حسب استخدامه. authority يُربط بالـHost الذي يستقبله الطرف؛ override إلى `raven.localhost` مسموح هنا فقط في isolated same-host. native LMS read owner-only بلا channel، بينما source/history/callback owner+channel.
 
-يبقى `RAVEN_MODEL_COST_LEDGER_PATH` فارغًا و`RAVEN_EVALUATION_BUDGET_V2_ENABLED=false` وفق قرار المالك؛ الأداة لا تنشئ ledger. لا تغيّر timeouts لإخفاء cold failure: dense/hybrid/rerank يستخدمون client120s، chat إعداد الخدمة الحالي (افتراضي420s)، مع max_tokens64 فقط في probe.
+لا يوجد ledger ولا budget للتكلفة في السيستم (قرار المالك 2026-11-01). لا تغيّر timeouts لإخفاء cold failure: dense/hybrid/rerank يستخدمون client120s، chat إعداد الخدمة الحالي (افتراضي420s)، مع max_tokens64 فقط في probe.
 
 تشغيل fixture داخل خدمة compose المملوكة:
 

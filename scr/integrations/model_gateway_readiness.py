@@ -14,8 +14,8 @@ this module:
   student types.
 
 The only request either makes is ``GET <MODEL_GATEWAY_URL>/readyz?probe=upstream``:
-no body, no student text, no identity, no credential.  It is not a model call
-and is not priced by ``scr.model_cost_ledger``.  It can, however, wake a
+no body, no student text, no identity, no credential.  It is not a model call.
+It can, however, wake a
 scale-to-zero Modal container, which Modal bills by the second -- that is the
 purpose, and the reason the warmer is deduplicated per conversation and
 globally rate-limited.  ``probe=upstream`` is the gateway's explicit wake path:

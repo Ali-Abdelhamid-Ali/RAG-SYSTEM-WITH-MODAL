@@ -675,9 +675,9 @@ def test_index_matches_each_vector_to_its_own_chunk_by_identifier_not_position()
 def test_index_retries_only_the_failed_portion_of_a_batch() -> None:
     """A wider batch must not make one bad chunk cost the whole batch again.
 
-    The cost ledger accounts per HTTP call, so re-sending a whole batch would
-    make a wider batch consume *more* paid units per document than a narrow
-    one -- the opposite of why batching exists.  The failing batch is bisected
+    Every HTTP call is a paid call, so re-sending a whole batch would make a
+    wider batch cost *more* per document than a narrow one -- the opposite of
+    why batching exists.  The failing batch is bisected
     and only the failing halves are re-sent.
     """
 

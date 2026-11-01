@@ -3,7 +3,7 @@
 One unauthenticated ``GET /readyz?probe=upstream`` against the gateway's own
 loopback port -- the same explicit wake path the API's wake-on-open uses
 (``scr/integrations/model_gateway_readiness.py``).  No body, no credential, no
-student text, no ledger unit; it can wake the scale-to-zero Modal app, which
+student text; it can wake the scale-to-zero Modal app, which
 bills seconds, and that is its purpose.
 
 Output is reduced to ``{"status_code": int, "verified": bool, "pools": {name:

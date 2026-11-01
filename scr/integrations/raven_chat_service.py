@@ -64,7 +64,6 @@ from scr.integrations.raven_job_service import (
 )
 from scr.integrations.assistant_commands import parse_assistant_command
 from scr.integrations.raven_native_source import RavenNativeSourceDenied, RavenNativeSourceUnavailable
-from scr.model_cost_ledger import PaidCallRefused, paid_call_guard
 from scr.prompt_budget import MAX_ANSWER_TOKENS
 from scr.integrations.raven_metadata_service import RavenMetadataService
 from scr.integrations.library_api import (
@@ -480,13 +479,6 @@ class RavenChatServiceSettings:
                 or any(character.isspace() or ord(character) < 33 for character in key_id)
             ):
                 raise ServiceConfigurationError(f"{name} is invalid")
-        budget_enabled = os.getenv("RAVEN_EVALUATION_BUDGET_V2_ENABLED", "false").strip().lower()
-        if budget_enabled not in {"true", "false"}:
-            raise ServiceConfigurationError("RAVEN_EVALUATION_BUDGET_V2_ENABLED is invalid")
-        if budget_enabled == "true" and (not self.gateway_key_id or not self.auxiliary_gateway_key_id):
-            raise ServiceConfigurationError(
-                "RAVEN_CHAT_GATEWAY_KEY_ID and RAVEN_CHAT_AUXILIARY_GATEWAY_KEY_ID are required when v2 evaluation budget enforcement is enabled"
-            )
         if not self.medmo_model:
             raise ServiceConfigurationError("MEDMO_SERVED_MODEL_NAME is required")
         if not 1 <= self.history_limit <= MAX_HISTORY_MESSAGES:
@@ -774,27 +766,6 @@ def _model_stage(event: str, *, stage: str, invocation: ModelInvocation | None, 
     log_metric(event, **payload)
 
 
-#: Which serving-ledger category each completion kind is priced under.  An
-#: answer is ``answer``; the conversation metadata a delivered answer enqueues
-#: (title, summary) is ``auxiliary``.  ``scr.model_cost_ledger`` caps and
-#: prices every category separately, so moving metadata off ``answer`` changes
-#: which allowance it draws from, never whether it is reserved.
-COMPLETION_LEDGER_CATEGORY_BY_KIND: dict[str, str] = {
-    "answer": "answer",
-    "title": "auxiliary",
-    "summary": "auxiliary",
-}
-
-
-def _require_completion_ledger_category(category: str, invocation: ModelInvocation | None) -> None:
-    """Refuse a category that does not match the instrumented run's kind."""
-
-    if category not in {"answer", "auxiliary"}:
-        raise ValueError("completion ledger category is invalid")
-    if invocation is not None and COMPLETION_LEDGER_CATEGORY_BY_KIND.get(invocation.kind) != category:
-        raise ValueError("completion ledger category does not match the model run kind")
-
-
 class MedMoHttpChatClient:
     """Bounded Raven-to-gateway client.  It imports no RAG graph or Modal SDK."""
 
@@ -807,7 +778,6 @@ class MedMoHttpChatClient:
         service_auth_settings: ServiceAuthSettings | None = None,
     ) -> None:
         self._settings = settings
-        self._validate_auxiliary_gateway_principal(service_auth_settings)
         self._own_client = http_client is None
         self._http = http_client or httpx.AsyncClient(
             follow_redirects=False,
@@ -821,36 +791,6 @@ class MedMoHttpChatClient:
         """Set lifecycle-owned S2S settings after standalone startup validation."""
 
         self._service_auth_settings = settings
-        self._validate_auxiliary_gateway_principal(settings)
-
-    def _validate_auxiliary_gateway_principal(self, auth: ServiceAuthSettings | None) -> None:
-        """Fail closed for an armed auxiliary budget before a title can sign."""
-
-        budget_enabled = os.getenv("RAVEN_EVALUATION_BUDGET_V2_ENABLED", "false").strip().lower() == "true"
-        if not budget_enabled:
-            return
-        if auth is None or auth.mode != "signed":
-            raise ServiceConfigurationError("signed Gateway service authentication is required for v2 evaluation budget enforcement")
-        try:
-            primary = auth.key(self._settings.gateway_key_id, purpose=ServicePurpose.GATEWAY, site=self._settings.site)
-            auxiliary = auth.key(self._settings.auxiliary_gateway_key_id, purpose=ServicePurpose.GATEWAY, site=self._settings.site)
-        except ServiceAuthError as error:
-            raise ServiceConfigurationError("configured auxiliary Gateway principal is unavailable") from error
-        if auxiliary.key_id == primary.key_id or auxiliary.status != "active" or primary.status != "active":
-            raise ServiceConfigurationError("configured auxiliary Gateway principal must be a distinct active key")
-        try:
-            from scr.stores.library.evaluation_budget import approved_allocation, require_configured_v2_budget
-
-            allocation_path = require_configured_v2_budget()
-            allocation, _ = approved_allocation(
-                allocation_path,
-                policy_digest=os.getenv("RAVEN_EVALUATION_POLICY_DIGEST", ""),
-            )
-        except Exception as error:
-            raise ServiceConfigurationError("v2 evaluation allocation is unavailable") from error
-        auxiliary_ids = allocation.get("auxiliary_key_ids", [])
-        if self._settings.auxiliary_gateway_key_id not in auxiliary_ids or self._settings.gateway_key_id in auxiliary_ids:
-            raise ServiceConfigurationError("v2 evaluation allocation does not bind the configured auxiliary Gateway principal")
 
     def _gateway_request(self, *, payload: dict[str, Any], invocation: ModelInvocation | None) -> tuple[str, dict[str, str], bytes]:
         """Serialize once and, in signed mode, bind exact bytes to the Gateway."""
@@ -965,12 +905,7 @@ class MedMoHttpChatClient:
         timeout_seconds: float,
         invocation: ModelInvocation | None,
         maximum_bytes: int,
-        ledger_category: str = "answer",
     ) -> ModelAnswer:
-        # Refused before admission, the analytics gate and any reservation:
-        # the category is fixed by the calling method, never by caller data,
-        # and can never let an answer be priced as auxiliary work.
-        _require_completion_ledger_category(ledger_category, invocation)
         invocation = _with_actual_request_snapshot(invocation, payload)
         admission_started = time.monotonic()
         try:
@@ -1000,179 +935,159 @@ class MedMoHttpChatClient:
                     failure_kind="gateway_signing_unavailable",
                 )
                 raise
-            # Reserve immediately before the paid dispatch and settle after
-            # the response has been handled.  Admission, the analytics gate
-            # and local request signing above all issue no network call, so
-            # they are deliberately outside the reservation.  One completion
-            # is one gateway call, which is the unit the envelope prices.
-            # Title and summary completions are priced under ``auxiliary``
-            # (first-question fixes, 2026-10-11); the answer stays ``answer``.
             try:
-                with paid_call_guard(ledger_category, site="chat_completion"):
-                    try:
-                        response = await self._http.post(
-                            target,
-                            headers=headers,
-                            content=raw_body,
-                            timeout=httpx.Timeout(
-                                timeout_seconds,
-                                connect=self._settings.connect_timeout_seconds,
-                                pool=0.05,
-                            ),
-                        )
-                    except asyncio.CancelledError:
-                        await self._record_unknown(
-                            invocation, "cancelled", latency_ms=int((time.monotonic() - started) * 1000)
-                        )
-                        raise
-                    except httpx.TimeoutException as exc:
-                        await self._record_unknown(
-                            invocation, "timeout", latency_ms=int((time.monotonic() - started) * 1000)
-                        )
-                        raise ModelUnavailableError("MedMo request timed out") from exc
-                    except httpx.HTTPError as exc:
-                        await self._record_unknown(
-                            invocation, "transport", latency_ms=int((time.monotonic() - started) * 1000)
-                        )
-                        raise ModelUnavailableError("MedMo is unavailable") from exc
-                    elapsed_ms = int((time.monotonic() - started) * 1000)
-                    # ``http.post`` has already consumed the complete non-stream body.
-                    # Keep this distinct from the streaming response-header milestone.
-                    _model_stage("stage_end", stage="body_received", invocation=invocation, outcome="success" if response.status_code < 400 else "failure", duration_ms=elapsed_ms, http_status=response.status_code, bytes_received=len(response.content), retry_count=0)
-                    if (
-                        response.status_code in {429, 503}
-                        and response.headers.get(GATEWAY_DISPATCH_STATE_HEADER) == "not-dispatched"
-                    ):
-                        await self._record_terminal(
-                            invocation,
-                            outcome="failed",
-                            latency_ms=elapsed_ms,
-                            upstream_http_status=response.status_code,
-                            failure_kind="gateway_admission_rejected",
-                            gateway_request_id=_gateway_request_id(response),
-                        )
-                        raise GatewayAdmissionRejected("Gateway rejected before model dispatch")
-                    if response.status_code != 200:
-                        # A 5xx response may follow an upstream timeout after work was
-                        # accepted. Mark the analytic outcome explicitly uncertain;
-                        # the durable job remains quarantined and is never regenerated.
-                        if 400 <= response.status_code < 500:
-                            await self._record_terminal(
-                                invocation,
-                                outcome="failed",
-                                latency_ms=elapsed_ms,
-                                upstream_http_status=response.status_code,
-                                failure_kind="gateway_http_rejection",
-                                gateway_request_id=_gateway_request_id(response),
-                            )
-                        else:
-                            await self._record_unknown(
-                                invocation,
-                                "upstream_5xx",
-                                latency_ms=elapsed_ms,
-                                upstream_http_status=response.status_code,
-                                gateway_request_id=_gateway_request_id(response),
-                            )
-                        raise ModelUnavailableError("MedMo rejected the request")
-                    try:
-                        decoded = response.json()
-                    except ValueError as exc:
-                        await self._record_terminal(
-                            invocation,
-                            outcome="failed",
-                            latency_ms=elapsed_ms,
-                            upstream_http_status=response.status_code,
-                            failure_kind="invalid_provider_response",
-                            gateway_request_id=_gateway_request_id(response),
-                        )
-                        raise ModelUnavailableError("MedMo returned an invalid response") from exc
-                    usage = _provider_usage(decoded, invocation=invocation)
-                    returned_model = _bounded_provider_text(decoded.get("model") if isinstance(decoded, dict) else None, 255)
-                    choices = decoded.get("choices") if isinstance(decoded, dict) else None
-                    finish_reason = _bounded_provider_text(
-                        choices[0].get("finish_reason") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None,
-                        64,
-                    )
-                    try:
-                        answer = decoded["choices"][0]["message"]["content"]
-                    except (KeyError, IndexError, TypeError) as exc:
-                        await self._record_terminal(
-                            invocation,
-                            outcome="failed",
-                            latency_ms=elapsed_ms,
-                            upstream_http_status=response.status_code,
-                            failure_kind="invalid_provider_response",
-                            gateway_request_id=_gateway_request_id(response),
-                            returned_model=returned_model,
-                            finish_reason=finish_reason,
-                            usage=usage,
-                        )
-                        raise ModelUnavailableError("MedMo returned an invalid response") from exc
-                    if not isinstance(answer, str) or not answer.strip():
-                        await self._record_terminal(
-                            invocation,
-                            outcome="failed",
-                            latency_ms=elapsed_ms,
-                            upstream_http_status=response.status_code,
-                            failure_kind="incomplete_provider_output",
-                            gateway_request_id=_gateway_request_id(response),
-                            returned_model=returned_model,
-                            finish_reason=finish_reason,
-                            usage=usage,
-                        )
-                        raise ModelOutputIncompleteError("MedMo returned an incomplete answer")
-                    if len(answer.encode("utf-8")) > maximum_bytes:
-                        await self._record_terminal(
-                            invocation,
-                            outcome="failed",
-                            latency_ms=elapsed_ms,
-                            upstream_http_status=response.status_code,
-                            failure_kind="provider_output_too_large",
-                            gateway_request_id=_gateway_request_id(response),
-                            returned_model=returned_model,
-                            finish_reason=finish_reason,
-                            usage=usage,
-                        )
-                        raise ModelUnavailableError("MedMo answer exceeds the chat storage limit")
-                    # ``length`` means the provider stopped at its output budget.  A
-                    # nonempty, syntactically valid response is still real model
-                    # output: preserve it and retain the exact finish reason in the
-                    # model run.  We never continue or retry the paid request here.
-                    await self._record_terminal(
-                        invocation,
-                        outcome="succeeded",
-                        latency_ms=elapsed_ms,
-                        upstream_http_status=response.status_code,
-                        gateway_request_id=_gateway_request_id(response),
-                        returned_model=returned_model,
-                        finish_reason=finish_reason,
-                        usage=usage,
-                        raw_completion=answer,
-                    )
-                    _model_stage("stage_end", stage="generation", invocation=invocation, outcome="success", duration_ms=elapsed_ms, http_status=response.status_code, bytes_received=len(response.content), retry_count=0, finish_reason=finish_reason or "unknown", prompt_tokens=usage.input_tokens, completion_tokens=usage.output_tokens, total_tokens=usage.total_tokens, cached_tokens=usage.cached_tokens)
-                    return ModelAnswer(
-                        text=answer,
-                        completion_tokens=usage.output_tokens or 0,
-                        output_tokens=usage.output_tokens,
-                        input_tokens=usage.input_tokens,
-                        total_tokens=usage.total_tokens,
-                        cached_tokens=usage.cached_tokens,
-                        usage_source=usage.usage_source,
-                        returned_model=returned_model,
-                        finish_reason=finish_reason,
-                        gateway_request_id=_gateway_request_id(response),
-                    )
-            except PaidCallRefused:
-                # Budget is proven after the admission and analytics gates and
-                # before the first byte: the refusal spends nothing, but the
-                # model run is already open, so close it honestly.
+                response = await self._http.post(
+                    target,
+                    headers=headers,
+                    content=raw_body,
+                    timeout=httpx.Timeout(
+                        timeout_seconds,
+                        connect=self._settings.connect_timeout_seconds,
+                        pool=0.05,
+                    ),
+                )
+            except asyncio.CancelledError:
+                await self._record_unknown(
+                    invocation, "cancelled", latency_ms=int((time.monotonic() - started) * 1000)
+                )
+                raise
+            except httpx.TimeoutException as exc:
+                await self._record_unknown(
+                    invocation, "timeout", latency_ms=int((time.monotonic() - started) * 1000)
+                )
+                raise ModelUnavailableError("MedMo request timed out") from exc
+            except httpx.HTTPError as exc:
+                await self._record_unknown(
+                    invocation, "transport", latency_ms=int((time.monotonic() - started) * 1000)
+                )
+                raise ModelUnavailableError("MedMo is unavailable") from exc
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            # ``http.post`` has already consumed the complete non-stream body.
+            # Keep this distinct from the streaming response-header milestone.
+            _model_stage("stage_end", stage="body_received", invocation=invocation, outcome="success" if response.status_code < 400 else "failure", duration_ms=elapsed_ms, http_status=response.status_code, bytes_received=len(response.content), retry_count=0)
+            if (
+                response.status_code in {429, 503}
+                and response.headers.get(GATEWAY_DISPATCH_STATE_HEADER) == "not-dispatched"
+            ):
                 await self._record_terminal(
                     invocation,
                     outcome="failed",
-                    latency_ms=int((time.monotonic() - started) * 1000),
-                    failure_kind="paid_budget_refused",
+                    latency_ms=elapsed_ms,
+                    upstream_http_status=response.status_code,
+                    failure_kind="gateway_admission_rejected",
+                    gateway_request_id=_gateway_request_id(response),
                 )
-                raise
+                raise GatewayAdmissionRejected("Gateway rejected before model dispatch")
+            if response.status_code != 200:
+                # A 5xx response may follow an upstream timeout after work was
+                # accepted. Mark the analytic outcome explicitly uncertain;
+                # the durable job remains quarantined and is never regenerated.
+                if 400 <= response.status_code < 500:
+                    await self._record_terminal(
+                        invocation,
+                        outcome="failed",
+                        latency_ms=elapsed_ms,
+                        upstream_http_status=response.status_code,
+                        failure_kind="gateway_http_rejection",
+                        gateway_request_id=_gateway_request_id(response),
+                    )
+                else:
+                    await self._record_unknown(
+                        invocation,
+                        "upstream_5xx",
+                        latency_ms=elapsed_ms,
+                        upstream_http_status=response.status_code,
+                        gateway_request_id=_gateway_request_id(response),
+                    )
+                raise ModelUnavailableError("MedMo rejected the request")
+            try:
+                decoded = response.json()
+            except ValueError as exc:
+                await self._record_terminal(
+                    invocation,
+                    outcome="failed",
+                    latency_ms=elapsed_ms,
+                    upstream_http_status=response.status_code,
+                    failure_kind="invalid_provider_response",
+                    gateway_request_id=_gateway_request_id(response),
+                )
+                raise ModelUnavailableError("MedMo returned an invalid response") from exc
+            usage = _provider_usage(decoded, invocation=invocation)
+            returned_model = _bounded_provider_text(decoded.get("model") if isinstance(decoded, dict) else None, 255)
+            choices = decoded.get("choices") if isinstance(decoded, dict) else None
+            finish_reason = _bounded_provider_text(
+                choices[0].get("finish_reason") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None,
+                64,
+            )
+            try:
+                answer = decoded["choices"][0]["message"]["content"]
+            except (KeyError, IndexError, TypeError) as exc:
+                await self._record_terminal(
+                    invocation,
+                    outcome="failed",
+                    latency_ms=elapsed_ms,
+                    upstream_http_status=response.status_code,
+                    failure_kind="invalid_provider_response",
+                    gateway_request_id=_gateway_request_id(response),
+                    returned_model=returned_model,
+                    finish_reason=finish_reason,
+                    usage=usage,
+                )
+                raise ModelUnavailableError("MedMo returned an invalid response") from exc
+            if not isinstance(answer, str) or not answer.strip():
+                await self._record_terminal(
+                    invocation,
+                    outcome="failed",
+                    latency_ms=elapsed_ms,
+                    upstream_http_status=response.status_code,
+                    failure_kind="incomplete_provider_output",
+                    gateway_request_id=_gateway_request_id(response),
+                    returned_model=returned_model,
+                    finish_reason=finish_reason,
+                    usage=usage,
+                )
+                raise ModelOutputIncompleteError("MedMo returned an incomplete answer")
+            if len(answer.encode("utf-8")) > maximum_bytes:
+                await self._record_terminal(
+                    invocation,
+                    outcome="failed",
+                    latency_ms=elapsed_ms,
+                    upstream_http_status=response.status_code,
+                    failure_kind="provider_output_too_large",
+                    gateway_request_id=_gateway_request_id(response),
+                    returned_model=returned_model,
+                    finish_reason=finish_reason,
+                    usage=usage,
+                )
+                raise ModelUnavailableError("MedMo answer exceeds the chat storage limit")
+            # ``length`` means the provider stopped at its output budget.  A
+            # nonempty, syntactically valid response is still real model
+            # output: preserve it and retain the exact finish reason in the
+            # model run.  We never continue or retry the paid request here.
+            await self._record_terminal(
+                invocation,
+                outcome="succeeded",
+                latency_ms=elapsed_ms,
+                upstream_http_status=response.status_code,
+                gateway_request_id=_gateway_request_id(response),
+                returned_model=returned_model,
+                finish_reason=finish_reason,
+                usage=usage,
+                raw_completion=answer,
+            )
+            _model_stage("stage_end", stage="generation", invocation=invocation, outcome="success", duration_ms=elapsed_ms, http_status=response.status_code, bytes_received=len(response.content), retry_count=0, finish_reason=finish_reason or "unknown", prompt_tokens=usage.input_tokens, completion_tokens=usage.output_tokens, total_tokens=usage.total_tokens, cached_tokens=usage.cached_tokens)
+            return ModelAnswer(
+                text=answer,
+                completion_tokens=usage.output_tokens or 0,
+                output_tokens=usage.output_tokens,
+                input_tokens=usage.input_tokens,
+                total_tokens=usage.total_tokens,
+                cached_tokens=usage.cached_tokens,
+                usage_source=usage.usage_source,
+                returned_model=returned_model,
+                finish_reason=finish_reason,
+                gateway_request_id=_gateway_request_id(response),
+            )
         except asyncio.CancelledError:
             if generation_started is not None:
                 _model_stage("stage_end", stage="generation", invocation=invocation, outcome="cancelled", duration_ms=int((time.monotonic() - generation_started) * 1000), retry_count=0, transport_result="consumer_closed")
@@ -1234,253 +1149,230 @@ class MedMoHttpChatClient:
             returned_model: str | None = None
             usage = ProviderUsage()
             gateway_request_id: str | None = None
-            # The paid dispatch is the streaming POST below.  It is issued
-            # when this coroutine body runs, not when the coroutine object is
-            # created, so the reservation is committed immediately before the
-            # first byte leaves — a guard around the *call* would have
-            # reserved nothing at dispatch time.  Every exit reconciles
-            # exactly once: a complete answer, a consumer disconnect (which
-            # arrives as a cancellation or a consumer exception) and any
-            # mid-stream protocol or transport error all leave this one
-            # ``with`` block once.  A stream is one gateway call, which is the
-            # unit the envelope prices — tokens are not metered here.
             try:
-                with paid_call_guard("answer", site="chat_stream_completion"):
-                    try:
-                        async with asyncio.timeout(timeout_seconds):
-                            async with self._http.stream(
-                                "POST",
-                                target,
-                                headers=headers,
-                                content=raw_body,
-                                timeout=httpx.Timeout(
-                                    timeout_seconds,
-                                    connect=self._settings.connect_timeout_seconds,
-                                    pool=0.05,
-                                ),
-                            ) as response:
-                                gateway_request_id = _gateway_request_id(response)
-                                elapsed_ms = int((time.monotonic() - started) * 1000)
-                                _model_stage("stage_end", stage="upstream_headers", invocation=invocation, outcome="success" if response.status_code < 400 else "failure", duration_ms=elapsed_ms, http_status=response.status_code, retry_count=0)
-                                if (
-                                    response.status_code in {429, 503}
-                                    and response.headers.get(GATEWAY_DISPATCH_STATE_HEADER) == "not-dispatched"
-                                ):
-                                    await response.aread()
-                                    await self._record_terminal(
-                                        invocation,
-                                        outcome="failed",
-                                        latency_ms=elapsed_ms,
-                                        upstream_http_status=response.status_code,
-                                        failure_kind="gateway_admission_rejected",
-                                        gateway_request_id=gateway_request_id,
-                                    )
-                                    raise GatewayAdmissionRejected("Gateway rejected before model dispatch")
-                                if response.status_code != 200:
-                                    await response.aread()
-                                    if 400 <= response.status_code < 500:
-                                        await self._record_terminal(
-                                            invocation,
-                                            outcome="failed",
-                                            latency_ms=elapsed_ms,
-                                            upstream_http_status=response.status_code,
-                                            failure_kind="gateway_http_rejection",
-                                            gateway_request_id=gateway_request_id,
-                                        )
-                                    else:
-                                        await self._record_unknown(
-                                            invocation,
-                                            "upstream_5xx",
-                                            latency_ms=elapsed_ms,
-                                            upstream_http_status=response.status_code,
-                                            gateway_request_id=gateway_request_id,
-                                        )
-                                    raise ModelUnavailableError("MedMo rejected the request")
-                                async for raw_chunk in response.aiter_bytes():
-                                    transport_bytes += len(raw_chunk)
-                                    transport_chunks += 1
-                                    for raw_event in decoder.feed(raw_chunk):
-                                        if raw_event == "[DONE]":
-                                            if done:
-                                                raise _SSEProtocolError("stream emitted more than one terminal event")
-                                            done = True
-                                            break
-                                        if done:
-                                            raise _SSEProtocolError("stream emitted data after [DONE]")
-                                        try:
-                                            event = json.loads(raw_event)
-                                        except json.JSONDecodeError as exc:
-                                            raise _SSEProtocolError("stream event is not valid JSON") from exc
-                                        if not isinstance(event, dict):
-                                            raise _SSEProtocolError("stream event must be an object")
-                                        if "error" in event:
-                                            error = event.get("error")
-                                            if (
-                                                isinstance(error, dict)
-                                                and error.get("code") == GATEWAY_STREAM_TIMEOUT_ERROR_CODE
-                                            ):
-                                                raise _SSEGatewayTimeout()
-                                            raise _SSEProtocolError("stream emitted an error payload")
-                                        returned_model = _bounded_provider_text(event.get("model"), 255) or returned_model
-                                        event_usage = _provider_usage(event, invocation=invocation)
-                                        if any(value is not None for value in event_usage.__dict__.values()):
-                                            usage = event_usage
-                                        choices = event.get("choices")
-                                        if choices is None or choices == []:
-                                            continue
-                                        if finish_reason is not None:
-                                            raise _SSEProtocolError("stream emitted choices after terminal finish")
-                                        if not isinstance(choices, list) or not isinstance(choices[0], dict):
-                                            raise _SSEProtocolError("stream choices are invalid")
-                                        choice = choices[0]
-                                        if choice.get("index", 0) != 0:
-                                            raise _SSEProtocolError("stream first choice is not index zero")
-                                        candidate_finish = _bounded_provider_text(choice.get("finish_reason"), 64)
-                                        delta = choice.get("delta")
-                                        if delta is not None:
-                                            if not isinstance(delta, dict):
-                                                raise _SSEProtocolError("stream delta is invalid")
-                                            content = delta.get("content")
-                                            if content is not None:
-                                                if not isinstance(content, str):
-                                                    raise _SSEProtocolError("stream content is invalid")
-                                                if content:
-                                                    output_bytes += len(content.encode("utf-8"))
-                                                    if output_bytes > maximum_bytes:
-                                                        raise _SSEProtocolError("stream output exceeds the chat storage limit")
-                                                    # Awaiting makes callback order and backpressure explicit; only
-                                                    # answer text reaches the consumer, never reasoning/tool deltas.
-                                                    if not first_content_logged:
-                                                        first_content_logged = True
-                                                        _model_stage("stage_end", stage="first_content_received", invocation=invocation, outcome="success", duration_ms=int((time.monotonic() - started) * 1000), bytes_received=transport_bytes, chunk_count=transport_chunks)
-                                                    await on_delta(content)
-                                                    text_parts.append(content)
-                                        # OpenAI-compatible providers may put the final
-                                        # content delta and finish reason in the same event.
-                                        # It becomes terminal only after that delta is kept.
-                                        if candidate_finish is not None:
-                                            finish_reason = candidate_finish
+                async with asyncio.timeout(timeout_seconds):
+                    async with self._http.stream(
+                        "POST",
+                        target,
+                        headers=headers,
+                        content=raw_body,
+                        timeout=httpx.Timeout(
+                            timeout_seconds,
+                            connect=self._settings.connect_timeout_seconds,
+                            pool=0.05,
+                        ),
+                    ) as response:
+                        gateway_request_id = _gateway_request_id(response)
+                        elapsed_ms = int((time.monotonic() - started) * 1000)
+                        _model_stage("stage_end", stage="upstream_headers", invocation=invocation, outcome="success" if response.status_code < 400 else "failure", duration_ms=elapsed_ms, http_status=response.status_code, retry_count=0)
+                        if (
+                            response.status_code in {429, 503}
+                            and response.headers.get(GATEWAY_DISPATCH_STATE_HEADER) == "not-dispatched"
+                        ):
+                            await response.aread()
+                            await self._record_terminal(
+                                invocation,
+                                outcome="failed",
+                                latency_ms=elapsed_ms,
+                                upstream_http_status=response.status_code,
+                                failure_kind="gateway_admission_rejected",
+                                gateway_request_id=gateway_request_id,
+                            )
+                            raise GatewayAdmissionRejected("Gateway rejected before model dispatch")
+                        if response.status_code != 200:
+                            await response.aread()
+                            if 400 <= response.status_code < 500:
+                                await self._record_terminal(
+                                    invocation,
+                                    outcome="failed",
+                                    latency_ms=elapsed_ms,
+                                    upstream_http_status=response.status_code,
+                                    failure_kind="gateway_http_rejection",
+                                    gateway_request_id=gateway_request_id,
+                                )
+                            else:
+                                await self._record_unknown(
+                                    invocation,
+                                    "upstream_5xx",
+                                    latency_ms=elapsed_ms,
+                                    upstream_http_status=response.status_code,
+                                    gateway_request_id=gateway_request_id,
+                                )
+                            raise ModelUnavailableError("MedMo rejected the request")
+                        async for raw_chunk in response.aiter_bytes():
+                            transport_bytes += len(raw_chunk)
+                            transport_chunks += 1
+                            for raw_event in decoder.feed(raw_chunk):
+                                if raw_event == "[DONE]":
                                     if done:
-                                        break
-                                if not done:
-                                    for raw_event in decoder.finish():
-                                        if raw_event == "[DONE]":
-                                            if done:
-                                                raise _SSEProtocolError("stream emitted more than one terminal event")
-                                            done = True
-                                        else:
-                                            raise _SSEProtocolError("stream ended with an incomplete SSE event")
-                    except asyncio.CancelledError:
-                        await self._record_unknown(
-                            invocation, "cancelled", latency_ms=int((time.monotonic() - started) * 1000), gateway_request_id=gateway_request_id
-                        )
-                        raise
-                    except (TimeoutError, httpx.TimeoutException):
-                        await self._record_unknown(
-                            invocation, "timeout", latency_ms=int((time.monotonic() - started) * 1000), gateway_request_id=gateway_request_id
-                        )
-                        raise ModelUnavailableError("MedMo stream timed out") from None
-                    except _SSEGatewayTimeout:
-                        await self._record_unknown(
-                            invocation, "timeout", latency_ms=int((time.monotonic() - started) * 1000), gateway_request_id=gateway_request_id
-                        )
-                        raise ModelUnavailableError("MedMo stream timed out") from None
-                    except httpx.HTTPError as exc:
-                        await self._record_unknown(
-                            invocation, "transport", latency_ms=int((time.monotonic() - started) * 1000), gateway_request_id=gateway_request_id
-                        )
-                        raise ModelUnavailableError("MedMo is unavailable") from exc
-                    except _SSEProtocolError as exc:
-                        await self._record_terminal(
-                            invocation,
-                            outcome="failed",
-                            latency_ms=int((time.monotonic() - started) * 1000),
-                            upstream_http_status=200,
-                            failure_kind="invalid_provider_response",
-                            gateway_request_id=gateway_request_id,
-                            returned_model=returned_model,
-                            finish_reason=finish_reason,
-                            usage=usage,
-                        )
-                        raise ModelUnavailableError("MedMo returned an invalid stream") from exc
-                    except GatewayAdmissionRejected:
-                        raise
-                    except ModelUnavailableError:
-                        raise
-                    except Exception as exc:
-                        # A consumer failure can close a live response after dispatch;
-                        # it must not be recorded as a failed model answer or retried.
-                        await self._record_unknown(
-                            invocation, "stream_consumer", latency_ms=int((time.monotonic() - started) * 1000), gateway_request_id=gateway_request_id
-                        )
-                        raise ModelUnavailableError("MedMo stream was interrupted") from exc
-                    if not done or finish_reason is None:
-                        await self._record_terminal(
-                            invocation,
-                            outcome="failed",
-                            latency_ms=int((time.monotonic() - started) * 1000),
-                            upstream_http_status=200,
-                            failure_kind="invalid_provider_response",
-                            gateway_request_id=gateway_request_id,
-                            returned_model=returned_model,
-                            finish_reason=finish_reason,
-                            usage=usage,
-                        )
-                        raise ModelUnavailableError("MedMo stream ended without a complete answer")
-                    if not "".join(text_parts).strip():
-                        await self._record_terminal(
-                            invocation,
-                            outcome="failed",
-                            latency_ms=int((time.monotonic() - started) * 1000),
-                            upstream_http_status=200,
-                            failure_kind="incomplete_provider_output",
-                            gateway_request_id=gateway_request_id,
-                            returned_model=returned_model,
-                            finish_reason=finish_reason,
-                            usage=usage,
-                        )
-                        raise ModelOutputIncompleteError("MedMo returned an incomplete answer")
-                    # An explicit output-budget finish with collected text is a
-                    # completed transport result, even when its prose may be
-                    # truncated.  Persist it once and expose ``finish_reason`` for
-                    # honest downstream presentation; do not generate a continuation.
-                    elapsed_ms = int((time.monotonic() - started) * 1000)
-                    await self._record_terminal(
-                        invocation,
-                        outcome="succeeded",
-                        latency_ms=elapsed_ms,
-                        upstream_http_status=200,
-                        gateway_request_id=gateway_request_id,
-                        returned_model=returned_model,
-                        finish_reason=finish_reason,
-                        usage=usage,
-                        raw_completion="".join(text_parts),
-                    )
-                    _model_stage("stage_end", stage="stream_closed", invocation=invocation, outcome="success", duration_ms=elapsed_ms, http_status=200, bytes_received=transport_bytes, chunk_count=transport_chunks, retry_count=0, finish_reason=finish_reason or "unknown", transport_result="closed", prompt_tokens=usage.input_tokens, completion_tokens=usage.output_tokens, total_tokens=usage.total_tokens, cached_tokens=usage.cached_tokens)
-                    _model_stage("stage_end", stage="generation", invocation=invocation, outcome="success", duration_ms=elapsed_ms, http_status=200, bytes_received=transport_bytes, chunk_count=transport_chunks, retry_count=0, finish_reason=finish_reason or "unknown")
-                    return ModelAnswer(
-                        text="".join(text_parts),
-                        completion_tokens=usage.output_tokens or 0,
-                        output_tokens=usage.output_tokens,
-                        input_tokens=usage.input_tokens,
-                        total_tokens=usage.total_tokens,
-                        cached_tokens=usage.cached_tokens,
-                        usage_source=usage.usage_source,
-                        returned_model=returned_model,
-                        finish_reason=finish_reason,
-                        gateway_request_id=gateway_request_id,
-                    )
-            except PaidCallRefused:
-                # Budget is proven after the admission and analytics gates and
-                # before the first byte: the refusal spends nothing, but the
-                # model run is already open, so close it honestly.
+                                        raise _SSEProtocolError("stream emitted more than one terminal event")
+                                    done = True
+                                    break
+                                if done:
+                                    raise _SSEProtocolError("stream emitted data after [DONE]")
+                                try:
+                                    event = json.loads(raw_event)
+                                except json.JSONDecodeError as exc:
+                                    raise _SSEProtocolError("stream event is not valid JSON") from exc
+                                if not isinstance(event, dict):
+                                    raise _SSEProtocolError("stream event must be an object")
+                                if "error" in event:
+                                    error = event.get("error")
+                                    if (
+                                        isinstance(error, dict)
+                                        and error.get("code") == GATEWAY_STREAM_TIMEOUT_ERROR_CODE
+                                    ):
+                                        raise _SSEGatewayTimeout()
+                                    raise _SSEProtocolError("stream emitted an error payload")
+                                returned_model = _bounded_provider_text(event.get("model"), 255) or returned_model
+                                event_usage = _provider_usage(event, invocation=invocation)
+                                if any(value is not None for value in event_usage.__dict__.values()):
+                                    usage = event_usage
+                                choices = event.get("choices")
+                                if choices is None or choices == []:
+                                    continue
+                                if finish_reason is not None:
+                                    raise _SSEProtocolError("stream emitted choices after terminal finish")
+                                if not isinstance(choices, list) or not isinstance(choices[0], dict):
+                                    raise _SSEProtocolError("stream choices are invalid")
+                                choice = choices[0]
+                                if choice.get("index", 0) != 0:
+                                    raise _SSEProtocolError("stream first choice is not index zero")
+                                candidate_finish = _bounded_provider_text(choice.get("finish_reason"), 64)
+                                delta = choice.get("delta")
+                                if delta is not None:
+                                    if not isinstance(delta, dict):
+                                        raise _SSEProtocolError("stream delta is invalid")
+                                    content = delta.get("content")
+                                    if content is not None:
+                                        if not isinstance(content, str):
+                                            raise _SSEProtocolError("stream content is invalid")
+                                        if content:
+                                            output_bytes += len(content.encode("utf-8"))
+                                            if output_bytes > maximum_bytes:
+                                                raise _SSEProtocolError("stream output exceeds the chat storage limit")
+                                            # Awaiting makes callback order and backpressure explicit; only
+                                            # answer text reaches the consumer, never reasoning/tool deltas.
+                                            if not first_content_logged:
+                                                first_content_logged = True
+                                                _model_stage("stage_end", stage="first_content_received", invocation=invocation, outcome="success", duration_ms=int((time.monotonic() - started) * 1000), bytes_received=transport_bytes, chunk_count=transport_chunks)
+                                            await on_delta(content)
+                                            text_parts.append(content)
+                                # OpenAI-compatible providers may put the final
+                                # content delta and finish reason in the same event.
+                                # It becomes terminal only after that delta is kept.
+                                if candidate_finish is not None:
+                                    finish_reason = candidate_finish
+                            if done:
+                                break
+                        if not done:
+                            for raw_event in decoder.finish():
+                                if raw_event == "[DONE]":
+                                    if done:
+                                        raise _SSEProtocolError("stream emitted more than one terminal event")
+                                    done = True
+                                else:
+                                    raise _SSEProtocolError("stream ended with an incomplete SSE event")
+            except asyncio.CancelledError:
+                await self._record_unknown(
+                    invocation, "cancelled", latency_ms=int((time.monotonic() - started) * 1000), gateway_request_id=gateway_request_id
+                )
+                raise
+            except (TimeoutError, httpx.TimeoutException):
+                await self._record_unknown(
+                    invocation, "timeout", latency_ms=int((time.monotonic() - started) * 1000), gateway_request_id=gateway_request_id
+                )
+                raise ModelUnavailableError("MedMo stream timed out") from None
+            except _SSEGatewayTimeout:
+                await self._record_unknown(
+                    invocation, "timeout", latency_ms=int((time.monotonic() - started) * 1000), gateway_request_id=gateway_request_id
+                )
+                raise ModelUnavailableError("MedMo stream timed out") from None
+            except httpx.HTTPError as exc:
+                await self._record_unknown(
+                    invocation, "transport", latency_ms=int((time.monotonic() - started) * 1000), gateway_request_id=gateway_request_id
+                )
+                raise ModelUnavailableError("MedMo is unavailable") from exc
+            except _SSEProtocolError as exc:
                 await self._record_terminal(
                     invocation,
                     outcome="failed",
                     latency_ms=int((time.monotonic() - started) * 1000),
-                    failure_kind="paid_budget_refused",
+                    upstream_http_status=200,
+                    failure_kind="invalid_provider_response",
+                    gateway_request_id=gateway_request_id,
+                    returned_model=returned_model,
+                    finish_reason=finish_reason,
+                    usage=usage,
                 )
+                raise ModelUnavailableError("MedMo returned an invalid stream") from exc
+            except GatewayAdmissionRejected:
                 raise
+            except ModelUnavailableError:
+                raise
+            except Exception as exc:
+                # A consumer failure can close a live response after dispatch;
+                # it must not be recorded as a failed model answer or retried.
+                await self._record_unknown(
+                    invocation, "stream_consumer", latency_ms=int((time.monotonic() - started) * 1000), gateway_request_id=gateway_request_id
+                )
+                raise ModelUnavailableError("MedMo stream was interrupted") from exc
+            if not done or finish_reason is None:
+                await self._record_terminal(
+                    invocation,
+                    outcome="failed",
+                    latency_ms=int((time.monotonic() - started) * 1000),
+                    upstream_http_status=200,
+                    failure_kind="invalid_provider_response",
+                    gateway_request_id=gateway_request_id,
+                    returned_model=returned_model,
+                    finish_reason=finish_reason,
+                    usage=usage,
+                )
+                raise ModelUnavailableError("MedMo stream ended without a complete answer")
+            if not "".join(text_parts).strip():
+                await self._record_terminal(
+                    invocation,
+                    outcome="failed",
+                    latency_ms=int((time.monotonic() - started) * 1000),
+                    upstream_http_status=200,
+                    failure_kind="incomplete_provider_output",
+                    gateway_request_id=gateway_request_id,
+                    returned_model=returned_model,
+                    finish_reason=finish_reason,
+                    usage=usage,
+                )
+                raise ModelOutputIncompleteError("MedMo returned an incomplete answer")
+            # An explicit output-budget finish with collected text is a
+            # completed transport result, even when its prose may be
+            # truncated.  Persist it once and expose ``finish_reason`` for
+            # honest downstream presentation; do not generate a continuation.
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            await self._record_terminal(
+                invocation,
+                outcome="succeeded",
+                latency_ms=elapsed_ms,
+                upstream_http_status=200,
+                gateway_request_id=gateway_request_id,
+                returned_model=returned_model,
+                finish_reason=finish_reason,
+                usage=usage,
+                raw_completion="".join(text_parts),
+            )
+            _model_stage("stage_end", stage="stream_closed", invocation=invocation, outcome="success", duration_ms=elapsed_ms, http_status=200, bytes_received=transport_bytes, chunk_count=transport_chunks, retry_count=0, finish_reason=finish_reason or "unknown", transport_result="closed", prompt_tokens=usage.input_tokens, completion_tokens=usage.output_tokens, total_tokens=usage.total_tokens, cached_tokens=usage.cached_tokens)
+            _model_stage("stage_end", stage="generation", invocation=invocation, outcome="success", duration_ms=elapsed_ms, http_status=200, bytes_received=transport_bytes, chunk_count=transport_chunks, retry_count=0, finish_reason=finish_reason or "unknown")
+            return ModelAnswer(
+                text="".join(text_parts),
+                completion_tokens=usage.output_tokens or 0,
+                output_tokens=usage.output_tokens,
+                input_tokens=usage.input_tokens,
+                total_tokens=usage.total_tokens,
+                cached_tokens=usage.cached_tokens,
+                usage_source=usage.usage_source,
+                returned_model=returned_model,
+                finish_reason=finish_reason,
+                gateway_request_id=gateway_request_id,
+            )
         except asyncio.CancelledError:
             _model_stage("stage_end", stage="stream_closed", invocation=invocation, outcome="cancelled", duration_ms=int((time.monotonic() - started) * 1000), bytes_received=transport_bytes, chunk_count=transport_chunks, retry_count=0, transport_result="consumer_closed")
             _model_stage("stage_end", stage="generation", invocation=invocation, outcome="cancelled", duration_ms=int((time.monotonic() - started) * 1000), retry_count=0, transport_result="consumer_closed")
@@ -1504,7 +1396,6 @@ class MedMoHttpChatClient:
             timeout_seconds=self._settings.summary_timeout_seconds,
             invocation=None,
             maximum_bytes=12_000,
-            ledger_category="auxiliary",
         )
         return answer.text.strip()
 
@@ -1527,7 +1418,6 @@ class MedMoHttpChatClient:
             timeout_seconds=self._settings.summary_timeout_seconds,
             invocation=invocation,
             maximum_bytes=12_000,
-            ledger_category="auxiliary",
         )
 
     async def complete_metadata(self, *, messages: list[ChatMessage], max_tokens: int) -> str:
@@ -1542,7 +1432,6 @@ class MedMoHttpChatClient:
             timeout_seconds=self._settings.summary_timeout_seconds,
             invocation=None,
             maximum_bytes=1024,
-            ledger_category="auxiliary",
         )
         return answer.text
 
@@ -1558,7 +1447,6 @@ class MedMoHttpChatClient:
             timeout_seconds=self._settings.summary_timeout_seconds,
             invocation=invocation,
             maximum_bytes=1024,
-            ledger_category="auxiliary",
         )
 
     async def _record_terminal(

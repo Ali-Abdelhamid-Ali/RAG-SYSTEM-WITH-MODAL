@@ -12,7 +12,6 @@ from sqlalchemy.exc import OperationalError
 from scr.stores.documents.extraction import DocumentExtractionRejected, DocumentExtractionUnavailable
 from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import BGEProviderUnavailable
 from scr.stores.library.contracts import ClaimedCleanupContext, ClaimedIndexContext, ClaimedLibraryJob, VersionDraft
-from scr.model_cost_ledger import LEDGER_PATH_ENV, paid_call_guard
 from scr.stores.library.core import LibraryConflict
 from scr.stores.library.pipeline import LibraryExtractedChunk
 from scr.stores.library.worker import (
@@ -397,55 +396,6 @@ def test_worker_marks_explicit_bge_unavailability_retryable(monkeypatch) -> None
     assert repo.failure_calls == [{"job_id": job.id, "lease_fence": 1, "failure_code": "embedding_unavailable", "retryable": True}]
 
 
-def test_worker_marks_a_paid_budget_refusal_retryable_without_spending(monkeypatch, tmp_path) -> None:
-    """A refused budget costs nothing, so it must not fail the job for good.
-
-    The guard refuses before a request is built, which is correct and stays
-    correct here: nothing is dispatched and nothing is spent.  But an
-    unconfigured, expired or exhausted spend envelope is an operational
-    condition, not a bad document, so this ingestion job has to remain
-    retryable.  It used to fall through to the catch-all and be recorded as a
-    non-retryable ``worker_failure``.
-    """
-    from datetime import datetime, timedelta, timezone
-
-    from test.scr.test_model_cost_ledger import approved_test_envelope
-
-    context = _index_context()
-    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "index", 1, 1)
-    worker, repo, pipeline, _, _ = _worker(monkeypatch, job=job, context=context)
-    # The real guard with a configured ledger whose window has closed.  Since
-    # M4.12 an unconfigured ledger lets the call through unmetered, so the
-    # refusal under test is a configured ledger that cannot be honoured.
-    now = datetime.now(timezone.utc)
-    envelope = approved_test_envelope(
-        tmp_path / "expired-ledger",
-        starts_at=(now - timedelta(hours=2)).isoformat(),
-        expires_at=(now - timedelta(minutes=1)).isoformat(),
-    )
-    monkeypatch.setenv(LEDGER_PATH_ENV, str(envelope))
-    monkeypatch.setenv("RAVEN_LIBRARY_ORIGINAL_ROOT", str(tmp_path))
-    import httpx
-
-    for client in (httpx.Client, httpx.AsyncClient):
-        monkeypatch.setattr(
-            client, "send", lambda *args, **kwargs: pytest.fail("a refused paid call must not reach the network")
-        )
-
-    def refused_embedding(**_):
-        with paid_call_guard("embedding"):
-            pytest.fail("an expired ledger must refuse before any dispatch")
-
-    pipeline.index = refused_embedding
-
-    assert worker.run_once().outcome == "failed"
-    assert repo.failure_calls == [
-        {"job_id": job.id, "lease_fence": 1, "failure_code": "paid_budget_unavailable", "retryable": True}
-    ]
-    # Nothing was spent, and there is no ledger state anywhere to have spent.
-    assert not list(tmp_path.glob("**/*.state.json"))
-
-
 def test_worker_persists_context_profile_in_fenced_index_proof_and_completion(monkeypatch):
     context = _index_context()
     job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "index", 1, 1)
@@ -598,7 +548,6 @@ def test_real_signed_provider_missing_replay_fails_before_worker_claim(tmp_path,
 
 import httpx as _httpx
 
-from scr.model_cost_ledger import LEDGER_PATH_ENV as _LEDGER_PATH_ENV
 from scr.stores.embeddings.gateway_admission import GatewayRefusedBeforeDispatch
 from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import (
     BGEProviderNotDispatched,
@@ -611,18 +560,11 @@ from scr.stores.library.worker import (
     BACKPRESSURE_MAX_RESENDS,
     IngestionGatewayBackpressure,
 )
-from test.scr.test_model_cost_ledger import approved_test_envelope
 
 
 def _gateway_env(monkeypatch, tmp_path) -> None:
-    """Development-mode gateway auth plus a throwaway approved ledger; no real spend."""
+    """Development-mode gateway auth; no real spend."""
 
-    envelope = approved_test_envelope(
-        tmp_path / "ledger",
-        limits={"answer": 0, "auxiliary": 0, "embedding": 100, "rerank": 0},
-        rates={"answer": 1, "auxiliary": 1, "embedding": 1, "rerank": 1},
-    )
-    monkeypatch.setenv(_LEDGER_PATH_ENV, str(envelope))
     monkeypatch.setenv("MODEL_GATEWAY_URL", "http://gateway.internal:8000")
     monkeypatch.setenv("RAVEN_CHAT_SITE", "raven.localhost")
 

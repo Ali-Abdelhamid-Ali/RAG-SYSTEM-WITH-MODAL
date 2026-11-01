@@ -77,9 +77,9 @@ ban-relative-imports = "parents"
 # namespace packages and Grimp refuses them as root packages.
 # Top-level MODULES (`scr/main.py`, `scr/observability.py`,
 # `scr/operational_metrics.py`, `scr/prompt_budget.py`,
-# `scr/model_cost_ledger.py`, `scr/library_errors.py`) cannot be root
-# packages either. The 13 roots below therefore cover 170 of the 180 files
-# under `scr/` (94%, measured 2026-10-06). The missing 10 files (those six
+# `scr/library_errors.py`) cannot be root
+# packages either. The 13 roots below therefore cover most files
+# under `scr/` (94% when measured 2026-10-06). The missing files (those top-level
 # modules and the four in `scr/stores/Orchestration/`) ARE covered, with no
 # gap, by the pure-AST walker in
 # `test/inventory/non_rag_inventory.py`, which is the authoritative P1
@@ -155,10 +155,9 @@ forbidden_modules = ["scr.integrations", "scr.routes", "scr.controllers"]
 
 [[tool.importlinter.contracts]]
 # scr/gpu_modal/** is separately deployed and is NOT part of the monolith.
-# The gateway is the only boundary. `scr.observability` and
-# `scr.model_cost_ledger` are the documented technical-infrastructure
-# exemption; they are top-level modules and so are invisible to Grimp here,
-# which is why they are not listed as allowed.
+# The gateway is the only boundary. `scr.observability` is the documented
+# technical-infrastructure exemption; it is a top-level module and so is
+# invisible to Grimp here, which is why it is not listed as allowed.
 name = "C5 forbidden: the separately deployed GPU services must not reach into the monolith"
 type = "forbidden"
 source_modules = ["scr.gpu_modal"]

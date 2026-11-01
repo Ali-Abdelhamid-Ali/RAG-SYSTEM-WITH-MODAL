@@ -9,9 +9,7 @@ Embedding batching was declared in four incompatible places:
 * ``providers/BGEM3ModalProvider.py`` hardcoded ``batch_size=min(len(texts), 12)``,
   so the GPU path ran at roughly one sixth of the declared batch size.  That
   module has since been deleted outright: nothing imported it, it called Modal
-  directly rather than through the signed gateway, and it carried no
-  ``paid_call_guard``, making it the one embedding route that could spend
-  budget without the fail-closed ledger seeing it.
+  directly rather than through the signed gateway.
 * ``stores/library/pipeline.py`` hardcoded ``8`` for the hybrid profile even
   though the hybrid ceiling was ``MAX_INPUTS = 16``, so the paid
   hybrid path issued twice the gateway calls it needed to.  The semantic
@@ -99,9 +97,7 @@ Partial failure
 ``embed_batched`` retries only the failed portion.  A failed batch of n is
 bisected and each half retried, so one bad item costs a bounded number of extra
 calls instead of re-paying for the whole batch.  The retryable exception types
-are supplied by the caller, which keeps a ledger refusal
-(``PaidCallRefused``) out of the retry path: an exhausted budget must stop
-work, not multiply it.
+are supplied by the caller, so only transient transport failures are retried.
 """
 
 from __future__ import annotations

@@ -7,8 +7,6 @@ forbid ``httpx.Client.send`` outright -- this file deliberately contains no
 
 No paid call is possible from this file: no gateway URL is configured,
 ``httpx`` ``send`` is forbidden, and the only dispatch is a local function.
-(No ledger envelope is provided either, but since M4.12 an unconfigured ledger
-no longer refuses, so that is not what keeps this file free.)
 """
 
 from __future__ import annotations
@@ -234,7 +232,7 @@ def test_the_semantic_chunking_pair_declares_no_batch_number_and_derives_the_wid
     ``semantic_chunker`` both defaulted *and hard-capped* it at 8, against a
     hybrid ceiling of 16 inputs per request.  That halved
     the width of every semantic-profile embedding call, so the profile issued
-    twice the gateway calls -- and twice the ledger units -- one request would
+    twice the gateway calls one request would
     have covered.  The cap had to go first, because it would have refused the
     wider value the other file now passes.
 
@@ -406,27 +404,16 @@ def test_the_retained_manifest_validator_mirrors_this_ceiling_exactly() -> None:
     assert accepted.chunking["policy"]["batch_size"] == hybrid_gateway_ceilings().max_texts
 
 
-def test_the_unguarded_direct_modal_embedding_path_does_not_exist() -> None:
+def test_the_direct_modal_embedding_path_does_not_exist() -> None:
     """``BGEM3ModalProvider`` is deleted, not merely unused.
 
     It was a third embedding path that called Modal directly -- the access the
-    hybrid provider's docstring says is "deliberately absent" -- and it carried
-    no ``paid_call_guard`` at all, so it was the one embedding route in this
-    repository that could spend budget without touching the fail-closed ledger.
-    Nothing imported it: a repository-wide AST resolution of every first-party
-    import (``collect_import_edges``) found zero inbound edges, and there is no
-    factory registry, entry point, ``importlib`` lookup or ``getattr``
-    indirection that could name it at runtime.  A deleted file cannot regrow a
-    guard, so this asserts the absence instead of asserting the contents.
+    hybrid provider's docstring says is "deliberately absent".  Every
+    embedding route goes through the signed gateway instead.
     """
 
     provider_directory = SOURCE_ROOT / "stores" / "embeddings" / "providers"
     assert not (provider_directory / "BGEM3ModalProvider.py").exists()
-    # Every surviving provider that can reach a paid service declares the
-    # ledger guard; the local encoder is the only unguarded one, by design.
-    for name in ("ModalBGEEmbeddingProvider", "ModalBGEHybridEmbeddingProvider"):
-        source = (provider_directory / f"{name}.py").read_text(encoding="utf-8")
-        assert "paid_call_guard" in source, name
     assert "import modal" not in "\n".join(
         path.read_text(encoding="utf-8") for path in sorted(provider_directory.glob("*.py"))
     )
@@ -551,7 +538,7 @@ def test_a_chunk_over_the_model_context_is_refused_rather_than_silently_truncate
     with pytest.raises(EmbeddingBatchInvalid, match="exceeds the embedding model context"):
         plan_embedding_batches(_items([too_long]), ceilings=dense_gateway_ceilings(), body_bytes=_body_bytes)
 
-    # And the provider refuses it too, before the ledger reservation is taken.
+    # And the provider refuses it too, before any request is built.
     with pytest.raises(ModalBGEEmbeddingProvider.BatchRefused):
         ModalBGEEmbeddingProvider.plan_batches([too_long])
 
@@ -754,8 +741,7 @@ def test_a_failure_retries_only_the_failed_portion_of_the_batch() -> None:
     """(4) Only the failed portion.
 
     A wider batch loses more when one item fails.  If the whole batch were
-    re-sent, a wider batch would cost *more* per document -- and, because the
-    cost ledger accounts per HTTP call, more paid units too -- which inverts
+    re-sent, a wider batch would cost *more* per document, which inverts
     the reason for batching.  The failing batch is bisected instead, so the
     halves that were fine are never paid for twice.
     """
@@ -813,46 +799,39 @@ def test_an_item_that_always_fails_propagates_instead_of_retrying_forever() -> N
 
 
 def test_a_failure_the_caller_did_not_name_is_never_retried() -> None:
-    """The retry set is the caller's, which keeps a ledger refusal out of it.
+    """The retry set is the caller's.
 
-    An exhausted paid budget must stop the work, never be multiplied by a
-    retry.  ``retry_on`` therefore defaults to nothing, and each provider names
-    only its own transient transport failures.
+    ``retry_on`` defaults to nothing, and each provider names only its own
+    transient transport failures.
     """
 
     items = _items([f"text {index}" for index in range(4)])
     attempts: list[int] = []
 
-    class LedgerRefusedLookalike(RuntimeError):
+    class UnnamedFailure(RuntimeError):
         pass
 
     def dispatch(batch: tuple[EmbeddingItem, ...]):
         attempts.append(len(batch))
-        raise LedgerRefusedLookalike("ledger_category_exhausted")
+        raise UnnamedFailure("not a transient transport failure")
 
-    with pytest.raises(LedgerRefusedLookalike):
+    with pytest.raises(UnnamedFailure):
         embed_batched(items, ceilings=local_encoder_ceilings(), dispatch=dispatch)
     assert attempts == [4]
 
     for route in (ModalBGEEmbeddingProvider, ModalBGEHybridEmbeddingProvider):
         assert route.RETRYABLE_FAILURES
         assert all(issubclass(failure, RuntimeError) for failure in route.RETRYABLE_FAILURES)
-        assert all("Ledger" not in failure.__name__ for failure in route.RETRYABLE_FAILURES)
     assert BGEProviderResponseError in ModalBGEEmbeddingProvider.RETRYABLE_FAILURES
 
 
 # ---------------------------------------------------------------------------
-# Ledger accounting: fewer, wider calls consume fewer units for the same work
+# Fewer, wider calls for the same work
 # ---------------------------------------------------------------------------
 
 
-def test_widening_the_hybrid_batch_halves_the_ledger_units_per_document() -> None:
-    """One gateway call is one ledger unit, so width is the cost lever.
-
-    ``paid_call_guard("embedding")`` reserves one unit per HTTP call regardless
-    of how many texts the call carries.  The hybrid route's old hardcoded eight
-    therefore charged two units for work that fits in one.
-    """
+def test_widening_the_hybrid_batch_halves_the_gateway_calls_per_document() -> None:
+    """The hybrid route's old hardcoded eight issued two calls for work that fits in one."""
 
     chunks = [f"chunk {index}" for index in range(64)]
     at_eight = len(

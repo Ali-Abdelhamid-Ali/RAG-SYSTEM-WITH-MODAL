@@ -42,14 +42,14 @@ MOBILE_OPERATIONS = frozenset({
 
 def _mobile_schema(start_api, world, tmp_path) -> dict:
     env = {**h.rest_mode_environment(world, tmp_path), "ASSISTANT_MOBILE_API_ENABLED": "true"}
-    api = start_api("native+library", ledger=False, env=env)
+    api = start_api("native+library", env=env)
     response = api.call("GET", "/openapi.json")
     assert response.status_code == 200
     return response.json()
 
 
 def _schema(start_api, label: str) -> dict:
-    api = start_api(label, ledger=False)
+    api = start_api(label)
     response = api.call("GET", "/openapi.json")
     assert response.status_code == 200, "the isolated profile must serve its schema"
     return response.json()
@@ -79,7 +79,7 @@ def test_no_journey_step_is_stale(start_api, api_flow_world, tmp_path):
 def test_a_shallow_route_walk_would_have_seen_nothing(start_api):
     """Why the scan reads the schema: ``app.routes`` hides the included routers."""
 
-    api = start_api("native+library", ledger=False)
+    api = start_api("native+library")
     shallow = [route for route in api.app.routes if getattr(route, "path", None) and getattr(route, "methods", None)]
     rendered = s.operations(api.call("GET", "/openapi.json").json())
     s.assert_scan_matched_something(rendered, minimum=MINIMUM_OPERATIONS)

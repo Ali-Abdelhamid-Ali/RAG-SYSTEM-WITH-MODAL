@@ -66,7 +66,7 @@ def test_query_evaluation_uses_the_same_signed_gateway_and_bounded_profile() -> 
     assert service["depends_on"] == {"raven-isolated-query-gateway": {"condition": "service_healthy"}}
 
 
-def test_query_evaluation_requires_matching_policy_parity_and_shared_budget_files() -> None:
+def test_query_evaluation_requires_matching_policy_and_parity_files() -> None:
     service = yaml.safe_load(OVERLAY.read_text(encoding="utf-8"))["services"]["raven-library-evaluation"]
     environment = service["environment"]
     mounts = service["volumes"]
@@ -76,7 +76,7 @@ def test_query_evaluation_requires_matching_policy_parity_and_shared_budget_file
     assert "RAVEN_ISOLATED_QUERY_HYBRID_PARITY_RECEIPT_SHA256" in environment[
         "RAVEN_LIBRARY_LOCAL_QUERY_HYBRID_PARITY_SHA256"
     ]
-    assert environment["RAVEN_EVALUATION_BUDGET_PATH"] == "/run/evaluation-budget/l4-round2-answer-budget.json"
+    assert "RAVEN_EVALUATION_BUDGET_PATH" not in environment
     assert mounts == [
         {
             "type": "bind",
@@ -92,9 +92,7 @@ def test_query_evaluation_requires_matching_policy_parity_and_shared_budget_file
             "read_only": True,
             "bind": {"create_host_path": False},
         },
-        "${RAVEN_ISOLATED_EVALUATION_BUDGET_DIR:?set an existing mode-0700 budget directory}:/run/evaluation-budget",
     ]
-    assert ":/run/evaluation-budget/l4-round2-answer-budget.json" not in mounts[-1]
     assert "DENSE_CALIBRATION" not in repr(mounts)
     rendered = OVERLAY.read_text(encoding="utf-8")
     assert "RAVEN_ISOLATED_QUERY_MODEL_URL" not in rendered

@@ -23,8 +23,7 @@
 #   .venv/bin/python -m tools.answer_evaluation export --set tools/answer_evaluation/sets/citation-v7.seed.yaml \
 #       --out-dir .cache/student-simulation/answer-evaluation/citation-<v6|v7>
 #   .venv/bin/python -m tools.student_simulation plan --questions <each shard printed by export>
-#   RAVEN_LIVE_STUDENT_E2E=1 .venv/bin/python -m tools.student_simulation run --questions <shard> \
-#       --envelope <abs path under .cache/serving-ledger/> --confirm-allocation <id> --yes
+#   RAVEN_LIVE_STUDENT_E2E=1 .venv/bin/python -m tools.student_simulation run --questions <shard> --yes
 #   .venv/bin/python -m tools.answer_evaluation score --set tools/answer_evaluation/sets/citation-v7.seed.yaml \
 #       --shards-index .cache/student-simulation/answer-evaluation/citation-<v6|v7>/shards-index.json \
 #       --runs <run dir of shard 1> <run dir of shard 2> --out .cache/student-simulation/answer-evaluation/citation-<v6|v7>

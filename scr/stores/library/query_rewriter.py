@@ -17,7 +17,6 @@ from typing import Sequence
 import httpx
 
 from scr.model_gateway_settings import ModelGatewaySettings
-from scr.model_cost_ledger import paid_call_guard
 from scr.observability import log_metric, outbound_trace_headers
 from scr.shared.service_auth import (
     ServiceAuthConfigurationError,
@@ -155,54 +154,44 @@ class ModalMedMoQueryRewriter:
         response: httpx.Response | None = None
         try:
             headers = {**self._signed_headers(body), **outbound_trace_headers()}
-            # This rewrite fires on the ordinary student search path, so it is
-            # a paid auxiliary generation every search would otherwise spend
-            # silently.  Reserve before the dispatch and settle after it: with
-            # a configured ledger that is exhausted, expired or invalid, this
-            # refuses with a typed ``PaidCallRefused`` and no request is ever
-            # built or sent; with no ledger configured (M4.12) the call runs
-            # unmetered and is only counted.  Signing above issues no network
-            # call, so it is deliberately outside the reservation.  One rewrite
-            # is exactly one gateway call, which is the unit the envelope prices.
-            with paid_call_guard("auxiliary", site="query_rewrite"):
-                response = self._http.post(self._target_url(), content=body, headers=headers)
-                if response.status_code != 200:
-                    raise RuntimeError("query rewrite gateway rejected the request")
-                try:
-                    decoded = response.json()
-                    choice = decoded["choices"][0]
-                    content = choice["message"]["content"]
-                    finish_reason = choice.get("finish_reason")
-                except (IndexError, KeyError, TypeError, ValueError) as error:
-                    raise RuntimeError("query rewrite gateway response is invalid") from error
-                if finish_reason != "stop":
-                    # A partial rewrite can silently change the retrieval query.
-                    # Do not treat it as a valid optional optimization.
-                    raise RuntimeError("query rewrite gateway response is incomplete")
-                if (
-                    not isinstance(content, str)
-                    or not content.strip()
-                    or len(content) > _MAX_QUESTION_CHARS
-                    or "\x00" in content
-                ):
-                    raise RuntimeError("query rewrite gateway response is invalid")
-                usage = _provider_usage(decoded.get("usage") if isinstance(decoded, dict) else None)
-                usage_fields = _usage_fields(usage)
-                returned_model = decoded.get("model") if isinstance(decoded, dict) else None
-                latency_ms = int((time.perf_counter() - started) * 1000)
-                log_metric(
-                    "stage_end", stage="query_rewrite", outcome="success", provider="medmo",
-                    duration_ms=latency_ms, http_status=response.status_code,
-                    model=_safe_model_name(returned_model), finish_reason=finish_reason, **usage_fields,
-                )
-                return QueryRewriteResult(
-                    text=content.strip(),
-                    returned_model=returned_model if isinstance(returned_model, str) and returned_model else None,
-                    finish_reason=finish_reason,
-                    usage=usage,
-                    latency_ms=latency_ms,
-                    upstream_http_status=response.status_code,
-                )
+            response = self._http.post(self._target_url(), content=body, headers=headers)
+            if response.status_code != 200:
+                raise RuntimeError("query rewrite gateway rejected the request")
+            try:
+                decoded = response.json()
+                choice = decoded["choices"][0]
+                content = choice["message"]["content"]
+                finish_reason = choice.get("finish_reason")
+            except (IndexError, KeyError, TypeError, ValueError) as error:
+                raise RuntimeError("query rewrite gateway response is invalid") from error
+            if finish_reason != "stop":
+                # A partial rewrite can silently change the retrieval query.
+                # Do not treat it as a valid optional optimization.
+                raise RuntimeError("query rewrite gateway response is incomplete")
+            if (
+                not isinstance(content, str)
+                or not content.strip()
+                or len(content) > _MAX_QUESTION_CHARS
+                or "\x00" in content
+            ):
+                raise RuntimeError("query rewrite gateway response is invalid")
+            usage = _provider_usage(decoded.get("usage") if isinstance(decoded, dict) else None)
+            usage_fields = _usage_fields(usage)
+            returned_model = decoded.get("model") if isinstance(decoded, dict) else None
+            latency_ms = int((time.perf_counter() - started) * 1000)
+            log_metric(
+                "stage_end", stage="query_rewrite", outcome="success", provider="medmo",
+                duration_ms=latency_ms, http_status=response.status_code,
+                model=_safe_model_name(returned_model), finish_reason=finish_reason, **usage_fields,
+            )
+            return QueryRewriteResult(
+                text=content.strip(),
+                returned_model=returned_model if isinstance(returned_model, str) and returned_model else None,
+                finish_reason=finish_reason,
+                usage=usage,
+                latency_ms=latency_ms,
+                upstream_http_status=response.status_code,
+            )
         except Exception as error:
             log_metric(
                 "stage_failure", stage="query_rewrite", outcome="failure", provider="medmo",

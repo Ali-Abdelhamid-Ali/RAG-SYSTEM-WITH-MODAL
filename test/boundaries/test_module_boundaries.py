@@ -185,10 +185,10 @@ def test_the_module_map_declares_every_business_slice_and_exempts_infrastructure
     for slice_name in sorted(BUSINESS_MODULES):
         assert PLATFORM_MODULE in ALLOWED_MODULE_EDGES[slice_name]
     assert ALLOWED_MODULE_EDGES[PLATFORM_MODULE] == frozenset({PLATFORM_MODULE})
-    # The GPU exemption is an explicit, auditable two-module allowlist.
+    # The GPU exemption is an explicit, auditable allowlist (the cost ledger
+    # it once also named was deleted on 2026-11-01).
     assert GPU_PLATFORM_EXEMPTION == frozenset({
         "scr/observability.py",
-        "scr/model_cost_ledger.py",
     })
     assert all(module_for_path(path) == PLATFORM_MODULE for path in GPU_PLATFORM_EXEMPTION)
 

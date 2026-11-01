@@ -183,7 +183,7 @@ MANIFESTS = frozenset(
 DEFERRED_BELOW_FLOOR: dict[tuple[str, str], str] = {
     ("scr/gpu_modal/query_path_inference/Dockerfile", "pillow"): (
         "MVP-6.2b: Modal GPU image (sglang base); needs prepare2 plan before/after "
-        "and GPU validation under an approved envelope"
+        "and GPU validation approved by the owner"
     ),
     ("scr/gpu_modal/prepare2_modal.py", "pillow"): (
         "MVP-6.2b: Modal quantization image (quantize_image) installs "

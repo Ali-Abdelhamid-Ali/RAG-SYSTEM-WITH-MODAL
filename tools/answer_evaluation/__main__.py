@@ -7,8 +7,7 @@
   set as simulation question files (shards) plus ``shards-index.json`` under
   ``<repo>/.cache/student-simulation/answer-evaluation/``, and print the
   ``python -m tools.student_simulation plan`` command for each shard.  It runs
-  none of them: a shard runs only through the simulation harness, under an
-  envelope the user approves.
+  none of them: a shard runs only through the simulation harness.
 * ``score --set FILE --shards-index FILE --runs DIR [DIR ...]``: bind the runs'
   text-free reports to the set and print the ``answer-evaluation/1`` document
   (also written as ``answer-evaluation.json`` with ``--out``).
@@ -27,11 +26,8 @@ scores what was delivered and reports ``partial`` when that part met every
 answer gate; it never turns an incomplete run set into exit 0.
 No environment variable, network, Docker or subprocess is used.
 
-The scoring path (``evalset``, ``runs``, ``metrics``) imports no simulation
-harness module beyond ``questions`` and ``reports``.  This module also imports
-``export``, which imports ``tools.student_simulation.guard`` for its plan
-arithmetic, so loading the CLI loads the guard's module closure (``httpx``,
-``subprocess``, ``stream``, the probes) -- loaded, never called: no command here
+The scoring path (``evalset``, ``runs``, ``metrics``) and ``export`` import no
+simulation harness module beyond ``questions`` and ``reports``: no command here
 runs a preflight, a process or a request.
 """
 
@@ -159,15 +155,10 @@ def _export(args: argparse.Namespace, out: TextIO, repo_root: Path) -> int:
         return EXIT_REFUSED
     print(f"evaluation set {loaded.file.id} sha256={loaded.sha256}: {len(result.shards)} shards", file=out)
     for shard, path in zip(result.shards, result.shard_paths, strict=True):
-        print(f"{shard.id} questions={len(shard.question_ids)} conversations={shard.conversation_count}"
-              f" expected_micro_usd={shard.expected_micro_usd} worst_micro_usd={shard.worst_micro_usd}", file=out)
+        print(f"{shard.id} questions={len(shard.question_ids)} conversations={shard.conversation_count}", file=out)
         print(f"  python -m tools.student_simulation plan --questions {_display(path, repo_root)}", file=out)
-    totals = result.index["planned_micro_usd"]
-    print(f"planned total: expected={totals['expected']} worst={totals['worst']} micro-USD"
-          " (a reservation ceiling summed over shards, not an invoice; each shard needs its own approved envelope)",
-          file=out)
     print(f"index {_display(result.index_path, repo_root)}", file=out)
-    print("nothing was run: run each shard only through the simulation harness, under an approved envelope", file=out)
+    print("nothing was run: run each shard only through the simulation harness", file=out)
     print("run the shards without --strict-quality: score refuses a strict run that exited non-zero"
           " (strict_quality_run)", file=out)
     return EXIT_OK

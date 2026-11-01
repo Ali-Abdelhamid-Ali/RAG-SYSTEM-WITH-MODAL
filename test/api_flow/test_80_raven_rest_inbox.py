@@ -70,7 +70,7 @@ def _world(start_api, api_flow_world, tmp_path, **env) -> j.JourneyContext:
     # What the live LMS lesson ACL reads (``authorize_lms_lessons``, service account).
     frappe.site.put("LMS Course", {"name": LMS_COURSE, "title": "Cardiology", "published": 1})
     frappe.site.put("Course Lesson", {"name": LMS_LESSON, "course": LMS_COURSE, "chapter": LMS_CHAPTER})
-    api = start_api("native+library", workers=True, ledger=False, env=environment)
+    api = start_api("native+library", workers=True, env=environment)
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
     _seed_lms_course(api)
     accepted = j.ok(j.upload(

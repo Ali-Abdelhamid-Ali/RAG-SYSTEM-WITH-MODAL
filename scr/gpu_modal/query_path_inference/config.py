@@ -23,8 +23,8 @@ _ENV_PREFIX = "RAG_QUERY_"
 # ``allow_scale_to_zero``.  It mirrors ``scr/shared/env_flags.py``'s
 # ``TRUE_VALUES``/``FALSE_VALUES`` byte-for-byte and deliberately does not
 # import them: ``scr/gpu_modal/**`` is separately deployed, and the recorded
-# ``gpu_service_boundary`` contract permits this package exactly two monolith
-# modules (``scr/observability.py`` and ``scr/model_cost_ledger.py``), so the
+# ``gpu_service_boundary`` contract permits this package only the documented
+# monolith infrastructure modules (``scr/observability.py``), so the
 # import would register a new boundary violation.  ``on``/``off``/``1``/``0``/
 # ``yes``/``no`` are rejected on both sides: that narrowing was researched
 # against every artefact in the tree that sets a correctness gate, and a

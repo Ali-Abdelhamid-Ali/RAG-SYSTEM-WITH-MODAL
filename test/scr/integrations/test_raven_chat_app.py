@@ -4,9 +4,7 @@ Moved verbatim from ``test_raven_chat_service.py`` on 2026-10-06, when
 ``create_raven_chat_app`` moved to the composition root
 (``scr/integrations/raven_chat_app.py``).  This is that module's one-to-one
 mirror.  No test here dispatches a paid call -- every app is built with an
-injected ``llm`` and ``leases`` and no lifespan is entered -- so, unlike the
-chat-service file, this one installs no paid-call ledger: a paid dispatch from
-here would be refused by the fail-closed guard and fail the test.
+injected ``llm`` and ``leases`` and no lifespan is entered.
 """
 
 from __future__ import annotations

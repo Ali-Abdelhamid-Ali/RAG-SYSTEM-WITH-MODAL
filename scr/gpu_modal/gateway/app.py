@@ -18,7 +18,6 @@ import hashlib
 from io import BytesIO
 import json
 import logging
-import os
 import secrets
 import struct
 import time
@@ -120,10 +119,6 @@ def _admission_error(code: int, message: str, *, retry_after: str) -> HTTPExcept
     )
 
 
-class _AllocationRefused(HTTPException):
-    """The paid-call guard refused.  Not an upstream failure: no breaker event."""
-
-
 def _graceful_error(error: HTTPException) -> HTTPException:
     """The one implemented fallback: the same explicit, fast, structured error.
 
@@ -158,13 +153,13 @@ def _failure_reason(status_code: int) -> str:
 def _upstream_failure(request: Request, permit: BreakerPermit, pool_label: str, error: HTTPException) -> HTTPException:
     """Classify a gateway-raised error after admission and return what to raise.
 
-    A paid-call refusal and any 4xx are not upstream failures.  Every other
+    A 4xx is not an upstream failure.  Every other
     5xx the gateway raises here -- unreachable upstream, retry deadline,
     generation readiness refused -- is one breaker failure and goes through
     the fallback policy.
     """
 
-    if isinstance(error, _AllocationRefused) or error.status_code < 500:
+    if error.status_code < 500:
         return error
     permit.failure()
     return _fallback(request, pool_label, _failure_reason(error.status_code), error)
@@ -492,104 +487,6 @@ def _global_capacity_refused(request: Request, service: str) -> None:
     telemetry.ADMISSION_REFUSALS.labels(_pool_for(request, service).label, _priority(request), "gateway_capacity").inc()
 
 
-# The complete, closed vocabulary of things a paid-call reservation is charged
-# for.  These strings are the suffix of the allocation ledger's ``attempt_id``
-# and the value of the ``charge`` metric label, so both stay bounded and
-# neither can ever carry caller input.
-#
-# Why exactly two
-# ---------------
-# ``cold_start_retry_max_attempts`` lets one *logical* gateway operation make
-# up to ``N`` upstream requests when it lands on a cold Modal container.  The
-# allocation ledger prices **per HTTP call**, so a per-attempt reservation
-# charged that one operation up to ``N`` units -- on a nearly exhausted budget
-# a single student-visible embedding could consume the category cap and then
-# make the guard refuse legitimate dispatch.  Charging once and retrying ``N``
-# times is the opposite error: it prices a real cold start, which is the most
-# expensive event on this stack, at zero.
-#
-# The accounting policy is therefore *two* charges per logical operation, and
-# at most two however many attempts are made:
-#
-# * ``DISPATCH_CHARGE`` -- the operation itself.  Charged once, before the
-#   first upstream request is built.
-# * ``COLD_START_CHARGE`` -- the container boot the first upstream 503 proved
-#   is happening.  Charged once, before the first *retry* is dispatched, and
-#   never again however many further attempts the backoff window allows.
-#
-# This matches what Modal actually bills.  A 503 means the container is
-# starting; the retries that follow all attach to **one** boot, and that boot
-# is the paid event a per-call ledger otherwise cannot see at all.  Attempts
-# three onwards add no new paid event, so they add no unit.
-DISPATCH_CHARGE = "dispatch"
-COLD_START_CHARGE = "cold-start"
-PAID_CHARGES = (DISPATCH_CHARGE, COLD_START_CHARGE)
-
-PAID_RESERVATIONS = Counter(
-    "gateway_paid_reservations_total",
-    "Allocation units committed before a paid Modal dispatch",
-    ("service", "charge"),
-)
-
-
-def _evaluation_allocation(request: Request, service: str, *, charge: str | None = None) -> None:
-    """Server-owned classification and non-refundable reservation before transport.
-
-    ``charge`` selects what is being paid for, drawn from ``PAID_CHARGES``.
-    ``None`` revalidates the approved allocation without reserving anything,
-    which is what a loop pass needs when its unit has already been committed.
-
-    Each charge is committed **at most once per request**, keyed on
-    ``request.state.evaluation_charges``.  That is not a refund and not a
-    discount: it is the statement that a retry of the same logical operation
-    after an upstream 503 is not a new unit of work, because the cold container
-    did not serve the first attempt.  ``reserve_allocation_call`` rejects a
-    duplicate ``attempt_id`` outright, so the set is also what keeps a repeated
-    call from turning into a refusal.
-
-    Enforcement is unchanged and unconditional: every refusal becomes a 503 and
-    no caller may dispatch past it, the commitment precedes the call it pays
-    for, and nothing here ever removes or lowers a committed row.
-    """
-    if not getattr(request.app.state, "evaluation_budget_enabled", False):
-        return
-    from scr.stores.library.evaluation_budget import (
-        BudgetRefused, approved_allocation, require_configured_v2_budget, reserve_allocation_call,
-    )
-    try:
-        path = require_configured_v2_budget()
-        policy = os.environ.get("RAVEN_EVALUATION_POLICY_DIGEST", "")
-        allocation, _ = approved_allocation(path, policy_digest=policy)
-        if charge is None:
-            return
-        if charge not in PAID_CHARGES:
-            raise BudgetRefused("unknown paid charge")
-        if service == MEDMO_MODEL:
-            category = "auxiliary" if request.state.api_key_id in allocation["auxiliary_key_ids"] else "answer"
-        elif service == RERANKER_MODEL:
-            category = "rerank"
-        elif service in {EMBEDDING_MODEL, HYBRID_EMBEDDING_MODEL}:
-            category = "embedding"
-        else:
-            raise BudgetRefused("unknown paid service category")
-        charged = getattr(request.state, "evaluation_charges", None)
-        if charged is None:
-            charged = set()
-            request.state.evaluation_charges = charged
-        if charge in charged:
-            return
-        reserve_allocation_call(
-            path, category=category, attempt_id=f"{request.state.request_id}:{charge}", policy_digest=policy
-        )
-        charged.add(charge)
-    except (BudgetRefused, OSError, ValueError, TypeError, KeyError):
-        raise _AllocationRefused(
-            status_code=503,
-            detail={"error": {"message": "Evaluation allocation does not permit dispatch", "type": "service_unavailable"}},
-        ) from None
-    PAID_RESERVATIONS.labels(service, charge).inc()
-
-
 async def _post_with_cold_start_retry(
     request: Request,
     service: str,
@@ -599,15 +496,7 @@ async def _post_with_cold_start_retry(
     stream: bool = False,
     retry_upstream_503: bool = True,
 ) -> httpx.Response:
-    """Retry only idempotent/non-generation upstream work after an explicit 503.
-
-    Cost accounting follows the two-charge policy documented at
-    ``DISPATCH_CHARGE``: this whole call is one logical operation and commits
-    one unit for itself plus, at most, one for the cold start a 503 proved is
-    running.  ``_evaluation_allocation`` is still consulted on *every* pass, so
-    the approved allocation is revalidated before every upstream request even
-    when that pass commits nothing new.
-    """
+    """Retry only idempotent/non-generation upstream work after an explicit 503."""
     settings: GatewaySettings = request.app.state.settings
     deadline = _cold_start_monotonic() + settings.cold_start_retry_budget_seconds
     attempt = 0
@@ -616,9 +505,6 @@ async def _post_with_cold_start_retry(
         if remaining <= 0:
             raise _error(504, "Modal model service did not become ready before the retry deadline", "api_error")
         attempt += 1
-        # Idempotent after the first pass: revalidates the allocation, commits
-        # the operation's single dispatch unit exactly once.
-        _evaluation_allocation(request, service, charge=DISPATCH_CHARGE)
         upstream_started = time.perf_counter()
         try:
             request_timeout = min(settings.request_timeout_seconds, remaining)
@@ -681,12 +567,6 @@ async def _post_with_cold_start_retry(
         if attempt >= settings.cold_start_retry_max_attempts or remaining <= 0:
             return upstream
         await upstream.aclose()
-        # Committed before the retry it pays for, and only once: this is the
-        # container boot, not a second unit of application work.  A refusal
-        # here raises 503 and the retry is never dispatched -- the guard still
-        # fails closed, and the upstream response is already released above so
-        # the refusal cannot leak a connection.
-        _evaluation_allocation(request, service, charge=COLD_START_CHARGE)
         COLD_START_RETRIES.labels(service).inc()
         await asyncio.sleep(min(2 ** (attempt - 1), 16, remaining))
 
@@ -716,29 +596,11 @@ class _MedMoReadinessGate:
         return isinstance(error, (httpx.NetworkError, httpx.TimeoutException))
 
     async def ensure_ready(self, request: Request) -> None:
-        """Wait for generation readiness, paying for it on the same two-charge policy.
+        """Wait for generation readiness before an irreversible generation POST.
 
-        This probe is **not** free, and it is not silently free either.  A GET
-        against a scaled-to-zero Modal container wakes it, and the boot is the
-        most expensive event on this stack, so:
-
-        * one ``DISPATCH_CHARGE`` is committed before the first probe can wake
-          anything.  The generation POST that follows shares it rather than
-          committing a second unit, because the probe and the POST are one
-          logical operation from the student's point of view;
-        * one ``COLD_START_CHARGE`` is committed before the first *retry*
-          probe, which is the point at which a 503 or a transport failure has
-          proved a boot is under way.
-
-        Every later pass through the loop revalidates the allocation and
-        commits nothing.  Before this, the loop reserved nothing at all: up to
-        ``cold_start_retry_max_attempts`` upstream GETs could run against a
-        single reserved unit, which is the under-counting this replaces.
-        Failed readiness remains fully charged; there is no refund.
+        A GET against a scaled-to-zero Modal container wakes it; a 503 or a
+        transport failure is retried within the bounded cold-start window.
         """
-        # Reserve before readiness can wake a paid container. Failed readiness
-        # remains consumed; this is deliberately conservative.
-        _evaluation_allocation(request, MEDMO_MODEL, charge=DISPATCH_CHARGE)
         settings: GatewaySettings = request.app.state.settings
         readiness_started = time.perf_counter()
         deadline = _cold_start_monotonic() + settings.cold_start_retry_budget_seconds
@@ -801,9 +663,6 @@ class _MedMoReadinessGate:
                 )
                 return
             while True:
-                # Revalidate the approved allocation before every probe. The
-                # dispatch unit was committed above; this pass adds none.
-                _evaluation_allocation(request, MEDMO_MODEL, charge=None)
                 remaining = deadline - _cold_start_monotonic()
                 if remaining <= 0:
                     log_not_dispatched(lock_wait_ms=lock_wait_ms)
@@ -837,10 +696,6 @@ class _MedMoReadinessGate:
                         and attempt < settings.cold_start_retry_max_attempts
                         and remaining > 0
                     ):
-                        # Pay for the boot this retry is waiting on, once,
-                        # before the retry is dispatched. A refusal raises 503
-                        # and no further probe is issued.
-                        _evaluation_allocation(request, MEDMO_MODEL, charge=COLD_START_CHARGE)
                         COLD_START_RETRIES.labels(MEDMO_MODEL).inc()
                         await asyncio.sleep(min(2 ** (attempt - 1), 16, remaining))
                         continue
@@ -882,9 +737,6 @@ class _MedMoReadinessGate:
                     UPSTREAM_REQUESTS.labels(MEDMO_MODEL, "health_" + str(status_code)).inc()
                     log_not_dispatched(lock_wait_ms=lock_wait_ms)
                     raise _admission_error(503, "Modal model service is still warming", retry_after="2")
-                # The upstream 503 has proved a container is booting. Pay for
-                # that boot once, before the retry probe, never per probe.
-                _evaluation_allocation(request, MEDMO_MODEL, charge=COLD_START_CHARGE)
                 COLD_START_RETRIES.labels(MEDMO_MODEL).inc()
                 await asyncio.sleep(min(2 ** (attempt - 1), 16, remaining))
         finally:
@@ -1013,17 +865,15 @@ class _UpstreamReadiness:
     wait, ``scr/integrations/model_gateway_readiness.py``).  Either way the
     upstream is contacted at most once per ``readyz_cache_seconds`` per pool
     (singleflight), however often the route is called -- that cache is the
-    rate limit -- and never while the evaluation allocation guard is enabled
-    (a probe is not a ledgered dispatch).  Container healthchecks use
+    rate limit.  Container healthchecks use
     ``/healthz``, which contacts nothing.
     """
 
     def __init__(
-        self, pools: tuple[PoolPlan, ...], *, probe_by_default: bool, probe_permitted: bool, cache_seconds: float,
+        self, pools: tuple[PoolPlan, ...], *, probe_by_default: bool, cache_seconds: float,
     ) -> None:
         self.pools = pools
         self.probe_by_default = probe_by_default
-        self.probe_permitted = probe_permitted
         self.cache_seconds = cache_seconds
         self._cache: dict[str, tuple[bool, float]] = {}
         self._locks = {pool.label: asyncio.Lock() for pool in pools}
@@ -1031,7 +881,7 @@ class _UpstreamReadiness:
     def probes(self, *, requested: bool) -> bool:
         """Whether this ``/readyz`` call may contact the upstream pools."""
 
-        return self.probe_permitted and (requested or self.probe_by_default)
+        return requested or self.probe_by_default
 
     async def report(self, app: FastAPI, request_id: str, *, probe: bool) -> dict[str, str]:
         states = await asyncio.gather(*(self._state(app, pool, request_id, probe=probe) for pool in self.pools))
@@ -1102,13 +952,6 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             environment=active_settings.environment,
         )
         app.state.settings = active_settings
-        budget_flag = os.getenv("RAVEN_EVALUATION_BUDGET_V2_ENABLED", "false").lower()
-        if budget_flag not in {"true", "false"}:
-            raise RuntimeError("invalid evaluation budget enable flag")
-        app.state.evaluation_budget_enabled = budget_flag == "true"
-        if app.state.evaluation_budget_enabled:
-            from scr.stores.library.evaluation_budget import require_configured_v2_budget
-            require_configured_v2_budget()
         app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(active_settings.request_timeout_seconds, connect=active_settings.connect_timeout_seconds), follow_redirects=False, transport=transport)
         # Raises ValueError for any budget the replicas could jointly exceed.
         plan = plan_admission(active_settings)
@@ -1141,7 +984,6 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
         app.state.upstream_health = _UpstreamReadiness(
             plan.pools,
             probe_by_default=active_settings.readyz_probe_upstreams,
-            probe_permitted=not app.state.evaluation_budget_enabled,
             cache_seconds=active_settings.readyz_cache_seconds,
         )
         LOGGER.info(
@@ -1348,7 +1190,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             return Response(content=upstream.content, status_code=upstream.status_code, media_type=upstream.headers.get("content-type", "application/json"))
         finally:
             # No-op when already settled; otherwise this request produced no
-            # upstream outcome (refused, cancelled or allocation-refused).
+            # upstream outcome (refused or cancelled).
             permit.cancel()
             if semaphore:
                 _release(semaphore, service)

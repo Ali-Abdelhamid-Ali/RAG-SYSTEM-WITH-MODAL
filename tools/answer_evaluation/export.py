@@ -1,15 +1,12 @@
 """Split an evaluation set into question files the student simulation can run.
 
 Each shard is a ``student-simulation-questions/1`` JSON file that the
-simulation's own loader accepts and its own ``plan`` admits: conversations are
-never split, the order of the set is kept, and a shard grows only while
-``guard.plan_refusals`` -- the code that refuses a plan no serving envelope can
-admit -- still finds nothing to refuse.  ``MAX_QUESTIONS`` (20) is the looser,
-file-level ceiling; at ``V3_WHO_RATES`` the ledger's own cap binds first
-(five questions per shard at worst), so a 100-question set needs about twenty
-shards, each run under its own approved envelope.  This module imports the
-guard for that arithmetic only: it never runs a preflight, a process or a
-request.
+simulation's own loader accepts: conversations are never split, the order of
+the set is kept, and a shard grows only up to ``SHARD_MAX_QUESTIONS`` (five,
+one largest conversation) so each run stays short.  ``MAX_QUESTIONS`` (20) is
+the looser, file-level ceiling.  There is no cost ledger, envelope or budget
+(the owner's decision of 2026-11-01), so a shard carries no price.  This
+module never runs a preflight, a process or a request.
 
 The shards hold question text (project-authored, never student text), so they
 are written with ``os.open``-style 0600 atomic writes rather than the
@@ -34,17 +31,16 @@ from pydantic import ValidationError
 from tools.answer_evaluation.evalset import (
     INDEX_FILE,
     INDEX_SCHEMA,
+    MAX_CONVERSATION_QUESTIONS,
     EvaluationConversation,
     EvaluationQuestion,
     LoadedEvaluationSet,
     set_fragments,
     simulation_kind,
 )
-from tools.student_simulation.guard import minimum_envelope, plan_refusals, planned_paid_calls
 from tools.student_simulation.questions import (
     ISOLATED_SITE,
     MAX_CONVERSATIONS,
-    MAX_QUESTIONS,
     LoadedQuestions,
     QuestionFile,
     QuestionFileError,
@@ -114,8 +110,6 @@ class Shard:
     document: dict[str, Any]
     question_ids: tuple[str, ...]
     conversation_count: int
-    expected_micro_usd: int
-    worst_micro_usd: int
 
     @property
     def file_name(self) -> str:
@@ -130,21 +124,25 @@ class Shard:
         return hashlib.sha256(self.data).hexdigest()
 
 
+#: A shard holds at most one largest conversation's worth of questions, so
+#: every run stays short.  A size bound only, never a cost cap.
+SHARD_MAX_QUESTIONS = MAX_CONVERSATION_QUESTIONS
+
+
 def _admitted(document: dict[str, Any]) -> QuestionFile | None:
-    """The simulation's own model of a candidate shard, when its loader and its plan both accept it."""
+    """The simulation's own model of a candidate shard, when its loader accepts it."""
 
     try:
-        model = QuestionFile.model_validate(document)
+        return QuestionFile.model_validate(document)
     except ValidationError:
         return None
-    return None if plan_refusals(model) else model
 
 
 def build_shards(
     loaded: LoadedEvaluationSet,
     *,
     student: dict[str, str],
-    max_questions: int = MAX_QUESTIONS,
+    max_questions: int = SHARD_MAX_QUESTIONS,
     max_conversations: int = MAX_CONVERSATIONS,
 ) -> tuple[Shard, ...]:
     """Greedy, in order, conversations whole: every question lands in exactly one admitted shard."""
@@ -166,16 +164,12 @@ def build_shards(
         if len(shards) >= MAX_SHARDS:
             raise ExportRefused(("too_many_shards",))
         identifier = shard_id(len(shards) + 1)
-        model = fits(current)
-        assert model is not None  # every flushed group was admitted when it was built
-        envelope = minimum_envelope(planned_paid_calls(model))
+        assert fits(current) is not None  # every flushed group was admitted when it was built
         shards.append(Shard(
             id=identifier,
             document=_shard_document(identifier, student, current),
             question_ids=tuple(question.id for conversation in current for question in conversation.questions),
             conversation_count=len(current),
-            expected_micro_usd=int(envelope["expected_micro_usd"]),
-            worst_micro_usd=int(envelope["worst_micro_usd"]),
         ))
 
     for conversation in loaded.file.conversations:
@@ -183,7 +177,7 @@ def build_shards(
             current.append(conversation)
             continue
         if not current:
-            # One conversation alone is more than any approvable envelope admits.
+            # One conversation alone is more than one shard holds.
             raise ExportRefused(("conversation_exceeds_one_shard",))
         flush()
         current = [conversation]
@@ -277,15 +271,9 @@ def build_index(loaded: LoadedEvaluationSet, student_source: LoadedQuestions,
         "set_id": loaded.file.id,
         "set_sha256": loaded.sha256,
         "student_source_sha256": student_source.sha256,
-        "planned_micro_usd": {
-            "expected": sum(shard.expected_micro_usd for shard in shards),
-            "worst": sum(shard.worst_micro_usd for shard in shards),
-            "note": "reservation-ceiling-not-an-invoice",
-        },
         "shards": [
             {"id": shard.id, "file": shard.file_name, "sha256": shard.sha256, "questions": list(shard.question_ids),
-             "conversations": shard.conversation_count, "expected_micro_usd": shard.expected_micro_usd,
-             "worst_micro_usd": shard.worst_micro_usd}
+             "conversations": shard.conversation_count}
             for shard in shards
         ],
     }
@@ -294,7 +282,7 @@ def build_index(loaded: LoadedEvaluationSet, student_source: LoadedQuestions,
 def index_exempt(loaded: LoadedEvaluationSet, shards: tuple[Shard, ...]) -> frozenset[str]:
     """Identifiers the index may carry although a question word could occur inside one by chance."""
 
-    values = {loaded.file.id, INDEX_SCHEMA, "reservation-ceiling-not-an-invoice"}
+    values = {loaded.file.id, INDEX_SCHEMA}
     for shard in shards:
         values.update({shard.id, shard.file_name, *shard.question_ids})
     return frozenset(values)
@@ -306,7 +294,7 @@ def write_shards(
     student_source: LoadedQuestions,
     out_dir: str | Path,
     repo_root: Path,
-    max_questions: int = MAX_QUESTIONS,
+    max_questions: int = SHARD_MAX_QUESTIONS,
     max_conversations: int = MAX_CONVERSATIONS,
 ) -> ExportResult:
     """Validate the destination, build the shards, write them 0600, prove the round trip, then index them."""

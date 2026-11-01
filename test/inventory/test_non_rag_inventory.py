@@ -265,8 +265,10 @@ def test_the_walker_counts_function_body_imports_a_runtime_tool_cannot_see() -> 
     # leaving 124 (scr/ only: 116), so the floor moved from 150 to 100.
     # The analytics pass (2026-10-11, ق-ل) removed 12 more (112 -> 100): the
     # metadata routes and the two answering services now import their
-    # same-slice writers at module top.  The floor moved to 80.
-    assert len(in_function) > 80
+    # same-slice writers at module top.  The floor moved to 80.  The cost
+    # removal (2026-11-01) deleted three more (the evaluation-budget imports
+    # in the gateway and the chat service): 79.  The floor moved to 70.
+    assert len(in_function) > 70
     assert any(edge.path.startswith("scr/DB/") for edge in in_function)
     measurements = build_inventory()["import_measurements"]
     assert measurements["in_function_first_party_imports"] == len(in_function)
@@ -276,12 +278,15 @@ def test_the_walker_counts_function_body_imports_a_runtime_tool_cannot_see() -> 
 
 
 def test_the_measured_package_cycles_exclude_the_separately_deployed_gpu_tree() -> None:
-    """`scr/gpu_modal/**` is not part of the monolith; its cycle is not a defect here."""
+    """`scr/gpu_modal/**` is not part of the monolith; a cycle through it is not a defect here.
+
+    The one it had (the gateway's in-function import of the evaluation budget)
+    went with the cost removal on 2026-11-01.
+    """
     cycles = build_inventory()["import_measurements"]["cycles"]
     physical = {tuple(pair) for pair in cycles["physical_all"]}
     monolith = {tuple(pair) for pair in cycles["monolith"]}
-    assert ("scr.gpu_modal", "scr.stores") in physical
-    assert ("scr.gpu_modal", "scr.stores") not in monolith
+    assert not any("scr.gpu_modal" in pair for pair in monolith)
     assert ("scr.observability", "scr.operational_metrics") not in monolith
     assert monolith < physical
     assert cycles["monolith_count"] == len(monolith)

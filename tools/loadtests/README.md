@@ -40,12 +40,9 @@ Each simulated student asks a question the way the application does: a search
 embedding, a rerank of 50 candidates, then a streamed answer of up to 512
 tokens.
 
-The gateway is in front of a GPU on Modal that bills by the second, and it is
-**not** in front of the serving cost ledger: `scr/model_cost_ledger.py` is
-enforced in the application's model clients, and the gateway reserves units only
-when `RAVEN_EVALUATION_BUDGET_V2_ENABLED=true`
-(`scr/gpu_modal/gateway/app.py:531-532`). A gateway-direct load test reserves
-nothing anywhere. Hence the safeguards.
+The gateway is in front of a GPU on Modal that bills by the second, and nothing
+in the stack caps that spend (the owner removed every cost ledger and budget on
+2026-11-01). Hence the safeguards.
 
 A gateway in signed production mode refuses Bearer keys, so these scripts can
 only drive a development-mode gateway or a rig built for testing. That is a

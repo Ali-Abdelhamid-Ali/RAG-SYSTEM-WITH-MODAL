@@ -81,8 +81,6 @@ def fixture_read(path):
 def isolated_runtime():
     from urllib.parse import urlsplit
     require(os.getenv('VALIDATION_PROJECT')==PROJECT)
-    require(not os.getenv('RAVEN_MODEL_COST_LEDGER_PATH','').strip())
-    require(os.getenv('RAVEN_EVALUATION_BUDGET_V2_ENABLED','false').lower()=='false')
     p=urlsplit(os.environ['MODEL_GATEWAY_URL'])
     require(p.scheme=='http' and p.hostname=='gateway' and not p.username and not p.password
             and not p.query and not p.fragment and p.path in ('','/'))

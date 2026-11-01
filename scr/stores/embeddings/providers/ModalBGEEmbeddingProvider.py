@@ -10,7 +10,6 @@ import os
 import httpx
 
 from scr.model_gateway_settings import ModelGatewaySettings
-from scr.model_cost_ledger import paid_call_guard
 from scr.observability import outbound_trace_headers
 from scr.shared.service_auth import (
     ServiceAuthConfigurationError,
@@ -300,16 +299,9 @@ class ModalBGEEmbeddingProvider(EmbeddingInterface):
             return []
         self._validate_gateway()
         self.assert_within_batch_ceilings(texts)
-        # Reserve before the paid dispatch and settle after it. With a
-        # configured ledger that is exhausted, expired or invalid, this refuses
-        # with a typed ``PaidCallRefused`` and no request is ever built or
-        # sent; with no ledger configured (M4.12) the call runs unmetered and
-        # is only counted. One batch is one gateway call, which is the unit
-        # the envelope prices.
-        with paid_call_guard("embedding", site="dense_embedding"):
-            return self._embed_texts_within_budget(texts)
+        return self._embed_texts_request(texts)
 
-    def _embed_texts_within_budget(self, texts: list[str]) -> list[list[float]]:
+    def _embed_texts_request(self, texts: list[str]) -> list[list[float]]:
         try:
             body, headers = self._gateway_request({"model": "bge-m3", "input": texts})
             # Correlation metadata is added only after the signed service

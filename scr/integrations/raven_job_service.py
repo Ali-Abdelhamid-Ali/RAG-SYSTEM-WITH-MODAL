@@ -100,7 +100,6 @@ from scr.integrations.streaming import (
     RavenStreamSettings,
     RedisRavenStreamEventStore,
 )
-from scr.model_cost_ledger import PaidCallRefused
 from scr.observability import current_correlation_context, log_metric, start_observability_span
 from scr.prompt_budget import (
     CONSERVATIVE_TOKEN_COUNTER,
@@ -1999,31 +1998,6 @@ class NativeRavenJobGenerationHandler:
             )
             if not exhausted:
                 self._preview(job, "snapshot", state="pending")
-        except PaidCallRefused:
-            _stage_timing(job.id, stage, stage_started, run_id=run_id, outcome="failed")
-            if delta_buffer is not None:
-                await delta_buffer.close()
-            # The concrete ledger class proves this refusal is *strictly
-            # pre-dispatch*: ``paid_call_guard`` can only let it escape from
-            # ``reserve_paid_call``, which runs before a request is built or
-            # sent, and its settlement path returns False instead of raising.
-            # So the provider cannot have partially run — which is exactly
-            # what the ambiguous branches below must assume and therefore
-            # quarantine.  An unconfigured, exhausted or expired spend
-            # envelope is a transient operational condition, not a defect in
-            # this student's question, so reuse the fenced, bounded
-            # pre-dispatch budget exactly as ``gateway_signing_unavailable``
-            # above does for the same no-dispatch reason.  Nothing is spent
-            # either way; only the classification changes.  Never grant this
-            # retry privilege to a same-named error from a custom client.
-            exhausted = await self._reschedule_known_rejection(
-                job,
-                delay_seconds=1,
-                failure_kind="paid_budget_unavailable",
-                counts_as_provider_rejection=False,
-            )
-            if not exhausted:
-                self._preview(job, "snapshot", state="pending")
         except AnalyticsCaptureUnavailable:
             _stage_timing(job.id, stage, stage_started, run_id=run_id, outcome="failed")
             if delta_buffer is not None:
@@ -2938,30 +2912,6 @@ class NativeRavenJobGenerationHandler:
                 failure_kind="native_summary_coverage_deferred",
             )
         except Exception as error:
-            # The concrete ledger class proves a budget refusal is strictly
-            # pre-dispatch: ``paid_call_guard`` can only raise it from
-            # ``reserve_paid_call``, before a request is built or sent, and its
-            # settlement path returns False instead of raising.  A *title* is
-            # exactly one paid call with no paid work after it returns, so
-            # nothing was spent and the derived intent stays retryable rather
-            # than being quarantined for a transient budget condition — the
-            # same reasoning as the answer path and the signing class above.
-            #
-            # A *summary* deliberately does not get this privilege.
-            # ``summarize_records_with_telemetry`` issues one paid call per
-            # transcript chunk, so a refusal on a later chunk arrives *after*
-            # earlier chunks already committed budget; rescheduling it could
-            # re-run work already paid for.  It keeps the policy below.
-            # Never grant the privilege to a same-named error supplied by a
-            # custom model client either.
-            if isinstance(error, PaidCallRefused) and job.kind == "title":
-                await self._reschedule_known_rejection(
-                    job,
-                    delay_seconds=1,
-                    failure_kind="paid_budget_unavailable",
-                    counts_as_provider_rejection=False,
-                )
-                return
             if started:
                 await self._repo_call("mark_ambiguous_failure", job_id=job.id, lease_fence=job.lease_fence, failure_kind=_safe_failure_kind(error))
             else:

@@ -10,7 +10,6 @@ from dataclasses import dataclass
 import httpx
 
 from scr.model_gateway_settings import ModelGatewaySettings
-from scr.model_cost_ledger import paid_call_guard
 from scr.observability import outbound_trace_headers
 from scr.shared.service_auth import (
     ServiceAuthConfigurationError,
@@ -116,15 +115,9 @@ class ModalBGEReranker(RerankerInterface):
         if not documents:
             return RerankerScoreResult((), None)
         self._validate_gateway()
-        # Reserve before the paid dispatch and settle after it. With a
-        # configured ledger that is exhausted, expired or invalid, this refuses
-        # with a typed ``PaidCallRefused`` and no request is ever built or
-        # sent; with no ledger configured (M4.12) the call runs unmetered and
-        # is only counted.
-        with paid_call_guard("rerank", site="rerank"):
-            return self._score_within_budget(query, documents)
+        return self._score_request(query, documents)
 
-    def _score_within_budget(self, query: str, documents: list[str]) -> RerankerScoreResult:
+    def _score_request(self, query: str, documents: list[str]) -> RerankerScoreResult:
         response: httpx.Response | None = None
         try:
             body, headers = self._gateway_request(

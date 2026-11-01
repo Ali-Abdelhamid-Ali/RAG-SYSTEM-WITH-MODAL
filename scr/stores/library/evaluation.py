@@ -21,7 +21,6 @@ from typing import Any, Awaitable, Mapping, Protocol, Sequence
 from uuid import UUID
 
 from scr.DB.schemas.native_library import NativeLibrarySelection
-from scr.stores.library.evaluation_budget import reserve_configured_answer
 from scr.stores.library.evaluation_calibration import (
     DENSE_CALIBRATION_ARTIFACT_VERSION,
     DENSE_CALIBRATION_POLICY,
@@ -566,10 +565,6 @@ async def run_frozen_evaluation(
             # uncertain evaluation observation, never permission to resend a
             # paid case automatically.
             dispatch_attempt_id = f"{resume_artifact.resolve() if resume_artifact else 'unsaved'}:{case.case_id}"
-            reserve_configured_answer(
-                attempt_id=dispatch_attempt_id,
-                policy_digest=str((runtime_policy or {}).get("fingerprint", "")),
-            )
             _replace_ledger_row(report, _dispatch_started_row(case, dispatch_attempt_id=dispatch_attempt_id))
             _persist_ledger(resume_artifact, report)
             started = perf_counter()
@@ -650,10 +645,6 @@ def reserve_ui_evaluation_case(
                 raise EvaluationContractError("reserved UI case already has terminal or uncertain evidence")
             if status != "deferred":
                 raise EvaluationContractError("reserved UI case has an invalid ledger state")
-        reserve_configured_answer(
-            attempt_id=f"{artifact_path.resolve()}:{case_id}",
-            policy_digest=str((runtime_policy or {}).get("fingerprint", "")),
-        )
         row = _dispatch_started_row(case)
         row.update({
             "dispatch_mode": "verified_ui",

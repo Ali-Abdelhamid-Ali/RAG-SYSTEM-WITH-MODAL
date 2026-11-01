@@ -74,14 +74,6 @@ class IndexShard(_Strict):
     sha256: str = Field(pattern=_HEX64)
     questions: list[str] = Field(min_length=1, max_length=64)
     conversations: int = Field(ge=1, le=64)
-    expected_micro_usd: int = Field(ge=0)
-    worst_micro_usd: int = Field(ge=0)
-
-
-class PlannedTotals(_Strict):
-    expected: int = Field(ge=0)
-    worst: int = Field(ge=0)
-    note: Literal["reservation-ceiling-not-an-invoice"]
 
 
 class ShardsIndex(_Strict):
@@ -89,7 +81,6 @@ class ShardsIndex(_Strict):
     set_id: str
     set_sha256: str = Field(pattern=_HEX64)
     student_source_sha256: str = Field(pattern=_HEX64)
-    planned_micro_usd: PlannedTotals
     shards: list[IndexShard] = Field(min_length=1, max_length=99)
 
 
@@ -165,7 +156,7 @@ def _known_names(*models: type[BaseModel]) -> frozenset[str]:
     return frozenset(names)
 
 
-_KNOWN = _known_names(IndexShard, PlannedTotals, ShardsIndex, QuestionsFileRef, RunOptions, RunManifest, QualityRow,
+_KNOWN = _known_names(IndexShard, ShardsIndex, QuestionsFileRef, RunOptions, RunManifest, QualityRow,
                       QualityReport)
 
 

@@ -2,12 +2,8 @@
 
 api-flow-marker: p15-conftest-v1
 
-Deliberately *not* here: an autouse paid-call ledger.  A test that needs a
-throwaway allocation asks ``start_api(..., ledger=True)``, which writes one
-with ``approved_test_envelope`` under that test's ``tmp_path``.  Since M4.12
-(2026-10-12) the ledger is opt-in: ``ledger=False`` configures none, so paid
-calls reach the fake gateway unmetered.  Tests that prove the fail-closed
-behaviour of a configured ledger start the API with ``ledger="expired"``.
+There is no cost ledger, budget or allocation (owner decision 2026-11-01):
+paid calls reach the fake gateway unguarded.
 
 The one autouse fixture is the network guard: every test in this directory
 runs with real-socket ``httpx`` transports answered by in-process fakes or
@@ -74,7 +70,7 @@ def db(migrated_native_schema):
 def start_api(monkeypatch, tmp_path, api_flow_world, request):
     """Start ``scr.main.create_app()`` under a named runtime profile.
 
-    ``start(label, ledger=True, workers=False, stream=True)`` returns an
+    ``start(label, workers=False, stream=True)`` returns an
     ``ApiSession``.  The DNS guard is installed at call time, after any
     database fixture re-enabled loopback sockets, and removed first at
     teardown so pytest-socket's own block is what remains afterwards.
@@ -129,7 +125,6 @@ def start_api(monkeypatch, tmp_path, api_flow_world, request):
     def start(
         label: str,
         *,
-        ledger: bool | str = True,
         workers: bool = False,
         stream: bool = True,
         seed: bool = True,
@@ -163,29 +158,10 @@ def start_api(monkeypatch, tmp_path, api_flow_world, request):
 
             stack.callback(restore)
         runtime = _harness.RUNTIMES[label]
-        ledger_path = None
-        if ledger not in (True, False, "expired"):
-            raise ValueError("ledger must be True, False or 'expired'")
-        if ledger:
-            from datetime import datetime, timedelta, timezone
-
-            from test.scr.test_model_cost_ledger import approved_test_envelope
-
-            window = {}
-            if ledger == "expired":
-                now = datetime.now(timezone.utc)
-                window = {"starts_at": (now - timedelta(hours=2)).isoformat(),
-                          "expires_at": (now - timedelta(minutes=1)).isoformat()}
-            ledger_path = approved_test_envelope(
-                tmp_path / "paid-call-ledger",
-                limits={"answer": 40, "auxiliary": 40, "embedding": 200, "rerank": 80},
-                rates={"answer": 1, "auxiliary": 1, "embedding": 1, "rerank": 1},
-                **window,
-            )
         api = stack.enter_context(
             _harness.running_api(
                 monkeypatch, runtime=runtime, world=api_flow_world, tmp_path=tmp_path,
-                stream=stream, ledger_path=ledger_path, env_overrides=env,
+                stream=stream, env_overrides=env,
             )
         )
         api.dns_refused = refused

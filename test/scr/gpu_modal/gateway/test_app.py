@@ -3,10 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
 from io import BytesIO
-import json
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -15,11 +12,9 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from scr.gpu_modal.gateway.app import (
-    DISPATCH_CHARGE,
     HYBRID_EMBEDDING_MODEL,
     MEDMO_MODEL,
     _authenticated_api_key_id,
-    _evaluation_allocation,
     _timed_upstream_stream,
     _validate_chat_image_payload,
     create_app,
@@ -41,42 +36,6 @@ def _gateway_settings() -> GatewaySettings:
 
 def _auth_headers() -> dict[str, str]:
     return {"Authorization": "Bearer " + "a" * 32}
-
-
-def test_v2_allocation_categories_follow_verified_principal_not_caller_payload(tmp_path, monkeypatch) -> None:
-    """Gateway-side reservation distinguishes its authenticated principal IDs."""
-    historical = tmp_path / "historical.json"
-    historical.write_text(json.dumps({"version": 1, "limit": 60, "attempts": []}))
-    historical.chmod(0o600)
-    policy = "a" * 64
-    now = datetime.now(timezone.utc)
-    allocation = tmp_path / "allocation.json"
-    allocation.write_text(json.dumps({
-        "version": 2, "allocation_id": "synthetic", "approval": "explicitly-approved", "policy_digest": policy,
-        "historical_ledger_sha256": __import__("hashlib").sha256(historical.read_bytes()).hexdigest(),
-        "historical_ledger_path": str(historical), "starts_at": (now - timedelta(minutes=1)).isoformat(),
-        "expires_at": (now + timedelta(minutes=5)).isoformat(),
-        "limits": {"answer": 1, "auxiliary": 1, "embedding": 0, "rerank": 0},
-        "estimated_micro_usd_per_call": {"answer": 1, "auxiliary": 1, "embedding": 1, "rerank": 1},
-        "max_estimated_micro_usd": 2, "auxiliary_key_ids": ["gateway-auxiliary"],
-    }))
-    allocation.chmod(0o600)
-    monkeypatch.setenv("RAVEN_EVALUATION_BUDGET_V2_ENABLED", "true")
-    monkeypatch.setenv("RAVEN_EVALUATION_ALLOCATION_PATH", str(allocation))
-    monkeypatch.setenv("RAVEN_EVALUATION_POLICY_DIGEST", policy)
-
-    def request(key_id: str, request_id: str):
-        return SimpleNamespace(
-            app=SimpleNamespace(state=SimpleNamespace(evaluation_budget_enabled=True)),
-            state=SimpleNamespace(api_key_id=key_id, request_id=request_id),
-        )
-
-    _evaluation_allocation(request("gateway-answer", "answer-request"), MEDMO_MODEL, charge=DISPATCH_CHARGE)
-    _evaluation_allocation(request("gateway-auxiliary", "auxiliary-request"), MEDMO_MODEL, charge=DISPATCH_CHARGE)
-    rows = json.loads((tmp_path / "allocation.json.ledger.json").read_text())["reservations"]
-    assert [(row["category"], row["attempt_id"]) for row in rows] == [
-        ("answer", "answer-request:dispatch"), ("auxiliary", "auxiliary-request:dispatch"),
-    ]
 
 
 class _ByteStream(httpx.AsyncByteStream):

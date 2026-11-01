@@ -5,14 +5,12 @@ import json
 import httpx
 import pytest
 
-from scr.model_cost_ledger import LEDGER_PATH_ENV
 from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import (
     HYBRID_DIMENSION,
     HybridEmbeddingResponseError,
     ModalBGEHybridEmbeddingProvider,
 )
 from scr.gpu_modal.bge_m3_hybrid_inference.model_provenance import MODEL_REVISION
-from test.scr.test_model_cost_ledger import approved_test_envelope
 
 
 def _provider(payload: object) -> ModalBGEHybridEmbeddingProvider:
@@ -27,22 +25,6 @@ def _provider(payload: object) -> ModalBGEHybridEmbeddingProvider:
         json.dumps(_payload, separators=(",", ":")).encode(), {"content-type": "application/json"}
     )
     return provider
-
-
-@pytest.fixture(autouse=True)
-def _reserved_paid_call_budget(tmp_path_factory, monkeypatch) -> None:
-    """Every paid dispatch below must reserve from a real ledger first.
-
-    The cost guard fails closed, so an offline wire-contract test has to supply
-    an explicitly approved allocation of its own. The ledger file is a
-    throwaway under ``tmp_path``; no real spend is involved.
-    """
-    envelope = approved_test_envelope(
-        tmp_path_factory.mktemp("paid-call-ledger"),
-        limits={"answer": 0, "auxiliary": 0, "embedding": 5_000, "rerank": 2_000},
-        rates={"answer": 1, "auxiliary": 1, "embedding": 1, "rerank": 1},
-    )
-    monkeypatch.setenv(LEDGER_PATH_ENV, str(envelope))
 
 
 def test_hybrid_provider_preserves_dense_and_sparse_vectors() -> None:

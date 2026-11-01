@@ -1,14 +1,12 @@
 """Gateway priority contract, circuit breaker, fallback seam, readiness and metering.
 
 Every upstream here is a fake transport; ``conftest.py`` fails any test that
-reaches a real HTTP transport.  Nothing here makes or permits a paid call: the
-ledger tests use a synthetic, already-approved allocation in ``tmp_path``.
+reaches a real HTTP transport.  Nothing here makes or permits a paid call.
 """
 
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 import re
@@ -119,31 +117,7 @@ def test_rate_limit_refuses_batch_with_retry_after_while_interactive_keeps_its_r
 # --- circuit breaker ---------------------------------------------------------
 
 
-def _approved_allocation(tmp_path, monkeypatch, *, embedding: int) -> object:
-    historical = tmp_path / "historical.json"
-    historical.write_text(json.dumps({"version": 1, "limit": 60, "attempts": []}))
-    historical.chmod(0o600)
-    policy = "b" * 64
-    now = datetime.now(timezone.utc)
-    allocation = tmp_path / "allocation.json"
-    allocation.write_text(json.dumps({
-        "version": 2, "allocation_id": "synthetic-breaker", "approval": "explicitly-approved",
-        "policy_digest": policy, "historical_ledger_sha256": sha256(historical.read_bytes()).hexdigest(),
-        "historical_ledger_path": str(historical), "starts_at": (now - timedelta(minutes=1)).isoformat(),
-        "expires_at": (now + timedelta(minutes=5)).isoformat(),
-        "limits": {"answer": 0, "auxiliary": 0, "embedding": embedding, "rerank": 0},
-        "estimated_micro_usd_per_call": {"answer": 1, "auxiliary": 1, "embedding": 1, "rerank": 1},
-        "max_estimated_micro_usd": 10, "auxiliary_key_ids": [],
-    }))
-    allocation.chmod(0o600)
-    monkeypatch.setenv("RAVEN_EVALUATION_BUDGET_V2_ENABLED", "true")
-    monkeypatch.setenv("RAVEN_EVALUATION_ALLOCATION_PATH", str(allocation))
-    monkeypatch.setenv("RAVEN_EVALUATION_POLICY_DIGEST", policy)
-    return allocation.with_name(allocation.name + ".ledger.json")
-
-
-def test_an_open_circuit_refuses_fast_and_explicitly_without_dispatch_or_a_ledger_unit(tmp_path, monkeypatch) -> None:
-    ledger = _approved_allocation(tmp_path, monkeypatch, embedding=5)
+def test_an_open_circuit_refuses_fast_and_explicitly_without_dispatch() -> None:
     upstream = _Upstream({
         ("POST", "/v1/embeddings"): lambda _: httpx.ConnectError("synthetic refused connection"),
         ("GET", "/readyz"): lambda _: httpx.Response(200, json={"status": "ready"}),
@@ -166,29 +140,13 @@ def test_an_open_circuit_refuses_fast_and_explicitly_without_dispatch_or_a_ledge
     assert refused.headers["X-RAG-Fallback"] == "graceful_error"
     assert 1 <= int(refused.headers["Retry-After"]) <= 30
     # The same pool's other route is refused too; nothing more reached upstream
-    # for that pool, and no unit was committed for any refusal.
+    # for that pool.
     assert rerank.status_code == 503
     assert dispatched == 2
     assert [path for _, _, path in upstream.requests].count("/v1/embeddings") == 2
     assert [path for _, _, path in upstream.requests].count("/v1/rerank") == 0
-    rows = json.loads(ledger.read_text())["reservations"]
-    assert [row["attempt_id"].rsplit(":", 1)[1] for row in rows] == ["dispatch", "dispatch"]
     assert readyz.status_code == 503
     assert readyz.json()["pools"]["embedding+rerank"] == {"upstream": "circuit_open", "circuit": "open"}
-
-
-def test_a_ledger_refusal_is_not_an_upstream_failure_and_never_opens_the_circuit(tmp_path, monkeypatch) -> None:
-    _approved_allocation(tmp_path, monkeypatch, embedding=0)
-    upstream = _Upstream({})
-    settings = _settings(breaker_failure_threshold=1)
-    with TestClient(create_app(settings, transport=upstream)) as client:
-        responses = [client.post("/v1/embeddings", headers=AUTH, json={"input": ["x"]}) for _ in range(3)]
-        state = client.app.state.breakers["embedding+rerank"].state
-    assert [response.status_code for response in responses] == [503, 503, 503]
-    assert all("X-RAG-Fallback" not in response.headers for response in responses)
-    assert all("X-RAG-Dispatch-State" not in response.headers for response in responses)
-    assert state == "closed"
-    assert upstream.requests == []
 
 
 def test_generation_is_never_retried_and_a_relayed_upstream_503_counts_towards_the_circuit() -> None:
@@ -287,16 +245,11 @@ def test_one_dead_pool_makes_the_gateway_not_ready() -> None:
     assert response.json()["pools"]["embedding+rerank"]["upstream"] == "not_ready"
 
 
-def test_probing_disabled_or_under_the_ledger_never_contacts_an_upstream(tmp_path, monkeypatch) -> None:
+def test_probing_disabled_never_contacts_an_upstream() -> None:
     upstream = _Upstream({})
     with TestClient(create_app(_settings(readyz_probe_upstreams=False), transport=upstream)) as client:
         disabled = client.get("/readyz")
-    _approved_allocation(tmp_path, monkeypatch, embedding=1)
-    with TestClient(create_app(_settings(readyz_probe_upstreams=True), transport=upstream)) as client:
-        ledgered = client.get("/readyz")
-        # Under the ledger even the explicit wake path contacts nothing.
-        ledgered_explicit = client.get("/readyz?probe=upstream")
-    for response in (disabled, ledgered, ledgered_explicit):
+    for response in (disabled,):
         assert response.status_code == 200
         assert response.json()["verified"] is False
         assert {pool["upstream"] for pool in response.json()["pools"].values()} == {"unverified"}

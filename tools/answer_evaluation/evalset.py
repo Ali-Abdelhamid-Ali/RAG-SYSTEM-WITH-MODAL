@@ -41,11 +41,8 @@ from tools.student_simulation.questions import (
 SCHEMA_ID = "answer-evaluation-set/1"
 MAX_EVALUATION_SET_BYTES = 1024 * 1024
 EVALUATION_SET_SUFFIXES = QUESTION_SUFFIXES
-#: A conversation is never split across shards, so it must fit one shard that
-#: a single serving envelope can admit.  At ``V3_WHO_RATES`` the ledger's own
-#: cap (``MAX_LEDGER_MICRO_USD``) admits a worst case of five questions in one
-#: conversation and refuses six (pinned against ``guard.plan_refusals`` by
-#: ``test_evalset.py``).
+#: A conversation is never split across shards, so it must fit one shard
+#: (``export.SHARD_MAX_QUESTIONS``).  A size bound only, never a cost cap.
 MAX_CONVERSATION_QUESTIONS = 5
 MAX_CONVERSATIONS = 64
 #: Implied by the two bounds above (the schema enforces those); not a rule of its own,

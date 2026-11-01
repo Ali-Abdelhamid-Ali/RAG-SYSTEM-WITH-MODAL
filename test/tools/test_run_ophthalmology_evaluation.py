@@ -54,7 +54,7 @@ def test_module_entrypoint_help_does_not_require_pythonpath() -> None:
     assert "frozen isolated public ophthalmology evaluation" in completed.stdout
 
 
-def test_cli_ui_case_reservation_is_retired_before_any_budget_or_runtime(
+def test_cli_ui_case_reservation_is_retired_before_any_runtime(
     tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """M8.2 review: a reservation was closed only by ``--import-ui-evidence``,
@@ -65,10 +65,6 @@ def test_cli_ui_case_reservation_is_retired_before_any_budget_or_runtime(
 
     assert not hasattr(tool, "reserve_ui_evaluation_case")
     assert not hasattr(tool, "load_verified_evaluation_runtime_policy")
-    monkeypatch.setattr(
-        "tools.run_ophthalmology_evaluation.require_configured_v2_budget",
-        lambda: pytest.fail("a retired reservation must not read the budget"),
-    )
     artifact = tmp_path / "restricted" / "ledger.json"
     mapping = tmp_path / "mapping.json"
     mapping.write_text("{}", encoding="utf-8")
@@ -114,7 +110,6 @@ def test_cli_affected_case_execution_requires_execute_and_reports_only_the_expli
     assert error.value.code == 2
 
     monkeypatch.setenv("RAVEN_EVALUATION_EXECUTE", "1")
-    monkeypatch.setattr("tools.run_ophthalmology_evaluation.require_configured_v2_budget", lambda: tmp_path / "budget.json")
     monkeypatch.setattr("tools.run_ophthalmology_evaluation.preflight_isolated_evaluation", lambda **_kwargs: (None, ()))
     calls: list[dict[str, object]] = []
 
@@ -158,7 +153,6 @@ def test_cli_retrieval_only_preserves_failed_artifact_but_returns_nonzero(
     mapping = tmp_path / "mapping.json"
     mapping.write_text("{}", encoding="utf-8")
     monkeypatch.setenv("RAVEN_EVALUATION_RETRIEVAL", "1")
-    monkeypatch.setattr("tools.run_ophthalmology_evaluation.require_configured_v2_budget", lambda: tmp_path / "approved.json")
     monkeypatch.setattr(
         "tools.run_ophthalmology_evaluation.preflight_isolated_evaluation",
         lambda **_kwargs: (None, []),
@@ -193,7 +187,6 @@ def test_cli_retrieval_only_keeps_expected_no_context_as_a_successful_runtime_re
     mapping = tmp_path / "mapping.json"
     mapping.write_text("{}", encoding="utf-8")
     monkeypatch.setenv("RAVEN_EVALUATION_RETRIEVAL", "1")
-    monkeypatch.setattr("tools.run_ophthalmology_evaluation.require_configured_v2_budget", lambda: tmp_path / "approved.json")
     monkeypatch.setattr(
         "tools.run_ophthalmology_evaluation.preflight_isolated_evaluation",
         lambda **_kwargs: (None, []),
@@ -222,7 +215,6 @@ def test_cli_ordinary_affected_retrieval_is_development_only_and_never_dispatche
 
     artifact = tmp_path / "retrieval.json"
     monkeypatch.setenv("RAVEN_EVALUATION_RETRIEVAL", "1")
-    monkeypatch.setattr("tools.run_ophthalmology_evaluation.require_configured_v2_budget", lambda: tmp_path / "approved.json")
     cases = (
         SimpleNamespace(case_id="oph-v1-014", split="development"),
         SimpleNamespace(case_id="oph-v1-023", split="development"),
@@ -292,11 +284,11 @@ def _validation_args() -> list[str]:
     return ["--dataset", "test/evaluation/ophthalmology_validation.v2.1-frozen.json", "--expected-dataset-sha256", "b31cd3c94b5da427626425461a0e0319234b5d94ac25cd1276f9e5601247b59a"]
 
 
-def test_frozen_validation_pack_local_only_no_clients_or_budget(capsys, monkeypatch):
+def test_frozen_validation_pack_local_only_no_clients(capsys, monkeypatch):
     def forbidden(*args, **kwargs):
-        pytest.fail("local dataset validation must not construct runtime or read budget")
+        pytest.fail("local dataset validation must not construct runtime")
     # ``create_session_factory`` left the tool with the UI-evidence importer (M8.2).
-    for name in ("require_configured_v2_budget", "preflight_isolated_evaluation"):
+    for name in ("preflight_isolated_evaluation",):
         monkeypatch.setattr("tools.run_ophthalmology_evaluation." + name, forbidden)
     assert main(_validation_args() + ["--validate-dataset"]) == 0
     assert json.loads(capsys.readouterr().out)["paid_approval"] is False
@@ -326,10 +318,10 @@ def test_explicit_pack_source_bytes_tampering_fails_closed(monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["status"] == "dataset_validation_failed"
 
 
-def test_frozen_pack_does_not_authorize_budget(tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("RAVEN_EVALUATION_BUDGET_V2_ENABLED", raising=False)
+def test_frozen_pack_alone_never_dispatches(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("RAVEN_EVALUATION_EXECUTE", raising=False)
     assert main(_validation_args() + ["--mapping", str(tmp_path / "missing"), "--artifact", str(tmp_path / "out"), "--execute"]) == 2
-    assert json.loads(capsys.readouterr().out)["status"] == "answer_budget_required"
+    assert json.loads(capsys.readouterr().out)["status"] == "preflight_failed"
     assert not (tmp_path / "out").exists()
 
 
@@ -342,7 +334,6 @@ def test_fresh_ui_case_rejected_for_automated_dispatch(tmp_path, monkeypatch, ca
     bindings = {str(i): SimpleNamespace(source_id=s["id"], original_digest=s["sha256"]) for i,s in enumerate(manifest["sources"])}
     mapping = SimpleNamespace(source_bindings_by_version=bindings)
     monkeypatch.setattr("tools.run_ophthalmology_evaluation.preflight_isolated_evaluation", lambda **kw: (mapping, cases))
-    monkeypatch.setattr("tools.run_ophthalmology_evaluation.require_configured_v2_budget", lambda: tmp_path / "test-only")
     ui = next(c.case_id for c in cases if c.dispatch_mode == "verified_ui")
     assert main(args + ["--mapping", str(tmp_path / "mapping"), "--artifact", str(tmp_path / "out"), "--execute", "--case-id", ui]) == 2
     assert json.loads(capsys.readouterr().out)["status"] == "invalid_dispatch_case"
@@ -365,7 +356,6 @@ def test_capture_cli_requires_retrieval_only_and_exactly_one_case(tmp_path, monk
 
 def _capture_cli_stubs(tmp_path, monkeypatch):
     monkeypatch.setenv('RAVEN_EVALUATION_RETRIEVAL','1')
-    monkeypatch.setattr('tools.run_ophthalmology_evaluation.require_configured_v2_budget',lambda:tmp_path/'approved.json')
     monkeypatch.setattr('tools.run_ophthalmology_evaluation.preflight_isolated_evaluation',lambda **kw:(None,[]))
     monkeypatch.setattr('tools.run_ophthalmology_evaluation.reserved_ui_case_ids',lambda cases:frozenset({'oph-v1-013'}))
     answer_calls=[]
@@ -418,24 +408,11 @@ def test_capture_cli_runtime_failure_leaves_no_capture(tmp_path,monkeypatch,caps
     assert not artifact.exists() and answer_calls==[]
 
 
-def test_capture_cli_budget_refusal_happens_before_runtime(tmp_path,monkeypatch,capsys):
-    from scr.stores.library.evaluation_budget import BudgetRefused
-    calls=[]
-    def refused():
-        raise BudgetRefused('allocation not approved')
-    monkeypatch.setattr('tools.run_ophthalmology_evaluation.require_configured_v2_budget',refused)
-    monkeypatch.setattr('tools.run_ophthalmology_evaluation.preflight_isolated_evaluation',lambda **kw:calls.append(kw))
-    artifact=tmp_path/'capture.json'
-    assert main(['--mapping',str(tmp_path/'mapping.json'),'--artifact',str(artifact),'--retrieve-only','--capture-retrieval','--case-id','oph-v1-001'])==2
-    assert json.loads(capsys.readouterr().out)=={'status':'answer_budget_required'}
-    assert calls==[] and not artifact.exists()
-
-
 def test_historical_regression_validation_is_three_cases_without_dispatch(monkeypatch, capsys):
     from scr.stores.library.evaluation import HISTORICAL_REGRESSION_SHA256
     import tools.run_ophthalmology_evaluation as cli
     def forbidden(*args, **kwargs):
-        raise AssertionError('validation must not compose a runtime or reserve budget')
+        raise AssertionError('validation must not compose a runtime')
     monkeypatch.setattr(cli, 'preflight_isolated_evaluation', forbidden)
     pack = Path(__file__).resolve().parents[2]/'test/evaluation/ophthalmology_historical_regression.v1.json'
     assert main(['--dataset', str(pack), '--expected-dataset-sha256', HISTORICAL_REGRESSION_SHA256,

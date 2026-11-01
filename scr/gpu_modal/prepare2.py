@@ -49,9 +49,8 @@ What this module guarantees
 * **Idempotent.**  Every artifact gets a ``<dir>.prepare2.json`` manifest
   (identity, per-file SHA-256, quantization summary, tool versions); a rerun
   whose manifest, checksums and serving checks still hold skips it.
-* **Bounded cost.**  ``run`` prints a GPU/CPU estimate from sourced rates before
-  contacting anything and refuses when the GPU bound exceeds ``--max-gpu-usd``
-  (default 30).  Afterwards it runs ``tools/check_modal_runtime_cost.py``.
+* **Runtime check.**  After deploying, ``run`` runs
+  ``tools/check_modal_runtime_cost.py`` to confirm nothing is left running.
 """
 
 from __future__ import annotations
@@ -121,7 +120,7 @@ PROVENANCE_MODULES = {
     "bge_reranker_v2_m3_inference": reranker_provenance,
 }
 
-# --- capacity and cost ---------------------------------------------------
+# --- capacity -------------------------------------------------------------
 # Downloads need no GPU; only re-quantization and the load check do.  L4 is the
 # GPU every current serving app and the current MedMO preparation use.
 PREPARE_CPU_CORES = 1.0
@@ -135,19 +134,10 @@ VERIFY_LOAD_LAUNCH_MARGIN_SECONDS = 600
 CLI_TIMEOUT_SECONDS = 60
 DEPLOY_TIMEOUT_SECONDS = 60 * 60
 RUNTIME_CHECK_TIMEOUT_SECONDS = 180
-DEFAULT_MAX_GPU_USD = 30.0
 #: Idle seconds before the live app's last container scales to zero (user
 #: decision 2026-10-11).  ``QueryPathSettings.scaledown_window_seconds``
 #: (query_path_inference/config.py) is the setting; ``RAG_QUERY_`` its prefix.
 LIVE_SCALEDOWN_WINDOW_SECONDS = 300
-
-# Public Modal prices checked 2026-10-04 -- docs/modal-warm-floor-tradeoff.md:29-32
-# and docs/implementation/unified-rag-plan.md:296 (https://modal.com/pricing).
-# Arithmetic, not a bill; region multipliers, image builds and storage are not covered.
-COST_SOURCE = "docs/modal-warm-floor-tradeoff.md:29-32; docs/implementation/unified-rag-plan.md:296 (modal.com/pricing, checked 2026-10-04)"
-L4_USD_PER_SECOND = 0.000222
-CPU_USD_PER_CORE_SECOND = 0.0000131
-RAM_USD_PER_GIB_SECOND = 0.00000222
 
 DOWNLOAD_PACKAGES = ("huggingface-hub>=0.27", "pydantic>=2,<3")
 QUANTIZE_PACKAGES = ("torch", "torchvision", "transformers", "llmcompressor", "accelerate", "pillow")
@@ -835,53 +825,6 @@ def scale_to_zero_proof(app: ServingApp, environment: Mapping[str, str]) -> dict
     return proof
 
 
-# --- cost ---------------------------------------------------------------------
-
-def _usd(seconds: float, *, gpu: bool, cpu: float | None = None, memory_mib: int | None = None) -> float:
-    rate = (L4_USD_PER_SECOND if gpu else 0.0)
-    if cpu is not None:
-        rate += cpu * CPU_USD_PER_CORE_SECOND
-    if memory_mib is not None:
-        rate += memory_mib / 1024 * RAM_USD_PER_GIB_SECOND
-    return round(seconds * rate, 4)
-
-
-def cost_estimate(names: AccountNames, artifacts: Sequence[ArtifactSpec], proofs: Mapping[str, Mapping[str, Any]], *,
-                  verify_load: bool) -> dict[str, Any]:
-    """Upper bounds from timeouts and sourced rates.  Arithmetic, not a bill."""
-
-    live = proofs[names.live_app.app_name]
-    gpu_items: list[dict[str, Any]] = [
-        {"item": f"deploy {app.app_name} with min_containers=0 (no container is started by prepare2)", "gpu_seconds_max": 0}
-        for app in names.deployed_apps
-    ]
-    if any(spec.kind == KIND_MEDMO_REQUANTIZE for spec in artifacts):
-        gpu_items.append({"item": f"requantize MedMO on one {QUANTIZE_GPU} (timeout)", "gpu_seconds_max": QUANTIZE_TIMEOUT_SECONDS})
-    if verify_load:
-        gpu_items.append({"item": f"verify-load diagnostic on one {live['gpu']} (startup + request timeout)",
-                          "gpu_seconds_max": live["startup_timeout_seconds"] + live["request_timeout_seconds"]})
-    gpu_seconds = sum(item["gpu_seconds_max"] for item in gpu_items)
-    downloads = [spec for spec in artifacts if spec.kind != KIND_MEDMO_REQUANTIZE]
-    cpu_ram = len(downloads) * _usd(PREPARE_TIMEOUT_SECONDS, gpu=False, cpu=PREPARE_CPU_CORES, memory_mib=PREPARE_MEMORY_MIB)
-    if any(spec.kind == KIND_MEDMO_REQUANTIZE for spec in artifacts):
-        cpu_ram += _usd(QUANTIZE_TIMEOUT_SECONDS, gpu=False, cpu=QUANTIZE_CPU_CORES, memory_mib=QUANTIZE_MEMORY_MIB)
-    per_wake = {
-        app.app_name: _usd(proofs[app.app_name]["startup_timeout_seconds"] + proofs[app.app_name]["scaledown_window_seconds"]
-                           + proofs[app.app_name].get("request_timeout_seconds", 0), gpu=True)
-        for app in names.deployed_apps
-    }
-    return {
-        "source": COST_SOURCE,
-        "gpu_items": gpu_items,
-        "gpu_seconds_max": gpu_seconds,
-        "gpu_usd_max": round(gpu_seconds * L4_USD_PER_SECOND, 4),
-        "cpu_ram_usd_max": round(cpu_ram, 4),
-        "not_covered": "image builds, Volume storage, region multipliers",
-        "project_use_gpu_usd_per_cold_wake_max": per_wake,
-        "warm_floor": "never deployed by prepare2 (a min_containers=1 floor would be about $0.80/hour, $19.18/day; docs/modal-warm-floor-tradeoff.md:31)",
-    }
-
-
 def _settings_or_error(factory: Callable[[], Any]) -> tuple[Any | None, str | None]:
     # ``Refused`` and ``PlanError`` are RuntimeErrors: caught here so a deploy-proof refusal is reported inside the
     # plan as a line, never a traceback.  A ``PlanError`` from ``build_artifacts`` (a non-live app with no pinned
@@ -971,7 +914,6 @@ def build_plan(names: AccountNames = NAMES, *, medmo_source: str = "mirror", ver
                             "command": " ".join(verify_load_command(names)[2:]),
                             "timeout_seconds": (proofs[live.app_name]["startup_timeout_seconds"] + proofs[live.app_name]["request_timeout_seconds"]) if proofs else None},
         },
-        "cost": cost_estimate(names, artifacts, proofs, verify_load=verify_load) if proofs else None,
         "next_command": START_COMMAND,
     }
 
@@ -981,18 +923,6 @@ def verify_load_command(names: AccountNames = NAMES) -> list[str]:
     if not live.diagnostic_function:
         raise PlanError(f"{live.source} declares no diagnostic function")
     return [sys.executable, "-m", "modal", "run", "-m", f"{live.module}::{live.diagnostic_function}"]
-
-
-def render_cost(cost: Mapping[str, Any] | None) -> list[str]:
-    if not cost:
-        return ["Cost: UNKNOWN (deploy settings did not parse)"]
-    lines = [f"Cost bounds (USD, {cost['source']}; arithmetic, not a bill):"]
-    lines += [f"  GPU <= {round(item['gpu_seconds_max'] * L4_USD_PER_SECOND, 4)}  {item['item']}" for item in cost["gpu_items"]]
-    lines.append(f"  GPU total <= {cost['gpu_usd_max']}   CPU/RAM total <= {cost['cpu_ram_usd_max']}   not covered: {cost['not_covered']}")
-    lines.append("  later, per cold wake while the project is used (start + request + idle tail): "
-                 + ", ".join(f"{app} <= {usd}" for app, usd in cost["project_use_gpu_usd_per_cold_wake_max"].items()))
-    lines.append(f"  warm floor: {cost['warm_floor']}")
-    return lines
 
 
 def render_plan(plan: Mapping[str, Any]) -> str:
@@ -1044,8 +974,6 @@ def render_plan(plan: Mapping[str, Any]) -> str:
                      + ", ".join(item["module"] for item in plan["superseded_preparation_apps"]))
     if plan["medmo_content_manifest_sha256"]:
         lines.append(f"Optional serving content check: RAG_QUERY_VERIFY_MEDMO_CONTENT=true RAG_QUERY_MEDMO_CONTENT_MANIFEST_SHA256={plan['medmo_content_manifest_sha256']}")
-    lines.append("")
-    lines += render_cost(plan["cost"])
     return "\n".join(lines)
 
 
@@ -1491,8 +1419,6 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--yes", action="store_true", help="proceed on the active Modal account without asking")
     run.add_argument("--force", action="store_true", help="re-download even when an artifact is current")
     run.add_argument("--only", action="append", default=[], metavar="KEY", help="prepare only this artifact key")
-    run.add_argument("--max-gpu-usd", type=float, default=DEFAULT_MAX_GPU_USD,
-                     help=f"refuse when the GPU cost bound exceeds this (default {DEFAULT_MAX_GPU_USD:g})")
     for sub in (plan, run):
         sub.add_argument("--medmo-source", choices=MEDMO_SOURCES, default="mirror")
         sub.add_argument("--verify-load", action="store_true",
@@ -1535,11 +1461,6 @@ def main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, ou
         if unknown:
             raise Refused(f"unknown artifact keys: {unknown}")
         proofs = deploy_proofs(NAMES, environ)
-        cost = cost_estimate(NAMES, specs, proofs, verify_load=args.verify_load)
-        for line in render_cost(cost):
-            _say(out, line)
-        if not (args.max_gpu_usd >= 0 and cost["gpu_usd_max"] <= args.max_gpu_usd):
-            raise Refused(f"the GPU cost bound ${cost['gpu_usd_max']} exceeds --max-gpu-usd {args.max_gpu_usd}")
         if not args.yes and not interactive:
             raise Refused("a real run needs --yes (or a terminal to answer y/N); nothing was contacted")
     except (Refused, PlanError) as error:

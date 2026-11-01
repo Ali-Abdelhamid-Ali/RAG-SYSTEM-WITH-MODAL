@@ -108,7 +108,7 @@ def test_the_api_image_job_builds_and_smokes_offline_through_make() -> None:
 
 
 def manifest(tmp_path):
-    return {"environment": "isolated-local", "budget_path": str(tmp_path / "budget.json"),
+    return {"environment": "isolated-local",
             "stages": [{"name": name, "command": [name], "timeout_seconds": 60,
                         "mutates_data": False, "calls_paid_service": False} for name in STAGES],
             "cleanup_command": ["stop-owned-app"]}
@@ -120,7 +120,6 @@ def test_failure_stops_downstream_and_always_cleans_up(tmp_path, failure):
 
     def runner(command, **kwargs):
         calls.append(command[0])
-        assert "RAVEN_EVALUATION_BUDGET_PATH" not in kwargs["environment"]
         if command == ["models"]:
             if failure == "timeout":
                 raise subprocess.TimeoutExpired(command, 60)
@@ -169,8 +168,8 @@ def test_stage_report_carries_explicit_execution_declarations(tmp_path):
     value = manifest(tmp_path)
     value["stages"][0]["mutates_data"] = True
     value["data_mutation_approved"] = True
-    value["stages"][1].update(calls_paid_service=True, budget_approved=True)
-    _approve_test_allocation(value, tmp_path)
+    value["stages"][1].update(calls_paid_service=True, paid_call_approved=True)
+    _approve_paid_cleanup(value)
 
     result = run(value, tmp_path / "output", runner=lambda *args, **kwargs: 0)
 
@@ -179,21 +178,6 @@ def test_stage_report_carries_explicit_execution_declarations(tmp_path):
     assert result["stages"][0]["attempted"] is True
     assert result["stages"][0]["mutates_data"] is True
     assert result["stages"][1]["calls_paid_service"] is True
-
-
-def test_only_a_paid_stage_receives_the_manifest_budget_path(tmp_path):
-    value = manifest(tmp_path)
-    value["stages"][1].update(calls_paid_service=True, budget_approved=True)
-    _approve_test_allocation(value, tmp_path)
-    seen = {}
-
-    def runner(command, **kwargs):
-        seen[command[0]] = kwargs["environment"].get("RAVEN_EVALUATION_BUDGET_PATH")
-        return 0
-
-    assert run(value, tmp_path / "output", runner=runner)["status"] == "passed"
-    assert seen["contracts"] is None
-    assert seen["models"] == str((tmp_path / "budget.json").resolve())
 
 
 def test_mutating_stage_cannot_run_without_explicit_rollout_approval(tmp_path):
@@ -252,12 +236,12 @@ def test_timeout_must_be_an_integer_not_a_boolean(tmp_path, timeout):
         validate_manifest(value)
 
 
-def test_paid_stage_cannot_run_without_explicit_budget_approval(tmp_path):
+def test_paid_stage_cannot_run_without_explicit_paid_call_approval(tmp_path):
     value = manifest(tmp_path)
     value["stages"][0]["calls_paid_service"] = True
     calls = []
 
-    with pytest.raises(ValueError, match="budget_approved"):
+    with pytest.raises(ValueError, match="paid_call_approved"):
         run(value, tmp_path / "output", runner=lambda command, **kwargs: calls.append(command))
 
     assert calls == []
@@ -347,62 +331,29 @@ def test_stage_interrupt_and_cleanup_failure_both_leave_a_report(tmp_path):
     assert persisted["cleanup_error_type"] == "PermissionError"
 
 
-def _approve_test_allocation(value, tmp_path):
-    from datetime import datetime, timezone, timedelta
-    import json
-    now=datetime.now(timezone.utc)
-    path=tmp_path / "approved-v2.json"
-    data={"version":2,"allocation_id":"test-fixture","approval":"explicitly-approved","policy_digest":"a"*64,"historical_ledger_sha256":"b"*64,"starts_at":(now-timedelta(seconds=1)).isoformat(),"expires_at":(now+timedelta(hours=1)).isoformat(),"limits":{"answer":1,"auxiliary":0,"embedding":1,"rerank":1},"estimated_micro_usd_per_call":{"answer":1,"auxiliary":1,"embedding":1,"rerank":1},"max_estimated_micro_usd":100,"auxiliary_key_ids":[]}
-    from hashlib import sha256
-    history=tmp_path / 'historical-v1.json';history.write_text(json.dumps({'version':1,'limit':60,'attempts':[]}));history.chmod(0o600)
-    data['historical_ledger_path']=str(history);data['historical_ledger_sha256']=sha256(history.read_bytes()).hexdigest()
-    path.write_text(json.dumps(data));path.chmod(0o600)
-    value["allocation_path"]=str(path);value["policy_digest"]="a"*64
-    value["paid_cleanup_reviewed"]=True;value["cleanup_stops_gpu"]=True
+def _approve_paid_cleanup(value):
+    value["paid_cleanup_reviewed"] = True
+    value["cleanup_stops_gpu"] = True
 
 
-def test_paid_deadline_caps_timeout_and_cleanup_runs(tmp_path):
-    import json,subprocess
-    from datetime import datetime,timezone,timedelta
-    value=manifest(tmp_path)
-    value['stages'][1].update(calls_paid_service=True,budget_approved=True)
-    _approve_test_allocation(value,tmp_path)
-    path=Path(value['allocation_path']);allocation=json.loads(path.read_text())
-    allocation['expires_at']=(datetime.now(timezone.utc)+timedelta(seconds=2)).isoformat();path.write_text(json.dumps(allocation))
-    called=[]
-    def runner(command,**kwargs):
-        called.append(command[0])
-        if command[0]=='models':
-            assert 0<kwargs['timeout']<=2
-            raise subprocess.TimeoutExpired(command,kwargs['timeout'])
+def test_no_stage_receives_a_cost_budget_or_allocation(tmp_path):
+    """Owner decision 2026-11-01: no cost cap, ledger or budget anywhere."""
+    value = manifest(tmp_path)
+    value["stages"][1].update(calls_paid_service=True, paid_call_approved=True)
+    _approve_paid_cleanup(value)
+    seen = []
+
+    def runner(command, **kwargs):
+        seen.append(kwargs["environment"] == dict(os.environ))
         return 0
-    result=run(value,tmp_path/'deadline-result',runner=runner)
-    assert result['stages'][1]['status']=='timeout'
-    assert not result['stages'][2]['attempted']
-    assert called[-1]==value['cleanup_command'][0]
-    assert result['cleanup']=='passed'
 
-
-def test_expired_paid_allocation_never_dispatches_child(tmp_path):
-    import json
-    from datetime import datetime,timezone,timedelta
-    value=manifest(tmp_path)
-    value['stages'][1].update(calls_paid_service=True,budget_approved=True)
-    _approve_test_allocation(value,tmp_path)
-    path=Path(value['allocation_path']);allocation=json.loads(path.read_text())
-    now=datetime.now(timezone.utc);allocation['starts_at']=(now-timedelta(hours=1)).isoformat();allocation['expires_at']=(now-timedelta(seconds=1)).isoformat();path.write_text(json.dumps(allocation))
-    called=[]
-    def runner(command,**kwargs):called.append(command[0]);return 0
-    result=run(value,tmp_path/'expired-result',runner=runner)
-    assert 'models' not in called
-    assert result['stages'][1]['executed'] is False
-    assert result['stages'][1]['error_type']=='BudgetRefused'
-    assert called[-1]==value['cleanup_command'][0]
+    assert run(value, tmp_path / "output", runner=runner)["status"] == "passed"
+    assert seen and all(seen)  # the runner passes the environment through unchanged
 
 
 def test_paid_cleanup_declaration_is_mandatory(tmp_path):
     value=manifest(tmp_path)
-    value['stages'][1].update(calls_paid_service=True,budget_approved=True)
+    value['stages'][1].update(calls_paid_service=True,paid_call_approved=True)
     with pytest.raises(ValueError,match='reviewed GPU-stopping'):
         validate_manifest(value)
 

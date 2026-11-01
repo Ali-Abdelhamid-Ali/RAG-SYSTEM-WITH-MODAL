@@ -43,7 +43,7 @@ def test_another_students_source_is_the_same_404_as_an_absent_one_not_500(start_
     the identical body, so the response is no existence oracle for A's
     channel or message."""
 
-    api = start_api("native", ledger=False)
+    api = start_api("native")
     api.world.bridge.add_channel(j.CHANNEL_A, owner=h.STUDENT_A)
     message = api.world.bridge.post(j.CHANNEL_A, j.QUESTION_A)
 
@@ -65,7 +65,7 @@ def test_a_bridge_outage_is_503_with_retry_after_not_500(start_api, path):
     """Fixed NATIVE_DENIAL_500: ``RavenNativeSourceUnavailable`` escaped the
     same four routes as 500.  An outage is retryable, never an absence."""
 
-    api = start_api("native", ledger=False)
+    api = start_api("native")
     api.world.bridge.add_channel(j.CHANNEL_A, owner=h.STUDENT_A)
     message = api.world.bridge.post(j.CHANNEL_A, j.QUESTION_A)
     api.world.bridge.unavailable = True
@@ -151,7 +151,7 @@ def test_the_removed_analytics_and_training_operations_answer_404_in_every_runti
     signed administrator call is an absent route, and the training-pair
     resolver is no longer installed."""
 
-    api = start_api(label, ledger=False, workers=False)
+    api = start_api(label, workers=False)
     schema = api.call("GET", "/openapi.json").json()
     assert not [path for path in schema["paths"] if path.startswith(("/v1/admin/analytics", "/v1/admin/training"))]
     assert not {"admin-analytics", "admin-training"} & {tag["name"] for tag in schema["tags"]}
@@ -239,7 +239,7 @@ def test_every_rendered_operation_belongs_to_a_walk_through_group(start_api, lab
     ``OPENAPI_TAGS``, so the Swagger walk-through skipped it.  It is now group
     9, last, because it deletes a student's data."""
 
-    api = start_api(label, ledger=False)
+    api = start_api(label)
     schema = api.call("GET", "/openapi.json").json()
     assert s.ungrouped(schema) == []
     used = {tag for item in schema["paths"].values() for operation in item.values() for tag in operation.get("tags", [])}
@@ -254,7 +254,7 @@ def test_no_runtime_renders_the_retired_local_development_operations(start_api, 
     chat was retired on 2026-10-06, so the guard is now that none of its
     operations, tags or walk-through groups render in any profile."""
 
-    api = start_api(label, ledger=False)
+    api = start_api(label)
     schema = api.call("GET", "/openapi.json").json()
     operations = set(s.operations(schema))
     s.assert_scan_matched_something(operations, minimum=37)
@@ -274,7 +274,7 @@ def test_a_maximal_history_cursor_reaches_the_route(start_api):
     read from the rendered schema, and the longest query the route accepts
     -- the maximal cursor *and* the maximal limit -- must reach the route."""
 
-    api = start_api("native", ledger=False)
+    api = start_api("native")
     schema = api.call("GET", "/openapi.json").json()
     parameters = schema["paths"]["/v1/chats/{chat_id}/messages"]["get"]["parameters"]
     before = next(item for item in parameters if item["name"] == "before")
@@ -297,7 +297,7 @@ def test_every_refusal_uses_the_canonical_envelope(start_api):
     Every refusal is now ``{"error", "detail", "request_id"}``, and the
     request id is the one the ``X-Request-ID`` header carries."""
 
-    api = start_api("native", ledger=False)
+    api = start_api("native")
     # Pre-parse gate: an unsigned caller and an oversized body, refused before
     # FastAPI decodes a byte of JSON.
     _envelope(api.call("POST", "/v1/raven/jobs", json_body={}, sign=False), error="unauthorized", detail="unauthorized")
@@ -315,7 +315,7 @@ def test_every_refusal_uses_the_canonical_envelope(start_api):
 def test_a_gate_refusal_keeps_its_headers_and_echoes_nothing(start_api):
     """The envelope adds a body; it removes no header and repeats no input."""
 
-    api = start_api("native", ledger=False)
+    api = start_api("native")
     probe = "/v1/raven/jobs?" + "student=" + h.STUDENT_A
     response = api.client.request("POST", probe, content=b"{}", headers={"content-type": "application/json"})
     assert response.status_code == 401
@@ -326,7 +326,7 @@ def test_a_gate_refusal_keeps_its_headers_and_echoes_nothing(start_api):
 def test_a_route_refusal_keeps_retry_after_inside_the_envelope(start_api):
     """``Retry-After`` set on an ``HTTPException`` survives the envelope."""
 
-    api = start_api("native", ledger=False)
+    api = start_api("native")
     api.world.bridge.add_channel(j.CHANNEL_A, owner=h.STUDENT_A)
     message = api.world.bridge.post(j.CHANNEL_A, j.QUESTION_A)
     api.world.bridge.unavailable = True

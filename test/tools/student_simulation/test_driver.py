@@ -215,7 +215,7 @@ def test_no_output_contains_question_or_answer_text(tmp_path: Path, capsys: pyte
     captured = capsys.readouterr()
     outputs = [captured.out, captured.err, rig.stdout.getvalue()]
     outputs += [path.read_text(encoding="utf-8") for path in _report_dir(rig).iterdir()]
-    assert len(outputs) == 7
+    assert len(outputs) == 6
     for output in outputs:
         for forbidden in (ANSWER_MARKER, TITLE_MARKER, SECOND_TITLE_MARKER, "MARKER", *SMOKE_TEXTS):
             assert forbidden not in output
@@ -230,21 +230,6 @@ def test_a_bench_status_with_extra_keys_is_refused_without_printing_them(tmp_pat
     for path in _report_dir(rig).iterdir():
         assert ANSWER_MARKER not in path.read_text(encoding="utf-8")
     assert [call for call in rig.modal.calls if call[:2] == ("app", "stop")] == [STOP]
-
-
-def test_per_question_cost_is_the_ledger_delta_after_quiescence(tmp_path: Path) -> None:
-    rig = build_rig(tmp_path)
-    assert _run(rig) == 0
-    receipt = _reports(rig)["cost-receipt.json"]
-    first, second = receipt["per_question"][:2]
-    # The title lands one ledger read after the first delivery; quiescence waits for it.
-    assert first["delta_units_by_category"] == {"answer": 1, "auxiliary": 1, "embedding": 1, "rerank": 1}
-    assert first["delta_micro_usd"] == 1_600_000
-    assert second["delta_units_by_category"]["auxiliary"] == 0 and second["delta_micro_usd"] == 950_000
-    assert receipt["run_total"]["delta_micro_usd"] == 5_400_000 == rig.ledger.committed
-    assert receipt["remaining_micro_usd"] == 8_750_000 - 5_400_000
-    assert receipt["allocation_id"] == rig.ledger.envelope["allocation_id"]
-    assert "q1-ar-glaucoma delivered" in rig.stdout.getvalue() and "cost=$1.60" in rig.stdout.getvalue()
 
 
 def test_no_prewake_sends_no_gateway_probe_before_the_first_question(tmp_path: Path) -> None:
@@ -394,7 +379,7 @@ def test_a_teardown_step_that_raises_cannot_skip_the_stop_or_the_check(tmp_path:
         assert manifest["teardown"]["close_events"] == 1, "a failed clean-up must not skip the close events"
     if failure == "close_interrupt":
         assert {"name": "close_events", "status": "failed", "code": "interrupted"} in manifest["stages"]
-        assert _stage(manifest, "ledger_final") == [{"name": "ledger_final", "status": "ok", "code": None}]
+        assert _stage(manifest, "outstanding_jobs") == [{"name": "outstanding_jobs", "status": "ok", "code": None}]
     if failure == "facts_null":
         assert manifest["teardown"]["memory_cleanup"] == "failed"
         assert _reports(rig)["quality-report.json"]["questions"][0]["memory_status"] == "not_listed"
@@ -455,7 +440,6 @@ def test_an_app_already_warm_reports_no_cold_start(tmp_path: Path, prewake: bool
     assert _run(rig, prewake=prewake) == 0
     latency = _reports(rig)["latency-report.json"]
     assert latency["warm_at_start"] is True and latency["cold_start_seconds"] is None
-    assert _reports(rig)["cost-receipt.json"]["modal_estimate"]["cold_start_seconds"] is None
     slo = {item["metric"]: item for item in latency["slo_informational"]}
     assert slo["cold_start"]["observed_ms"] is None and slo["cold_start"]["met"] is None
 
@@ -468,7 +452,7 @@ def test_a_cold_app_is_recorded_as_cold_at_start(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Proxies, the run lock and the envelope window
+# Proxies and the run lock
 # ---------------------------------------------------------------------------
 
 
@@ -514,22 +498,6 @@ def test_a_second_run_is_refused_while_the_lock_is_held(tmp_path: Path) -> None:
         fcntl.flock(again, fcntl.LOCK_EX | fcntl.LOCK_NB)
     finally:
         os.close(again)
-
-
-def test_no_question_is_sent_that_could_outlive_the_envelope_window(tmp_path: Path) -> None:
-    rig = build_rig(tmp_path)
-    original = rig.deps.utcnow
-
-    def utcnow():
-        # After the first send, only ten minutes of the three-hour window remain.
-        return original() + (timedelta(hours=2, minutes=50) if rig.world.asked_stdin else timedelta(0))
-
-    rig.deps.utcnow = utcnow
-    assert _run(rig) == 3
-    assert len(rig.world.asked_stdin) == 1
-    for index in range(1, 5):
-        assert _question_codes(rig, index) == ["window_exhausted"]
-    assert _stops(rig) == [STOP]
 
 
 # ---------------------------------------------------------------------------
@@ -671,7 +639,7 @@ def test_a_report_that_is_not_text_free_is_refused_and_raises_the_exit(tmp_path:
     assert "REPORT NOT WRITTEN quality-report.json:" in output
     assert "verdict STAGE_FAILED exit=3" in output
     names = sorted(path.name for path in _report_dir(rig).iterdir())
-    assert names == ["cost-receipt.json", "latency-report.json", "run-manifest.json"]
+    assert names == ["latency-report.json", "run-manifest.json"]
     assert _reports(rig)["run-manifest.json"]["exit_code"] == 3, "the manifest must carry the raised exit"
 
 
@@ -698,77 +666,46 @@ def test_a_stale_job_is_terminal_and_is_not_polled_until_the_question_timeout(tm
         assert _question_codes(rig, index) == ["job_stale"]
     # Two polls each (``polls_until_delivered``): none after the stale answer, none in the teardown.
     assert [job.polls for job in rig.world.jobs.values()] == [2] * 5
-    assert _reports(rig)["cost-receipt.json"]["outstanding_jobs"] == 0
+    assert _reports(rig)["run-manifest.json"]["teardown"]["outstanding_jobs"] == 0
 
 
 @pytest.mark.parametrize(("polls_until_delivered", "outstanding"), [(13, 0), (500, 5)])
-def test_jobs_still_running_are_polled_before_the_final_ledger_snapshot(tmp_path: Path, polls_until_delivered: int,
-                                                                         outstanding: int) -> None:
+def test_jobs_still_running_are_polled_in_the_teardown(tmp_path: Path, polls_until_delivered: int,
+                                                       outstanding: int) -> None:
     rig = build_rig(tmp_path, world_options={"polls_until_delivered": polls_until_delivered})
     order: list[str] = []
-    original_api, original_docker = rig.world.api, rig.deps.docker
+    original_api = rig.world.api
 
     def api(method, path, payload, query):
         if path == "/v1/raven/jobs/status" and rig.modal.stopped:
             order.append("poll")
         return original_api(method, path, payload, query)
 
-    def docker(argv, stdin, timeout):
-        if rig.modal.stopped and argv[-1] == "snapshot":
-            order.append("snapshot")
-        return original_docker(argv, stdin, timeout)
-
-    rig.world.api, rig.deps.docker = api, docker
+    rig.world.api = api
     code = run_simulation(RunOptions(preflight=preflight_options(rig, question_timeout=20)), rig.deps)
     assert code == 3
     for index in range(5):
         assert "question_timeout" in _question_codes(rig, index)
-    assert order and order[0] == "poll" and "snapshot" in order and "poll" not in order[order.index("snapshot"):]
+    assert order and order[0] == "poll"
     reports = _reports(rig)
-    receipt = reports["cost-receipt.json"]
     manifest = reports["run-manifest.json"]
-    assert receipt["outstanding_jobs"] == manifest["teardown"]["outstanding_jobs"] == outstanding
-    assert receipt["provisional"] is (outstanding > 0)
+    assert manifest["teardown"]["outstanding_jobs"] == outstanding
+    assert "cost-receipt.json" not in reports
     output = rig.stdout.getvalue()
     if outstanding:
         assert {"name": "outstanding_jobs", "status": "failed", "code": "jobs_outstanding"} in manifest["stages"]
-        assert "cost receipt PROVISIONAL" in output
+        assert f"answer jobs not settled at the end of the teardown: {outstanding}" in output
         # Bounded: OUTSTANDING_SETTLE_SECONDS of polling, every STATUS_POLL_SECONDS.
         assert order.count("poll") <= 5 * (OUTSTANDING_SETTLE_SECONDS // 2 + 1)
     else:
         assert {"name": "outstanding_jobs", "status": "ok", "code": None} in manifest["stages"]
-        assert "PROVISIONAL" not in output
-        # The late deliveries and the title they release are inside the final snapshot.
+        assert "not settled" not in output
         assert all(job.delivered for job in rig.world.jobs.values())
-        assert receipt["run_total"]["delta_micro_usd"] == rig.ledger.committed == 5_400_000
 
 
 def _stage_codes(rig, index: int, name: str) -> list:
     row = _reports(rig)["quality-report.json"]["questions"][index]
     return [(item["status"], item["code"]) for item in row["stages"] if item["name"] == name]
-
-
-def test_every_failed_ledger_snapshot_fails_the_run_and_leaves_the_cost_null(tmp_path: Path) -> None:
-    rig = build_rig(tmp_path, docker_options={"snapshot_fail_all": True})
-    assert _run(rig) == 3
-    for index in range(5):
-        assert _stage_codes(rig, index, "ledger_before") == [("failed", "ledger_unavailable")]
-        assert _stage_codes(rig, index, "quiescence") == [("failed", "ledger_unavailable")]
-    receipt = _reports(rig)["cost-receipt.json"]
-    assert [row["delta_micro_usd"] for row in receipt["per_question"]] == [None] * 5
-    assert receipt["run_total"]["delta_micro_usd"] is None and receipt["provisional"] is True
-    assert {"name": "ledger_final", "status": "failed", "code": "ledger_unavailable"} in (
-        _reports(rig)["run-manifest.json"]["stages"])
-    assert "verdict STAGE_FAILED exit=3" in rig.stdout.getvalue()
-
-
-def test_one_failed_snapshot_nulls_only_that_questions_cost(tmp_path: Path) -> None:
-    rig = build_rig(tmp_path, docker_options={"snapshot_fail_calls": frozenset({1})})
-    assert _run(rig) == 3
-    assert _stage_codes(rig, 0, "ledger_before") == [("failed", "ledger_unavailable")]
-    assert _stage_codes(rig, 1, "ledger_before") == [("ok", None)]
-    deltas = [row["delta_micro_usd"] for row in _reports(rig)["cost-receipt.json"]["per_question"]]
-    assert deltas[0] is None and deltas[1:] == [950_000] * 4
 
 
 def test_a_failed_log_read_fails_the_question_and_leaves_server_stages_null(tmp_path: Path) -> None:
@@ -849,7 +786,7 @@ def test_an_app_still_listed_live_after_the_stop_is_not_zero_containers(tmp_path
     assert manifest["teardown"]["zero_containers_at"] is None
 
 
-@pytest.mark.parametrize("requested", [".cache/serving-ledger", ".cache/deleted-archive-20261005", None])
+@pytest.mark.parametrize("requested", [".cache/other-tool", ".cache/deleted-archive-20261005", None])
 def test_a_report_directory_that_is_not_ours_or_not_private_refuses_the_run(tmp_path: Path, requested) -> None:
     rig = build_rig(tmp_path)
     target = rig.deps.repo_root / (requested or ".cache/student-simulation")

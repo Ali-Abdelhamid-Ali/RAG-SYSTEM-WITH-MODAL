@@ -1,17 +1,16 @@
 """The simulation scenario: wake, ask every question as the student, then always tear down.
 
-``run_simulation`` is the only path that can wake Modal or spend ledger units,
+``run_simulation`` is the only path that can wake Modal or make paid calls,
 and it reaches that path only after ``guard.preflight`` passed and an exclusive
 run lock (``.cache/student-simulation/.run.lock``) was taken, so two runs never
-share the ledger deltas or stop Modal under each other.  From that moment a
+mix each other's questions or stop Modal under each other.  From that moment a
 ``try/finally`` (plus a SIGTERM handler that raises) guarantees ``teardown``,
 during which SIGINT and SIGTERM are ignored.  The teardown stops Modal FIRST:
 the live app is stopped by its fixed name, the harness waits for zero
 containers, and ``tools/check_modal_runtime_cost.py`` must then answer exit 0.
 Only then are the memory facts this run created deleted, every opened
 conversation given a ``close`` event and every answer job still running polled
-until it settles (bounded), so the final ledger snapshot is taken after them;
-a job still running then makes the cost receipt ``provisional``.  Each step is its own guarded unit, so no
+until it settles (bounded).  Each step is its own guarded unit, so no
 failure or interrupt in one can skip the stop or the check.  Exit 2 from that
 tool is *not* an all-clear -- a container may be billing -- so the run exits 4.
 
@@ -54,7 +53,6 @@ from tools.student_simulation.guard import (
     API_BASE_URL,
     DOCKER_TIMEOUT_SECONDS,
     HTTP_TIMEOUT_SECONDS,
-    QUIESCENCE_MAX_SECONDS,
     REFUSAL_CODES,
     REPO_ROOT,
     SERVICE_AUTHORITY,
@@ -65,15 +63,11 @@ from tools.student_simulation.guard import (
     PreflightRefused,
     PreflightResult,
     ProbeFailed,
-    cost_micro_usd,
     preflight,
     probe_source,
-    question_budget_seconds,
     require_opt_in,
     run_bench_probe,
-    run_ledger_probe,
     tool_sources_sha256,
-    window_remaining_seconds,
 )
 from tools.student_simulation.questions import Conversation, Question, question_fragments
 from tools.student_simulation.reports import (
@@ -81,11 +75,9 @@ from tools.student_simulation.reports import (
     REPLY_TEXT_CONTRACT,
     ReportDirectoryRefused,
     ReportNotTextFree,
-    build_cost_receipt,
     build_latency_report,
     build_quality_report,
     build_run_manifest,
-    modal_estimate,
     parse_stage_metrics,
     prepare_report_base,
     question_quality,
@@ -109,11 +101,9 @@ WAKE_POLL_SECONDS = 15
 JOB_VISIBLE_POLL_SECONDS = 0.5
 JOB_VISIBLE_TIMEOUT_SECONDS = 30
 STATUS_POLL_SECONDS = 2
-QUIESCENCE_POLL_SECONDS = 2
-QUIESCENCE_STABLE_SECONDS = 10
 ZERO_CONTAINER_POLL_SECONDS = 10
 ZERO_CONTAINER_TIMEOUT_SECONDS = 180
-#: How long the teardown polls answer jobs that were still running, before the final ledger snapshot.
+#: How long the teardown polls answer jobs that were still running.
 OUTSTANDING_SETTLE_SECONDS = 60
 #: Every terminal *public* job state ``/v1/raven/jobs/status`` reports
 #: (``raven_metadata_service._public_job_state``): ``stale`` is a failed job
@@ -124,9 +114,9 @@ FAILED_HANDOFF_STATES = frozenset({"failed", "refused"})
 RUN_LOCK_NAME = ".run.lock"
 
 STAGE_NAMES = frozenset({
-    "preflight", "wake", "ledger_before", "send", "job_visible", "stream", "open", "job_status", "reply",
-    "terminal", "citations", "relevance", "feedback", "memory", "quiescence", "logs", "history", "question",
-    "scenario", "memory_cleanup", "close_events", "outstanding_jobs", "ledger_final", "modal_stop", "zero_containers",
+    "preflight", "wake", "send", "job_visible", "stream", "open", "job_status", "reply",
+    "terminal", "citations", "relevance", "feedback", "memory", "logs", "history", "question",
+    "scenario", "memory_cleanup", "close_events", "outstanding_jobs", "modal_stop", "zero_containers",
     "check_tool", "reports",
 })
 STAGE_CODES = frozenset({
@@ -136,7 +126,7 @@ STAGE_CODES = frozenset({
     "gateway_circuit_open", "wake_timeout", "probe_failed", "stream_error", "stream_exhausted",
     "history_mismatch", "interrupted", "unexpected_error", "stop_failed", "containers_remain",
     "modal_runtime_warning", "modal_cannot_look", "report_not_text_free", "skipped_no_thread",
-    "ledger_unavailable", "wake_unverified", "window_exhausted",
+    "wake_unverified",
 }) | {f"http_{code}" for code in range(400, 600)}
 
 
@@ -273,7 +263,6 @@ class RunState:
     cold_start_seconds: float | None = None
     container_started_at: datetime | None = None
     first_send_at: datetime | None = None
-    ledger_initial: dict[str, Any] | None = None
 
     def stage(self, name: str, status: str, code: str | None = None) -> None:
         self.stages.append({"name": name, "status": status, "code": code})
@@ -283,12 +272,11 @@ class RunState:
 class TeardownResult:
     memory_cleanup: str = "not_needed"
     close_events: int = 0
-    final_ledger: dict[str, Any] | None = None
     modal_stop_exit: int | None = None
     zero_containers_at: datetime | None = None
     check_tool_exit: int | None = None
     check_tool_no_stray: bool | None = None
-    #: Answer jobs not yet terminal at the final ledger snapshot; ``None`` when not determined.
+    #: Answer jobs not yet terminal at the end of the teardown; ``None`` when not determined.
     outstanding_jobs: int | None = None
     interrupted: bool = False
     manual_stop_printed: bool = False
@@ -322,13 +310,6 @@ def _iso(moment: datetime | None) -> str | None:
 # ---------------------------------------------------------------------------
 # Small I/O steps
 # ---------------------------------------------------------------------------
-
-
-def _snapshot(deps: Deps, dispatcher: str) -> dict[str, Any] | None:
-    try:
-        return run_ledger_probe(deps, dispatcher, "snapshot")
-    except ProbeFailed:
-        return None
 
 
 def _bench_status(deps: Deps, source_message_id: str) -> BenchStatus:
@@ -407,21 +388,6 @@ def prewake(state: RunState, deps: Deps, gateway: str, wake_timeout: int) -> Non
         return
     started = [row.started_at for row in containers if row.app_name == LIVE_APP and row.started_at is not None]
     state.container_started_at = min(started) if started else None
-
-
-def _quiesce(deps: Deps, dispatcher: str) -> dict[str, Any] | None:
-    """Wait until the ledger stops moving (title/summary land after delivery)."""
-
-    last = _snapshot(deps, dispatcher)
-    start = stable_since = deps.monotonic()
-    while deps.monotonic() - start < QUIESCENCE_MAX_SECONDS:
-        if deps.monotonic() - stable_since >= QUIESCENCE_STABLE_SECONDS:
-            return last
-        deps.sleep(QUIESCENCE_POLL_SECONDS)
-        current = _snapshot(deps, dispatcher)
-        if current != last:
-            last, stable_since = current, deps.monotonic()
-    return last
 
 
 def _dispatcher_metrics(deps: Deps, dispatcher: str, since: datetime, job_id: str):
@@ -509,10 +475,6 @@ def _ask_question(
     parent = pre.loaded.file.student.parent_channel_id
     dispatcher = pre.containers["dispatcher"]
     first = thread is None
-
-    observation.ledger_before = _snapshot(deps, dispatcher)
-    observation.stage("ledger_before", "ok" if observation.ledger_before is not None else "failed",
-                      None if observation.ledger_before is not None else "ledger_unavailable")
 
     sent_wall = deps.utcnow()
     observation.t_send = deps.monotonic()
@@ -688,9 +650,6 @@ def _ask_question(
             observation.memory_status = "listed" if fact_id in ids else "not_listed"
             observation.stage("memory", "ok" if fact_id in ids else "failed", None if fact_id in ids else "unexpected_response")
 
-    observation.ledger_after = _quiesce(deps, dispatcher)
-    observation.stage("quiescence", "ok" if observation.ledger_after is not None else "failed",
-                      None if observation.ledger_after is not None else "ledger_unavailable")
     observation.log_metrics = _dispatcher_metrics(deps, dispatcher, sent_wall, status.job_id)
     observation.stage("logs", "ok" if observation.log_metrics is not None else "failed",
                       None if observation.log_metrics is not None else "probe_failed")
@@ -783,7 +742,6 @@ def run_scenario(state: RunState, pre: PreflightResult, api: SignedApi, deps: De
     # start when the app was seen at zero containers.
     live = _live_container_count(deps)
     state.warm_at_start = None if live is None else live > 0
-    question_budget = question_budget_seconds(options.preflight.question_timeout)
     if options.prewake:
         try:
             prewake(state, deps, pre.containers["gateway"], options.preflight.wake_timeout)
@@ -807,11 +765,6 @@ def run_scenario(state: RunState, pre: PreflightResult, api: SignedApi, deps: De
                 continue
             if thread is None and asked:
                 observation.stage("question", "failed", "skipped_no_thread")
-                continue
-            # A question that could outlive the envelope window would fail as
-            # ``ledger_expired`` and look like a stack failure: do not send it.
-            if window_remaining_seconds(pre.envelope, deps.utcnow()) < question_budget:
-                observation.stage("question", "failed", "window_exhausted")
                 continue
             try:
                 thread = _ask_question(
@@ -840,9 +793,6 @@ def _print_question(deps: Deps, observation: QuestionObservation) -> None:
         latency_delivered = delivered_at - observation.t_send
     ttft = (observation.stream_first_delta - observation.t_send
             if observation.stream_first_delta is not None and observation.t_send is not None else None)
-    cost = None
-    if observation.ledger_before is not None and observation.ledger_after is not None:
-        cost = (observation.ledger_after["committed_micro_usd"] - observation.ledger_before["committed_micro_usd"]) / 1e6
     cited = len(quality["cited_labels"]) if quality["cited_labels"] is not None else "-"
     displayed = len(quality["displayed_labels"]) if quality["displayed_labels"] is not None else "-"
     failed = ",".join(item["code"] or item["name"] for item in observation.failed_stages) or "-"
@@ -851,7 +801,6 @@ def _print_question(deps: Deps, observation: QuestionObservation) -> None:
         f" e2e={'-' if latency_delivered is None else f'{latency_delivered:.1f}s'}"
         f" ttft={'-' if ttft is None else f'{ttft:.1f}s'}"
         f" cited={cited}/{displayed}"
-        f" cost={'-' if cost is None else f'${cost:.2f}'}"
         f" failed={failed}",
         file=deps.stdout,
     )
@@ -888,7 +837,7 @@ def teardown(state: RunState, pre: PreflightResult, api: SignedApi | None, deps:
 
     Order: ``modal app stop`` -> wait for zero containers -> the runtime check
     tool -> delete this run's memory facts -> ``close`` events -> poll answer
-    jobs still running -> the final ledger snapshot.  The Modal steps come first so that no failure in the
+    jobs still running.  The Modal steps come first so that no failure in the
     API clean-up (a malformed listing, an interrupt, a dead API) can leave the
     app deployed and unchecked.
     """
@@ -976,14 +925,10 @@ def teardown(state: RunState, pre: PreflightResult, api: SignedApi | None, deps:
             except Exception:  # noqa: BLE001 - one conversation's failure must not skip the others
                 state.stage("close_events", "failed", "http_error")
 
-    settled_late: list[bool] = []
-
     def _settle_outstanding() -> None:
-        # A job that outlived its question (timeout, interrupt) can still reserve
-        # ledger units (a retry, a late title or summary); a reservation is
-        # never refunded.  Poll each one, bounded, before the final snapshot.
+        # A job that outlived its question (timeout, interrupt) can still make
+        # paid calls (a retry, a late title or summary).  Poll each one, bounded.
         pending = [item for item in state.observations if _may_still_spend(item)]
-        settled_late.append(bool(pending))
         start = deps.monotonic()
         while pending:
             still: list[QuestionObservation] = []
@@ -1011,13 +956,6 @@ def teardown(state: RunState, pre: PreflightResult, api: SignedApi | None, deps:
         result.outstanding_jobs = len(pending)
         state.stage("outstanding_jobs", "ok" if not pending else "failed", None if not pending else "jobs_outstanding")
 
-    def _final_ledger() -> None:
-        dispatcher = pre.containers["dispatcher"]
-        # After a late settle, a title or summary may still land: wait for the ledger to stop moving.
-        result.final_ledger = _quiesce(deps, dispatcher) if any(settled_late) else _snapshot(deps, dispatcher)
-        state.stage("ledger_final", "ok" if result.final_ledger is not None else "failed",
-                    None if result.final_ledger is not None else "ledger_unavailable")
-
     for name, step in (
         ("modal_stop", _stop),
         ("zero_containers", _zero_containers),
@@ -1025,7 +963,6 @@ def teardown(state: RunState, pre: PreflightResult, api: SignedApi | None, deps:
         ("memory_cleanup", _memory_cleanup),
         ("close_events", _close_events),
         ("outstanding_jobs", _settle_outstanding),
-        ("ledger_final", _final_ledger),
     ):
         _guarded_step(state, result, name, step)
     return result
@@ -1059,24 +996,14 @@ def write_reports(state: RunState, pre: PreflightResult, teardown_result: Teardo
     fragments = question_fragments(texts)
     questions_path = _display_path(options.preflight.questions_path, deps)
     exempt = STAGE_NAMES | STAGE_CODES | REFUSAL_CODES | WARNING_CODES | {
-        pre.envelope["allocation_id"], questions_path, "listed", "not_listed",
+        questions_path, "listed", "not_listed",
     }
-    modal = modal_estimate(
-        wake_requested_at=state.wake_requested_at, first_send_at=state.first_send_at,
-        container_started_at=state.container_started_at, zero_containers_at=teardown_result.zero_containers_at,
-        cold_start_seconds=state.cold_start_seconds, prewake=options.prewake,
-    )
     git_head, git_dirty = _git_facts(deps)
     all_stages = list(state.stages) + [
         {"name": "question", "status": "failed" if item.failed_stages else "ok", "code": item.question_id}
         for item in state.observations
     ]
     documents = {
-        "cost-receipt.json": build_cost_receipt(
-            envelope=pre.envelope, envelope_digest=pre.digest, before=state.ledger_initial,
-            after=teardown_result.final_ledger, observations=state.observations, planned=pre.planned, modal=modal,
-            outstanding_jobs=teardown_result.outstanding_jobs,
-        ),
         "quality-report.json": build_quality_report(state.observations, conversations=state.conversations),
         "latency-report.json": build_latency_report(
             state.observations, cold_start_seconds=state.cold_start_seconds, prewake=options.prewake,
@@ -1152,8 +1079,8 @@ def _restore_signals(previous: dict[int, Any] | None) -> None:
 def _acquire_run_lock(deps: Deps) -> int:
     """An exclusive, non-blocking lock held from preflight to the end of the teardown.
 
-    Two concurrent runs would spend one envelope (mixing each other's per-question
-    ledger deltas) and the first teardown would stop Modal under the second.
+    Two concurrent runs would mix each other's questions, and the first
+    teardown would stop Modal under the second.
     The lock is ``flock`` on ``<repo>/.cache/student-simulation/.run.lock``
     (0600, never followed through a symlink); the kernel releases it if the
     process dies.  The file is left in place: unlinking a lock file races.
@@ -1200,7 +1127,7 @@ def run_simulation(options: RunOptions, deps: Deps) -> int:
 
 
 def _run_locked(options: RunOptions, deps: Deps) -> int:
-    # ``RunOptions.prewake`` is the one source: the planned worst case depends on it.
+    # ``RunOptions.prewake`` is the one source: the planned call counts depend on it.
     options = replace(options, preflight=replace(options.preflight, prewake=options.prewake))
     try:
         pre = preflight(options.preflight, deps)
@@ -1209,13 +1136,8 @@ def _run_locked(options: RunOptions, deps: Deps) -> int:
         return EXIT_REFUSED
     state = RunState(run_id=uuid4().hex, started_at=deps.utcnow())
     state.stage("preflight", "ok")
-    state.ledger_initial = pre.ledger
-    planned_expected = cost_micro_usd({c: v["expected"] for c, v in pre.planned.items()}, pre.envelope["estimated_micro_usd_per_call"])
-    planned_worst = cost_micro_usd({c: v["worst"] for c, v in pre.planned.items()}, pre.envelope["estimated_micro_usd_per_call"])
-    remaining = int(pre.envelope["max_estimated_micro_usd"]) - int(pre.ledger["committed_micro_usd"])
     print(
-        f"preflight ok: questions={pre.loaded.file.question_count} conversations={len(pre.loaded.file.conversations)}"
-        f" expected=${planned_expected / 1e6:.2f} worst=${planned_worst / 1e6:.2f} remaining_cap=${remaining / 1e6:.2f}",
+        f"preflight ok: questions={pre.loaded.file.question_count} conversations={len(pre.loaded.file.conversations)}",
         file=deps.stdout,
     )
     for warning in pre.warnings:
@@ -1258,8 +1180,7 @@ def _run_locked(options: RunOptions, deps: Deps) -> int:
         print(f"teardown NOT confirmed; check and stop it by hand now: {MANUAL_STOP_COMMAND}", file=deps.stdout)
     if teardown_result.outstanding_jobs != 0:
         outstanding = "unknown" if teardown_result.outstanding_jobs is None else teardown_result.outstanding_jobs
-        print(f"cost receipt PROVISIONAL: answer jobs not settled at the final ledger snapshot: {outstanding};"
-              " the ledger may still move (reservations are never refunded)", file=deps.stdout)
+        print(f"answer jobs not settled at the end of the teardown: {outstanding}", file=deps.stdout)
 
     stage_failed = any(item["status"] == "failed" for item in state.stages) or any(
         item.failed_stages for item in state.observations

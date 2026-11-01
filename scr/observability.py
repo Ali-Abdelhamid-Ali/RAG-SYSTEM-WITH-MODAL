@@ -32,7 +32,7 @@ _SCHEMA_VERSION = "1"
 _SERVICE_NAME = "raven"
 _ENVIRONMENT = "unknown"
 _REDACTED = "[redacted]"
-_EVENTS = frozenset({"ingestion_stage", "ingestion_completed", "ingestion_failed", "library_audit", "medmo_gateway", "medmo_generation", "paid_call", "qdrant_search", "reranker", "stage_begin", "stage_end", "stage_failure"})
+_EVENTS = frozenset({"ingestion_stage", "ingestion_completed", "ingestion_failed", "library_audit", "medmo_gateway", "medmo_generation", "qdrant_search", "reranker", "stage_begin", "stage_end", "stage_failure"})
 _STAGES = frozenset({"accepted", "admission", "analytics_bind", "analytics_finish", "analytics_reconcile", "analytics_start", "callback", "claimed", "cleanup", "chunking", "delivery", "dispatch", "embedding", "extraction", "first_content_received", "first_transport_byte", "generation", "http_request", "indexing", "job_accept", "job_delivery", "job_generation", "library_retrieval", "memory_write", "metadata_event", "metadata_feedback", "neighbor_lookup", "pending", "preparing", "qdrant_query", "query_embedding", "query_rewrite", "queued", "readiness", "rerank", "response_headers", "retry", "sql_connection_acquire", "sql_pool_wait", "sql_query", "sql_transaction", "sql_transaction_scope", "stream", "stream_closed", "unknown", "upstream_headers", "upstream_response", "body_received"})
 _OUTCOMES = frozenset({"success", "failure", "cancelled"})
 _STATUSES = frozenset({"accepted", "answered", "cancelled", "claimed", "deduplicated", "delivered", "failed", "generating", "pending", "ready", "recorded", "uncertain"})
@@ -40,7 +40,7 @@ _SAFE_OPAQUE_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _SAFE_TRACE = re.compile(r"^[0-9a-f]{32}$")
 _TRACEPARENT = re.compile(r"^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$")
 _UTC_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
-_SAFE_FIELDS = frozenset({"attempts", "bytes_received", "cache_hit", "cached_tokens", "chunk_count", "completion_tokens", "count", "duration_ms", "elapsed_from_subscription_ms", "error_class", "error_code", "error_type", "failure_kind", "finish_reason", "has_image", "health_http_total_ms", "http_status", "input_candidates", "job_id", "job_phase", "kind", "latency_ms", "ledger_mode", "paid_category", "paid_site", "lock_wait_ms", "model", "outcome", "prompt_tokens", "provider", "queue_delay_ms", "reply_message_id", "request_id", "retrieved_candidates", "retrieved_exam", "retrieved_material", "retrieved_private", "retry_count", "run_id", "selected", "source_collection", "source_group", "source_id", "source_revision", "span_id", "sql_boundary", "sql_operation", "stage", "status", "subject_type", "timestamp_utc", "total_tokens", "trace_id", "transport_result"})
+_SAFE_FIELDS = frozenset({"attempts", "bytes_received", "cache_hit", "cached_tokens", "chunk_count", "completion_tokens", "count", "duration_ms", "elapsed_from_subscription_ms", "error_class", "error_code", "error_type", "failure_kind", "finish_reason", "has_image", "health_http_total_ms", "http_status", "input_candidates", "job_id", "job_phase", "kind", "latency_ms", "lock_wait_ms", "model", "outcome", "prompt_tokens", "provider", "queue_delay_ms", "reply_message_id", "request_id", "retrieved_candidates", "retrieved_exam", "retrieved_material", "retrieved_private", "retry_count", "run_id", "selected", "source_collection", "source_group", "source_id", "source_revision", "span_id", "sql_boundary", "sql_operation", "stage", "status", "subject_type", "timestamp_utc", "total_tokens", "trace_id", "transport_result"})
 _INTEGER_FIELDS = frozenset({"attempts", "bytes_received", "cached_tokens", "chunk_count", "completion_tokens", "count", "duration_ms", "elapsed_from_subscription_ms", "health_http_total_ms", "http_status", "input_candidates", "latency_ms", "lock_wait_ms", "prompt_tokens", "queue_delay_ms", "retrieved_candidates", "retrieved_exam", "retrieved_material", "retrieved_private", "retry_count", "selected", "source_revision", "total_tokens"})
 _OPAQUE_ID_FIELDS = frozenset({"error_code", "job_id", "reply_message_id", "request_id", "run_id", "source_id", "span_id"})
 _FINITE_VALUES = {
@@ -55,11 +55,6 @@ _FINITE_VALUES = {
     "transport_result": frozenset({"closed", "consumer_closed", "stream_error", "close_error", "unknown"}),
     "sql_operation": frozenset({"select", "insert", "update", "delete", "ddl", "other"}),
     "sql_boundary": frozenset({"commit_enter", "rollback_enter"}),
-    # Cost events of scr/model_cost_ledger.py (M4.12): which paid category,
-    # which guarded dispatch site, and whether a ledger metered the call.
-    "paid_category": frozenset({"answer", "auxiliary", "embedding", "rerank", "unknown"}),
-    "paid_site": frozenset({"chat_completion", "chat_stream_completion", "query_rewrite", "dense_embedding", "hybrid_embedding", "rerank", "unspecified", "unknown"}),
-    "ledger_mode": frozenset({"metered", "unmetered", "unknown"}),
     "job_phase": frozenset({"accept", "claim", "prepare", "memory", "gateway", "persist", "native_first_delta", "delivery_claim", "delivery_callback", "delivery_receipt", "delivery", "preview_snapshot_publish", "preview_started_publish", "preview_delta_publish", "preview_generation_finished_publish", "preview_committed_publish", "preview_failed_publish", "preview_uncertain_publish", "native_history", "native_memory_load", "native_memory_assemble", "native_model_call", "native_persist"}),
 }
 _EXCEPTION_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")

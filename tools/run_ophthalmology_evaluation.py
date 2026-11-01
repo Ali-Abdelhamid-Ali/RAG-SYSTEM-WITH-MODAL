@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[1]
-from scr.stores.library.evaluation_budget import BudgetRefused, require_configured_v2_budget
 from scr.stores.library.evaluation import (
     EvaluationContractError,
     load_frozen_cases,
@@ -189,15 +188,9 @@ def main(argv: list[str] | None = None) -> int:
         # A reservation is closed only by importing the case's durable UI
         # evidence, and that importer read ``model_runs``, dropped in M8.2
         # (2026-10-12).  Reserving now would leave a dispatch reservation
-        # nothing can ever settle, so refuse before any budget or runtime.
+        # nothing can ever settle, so refuse before any runtime.
         print(json.dumps({"status": "ui_reservation_retired"}))
         return 2
-    if args.execute or (args.retrieve_only and (args.capture_retrieval or os.getenv("RAVEN_EVALUATION_RETRIEVAL") == "1")) or (args.rewrite_only and os.getenv("RAVEN_EVALUATION_QUERY_REWRITE") == "1"):
-        try:
-            require_configured_v2_budget()
-        except BudgetRefused:
-            print(json.dumps({"status": "answer_budget_required"}))
-            return 2
     if args.rewrite_only:
         if os.getenv("RAVEN_EVALUATION_QUERY_REWRITE") != "1":
             print(json.dumps({"status": "query_rewrite_not_armed"}))

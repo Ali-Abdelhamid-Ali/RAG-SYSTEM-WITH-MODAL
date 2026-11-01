@@ -67,7 +67,7 @@ def _library_rows(api) -> tuple[int, int, int]:
 
 @pytest.mark.parametrize("label", h.RUNTIME_LABELS)
 def test_a_closed_fallback_refuses_every_manual_upload_after_the_signature(db, start_api, label) -> None:
-    api = start_api(label, ledger=False, env=CLOSED)
+    api = start_api(label, env=CLOSED)
     assert getattr(api.app.state, MANUAL_UPLOAD_STATE) is False
     ctx = _closed_context(api)
     before = _library_rows(api) if ctx.library else None
@@ -97,7 +97,7 @@ def test_a_closed_fallback_refuses_every_manual_upload_after_the_signature(db, s
 
 
 def test_reading_and_management_stay_open_while_manual_uploads_are_closed(db, start_api) -> None:
-    api = start_api("native+library", ledger=False, env=CLOSED)
+    api = start_api("native+library", env=CLOSED)
     ctx = _closed_context(api)
 
     j.library_tree(ctx)
@@ -121,7 +121,7 @@ def test_the_lms_sync_runs_while_manual_uploads_are_closed(db, start_api, monkey
     # so a later test that expects the warning still sees it.
     monkeypatch.setattr(client_warnings, "SEEN_MESSAGES", set())
 
-    api = start_api("native+library", ledger=False, env={
+    api = start_api("native+library", env={
         **CLOSED, "RAVEN_LMS_SYNC_ENABLED": "true",
     })
     ctx = _closed_context(api)

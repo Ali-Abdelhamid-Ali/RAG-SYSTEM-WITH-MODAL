@@ -27,8 +27,8 @@ from scr.integrations.raven_job_contract import MAX_QUESTION_CHARS
 SCHEMA_ID = "student-simulation-questions/1"
 ISOLATED_SITE = "raven.localhost"
 SYNTHETIC_OWNER_SUFFIX = "@example.invalid"
-#: Hard cost ceiling: every question is at least one answer, one embedding and
-#: one rerank reservation.
+#: Hard size ceiling: every question is at least one answer, one embedding and
+#: one rerank call.
 MAX_QUESTIONS = 20
 MAX_CONVERSATIONS = 10
 MAX_QUESTION_FILE_BYTES = 256 * 1024

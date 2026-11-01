@@ -115,7 +115,7 @@ def _assert_unauthorized(api, response, entered_before: int, label: str, failure
 
 @pytest.mark.parametrize("label", SIGNED_RUNTIMES)
 def test_documented_scheme_names_the_purpose_the_gate_enforces(start_api, label):
-    api = start_api(label, ledger=False)
+    api = start_api(label)
     schema = api.call("GET", "/openapi.json").json()
     mismatched = []
     for method, path in s.operations(schema):
@@ -130,7 +130,7 @@ def test_documented_scheme_names_the_purpose_the_gate_enforces(start_api, label)
 
 @pytest.mark.parametrize("label", SIGNED_RUNTIMES)
 def test_unsigned_requests_are_refused_before_the_body_is_parsed(start_api, label):
-    api = start_api(label, ledger=False)
+    api = start_api(label)
     failures: list[str] = []
     for method, path, purpose in _signed_operations(api):
         target = concrete(path)
@@ -152,7 +152,7 @@ def test_unsigned_requests_are_refused_before_the_body_is_parsed(start_api, labe
 def test_all_seven_signed_jobs_routes_authenticate_before_parsing(start_api):
     """The specific promise: the seven /v1/raven/jobs* routes never parse unsigned bodies."""
 
-    api = start_api("native+library", ledger=False)
+    api = start_api("native+library")
     jobs_paths = sorted(path for method, path in _rendered(api) if path.startswith("/v1/raven/jobs"))
     assert jobs_paths == [
         "/v1/raven/jobs", "/v1/raven/jobs/cancel-uncertain", "/v1/raven/jobs/citations",
@@ -173,7 +173,7 @@ def test_all_seven_signed_jobs_routes_authenticate_before_parsing(start_api):
 @pytest.mark.parametrize("case", ["wrong_purpose", "foreign_key", "tampered", "missing_channel", "replayed"])
 @pytest.mark.parametrize("label", SIGNED_RUNTIMES)
 def test_forged_signatures_are_refused_on_every_signed_operation(start_api, label, case):
-    api = start_api(label, ledger=False)
+    api = start_api(label)
     failures: list[str] = []
     for method, path, purpose in _signed_operations(api):
         target = concrete(path)
@@ -216,7 +216,7 @@ def test_forged_signatures_are_refused_on_every_signed_operation(start_api, labe
 def test_signed_claims_must_match_the_body_on_jobs_routes(start_api):
     """A valid signature for student B cannot speak for student A's body."""
 
-    api = start_api("native+library", ledger=False)
+    api = start_api("native+library")
     for path in ("/v1/raven/jobs", "/v1/raven/jobs/status", "/v1/raven/jobs/cancel-uncertain", "/v1/raven/jobs/citations"):
         body = {"owner_user_id": h.STUDENT_A, "channel_id": j.CHANNEL_A, "question_message_id": "m-1", "source_revision": 0}
         if path == "/v1/raven/jobs":
@@ -231,7 +231,7 @@ def test_signed_claims_must_match_the_body_on_jobs_routes(start_api):
 
 
 def test_a_student_signature_never_carries_moderator_or_admin_authority(start_api):
-    api = start_api("native+library", ledger=False)
+    api = start_api("native+library")
     # Library-admin purpose signed for a student: the API re-checks the role.
     response = api.call("GET", "/v1/admin/academic-resources/tree", purpose=ServicePurpose.LIBRARY_ADMIN, owner=h.STUDENT_A)
     assert response.status_code in {403, 503}, response.text[:200]
@@ -243,7 +243,7 @@ def test_a_student_signature_never_carries_moderator_or_admin_authority(start_ap
 
 @pytest.mark.parametrize("label", h.RUNTIME_LABELS)
 def test_unauthenticated_operations_need_no_credential_and_never_500(start_api, label):
-    api = start_api(label, ledger=False)
+    api = start_api(label)
     for method, path in _rendered(api):
         if purpose_for(path) is not None:
             continue
@@ -254,7 +254,7 @@ def test_unauthenticated_operations_need_no_credential_and_never_500(start_api, 
 
 
 def test_an_oversized_signed_body_is_refused_before_parsing(start_api):
-    api = start_api("native+library", ledger=False)
+    api = start_api("native+library")
     body = b'{"question":"' + b"x" * 100_000 + b'"}'
     before = len(h.DownstreamProbe.entered)
     response = api.client.request("POST", "/v1/raven/jobs", content=body, headers={"content-type": "application/json"})

@@ -30,8 +30,7 @@ from tools.answer_evaluation.evalset import (
     load_evaluation_set,
     plan_distribution_violations,
 )
-from tools.answer_evaluation.export import write_shards
-from tools.student_simulation.guard import plan_refusals
+from tools.answer_evaluation.export import SHARD_MAX_QUESTIONS, write_shards
 from tools.student_simulation.questions import QuestionFile, load_question_file
 
 
@@ -105,12 +104,12 @@ def test_every_seed_shard_round_trips_through_the_simulation_loader(tmp_path: Pa
     for shard, path in zip(result.shards, result.shard_paths, strict=True):
         reread = load_question_file(path)
         assert reread.sha256 == shard.sha256
-        assert plan_refusals(reread.file) == []
+        assert reread.file.question_count <= SHARD_MAX_QUESTIONS
         exported += [question.id for question in reread.file.questions]
     assert exported == [question.id for question in loaded.file.questions]
 
 
-def test_the_largest_conversation_fits_one_envelope_and_one_more_question_does_not() -> None:
+def test_the_largest_conversation_fits_one_shard() -> None:
     def single_conversation(questions: int) -> QuestionFile:
         return QuestionFile.model_validate({
             "schema": "student-simulation-questions/1", "id": "probe", "site": "raven.localhost",
@@ -121,8 +120,9 @@ def test_the_largest_conversation_fits_one_envelope_and_one_more_question_does_n
             ]}],
         })
 
-    assert plan_refusals(single_conversation(MAX_CONVERSATION_QUESTIONS)) == []
-    assert plan_refusals(single_conversation(MAX_CONVERSATION_QUESTIONS + 1)) != []
+    assert SHARD_MAX_QUESTIONS == MAX_CONVERSATION_QUESTIONS
+    assert single_conversation(MAX_CONVERSATION_QUESTIONS).question_count <= SHARD_MAX_QUESTIONS
+    assert single_conversation(MAX_CONVERSATION_QUESTIONS + 1).question_count > SHARD_MAX_QUESTIONS
 
 
 # ---------------------------------------------------------------------------

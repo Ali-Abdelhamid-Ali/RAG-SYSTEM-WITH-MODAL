@@ -8,28 +8,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from scr.model_cost_ledger import LEDGER_PATH_ENV
 from scr.stores.library.query_rewriter import ModalMedMoQueryRewriter
-from test.scr.test_model_cost_ledger import approved_test_envelope
-
-
-@pytest.fixture(autouse=True)
-def _reserved_paid_call_budget(tmp_path_factory, monkeypatch) -> None:
-    """Every paid dispatch below must reserve from a real ledger first.
-
-    The paid-call cost guard fails closed, so these offline transport tests
-    have to supply an explicitly approved allocation of their own.  The ledger
-    file is a throwaway under ``tmp_path``; the requests themselves still go to
-    a ``MockTransport``, so no real spend is involved.  This is deliberately a
-    per-file fixture: a global autouse ledger in the shared ``conftest`` would
-    silently permit paid dispatch for the whole suite.
-    """
-    envelope = approved_test_envelope(
-        tmp_path_factory.mktemp("paid-call-ledger"),
-        limits={"answer": 200, "auxiliary": 50, "embedding": 5_000, "rerank": 2_000},
-        rates={"answer": 1, "auxiliary": 1, "embedding": 1, "rerank": 1},
-    )
-    monkeypatch.setenv(LEDGER_PATH_ENV, str(envelope))
 
 
 def _rewriter(handler, monkeypatch: pytest.MonkeyPatch) -> ModalMedMoQueryRewriter:

@@ -26,7 +26,7 @@ from tools.answer_evaluation.prompt_preview import (
     render_question,
     run,
 )
-from tools.student_simulation.guard import plan_refusals
+from tools.answer_evaluation.export import SHARD_MAX_QUESTIONS
 from tools.student_simulation.questions import load_question_file
 
 CITATION_SET = Path(__file__).resolve().parents[3] / "tools" / "answer_evaluation" / "sets" / "citation-v7.seed.yaml"
@@ -134,7 +134,7 @@ def test_the_citation_set_loads_and_exports_two_admissible_shards(tmp_path: Path
                           out_dir=".cache/student-simulation/answer-evaluation/citation-v7", repo_root=tmp_path)
     assert len(result.shards) == 2
     for path in result.shard_paths:
-        assert plan_refusals(load_question_file(path).file) == []
+        assert load_question_file(path).file.question_count <= SHARD_MAX_QUESTIONS
 
 
 def test_the_preview_says_its_headroom_excludes_the_worker_additions() -> None:

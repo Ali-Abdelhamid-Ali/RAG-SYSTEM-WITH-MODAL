@@ -19,21 +19,12 @@ def test_fixed_labels_and_terminal_duration():
     assert 'rag_stage_events_total{event="stage_end",outcome="success",stage="rerank"} 1.0' in text
 
 
-def test_paid_calls_are_counted_by_category_site_and_ledger_mode_with_fixed_labels():
-    """M4.12: with the ledger opt-in, this counter is how paid calls are priced."""
+def test_no_paid_call_counter_is_exported():
+    """Owner decision 2026-11-01: the cost ledger and its paid-call counter are gone."""
     metrics = StageMetrics()
-    metrics.observe({'event':'paid_call','paid_category':'answer','paid_site':'chat_completion','ledger_mode':'unmetered','count':1,'job_id':'private-student'})
-    metrics.observe({'event':'paid_call','paid_category':'answer','paid_site':'chat_completion','ledger_mode':'unmetered','count':1})
-    metrics.observe({'event':'paid_call','paid_category':'embedding','paid_site':'hybrid_embedding','ledger_mode':'metered','count':3})
-    # Free text in a label, a bad count and a missing field collapse to fixed values.
-    metrics.observe({'event':'paid_call','paid_category':'Fatima asked','paid_site':'ophtho-302.pdf','ledger_mode':'secret','count':True})
+    metrics.observe({'event':'paid_call','paid_category':'answer','paid_site':'chat_completion','count':1})
     text = generate_latest(metrics.registry).decode()
-    assert 'rag_paid_calls_total{category="answer",ledger_mode="unmetered",site="chat_completion"} 2.0' in text
-    assert 'rag_paid_calls_total{category="embedding",ledger_mode="metered",site="hybrid_embedding"} 3.0' in text
-    assert 'rag_paid_calls_total{category="unknown",ledger_mode="unknown",site="unknown"} 1.0' in text
-    for secret in ('private-student', 'Fatima', 'ophtho-302', 'secret'):
-        assert secret not in text
-    # A paid_call is not a stage event and does not move the stage counter.
+    assert 'rag_paid_calls' not in text
     assert 'rag_stage_events_total{' not in text
 
 

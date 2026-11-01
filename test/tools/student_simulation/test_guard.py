@@ -10,25 +10,18 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from datetime import timedelta
 from pathlib import Path
 
 import httpx
 import pytest
 
-from scr.model_cost_ledger import PaidCallRefused, approved_envelope
 from test.tools.student_simulation._support import (
-    ALLOCATION,
-    BASE_TIME,
     FakeCheckTool,
     FakeModal,
     FakeStreamServer,
     build_rig,
-    envelope_document,
     preflight_options,
-    write_envelope,
     write_keyring,
-    write_question_file,
 )
 from tools.student_simulation import guard
 from tools.student_simulation.questions import DEFAULT_QUESTION_FILE, load_question_file
@@ -68,117 +61,14 @@ def test_without_opt_in_preflight_refuses_before_any_side_effect(tmp_path: Path,
 def test_a_full_preflight_passes_without_waking_sending_or_stopping(tmp_path: Path) -> None:
     rig = build_rig(tmp_path)
     result = guard.preflight(preflight_options(rig), rig.deps)
-    assert result.envelope["allocation_id"] == ALLOCATION and result.digest == rig.ledger.digest
+    assert not hasattr(result, "envelope") and not hasattr(result, "ledger")
     assert result.containers["bench"] == "raven-isolated-bench-1" and result.warnings == []
     commands = [argv for argv, _stdin in rig.docker.calls]
     assert not any("raven-isolated-api-raven-isolated-gateway-1" in argv for argv in commands), "preflight woke Modal"
     assert not any(argv[-1] in {"ask", "status"} for argv in commands)
     assert not any(call[:2] == ("app", "stop") for call in rig.modal.calls)
     assert rig.check.calls == 1 and rig.stream.sent == [] and len(rig.stream.connections) == 1
-    assert rig.world.asked_stdin == [] and rig.ledger.units == {"answer": 0, "auxiliary": 0, "embedding": 0, "rerank": 0}
-
-
-def test_an_envelope_outside_the_serving_ledger_directory_is_refused(tmp_path: Path) -> None:
-    rig = build_rig(tmp_path)
-    outside = tmp_path / "elsewhere" / "envelope.json"
-    outside.parent.mkdir()
-    outside.write_bytes(rig.envelope_path.read_bytes())
-    os.chmod(outside, 0o600)
-    link = rig.envelope_path.parent / "link.json"
-    os.symlink(rig.envelope_path, link)
-    escape = rig.envelope_path.parent / "escape.json"
-    os.symlink(outside, escape)
-    for candidate in (str(outside), "relative/envelope.json", str(link), str(escape), None,
-                      str(rig.deps.repo_root / ".cache" / "serving-ledger")):
-        assert _refusal(rig, envelope_path=candidate).code == "envelope_path_refused", candidate
-    assert rig.docker.calls == [] and rig.modal.calls == []
-
-
-@pytest.mark.parametrize("case", ["approval", "scope", "expired", "not_started", "mode_0644", "cap_above_declared"])
-def test_each_envelope_refusal_is_reported_with_its_ledger_code(tmp_path: Path, case: str) -> None:
-    rig = build_rig(tmp_path)
-    document = envelope_document()
-    mode = 0o600
-    if case == "approval":
-        document["approval"] = "not-approved"
-    elif case == "scope":
-        document["scope"] = "who-raven-four-questions-20261004"
-    elif case == "expired":
-        document.update(starts_at=(BASE_TIME - timedelta(hours=3)).isoformat(),
-                        expires_at=(BASE_TIME - timedelta(minutes=1)).isoformat())
-    elif case == "not_started":
-        document["starts_at"] = (BASE_TIME + timedelta(minutes=10)).isoformat()
-    elif case == "mode_0644":
-        mode = 0o644
-    elif case == "cap_above_declared":
-        document["max_estimated_micro_usd"] = 8_750_001
-    path = write_envelope(rig.deps.repo_root, document, mode=mode)
-    with pytest.raises(PaidCallRefused) as oracle:
-        approved_envelope(path, now=rig.clock.utcnow())
-    refusal = _refusal(rig, envelope_path=str(path))
-    assert refusal.code == oracle.value.code
-    assert refusal.code in {"ledger_envelope_invalid", "ledger_expired", "ledger_inactive"}
-    assert rig.docker.calls == []
-
-
-def test_preflight_never_creates_a_lock_or_state_file_on_the_host(tmp_path: Path) -> None:
-    rig = build_rig(tmp_path)
-    guard.preflight(preflight_options(rig), rig.deps)
-    assert sorted(path.name for path in rig.envelope_path.parent.iterdir()) == ["envelope.json"]
-
-
-@pytest.mark.parametrize("confirmation", [None, "", ALLOCATION + " ", ALLOCATION.upper(), ALLOCATION[:-1], "other"])
-def test_the_allocation_must_be_confirmed_exactly(tmp_path: Path, confirmation: str | None) -> None:
-    rig = build_rig(tmp_path)
-    assert _refusal(rig, confirm_allocation=confirmation).code == "allocation_not_confirmed"
-    assert rig.docker.calls == []
-
-
-def test_a_window_shorter_than_the_planned_run_is_refused(tmp_path: Path) -> None:
-    rig = build_rig(tmp_path, envelope=envelope_document(expires=timedelta(minutes=100)))
-    # Each question costs its timeout PLUS every bounded call outside the
-    # status loop: ledger snapshot, one overrunning poll, seven HTTP calls,
-    # the final bench status, quiescence and its last snapshot, the log read.
-    assert guard.PER_QUESTION_OVERHEAD_SECONDS == 60 + 30 + 7 * 30 + 60 + 90 + 60 + 60 == 570
-    assert guard.question_budget_seconds(600) == 1170
-    # 480 s wake + 5 x 1170 s questions + 1 x 60 s history + 300 s teardown = 6690 s > 6000 s left.
-    refusal = _refusal(rig)
-    assert refusal.code == "envelope_window_too_short" and "needs 6690s" in str(refusal)
-    # The bare timeouts alone (480 + 5 x 600 + 300 = 3780 s) would have let this window pass.
-    assert 480 + 5 * 600 + 300 < 6000
-    # Shorter timeouts fit the same window (300 + 5 x 970 + 60 + 300 = 5510 s), and preflight then passes.
-    guard.preflight(preflight_options(rig, question_timeout=400, wake_timeout=300), rig.deps)
-
-
-def test_insufficient_budget_is_refused_and_worst_case_only_warns(tmp_path: Path) -> None:
-    rig = build_rig(tmp_path)
-    rig.ledger.spend("answer")  # 4 answers left for 5 questions
-    assert _refusal(rig).code == "budget_insufficient"
-    assert not any(argv[-1] == "check" for argv, _stdin in rig.docker.calls), "bench reached after a budget refusal"
-
-    rig = build_rig(tmp_path / "second")
-    rig.ledger.spend("auxiliary", 2)  # expected still fits; the worst case (6 auxiliary) does not
-    result = guard.preflight(preflight_options(rig), rig.deps)
-    assert result.warnings == ["worst_case_exceeds_remaining_budget"]
-
-    envelope = envelope_document(cap=5_399_999, limits={"answer": 5, "auxiliary": 6, "embedding": 5, "rerank": 5})
-    planned = guard.planned_paid_calls(SMOKE)
-    with pytest.raises(guard.PreflightRefused) as caught:
-        guard.check_budget(envelope, {"units_by_category": {}, "committed_micro_usd": 0}, planned)
-    assert caught.value.code == "budget_insufficient"
-    assert guard.check_budget(envelope_document(), {"units_by_category": {}, "committed_micro_usd": 0}, planned) == []
-
-
-@pytest.mark.parametrize("role", ["api", "dispatcher"])
-def test_a_stack_spending_another_envelope_is_refused(tmp_path: Path, role: str) -> None:
-    rig = build_rig(tmp_path)
-    setattr(rig.ledger, f"{role}_digest", "0" * 64)
-    refusal = _refusal(rig)
-    assert refusal.code == "stack_ledger_mismatch" and role in str(refusal)
-    rig = build_rig(tmp_path / "unconfigured")
-    rig.ledger.refuse_code = "ledger_not_configured"
-    refusal = _refusal(rig)
-    assert refusal.code == "stack_ledger_mismatch" and "ledger_not_configured" in str(refusal)
+    assert rig.world.asked_stdin == [] and rig.calls.units == {"answer": 0, "auxiliary": 0, "embedding": 0, "rerank": 0}
 
 
 @pytest.mark.parametrize("case", ["group_readable", "wrong_purposes", "extra_purpose", "symlink", "missing", "garbage"])
@@ -292,7 +182,7 @@ def test_an_undeployed_live_app_is_refused_and_the_tool_never_deploys(tmp_path: 
     refusal = _refusal(rig)
     assert refusal.code == "live_app_not_deployed"
     assert "python -m scr.gpu_modal.prepare2 run --yes" in str(refusal)
-    sources = {guard.probe_source(module) for module in (guard.bench_probe, guard.ledger_probe, guard.gateway_probe)}
+    sources = {guard.probe_source(module) for module in (guard.bench_probe, guard.gateway_probe)}
     issued = [part for call in rig.modal.calls for part in call] + [
         part for part in rig.docker.argv_strings() if part not in sources
     ]
@@ -326,16 +216,14 @@ def test_planned_paid_calls_counts_one_title_per_conversation_and_a_summary_per_
     ]})
     assert guard.planned_paid_calls(two)["auxiliary"] == {"expected": 2, "worst": 6}
     assert guard.planned_paid_calls(two)["embedding"] == {"expected": 4, "worst": 6}
-    envelope = guard.minimum_envelope(guard.planned_paid_calls(SMOKE))
-    assert envelope["limits"] == {"answer": 5, "auxiliary": 6, "embedding": 6, "rerank": 5}
-    assert (envelope["expected_micro_usd"], envelope["max_estimated_micro_usd"]) == (5_400_000, 8_750_000)
+    assert not hasattr(guard, "minimum_envelope") and not hasattr(guard, "plan_refusals")
 
 
 def test_the_refusal_vocabulary_is_closed() -> None:
     with pytest.raises(ValueError):
         guard.PreflightRefused("anything_else")
     assert guard.TOOL_REFUSAL_CODES <= guard.REFUSAL_CODES
-    assert {"ledger_expired", "ledger_inactive", "ledger_envelope_invalid"} <= guard.REFUSAL_CODES
+    assert not any("ledger" in code or "envelope" in code or "budget" in code for code in guard.REFUSAL_CODES)
     assert FakeCheckTool(0)().no_stray
 
 
@@ -369,30 +257,6 @@ def test_the_default_runners_use_fixed_argv_lists_without_a_shell(monkeypatch: p
     assert all("shell" not in kwargs for _argv, kwargs in calls)
     deps = guard.default_deps()
     assert deps.http_transport is None and deps.install_signal_handlers is True
-
-
-def test_preflight_refuses_a_file_no_envelope_can_admit_before_any_side_effect(tmp_path: Path) -> None:
-    rig = build_rig(tmp_path)
-    six = write_question_file(tmp_path / "six.json", questions=6)
-    refusal = _refusal(rig, questions_path=six)
-    assert refusal.code == "plan_exceeds_ledger_cap"
-    _nothing_happened(rig)
-
-
-def test_the_window_gate_at_default_timeouts_admits_every_plan_the_money_cap_admits() -> None:
-    """The money cap binds first (5 questions, one conversation); the 4 h window binds at 12."""
-
-    four_hours = {"expires_at": (BASE_TIME + timedelta(seconds=guard.MAX_LEDGER_WINDOW_SECONDS)).isoformat()}
-    defaults = {"question_timeout": guard.DEFAULT_QUESTION_TIMEOUT_SECONDS,
-                "wake_timeout": guard.DEFAULT_WAKE_TIMEOUT_SECONDS}
-    assert guard.plan_refusals(SMOKE) == []
-    guard.check_window(four_hours, now=BASE_TIME, questions=SMOKE.question_count,
-                       conversations=len(SMOKE.conversations), **defaults)
-    guard.check_window(four_hours, now=BASE_TIME, questions=11, conversations=1, **defaults)
-    assert guard.run_seconds_needed(questions=11, conversations=1, **defaults) == 13_710
-    with pytest.raises(guard.PreflightRefused) as caught:
-        guard.check_window(four_hours, now=BASE_TIME, questions=12, conversations=1, **defaults)
-    assert caught.value.code == "envelope_window_too_short"
 
 
 def test_a_stopped_live_app_is_not_deployed(tmp_path: Path) -> None:

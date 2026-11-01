@@ -35,9 +35,6 @@ services:
       # This is the matching canonical policy receipt. Its absence is a
       # pre-dispatch failure, never a fallback to historical evaluator policy.
       RAVEN_EVALUATION_POLICY_PATH: /run/evaluation/policy.json
-      # The ledger is a shared mutable, owner-restricted 60-call cap. Every
-      # paid evaluation dispatch must reserve it before contacting a provider.
-      RAVEN_EVALUATION_BUDGET_PATH: /run/evaluation-budget/l4-round2-answer-budget.json
       # These Raven service values otherwise inherit historical evaluator
       # defaults (420/2000/460) that would diverge from the query profile.
       RAVEN_CHAT_REQUEST_TIMEOUT_SECONDS: "600"
@@ -58,9 +55,6 @@ services:
         read_only: true
         bind:
           create_host_path: false
-      # Mount the parent directory: reserve_answer commits with os.replace,
-      # which cannot atomically replace an individual bind-mounted file.
-      - ${RAVEN_ISOLATED_EVALUATION_BUDGET_DIR:?set an existing mode-0700 budget directory}:/run/evaluation-budget
     depends_on:
       raven-isolated-query-gateway:
         condition: service_healthy

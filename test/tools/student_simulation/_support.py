@@ -3,8 +3,9 @@
 Nothing here reaches Docker, Modal, Redis or a socket: Docker is a scripted
 argv router, Modal is a scripted runner, the API is an ``httpx.MockTransport``
 that verifies every RFC 9421 signature with the real verifier, and the relay
-stream is an in-process fake connector.  Keyrings and envelopes are written to
-``tmp_path`` with random secrets.
+stream is an in-process fake connector.  Keyrings are written to ``tmp_path``
+with random secrets.  There is no cost ledger or envelope (the owner's decision
+of 2026-11-01); ``ModelCalls`` only counts the fake model calls.
 """
 
 from __future__ import annotations
@@ -26,16 +27,13 @@ from uuid import uuid4
 import httpx
 
 from scr.integrations.raven_job_contract import deterministic_reply_id
-from scr.model_cost_ledger import approved_envelope
 from scr.shared.service_auth import ServiceAuthRequest, ServiceAuthSettings, ServicePurpose, verify_http_request
-from scr.stores.library.evaluation_budget import V3_WHO_RATES
 from tools.check_modal_runtime_cost import CommandResult
 from tools.student_simulation import guard
 from tools.student_simulation.questions import DEFAULT_QUESTION_FILE, load_question_file
 from tools.student_simulation.stream import StreamClosed
 
 BASE_TIME = datetime(2026, 10, 12, 9, 0, tzinfo=UTC)
-ALLOCATION = "serving-20261012-m34-test"
 OWNER = "rag-library-cohort-20261001-student-1@example.invalid"
 PARENT = "5shl6i2gsq"
 API_CONTAINER = "raven-isolated-api-raven-isolated-api-1"
@@ -69,7 +67,7 @@ class FakeClock:
 
 
 # ---------------------------------------------------------------------------
-# Keyrings and envelopes
+# Keyrings
 # ---------------------------------------------------------------------------
 
 
@@ -109,78 +107,17 @@ def api_settings(keyring: Path) -> ServiceAuthSettings:
     )
 
 
-def envelope_document(
-    *,
-    now: datetime = BASE_TIME,
-    allocation_id: str = ALLOCATION,
-    limits: dict[str, int] | None = None,
-    cap: int = 8_750_000,
-    starts: timedelta = timedelta(minutes=-5),
-    expires: timedelta = timedelta(hours=3),
-    scope: str = "raven-serving-paid-models-v1",
-    approval: str = "explicitly-approved",
-) -> dict[str, Any]:
-    return {
-        "version": 1,
-        "scope": scope,
-        "approval": approval,
-        "allocation_id": allocation_id,
-        "starts_at": (now + starts).isoformat(),
-        "expires_at": (now + expires).isoformat(),
-        "limits": limits or {"answer": 5, "auxiliary": 6, "embedding": 6, "rerank": 5},
-        "estimated_micro_usd_per_call": dict(V3_WHO_RATES),
-        "max_estimated_micro_usd": cap,
-    }
-
-
-def write_envelope(repo_root: Path, document: dict[str, Any] | None = None, *, mode: int = 0o600) -> Path:
-    path = repo_root / ".cache" / "serving-ledger" / "test-allocation" / "envelope.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(document or envelope_document()), encoding="utf-8")
-    os.chmod(path, mode)
-    return path
-
-
 # ---------------------------------------------------------------------------
-# The ledger as the containers see it
+# The fake model calls (a count, never a cap)
 # ---------------------------------------------------------------------------
 
 
 @dataclass
-class FakeLedger:
-    envelope: dict[str, Any]
-    digest: str
+class ModelCalls:
     units: dict[str, int] = field(default_factory=lambda: {"answer": 0, "auxiliary": 0, "embedding": 0, "rerank": 0})
-    rows: int = 0
-    api_digest: str | None = None
-    dispatcher_digest: str | None = None
-    refuse_code: str | None = None
 
     def spend(self, category: str, units: int = 1) -> None:
         self.units[category] += units
-        self.rows += units
-
-    @property
-    def committed(self) -> int:
-        rates = self.envelope["estimated_micro_usd_per_call"]
-        return sum(self.units[category] * rates[category] for category in self.units)
-
-    def payload(self, command: str, role: str) -> dict[str, Any]:
-        if self.refuse_code is not None:
-            return {"ok": False, "code": self.refuse_code}
-        state = {
-            "allocation_id": self.envelope["allocation_id"],
-            "committed_micro_usd": self.committed,
-            "max_estimated_micro_usd": self.envelope["max_estimated_micro_usd"],
-            "units_by_category": dict(self.units),
-            "limits": dict(self.envelope["limits"]),
-            "reserved_rows": 0,
-            "settled_rows": self.rows,
-        }
-        if command == "verify":
-            digest = self.api_digest if role == "api" else self.dispatcher_digest
-            return {"ok": True, "digest": digest or self.digest, **state}
-        return {"ok": True, **state}
 
 
 # ---------------------------------------------------------------------------
@@ -199,7 +136,6 @@ class Job:
     reply: str = field(default_factory=lambda: str(uuid4()))
     title_pending: bool = False
     terminal_status: str = "delivered"
-    snapshots_after_delivery: int = 0
 
 
 class World:
@@ -207,7 +143,7 @@ class World:
 
     def __init__(
         self,
-        ledger: FakeLedger,
+        calls: ModelCalls,
         *,
         polls_until_delivered: int = 2,
         extra_status_key: bool = False,
@@ -225,7 +161,7 @@ class World:
         open_response: Any = None,
         title_source: str = "generated",
     ) -> None:
-        self.ledger = ledger
+        self.calls = calls
         #: ``failed`` delivers the closed failure notice under the deterministic reply name
         #: (CLAUDE.md §5.14); ``cancelled`` and ``stale`` (a failed job whose source changed)
         #: deliver nothing; ``uncertain`` never settles.
@@ -279,9 +215,9 @@ class World:
                       terminal_status=self.terminal_status)
             self.jobs[job.job_id] = job
             self.by_source[source] = job
-            # The query embedding, the rerank and the answer reserve at once.
+            # The query embedding, the rerank and the answer are called at once.
             for category in ("embedding", "rerank", "answer"):
-                self.ledger.spend(category)
+                self.calls.spend(category)
             if thread not in self.titled_threads:
                 self.titled_threads.add(thread)
                 job.title_pending = True
@@ -418,17 +354,6 @@ class World:
         if path.startswith("/v1/chats/") and method == "GET":
             return 200, {"source": "native", "chat_id": None, "title": TITLE_MARKER, "title_source": self.title_source}
         raise AssertionError(f"unexpected route {method} {path}")
-
-    def on_snapshot(self) -> None:
-        """A title lands one ledger read *after* the first delivery in a conversation."""
-
-        for job in self.jobs.values():
-            if job.delivered and job.title_pending:
-                job.snapshots_after_delivery += 1
-                if job.snapshots_after_delivery >= 2:
-                    job.title_pending = False
-                    self.ledger.spend("auxiliary")
-
 
 class MemoryReplay:
     def __init__(self) -> None:
@@ -580,12 +505,10 @@ class WorldStream(FakeStreamServer):
 
 
 class FakeDocker:
-    def __init__(self, ledger: FakeLedger, world: World | None = None, *, gateway_states: list[int] | None = None,
+    def __init__(self, world: World | None = None, *, gateway_states: list[int] | None = None,
                  services: dict[str, str] | None = None, bench_status: str = "running",
                  bench_check: dict[str, Any] | None = None, clock: FakeClock | None = None,
-                 snapshot_fail_all: bool = False, snapshot_fail_calls: frozenset[int] = frozenset(),
                  logs_exit: int = 0) -> None:
-        self.ledger = ledger
         self.world = world
         self.calls: list[tuple[tuple[str, ...], str | None]] = []
         self.gateway_states = list(gateway_states if gateway_states is not None else [503, 503, 200])
@@ -597,10 +520,6 @@ class FakeDocker:
         self.bench_status = bench_status
         self.bench_check = bench_check
         self.clock = clock
-        self.snapshot_calls = 0
-        #: Ledger ``snapshot`` probes (1-based call numbers, or all) that answer ``ledger_not_configured``.
-        self.snapshot_fail_all = snapshot_fail_all
-        self.snapshot_fail_calls = snapshot_fail_calls
         self.logs_exit = logs_exit
         #: ``utcnow`` at every bench ``ask``, to check the ``docker logs --since`` stamp.
         self.ask_times: list[datetime] = []
@@ -627,16 +546,6 @@ class FakeDocker:
                 return CommandResult(self.logs_exit, "")
             return CommandResult(0, self.logs())
         if argv[:1] == ("exec",):
-            if argv[2] in (API_CONTAINER, DISPATCHER_CONTAINER):
-                command = argv[-1]
-                role = "api" if argv[2] == API_CONTAINER else "dispatcher"
-                if command == "snapshot":
-                    self.snapshot_calls += 1
-                    if self.snapshot_fail_all or self.snapshot_calls in self.snapshot_fail_calls:
-                        return CommandResult(0, json.dumps({"ok": False, "code": "ledger_not_configured"}) + "\n")
-                    if self.world is not None:
-                        self.world.on_snapshot()
-                return CommandResult(0, json.dumps(self.ledger.payload(command, role)) + "\n")
             if argv[2] == GATEWAY_CONTAINER:
                 code = self.gateway_states.pop(0) if len(self.gateway_states) > 1 else self.gateway_states[0]
                 if self.modal is not None and self.ready_verified:
@@ -750,31 +659,28 @@ class GitFake:
 class Rig:
     deps: guard.Deps
     clock: FakeClock
-    ledger: FakeLedger
+    calls: ModelCalls
     world: World
     docker: FakeDocker
     modal: FakeModal
     check: FakeCheckTool
     stream: FakeStreamServer
-    envelope_path: Path
     keyrings: Path
     stdout: io.StringIO
     verified: list
     requests: list
 
 
-def build_rig(tmp_path: Path, *, environ: dict[str, str] | None = None, envelope: dict[str, Any] | None = None,
+def build_rig(tmp_path: Path, *, environ: dict[str, str] | None = None,
               check_exits: tuple[int, ...] = (0,), modal: FakeModal | None = None,
               world_options: dict[str, Any] | None = None, stream: FakeStreamServer | None = None,
               docker_options: dict[str, Any] | None = None) -> Rig:
     clock = FakeClock()
     repo = tmp_path / "repo"
     keyrings = write_keyrings(repo / "keyrings")
-    envelope_path = write_envelope(repo, envelope)
-    document, digest = approved_envelope(envelope_path, now=clock.utcnow())
-    ledger = FakeLedger(document, digest)
-    world = World(ledger, **(world_options or {}))
-    docker = FakeDocker(ledger, world, clock=clock, **(docker_options or {}))
+    calls = ModelCalls()
+    world = World(calls, **(world_options or {}))
+    docker = FakeDocker(world, clock=clock, **(docker_options or {}))
     modal = modal or FakeModal()
     check = FakeCheckTool(*check_exits)
     stream = stream if stream is not None else WorldStream(world)
@@ -799,7 +705,7 @@ def build_rig(tmp_path: Path, *, environ: dict[str, str] | None = None, envelope
         stdout=stdout,
         install_signal_handlers=False,
     )
-    return Rig(deps, clock, ledger, world, docker, modal, check, stream, envelope_path, keyrings, stdout, verified,
+    return Rig(deps, clock, calls, world, docker, modal, check, stream, keyrings, stdout, verified,
                requests)
 
 
@@ -829,8 +735,6 @@ def write_question_file(path: Path, *, questions: int, conversations: int = 1) -
 def preflight_options(rig: Rig, **overrides: Any) -> guard.PreflightOptions:
     values = {
         "questions_path": DEFAULT_QUESTION_FILE,
-        "envelope_path": str(rig.envelope_path),
-        "confirm_allocation": ALLOCATION,
     }
     values.update(overrides)
     return guard.PreflightOptions(**values)

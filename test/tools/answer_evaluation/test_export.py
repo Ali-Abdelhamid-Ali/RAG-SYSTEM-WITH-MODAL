@@ -23,6 +23,7 @@ from test.tools.answer_evaluation._support import (
 from tools.answer_evaluation import export as export_module
 from tools.answer_evaluation.evalset import INDEX_FILE, EvaluationQuestion, load_evaluation_set, simulation_kind
 from tools.answer_evaluation.export import (
+    SHARD_MAX_QUESTIONS,
     ExportRefused,
     build_shards,
     derived_expect,
@@ -32,7 +33,6 @@ from tools.answer_evaluation.export import (
     write_shards,
 )
 from tools.answer_evaluation.runs import ShardsIndex
-from tools.student_simulation.guard import plan_refusals
 from tools.student_simulation.questions import (
     MAX_CONVERSATIONS,
     MAX_QUESTIONS,
@@ -72,16 +72,16 @@ def test_every_shard_is_bounded_whole_and_in_order() -> None:
     assert [shard.id for shard in shards] == [f"ae-v0-seed-s{number:02d}" for number in range(1, 21)]
 
 
-def test_a_shard_grows_only_while_the_simulation_plan_admits_it() -> None:
+def test_a_shard_grows_only_up_to_the_shard_size() -> None:
     loaded = load_evaluation_set(SEED_PATH)
     shards = _seed_shards()
     conversations = list(loaded.file.conversations)
     position = 0
     for shard in shards:
-        assert plan_refusals(QuestionFile.model_validate(shard.document)) == []
+        assert QuestionFile.model_validate(shard.document).question_count <= SHARD_MAX_QUESTIONS
         position += shard.conversation_count
         if position < len(conversations):
-            # The next conversation would have made this shard inadmissible.
+            # The next conversation would have made this shard too large.
             grown = dict(shard.document)
             nxt = conversations[position]
             grown["conversations"] = [*shard.document["conversations"], {
@@ -91,7 +91,7 @@ def test_a_shard_grows_only_while_the_simulation_plan_admits_it() -> None:
                 model = QuestionFile.model_validate(grown)
             except Exception:  # noqa: BLE001 - over a file-level ceiling counts as inadmissible
                 continue
-            assert plan_refusals(model) != []
+            assert model.question_count > SHARD_MAX_QUESTIONS
 
 
 def test_a_tighter_question_limit_splits_more_and_never_splits_a_conversation(tmp_path: Path) -> None:
@@ -164,7 +164,8 @@ def test_the_index_binds_the_set_and_each_shard_by_digest(tmp_path: Path) -> Non
     assert sum(len(entry["questions"]) for entry in index["shards"]) == len(loaded.file.questions)
     text = result.index_path.read_text(encoding="utf-8")
     assert "Zephyrine" not in text and "meningitis" not in text
-    assert index["planned_micro_usd"]["worst"] == sum(entry["worst_micro_usd"] for entry in index["shards"])
+    # No cost ledger exists (owner decision 2026-11-01): the index carries no price.
+    assert "planned_micro_usd" not in index and not any("worst_micro_usd" in entry for entry in index["shards"])
 
 
 def test_the_simulation_loader_that_export_reads_the_student_with_refuses_a_real_student(tmp_path: Path) -> None:
@@ -214,8 +215,7 @@ def test_the_index_may_carry_its_own_vocabulary_when_a_question_uses_those_words
     result = export(tmp_path, loaded)
     index = json.loads(result.index_path.read_text(encoding="utf-8"))
     assert index["schema"] == "answer-evaluation-shards/1"
-    assert index["planned_micro_usd"]["note"] == "reservation-ceiling-not-an-invoice"
-    assert {"answer-evaluation-shards/1", "reservation-ceiling-not-an-invoice", "ut-set", "ut-set-s01",
+    assert {"answer-evaluation-shards/1", "ut-set", "ut-set-s01",
             "ut-set-s01.json", "e1"} <= index_exempt(loaded, result.shards)
 
 
@@ -231,7 +231,7 @@ def test_a_destination_the_system_will_not_write_raises_oserror_not_a_refusal_co
 
 @pytest.mark.parametrize("requested", [
     ".cache/student-simulation", ".cache/student-simulation/answer-evaluation", ".cache/student-simulation/other",
-    ".cache/serving-ledger/x", "elsewhere", "/tmp/outside",
+    ".cache/other-tool/x", "elsewhere", "/tmp/outside",
 ])
 def test_an_out_dir_outside_the_answer_evaluation_tree_is_refused_and_nothing_is_written(tmp_path: Path, requested) -> None:
     loaded = load_document(tmp_path)
@@ -317,7 +317,7 @@ def test_a_round_trip_mismatch_refuses_before_the_index_is_written(tmp_path: Pat
     assert not (directory / INDEX_FILE).exists()
 
 
-def test_the_default_limits_are_the_simulations_file_ceilings(tmp_path: Path) -> None:
+def test_the_default_limits_are_the_shard_size_and_the_simulations_conversation_ceiling(tmp_path: Path) -> None:
     signature = inspect.signature(write_shards)
-    assert signature.parameters["max_questions"].default == MAX_QUESTIONS
+    assert signature.parameters["max_questions"].default == SHARD_MAX_QUESTIONS <= MAX_QUESTIONS
     assert signature.parameters["max_conversations"].default == MAX_CONVERSATIONS

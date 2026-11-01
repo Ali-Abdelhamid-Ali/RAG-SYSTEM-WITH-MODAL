@@ -1,6 +1,5 @@
 {
   "environment": "isolated-local",
-  "budget_path": ".cache/rag-acceptance-budget.json",
   "stages": [
     {"name": "contracts", "command": ["python", "-m", "pytest", "-q"], "timeout_seconds": 1800, "mutates_data": false, "calls_paid_service": false},
     {"name": "models", "command": ["python", "-c", "pass"], "run": false, "skip_reason": "GPU and paid-model evaluation are intentionally outside offline CI.", "timeout_seconds": 60, "mutates_data": false, "calls_paid_service": false},

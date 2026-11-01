@@ -377,7 +377,6 @@ services:
       GATEWAY_MEDMO_READINESS_PATH: /readyz
       GATEWAY_RETRIEVAL_READINESS_PATH: /health
       GATEWAY_FALLBACK_POLICY: graceful_error
-      RAVEN_EVALUATION_BUDGET_V2_ENABLED: "false"
     volumes:
       - rag-gateway-secrets:/run/gateway-secrets:ro
     read_only: true

@@ -358,23 +358,18 @@ def test_a_set_whose_id_repeats_a_reference_word_is_refused_before_anything(tmp_
 
 def test_score_refuses_an_out_directory_outside_the_simulation_tree(tmp_path: Path) -> None:
     loaded, result, runs = _rig(tmp_path)
-    code, output = _score(tmp_path, loaded, result, runs, "--out", ".cache/serving-ledger")
-    assert code == 2 and not (tmp_path / ".cache" / "serving-ledger").exists()
+    code, output = _score(tmp_path, loaded, result, runs, "--out", ".cache/other-tool")
+    assert code == 2 and not (tmp_path / ".cache" / "other-tool").exists()
 
 
 FORBIDDEN_MODULES = {"httpx", "requests", "socket", "subprocess", "docker", "modal", "urllib", "http", "websockets"}
 FORBIDDEN_HARNESS = {
     "tools.student_simulation.driver", "tools.student_simulation.stream", "tools.student_simulation.bench_probe",
-    "tools.student_simulation.gateway_probe", "tools.student_simulation.ledger_probe",
-    "tools.student_simulation.__main__",
+    "tools.student_simulation.gateway_probe", "tools.student_simulation.__main__",
 }
-#: The one allowed edge to the guard: the export packs shards with the guard's own
-#: plan arithmetic (``plan_refusals``) so that every shard is one the harness admits.
-#: This AST check covers *direct* imports only.  Through ``export`` the CLI loads the
-#: guard's whole module closure (``stream``, the probes, ``httpx``, ``subprocess``)
-#: without calling it; the subprocess test below pins what the scoring path loads.
+#: No module imports the guard any more: shards are sized by question count, not
+#: by the (deleted) serving-ledger plan arithmetic.
 GUARD = "tools.student_simulation.guard"
-GUARD_IMPORTERS = {"export.py"}
 
 
 def _imports(path: Path) -> set[str]:
@@ -405,10 +400,10 @@ def test_the_evaluator_imports_no_network_or_process_module() -> None:
         if any(name == GUARD or name.startswith(GUARD + ".") for name in imported):
             guard_importers.add(path.name)
         harness = {name for name in imported if name.startswith("tools.student_simulation")}
-        allowed = {"tools.student_simulation.questions", "tools.student_simulation.reports", GUARD}
+        allowed = {"tools.student_simulation.questions", "tools.student_simulation.reports"}
         assert {name.rsplit(".", 1)[0] if name not in allowed else name for name in harness} <= allowed | {
             "tools.student_simulation"}, (path.name, harness)
-    assert guard_importers == GUARD_IMPORTERS
+    assert guard_importers == set()
     # The scoring path itself never reaches the guard.
     for name in ("metrics.py", "runs.py", "evalset.py"):
         assert not any(item.startswith("tools.answer_evaluation.export") for item in _imports(PACKAGE / name)), name
@@ -442,6 +437,6 @@ def test_the_scoring_path_loads_no_harness_module_even_transitively(monkeypatch:
     assert harness == {"tools.student_simulation.questions", "tools.student_simulation.reports"}
     assert not loaded & (FORBIDDEN_HARNESS | {GUARD, "tools.check_modal_runtime_cost"})
     assert "tools.answer_evaluation.export" not in loaded
-    # The CLI is the documented exception: it loads the guard's closure through export only.
+    # The CLI loads export, and with it still no guard.
     cli_loaded = _loaded_tools_modules(monkeypatch, "tools.answer_evaluation.__main__")
-    assert GUARD in cli_loaded and "tools.answer_evaluation.export" in cli_loaded
+    assert GUARD not in cli_loaded and "tools.answer_evaluation.export" in cli_loaded

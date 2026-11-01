@@ -41,7 +41,6 @@ from scr.shared.env_flags import (
     library_hybrid_enabled_from_environment as _library_hybrid_enabled_from_environment,
 )
 from scr.DB.database import create_session_factory
-from scr.model_cost_ledger import PaidCallRefused
 from scr.observability import SafeStageTimer, configure_observability_identity, start_observability_span
 from scr.stores.documents.extraction import DocumentExtractionRejected, DocumentExtractionUnavailable
 from scr.stores.embeddings.gateway_admission import GatewayRefusedBeforeDispatch, batch_priority_headers
@@ -111,9 +110,8 @@ class IngestionGatewayBackpressure(RuntimeError):
 
 
 #: Re-sends of one batch after a ``not-dispatched`` refusal, and the total wait
-#: across them.  Small on purpose: every re-send is a fresh paid-call ledger
-#: reservation (the ledger never refunds, CLAUDE.md §2.2), and once exhausted
-#: the durable job is requeued with core's own backoff instead.
+#: across them.  Small on purpose: every re-send is a fresh paid call, and
+#: once exhausted the durable job is requeued with core's own backoff instead.
 BACKPRESSURE_MAX_RESENDS = 4
 BACKPRESSURE_MAX_WAIT_SECONDS = 120.0
 #: Used when a marked refusal has no usable ``Retry-After``.
@@ -594,17 +592,6 @@ class LibraryWorker:
                 # nothing reached the GPU for the batch that gave up.  Requeue
                 # under core's backoff rather than fail ingestion.
                 return self._failure_result(job, failure_code="gateway_backpressure", retryable=True)
-            except PaidCallRefused:
-                # The paid-model cost guard refuses *before* a request is
-                # built or sent, so this job has spent nothing.  That part is
-                # correct and must not be weakened.  What it is not is a defect
-                # in this document: an unconfigured, expired or exhausted spend
-                # envelope is a transient operational condition, so the job has
-                # to be retryable once budget is approved again.  Without this
-                # handler the refusal fell through to the catch-all below and
-                # was recorded as a non-retryable ``worker_failure``, which
-                # permanently failed ingestion that had cost nothing.
-                return self._failure_result(job, failure_code="paid_budget_unavailable", retryable=True)
             except (BGEProviderUnavailable, BGEProviderResponseError, HybridEmbeddingUnavailable, HybridEmbeddingResponseError):
                 return self._failure_result(job, failure_code="embedding_unavailable", retryable=True)
             except Exception:

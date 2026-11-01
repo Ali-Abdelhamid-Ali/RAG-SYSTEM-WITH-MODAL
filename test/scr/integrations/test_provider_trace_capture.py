@@ -7,10 +7,48 @@ import httpx
 import pytest
 
 from scr.integrations.model_telemetry import ModelInvocation
-from scr.integrations.raven_chat_service import MedMoHttpChatClient, ModelUnavailableError, _with_actual_request_snapshot
-from test.scr.integrations.test_raven_chat_service_paid_streaming import (
-    _BytesStream, _settings, ledger_path,
+from scr.integrations.raven_chat_service import (
+    MedMoHttpChatClient,
+    ModelUnavailableError,
+    RavenChatServiceSettings,
+    _with_actual_request_snapshot,
 )
+
+
+def _settings() -> RavenChatServiceSettings:
+    return RavenChatServiceSettings(
+        site="raven.test",
+        service_token="t" * 32,
+        database_url="mysql+pymysql://unused",
+        redis_url="redis://unused:6379/0",
+        model_gateway_url="http://gateway.test",
+        model_gateway_api_key="legacy-only-key",
+        cursor_secret="c" * 32,
+        max_new_tokens=512,
+        request_timeout_seconds=1,
+        connect_timeout_seconds=0.1,
+        lock_lease_seconds=720,
+    )
+
+
+class _BytesStream(httpx.AsyncByteStream):
+    """An SSE byte stream that can block after its first chunk."""
+
+    def __init__(self, chunks: tuple[bytes, ...], *, wait_after_first: bool = False) -> None:
+        self._chunks = chunks
+        self._wait_after_first = wait_after_first
+        self.closed = False
+        self._block = asyncio.Event()
+
+    async def __aiter__(self):
+        for index, chunk in enumerate(self._chunks):
+            yield chunk
+            if index == 0 and self._wait_after_first:
+                await self._block.wait()
+
+    async def aclose(self) -> None:
+        self.closed = True
+        self._block.set()
 
 
 class Recorder:
@@ -45,7 +83,7 @@ def client_for(response, recorder):
 
 
 @pytest.mark.parametrize("finish", ["stop", "length"])
-def test_nonstream_raw_is_decoded_content_before_postprocessing(ledger_path, finish):
+def test_nonstream_raw_is_decoded_content_before_postprocessing(finish):
     raw = '  {"answer": "ألف\\nB"} \n'
     recorder = Recorder()
     client = client_for(httpx.Response(200, json={"choices": [{"message": {"content": raw},
@@ -62,7 +100,7 @@ def test_nonstream_raw_is_decoded_content_before_postprocessing(ledger_path, fin
     assert recorder.starts[0].prompt_snapshot_complete is True
 
 
-def test_stream_preserves_delta_order_and_whitespace(ledger_path):
+def test_stream_preserves_delta_order_and_whitespace():
     chunks = ("  {", '"answer":', '"A"} \n')
     wire = [b"data: " + json.dumps({"choices": [{"delta": {"content": part}}]}).encode() + b"\n\n"
             for part in chunks]
@@ -87,7 +125,7 @@ def test_stream_preserves_delta_order_and_whitespace(ledger_path):
     (b'data: {"choices":[{"delta":{"content":"INCOMPLETE_CANARY"}}]}\n\n',),
     (b"data: invalid-json\n\n", b"data: [DONE]\n\n"),
 ])
-def test_failed_stream_never_claims_a_raw_completion(ledger_path, wire):
+def test_failed_stream_never_claims_a_raw_completion(wire):
     recorder = Recorder()
     client = client_for(httpx.Response(200, headers={"content-type": "text/event-stream"},
                                       stream=_BytesStream(wire)), recorder)
@@ -121,7 +159,7 @@ def test_snapshot_never_reuses_previous_request_on_capture_failure(invalid):
         assert latest.request_parameters is None
 
 
-def test_no_invocation_does_not_emit_telemetry(ledger_path):
+def test_no_invocation_does_not_emit_telemetry():
     recorder = Recorder()
     client = client_for(httpx.Response(200, json={"choices": [{"message": {"content": "RAW_CANARY"},
                                                                "finish_reason": "stop"}]}), recorder)

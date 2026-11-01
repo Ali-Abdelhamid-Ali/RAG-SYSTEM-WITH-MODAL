@@ -1,8 +1,8 @@
 """Sequential isolated acceptance runner; no shell, hidden retries or default paid work.
 
 The private manifest supplies reviewed command argument lists for five fixed
-stages and one GPU cleanup command. Each child must enforce the shared answer
-budget before dispatch. A failed stage prevents all subsequent stages.
+stages and one GPU cleanup command. A failed stage prevents all subsequent
+stages.
 """
 from __future__ import annotations
 
@@ -23,8 +23,6 @@ import threading
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
-
-from scr.stores.library.evaluation_budget import approved_allocation
 
 STAGES = ("contracts", "models", "raven", "quality", "report")
 STAGE_DECLARATIONS = ("mutates_data", "calls_paid_service")
@@ -55,8 +53,8 @@ def validate_manifest(value):
         for declaration in STAGE_DECLARATIONS:
             if not isinstance(row.get(declaration), bool):
                 raise ValueError(f"each stage must explicitly declare {declaration}")
-        if row["calls_paid_service"] and row.get("budget_approved") is not True:
-            raise ValueError("paid stages require an explicit budget_approved flag")
+        if row["calls_paid_service"] and row.get("paid_call_approved") is not True:
+            raise ValueError("paid stages require an explicit paid_call_approved flag")
     if any(row["mutates_data"] for row in stages) and value.get("data_mutation_approved") is not True:
         raise ValueError("mutating stages require an explicit data_mutation_approved flag")
     _command(value.get("cleanup_command"))
@@ -65,8 +63,6 @@ def validate_manifest(value):
             raise ValueError("paid stages require reviewed GPU-stopping cleanup declarations")
         if Path(value["cleanup_command"][0]).name in {"true", "echo", "printf"}:
             raise ValueError("paid cleanup must be a reviewed GPU stop command")
-    if not isinstance(value.get("budget_path"), str) or not value["budget_path"].strip():
-        raise ValueError("shared budget path is required")
     return value
 
 
@@ -119,7 +115,6 @@ def _run_manifest(manifest, destination: Path, *, runner=_run):
     validate_manifest(manifest)
     destination.mkdir(mode=0o700, parents=True, exist_ok=False)
     environment = dict(os.environ)
-    budget_path = str(Path(manifest["budget_path"]).resolve())
     stage_reports = [{
         "name": stage["name"],
         "attempted": False,
@@ -147,26 +142,6 @@ def _run_manifest(manifest, destination: Path, *, runner=_run):
             try:
                 stage_environment = dict(environment)
                 stage_timeout = stage["timeout_seconds"]
-                # Offline-only stages must not inherit a stale paid-evaluation
-                # ledger from a developer shell. A reviewed paid stage alone
-                # receives the manifest's explicit budget path.
-                if stage["calls_paid_service"]:
-                    stage_environment["RAVEN_EVALUATION_BUDGET_PATH"] = budget_path
-                    allocation_path = Path(manifest.get("allocation_path", budget_path)).resolve()
-                    policy_digest = manifest.get("policy_digest", "")
-                    allocation, _ = approved_allocation(allocation_path, policy_digest=policy_digest)
-                    remaining = (datetime.fromisoformat(allocation["expires_at"]) - datetime.now(timezone.utc)).total_seconds()
-                    if remaining <= 0:
-                        raise ValueError("approved allocation expired before stage dispatch")
-                    stage_timeout = min(stage_timeout, remaining)
-                    stage_report["allocation_deadline"] = allocation["expires_at"]
-                    stage_environment["RAVEN_EVALUATION_ALLOCATION_PATH"] = str(allocation_path)
-                    stage_environment["RAVEN_EVALUATION_POLICY_DIGEST"] = policy_digest
-                    stage_environment["RAVEN_EVALUATION_BUDGET_V2_ENABLED"] = "true"
-                else:
-                    stage_environment.pop("RAVEN_EVALUATION_BUDGET_PATH", None)
-                    for name in ("RAVEN_EVALUATION_ALLOCATION_PATH", "RAVEN_EVALUATION_POLICY_DIGEST", "RAVEN_EVALUATION_BUDGET_V2_ENABLED"):
-                        stage_environment.pop(name, None)
                 dispatch_started = True
                 code = runner(stage["command"], timeout=stage_timeout, environment=stage_environment,
                               output=destination / (stage["name"] + ".log"))
@@ -196,9 +171,6 @@ def _run_manifest(manifest, destination: Path, *, runner=_run):
         cleanup_error = None
         try:
             cleanup_environment = dict(environment)
-            cleanup_environment.pop("RAVEN_EVALUATION_BUDGET_PATH", None)
-            for name in ("RAVEN_EVALUATION_ALLOCATION_PATH", "RAVEN_EVALUATION_POLICY_DIGEST", "RAVEN_EVALUATION_BUDGET_V2_ENABLED"):
-                cleanup_environment.pop(name, None)
             cleanup = runner(manifest["cleanup_command"], timeout=60, environment=cleanup_environment,
                              output=destination / "cleanup.log")
             report["cleanup"] = "passed" if cleanup == 0 else "failed"

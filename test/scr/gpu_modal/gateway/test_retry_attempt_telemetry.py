@@ -12,8 +12,6 @@ from scr.gpu_modal.gateway.config import GatewaySettings
     ([503,'network'],502,{'503':1,'network_error':1},1),
 ])
 def test_each_upstream_response_is_counted_even_when_retried(monkeypatch,outcomes,expected_status,expected_counts,expected_retries):
-    monkeypatch.setenv('RAVEN_EVALUATION_BUDGET_V2_ENABLED','false')
-    monkeypatch.delenv('RAVEN_MODEL_COST_LEDGER_PATH',raising=False)
     async def no_sleep(seconds):pass
     monkeypatch.setattr('scr.gpu_modal.gateway.app.asyncio.sleep',no_sleep)
     calls=[]

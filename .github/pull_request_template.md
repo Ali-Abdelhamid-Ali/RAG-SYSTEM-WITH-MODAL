@@ -51,7 +51,7 @@ New or changed tests that prove this change: <!-- test path::name -->
 - [ ] OpenAPI diff: none, or every changed operation is listed above (both runtime profiles and the standalone chat app)
 - [ ] 0 failed in `make test`, and in `make test-mariadb` when the change touches the database, migrations or `test/api_flow`
 - [ ] No secrets, `.env*` values or credential files in the diff (`make secret-scan` if unsure)
-- [ ] Zero paid model calls were made, and no new code path reaches the model gateway outside a `paid_call_guard` site
+- [ ] Zero paid model calls were made
 - [ ] Nothing connects to the university server or database
 - [ ] `CLAUDE.md` updated where this change makes a line in it stale
 - [ ] `CHANGELOG.md` `Unreleased` updated for anything a user or operator would notice

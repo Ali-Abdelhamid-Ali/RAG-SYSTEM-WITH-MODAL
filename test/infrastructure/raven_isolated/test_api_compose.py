@@ -71,7 +71,6 @@ def _apply(monkeypatch: pytest.MonkeyPatch, environment: dict[str, str]) -> None
     # Start from a clean slate for every variable a validator below reads, so a
     # developer's shell cannot make a broken default pass.
     for name in (
-        "RAVEN_EVALUATION_BUDGET_V2_ENABLED",
         "RAVEN_CHAT_GATEWAY_KEY_ID",
         "RAVEN_CHAT_AUXILIARY_GATEWAY_KEY_ID",
         "RAVEN_SERVICE_AUTH_MODE",
@@ -128,22 +127,15 @@ def test_no_isolated_compose_file_renders_an_answer_budget_the_api_refuses(compo
         assert 1 <= int(rendered) <= MAX_ANSWER_TOKENS, (compose_file.name, rendered)
 
 
-def test_the_serving_ledger_is_wired_only_through_an_optional_gitignored_env_file() -> None:
+def test_no_service_wires_a_cost_ledger_or_budget() -> None:
+    """Owner decision 2026-11-01: no cost cap, ledger or budget anywhere."""
+
     services = _api_payload()["services"]
     for name in ("raven-isolated-api", "rag-chat-native-dispatcher"):
-        service = services[name]
-        # M8.1 added the optional LangSmith file beside it; the ledger file is unchanged.
-        assert service["env_file"] == [
-            {"path": ".serving-ledger.runtime.env", "required": False},
-            {"path": ".langsmith.runtime.env", "required": False},
-        ]
-        assert "../../.cache/serving-ledger:/run/raven-serving-ledger" in service["volumes"]
-        # The path never appears as a literal environment value, so the guard
-        # stays unconfigured -- unmetered since M4.12 (2026-10-12), enforcing
-        # and failing closed only once the operator writes the file.
-        assert "RAVEN_MODEL_COST_LEDGER_PATH" not in service["environment"]
-    for name in ("raven-isolated-gateway", "raven-library-worker", "raven-isolated-migrate"):
-        assert ".serving-ledger.runtime.env" not in str(services[name].get("env_file", ""))
+        assert services[name]["env_file"] == [{"path": ".langsmith.runtime.env", "required": False}]
+    text = _API_COMPOSE.read_text(encoding="utf-8")
+    for removed in ("serving-ledger", "RAVEN_MODEL_COST_LEDGER_PATH", "RAVEN_EVALUATION_BUDGET"):
+        assert removed not in text, removed
 
 
 def test_the_gateway_healthcheck_is_local_and_shallow_and_never_probes_modal() -> None:

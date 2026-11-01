@@ -115,10 +115,9 @@ RAVEN_DEV_CONSOLE_QDRANT_URL=http://127.0.0.1:6333 \
    Swagger تحت tag الـdev-console.
 
 **مهم عن الفلوس:** الـchunks بتتسجّل في الـDB **قبل** الـembedding. بعد كده الـworker بيحتاج
-embedding من الـgateway، ودي **نداءات مدفوعة** محكومة بالـcost ledger: من غير envelope
-معتمد وفعّال الـledger بيرفض (fail closed) والـjob بيفشل في خطوة الـindexing، فتلاقي الـchunks
-في قسم الـDB بس ومفيش points في Qdrant. ما تجهّزش envelope عشان الـconsole من غير موافقة
-صريحة (CLAUDE.md §2).
+embedding من الـgateway، ودي **نداءات مدفوعة** على Modal. مفيش cost ledger ولا budget
+يوقفها (قرار المالك 2026-11-01)، فما تشغّلش الـindexing من الـconsole من غير موافقة صريحة
+من المالك، ولو الـgateway مش شغال هتلاقي الـchunks في قسم الـDB بس ومفيش points في Qdrant.
 
 ## ملاحظات
 

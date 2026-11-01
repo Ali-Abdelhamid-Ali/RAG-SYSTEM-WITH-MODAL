@@ -57,25 +57,9 @@ class StageMetrics:
         ProcessCollector(registry=self.registry)
         self.events = Counter('rag_stage_events', 'Existing stage events (not unique requests)', ['stage', 'event', 'outcome'], registry=self.registry)
         self.duration = Histogram('rag_stage_duration_seconds', 'Terminal stage duration', ['stage', 'outcome'], buckets=(.01,.05,.1,.5,1,2,5,10,30,60,120,300,600,900), registry=self.registry)
-        # M4.12: the cost ledger is opt-in, so this counter is how paid calls
-        # are priced afterwards.  It counts gateway call units, not money.
-        self.paid_calls = Counter('rag_paid_calls', 'Paid model calls let through the cost guard (call units, not money)', ['category', 'site', 'ledger_mode'], registry=self.registry)
-
-    def _observe_paid_call(self, payload, finite_values):
-        labels = []
-        for field in ('paid_category', 'paid_site', 'ledger_mode'):
-            value = payload.get(field)
-            labels.append(value if value in finite_values[field] else 'unknown')
-        count = payload.get('count')
-        if not isinstance(count, int) or isinstance(count, bool) or count < 1:
-            count = 1
-        self.paid_calls.labels(*labels).inc(count)
 
     def observe(self, payload):
-        from scr.observability import _FINITE_VALUES, _STAGES
-        if payload.get('event') == 'paid_call':
-            self._observe_paid_call(payload, _FINITE_VALUES)
-            return
+        from scr.observability import _STAGES
         stage = payload.get('stage')
         event = payload.get('event')
         outcome = payload.get('outcome', 'unknown')

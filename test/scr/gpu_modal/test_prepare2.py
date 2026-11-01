@@ -455,12 +455,12 @@ def test_a_deploy_env_without_the_approved_scale_down_window_is_refused(monkeypa
     assert code == module.EXIT_REFUSED and "approved idle scale-down" in text
 
 
-def test_the_cost_rate_is_the_sourced_one() -> None:
-    # The docs that once sourced these public Modal prices were removed on
-    # 2026-10-29; the rates are pinned here instead (modal.com/pricing, 2026-10-04).
+def test_prepare2_carries_no_cost_estimate_or_cap() -> None:
+    # Owner decision 2026-11-01: no cost cap, ledger or budget anywhere.
+    # prepare2 keeps its scale-to-zero proof and the runtime check only.
     source = (GPU_MODAL / "prepare2.py").read_text(encoding="utf-8")
-    assert "L4_USD_PER_SECOND = 0.000222" in source
-    assert "CPU_USD_PER_CORE_SECOND = 0.0000131" in source and "RAM_USD_PER_GIB_SECOND = 0.00000222" in source
+    for removed in ("USD_PER", "COST_SOURCE", "max-gpu-usd", "cost_estimate", "render_cost"):
+        assert removed not in source, removed
 
 
 # --- importing, plan and gating ----------------------------------------------
@@ -752,7 +752,7 @@ def test_a_non_live_serving_app_is_refused_with_a_clear_reason_never_a_traceback
     plan = module.build_plan(names, environ={})  # `plan`: reported as a line, not raised
     assert plan["deploy_settings_error"].startswith("Refused: planted-standalone-app: " + reason)
     assert "REFUSED at run time: Refused: planted-standalone-app" in module.render_plan(plan)
-    assert plan["cost"] is None
+    assert "cost" not in plan
     assert plan["deploy"][-1]["app"] == "planted-standalone-app" and plan["deploy"][-1]["forced_env"] == {}
 
     monkeypatch.setattr(module, "NAMES", names)  # `run`: refused before anything is contacted
@@ -799,20 +799,11 @@ def test_settings_that_do_not_parse_refuse_before_contact(monkeypatch, isolated_
     assert code == module.EXIT_REFUSED and "REFUSED" in text
 
 
-def test_the_gpu_cost_guard_refuses_before_contact(monkeypatch, isolated_modules, tmp_path) -> None:
+def test_run_has_no_gpu_cost_flag(monkeypatch, isolated_modules, tmp_path) -> None:
     module, _log = _load(monkeypatch)
-    from scr.gpu_modal.query_path_inference.config import QueryPathSettings
-
-    settings = QueryPathSettings()
-    bound = round((settings.startup_timeout_seconds + settings.request_timeout_seconds) * module.L4_USD_PER_SECOND, 4)
-    code, text = _run(module, monkeypatch, tmp_path, ["run", "--yes", "--verify-load", "--max-gpu-usd", str(bound / 2)], _forbidden(module))
-    assert code == module.EXIT_REFUSED and "exceeds --max-gpu-usd" in text and f"GPU total <= {bound}" in text
-
-    plan = module.build_plan(verify_load=True, medmo_source="requantize", environ={})
-    expected = round((module.QUANTIZE_TIMEOUT_SECONDS + settings.startup_timeout_seconds + settings.request_timeout_seconds)
-                     * module.L4_USD_PER_SECOND, 4)
-    assert plan["cost"]["gpu_usd_max"] == expected <= module.DEFAULT_MAX_GPU_USD
-    assert module.build_plan(environ={})["cost"]["gpu_usd_max"] == 0.0
+    with pytest.raises(SystemExit):
+        module._parser().parse_args(["run", "--yes", "--max-gpu-usd", "1"])
+    assert "cost" not in module.build_plan(verify_load=True, medmo_source="requantize", environ={})
 
 
 def test_verify_load_runs_the_existing_one_off_diagnostic_with_a_bound(monkeypatch, isolated_modules, tmp_path) -> None:
@@ -939,12 +930,11 @@ def test_the_gateway_loads_the_generated_files_last_and_optionally(monkeypatch, 
     environment = compose["services"]["raven-isolated-gateway"]["environment"]
     assert not set(environment) & {*_table().ENDPOINT_VARIABLES, _table().PROXY_TOKEN_VARIABLE}  # environment: would override env_file
     for service in ("raven-isolated-api", "rag-chat-native-dispatcher"):
-        # No application process holds a Modal URL or the token.  Their env
-        # files are the serving cost-ledger pointer (CLAUDE.md §2.1) and, since
-        # M8.1, the optional LangSmith tracing file -- neither holds a Modal name.
+        # No application process holds a Modal URL or the token.  Their only
+        # env file, since M8.1, is the optional LangSmith tracing file, which
+        # holds no Modal name.
         app_env_files = compose["services"][service].get("env_file", [])
         assert app_env_files == [
-            {"path": ".serving-ledger.runtime.env", "required": False},
             {"path": ".langsmith.runtime.env", "required": False},
         ]
         assert not {module.ENDPOINTS_FILE.name, module.PROXY_TOKEN_FILE.name} & {entry["path"] for entry in app_env_files}

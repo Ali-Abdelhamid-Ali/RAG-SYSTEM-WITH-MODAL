@@ -63,7 +63,7 @@
       }
     },
     "gpu_service_boundary": {
-      "count": 15,
+      "count": 13,
       "module_pairs": {
         "answering -> gpu_service": [
           "scr/integrations/raven_job_service.py:3419 imports scr.gpu_modal.query_path_inference.config [in function body]",
@@ -72,10 +72,6 @@
           "scr/stores/library/evaluation_entrypoint.py:23 imports scr.gpu_modal.bge_m3_hybrid_inference.model_provenance",
           "scr/stores/library/evaluation_entrypoint.py:24 imports scr.gpu_modal.bge_reranker_v2_m3_inference.model_provenance",
           "scr/stores/library/evaluation_entrypoint.py:392 imports scr.gpu_modal.query_path_inference.config [in function body]"
-        ],
-        "gpu_service -> answering": [
-          "scr/gpu_modal/gateway/app.py:362 imports scr.stores.library.evaluation_budget [in function body]",
-          "scr/gpu_modal/gateway/app.py:744 imports scr.stores.library.evaluation_budget [in function body]"
         ],
         "legacy_rag -> gpu_service": [
           "scr/stores/embeddings/providers/BGEM3ModalProvider.py:7 imports scr.gpu_modal.GPU",
@@ -93,27 +89,26 @@
       }
     },
     "in_function_first_party_import": {
-      "count": 101,
+      "count": 98,
       "module_pairs": {
         "answering -> answering": [
-          "scr/integrations/raven_chat_service.py:1746 imports scr.integrations.chat_graph [in function body]",
-          "scr/integrations/raven_chat_service.py:1747 imports scr.stores.llm.medmo_chat_model [in function body]",
-          "scr/integrations/raven_chat_service.py:1812 imports scr.stores.library.answer_contract [in function body]",
-          "scr/integrations/raven_chat_service.py:787 imports scr.stores.library.evaluation_budget [in function body]",
-          "scr/integrations/raven_job_service.py:1907 imports scr.integrations.raven_chat_service [in function body]",
-          "scr/integrations/raven_job_service.py:3147 imports scr.integrations.raven_chat_service [in function body]",
-          "scr/integrations/raven_job_service.py:3154 imports scr.integrations.raven_chat_service [in function body]",
-          "scr/integrations/raven_job_service.py:3463 imports scr.integrations.raven_chat_service [in function body]",
-          "scr/integrations/raven_job_service.py:3529 imports scr.integrations.raven_chat_service [in function body]",
-          "scr/integrations/raven_job_service.py:3728 imports scr.stores.library.medmo_prompt_tokenizer [in function body]",
-          "scr/integrations/raven_job_service.py:3903 imports scr.stores.library.medmo_prompt_tokenizer [in function body]",
-          "scr/integrations/raven_job_service.py:844 imports scr.integrations.raven_chat_service [in function body]",
-          "scr/integrations/raven_metadata_service.py:147 imports scr.DB.crud.jobs [in function body]",
-          "scr/integrations/raven_metadata_service.py:31 imports scr.DB.crud.jobs [in function body]",
-          "scr/integrations/raven_metadata_service.py:60 imports scr.DB.crud.jobs [in function body]",
-          "scr/stores/library/evaluation_entrypoint.py:237 imports scr.integrations.raven_job_service [in function body]",
-          "scr/stores/library/evaluation_entrypoint.py:372 imports scr.stores.library.medmo_prompt_tokenizer [in function body]",
-          "scr/stores/library/evaluation_runtime.py:378 imports scr.integrations.raven_job_service [in function body]"
+          "scr/integrations/raven_chat_service.py:1709 imports scr.integrations.chat_graph [in function body]",
+          "scr/integrations/raven_chat_service.py:1710 imports scr.stores.llm.medmo_chat_model [in function body]",
+          "scr/integrations/raven_chat_service.py:1775 imports scr.stores.library.answer_contract [in function body]",
+          "scr/integrations/raven_job_service.py:1157 imports scr.integrations.raven_chat_service [in function body]",
+          "scr/integrations/raven_job_service.py:2656 imports scr.integrations.raven_chat_service [in function body]",
+          "scr/integrations/raven_job_service.py:4128 imports scr.integrations.raven_chat_service [in function body]",
+          "scr/integrations/raven_job_service.py:4135 imports scr.integrations.raven_chat_service [in function body]",
+          "scr/integrations/raven_job_service.py:4518 imports scr.integrations.raven_chat_service [in function body]",
+          "scr/integrations/raven_job_service.py:4621 imports scr.integrations.raven_chat_service [in function body]",
+          "scr/integrations/raven_job_service.py:5003 imports scr.stores.library.medmo_prompt_tokenizer [in function body]",
+          "scr/integrations/raven_job_service.py:5203 imports scr.stores.library.medmo_prompt_tokenizer [in function body]",
+          "scr/integrations/raven_metadata_service.py:148 imports scr.DB.crud.jobs [in function body]",
+          "scr/integrations/raven_metadata_service.py:32 imports scr.DB.crud.jobs [in function body]",
+          "scr/integrations/raven_metadata_service.py:61 imports scr.DB.crud.jobs [in function body]",
+          "scr/stores/library/evaluation_entrypoint.py:245 imports scr.integrations.raven_job_service [in function body]",
+          "scr/stores/library/evaluation_entrypoint.py:422 imports scr.stores.library.medmo_prompt_tokenizer [in function body]",
+          "scr/stores/library/evaluation_runtime.py:388 imports scr.integrations.raven_job_service [in function body]"
         ],
         "answering -> conversation": [
           "scr/DB/crud/jobs.py:1847 imports scr.DB.crud.memory [in function body]",
@@ -206,10 +201,6 @@
         ],
         "conversation -> raven": [
           "scr/stores/Orchestration/native_langgraph_memory.py:152 imports scr.integrations.raven_native_source [in function body]"
-        ],
-        "gpu_service -> answering": [
-          "scr/gpu_modal/gateway/app.py:362 imports scr.stores.library.evaluation_budget [in function body]",
-          "scr/gpu_modal/gateway/app.py:744 imports scr.stores.library.evaluation_budget [in function body]"
         ],
         "gpu_service -> gpu_service": [
           "scr/gpu_modal/__init__.py:10 imports scr.gpu_modal.GPU [in function body]",
@@ -529,5 +520,5 @@
   "format": 2,
   "headline_measurement": "0 of the 10 possible business-slice pairs are mutually circular, against 4 recorded monolith-scope package cycles (3 measured). Until 2026-10-06 the slice figure was the larger one (9, then 8, then 7) and showed that the package count understated the problem; the raven pass broke the four cycles through raven (analytics, answering, conversation and library <-> raven) by moving the chat wiring to the composition root and the chat orchestration to answering, the library/retrieval pass broke library <-> retrieval by relabelling the two Qdrant stores to library (the writer owns the index) and splitting query-time search out of pipeline.py into search_pipeline.py (retrieval), and the analytics pass (2026-10-11, the user's decision ق-ل) broke analytics <-> answering and analytics <-> conversation: answering publishes a read model (crud/answer_read_model.py) that analytics queries instead of joining rag_chat_jobs and model_runs, model_runs and its writers moved to answering, and the event and feedback writes moved to conversation, which checks the delivered answer through its own port. M8.2 (2026-10-12, the owner's decision) dropped the four pure logging tables (model_runs, chat_events, training_examples, rag_library_audit), removed the report and training routes and retired the analytics slice, which no path maps to any more, so 10 pairs of the five remaining slices are possible instead of the 15 of six. Every later phase is still judged against the business_slice_cycle contract, not the package one.",
   "policy": "Packwerk deprecated-references ratchet. Exactly one rule is enforced: a contract's count may never increase. An existing violation does not fail; a new one does. Fixing happens in P4 and P6, never here.",
-  "total": 301
+  "total": 296
 }

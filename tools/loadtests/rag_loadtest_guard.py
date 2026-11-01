@@ -6,14 +6,10 @@ directory has ever been run against anything.
 Why the guard exists
 --------------------
 The load tests drive the model gateway.  In this stack the gateway sits in
-front of a GPU on Modal that bills by the second, and it is **not** in front of
-the serving cost ledger: ``scr/model_cost_ledger.py`` is enforced in the
-application's model clients, and the gateway reserves allocation units only
-when ``RAVEN_EVALUATION_BUDGET_V2_ENABLED=true``
-(``scr/gpu_modal/gateway/app.py:531-532``).  A gateway-direct load test
-therefore reserves nothing anywhere, and the paid budget is already spent
-(CLAUDE.md section 2.1).  Pointed at the live app by mistake, a load test would
-burn money in minutes with no guard noticing.
+front of a GPU on Modal that bills by the second, and nothing in the stack caps
+that spend (the owner removed every cost ledger and budget on 2026-11-01).
+Pointed at the live app by mistake, a load test would burn money in minutes
+with no guard noticing.
 
 So every run must, before Locust spawns a single user:
 
@@ -232,7 +228,7 @@ def render_estimate(estimate: CostEstimate) -> tuple[str, ...]:
         f"  At ${L4_USD_PER_SECOND}/s (L4, GPU only, checked 2026-10-04):"
         f" ${estimate.usd_low:.2f} .. ${estimate.usd_high:.2f}",
         "  Not included: " + "; ".join(estimate.exclusions),
-        "  This run reserves nothing in scr/model_cost_ledger.py: the gateway is not behind it.",
+        "  Nothing in the stack caps this spend: Modal bills every GPU second.",
     )
 
 

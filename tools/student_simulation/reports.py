@@ -26,20 +26,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence, get_args
 
-from scr.gpu_modal.prepare2 import L4_USD_PER_SECOND, LIVE_SCALEDOWN_WINDOW_SECONDS
 from tools.student_simulation.questions import Expectations, Outcome, contains_fragment
 
 REPORT_SUBDIRECTORY = "student-simulation"
-COST_SCHEMA = "student-simulation-cost/1"
 QUALITY_SCHEMA = "student-simulation-quality/1"
 LATENCY_SCHEMA = "student-simulation-latency/1"
 MANIFEST_SCHEMA = "student-simulation-run/1"
 REPLY_TEXT_CONTRACT = "raven-bridge-reply-text/1"
-
-#: Fixed report wording, spelled as identifiers so the writer's own rule holds.
-RECEIPT_NOTE = "reservation-ceiling-not-an-invoice"
-MODAL_SOURCE = "scr/gpu_modal/prepare2.py:COST_SOURCE"
-MODAL_BASIS = "public-price-list-arithmetic-not-a-bill:cpu-ram-region-excluded"
 
 #: Informational service-level objectives (plan decision 3): TTFT p95 and the
 #: full answer p95 on a warm container, errors below 1%, a cold question <= 6 min.
@@ -68,7 +61,7 @@ OUTCOME_VALUES = frozenset(get_args(Outcome))
 #: from the question-word rule (an outcome named ``model`` must stay writable
 #: when a question happens to say "model"); everything else is checked.
 TEXT_FREE_VOCABULARY = frozenset({
-    RECEIPT_NOTE, MODAL_SOURCE, MODAL_BASIS, COST_SCHEMA, QUALITY_SCHEMA, LATENCY_SCHEMA, MANIFEST_SCHEMA, REPLY_TEXT_CONTRACT,
+    QUALITY_SCHEMA, LATENCY_SCHEMA, MANIFEST_SCHEMA, REPLY_TEXT_CONTRACT,
     "answer", "auxiliary", "embedding", "rerank",
     *OUTCOME_VALUES, "unknown", "none", "mixed", "ar", "en",
     "stop", "length", "content_filter", "reranker_fallback", "rewrite_fallback",
@@ -118,7 +111,7 @@ def _check(value: Any, key_path: str, fragments: frozenset[str], exempt: frozens
     if isinstance(value, Mapping):
         for key, item in value.items():
             # Keys are the harness's own field names or short labels (``S1``,
-            # a ledger category); they are held to the identifier shape only.
+            # a call category); they are held to the identifier shape only.
             if not isinstance(key, str) or _KEY.fullmatch(key) is None:
                 raise ReportNotTextFree(f"{key_path}.<key>")
             _check(item, f"{key_path}.{key}", fragments, exempt)
@@ -185,8 +178,8 @@ def write_text_free_json(
 def report_base(repo_root: Path, requested: str | Path | None) -> Path:
     """Where run directories go: ``<repo>/.cache/student-simulation`` or a directory below it.
 
-    Anything else under ``.cache`` -- the serving ledger's bind-mounted
-    directory, the ``SHA256SUMS``-governed archive -- is refused, so a run can
+    Anything else under ``.cache`` -- the ``SHA256SUMS``-governed archive,
+    for one -- is refused, so a run can
     neither write into nor change the mode of a directory it does not own.
     Symlinks are resolved first.  No I/O beyond path resolution.
     """
@@ -299,12 +292,6 @@ def _ms(later: float | None, earlier: float | None) -> int | None:
     if later is None or earlier is None:
         return None
     return int(round((later - earlier) * 1000))
-
-
-def _seconds_between(later: datetime | None, earlier: datetime | None) -> float | None:
-    if later is None or earlier is None:
-        return None
-    return max(0.0, (later - earlier).total_seconds())
 
 
 # ---------------------------------------------------------------------------
@@ -472,8 +459,6 @@ class QuestionObservation:
     stream_chars: int | None = None
     stream_reconnects: int | None = None
     log_metrics: StageMetrics | None = None
-    ledger_before: dict[str, Any] | None = None
-    ledger_after: dict[str, Any] | None = None
 
     def stage(self, name: str, status: str, code: str | None = None) -> None:
         self.stages.append({"name": name, "status": status, "code": code})
@@ -692,113 +677,6 @@ def build_latency_report(
             _ratio_slo("error_rate", SLO_ERROR_RATE_BELOW, error_rate),
             _slo("cold_start", SLO_COLD_MS, cold_ms),
         ],
-    }
-
-
-# ---------------------------------------------------------------------------
-# Cost
-# ---------------------------------------------------------------------------
-
-
-def modal_estimate(
-    *,
-    wake_requested_at: datetime | None,
-    first_send_at: datetime | None,
-    container_started_at: datetime | None,
-    zero_containers_at: datetime | None,
-    cold_start_seconds: float | None,
-    prewake: bool,
-) -> dict[str, Any]:
-    """Modal GPU seconds and their price-list cost.  Arithmetic, not a bill."""
-
-    start = wake_requested_at if prewake else first_send_at
-    upper = _seconds_between(zero_containers_at, start)
-    lower = _seconds_between(zero_containers_at, container_started_at)
-    return {
-        "cold_start_seconds": cold_start_seconds,
-        "gpu_seconds_upper": upper,
-        "gpu_seconds_lower": lower,
-        "l4_usd_per_second": L4_USD_PER_SECOND,
-        "usd_upper": None if upper is None else round(upper * L4_USD_PER_SECOND, 6),
-        "usd_lower": None if lower is None else round(lower * L4_USD_PER_SECOND, 6),
-        "if_not_stopped_tail_usd": round(LIVE_SCALEDOWN_WINDOW_SECONDS * L4_USD_PER_SECOND, 6),
-        "source": MODAL_SOURCE,
-        "basis": MODAL_BASIS,
-    }
-
-
-def _ledger_view(snapshot: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    if snapshot is None:
-        return None
-    return {
-        "committed_micro_usd": snapshot.get("committed_micro_usd"),
-        "units_by_category": dict(snapshot.get("units_by_category") or {}),
-        "reserved_rows": snapshot.get("reserved_rows"),
-        "settled_rows": snapshot.get("settled_rows"),
-    }
-
-
-def ledger_delta(before: Mapping[str, Any] | None, after: Mapping[str, Any] | None) -> dict[str, Any]:
-    if before is None or after is None:
-        return {"delta_units_by_category": None, "delta_micro_usd": None}
-    units_before = before.get("units_by_category") or {}
-    units_after = after.get("units_by_category") or {}
-    return {
-        "delta_units_by_category": {
-            category: int(units_after.get(category, 0)) - int(units_before.get(category, 0))
-            for category in sorted(set(units_before) | set(units_after))
-        },
-        "delta_micro_usd": int(after.get("committed_micro_usd", 0)) - int(before.get("committed_micro_usd", 0)),
-    }
-
-
-def build_cost_receipt(
-    *,
-    envelope: Mapping[str, Any],
-    envelope_digest: str,
-    before: Mapping[str, Any] | None,
-    after: Mapping[str, Any] | None,
-    observations: Sequence[QuestionObservation],
-    planned: Mapping[str, Mapping[str, int]],
-    modal: Mapping[str, Any],
-    outstanding_jobs: int | None = None,
-) -> dict[str, Any]:
-    """The ledger delta of the run and of each question.
-
-    ``provisional`` is true unless the final snapshot exists and every answer
-    job had settled before it (``outstanding_jobs == 0``): a job still running
-    can reserve after the snapshot, and a reservation is never refunded, so
-    such a receipt may understate the run.
-    """
-
-    run = ledger_delta(before, after)
-    cap = envelope.get("max_estimated_micro_usd")
-    committed_after = after.get("committed_micro_usd") if after is not None else None
-    return {
-        "schema": COST_SCHEMA,
-        "note": RECEIPT_NOTE,
-        "allocation_id": envelope.get("allocation_id"),
-        "envelope_digest": envelope_digest,
-        "window_utc": {"starts_at": envelope.get("starts_at"), "expires_at": envelope.get("expires_at")},
-        "rates_micro_usd": dict(envelope.get("estimated_micro_usd_per_call") or {}),
-        "limits": dict(envelope.get("limits") or {}),
-        "cap_micro_usd": cap,
-        "before": _ledger_view(before),
-        "after": _ledger_view(after),
-        "per_question": [
-            {"question_id": item.question_id, "job_id": item.job_id, **ledger_delta(item.ledger_before, item.ledger_after)}
-            for item in observations
-        ],
-        "run_total": run,
-        "outstanding_jobs": outstanding_jobs,
-        "provisional": after is None or outstanding_jobs is None or outstanding_jobs > 0,
-        "remaining_micro_usd": None if cap is None or committed_after is None else int(cap) - int(committed_after),
-        "planned": {
-            "expected": {category: counts["expected"] for category, counts in planned.items()},
-            "worst": {category: counts["worst"] for category, counts in planned.items()},
-        },
-        "actual": run["delta_units_by_category"],
-        "modal_estimate": dict(modal),
     }
 
 

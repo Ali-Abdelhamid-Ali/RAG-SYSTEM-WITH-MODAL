@@ -77,9 +77,6 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/shared/mobile_channel.py": "assistant_mobile_api",
     "scr/integrations/streaming/": "stream_transport",
     "scr/observability.py": "observability",
-    # Technical infrastructure, gateway-importable under the infrastructure
-    # exemption. The evaluation *policy* ledger stays in scr/stores/library.
-    "scr/model_cost_ledger.py": "paid_call_cost_governance",
     "scr/main.py": "application_lifecycle",
     # The Raven chat composition (API wiring + the standalone chat app).
     "scr/integrations/raven_chat_app.py": "application_lifecycle",
@@ -180,9 +177,6 @@ CLASSIFICATION_BY_PREFIX = {
     # M8.2: library audit as a structured log line (``rag_library_audit`` dropped).
     "scr/stores/library/audit_log.py": "library_core",
     "scr/stores/library/evaluation.py": "evaluation_runner",
-    # The durable dispatch cap. Same governance concern as
-    # `scr/model_cost_ledger.py`; the *policy* ledger stays here on purpose.
-    "scr/stores/library/evaluation_budget.py": "paid_call_cost_governance",
     "scr/stores/library/evaluation_calibration.py": "retrieval_calibration",
     "scr/stores/library/evaluation_entrypoint.py": "evaluation_runner",
     "scr/stores/library/evaluation_runtime.py": "evaluation_runner",
@@ -965,7 +959,6 @@ AUTHORED_BEHAVIOR_TESTS.update({
     "scr/DB/crud/jobs.py:UncertainAnswerJob": "test/scr/DB/crud/test_jobs.py::test_an_operator_resolves_only_a_stale_uncertain_answer_and_the_thread_moves_with_a_notice",
     "scr/DB/crud/jobs.py:UncertainResolution": "test/scr/DB/crud/test_jobs.py::test_an_operator_resolves_only_a_stale_uncertain_answer_and_the_thread_moves_with_a_notice",
     "scr/DB/crud/jobs.py:RagChatJobRepository.skip_native_summary_if_fenced": "test/scr/DB/crud/test_jobs.py::test_a_summary_with_nothing_to_compact_completes_without_writing_state",
-    "scr/integrations/raven_chat_service.py:_require_completion_ledger_category": "test/scr/integrations/test_raven_chat_service.py::test_a_completion_category_must_match_its_model_run_kind",
     "scr/stores/library/worker.py:provision_library_qdrant_from_environment": "test/scr/stores/library/test_worker.py::test_qdrant_provisioning_step_provisions_only_and_closes",
     "scr/stores/library/worker.py:main": "test/scr/stores/library/test_worker.py::test_worker_entry_runs_only_provisioning_for_the_one_shot_argument",
     "scr/integrations/raven_chat_app.py:install_model_wake_on_open": "test/scr/integrations/test_raven_chat_app.py::test_wake_on_open_is_installed_by_the_composition_root_and_can_be_switched_off",
@@ -1060,47 +1053,21 @@ AUTHORED_BEHAVIOR_TESTS.update({
     "tools/student_simulation/guard.py:preflight": (
         "test/tools/student_simulation/test_guard.py::test_without_opt_in_preflight_refuses_before_any_side_effect",
         "test/tools/student_simulation/test_guard.py::test_a_full_preflight_passes_without_waking_sending_or_stopping",
-        "test/tools/student_simulation/test_guard.py::test_preflight_never_creates_a_lock_or_state_file_on_the_host",
-        "test/tools/student_simulation/test_guard.py::test_the_allocation_must_be_confirmed_exactly",
-        "test/tools/student_simulation/test_guard.py::test_a_window_shorter_than_the_planned_run_is_refused",
-        "test/tools/student_simulation/test_guard.py::test_a_stack_spending_another_envelope_is_refused",
         "test/tools/student_simulation/test_guard.py::test_an_unavailable_stream_is_refused",
-        "test/tools/student_simulation/test_guard.py::test_preflight_refuses_a_file_no_envelope_can_admit_before_any_side_effect",
     ),
     "tools/student_simulation/guard.py:planned_paid_calls": (
-        "test/tools/student_simulation/test_guard.py::test_planned_paid_calls_counts_one_title_per_conversation_and_a_summary_per_question_at_worst",
-    ),
-    "tools/student_simulation/guard.py:minimum_envelope": (
         "test/tools/student_simulation/test_guard.py::test_planned_paid_calls_counts_one_title_per_conversation_and_a_summary_per_question_at_worst",
     ),
     "tools/student_simulation/guard.py:embedding_retry_margin": (
         "test/tools/student_simulation/test_guard.py::test_planned_paid_calls_counts_one_title_per_conversation_and_a_summary_per_question_at_worst",
         "test/tools/student_simulation/test___main__.py::test_plan_without_prewake_plans_one_embedding_retry_per_question",
     ),
-    "tools/student_simulation/guard.py:plan_refusals": (
-        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_worst_case_above_the_ledgers_own_cap",
-        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_run_that_cannot_fit_the_ledgers_four_hour_window",
-        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_limit_above_a_category_ceiling",
-        "test/tools/student_simulation/test_guard.py::test_preflight_refuses_a_file_no_envelope_can_admit_before_any_side_effect",
-    ),
     "tools/student_simulation/guard.py:run_seconds_needed": (
-        "test/tools/student_simulation/test_guard.py::test_the_window_gate_at_default_timeouts_admits_every_plan_the_money_cap_admits",
-        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_run_that_cannot_fit_the_ledgers_four_hour_window",
-    ),
-    "tools/student_simulation/guard.py:check_window": (
-        "test/tools/student_simulation/test_guard.py::test_a_window_shorter_than_the_planned_run_is_refused",
-        "test/tools/student_simulation/test_guard.py::test_the_window_gate_at_default_timeouts_admits_every_plan_the_money_cap_admits",
-    ),
-    "tools/student_simulation/guard.py:read_envelope": (
-        "test/tools/student_simulation/test_guard.py::test_an_envelope_outside_the_serving_ledger_directory_is_refused",
-        "test/tools/student_simulation/test_guard.py::test_each_envelope_refusal_is_reported_with_its_ledger_code",
+        "test/tools/student_simulation/test___main__.py::test_plan_runs_offline_and_prints_the_planned_calls",
     ),
     "tools/student_simulation/guard.py:load_keyring": (
         "test/tools/student_simulation/test_guard.py::test_a_non_private_or_wrong_purpose_keyring_is_refused",
         "test/tools/student_simulation/test_guard.py::test_the_stream_keyring_must_hold_only_the_relay_purpose",
-    ),
-    "tools/student_simulation/guard.py:check_budget": (
-        "test/tools/student_simulation/test_guard.py::test_insufficient_budget_is_refused_and_worst_case_only_warns",
     ),
     "tools/student_simulation/guard.py:check_modal": (
         "test/tools/student_simulation/test_guard.py::test_modal_check_exit_one_and_two_both_refuse",
@@ -1137,14 +1104,12 @@ AUTHORED_BEHAVIOR_TESTS.update({
         "test/tools/student_simulation/test_driver.py::test_the_question_text_reaches_the_bench_only_on_stdin",
         "test/tools/student_simulation/test_driver.py::test_no_output_contains_question_or_answer_text",
         "test/tools/student_simulation/test_driver.py::test_a_bench_status_with_extra_keys_is_refused_without_printing_them",
-        "test/tools/student_simulation/test_driver.py::test_per_question_cost_is_the_ledger_delta_after_quiescence",
         "test/tools/student_simulation/test_driver.py::test_feedback_is_sent_with_the_configured_value_and_reason",
         "test/tools/student_simulation/test_driver.py::test_expectations_are_report_only_unless_strict_quality",
         "test/tools/student_simulation/test_driver.py::test_a_refused_preflight_touches_nothing_and_exits_two",
         "test/tools/student_simulation/test_driver.py::test_sigterm_raises_into_the_run_and_still_tears_down",
         "test/tools/student_simulation/test_driver.py::test_sigint_and_sigterm_are_ignored_during_the_teardown_and_restored_after",
         "test/tools/student_simulation/test_driver.py::test_a_second_run_is_refused_while_the_lock_is_held",
-        "test/tools/student_simulation/test_driver.py::test_no_question_is_sent_that_could_outlive_the_envelope_window",
         "test/tools/student_simulation/test_driver.py::test_a_job_that_is_not_delivered_fails_the_run_and_still_tears_down",
         "test/tools/student_simulation/test_driver.py::test_a_failed_handoff_before_the_thread_skips_the_rest_of_the_conversation",
         "test/tools/student_simulation/test_driver.py::test_a_stage_failing_after_the_thread_appeared_does_not_orphan_the_conversation",
@@ -1153,8 +1118,6 @@ AUTHORED_BEHAVIOR_TESTS.update({
         "test/tools/student_simulation/test_driver.py::test_a_history_with_a_message_the_run_did_not_send_is_a_mismatch",
         "test/tools/student_simulation/test_driver.py::test_a_report_that_is_not_text_free_is_refused_and_raises_the_exit",
         "test/tools/student_simulation/test_driver.py::test_a_stale_job_is_terminal_and_is_not_polled_until_the_question_timeout",
-        "test/tools/student_simulation/test_driver.py::test_every_failed_ledger_snapshot_fails_the_run_and_leaves_the_cost_null",
-        "test/tools/student_simulation/test_driver.py::test_one_failed_snapshot_nulls_only_that_questions_cost",
         "test/tools/student_simulation/test_driver.py::test_a_failed_log_read_fails_the_question_and_leaves_server_stages_null",
         "test/tools/student_simulation/test_driver.py::test_server_stage_latencies_come_from_this_jobs_dispatcher_log_lines",
         "test/tools/student_simulation/test_driver.py::test_negative_driver_branches_fail_with_their_own_code",
@@ -1171,7 +1134,7 @@ AUTHORED_BEHAVIOR_TESTS.update({
         "test/tools/student_simulation/test_driver.py::test_memory_facts_created_by_the_run_are_deleted_in_teardown",
         "test/tools/student_simulation/test_driver.py::test_a_teardown_step_that_raises_cannot_skip_the_stop_or_the_check",
         "test/tools/student_simulation/test_driver.py::test_a_memory_fact_that_was_not_deleted_fails_the_cleanup",
-        "test/tools/student_simulation/test_driver.py::test_jobs_still_running_are_polled_before_the_final_ledger_snapshot",
+        "test/tools/student_simulation/test_driver.py::test_jobs_still_running_are_polled_in_the_teardown",
         "test/tools/student_simulation/test_driver.py::test_an_app_still_listed_live_after_the_stop_is_not_zero_containers",
     ),
     "tools/student_simulation/driver.py:prewake": (
@@ -1264,9 +1227,6 @@ AUTHORED_BEHAVIOR_TESTS.update({
     "tools/student_simulation/reports.py:answer_language": (
         "test/tools/student_simulation/test_reports.py::test_answer_language_thresholds",
     ),
-    "tools/student_simulation/reports.py:modal_estimate": (
-        "test/tools/student_simulation/test_reports.py::test_modal_estimate_uses_the_prepare2_rate_and_window",
-    ),
     "tools/student_simulation/reports.py:parse_stage_metrics": (
         "test/tools/student_simulation/test_reports.py::test_log_parser_keeps_only_allowlisted_integer_fields_for_this_job",
     ),
@@ -1280,11 +1240,6 @@ AUTHORED_BEHAVIOR_TESTS.update({
     ),
     "tools/student_simulation/reports.py:question_latency": (
         "test/tools/student_simulation/test_reports.py::test_a_missing_source_is_null_not_zero",
-    ),
-    "tools/student_simulation/reports.py:build_cost_receipt": (
-        "test/tools/student_simulation/test_reports.py::test_cost_receipt_deltas_and_remaining_cap",
-        "test/tools/student_simulation/test_reports.py::test_a_missing_source_is_null_not_zero",
-        "test/tools/student_simulation/test_reports.py::test_the_cost_receipt_is_provisional_unless_every_job_settled_before_the_final_snapshot",
     ),
     "tools/student_simulation/reports.py:build_quality_report": (
         "test/tools/student_simulation/test_reports.py::test_quality_totals_and_latency_slo_are_informational",
@@ -1310,13 +1265,6 @@ AUTHORED_BEHAVIOR_TESTS.update({
     "tools/student_simulation/bench_probe.py:reply_counts": (
         "test/tools/student_simulation/test_bench_probe.py::test_status_emits_counts_only_never_the_reply_text",
     ),
-    "tools/student_simulation/ledger_probe.py:main": (
-        "test/tools/student_simulation/test_ledger_probe.py::test_verify_returns_the_digest_approved_envelope_returns",
-        "test/tools/student_simulation/test_ledger_probe.py::test_a_refusal_is_reported_by_code_only",
-        "test/tools/student_simulation/test_ledger_probe.py::test_snapshot_keys_are_exactly_the_ledger_state_fields",
-        "test/tools/student_simulation/test_ledger_probe.py::test_the_probe_never_reserves_or_writes_state",
-        "test/tools/student_simulation/test_ledger_probe.py::test_unknown_commands_are_usage_errors",
-    ),
     "tools/student_simulation/gateway_probe.py:main": (
         "test/tools/student_simulation/test_gateway_probe.py::test_it_requests_readyz_with_probe_upstream_and_emits_pool_states_only",
         "test/tools/student_simulation/test_gateway_probe.py::test_a_503_body_is_reduced_to_upstream_and_circuit",
@@ -1327,7 +1275,7 @@ AUTHORED_BEHAVIOR_TESTS.update({
         "test/tools/student_simulation/test_gateway_probe.py::test_an_unverified_200_keeps_verified_false",
     ),
     "tools/student_simulation/__main__.py:main": (
-        "test/tools/student_simulation/test___main__.py::test_plan_runs_offline_and_prints_the_minimum_envelope",
+        "test/tools/student_simulation/test___main__.py::test_plan_runs_offline_and_prints_the_planned_calls",
         "test/tools/student_simulation/test___main__.py::test_plan_refuses_an_invalid_question_file",
         "test/tools/student_simulation/test___main__.py::test_run_without_yes_refuses",
         "test/tools/student_simulation/test___main__.py::test_run_without_opt_in_exits_two_and_touches_nothing",
@@ -1335,9 +1283,6 @@ AUTHORED_BEHAVIOR_TESTS.update({
         "test/tools/student_simulation/test___main__.py::test_a_report_dir_outside_cache_is_refused_before_preflight",
         "test/tools/student_simulation/test___main__.py::test_preflight_and_run_through_the_cli",
         "test/tools/student_simulation/test___main__.py::test_plan_without_prewake_plans_one_embedding_retry_per_question",
-        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_worst_case_above_the_ledgers_own_cap",
-        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_run_that_cannot_fit_the_ledgers_four_hour_window",
-        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_limit_above_a_category_ceiling",
     ),
 })
 
@@ -1401,7 +1346,7 @@ AUTHORED_BEHAVIOR_TESTS.update({
     ),
     "tools/answer_evaluation/export.py:build_shards": (
         "test/tools/answer_evaluation/test_export.py::test_every_shard_is_bounded_whole_and_in_order",
-        "test/tools/answer_evaluation/test_export.py::test_a_shard_grows_only_while_the_simulation_plan_admits_it",
+        "test/tools/answer_evaluation/test_export.py::test_a_shard_grows_only_up_to_the_shard_size",
         "test/tools/answer_evaluation/test_export.py::test_a_tighter_question_limit_splits_more_and_never_splits_a_conversation",
         "test/tools/answer_evaluation/test_evalset.py::test_every_seed_shard_round_trips_through_the_simulation_loader",
         "test/tools/answer_evaluation/test_export.py::test_more_shards_than_the_index_admits_are_refused",
@@ -2445,7 +2390,6 @@ LEGACY_MODULE = "legacy_rag"
 # ``scr/gpu_modal/**`` reaches into the monolith for is a violation.
 GPU_PLATFORM_EXEMPTION = frozenset({
     "scr/observability.py",
-    "scr/model_cost_ledger.py",
 })
 
 MODULE_BY_PREFIX: dict[str, str] = {
@@ -2538,7 +2482,7 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/observability.py": PLATFORM_MODULE,
     # Explicitly exempt, not exempt by inheritance. The original
     # technical-infrastructure list named `observability.py`, `helper/`,
-    # `prompt_budget.py`, `model_cost_ledger.py` and `shared/` but omitted
+    # `prompt_budget.py`, the since-deleted cost ledger and `shared/` but omitted
     # this sixth top-level module. Confirmed on review: a private,
     # opt-in Prometheus exporter is technical infrastructure, and it is
     # one half of the `scr.observability <-> scr.operational_metrics`
@@ -2571,7 +2515,6 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # lazily), so it stays platform; ``platform_purity`` would report a slice
     # import.
     "scr/trace_langsmith.py": PLATFORM_MODULE,
-    "scr/model_cost_ledger.py": PLATFORM_MODULE,
     "scr/helper/": PLATFORM_MODULE,
     "scr/shared/": PLATFORM_MODULE,
     "scr/integrations/__init__.py": PLATFORM_MODULE,
@@ -2790,7 +2733,6 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # Reclassified from `composition_root` on review: see the note in the
     # composition-root block above. Its cross-slice imports are measured.
     "scr/stores/library/evaluation_entrypoint.py": "answering",
-    "scr/stores/library/evaluation_budget.py": "answering",
     "scr/stores/library/evaluation_runtime.py": "answering",
     "scr/stores/library/medmo_prompt_tokenizer.py": "answering",
     "scr/stores/llm/": "answering",

@@ -148,7 +148,7 @@ RUNTIME_LABELS = tuple(RUNTIMES)
 
 # Prefixes of every variable the application reads.  All are removed before a
 # profile is applied, so a developer's ``.env`` (which ``scr.main`` loads at
-# import) can never leak a real endpoint, credential or ledger into a test.
+# import) can never leak a real endpoint or credential into a test.
 _SCRUBBED_PREFIXES = (
     "RAVEN_", "MODEL_GATEWAY", "MEDMO_", "GATEWAY_", "QDRANT_", "BGE_", "HYBRID_BGE_",
     "RERANKER_", "EMBEDDING_PROVIDER", "MODAL_", "RAG_", "DATABASE_", "DB_POOL_", "DB_MAX_", "MODEL_PATH",
@@ -543,8 +543,7 @@ class ApiSession:
             with factory() as session:
                 chat_busy = session.execute(text(
                     "SELECT COUNT(*) FROM rag_chat_jobs WHERE state IN ('processing','generating','answered','delivering') "
-                    "OR (state = 'pending' AND available_at <= :horizon "
-                    "AND (failure_kind IS NULL OR failure_kind <> 'paid_budget_unavailable'))"
+                    "OR (state = 'pending' AND available_at <= :horizon)"
                     # A terminal answer failure is at rest only once its
                     # failure notice reached Raven (or was given up on):
                     # ``scr/DB/crud/jobs.py`` ``claim_next_failure_notice``.
@@ -556,8 +555,7 @@ class ApiSession:
                 if self.runtime.library:
                     library_busy = session.execute(text(
                         "SELECT COUNT(*) FROM rag_library_jobs WHERE state = 'processing' "
-                        "OR (state = 'pending' AND available_at <= :horizon "
-                        "AND (failure_code IS NULL OR failure_code <> 'paid_budget_unavailable'))"
+                        "OR (state = 'pending' AND available_at <= :horizon)"
                     ), {"horizon": horizon}).scalar_one()
             if not chat_busy and not library_busy:
                 return
@@ -734,7 +732,6 @@ def running_api(
     world: World,
     tmp_path: Path,
     stream: bool = True,
-    ledger_path: Path | None = None,
     env_overrides: dict[str, str] | None = None,
 ) -> Iterator[ApiSession]:
     """Start ``scr.main.create_app()`` through its own lifespan."""
@@ -745,10 +742,6 @@ def running_api(
     import scr.DB.database as database_module
 
     apply_runtime_environment(monkeypatch, runtime, tmp_path=tmp_path, stream=stream)
-    if ledger_path is not None:
-        from scr.model_cost_ledger import LEDGER_PATH_ENV
-
-        monkeypatch.setenv(LEDGER_PATH_ENV, str(ledger_path))
     for name, value in (env_overrides or {}).items():
         monkeypatch.setenv(name, value)
     engines: list = []

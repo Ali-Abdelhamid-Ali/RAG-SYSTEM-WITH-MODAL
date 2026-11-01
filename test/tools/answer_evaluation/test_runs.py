@@ -99,7 +99,7 @@ def test_a_run_of_a_file_that_is_not_an_indexed_shard_is_refused(rig) -> None:
 
 @pytest.mark.parametrize(("change", "code"), [
     (lambda rows: rows.pop(), "not_the_shards_questions"),
-    (lambda rows: rows.append(dict(rows[0], question_id="e3")), "not_the_shards_questions"),
+    (lambda rows: rows.append(dict(rows[0], question_id="a3")), "not_the_shards_questions"),
     (lambda rows: rows.append(dict(rows[0])), "duplicate_question_id"),
 ])
 def test_rows_must_be_exactly_the_shards_questions(rig, change, code) -> None:

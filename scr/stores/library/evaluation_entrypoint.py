@@ -37,7 +37,6 @@ from .evaluation import (
     run_frozen_retrieval_evaluation,
     write_restricted_artifact,
 )
-from .evaluation_budget import require_configured_v2_budget
 from .evaluation_runtime import (
     FrozenManifestAnchorResolver,
     FrozenSourceVersionBinding,
@@ -632,11 +631,6 @@ async def run_isolated_evaluation(
     A subsequent authentic UI observation must replace its exact ledger row.
     """
 
-    # The global cap must be present before any database, signed-client, or
-    # model-runtime construction.  The durable reservation itself remains
-    # immediately before each individual dispatch in ``run_frozen_evaluation``.
-    require_configured_v2_budget()
-
     # This expected-vs-resolved comparison intentionally happens before
     # constructing the signed MedMo client or entering the ledger dispatch
     # loop.  A missing/mismatched compose overlay therefore cannot spend an
@@ -755,7 +749,6 @@ async def run_isolated_retrieval_evaluation(
     retains the same verified fixture actor, selection, library search
     service, and immutable-manifest anchor checks as the answer runner.
     """
-    require_configured_v2_budget()
     if selected_case_ids is not None and (capture_case_id is not None or split != "development"):
         raise EvaluationContractError("affected retrieval selection is invalid")
     if capture_case_id is not None and (not isinstance(capture_case_id, str) or not capture_case_id):
@@ -882,8 +875,6 @@ async def run_isolated_query_rewrite_evaluation(
     client.  The signed Gateway call is a bounded optional retrieval
     comparison, not an answer-evaluation dispatch.
     """
-
-    require_configured_v2_budget()
 
     from scr.stores.library.query_rewriter import ModalMedMoQueryRewriter
 

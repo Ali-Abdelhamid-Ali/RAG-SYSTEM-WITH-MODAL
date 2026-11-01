@@ -5,7 +5,7 @@ from dataclasses import replace
 from hashlib import sha256
 import json
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import httpx
@@ -14,8 +14,6 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import scr.integrations.raven_chat_service as raven_chat_service
-from scr.model_cost_ledger import LEDGER_PATH_ENV
-from test.scr.test_model_cost_ledger import approved_test_envelope
 from scr.observability import correlation_context, start_observability_span
 from scr.integrations.model_telemetry import ModelInvocation
 from scr.integrations.raven_multimodal import NativeImageAttachmentReference, VerifiedNativeImageAttachment
@@ -61,46 +59,6 @@ from scr.shared.service_auth import (
 class _Replay:
     async def consume(self, *, key: str, ttl_seconds: int) -> bool:
         return True
-
-
-@pytest.fixture(autouse=True)
-def _reserved_paid_call_budget(tmp_path_factory, monkeypatch) -> None:
-    """Every paid dispatch below must reserve from a real ledger first.
-
-    The paid-call cost guard fails closed, so these offline transport tests
-    have to supply an explicitly approved allocation of their own.  The ledger
-    file is a throwaway under ``tmp_path``; the requests themselves still go to
-    a ``MockTransport``, so no real spend is involved.  This is deliberately a
-    per-file fixture: a global autouse ledger in the shared ``conftest`` would
-    silently permit paid dispatch for the whole suite.
-    """
-    envelope = approved_test_envelope(
-        tmp_path_factory.mktemp("paid-call-ledger"),
-        limits={"answer": 200, "auxiliary": 50, "embedding": 5_000, "rerank": 2_000},
-        rates={"answer": 1, "auxiliary": 1, "embedding": 1, "rerank": 1},
-    )
-    monkeypatch.setenv(LEDGER_PATH_ENV, str(envelope))
-
-
-def _arm_synthetic_v2_allocation(tmp_path, monkeypatch, *, auxiliary_key_ids: list[str]) -> None:
-    historical = tmp_path / "historical.json"
-    historical.write_text(json.dumps({"version": 1, "limit": 60, "attempts": []}))
-    historical.chmod(0o600)
-    now = datetime.now(UTC)
-    policy = "a" * 64
-    allocation = tmp_path / "allocation.json"
-    allocation.write_text(json.dumps({
-        "version": 2, "allocation_id": "synthetic", "approval": "explicitly-approved", "policy_digest": policy,
-        "historical_ledger_sha256": sha256(historical.read_bytes()).hexdigest(), "historical_ledger_path": str(historical),
-        "starts_at": (now - timedelta(minutes=1)).isoformat(), "expires_at": (now + timedelta(minutes=5)).isoformat(),
-        "limits": {"answer": 1, "auxiliary": 1, "embedding": 0, "rerank": 0},
-        "estimated_micro_usd_per_call": {"answer": 1, "auxiliary": 1, "embedding": 1, "rerank": 1},
-        "max_estimated_micro_usd": 2, "auxiliary_key_ids": auxiliary_key_ids,
-    }))
-    allocation.chmod(0o600)
-    monkeypatch.setenv("RAVEN_EVALUATION_BUDGET_V2_ENABLED", "true")
-    monkeypatch.setenv("RAVEN_EVALUATION_ALLOCATION_PATH", str(allocation))
-    monkeypatch.setenv("RAVEN_EVALUATION_POLICY_DIGEST", policy)
 
 
 def _chat_settings() -> RavenChatServiceSettings:
@@ -232,7 +190,6 @@ def test_signed_gateway_uses_dedicated_auxiliary_principal_only_for_title_and_su
         mode="signed", environment="isolated", authority="gateway.internal:8000", keys=(primary, auxiliary),
         replay_redis_url="redis://replay:6379/0", allow_insecure_same_host_http=True,
     )
-    _arm_synthetic_v2_allocation(tmp_path, monkeypatch, auxiliary_key_ids=["gateway-auxiliary"])
     settings = replace(_chat_settings(), gateway_key_id="gateway-answer", auxiliary_gateway_key_id="gateway-auxiliary")
     client = MedMoHttpChatClient(settings, service_auth_settings=sender)
     owner = StudentAccessContext(user_id="student-a", role="student", course_offering_ids=())
@@ -254,33 +211,6 @@ def test_signed_gateway_uses_dedicated_auxiliary_principal_only_for_title_and_su
             assert principal.key_id == expected_key_id
     finally:
         asyncio.run(client.close())
-
-
-def test_armed_auxiliary_budget_refuses_missing_primary_or_unbound_auxiliary_principal(tmp_path, monkeypatch) -> None:
-    primary = ServiceKey(
-        key_id="gateway-answer", purpose=ServicePurpose.GATEWAY, site="raven.localhost", secret=b"a" * 32,
-    )
-    auth = ServiceAuthSettings(
-        mode="signed", environment="isolated", authority="api.internal:8080", keys=(primary,),
-        replay_redis_url="redis://replay:6379/0", allow_insecure_same_host_http=True,
-    )
-    _arm_synthetic_v2_allocation(tmp_path, monkeypatch, auxiliary_key_ids=["gateway-other"])
-    with pytest.raises(raven_chat_service.ServiceConfigurationError, match="GATEWAY_KEY_ID"):
-        _chat_settings().validate()
-    with pytest.raises(raven_chat_service.ServiceConfigurationError, match="distinct active"):
-        MedMoHttpChatClient(
-            replace(_chat_settings(), gateway_key_id="gateway-answer", auxiliary_gateway_key_id="gateway-answer"),
-            service_auth_settings=auth,
-        )
-    with pytest.raises(raven_chat_service.ServiceConfigurationError, match="does not bind"):
-        MedMoHttpChatClient(
-            replace(_chat_settings(), gateway_key_id="gateway-answer", auxiliary_gateway_key_id="gateway-auxiliary"),
-            service_auth_settings=ServiceAuthSettings(
-                mode="signed", environment="isolated", authority="api.internal:8080",
-                keys=(primary, ServiceKey(key_id="gateway-auxiliary", purpose=ServicePurpose.GATEWAY, site="raven.localhost", secret=b"b" * 32)),
-                replay_redis_url="redis://replay:6379/0", allow_insecure_same_host_http=True,
-            ),
-        )
 
 
 def test_signed_gateway_request_allows_a_verified_inline_image_over_the_generic_cap() -> None:
@@ -1554,96 +1484,6 @@ def test_every_legal_answer_budget_configuration_is_accepted_by_the_medmo_client
         <= SERVING_CONTEXT_TOKENS
     )
     assert input_token_capacity() == SERVING_CONTEXT_TOKENS - MAX_ANSWER_TOKENS - 128
-
-
-# ---------------------------------------------------------------------------
-# Ledger category per completion kind (first-question fixes, 2026-10-11).
-# The first real question reserved three full-price ``answer`` units: the
-# answer, its summary and its title.  Title and summary are conversation
-# metadata and are now priced under ``auxiliary``; the answer stays ``answer``.
-# The real ledger decides (an approved throwaway envelope); the transport is a
-# MockTransport, so nothing leaves the process.
-# ---------------------------------------------------------------------------
-
-
-def _categorised_client(tmp_path, monkeypatch) -> tuple[MedMoHttpChatClient, object]:
-    envelope = approved_test_envelope(
-        tmp_path / "category-ledger",
-        limits={"answer": 5, "auxiliary": 5, "embedding": 0, "rerank": 0},
-        rates={"answer": 1, "auxiliary": 1, "embedding": 1, "rerank": 1},
-    )
-    monkeypatch.setenv(LEDGER_PATH_ENV, str(envelope))
-    key = ServiceKey(key_id="api-gateway-a", purpose=ServicePurpose.GATEWAY, site="raven.localhost", secret=b"g" * 32)
-    auth = ServiceAuthSettings(
-        mode="signed", environment="isolated", authority="api.internal:8080", keys=(key,),
-        replay_redis_url="redis://replay:6379/0", allow_insecure_same_host_http=True,
-    )
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={
-            "model": "medmo-test",
-            "choices": [{"message": {"content": "Synthetic metadata"}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
-        })
-
-    client = MedMoHttpChatClient(
-        _chat_settings(), http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)), service_auth_settings=auth
-    )
-    return client, envelope
-
-
-def _categories(envelope) -> dict[str, int]:
-    from scr.model_cost_ledger import ledger_state
-
-    return dict(ledger_state(envelope).units_by_category)
-
-
-def test_title_and_summary_completions_are_priced_as_auxiliary_and_the_answer_as_answer(tmp_path, monkeypatch) -> None:
-    client, envelope = _categorised_client(tmp_path, monkeypatch)
-    messages = [ChatMessage(role="user", content="Synthetic question")]
-    try:
-        asyncio.run(client._generate(messages=messages, invocation=None))
-        assert _categories(envelope) == {"answer": 1, "auxiliary": 0, "embedding": 0, "rerank": 0}
-        asyncio.run(client.complete_metadata(messages=messages, max_tokens=32))
-        asyncio.run(client.summarize(messages=messages, max_tokens=32))
-    finally:
-        asyncio.run(client.close())
-    assert _categories(envelope) == {"answer": 1, "auxiliary": 2, "embedding": 0, "rerank": 0}
-
-
-@pytest.mark.parametrize(("kind", "category", "accepted"), [
-    ("answer", "answer", True), ("title", "auxiliary", True), ("summary", "auxiliary", True),
-    ("answer", "auxiliary", False), ("title", "answer", False), ("summary", "answer", False),
-    ("answer", "embedding", False), ("query_rewrite", "auxiliary", False),
-])
-def test_a_completion_category_must_match_its_model_run_kind(kind, category, accepted) -> None:
-    """An answer can never be priced as auxiliary work, whatever the call site."""
-
-    from types import SimpleNamespace
-
-    from scr.integrations.raven_chat_service import _require_completion_ledger_category
-
-    invocation = SimpleNamespace(kind=kind)
-    if accepted:
-        _require_completion_ledger_category(category, invocation)
-    else:
-        with pytest.raises(ValueError):
-            _require_completion_ledger_category(category, invocation)
-
-
-def test_a_mismatched_category_is_refused_before_admission_and_reservation(tmp_path, monkeypatch) -> None:
-    from types import SimpleNamespace
-
-    client, envelope = _categorised_client(tmp_path, monkeypatch)
-    try:
-        with pytest.raises(ValueError, match="does not match"):
-            asyncio.run(client._completion(
-                payload={"model": "m", "messages": [], "max_tokens": 1}, timeout_seconds=1.0,
-                invocation=SimpleNamespace(kind="answer"), maximum_bytes=64, ledger_category="auxiliary",
-            ))
-    finally:
-        asyncio.run(client.close())
-    assert _categories(envelope) == {"answer": 0, "auxiliary": 0, "embedding": 0, "rerank": 0}
 
 
 def test_image_only_singleton_schema_reaches_real_transport_builder_without_rewriting_raw():

@@ -13,7 +13,6 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from scr.stores.library.evaluation import EvaluationContractError, load_frozen_cases
-from scr.stores.library.evaluation_budget import BudgetRefused
 import scr.stores.library.evaluation_entrypoint as entrypoint
 from scr.stores.library.evaluation_entrypoint import (
     IsolatedEvaluationMapping,
@@ -438,39 +437,6 @@ def test_mapping_rejects_a_paid_runtime_policy_for_another_collection_profile(tm
         mapping.require_runtime_policy({"policy": mismatched})
 
 
-def test_paid_evaluation_requires_the_global_budget_before_any_runtime_preflight(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
-) -> None:
-    calls: list[str] = []
-
-    def refuse_budget() -> Path:
-        calls.append("budget")
-        raise BudgetRefused("a global answer budget is required")
-
-    monkeypatch.setattr(entrypoint, "require_configured_v2_budget", refuse_budget)
-    monkeypatch.setattr(
-        entrypoint,
-        "load_verified_evaluation_runtime_policy",
-        lambda: calls.append("policy"),
-    )
-
-    with pytest.raises(BudgetRefused, match="global answer budget"):
-        asyncio.run(entrypoint.run_isolated_evaluation(
-            dataset_path=tmp_path / "dataset.json",
-            expected_dataset_version="v1",
-            expected_dataset_sha256="a" * 64,
-            chunk_map_path=tmp_path / "chunks.json",
-            source_manifest_path=tmp_path / "sources.json",
-            mapping_path=tmp_path / "mapping.json",
-            artifact_path=tmp_path / "ledger.json",
-            expected_chunk_map_version="chunks-v1",
-            expected_chunk_map_sha256="b" * 64,
-            expected_source_manifest_version="sources-v1",
-            expected_source_manifest_sha256="c" * 64,
-        ))
-    assert calls == ["budget"]
-
-
 def test_evaluation_cleanup_closes_every_resource_after_runtime_close_failure() -> None:
     closed: list[str] = []
 
@@ -531,7 +497,6 @@ def test_evaluation_construction_failure_closes_partial_chat_pipeline_and_rerank
         def from_chunk_map(**_kwargs: object) -> object:
             raise RuntimeError("anchor setup failed")
 
-    monkeypatch.setattr(entrypoint, "require_configured_v2_budget", lambda: tmp_path / "budget.json")
     monkeypatch.setattr(entrypoint, "load_verified_evaluation_runtime_policy", lambda: {"fingerprint": "a" * 64})
     monkeypatch.setattr(entrypoint, "preflight_isolated_evaluation", lambda **_kwargs: (_Mapping(), ()))
     monkeypatch.setattr(entrypoint, "_provenance_contract", lambda **_kwargs: object())

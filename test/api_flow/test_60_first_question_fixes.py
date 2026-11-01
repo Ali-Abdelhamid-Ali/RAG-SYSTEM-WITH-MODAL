@@ -7,19 +7,17 @@ The first real question on the new Modal account
 four behaviours these tests now pin end to end, with the model gateway and
 Raven played by the in-process fakes (no network, no paid call):
 
-* each question reserved three full-price ``answer`` units (answer, summary,
-  title); it now reserves one ``answer`` plus, once per conversation, one
-  ``auxiliary`` title, and a summary only when history needs compacting;
+* each question made three model completions (answer, summary, title); it
+  now makes one answer plus, once per conversation, one title, and a summary
+  only when history needs compacting;
 * a terminally failed job left the Raven thread ``accepted`` forever; it now
   delivers a short, closed Arabic notice through the same signed callback;
 * a question arriving while the model is cold failed at the 90-second
   embedding timeout; the dispatcher now waits a bounded cold start out;
-* opening a chat now wakes the model with one ledger-free ``/readyz``.
+* opening a chat now wakes the model with one ``/readyz``.
 """
 from __future__ import annotations
 
-import os
-from pathlib import Path
 import time
 
 from sqlalchemy import text
@@ -29,20 +27,21 @@ from scr.integrations.raven_job_contract import (
     FAILURE_NOTICE_LIBRARY,
     FAILURE_NOTICE_TEXTS,
 )
-from scr.model_cost_ledger import LEDGER_PATH_ENV, ledger_state
 from scr.shared.lms_access import LMS_ACCESS_CONTRACT
 from uuid import uuid4
 
 from . import _harness as h
 from . import _journey as j
 
-#: What the first real question reserved (receipt ``ledger_reservations``):
-#: the answer, then the summary and the title, all priced as ``answer``.
-BEFORE_FIRST_QUESTION = {"answer": 3, "auxiliary": 0, "embedding": 0, "rerank": 0}
+#: What the first real question made: the answer, then the summary and the
+#: title, three model completions in all.
+BEFORE_FIRST_QUESTION = {"chat": 3, "embedding": 0}
 
 
-def _units() -> dict[str, int]:
-    return dict(ledger_state(Path(os.environ[LEDGER_PATH_ENV])).units_by_category)
+def _calls(api) -> dict[str, int]:
+    """Model calls the fake gateway received, by kind (no cost ledger exists)."""
+    gateway = api.world.gateway
+    return {"chat": len(gateway.chat_requests), "embedding": len(gateway.embedding_inputs)}
 
 
 def _ask(ctx: j.JourneyContext, question: str, *, channel: str = j.CHANNEL_A, owner: str = h.STUDENT_A,
@@ -69,47 +68,47 @@ def _delta(after: dict[str, int], before: dict[str, int]) -> dict[str, int]:
 
 
 # ---------------------------------------------------------------------------
-# Issue 4: reservations per question, before and after
+# Issue 4: model calls per question, before and after
 # ---------------------------------------------------------------------------
 
 
-def test_a_question_reserves_one_answer_and_the_title_once_per_conversation(db, start_api):
+def test_a_question_makes_one_answer_and_the_title_once_per_conversation(db, start_api):
     api = start_api("native", workers=True)
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
     j.bootstrap(ctx)
-    start = _units()
+    start = _calls(api)
 
     _, first = _ask(ctx, "Explain the mechanism of loop diuretics in heart failure.")
     assert first["status"] == "delivered", first
-    after_first = _units()
+    after_first = _calls(api)
     _, second = _ask(ctx, "And what electrolyte disturbances should I monitor?")
     assert second["status"] == "delivered", second
-    after_second = _units()
+    after_second = _calls(api)
 
     first_question = _delta(after_first, start)
     second_question = _delta(after_second, after_first)
-    # After: one answer, plus the conversation's single title under auxiliary.
-    assert first_question == {"answer": 1, "auxiliary": 1, "embedding": 0, "rerank": 0}
-    # A follow-up pays for its answer only: no second title, no summary yet.
-    assert second_question == {"answer": 1, "auxiliary": 0, "embedding": 0, "rerank": 0}
-    assert first_question["answer"] < BEFORE_FIRST_QUESTION["answer"]
-    # Every reservation matches one gateway completion, and nothing else ran.
-    assert len(api.world.gateway.chat_requests) == sum(after_second.values()) - sum(start.values()) == 3
+    # After: one answer, plus the conversation's single title.
+    assert first_question == {"chat": 2, "embedding": 0}
+    # A follow-up makes its answer only: no second title, no summary yet.
+    assert second_question == {"chat": 1, "embedding": 0}
+    assert first_question["chat"] < BEFORE_FIRST_QUESTION["chat"]
+    assert after_second["chat"] - start["chat"] == 3
     assert [state for state, _ in _jobs(api, "title")] == ["delivered"]
     # Summary intents were resolved without a model call.
     assert [state for state, _ in _jobs(api, "summary")] == ["delivered", "delivered"]
 
 
-def test_a_summary_runs_once_history_needs_compacting_and_is_auxiliary(db, start_api):
+def test_a_summary_runs_once_history_needs_compacting(db, start_api):
     # A tiny memory budget makes the very first turn exceed half of it, so
-    # this run proves the other branch: compaction due -> one auxiliary call.
+    # this run proves the other branch: compaction due -> one summary call.
     api = start_api("native", workers=True, env={"RAVEN_CHAT_MEMORY_TOKEN_BUDGET": "40"})
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
     j.bootstrap(ctx)
-    start = _units()
+    start = _calls(api)
     _, outcome = _ask(ctx, "Explain the mechanism of loop diuretics in heart failure.")
     assert outcome["status"] == "delivered", outcome
-    assert _delta(_units(), start) == {"answer": 1, "auxiliary": 2, "embedding": 0, "rerank": 0}
+    # The answer, the title and the summary.
+    assert _delta(_calls(api), start) == {"chat": 3, "embedding": 0}
     with api.app.state.raven_chat_session_factory() as session:
         summaries = session.execute(text(
             "SELECT COUNT(*) FROM user_memory_facts WHERE record_type = 'conversation_state' AND summary IS NOT NULL"
@@ -227,7 +226,7 @@ def test_a_ready_gateway_whose_upstream_still_refuses_defers_the_first_retrieval
     j.submit_document(ctx)
     api.settle()
     gateway = api.world.gateway
-    start = _units()
+    start = _calls(api)
     embeddings_before = len(gateway.embedding_inputs)
     gateway.embedding_failure_script = [502, 502]
 
@@ -242,10 +241,10 @@ def test_a_ready_gateway_whose_upstream_still_refuses_defers_the_first_retrieval
         ), {"m": message_id}).one()
     assert (state, failure, rejections) == ("delivered", None, 0)
     # No extra paid call: the two refused query embeddings and the one that
-    # was served, then one answer (and the conversation's title).
+    # was served, then one answer and the conversation's title.
     assert len(gateway.embedding_inputs) - embeddings_before == 3
-    spent = _delta(_units(), start)
-    assert spent["answer"] == 1 and spent["embedding"] == 3, spent
+    spent = _delta(_calls(api), start)
+    assert spent == {"chat": 2, "embedding": 3}, spent
     assert FAILURE_NOTICE_LIBRARY not in [d["reply"] for d in api.world.bridge.deliveries]
 
 
@@ -277,7 +276,7 @@ def test_an_upstream_that_keeps_refusing_is_retried_only_up_to_the_cap(db, start
     })
     gateway = api.world.gateway
     gateway.embedding_failure_script = [502, 503, 502, 502, 502]
-    start = _units()
+    start = _calls(api)
     embeddings_before = len(gateway.embedding_inputs)
     started = time.monotonic()
 
@@ -286,8 +285,8 @@ def test_an_upstream_that_keeps_refusing_is_retried_only_up_to_the_cap(db, start
     assert outcome["status"] == "failed", outcome
     assert _answer_job(api, message_id) == ("failed", "library_context_unavailable")
     assert len(gateway.embedding_inputs) - embeddings_before == 3
-    spent = _delta(_units(), start)
-    assert spent["embedding"] == 3 and spent["answer"] == 0, spent
+    spent = _delta(_calls(api), start)
+    assert spent == {"chat": 0, "embedding": 3}, spent
     assert time.monotonic() - started < 20
 
 
@@ -302,7 +301,7 @@ def test_a_cold_upstream_beyond_the_budget_still_fails_as_before(db, start_api):
     # Ready for the first claim, then cold for longer than the 2 s budget.
     gateway.readiness_script = ["ready"] + ["starting"] * 50
     readiness_before = gateway.readiness_requests
-    start = _units()
+    start = _calls(api)
     embeddings_before = len(gateway.embedding_inputs)
     started = time.monotonic()
 
@@ -317,20 +316,20 @@ def test_a_cold_upstream_beyond_the_budget_still_fails_as_before(db, start_api):
     assert 1 <= refused <= 2
     if refused == 2:  # it waited: at least the first claim, one cold answer, the last claim
         assert gateway.readiness_requests - readiness_before >= 3
-    assert _delta(_units(), start)["answer"] == 0
+    assert _delta(_calls(api), start)["chat"] == 0
     assert time.monotonic() - started < 20
 
 
 def test_a_cold_upstream_with_the_wait_disabled_fails_at_once(db, start_api):
     api, ctx = _library_world(start_api, {"RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS": "0"})
     api.world.gateway.embedding_failure_script = [502]
-    start = _units()
+    start = _calls(api)
 
     message_id, outcome = _ask(ctx, "What does my note say about diuretics?", selection=True)
 
     assert outcome["status"] == "failed", outcome
     assert _answer_job(api, message_id) == ("failed", "library_context_unavailable")
-    assert _delta(_units(), start)["answer"] == 0
+    assert _delta(_calls(api), start)["chat"] == 0
 
 
 def test_a_cold_start_longer_than_the_budget_proceeds_rather_than_waiting_forever(db, start_api):
@@ -367,7 +366,7 @@ def _wait_for(predicate, *, timeout: float = 5.0) -> bool:
 
 
 def test_opening_a_chat_sends_one_deduplicated_readiness_wake(db, start_api):
-    api = start_api("native", ledger=False)
+    api = start_api("native")
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
     j.bootstrap(ctx)
     gateway = api.world.gateway
@@ -377,14 +376,14 @@ def test_opening_a_chat_sends_one_deduplicated_readiness_wake(db, start_api):
     assert _open(ctx) == {"status": "recorded"}
     time.sleep(0.3)
     assert gateway.readiness_requests == 1
-    # The wake is not a model call and needs no ledger.
+    # The wake is not a model call.
     assert gateway.chat_requests == [] and gateway.embedding_inputs == []
     calls = [call for call in api.world.router.calls_to(h.GATEWAY_HOST)]
     assert [(call.method, call.path, call.body) for call in calls] == [("GET", "/readyz", b"")]
 
 
 def test_wake_on_open_can_be_switched_off(db, start_api):
-    api = start_api("native", ledger=False, env={"RAVEN_CHAT_WAKE_ON_OPEN": "false"})
+    api = start_api("native", env={"RAVEN_CHAT_WAKE_ON_OPEN": "false"})
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
     j.bootstrap(ctx)
     assert _open(ctx) == {"status": "recorded"}

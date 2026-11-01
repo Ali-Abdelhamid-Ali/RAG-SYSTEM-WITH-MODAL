@@ -1,6 +1,5 @@
 """Actual client serialization against in-process HTTP doubles; zero Modal calls."""
 import contextlib
-import importlib
 import json
 import os
 from pathlib import Path
@@ -14,7 +13,6 @@ class ActualClients(unittest.TestCase):
  def test_all_actual_provider_wires_and_chat_invocation(self):
   from scr.shared.service_auth import ServiceAuthSettings,ServicePurpose,ServiceKey
   from scr.integrations.raven_chat_service import RavenChatServiceSettings
-  modules=[importlib.import_module(x) for x in ['scr.stores.embeddings.providers.ModalBGEEmbeddingProvider','scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider','scr.stores.rerankers.providers.modal_bge_reranker','scr.integrations.raven_chat_service']]
   auth=ServiceAuthSettings(mode='signed',environment='isolated',authority='gateway:8000',keys=(ServiceKey('synthetic-gateway',ServicePurpose.GATEWAY,'raven.localhost',b'g'*32),),replay_redis_url='redis://unused:6379/0',allow_insecure_same_host_http=True)
   settings=RavenChatServiceSettings(site='raven.localhost',service_token='s'*32,database_url='mysql+pymysql://unused/db',redis_url='redis://unused:6379/0',model_gateway_url='http://gateway:8000',model_gateway_api_key='',cursor_secret='c'*32)
   seen=[];replays=set();vector=[1.]+[0.]*1023
@@ -40,7 +38,6 @@ class ActualClients(unittest.TestCase):
    stack.enter_context(patch.dict(os.environ,{'VALIDATION_PROJECT':v.PROJECT,'MODEL_GATEWAY_URL':'http://gateway:8000','RAVEN_CHAT_SITE':'raven.localhost','PYTHON_DOTENV_DISABLED':'1'}))
    stack.enter_context(patch.object(ServiceAuthSettings,'from_environment',return_value=auth))
    stack.enter_context(patch.object(RavenChatServiceSettings,'from_environment',return_value=settings))
-   for m in modules:stack.enter_context(patch.object(m,'paid_call_guard',side_effect=lambda *a,**k:contextlib.nullcontext()))
    stack.enter_context(patch.object(httpx,'Client',side_effect=sync));stack.enter_context(patch.object(httpx,'AsyncClient',side_effect=asynchronous))
    result=v.live_models({'run_id':'synthetic-wire'},Path(t)/'receipt.json',True)
    self.assertTrue(result['all_four_observed'],result)

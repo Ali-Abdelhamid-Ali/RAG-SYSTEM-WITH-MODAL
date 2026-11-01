@@ -48,7 +48,7 @@ def _json_operations(schema: dict) -> list[tuple[str, str]]:
 # matrix with the retired local-anonymous chat; every profile is signed now.
 @pytest.mark.parametrize("label", ["native+library"])
 def test_every_json_operation_rejects_a_malformed_body_with_the_canonical_envelope(start_api, label):
-    api = start_api(label, ledger=False)
+    api = start_api(label)
     schema = api.call("GET", "/openapi.json").json()
     operations = _json_operations(schema)
     # 15 JSON operations since M8.2 removed the five JSON analytics/training
@@ -69,7 +69,7 @@ def test_every_json_operation_rejects_a_malformed_body_with_the_canonical_envelo
 def test_the_retirement_endpoint_validates_by_hand_and_echoes_nothing(start_api):
     """It reads its body itself precisely so a validation error cannot echo an identity."""
 
-    api = start_api("native", ledger=False)
+    api = start_api("native")
     response = api.call("POST", "/v1/admin/identity-retirements", purpose=ServicePurpose.ADMIN,
                         json_body={"user_id": h.STUDENT_A + " ", "confirmation_reference": "ticket-0001", "state": "retired"})
     assert response.status_code == 400
@@ -81,7 +81,7 @@ def test_the_retirement_endpoint_validates_by_hand_and_echoes_nothing(start_api)
 
 
 def test_every_multipart_upload_without_a_file_is_a_validation_error(start_api):
-    api = start_api("native+library", ledger=False)
+    api = start_api("native+library")
     for path, purpose, owner in (
         ("/v1/data/documents", ServicePurpose.LIBRARY, h.STUDENT_A),
         ("/v1/admin/academic-resources", ServicePurpose.LIBRARY_ADMIN, h.MODERATOR),
@@ -118,7 +118,7 @@ def _job(**overrides) -> dict:
     ],
 )
 def test_job_acceptance_refuses_invalid_questions_with_422_not_500(start_api, payload):
-    api = start_api("native+library", ledger=False)
+    api = start_api("native+library")
     owner = payload["owner_user_id"] if len(payload["owner_user_id"]) <= 140 else h.STUDENT_A
     response = api.call("POST", "/v1/raven/jobs", purpose=ServicePurpose.JOBS, owner=owner, channel=j.CHANNEL_A,
                         json_body=payload)
@@ -136,7 +136,7 @@ def test_a_chat_title_is_bounded_by_255_characters_not_bytes(start_api):
 
     assert MAX_CHAT_TITLE_LENGTH == 255
     assert len(j.ARABIC_TITLE) == 200 and len(j.ARABIC_TITLE.encode("utf-8")) > 255
-    api = start_api("native", ledger=False)
+    api = start_api("native")
     chat = api.chat_id(j.CHANNEL_A)
     over = api.call("PATCH", f"/v1/chats/{chat}", purpose=ServicePurpose.CHAT_METADATA, owner=h.STUDENT_A,
                     channel=j.CHANNEL_A, json_body={"title": "ق" * 256})
@@ -153,11 +153,11 @@ def test_the_answer_token_ceiling_is_a_startup_refusal_not_a_request_failure(sta
 
     assert MAX_ANSWER_TOKENS == 512
     with pytest.raises(ServiceConfigurationError, match="RAVEN_CHAT_MAX_NEW_TOKENS must be 1..512"):
-        start_api("native", ledger=False, env={"RAVEN_CHAT_MAX_NEW_TOKENS": "513"})
+        start_api("native", env={"RAVEN_CHAT_MAX_NEW_TOKENS": "513"})
 
 
 def test_the_answer_token_ceiling_itself_is_accepted(start_api):
-    api = start_api("native", ledger=False, env={"RAVEN_CHAT_MAX_NEW_TOKENS": "512"})
+    api = start_api("native", env={"RAVEN_CHAT_MAX_NEW_TOKENS": "512"})
     assert api.app.state.raven_chat_settings.max_new_tokens == 512
     assert api.call("GET", "/v1/health/chat/live").status_code == 200
 
@@ -172,7 +172,7 @@ def test_the_answer_token_ceiling_itself_is_accepted(start_api):
     ],
 )
 def test_query_parameters_are_bounded(start_api, method, path, purpose, params):
-    api = start_api("native+library", ledger=False)
+    api = start_api("native+library")
     target = path.replace("{chat}", str(api.chat_id(j.CHANNEL_A)))
     owner, channel = claims_for(purpose)
     response = api.call(method, target, purpose=purpose, owner=owner, channel=channel, params=params)
@@ -180,7 +180,7 @@ def test_query_parameters_are_bounded(start_api, method, path, purpose, params):
 
 
 def test_a_non_uuid_chat_path_is_a_validation_error(start_api):
-    api = start_api("native", ledger=False)
+    api = start_api("native")
     response = api.call("GET", "/v1/chats/not-a-uuid", purpose=ServicePurpose.CHAT_METADATA, owner=h.STUDENT_A,
                         channel=j.CHANNEL_A)
     _assert_validation_envelope(response, "GET /v1/chats/not-a-uuid")
@@ -227,7 +227,7 @@ def _arabic_exact_bytes(count: int) -> str:
     ],
 )
 def test_a_locator_the_repository_refuses_is_a_422_not_a_500(start_api, path, owner, fields):
-    api = start_api("native+library", ledger=False)
+    api = start_api("native+library")
     owner = owner or h.STUDENT_A
     body = {"owner_user_id": owner, "channel_id": j.CHANNEL_A, **fields}
     response = api.call("POST", path, purpose=ServicePurpose.JOBS, owner=owner, channel=j.CHANNEL_A, json_body=body)
@@ -242,7 +242,7 @@ def test_a_routing_claim_at_the_255_byte_limit_is_authenticated_and_never_500(st
     contract; with no job behind them the answer is the resolver's 404.
     """
 
-    api = start_api("native+library", ledger=False)
+    api = start_api("native+library")
     channel = _arabic_exact_bytes(byte_count)
     body = {"owner_user_id": h.STUDENT_A, "channel_id": channel, "question_message_id": "m-1"}
     response = api.call("POST", "/v1/raven/jobs/status", purpose=ServicePurpose.JOBS, owner=h.STUDENT_A,
@@ -280,7 +280,7 @@ def test_over_limit_arabic_text_is_a_422_before_the_repository(start_api, path_s
     MariaDB head by ``test_at_limit_arabic_text_is_stored_through_mariadb``.
     """
 
-    api = start_api("native", ledger=False)
+    api = start_api("native")
     method = "PATCH"
     path = f"/v1/chats/{api.chat_id(j.CHANNEL_A)}{path_suffix}"
     response = api.call(method, path, purpose=ServicePurpose.CHAT_METADATA, owner=h.STUDENT_A, channel=j.CHANNEL_A,
