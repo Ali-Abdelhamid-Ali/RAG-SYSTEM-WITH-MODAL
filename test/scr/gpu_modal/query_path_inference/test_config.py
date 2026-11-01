@@ -42,6 +42,27 @@ def test_query_settings_use_the_user_approved_single_l4_starting_profile() -> No
     assert settings.runtime_measurement_requirements()
 
 
+def test_the_gpu_is_l4_by_default_and_l40s_by_choice_and_nothing_else() -> None:
+    import pydantic
+    import pytest as _pytest
+
+    assert _settings().modal_gpu == "L4"
+    assert _settings(modal_gpu="L40S").modal_gpu == "L40S"
+    for other in ("A10G", "H100", "l40s", ""):
+        with _pytest.raises(pydantic.ValidationError):
+            _settings(modal_gpu=other)
+
+
+def test_the_rerank_pair_limit_is_the_models_8192_ceiling() -> None:
+    import pydantic
+    import pytest as _pytest
+
+    assert _settings().rerank_max_length == 8_192
+    assert _settings().embedding_batch_size == 32
+    with _pytest.raises(pydantic.ValidationError):
+        _settings(rerank_max_length=8_193)
+
+
 def test_query_settings_reject_invalid_cross_field_capacity_and_timeout_relations() -> None:
     with pytest.raises(ValidationError, match="target_inputs"):
         _settings(target_inputs=48)

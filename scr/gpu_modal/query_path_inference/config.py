@@ -95,8 +95,10 @@ class QueryPathSettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    # Modal container policy.  The approved starting policy is a single warm L4.
-    modal_gpu: Literal["L4"] = Field("L4", description="One GPU type per Modal container.")
+    # Modal container policy: one GPU type per container.  L4 (24 GB) is the
+    # development default; L40S (48 GB) is the production size and the owner's
+    # choice when L4 capacity runs out (2026-11-01).  Set RAG_QUERY_MODAL_GPU.
+    modal_gpu: Literal["L4", "L40S"] = Field("L4", description="One GPU type per Modal container.")
     vision_wire_diagnostic_request_id: str | None = Field(
         None, description="One canonical request UUID for one metadata-only last-hop capture per container; off by default."
     )
@@ -204,9 +206,14 @@ class QueryPathSettings(BaseModel):
         None,
         description="SHA-256 for the exact read-only hybrid parity receipt.",
     )
-    embedding_batch_size: int = Field(8, ge=1, description="Texts per BGE encode invocation.")
+    # 8 -> 32 by the owner on 2026-11-01, with the move to L40S (48 GB).
+    embedding_batch_size: int = Field(32, ge=1, description="Texts per BGE encode invocation.")
     rerank_batch_size: int = Field(16, ge=1, description="Query-document pairs per FlagReranker invocation.")
-    rerank_max_length: int = Field(1_024, ge=1, description="Maximum tokens per reranker query-document pair.")
+    # The owner raised this to the model's own ceiling on 2026-11-01: at 1,024 a
+    # long textbook chunk refused the whole rerank call (400) and the student's
+    # question failed.  bge-reranker-v2-m3 accepts 8,192 tokens per pair;
+    # batches pad to their longest pair, so GPU memory grows with it.
+    rerank_max_length: int = Field(8_192, ge=1, le=8_192, description="Maximum tokens per reranker query-document pair.")
     rerank_top_k_in: int = Field(50, ge=1, description="Maximum candidates sent to the reranker.")
     rerank_top_k_out: int = Field(5, ge=1, description="Maximum ranked candidates returned from local reranking.")
     gpu_semaphore: int = Field(2, ge=1, description="Maximum simultaneous local FlagEmbedding GPU calls.")
