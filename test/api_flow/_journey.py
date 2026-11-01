@@ -862,22 +862,23 @@ def assert_fixture_human_references(reply: str, citations: list[dict]) -> None:
     Neither text file has a page, so no page number may be fabricated.
     """
     names = {
-        "My cardiology notes": "Cardiology — cardiology-notes.txt",
-        "Heart failure guideline": "Cardiology — Heart failure guideline — Heart failure",
+        "My cardiology notes": "cardiology-notes.txt",
+        "Heart failure guideline": "Heart failure guideline",
     }
-    # The server's block since the restored RAG behaviour (3c2b076): no emoji
-    # in the header, one ``• <reference>`` line per displayed citation.
+    # The owner's display (2026-11-01): the answer carries ``{{n}}``, numbered
+    # in order of first citation, and the block maps ``• {{n}}<book>`` (book
+    # and page only; a text file has no page).
     opening = CITED_SOURCES_SEPARATOR + CITED_SOURCES_HEADER + "\n"
     body, separator, block = reply.partition(opening)
     assert not _cited_markers(reply), "internal citation label leaked to the student"
     assert bool(separator) is bool(citations)
     lines = block.splitlines() if separator else []
     assert len(lines) == len(citations)
-    for line, citation in zip(lines, citations, strict=True):
-        expected = names[citation["title"]]
-        # Names and hierarchy are exact; a text file has no page.
-        assert line == "• " + expected, line
-        assert "(" + expected + ")" in body, "inline human reference is missing"
+    assert lines == [f"• {{{{{number}}}}}{line[len(f'• {{{{{number}}}}}'):]}" for number, line in enumerate(lines, 1)]
+    assert sorted(line.split("}}", 1)[1] for line in lines) == sorted(names[c["title"]] for c in citations)
+    for number in range(1, len(lines) + 1):
+        assert "{{%d}}" % number in body, "inline numbered reference is missing"
+    for citation in citations:
         assert citation.get("page_number_zero_based") is None
         assert not citation.get("page_numbers_zero_based")
 

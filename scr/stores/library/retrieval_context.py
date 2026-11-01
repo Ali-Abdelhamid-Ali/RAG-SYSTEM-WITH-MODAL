@@ -1912,6 +1912,30 @@ def _human_cited_source_line(source: LibrarySource) -> str:
     return cited_source_line(source).removeprefix(f"[{source.label}] ")
 
 
+# The owner's display format (2026-11-01): the answer carries a numbered
+# marker, and the sources block maps each number to the book and its page.
+CITATION_MARKER_TEMPLATE = "{{{{{number}}}}}"
+
+
+def citation_marker(number: int) -> str:
+    """``{{1}}``: the marker a delivered answer carries for its first cited source."""
+
+    return CITATION_MARKER_TEMPLATE.format(number=number)
+
+
+def numbered_source_line(source: LibrarySource) -> str:
+    """``<book> — ص 252``: the book and its page only, read from the stored metadata."""
+
+    unit = source_page_unit(source_name=source.source_name, component=source.component)
+    parts = [_header_title(source.resource_title or source.source_name or "مصدر")]
+    pages = source.pages if source.pages else ((source.page,) if source.page is not None else ())
+    if unit is not None and pages:
+        numbers, several = _display_page_ranges(pages)
+        one, many = _SOURCE_LINE_UNIT_NAMES[unit]
+        parts.append(f"{many if several else one} {numbers}")
+    return _SOURCE_LINE_DASH.join(parts)
+
+
 def apply_cited_sources_block(
     answer: str, *, sources: Sequence[LibrarySource], cited_labels: Iterable[str],
 ) -> str:
@@ -1932,8 +1956,14 @@ def apply_cited_sources_block(
         raise LibraryConflict("cited-sources label was never sent")
     body = strip_cited_sources_block(answer)
     by_label = {source.label: source for source in sources if source.label in cited}
-    def human(labels):
-        return "".join("(" + _human_cited_source_line(by_label[label]) + ")" for label in labels)
+    # Numbers follow the order a source is first cited in the answer; two
+    # labels that name the same book and page share one number.
+    numbers: dict[str, int] = {}
+
+    def number_for(label: str) -> int:
+        line = numbered_source_line(by_label[label])
+        return numbers.setdefault(line, len(numbers) + 1)
+
     def plain_marker(match):
         digits = _GROUPED_CITATION_ITEM.findall(match.group(1))
         labels = tuple("S" + digit for digit in digits)
@@ -1941,10 +1971,17 @@ def apply_cited_sources_block(
         # and free-text medical ranges are outside this display grammar.
         if any(digit.startswith("0") for digit in digits) or any(label not in by_label for label in labels):
             return ""
-        return human(labels)
+        return "".join(citation_marker(number) for number in dict.fromkeys(number_for(label) for label in labels))
+
     body = _GROUPED_CITATION.sub(plain_marker, body)
-    lines = tuple("• " + _human_cited_source_line(source) for source in sources if source.label in cited)
-    return append_cited_sources_block(body, tuple(dict.fromkeys(lines)))
+    # Every cited source keeps its line, as before: one without a marker in
+    # the text (an answer rendered again) is numbered after the rest, in
+    # prompt order.
+    for source in sources:
+        if source.label in cited:
+            number_for(source.label)
+    lines = tuple(f"• {citation_marker(number)}{line}" for line, number in numbers.items())
+    return append_cited_sources_block(body, lines)
 
 
 def _header_title(value: str) -> str:

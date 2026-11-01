@@ -3074,7 +3074,7 @@ def test_the_source_line_numbers_pptx_slides_and_gives_notes_no_page() -> None:
     assert _source_line(page=_ABSENT) == "[S1] مصدر"
 
 
-def test_the_source_block_lists_only_the_cited_labels_in_prompt_order() -> None:
+def test_the_source_block_numbers_only_the_cited_sources_in_order_of_citation() -> None:
     from dataclasses import replace
 
     from scr.DB.schemas.native_library import CITED_SOURCES_HEADER, strip_cited_sources_block
@@ -3086,15 +3086,22 @@ def test_the_source_block_lists_only_the_cited_labels_in_prompt_order() -> None:
     first = decision.sources[0]
     sources = (first, replace(first, label="S2", resource_title="Book B"), replace(first, label="S3", resource_title="Book C"))
     answered = apply_cited_sources_block("Light [S3] and [S1].", sources=sources, cited_labels=("S3", "S1"))
+    # The owner's display (2026-11-01): {{n}} in order of first citation, and
+    # the block maps each number to the book and its page only.
     assert answered == (
-        "Light (Book C — ص 4) and (Book A — ص 4).\n\n" + CITED_SOURCES_HEADER + "\n• Book A — ص 4\n• Book C — ص 4"
+        "Light {{1}} and {{2}}.\n\n" + CITED_SOURCES_HEADER + "\n• {{1}}Book C — ص 4\n• {{2}}Book A — ص 4"
     )
     # No cited label, no block; a block already there is replaced, never doubled.
     assert apply_cited_sources_block("Plain.", sources=sources, cited_labels=()) == "Plain."
     assert apply_cited_sources_block(answered, sources=sources, cited_labels=("S2",)).endswith(
-        CITED_SOURCES_HEADER + "\n• Book B — ص 4"
+        CITED_SOURCES_HEADER + "\n• {{1}}Book B — ص 4"
     )
-    assert strip_cited_sources_block(answered) == "Light (Book C — ص 4) and (Book A — ص 4)."
+    assert strip_cited_sources_block(answered) == "Light {{1}} and {{2}}."
+    # Two labels naming the same book and page share one number; a group shows each number once.
+    same = (first, replace(first, label="S2"))
+    assert apply_cited_sources_block("A [S1]. B [S2]. C [S1, S2].", sources=same, cited_labels=("S1", "S2")) == (
+        "A {{1}}. B {{1}}. C {{1}}.\n\n" + CITED_SOURCES_HEADER + "\n• {{1}}Book A — ص 4"
+    )
     # A label the prompt never carried is a defect, not a line.
     with pytest.raises(LibraryConflict):
         apply_cited_sources_block("Light [S9].", sources=sources, cited_labels=("S9",))

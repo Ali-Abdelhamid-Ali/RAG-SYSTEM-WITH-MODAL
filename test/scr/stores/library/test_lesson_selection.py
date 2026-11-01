@@ -115,8 +115,10 @@ def test_final_human_citations_keep_scientific_s1_and_known_page_metadata():
     raw='S1 and S2 heart sounds. Evidence [S1].'
     rendered=apply_cited_sources_block(raw,sources=[source],cited_labels=['S1'])
     assert 'S1 and S2 heart sounds' in rendered and '[S1]' not in rendered
-    for title in ('مقرر اصطناعي','كتاب اصطناعي','فصل اصطناعي','درس اصطناعي','ص 4'):
-        assert title in rendered
+    # Book and page only (2026-11-01): the course, chapter and lesson are not shown.
+    assert rendered.endswith('• {{1}}كتاب اصطناعي — ص 4') and 'Evidence {{1}}.' in rendered
+    for title in ('مقرر اصطناعي','فصل اصطناعي','درس اصطناعي'):
+        assert title not in rendered
     assert raw.endswith('[S1].')  # raw model string and immutable source label unchanged
     assert source.label=='S1'
     notes=replace(source,page=None,pages=(),component='notes',source_name='notes.txt')

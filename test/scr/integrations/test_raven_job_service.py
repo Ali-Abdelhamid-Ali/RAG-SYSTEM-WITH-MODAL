@@ -46,16 +46,20 @@ def _expected_human_split(expected, *, page_overrides=None):
     import re
     body, labels = expected
     names = {label: f"مصدر — ص {(page_overrides or {}).get(label, int(label[1:])+1)}" for label in labels}
+    # The owner's display (2026-11-01): {{n}} in order of first citation; one
+    # number per distinct book and page; the block maps each number.
+    numbers: dict[str, int] = {}
     def marker(match):
         group = match.group()[1:-1]
         parts = [p.strip() for p in re.split(r"[,،]", group)]
         if parts and all(part in names for part in parts):
-            return "".join("("+names[part]+")" for part in parts)
+            shown = dict.fromkeys(numbers.setdefault(names[part], len(numbers) + 1) for part in parts)
+            return "".join("{{%d}}" % number for number in shown)
         if re.fullmatch(r"\s*S[0-9]+(?:\s*[,،;؛]\s*S[0-9]+)*\s*", group):
             return ""
         return match.group()
     body = re.sub(r"\[[^\]\n]+\]", marker, body)
-    return _expected_no_source(body), tuple("• " + names[label] for label in labels)
+    return _expected_no_source(body), tuple("• {{%d}}%s" % (number, name) for name, number in numbers.items())
 
 
 def _prompt_order(labels) -> tuple[str, ...]:
