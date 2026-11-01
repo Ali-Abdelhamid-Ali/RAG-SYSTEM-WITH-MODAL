@@ -281,6 +281,8 @@ def test_full_mode_adds_only_the_closed_text_keys_and_still_pseudonymises_identi
         "question_text", "answer_text", "prompt_messages", "search_query", "rewritten_query", "chunk_text",
         "source_title", "source_name", "source_media_type", "prompt_context", "raw_completion",
         "verification_expectation",
+        # Tracing coverage (2026-11-01): an ingestion's placement and title.
+        "course_ref", "chapter_ref", "lesson_ref", "resource_title",
     }
     assert set(FULL_TEXT_FIELDS).isdisjoint(IDENTIFIER_FIELDS)
 
@@ -871,3 +873,89 @@ def test_v3_raw_kind_and_service_grounding_outcome_are_independent_closed_metada
     assert trace.spans[0].attributes['service_grounding_outcome'] == 'material_rejected'
     assert 'response_kind' not in trace.spans[1].attributes
     assert 'service_grounding_outcome' not in trace.spans[1].attributes
+
+
+# ---------------------------------------------------------------------------
+# Tracing coverage (2026-11-01): structured candidate records and timestamps
+# ---------------------------------------------------------------------------
+
+
+def _candidate_records() -> list[dict[str, object]]:
+    point, resource, version = uuid4(), uuid4(), uuid4()
+    return [
+        {"rank": 1, "point_id": point, "resource_id": resource, "version_id": version, "chunk_index": 4, "page": 2,
+         "pages": (2, 3), "vector_score": 0.8, "sparse_score": 3.5, "fused_rank_score": 0.03,
+         "chunk_text": f"{QUESTION} {ARABIC}", "student_user_id": STUDENT, "source_name": FILE_NAME},
+        {"rank": 2, "point_id": "not-a-uuid", "vector_score": float("nan"), "chunk_text": ANSWER},
+    ]
+
+
+def test_candidate_records_keep_typed_numbers_and_ids_and_drop_text_in_identifiers_only() -> None:
+    records = redactor().redact_attributes({"search_candidates": _candidate_records()})["search_candidates"]
+    first, second = (dict(item) for item in records)
+    assert set(first) == {
+        "rank", "point_id", "resource_id", "version_id", "chunk_index", "page", "pages",
+        "vector_score", "sparse_score", "fused_rank_score",
+    }
+    assert first["pages"] == (2, 3) and isinstance(first["point_id"], str)
+    # A malformed id or a non-finite score is dropped field by field.
+    assert second == {"rank": 2}
+    trace = redactor().redact_trace(RawTrace(TRACE_ID, (
+        RawSpan("job", "1" * 16, None, None, None, {"job_id": str(uuid4())}),
+        RawSpan("qdrant_search", "2" * 16, "1" * 16, None, None, {"search_candidates": _candidate_records()}),
+    )))
+    assert_no_student_bytes(trace)
+
+
+def test_candidate_records_carry_their_text_only_in_full_mode_and_never_an_identity() -> None:
+    records = redactor(FULL).redact_attributes({"search_candidates": _candidate_records()})["search_candidates"]
+    first = dict(records[0])
+    assert first["chunk_text"] == f"{QUESTION} {ARABIC}"
+    # Unknown sub-fields (an identity, a file name) are dropped even in full mode.
+    assert "student_user_id" not in first and "source_name" not in first
+    assert STUDENT not in repr(records)
+
+
+def test_rerank_and_neighbor_records_accept_only_their_closed_vocabularies() -> None:
+    redacted = redactor().redact_attributes({
+        "rerank_candidates": [
+            {"rank": 1, "decision": "kept", "selected_rank": 1, "reranker_score": 2.5},
+            {"rank": 2, "decision": "dropped", "drop_reason": "keep_limit"},
+            {"rank": 3, "decision": "maybe", "drop_reason": QUESTION},
+        ],
+        "neighbor_merges": [{"selected_rank": 1, "seed_chunk_index": 4, "chunk_indexes": [3, 4, 5],
+                             "merged_chunk_indexes": [3, 5]}],
+    })
+    assert [dict(item) for item in redacted["rerank_candidates"]] == [
+        {"rank": 1, "decision": "kept", "selected_rank": 1, "reranker_score": 2.5},
+        {"rank": 2, "decision": "dropped", "drop_reason": "keep_limit"},
+        {"rank": 3},
+    ]
+    assert dict(redacted["neighbor_merges"][0]) == {
+        "selected_rank": 1, "seed_chunk_index": 4, "chunk_indexes": (3, 4, 5), "merged_chunk_indexes": (3, 5),
+    }
+
+
+def test_a_record_list_that_is_too_long_or_not_records_is_dropped_whole() -> None:
+    too_many = [{"rank": index} for index in range(redaction.MAX_TRACE_RECORDS + 1)]
+    assert redactor().redact_attributes({"search_candidates": too_many}) == {}
+    assert redactor().redact_attributes({"search_candidates": [QUESTION]}) == {}
+    assert redactor().redact_attributes({"search_candidates": QUESTION}) == {}
+
+
+def test_trace_timestamps_leave_only_as_formatted_utc() -> None:
+    aware = datetime(2026, 11, 1, 9, 30, 15, 123456, tzinfo=UTC)
+    assert redactor().redact_attributes({"message_created_at": aware, "job_accepted_at": datetime(2026, 11, 1)}) == {
+        "message_created_at": "2026-11-01T09:30:15.123Z",
+    }
+    assert redactor().redact_attributes({"message_created_at": QUESTION}) == {}
+
+
+def test_the_new_ingestion_texts_leave_only_in_full_mode() -> None:
+    values = {"course_ref": "lms-course/cardiology", "chapter_ref": "c", "lesson_ref": "l", "resource_title": FILE_NAME,
+              "upload_channel": "student_upload", "source_byte_size": 10, "request_channel": "mobile"}
+    assert redactor().redact_attributes(values) == {
+        "upload_channel": "student_upload", "source_byte_size": 10, "request_channel": "mobile",
+    }
+    assert redactor(FULL).redact_attributes(values) == values
+    assert redactor().redact_attributes({"upload_channel": "teacher", "request_channel": "email"}) == {}

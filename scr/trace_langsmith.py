@@ -16,9 +16,10 @@ One answered question becomes::
     ├── queue_wait            (chain)
     ├── retrieval             (retriever)  search query -> documents (text, scores, source, rank, cited)
     │   ├── embedding         (embedding)
-    │   ├── qdrant_search     (retriever)
-    │   ├── rerank            (tool)       reranker scores
-    │   └── neighbor_lookup   (tool)
+    │   ├── qdrant_search     (retriever)  every candidate: text, page, ids, dense/sparse/RRF
+    │   ├── rerank            (tool)       every candidate: score, kept/dropped and why
+    │   └── neighbor_lookup   (tool)       the chunk indexes merged into each source
+    ├── model_cold_start_wait (chain)      requeued for a cold model: total wait, reschedules
     ├── query_rewrite         (llm)        the auxiliary rewrite model run
     ├── prompt_build          (prompt)     the final prompt messages
     ├── generation            (llm)        prompt -> answer, finish_reason, tokens, model
@@ -29,8 +30,9 @@ with its ``model_run:title`` / ``model_run:summary`` runs; a ``failed`` or
 ``uncertain`` job carries its failure kind as the root run's error.
 
 One library ingestion attempt becomes ``library_ingestion_job`` with
-``extraction`` -> ``chunking`` (every chunk as a document, text cut to 2,000
-characters), ``embeddings``, ``qdrant_upsert`` and ``publish``.  A stage the
+``queue_wait``, ``extraction`` -> ``ocr`` (when OCR ran) and ``chunking``
+(every chunk as a document, text cut to 2,000 characters), ``embeddings``,
+``qdrant_upsert`` and ``publish``.  A stage the
 process did not observe is absent, never invented.
 
 What it never does
@@ -173,6 +175,9 @@ _RUN_TYPES: Mapping[str, str] = {
     "embeddings": "embedding",
     "qdrant_upsert": "tool",
     "publish": "chain",
+    # Tracing coverage (2026-11-01).
+    "model_cold_start_wait": "chain",
+    "ocr": "tool",
 }
 _RUN_NAMES: Mapping[str, str] = {
     "job": "rag_answer_job", "ingestion_job": "library_ingestion_job", "lms_sync_job": "library_lms_sync_job",
@@ -249,6 +254,14 @@ def _document(span: RedactedSpan, keys: tuple[str, ...]) -> dict[str, object]:
     if span.name == "evidence" and isinstance(attributes.get("selected_rank"), int):
         metadata["label"] = f"S{attributes['selected_rank']}"
     return {"page_content": attributes.get("chunk_text", ""), "type": "Document", "metadata": metadata}
+
+
+def _candidate_document(item: object) -> dict[str, object]:
+    """One search candidate as a LangSmith document (text only in ``full`` mode)."""
+
+    values = dict(item) if isinstance(item, Mapping) else {}
+    text = values.pop("chunk_text", "")
+    return {"page_content": text, "type": "Document", "metadata": _jsonable(values)}
 
 
 @dataclass(repr=False)
@@ -491,6 +504,16 @@ def _fill(run: _Run, root_attributes: Mapping[str, object], *, mode: str) -> Non
         messages = _messages(take("prompt_messages"))
         if messages is not None:
             run.outputs["messages"] = messages
+    # Tracing coverage (2026-11-01): the candidate lists.
+    if name in {"retrieval", "qdrant_search"} and "search_candidates" in attributes:
+        # Every search candidate before rerank, as LangSmith documents.
+        run.outputs["candidates"] = [_candidate_document(item) for item in take("search_candidates") or ()]
+    if name in {"retrieval", "rerank"} and "rerank_candidates" in attributes:
+        run.outputs["rerank"] = _jsonable(take("rerank_candidates"))
+    if name in {"retrieval", "neighbor_lookup"} and "neighbor_merges" in attributes:
+        run.outputs["merged_chunks"] = _jsonable(take("neighbor_merges"))
+    if name == "ingestion_job" and "resource_title" in attributes:
+        run.inputs["resource_title"] = take("resource_title")
     if name not in {"job", "ingestion_job", "lms_sync_job", "model_run"} and attributes.get("outcome") == "failure":
         run.error = "stage_failure"
     for key, value in attributes.items():

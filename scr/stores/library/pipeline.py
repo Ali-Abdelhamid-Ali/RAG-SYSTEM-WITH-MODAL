@@ -26,7 +26,7 @@ from zipfile import BadZipFile, ZipFile
 from langchain_core.documents import Document
 
 from scr.helper import MAX_UPLOAD_BYTES
-from scr.stores.documents.extraction import LMS_PAGE_SKIP_REASONS
+from scr.stores.documents.extraction import LMS_PAGE_SKIP_REASONS, note_extraction
 from scr.stores.documents.ingestion_graph import build_document_ingestion_graph
 from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import ModalBGEEmbeddingProvider
 from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import (
@@ -164,6 +164,8 @@ def extract_staged_file(
         )
         if sha256(content).hexdigest() != context.original_digest:
             raise LibraryConflict("staged original digest no longer matches the version")
+        # Tracing coverage: the byte size, for an open trace observation only.
+        note_extraction(source_byte_size=len(content))
         if Path(context.source_name).suffix.lower() == ".docx":
             validate_docx_archive(content)
         with tempfile.TemporaryDirectory(prefix="raven-library-") as temporary:

@@ -229,6 +229,11 @@ def test_identifiers_only_loads_no_text_at_all(migrated_native_schema) -> None:
     # The numbers still load: identifiers_only keeps scores, rank and the cited flag.
     assert [item.reranker_score for item in record.evidence] == [2.5, -0.4]
     assert [item.cited for item in record.evidence] == [True, False]
+    # Tracing coverage (2026-11-01): the upload link and the point survive
+    # without any text, and the channel comes from the stored channel id.
+    assert all(item.resource_id is not None and item.version_id == seeded["version_id"] for item in record.evidence)
+    assert all(isinstance(item.point_id, UUID) for item in record.evidence)
+    assert record.request_channel == "raven"
 
 
 @pytest.mark.non_rag_mariadb

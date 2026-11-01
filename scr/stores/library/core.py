@@ -176,6 +176,13 @@ def _naive_utc(value: datetime | None) -> datetime | None:
     return value.astimezone(UTC).replace(tzinfo=None)
 
 
+def _aware_utc(value: datetime | None) -> datetime | None:
+    """A library column's naive UTC value as an aware UTC time (for a trace)."""
+    if not isinstance(value, datetime):
+        return None
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
 @dataclass(frozen=True, slots=True)
 class LmsResourceState:
     """What the LMS sync needs to know about one LMS-mirrored resource.
@@ -933,6 +940,8 @@ class LibraryRepository:
         return ClaimedLibraryJob(
             job.id, job.resource_id, job.version_id, job.kind, job.lease_fence, job.attempts,
             job.request_id, job.trace_id, job.traceparent, targets,
+            created_at=_aware_utc(job.created_at), available_at=_aware_utc(job.available_at),
+            claimed_at=_aware_utc(now),
         )
 
     def request_lms_sync(self, *, targets: LmsSyncTargets | None, delay_seconds: int) -> RagLibraryJob:
@@ -1723,6 +1732,7 @@ class LibraryRepository:
                 if resource.lms_source_key is not None and version.created_by_user_id == LMS_SYNC_APPROVER
                 else "strict"
             ),
+            trace_title=resource.title,
         )
 
     def _lms_unpublished_by_moderator(self, resource: RagLibraryResource) -> bool:

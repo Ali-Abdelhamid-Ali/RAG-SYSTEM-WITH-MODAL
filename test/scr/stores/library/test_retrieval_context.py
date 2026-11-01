@@ -3251,3 +3251,116 @@ def _expected_no_source(legacy):
         if legacy.startswith(notice + "\n\n"):
             return legacy[len(notice)+2:].rstrip() + "\n\n" + ("المصادر: لا توجد" if language == "ar" else "Sources: None")
     return legacy
+
+
+# ---------------------------------------------------------------------------
+# Tracing coverage (2026-11-01): candidates before and after rerank
+# ---------------------------------------------------------------------------
+
+
+def _chunk_hit(candidate: LibrarySearchCandidate, *, chunk_index: int, page: int, score: float, text: str) -> LibrarySearchHit:
+    hit = _hit(candidate, text=text, score=score)
+    return LibrarySearchHit(
+        hit.id, hit.score, {**hit.payload, "chunk_index": chunk_index, "page": page},
+        collection_name=hit.collection_name,
+    )
+
+
+def test_trace_facts_record_every_candidate_and_why_each_was_kept_or_dropped() -> None:
+    from dataclasses import replace
+
+    candidate = _candidate()
+    first = _chunk_hit(candidate, chunk_index=0, page=1, score=0.91, text="Seed fact one")
+    duplicate = _chunk_hit(candidate, chunk_index=0, page=1, score=0.90, text="Seed fact one")
+    below_keep = _chunk_hit(candidate, chunk_index=2, page=3, score=0.85, text="Third chunk")
+    below_floor = _chunk_hit(candidate, chunk_index=3, page=4, score=0.80, text="Fourth chunk")
+    outside_window = _chunk_hit(candidate, chunk_index=4, page=5, score=0.70, text="Fifth chunk")
+    raw = {first.id: 5.0, duplicate.id: 4.0, below_keep.id: -5.0, below_floor.id: 1.0}
+
+    class Reranker:
+        def score(self, query, documents):
+            return [raw[hit.id] for hit in (first, duplicate, below_keep, below_floor)]
+
+    decision = AuthorizedLibraryRetrievalService(
+        management=_Management([candidate], []),
+        search=_Search([first, duplicate, below_keep, below_floor, outside_window]),
+        post_processor=BoundedRetrievalPostProcessor(reranker=Reranker(), policy=RetrievalPostProcessingPolicy(
+            rerank_candidates=4, rerank_keep=3, neighbor_seeds=0,
+        )),
+    ).retrieve(
+        actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
+        selection=LibrarySelection("course/a", frozenset({"chapter/a"})), query="question",
+        policy=RetrievalPolicy(min_reranker_relevance=0.8, reranker_calibration_version="synthetic-dev-v1"),
+    )
+
+    # The ranking itself is the reranker's, as before: one source survives.
+    assert [(source.label, source.point_id) for source in decision.sources] == [("S1", first.id)]
+    facts = decision.trace_facts
+    assert facts is not None and facts.search_candidate_count == 5
+    # Every candidate up to the rerank window, with its text and scores.
+    assert [item.point_id for item in facts.search] == [first.id, duplicate.id, below_keep.id, below_floor.id]
+    assert facts.search[2].chunk_text == "Third chunk" and facts.search[2].vector_score == 0.85
+    assert (facts.search[3].chunk_index, facts.search[3].page) == (3, 4)
+    assert all(item.resource_id == candidate.resource_id and item.version_id == candidate.version_id for item in facts.search)
+    decisions = {item.point_id: (item.rerank_rank, item.decision, item.drop_reason, item.selected_rank) for item in facts.rerank}
+    assert decisions == {
+        first.id: (1, "kept", None, 1),
+        duplicate.id: (2, "dropped", "duplicate", None),
+        below_floor.id: (3, "dropped", "threshold", None),
+        below_keep.id: (4, "dropped", "keep_limit", None),
+    }
+    assert next(item for item in facts.rerank if item.point_id == first.id).reranker_score == 5.0
+    # A trace projection is never part of the decision's equality.
+    assert replace(decision, trace_facts=None) == decision
+
+
+def test_trace_facts_name_the_chunks_merged_into_each_source() -> None:
+    candidate = _candidate()
+    seed = _hit(candidate)
+    seed = LibrarySearchHit(seed.id, seed.score, {**seed.payload, "scope": "public", "extraction_manifest_digest": "a" * 64},
+                            collection_name=seed.collection_name)
+    neighbor_text = "Adjacent score-bearing source"
+    neighbor = LibrarySearchHit(uuid4(), 0.71, {
+        **seed.payload, "chunk_index": 1, "text": neighbor_text,
+        "text_digest": sha256(neighbor_text.encode("utf-8")).hexdigest(),
+    }, collection_name=seed.collection_name)
+
+    class VectorSearch:
+        def search_with_query_vector(self, **_kwargs):
+            return type("Execution", (), {"hits": (seed,), "query_vector": (0.25,) * 1024})()
+
+    class Neighbor:
+        def adjacent(self, **_kwargs):
+            return [neighbor]
+
+    decision = AuthorizedLibraryRetrievalService(
+        management=_Management([candidate], []), search=VectorSearch(),
+        post_processor=BoundedRetrievalPostProcessor(neighbors=Neighbor()),
+    ).retrieve(
+        actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
+        selection=LibrarySelection("course/a", frozenset({"chapter/a"})), query="question",
+    )
+    facts = decision.trace_facts
+    assert facts is not None and facts.rerank == (), "no reranker ran, so no rerank decisions are invented"
+    (merge,) = facts.neighbors
+    assert (merge.selected_rank, merge.point_id, merge.seed_chunk_index) == (1, seed.id, 0)
+    assert merge.chunk_indexes == (0, 1) and merge.merged_chunk_indexes == (1,)
+
+
+def test_a_failing_trace_projection_never_changes_or_fails_retrieval(monkeypatch) -> None:
+    import scr.stores.library.retrieval_context as retrieval_context
+
+    def explode(*_args, **_kwargs):
+        raise RuntimeError("trace projection failure")
+
+    candidate = _candidate()
+    service = AuthorizedLibraryRetrievalService(management=_Management([candidate], []), search=_Search([_hit(candidate)]))
+    arguments = dict(
+        actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
+        selection=LibrarySelection("course/a", frozenset({"chapter/a"})), query="question",
+    )
+    healthy = service.retrieve(**arguments)
+    monkeypatch.setattr(retrieval_context, "SearchCandidateFact", explode)
+    broken = service.retrieve(**arguments)
+    assert broken.trace_facts is None and healthy.trace_facts is not None
+    assert [(s.label, s.chunk_index, s.text) for s in broken.sources] == [(s.label, s.chunk_index, s.text) for s in healthy.sources]

@@ -18,6 +18,12 @@ from typing import Callable, Iterable, Literal, Mapping, Protocol, Sequence, Typ
 from uuid import UUID, uuid4
 
 from scr.observability import log_metric
+from scr.trace_export import (
+    NeighborMergeFact,
+    RerankCandidateFact,
+    RetrievalTraceFacts,
+    SearchCandidateFact,
+)
 from scr.shared.lms_access import lms_groups_from_sources
 from scr.prompt_budget import (
     CONSERVATIVE_TOKEN_COUNTER,
@@ -392,6 +398,12 @@ class BoundedRetrievalPostProcessor:
         self._reranker = reranker
         self._neighbors = neighbors
         self._policy = policy or RetrievalPostProcessingPolicy()
+
+    @property
+    def rerank_candidate_limit(self) -> int:
+        """``RAVEN_LIBRARY_RERANK_CANDIDATES``: how many hits the reranker scores."""
+
+        return self._policy.rerank_candidates
 
     def process(
         self,
@@ -1197,6 +1209,11 @@ class RetrievalDecision:
     # stays the search/embedding query; the two differ whenever the search
     # query carries role labels.
     capture_rerank_query_sha256: str | None = None
+    # Tracing coverage (2026-11-01): every search candidate, what rerank and
+    # source selection did with it, and each source's merged neighbours.  A
+    # read-only projection of values this retrieval already held; ``None``
+    # when it could not be built.  Never part of equality or ``repr``.
+    trace_facts: RetrievalTraceFacts | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1562,8 +1579,13 @@ class AuthorizedLibraryRetrievalService:
             if policy.min_score is not None
             else "not_configured"
         )
+        trace_facts = retrieval_trace_facts(
+            hits=hits, processed=processed, sources=sources, policy=policy,
+            candidate_limit=getattr(self._post_processor, "rerank_candidate_limit", DEFAULT_RERANK_CANDIDATES),
+        )
         decision = RetrievalDecision(
             selection, sources, threshold_status, not sources, processed.status,
+            trace_facts=trace_facts,
             capture_candidates=capture_candidates,
             capture_query_sha256=sha256(query.strip().encode("utf-8")).hexdigest() if capture_candidates else None,
             capture_embedding_revision=embedding_revision if capture_candidates else None,
@@ -2561,6 +2583,148 @@ def _authorized_sources(
             **display,
         ))
     return tuple(selected)
+
+
+def _trace_uuid(value: object) -> UUID | None:
+    try:
+        return value if isinstance(value, UUID) else UUID(str(value)) if value is not None else None
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def _trace_int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _trace_score(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(float(value)):
+        return None
+    return float(value)
+
+
+def _trace_hit_identity(hit: object) -> dict[str, object]:
+    """The provenance a trace needs from one hit's payload; never raises."""
+
+    payload = getattr(hit, "payload", None)
+    payload = payload if isinstance(payload, Mapping) else {}
+    pages = payload.get("pages")
+    return {
+        "point_id": _trace_uuid(getattr(hit, "id", None)),
+        "resource_id": _trace_uuid(payload.get("resource_id")),
+        "version_id": _trace_uuid(payload.get("version_id")),
+        "chunk_index": _trace_int(payload.get("chunk_index")),
+        "page": _trace_int(payload.get("page")),
+        "pages": (
+            tuple(item for item in pages if _trace_int(item) is not None)
+            if isinstance(pages, (list, tuple)) else None
+        ),
+    }
+
+
+def _drop_reason(
+    hit: object, *, kept_after_rerank: set[UUID], reranked: bool, policy: RetrievalPolicy,
+    reranker_scores: Mapping[UUID, float], seen_chunks: set[tuple[object, object]],
+) -> str:
+    """Why a candidate did not become a source, re-read from the same rules.
+
+    It mirrors ``_authorized_sources``' order of checks (score floor,
+    reranker floor, duplicate chunk) without deciding anything itself.
+    """
+
+    hit_id = getattr(hit, "id", None)
+    if reranked and hit_id not in kept_after_rerank:
+        return "keep_limit"
+    dense = getattr(hit, "score", None) if isinstance(hit, LibrarySearchHit) else getattr(hit, "dense_score", None)
+    if policy.min_score is not None and _trace_score(dense) is not None and float(dense) < float(policy.min_score):
+        return "threshold"
+    score = reranker_scores.get(hit_id) if isinstance(hit_id, UUID) else None
+    if (
+        policy.min_reranker_relevance is not None and score is not None
+        and reranker_relevance_from_raw_score(score) < policy.min_reranker_relevance
+    ):
+        return "threshold"
+    identity = _trace_hit_identity(hit)
+    if (identity["version_id"], identity["chunk_index"]) in seen_chunks:
+        return "duplicate"
+    return "other"
+
+
+def retrieval_trace_facts(
+    *,
+    hits: Sequence[LibraryRetrievalHit],
+    processed: PostProcessedSearchHits,
+    sources: Sequence[LibrarySource],
+    policy: RetrievalPolicy,
+    candidate_limit: int = DEFAULT_RERANK_CANDIDATES,
+) -> RetrievalTraceFacts | None:
+    """Project one finished retrieval for the trace; ``None`` on any surprise.
+
+    Pure and read-only: it reads the search hits, the reranker's scores and
+    kept order, and the final sources, and decides nothing.  Ranking and
+    source selection have already happened when it runs.
+    """
+
+    try:
+        limit = candidate_limit if isinstance(candidate_limit, int) and not isinstance(candidate_limit, bool) else DEFAULT_RERANK_CANDIDATES
+        limit = max(1, min(limit, MAX_RERANK_CANDIDATES))
+        ordered = tuple(hits)
+        search = tuple(
+            SearchCandidateFact(
+                rank=rank,
+                vector_score=_trace_score(getattr(hit, "score", None) if isinstance(hit, LibrarySearchHit) else getattr(hit, "dense_score", None)),
+                sparse_score=_trace_score(getattr(hit, "sparse_score", None)),
+                fused_rank_score=_trace_score(getattr(hit, "fused_rank_score", None)),
+                chunk_text=(lambda text: text if isinstance(text, str) else None)(getattr(hit, "payload", {}).get("text")),
+                **_trace_hit_identity(hit),
+            )
+            for rank, hit in enumerate(ordered[:limit], start=1)
+        )
+        selected = {source.point_id: index for index, source in enumerate(sources, start=1)}
+        window = tuple(processed.rerank_window)
+        scores = processed.reranker_scores
+        rerank: list[RerankCandidateFact] = []
+        if window and scores:
+            rank_of = {getattr(hit, "id", None): rank for rank, hit in enumerate(ordered, start=1)}
+            by_score = sorted(range(len(window)), key=lambda index: (-scores.get(window[index].id, float("-inf")), index))
+            rerank_rank = {window[index].id: position for position, index in enumerate(by_score, start=1)}
+            kept_after_rerank = {hit.id for hit in processed.hits}
+            seen_chunks: set[tuple[object, object]] = set()
+            for index in by_score:
+                hit = window[index]
+                identity = _trace_hit_identity(hit)
+                score = scores.get(hit.id)
+                kept = hit.id in selected
+                rerank.append(RerankCandidateFact(
+                    rank=rank_of.get(hit.id, index + 1),
+                    rerank_rank=rerank_rank.get(hit.id),
+                    decision="kept" if kept else "dropped",
+                    drop_reason=None if kept else _drop_reason(
+                        hit, kept_after_rerank=kept_after_rerank, reranked=True, policy=policy,
+                        reranker_scores=scores, seen_chunks=seen_chunks,
+                    ),
+                    selected_rank=selected.get(hit.id),
+                    reranker_score=_trace_score(score),
+                    reranker_relevance=reranker_relevance_from_raw_score(score) if _trace_score(score) is not None else None,
+                    point_id=identity["point_id"], resource_id=identity["resource_id"],
+                    version_id=identity["version_id"], chunk_index=identity["chunk_index"], page=identity["page"],
+                ))
+                if kept:
+                    # ``_authorized_sources`` remembers only a chunk it selected.
+                    seen_chunks.add((identity["version_id"], identity["chunk_index"]))
+            rerank.sort(key=lambda item: item.rank)
+        neighbors = tuple(
+            NeighborMergeFact(
+                selected_rank=rank, seed_chunk_index=source.chunk_index, chunk_indexes=tuple(source.chunk_indexes),
+                point_id=source.point_id, resource_id=source.resource_id, version_id=source.version_id,
+            )
+            for rank, source in enumerate(sources, start=1)
+            if len(source.chunk_indexes) > 1
+        )
+        return RetrievalTraceFacts(
+            search_candidate_count=len(ordered), search=search, rerank=tuple(rerank), neighbors=neighbors,
+        )
+    except Exception:
+        return None
 
 
 def _payload_display_metadata(payload: Mapping[str, object]) -> dict[str, str | None]:

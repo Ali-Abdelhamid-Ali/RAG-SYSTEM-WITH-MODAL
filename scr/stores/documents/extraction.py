@@ -18,7 +18,11 @@ import tempfile
 import unicodedata
 import zlib
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from math import isfinite
 from pathlib import Path
 from time import monotonic
@@ -427,6 +431,56 @@ def _shape_text(shape, parts: list[str], *, nodes: list[int], depth: int = 0, to
         raise DocumentExtractionRejected("PPTX contains unsupported non-text slide content", code="extraction_unsupported_content")
 
 
+# --- Tracing coverage (2026-11-01): what one extraction observed ------------
+#
+# The ingestion trace wants the source's byte size, its page count and, when
+# OCR ran, how many pages it read and for how long.  The loaders return only
+# documents, and their callers (the LangGraph ingestion graph) must not change,
+# so a caller that wants these facts opens ``observe_extraction()`` and the
+# loaders write into it.  With no observation open (every other caller) the
+# notes are no-ops: extraction behaviour, results and errors are unchanged.
+
+
+@dataclass(slots=True)
+class ExtractionObservation:
+    """Facts one extraction noted for its trace.  Never read by extraction."""
+
+    source_byte_size: int | None = None
+    page_count: int | None = None
+    ocr_page_count: int | None = None
+    ocr_started_at: datetime | None = None
+    ocr_ended_at: datetime | None = None
+
+
+_OBSERVATION: ContextVar[ExtractionObservation | None] = ContextVar("rag_extraction_observation", default=None)
+
+
+@contextmanager
+def observe_extraction() -> Iterator[ExtractionObservation]:
+    """Collect the facts the loaders note inside this block (same context)."""
+
+    observation = ExtractionObservation()
+    token = _OBSERVATION.set(observation)
+    try:
+        yield observation
+    finally:
+        _OBSERVATION.reset(token)
+
+
+def note_extraction(**facts: object) -> None:
+    """Record facts on the open observation, if any.  Never raises."""
+
+    try:
+        observation = _OBSERVATION.get()
+        if observation is None:
+            return
+        for name, value in facts.items():
+            if hasattr(observation, name):
+                setattr(observation, name, value)
+    except Exception:
+        return
+
+
 def load_pptx_documents(source: str) -> list[Document]:
     """Extract visible text per slide from a safely bounded PPTX container."""
 
@@ -443,6 +497,7 @@ def load_pptx_documents(source: str) -> list[Document]:
         raise DocumentExtractionRejected("PPTX could not be parsed safely", code="extraction_invalid_document") from error
     if len(presentation.slides) > MAX_PDF_PAGES:
         raise DocumentExtractionRejected("PPTX exceeds MAX_PDF_PAGES", code="extraction_resource_limit")
+    note_extraction(page_count=len(presentation.slides))
 
     documents: list[Document] = []
     characters = 0
@@ -1293,6 +1348,7 @@ def load_pdf_documents(source: str) -> list[Document]:
         raise DocumentExtractionRejected("PDF could not be read safely", code="extraction_invalid_document") from error
     if not page_count or page_count > MAX_PDF_PAGES:
         raise DocumentExtractionRejected("PDF exceeds MAX_PDF_PAGES", code="extraction_resource_limit")
+    note_extraction(page_count=page_count)
 
     # Do not materialize every page or decode every text stream before the
     # document character limit can stop extraction. The PDF parser itself is
@@ -1322,6 +1378,7 @@ def load_pdf_documents(source: str) -> list[Document]:
     if blank_indices:
         capability = require_ocr_capabilities()
         started_at = monotonic()
+        note_extraction(ocr_page_count=len(blank_indices), ocr_started_at=datetime.now(UTC))
         with tempfile.TemporaryDirectory(prefix="rag-pdf-ocr-") as directory:
             temporary = Path(directory)
             for index in blank_indices:
@@ -1358,6 +1415,7 @@ def load_pdf_documents(source: str) -> list[Document]:
                 if total > MAX_EXTRACTED_CHARACTERS:
                     raise DocumentExtractionRejected("Extracted document exceeds MAX_EXTRACTED_CHARACTERS", code="extraction_resource_limit")
                 extracted[index] = recognized
+        note_extraction(ocr_ended_at=datetime.now(UTC))
 
     documents: list[Document] = []
     for page_index, text in enumerate(extracted):
@@ -1508,6 +1566,7 @@ def load_pdf_documents_tolerant(source: str) -> TolerantExtraction:
         raise DocumentExtractionRejected("PDF could not be read safely", code="extraction_invalid_document") from error
     if not page_count or page_count > MAX_PDF_PAGES:
         raise DocumentExtractionRejected("PDF exceeds MAX_PDF_PAGES", code="extraction_resource_limit")
+    note_extraction(page_count=page_count)
     page_parse_errors = (
         PyPdfError, KeyError, IndexError, ValueError, TypeError, AttributeError, ZeroDivisionError,
         struct.error, zlib.error,
@@ -1572,6 +1631,7 @@ def load_pptx_documents_tolerant(source: str) -> TolerantExtraction:
         if not page_count:
             raise DocumentExtractionRejected("PPTX did not contain indexable text", code="extraction_invalid_document")
         raise DocumentExtractionRejected("PPTX exceeds MAX_PDF_PAGES", code="extraction_resource_limit")
+    note_extraction(page_count=page_count)
     documents: list[Document] = []
     skipped: dict[int, str] = {}
     characters = 0

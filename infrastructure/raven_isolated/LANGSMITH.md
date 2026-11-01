@@ -70,12 +70,20 @@ LANGSMITH_PROJECT=raven-rag
 
 ```text
 rag_answer_job            السؤال -> الإجابة (outcome، الـcitations، الـfeedback لو موجود)
+│                         + request_channel (raven / mobile)، وقت رسالة الطالب، وقت القبول،
+│                           message_to_accept_ms، message_to_complete_ms،
+│                           pre_generation_wait_ms (من أول قبول لبداية التوليد)، reschedule_count
 ├── queue_wait            من القبول لأول claim
+├── model_cold_start_wait الوقت اللي الـjob قضّاه متأجّل عشان الموديل بارد:
+│                         cold_start_wait_ms وcold_start_reschedules
 ├── retrieval             الـsearch query -> documents
 │   ├── embedding         وقت embedding السؤال
-│   ├── qdrant_search     وقت البحث في Qdrant
-│   ├── rerank            درجات الـreranker لكل مصدر
-│   └── neighbor_lookup
+│   ├── qdrant_search     كل candidate قبل الـrerank (لحد RAVEN_LIBRARY_RERANK_CANDIDATES، افتراضي 20):
+│   │                     النص، الصفحة، resource/version/point id، chunk_index، dense/sparse/RRF
+│   │                     + search_candidate_count (العدد الحقيقي كله)
+│   ├── rerank            كل candidate: درجة الـreranker، ترتيبه بعد الـrerank، kept/dropped
+│   │                     والسبب (keep_limit / threshold / duplicate / other)، ورقم S لو اتختار
+│   └── neighbor_lookup   لكل مصدر مختار: الـchunk indexes اللي اتدمجت فيه
 ├── query_rewrite         الـmodel run المساعد: السؤال -> الصياغة الجديدة
 ├── prompt_build          الـprompt النهائي (الرسائل كاملة)
 ├── generation            الـprompt -> الإجابة، finish_reason، التوكنات، الموديل، الـlatency
@@ -84,19 +92,32 @@ rag_answer_job            السؤال -> الإجابة (outcome، الـcitati
 
 كل document في `retrieval` فيه نص الـchunk الكامل بالظبط زي ما اتبعت للموديل (من
 `extraction_manifest`)، و`S1`/`S2`...، والـrank، و`cited`، والـdense/sparse/RRF/rerank
-scores، والصفحة، وعنوان المصدر، واسم الملف.
+scores، والصفحة، وعنوان المصدر، واسم الملف، و`resource_id`/`version_id` (الرابط للملف
+المرفوع)، و`point_id` و`chunk_index` (حتى في `identifiers_only`: الـchunk_index بييجي من
+الـcandidate اللي اتلقط في نفس الـprocess لو الـmanifest ما اتقراش).
 
 **تنبيه (M13 T18):** النص اللي في الـdocument هو نص الـchunk المحفوظ نفسه (الـseed) بس،
 من `extraction_manifest`. الموديل بيشوف الـchunk ده مدموج مع الـchunk اللي قبله واللي بعده
-تحت نفس الـlabel، وأرقام الـchunks المدموجة مش بتتسجّل، فالـtrace مش بيعيد بناء النص المدموج.
-عشان كده النص في الـtrace ممكن يبقى أقصر من اللي اتبعت فعلاً، والصفحات (`pages`) بتبقى مدى
-الـchunks المدموجة كلها. الـprompt الكامل اللي اتبعت فعلاً موجود في `prompt_build`.
+تحت نفس الـlabel. أرقام الـchunks المدموجة بقت بتظهر في `neighbor_lookup` (لو الـjob
+اتولّد واتسلّم في نفس الـprocess)، لكن الـtrace مش بيعيد بناء النص المدموج.
+الـprompt الكامل اللي اتبعت فعلاً موجود في `prompt_build`.
+
+**تنبيه (cold start):** الـ`model_cold_start_wait` بيتبني من الـrequeues اللي الـdispatcher
+شافها في نفس الـprocess. لو الـjob اتأجّل في dispatcher واتكمّل في dispatcher تاني (أو بعد
+restart)، الـspan ده بيغيب، لكن `pre_generation_wait_ms` و`reschedule_count` على الـroot
+محسوبين من الـDB (`accepted_at` و`generation_started_at` و`attempts`) فبيفضلوا ظاهرين.
 
 ### job فهرسة واحد = trace واحد
 
 ```text
 library_ingestion_job     اسم الملف، النوع، عدد الـchunks، النتيجة أو كود الفشل
+│                         + source_byte_size، source_page_count (للرفع كمان مش LMS بس)،
+│                           upload_channel (admin_upload / student_upload / lms_sync)،
+│                           course_ref / chapter_ref / lesson_ref، resource_title
+├── queue_wait            من available_at (أو created_at) في rag_library_jobs لحد الـclaim
+│                         + job_age_ms (من created_at للـclaim)
 ├── extraction            استخراج النص (الـchunking بيحصل جوّا نفس الخطوة)
+│   ├── ocr               لو الـOCR اشتغل: ocr_page_count والمدة
 │   └── chunking          كل chunk كـdocument: النص (أول 2000 حرف)، الطول، التوكنات، الصفحات
 ├── embeddings
 ├── qdrant_upsert
@@ -104,6 +125,14 @@ library_ingestion_job     اسم الملف، النوع، عدد الـchunks،
 ```
 
 أول 500 chunk بس بيظهروا كـdocuments، لكن `chunk_count` بيقول العدد الحقيقي كله.
+الـroot بيبدأ من بداية `queue_wait` لما يكون موجود.
+
+### `identifiers_only`
+
+كل الأرقام والـids والقيم المغلقة الجديدة بتطلع (الأزمنة، الأعداد، الدرجات،
+`request_channel`، `upload_channel`، kept/dropped والسبب). النصوص لأ: نص الـcandidates،
+و`course_ref`/`chapter_ref`/`lesson_ref` (ممكن تبقى اسم مستند LMS فيه عنوان)،
+و`resource_title`، بتطلع في `full` بس.
 
 ## ضمانات
 
@@ -115,7 +144,10 @@ library_ingestion_job     اسم الملف، النوع، عدد الـchunks،
   خطأ.
 - **الأزمنة لكل stage** (embedding/qdrant/rerank/delivery) بتتلقط من نفس الـprocess. لو
   الـjob اتولّد في process واتسلّم في process تاني (restart مثلًا)، الأزمنة دي بتغيب من
-  الـtrace، وده مقبول ومش بيخترع قيم.
+  الـtrace، وده مقبول ومش بيخترع قيم. نفس الكلام للـcandidates، والـcold-start requeues،
+  ووقت رسالة الطالب.
+- **مش بيغيّر الترتيب:** الـcandidates قبل وبعد الـrerank projection للقراءة بس من قيم
+  الـretrieval اتحسبت خلاص؛ لو بناؤها فشل بتبقى `None` والـretrieval بيكمّل زي ما هو.
 
 ## الإيقاف
 
@@ -130,3 +162,5 @@ library_ingestion_job     اسم الملف، النوع، عدد الـchunks،
 - `scr/integrations/raven_job_trace_loader.py`: قراءة الـjob من الـDB (composition root).
 - `scr/integrations/raven_job_dispatcher.py`: توصيل الـloader والـexporter للـdispatcher.
 - `scr/stores/library/worker.py`: trace الفهرسة.
+- `scr/stores/library/retrieval_context.py` (`retrieval_trace_facts`): الـcandidates قبل وبعد الـrerank.
+- `scr/stores/documents/extraction.py` (`observe_extraction`): حجم الملف وعدد الصفحات والـOCR.

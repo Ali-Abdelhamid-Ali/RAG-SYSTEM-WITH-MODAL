@@ -298,6 +298,104 @@ class EvidenceFact:
     text_origin: str | None = None
     source_title: str | None = field(default=None, repr=False)
     source_name: str | None = field(default=None, repr=False)
+    #: ``retrieval_results.chunk_id``: the Qdrant point the row cites.  It
+    #: links the row to its search/rerank candidate and, when the manifest
+    #: text was not read, supplies its ``chunk_index``.
+    point_id: UUID | None = None
+
+
+@dataclass(frozen=True)
+class SearchCandidateFact:
+    """One hit the library search returned, before rerank (in process).
+
+    ``rank`` is its 1-based position in the search result.  Scores are the
+    raw values the search returned: dense cosine, sparse score and RRF.
+    """
+
+    rank: int
+    point_id: UUID | None = None
+    resource_id: UUID | None = None
+    version_id: UUID | None = None
+    chunk_index: int | None = None
+    page: int | None = None
+    pages: tuple[int, ...] | None = None
+    vector_score: float | None = None
+    sparse_score: float | None = None
+    fused_rank_score: float | None = None
+    chunk_text: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class RerankCandidateFact:
+    """What the reranker and source selection did with one candidate.
+
+    ``decision`` is ``kept`` when the candidate became a prompt source
+    (``selected_rank`` is its ``S`` number) and ``dropped`` otherwise, with
+    ``drop_reason`` one of ``keep_limit`` (below the rerank keep count),
+    ``threshold`` (a relevance/score floor), ``duplicate`` (the same chunk
+    ranked higher) or ``other`` (the source count or context budget).
+    """
+
+    rank: int
+    decision: str
+    rerank_rank: int | None = None
+    point_id: UUID | None = None
+    resource_id: UUID | None = None
+    version_id: UUID | None = None
+    chunk_index: int | None = None
+    page: int | None = None
+    reranker_score: float | None = None
+    reranker_relevance: float | None = None
+    drop_reason: str | None = None
+    selected_rank: int | None = None
+
+
+@dataclass(frozen=True)
+class NeighborMergeFact:
+    """The chunks merged into one selected source (M13 T18 small-to-big)."""
+
+    selected_rank: int
+    seed_chunk_index: int
+    chunk_indexes: tuple[int, ...]
+    point_id: UUID | None = None
+    resource_id: UUID | None = None
+    version_id: UUID | None = None
+
+    @property
+    def merged_chunk_indexes(self) -> tuple[int, ...]:
+        return tuple(index for index in self.chunk_indexes if index != self.seed_chunk_index)
+
+
+@dataclass(frozen=True)
+class RetrievalTraceFacts:
+    """One retrieval's candidates before and after rerank (tracing coverage).
+
+    Built by the retrieval service from values it already holds, never by a
+    second search; it changes no ranking.  ``search_candidate_count`` is the
+    full number of hits, ``search`` at most the rerank window.
+    """
+
+    search_candidate_count: int
+    search: tuple[SearchCandidateFact, ...] = ()
+    rerank: tuple[RerankCandidateFact, ...] = ()
+    neighbors: tuple[NeighborMergeFact, ...] = ()
+
+    def without_text(self) -> "RetrievalTraceFacts":
+        return replace(self, search=tuple(replace(item, chunk_text=None) for item in self.search))
+
+
+@dataclass(frozen=True)
+class RequeueFact:
+    """One pre-dispatch requeue of an answer job, observed in process.
+
+    ``failure_kind`` is the durable kind the requeue wrote (for example
+    ``model_cold_start``); ``available_at`` is when the job became claimable
+    again.
+    """
+
+    failure_kind: str
+    requeued_at: datetime
+    available_at: datetime
 
 
 @dataclass(frozen=True)
@@ -351,6 +449,14 @@ class JobTraceRecord:
     rewritten_query: str | None = field(default=None, repr=False)
     stage_timings: tuple[StageTimingFact, ...] = ()
     verification_expectation: Mapping[str, object] | None = field(default=None, repr=False)
+    # Tracing coverage (2026-11-01).  ``request_channel`` is derived from the
+    # stored channel id; ``message_created_at`` is the student's message time
+    # the dispatcher proved from its source (Raven creation or mobile ask
+    # time); the retrieval candidates and the requeues are captured in process.
+    request_channel: str | None = None
+    message_created_at: datetime | None = None
+    retrieval_candidates: RetrievalTraceFacts | None = field(default=None, repr=False)
+    requeues: tuple[RequeueFact, ...] = ()
 
 
 def _span_id(job_id: UUID, *parts: object) -> str:
@@ -415,6 +521,7 @@ def build_job_trace(record: JobTraceRecord) -> RawTrace:
                 "verification_expectation": record.verification_expectation,
                 "search_query": record.search_query,
                 "rewritten_query": record.rewritten_query,
+                **_request_entry_attributes(record),
             },
         )
     ]
@@ -429,21 +536,34 @@ def build_job_trace(record: JobTraceRecord) -> RawTrace:
                 attributes={"job_id": record.job_id},
             )
         )
+    cold_wait = _cold_start_wait_span(record, parent=root_id)
+    if cold_wait is not None:
+        spans.append(cold_wait)
     stages = _last_stage_by_name(record.stage_timings)
     retrieval_span: str | None = None
     retrieval = stages.get("retrieval")
+    candidates = _candidate_attributes(record.retrieval_candidates)
     if retrieval is not None:
         retrieval_span = _span_id(record.job_id, "retrieval")
+        unplaced = {
+            key: value for key, value in candidates.items()
+            if _CANDIDATE_STAGE[key] not in stages
+        }
         spans.append(_stage_span(record.job_id, retrieval, parent=root_id, span_id=retrieval_span, extra={
             "search_query": record.search_query,
             "query_rewrite_status": record.query_rewrite_status,
+            # A candidate list whose own stage was not observed stays on the
+            # retrieval span rather than inventing a stage node for it.
+            **unplaced,
         }))
     for name in ("embedding", "qdrant_search", "rerank", "neighbor_lookup"):
         stage = stages.get(name)
         if stage is not None:
             spans.append(_stage_span(
                 record.job_id, stage, parent=retrieval_span or root_id, span_id=_span_id(record.job_id, name),
+                extra={key: value for key, value in candidates.items() if _CANDIDATE_STAGE[key] == name},
             ))
+    chunk_by_point = _chunk_index_by_point(record.retrieval_candidates)
     run_spans: dict[UUID, str] = {}
     for run in sorted(record.model_runs, key=lambda item: (item.started_at is None, item.started_at or datetime.min, str(item.run_id))):
         run_span = _span_id(record.job_id, "model_run", run.run_id)
@@ -527,7 +647,11 @@ def build_job_trace(record: JobTraceRecord) -> RawTrace:
                     "reranker_score": evidence.reranker_score,
                     "score_basis": evidence.score_basis,
                     "cited": evidence.cited,
-                    "chunk_index": evidence.chunk_index,
+                    "chunk_index": (
+                        evidence.chunk_index if evidence.chunk_index is not None
+                        else chunk_by_point.get(evidence.point_id)
+                    ),
+                    "point_id": evidence.point_id,
                     "pages": evidence.pages,
                     "text_origin": evidence.text_origin,
                     "chunk_text": evidence.chunk_text,
@@ -552,6 +676,127 @@ def build_job_trace(record: JobTraceRecord) -> RawTrace:
             )
         )
     return RawTrace(trace_id=_trace_id(record), spans=tuple(spans))
+
+
+#: ``raven_job_service.COLD_MODEL_FAILURE_KIND``, read by value: platform
+#: may not import ``answering`` (pinned equal by the mirror test).
+COLD_START_FAILURE_KIND = "model_cold_start"
+#: Which stage span carries each candidate attribute.
+_CANDIDATE_STAGE: Mapping[str, str] = {
+    "search_candidate_count": "qdrant_search",
+    "search_candidates": "qdrant_search",
+    "rerank_candidates": "rerank",
+    "neighbor_merges": "neighbor_lookup",
+}
+
+
+def _milliseconds(start: datetime | None, end: datetime | None) -> int | None:
+    """``end - start`` in whole milliseconds, or ``None`` (missing, mixed zones, negative)."""
+
+    if not isinstance(start, datetime) or not isinstance(end, datetime):
+        return None
+    try:
+        value = int((end - start).total_seconds() * 1000)
+    except TypeError:
+        return None
+    return value if value >= 0 else None
+
+
+def _request_entry_attributes(record: JobTraceRecord) -> dict[str, object]:
+    """Where and when the student asked, and the wait before generation.
+
+    ``pre_generation_wait_ms`` runs from the first acceptance to the start of
+    generation, both durable, so a cold start that requeued the job is inside
+    it whichever process claimed it last.
+    """
+
+    attempts = record.attempts if isinstance(record.attempts, int) and not isinstance(record.attempts, bool) else None
+    return {
+        "request_channel": record.request_channel,
+        "message_created_at": record.message_created_at,
+        "job_accepted_at": record.accepted_at,
+        "message_to_accept_ms": _milliseconds(record.message_created_at, record.accepted_at),
+        "message_to_complete_ms": _milliseconds(record.message_created_at, record.completed_at),
+        "pre_generation_wait_ms": _milliseconds(record.accepted_at, record.generation_started_at),
+        "reschedule_count": attempts - 1 if attempts is not None and attempts >= 1 else None,
+    }
+
+
+def _cold_start_wait_span(record: JobTraceRecord, *, parent: str) -> RawSpan | None:
+    """The time an answer spent requeued for a cold model, or ``None``.
+
+    It starts at the first ``model_cold_start`` requeue and ends when
+    generation started (durable) or, without it, when the last such requeue
+    made the job claimable again.  The requeues are observed in process.
+    """
+
+    cold = sorted(
+        (item for item in record.requeues if isinstance(item, RequeueFact) and item.failure_kind == COLD_START_FAILURE_KIND),
+        key=lambda item: item.requeued_at,
+    )
+    if not cold:
+        return None
+    start = cold[0].requeued_at
+    end = cold[-1].available_at
+    generation = record.generation_started_at
+    if isinstance(generation, datetime) and _not_after(cold[-1].requeued_at, generation):
+        end = generation
+    waited = _milliseconds(start, end)
+    return RawSpan(
+        name="model_cold_start_wait",
+        span_id=_span_id(record.job_id, "model_cold_start_wait"),
+        parent_span_id=parent,
+        start=start,
+        end=end if waited is not None else start,
+        attributes={
+            "job_id": record.job_id,
+            "duration_ms": waited,
+            "cold_start_wait_ms": waited,
+            "cold_start_reschedules": len(cold),
+        },
+    )
+
+
+def _candidate_attributes(facts: RetrievalTraceFacts | None) -> dict[str, object]:
+    """Flat records for the redactor's ``records:`` kinds; empty when not captured."""
+
+    if not isinstance(facts, RetrievalTraceFacts):
+        return {}
+    result: dict[str, object] = {"search_candidate_count": facts.search_candidate_count}
+    if facts.search:
+        result["search_candidates"] = tuple({
+            "rank": item.rank, "point_id": item.point_id, "resource_id": item.resource_id,
+            "version_id": item.version_id, "chunk_index": item.chunk_index, "page": item.page,
+            "pages": item.pages, "vector_score": item.vector_score, "sparse_score": item.sparse_score,
+            "fused_rank_score": item.fused_rank_score, "chunk_text": item.chunk_text,
+        } for item in facts.search)
+    if facts.rerank:
+        result["rerank_candidates"] = tuple({
+            "rank": item.rank, "rerank_rank": item.rerank_rank, "point_id": item.point_id,
+            "resource_id": item.resource_id, "version_id": item.version_id, "chunk_index": item.chunk_index,
+            "page": item.page, "reranker_score": item.reranker_score, "reranker_relevance": item.reranker_relevance,
+            "decision": item.decision, "drop_reason": item.drop_reason, "selected_rank": item.selected_rank,
+        } for item in facts.rerank)
+    if facts.neighbors:
+        result["neighbor_merges"] = tuple({
+            "selected_rank": item.selected_rank, "point_id": item.point_id, "resource_id": item.resource_id,
+            "version_id": item.version_id, "seed_chunk_index": item.seed_chunk_index,
+            "chunk_indexes": item.chunk_indexes, "merged_chunk_indexes": item.merged_chunk_indexes,
+        } for item in facts.neighbors)
+    return result
+
+
+def _chunk_index_by_point(facts: RetrievalTraceFacts | None) -> dict[UUID, int]:
+    if not isinstance(facts, RetrievalTraceFacts):
+        return {}
+    found: dict[UUID, int] = {}
+    for item in (*facts.search, *facts.rerank):
+        if item.point_id is not None and isinstance(item.chunk_index, int):
+            found.setdefault(item.point_id, item.chunk_index)
+    for merge in facts.neighbors:
+        if merge.point_id is not None:
+            found.setdefault(merge.point_id, merge.seed_chunk_index)
+    return found
 
 
 def _not_after(first: datetime, second: datetime) -> bool:
@@ -626,6 +871,9 @@ class _JobFacts:
     rewritten_query: str | None = field(default=None, repr=False)
     model_runs: list[ModelRunFact] = field(default_factory=list, repr=False)
     verification: VerificationLifecycle = field(default_factory=VerificationLifecycle, repr=False)
+    retrieval_candidates: RetrievalTraceFacts | None = field(default=None, repr=False)
+    requeues: list[RequeueFact] = field(default_factory=list)
+    message_created_at: datetime | None = None
 
     def apply(self, record: JobTraceRecord) -> JobTraceRecord:
         merged: dict[str, StageTimingFact] = {}
@@ -653,6 +901,13 @@ class _JobFacts:
             stage_timings=tuple(ordered) or record.stage_timings,
             search_query=self.search_query if self.search_query is not None else record.search_query,
             rewritten_query=self.rewritten_query if self.rewritten_query is not None else record.rewritten_query,
+            retrieval_candidates=(
+                self.retrieval_candidates if self.retrieval_candidates is not None else record.retrieval_candidates
+            ),
+            requeues=tuple(self.requeues) or record.requeues,
+            message_created_at=(
+                self.message_created_at if self.message_created_at is not None else record.message_created_at
+            ),
         )
 
 
@@ -740,6 +995,54 @@ class JobTraceFactBuffer:
                 facts = self._facts_for(parsed)
                 facts.search_query = text
                 facts.rewritten_query = text if query_rewrite_status == "rewrite_used" else None
+        except Exception:
+            return
+
+    def record_retrieval_candidates(self, job_id: UUID | str, facts: object, *, keep_text: bool = True) -> None:
+        """Remember one retrieval's candidates (the last retrieval wins).  Never raises."""
+
+        try:
+            parsed = _job_uuid(job_id)
+            if parsed is None or not isinstance(facts, RetrievalTraceFacts):
+                return
+            kept = facts if keep_text else facts.without_text()
+            with self._lock:
+                self._facts_for(parsed).retrieval_candidates = kept
+        except Exception:
+            return
+
+    def record_requeue(self, job_id: UUID | str | None, *, failure_kind: object, delay_seconds: object) -> None:
+        """Remember one pre-dispatch requeue of a job and when it is due.  Never raises."""
+
+        try:
+            parsed = _job_uuid(job_id)
+            if parsed is None or not isinstance(failure_kind, str):
+                return
+            if isinstance(delay_seconds, bool) or not isinstance(delay_seconds, (int, float)) or not 0 <= delay_seconds < 86_400:
+                return
+            now = self._clock()
+            fact = RequeueFact(
+                failure_kind=failure_kind, requeued_at=now, available_at=now + timedelta(seconds=float(delay_seconds)),
+            )
+            with self._lock:
+                facts = self._facts_for(parsed)
+                if len(facts.requeues) < self._max_stages:
+                    facts.requeues.append(fact)
+        except Exception:
+            return
+
+    def record_request_entry(self, job_id: UUID | str | None, *, message_created_at: object) -> None:
+        """Remember when the student's message was created.  Never raises."""
+
+        try:
+            parsed = _job_uuid(job_id)
+            if (
+                parsed is None or not isinstance(message_created_at, datetime)
+                or message_created_at.tzinfo is None or message_created_at.utcoffset() is None
+            ):
+                return
+            with self._lock:
+                self._facts_for(parsed).message_created_at = message_created_at.astimezone(UTC)
         except Exception:
             return
 
@@ -849,6 +1152,15 @@ class NullJobTraceSink:
     def record_model_run(self, job_id: UUID | str | None, fact: object) -> None:
         return None
 
+    def record_retrieval_candidates(self, job_id: UUID | str, facts: object) -> None:
+        return None
+
+    def record_requeue(self, job_id: UUID | str | None, *, failure_kind: object, delay_seconds: object) -> None:
+        return None
+
+    def record_request_entry(self, job_id: UUID | str | None, *, message_created_at: object) -> None:
+        return None
+
 
 NULL_JOB_TRACE_SINK = NullJobTraceSink()
 
@@ -921,6 +1233,21 @@ class BoundedJobTraceSink:
         """Remember one model call of a job (M8.2).  Never raises or blocks."""
 
         self.facts.record_model_run(job_id, fact)
+
+    def record_retrieval_candidates(self, job_id: UUID | str, facts: object) -> None:
+        """Remember one retrieval's candidates.  Text is kept only in ``full`` mode."""
+
+        self.facts.record_retrieval_candidates(job_id, facts, keep_text=self.captures_full_text)
+
+    def record_requeue(self, job_id: UUID | str | None, *, failure_kind: object, delay_seconds: object) -> None:
+        """Remember one pre-dispatch requeue (cold-model waits).  Never raises or blocks."""
+
+        self.facts.record_requeue(job_id, failure_kind=failure_kind, delay_seconds=delay_seconds)
+
+    def record_request_entry(self, job_id: UUID | str | None, *, message_created_at: object) -> None:
+        """Remember when the student's message was created.  Never raises or blocks."""
+
+        self.facts.record_request_entry(job_id, message_created_at=message_created_at)
 
     @property
     def captures_full_text(self) -> bool:
@@ -1126,6 +1453,33 @@ class IngestionTraceRecord:
     #: ``(0-based page, reason)``; never text.  Empty for an upload.
     skipped_pages: tuple[tuple[int, str], ...] = ()
     source_page_count: int | None = None
+    # Tracing coverage (2026-11-01).  Placement and title are text (``full``
+    # mode only); ``upload_channel`` is ``admin_upload``, ``student_upload`` or
+    # ``lms_sync``.  ``job_created_at``/``job_available_at`` are the durable
+    # ``rag_library_jobs`` times and ``claimed_at`` the worker's claim, so
+    # ``queue_wait`` is the time the attempt waited to be picked up.  The OCR
+    # facts are observed in the extraction itself (``ExtractionObservation``).
+    course_ref: str | None = field(default=None, repr=False)
+    chapter_ref: str | None = field(default=None, repr=False)
+    lesson_ref: str | None = field(default=None, repr=False)
+    resource_title: str | None = field(default=None, repr=False)
+    upload_channel: str | None = None
+    source_byte_size: int | None = None
+    job_created_at: datetime | None = None
+    job_available_at: datetime | None = None
+    claimed_at: datetime | None = None
+    ocr_page_count: int | None = None
+    ocr_started_at: datetime | None = None
+    ocr_ended_at: datetime | None = None
+
+
+def _ingestion_queue_start(record: "IngestionTraceRecord") -> datetime | None:
+    """When this attempt became claimable: ``available_at``, else ``created_at``."""
+
+    for value in (record.job_available_at, record.job_created_at):
+        if isinstance(value, datetime) and value.tzinfo is not None:
+            return value
+    return None
 
 
 def _skipped_page_attributes(record: "IngestionTraceRecord") -> dict[str, object]:
@@ -1159,12 +1513,21 @@ def build_ingestion_trace(record: IngestionTraceRecord) -> RawTrace:
     linked = trace_id_from_traceparent(record.traceparent)
     trace_id = linked or hashlib.sha256(f"m81-ingestion-trace-v1\x1f{record.job_id}".encode("utf-8")).hexdigest()[:32]
     chunk_total = record.chunk_count if record.chunk_count is not None else len(record.chunks)
+    queue_start = _ingestion_queue_start(record)
+    queue_end = record.claimed_at if isinstance(record.claimed_at, datetime) else record.started_at
+    queued = _milliseconds(queue_start, queue_end)
+    root_start = record.started_at
+    if queued is not None and queue_start is not None and (
+        root_start is None or _not_after(queue_start, root_start)
+    ):
+        # The root covers the wait too, so ``queue_wait`` sits inside it.
+        root_start = queue_start
     spans: list[RawSpan] = [
         RawSpan(
             name="ingestion_job",
             span_id=root_id,
             parent_span_id=None,
-            start=record.started_at,
+            start=root_start,
             end=record.completed_at,
             attributes={
                 "job_id": record.job_id,
@@ -1182,10 +1545,29 @@ def build_ingestion_trace(record: IngestionTraceRecord) -> RawTrace:
                 "attempts": record.attempts,
                 "chunk_count": chunk_total,
                 "extracted_characters": record.extracted_characters,
+                "upload_channel": record.upload_channel,
+                "source_byte_size": record.source_byte_size,
+                "course_ref": record.course_ref,
+                "chapter_ref": record.chapter_ref,
+                "lesson_ref": record.lesson_ref,
+                "resource_title": record.resource_title,
                 **_skipped_page_attributes(record),
             },
         )
     ]
+    if queued is not None:
+        spans.append(RawSpan(
+            name="queue_wait",
+            span_id=_span_id(record.job_id, "ingestion", attempt, "queue_wait"),
+            parent_span_id=root_id,
+            start=queue_start,
+            end=queue_end,
+            attributes={
+                "job_id": record.job_id,
+                "duration_ms": queued,
+                "job_age_ms": _milliseconds(record.job_created_at, queue_end),
+            },
+        ))
     stages = _last_stage_by_name(record.stages)
     extraction = stages.get("extraction")
     extraction_span = None
@@ -1194,6 +1576,16 @@ def build_ingestion_trace(record: IngestionTraceRecord) -> RawTrace:
         spans.append(_stage_span(record.job_id, extraction, parent=root_id, span_id=extraction_span, extra={
             "extracted_characters": record.extracted_characters,
         }))
+    ocr_duration = _milliseconds(record.ocr_started_at, record.ocr_ended_at)
+    if ocr_duration is not None and isinstance(record.ocr_page_count, int):
+        spans.append(RawSpan(
+            name="ocr",
+            span_id=_span_id(record.job_id, "ingestion", attempt, "ocr"),
+            parent_span_id=extraction_span or root_id,
+            start=record.ocr_started_at,
+            end=record.ocr_ended_at,
+            attributes={"job_id": record.job_id, "ocr_page_count": record.ocr_page_count, "duration_ms": ocr_duration},
+        ))
     if record.chunks:
         chunking_span = _span_id(record.job_id, "ingestion", attempt, "chunking")
         spans.append(RawSpan(
@@ -1452,6 +1844,7 @@ def ingestion_trace_sink_from_environment(
 __all__ = [
     "BoundedIngestionTraceSink",
     "BoundedJobTraceSink",
+    "COLD_START_FAILURE_KIND",
     "EvidenceFact",
     "FeedbackFact",
     "INGESTION_CHUNK_TEXT_LIMIT",
@@ -1464,11 +1857,16 @@ __all__ = [
     "LmsSyncTraceRecord",
     "MAX_INGESTION_CHUNK_SPANS",
     "ModelRunFact",
+    "NeighborMergeFact",
     "NULL_INGESTION_TRACE_SINK",
     "NULL_JOB_TRACE_SINK",
     "NullIngestionTraceSink",
     "NullJobTraceSink",
     "NullTraceExporter",
+    "RequeueFact",
+    "RerankCandidateFact",
+    "RetrievalTraceFacts",
+    "SearchCandidateFact",
     "StageTimingFact",
     "SyncTraceExporter",
     "TraceExporter",

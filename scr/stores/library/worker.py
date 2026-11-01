@@ -16,6 +16,7 @@ them exactly like an upload.  A worker without the service never claims an
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import os
@@ -42,7 +43,12 @@ from scr.shared.env_flags import (
 )
 from scr.DB.database import create_session_factory
 from scr.observability import SafeStageTimer, configure_observability_identity, start_observability_span
-from scr.stores.documents.extraction import DocumentExtractionRejected, DocumentExtractionUnavailable
+from scr.stores.documents.extraction import (
+    DocumentExtractionRejected,
+    DocumentExtractionUnavailable,
+    ExtractionObservation,
+    observe_extraction,
+)
 from scr.stores.embeddings.gateway_admission import GatewayRefusedBeforeDispatch, batch_priority_headers
 from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import (
     BGEProviderResponseError,
@@ -365,6 +371,12 @@ class _IngestionTrace:
         self._extracted_characters: int | None = None
         self._skipped_pages: tuple[tuple[int, str], ...] = ()
         self._source_page_count: int | None = None
+        self._observation: ExtractionObservation | None = None
+
+    def observed(self, observation: ExtractionObservation) -> None:
+        """What the extraction itself noted: byte size, page count, OCR."""
+
+        self._observation = observation
 
     def stage(self, name: str, started: datetime, ended: datetime, outcome: str = "success") -> None:
         self._stages.append(StageTimingFact(stage=name, started_at=started, ended_at=ended, outcome=outcome))
@@ -404,6 +416,7 @@ class _IngestionTrace:
 
     def record(self, *, outcome: str, failure_code: str | None) -> IngestionTraceRecord:
         context = self._context
+        observed = self._observation or ExtractionObservation()
         return IngestionTraceRecord(
             job_id=self._job.id,
             kind=self._job.kind,
@@ -426,8 +439,35 @@ class _IngestionTrace:
             chunks=self._chunks,
             stages=tuple(self._stages),
             skipped_pages=self._skipped_pages,
-            source_page_count=self._source_page_count,
+            # The LMS manifest's count wins; an upload's comes from its loader.
+            source_page_count=(
+                self._source_page_count if self._source_page_count is not None else _count(observed.page_count)
+            ),
+            course_ref=context.course_ref,
+            chapter_ref=context.chapter_ref,
+            lesson_ref=context.lesson_ref,
+            resource_title=context.trace_title or context.resource_title,
+            upload_channel=_upload_channel(context),
+            source_byte_size=_count(observed.source_byte_size),
+            job_created_at=self._job.created_at,
+            job_available_at=self._job.available_at,
+            claimed_at=self._job.claimed_at,
+            ocr_page_count=_count(observed.ocr_page_count),
+            ocr_started_at=observed.ocr_started_at,
+            ocr_ended_at=observed.ocr_ended_at,
         )
+
+
+def _count(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _upload_channel(context: ClaimedIndexContext) -> str:
+    """Who put this version in: the LMS sync, a student, or an admin."""
+
+    if context.extraction_policy == "lms_tolerant":
+        return "lms_sync"
+    return "student_upload" if context.scope == "private" else "admin_upload"
 
 
 class LibraryWorker:
@@ -653,8 +693,14 @@ class LibraryWorker:
             # the background heartbeat keeps it current thereafter.
             lease.renew_now()
             extraction_started = datetime.now(UTC)
+            # Tracing coverage: the loaders note byte size, page count and OCR
+            # into an observation only while a trace is being collected.
+            observing = observe_extraction() if self._active_trace is not None else nullcontext(None)
             with SafeStageTimer.begin("preparing", trace_id=trace_id, job_id=str(context.job_id), provider="qdrant"):
-                draft, chunks = self._pipeline.prepare(context)
+                with observing as observation:
+                    if observation is not None and self._active_trace is not None:
+                        self._active_trace.observed(observation)
+                    draft, chunks = self._pipeline.prepare(context)
             self._trace_stage("extraction", extraction_started)
             if self._active_trace is not None:
                 try:

@@ -1091,6 +1091,30 @@ class NativeRavenJobGenerationHandler:
                 )
         except Exception:
             pass
+        # Tracing coverage (2026-11-01): the search candidates before and
+        # after rerank, a read-only projection the retrieval already built.
+        try:
+            candidates = getattr(getattr(library_context, "decision", None), "trace_facts", None)
+            recorder = getattr(self._trace_sink, "record_retrieval_candidates", None)
+            if candidates is not None and callable(recorder):
+                recorder(job.id, candidates)
+        except Exception:
+            pass
+
+    def _record_trace_request_entry(self, job: Any, source: Any) -> None:
+        """Hand the student's message creation time to the trace sink.
+
+        The time comes from the source this handler just proved (Raven's
+        message ``creation``, or the mobile ask time); nothing is read for it.
+        One in-memory store; a failure is swallowed.
+        """
+
+        try:
+            recorder = getattr(self._trace_sink, "record_request_entry", None)
+            if callable(recorder):
+                recorder(job.id, message_created_at=getattr(source, "message_created_at", None))
+        except Exception:
+            pass
 
     def attach_preview_dispatcher(self, dispatcher: "RavenJobDispatcher") -> None:
         """Attach bounded preview publication to an explicitly native worker.
@@ -1208,6 +1232,7 @@ class NativeRavenJobGenerationHandler:
                 expected_digest=job.question_digest,
                 expected_source_revision=getattr(job, "source_revision", 0),
             )
+            self._record_trace_request_entry(job, source)
             # M13 T15: a course command, or a question whose chosen courses
             # changed, is answered here with a fixed reply -- before memory,
             # retrieval or any model call -- once the source is re-proven.
@@ -4197,6 +4222,13 @@ def _submit_trace_after_transition(sink: Any, method: str, kwargs: Mapping[str, 
         job_id = kwargs.get("job_id")
         if method in _TRACE_TERMINAL_WHEN_EXHAUSTED and result is PreDispatchRescheduleResult.REQUEUED:
             _trace_verification_event(sink, job_id, "requeue", lease_fence=kwargs.get("lease_fence"))
+            # Tracing coverage (2026-11-01): each requeue and its delay, so a
+            # cold-model wait shows as ``model_cold_start_wait``.
+            record_requeue = getattr(sink, "record_requeue", None)
+            if callable(record_requeue):
+                record_requeue(
+                    job_id, failure_kind=kwargs.get("failure_kind"), delay_seconds=kwargs.get("delay_seconds"),
+                )
         if terminal and job_id is not None:
             sink.submit_job_completed(job_id)
     except Exception:

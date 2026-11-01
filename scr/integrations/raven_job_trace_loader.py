@@ -29,6 +29,11 @@ What it reads
   its ``pages`` (the stored merged range) can be wider than its text;
 * ``message_feedback`` for the delivered reply, when the student rated it.
 
+Tracing coverage (2026-11-01): the request channel is derived from the
+stored ``channel_id`` (``mobile:`` ids are the mobile app), and each evidence
+row carries its point id (``chunk_id``) so the trace can link it to its
+search/rerank candidate captured in process.
+
 What it no longer reads (M8.2, 2026-10-12)
 ------------------------------------------
 ``model_runs`` was dropped by the owner's decision ("نشيل جداول التسجيل البحت
@@ -53,6 +58,7 @@ from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.rag_library import RagLibraryResource, RagLibraryVersion
 from scr.DB.models.retrieval_result import RetrievalResult
 from scr.DB.schemas.native_library import NativeAnswerDecision
+from scr.shared.mobile_channel import is_mobile_channel
 from scr.stores.library.pipeline import deterministic_point_id
 from scr.trace_export import EvidenceFact, FeedbackFact, JobTraceRecord
 
@@ -122,6 +128,9 @@ class SqlAlchemyJobTraceLoader:
                 answer_text=job.answer_content if self._include_text else None,
                 evidence=tuple(_evidence_fact(row, texts, titles) for row in rows),
                 feedback=feedback,
+                # Tracing coverage (2026-11-01): the channel is in the stored
+                # channel id (every mobile id starts ``mobile:``).
+                request_channel="mobile" if is_mobile_channel(job.channel_id) else "raven",
             )
 
     # -- library text -------------------------------------------------------
@@ -253,7 +262,17 @@ def _evidence_fact(
         text_origin="extraction_manifest" if located is not None else "unavailable",
         source_title=title,
         source_name=source_name,
+        point_id=_point_uuid(row.chunk_id),
     )
+
+
+def _point_uuid(value: object) -> UUID | None:
+    """``retrieval_results.chunk_id`` is the Qdrant point id as text."""
+
+    try:
+        return UUID(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
 
 
 __all__ = ["SqlAlchemyJobTraceLoader"]

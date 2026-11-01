@@ -212,6 +212,16 @@ LMS_SYNC_FAILURE_CODES = (
     "lms_index_retry_exhausted",
 )
 _TEXT_ORIGINS = frozenset({"extraction_manifest", "unavailable"})
+# Tracing coverage (2026-11-01).  Where a question came from
+# (``scr.shared.mobile_channel.is_mobile_channel``), who put a library file
+# in (admin upload, a student's private upload, the LMS sync), and what the
+# reranker did with each candidate.
+_REQUEST_CHANNELS = frozenset({"raven", "mobile"})
+_UPLOAD_CHANNELS = frozenset({"admin_upload", "student_upload", "lms_sync"})
+_RERANK_DECISIONS = frozenset({"kept", "dropped"})
+_RERANK_DROP_REASONS = frozenset({"keep_limit", "threshold", "duplicate", "other"})
+#: At most this many records in one structured list attribute.
+MAX_TRACE_RECORDS = 50
 _TRACE_FAILURE_KINDS = frozenset({
     # The logging policy's ``failure_kind`` set ...
     "cancelled", "gateway_admission", "incomplete_provider_output", "invalid_provider_response", "source_denied",
@@ -239,6 +249,9 @@ SPAN_NAMES: frozenset[str] = frozenset({
     "ingestion_job", "extraction", "chunking", "chunk", "embeddings", "qdrant_upsert", "publish",
     # LMS sync job (M13 T12): one span, counts only
     "lms_sync_job",
+    # Tracing coverage (2026-11-01): the cold-model wait of an answer, and an
+    # ingestion's queue wait and OCR pass.
+    "model_cold_start_wait", "ocr",
 })
 #: The only names a trace root may carry.
 ROOT_SPAN_NAMES: frozenset[str] = frozenset({"job", "ingestion_job", "lms_sync_job"})
@@ -359,6 +372,33 @@ IDENTIFIER_FIELDS: Mapping[str, _FieldKind] = MappingProxyType({
     "lms_withdrawn": "int",
     "lms_failed": "int",
     **{f"lms_failure_{code}": "int" for code in LMS_SYNC_FAILURE_CODES},
+    # -- tracing coverage (2026-11-01) --
+    # Answer root: where the question came from and when, so end-to-end
+    # latency from the student's action is visible; the wait before
+    # generation measured from the first acceptance.
+    "request_channel": "enum:request_channel",
+    "message_created_at": "timestamp",
+    "job_accepted_at": "timestamp",
+    "message_to_accept_ms": "int",
+    "message_to_complete_ms": "int",
+    "pre_generation_wait_ms": "int",
+    "reschedule_count": "int",
+    # ``model_cold_start_wait``.
+    "cold_start_wait_ms": "int",
+    "cold_start_reschedules": "int",
+    # Retrieval: the evidence row's Qdrant point, every search candidate,
+    # every rerank decision and every neighbour merge.  A record's text
+    # sub-field leaves only in ``full`` mode (``_RECORD_SCHEMAS``).
+    "point_id": "uuid",
+    "search_candidate_count": "int",
+    "search_candidates": "records:search_candidate",
+    "rerank_candidates": "records:rerank_candidate",
+    "neighbor_merges": "records:neighbor_merge",
+    # Ingestion root, queue wait and OCR.
+    "upload_channel": "enum:upload_channel",
+    "source_byte_size": "int",
+    "job_age_ms": "int",
+    "ocr_page_count": "int",
     **{key: "pseudonym" for key in _PSEUDONYM_OUTPUT},
 })
 
@@ -377,6 +417,13 @@ FULL_TEXT_FIELDS: Mapping[str, _FieldKind] = MappingProxyType({
     "source_title": "text",
     "source_name": "text",
     "source_media_type": "text",
+    # Tracing coverage (2026-11-01): an ingestion's placement and title.  A
+    # course/chapter/lesson ref can be an LMS document name, which is often a
+    # title, so it is text, not an identifier.
+    "course_ref": "text",
+    "chapter_ref": "text",
+    "lesson_ref": "text",
+    "resource_title": "text",
 })
 
 _ENUMS: Mapping[str, frozenset[str]] = MappingProxyType({
@@ -402,6 +449,30 @@ _ENUMS: Mapping[str, frozenset[str]] = MappingProxyType({
     "ingestion_outcome": _INGESTION_OUTCOMES,
     "ingestion_failure_code": _INGESTION_FAILURE_CODES,
     "text_origin": _TEXT_ORIGINS,
+    "request_channel": _REQUEST_CHANNELS,
+    "upload_channel": _UPLOAD_CHANNELS,
+    "rerank_decision": _RERANK_DECISIONS,
+    "rerank_drop_reason": _RERANK_DROP_REASONS,
+})
+#: The sub-fields one structured record may carry, each with its narrowest
+#: kind.  ``text`` sub-fields leave only in ``full`` mode; unknown sub-fields
+#: are dropped, exactly like unknown keys.
+_RECORD_SCHEMAS: Mapping[str, Mapping[str, _FieldKind]] = MappingProxyType({
+    "search_candidate": MappingProxyType({
+        "rank": "int", "point_id": "uuid", "resource_id": "uuid", "version_id": "uuid",
+        "chunk_index": "int", "page": "int", "pages": "int_tuple",
+        "vector_score": "float", "sparse_score": "float", "fused_rank_score": "float",
+        "chunk_text": "text",
+    }),
+    "rerank_candidate": MappingProxyType({
+        "rank": "int", "rerank_rank": "int", "point_id": "uuid", "resource_id": "uuid", "version_id": "uuid",
+        "chunk_index": "int", "page": "int", "reranker_score": "float", "reranker_relevance": "float",
+        "decision": "enum:rerank_decision", "drop_reason": "enum:rerank_drop_reason", "selected_rank": "int",
+    }),
+    "neighbor_merge": MappingProxyType({
+        "selected_rank": "int", "point_id": "uuid", "resource_id": "uuid", "version_id": "uuid",
+        "seed_chunk_index": "int", "merged_chunk_indexes": "int_tuple", "chunk_indexes": "int_tuple",
+    }),
 })
 _MESSAGE_ROLES = frozenset({"system", "user", "assistant"})
 
@@ -1297,6 +1368,10 @@ class TraceRedactor:
             return value if isinstance(value, str) and value in allowed else None
         if kind == "text":
             return _bounded_text(value)
+        if kind == "timestamp":
+            return _utc_text(value)
+        if kind.startswith("records:"):
+            return self._records(_RECORD_SCHEMAS[kind.removeprefix("records:")], value)
         if kind == "messages":
             return _messages(value)
         if kind == "verification":
@@ -1312,6 +1387,34 @@ class TraceRedactor:
             except (TypeError, ValueError, OverflowError):
                 return None
         return None
+
+    def _records(self, schema: Mapping[str, _FieldKind], value: object) -> tuple[Mapping[str, Any], ...] | None:
+        """A bounded list of flat records, each through its own sub-allowlist.
+
+        A ``text`` sub-field is kept only in ``full`` mode, so
+        ``identifiers_only`` exports the numbers and ids of every candidate
+        and none of its text.  A record left with nothing is dropped.
+        """
+
+        if not isinstance(value, (list, tuple)) or len(value) > MAX_TRACE_RECORDS:
+            return None
+        rendered: list[Mapping[str, Any]] = []
+        for item in value:
+            if not isinstance(item, Mapping):
+                return None
+            kept: dict[str, Any] = {}
+            for key, sub_value in item.items():
+                kind = schema.get(key) if isinstance(key, str) else None
+                if kind is None or sub_value is None:
+                    continue
+                if kind == "text" and self._mode != FULL:
+                    continue
+                safe = self._value(key, kind, sub_value)
+                if safe is not None:
+                    kept[key] = safe
+            if kept:
+                rendered.append(MappingProxyType(kept))
+        return tuple(rendered)
 
     def redact_attributes(self, attributes: Mapping[str, Any]) -> dict[str, Any]:
         """Apply the allowlist: unknown keys and invalid values are dropped."""

@@ -142,3 +142,54 @@ def test_source_size_bound_is_checked_from_metadata(monkeypatch, tmp_path):
     with pytest.raises(e.DocumentExtractionRejected) as error:
         e.validate_docx_archive(str(source))
     assert error.value.code == "extraction_resource_limit"
+
+
+# -- tracing coverage (2026-11-01): what an extraction notes for its trace -----
+
+from subprocess import CompletedProcess  # noqa: E402
+
+from scr.stores.documents.ingestion_graph import build_document_ingestion_graph  # noqa: E402
+from test.scr.stores.documents.test_lms_tolerant_extraction import GOOD, GOOD_2, pdf_bytes  # noqa: E402
+from test.scr.stores.documents.test_loader_router import _blank_pdf  # noqa: E402
+
+
+def test_an_upload_pdf_notes_its_page_count_through_the_ingestion_graph(tmp_path):
+    source = tmp_path / "lecture.pdf"
+    source.write_bytes(pdf_bytes([GOOD, GOOD_2]))
+    graph = build_document_ingestion_graph()
+    without = graph.invoke({"source": str(source), "content_type": "application/pdf", "requested_kind": "auto"})
+    with e.observe_extraction() as observation:
+        state = graph.invoke({"source": str(source), "content_type": "application/pdf", "requested_kind": "auto"})
+    # The graph's nodes see the observation, and nothing about the result moved.
+    assert observation.page_count == 2 and observation.ocr_page_count is None
+    assert [d.page_content for d in state["chunks"]] == [d.page_content for d in without["chunks"]]
+    assert "source_page_count" not in state, "an upload's graph state (and manifest) is unchanged"
+
+
+def test_ocr_notes_its_page_count_and_interval_without_changing_the_result(tmp_path, monkeypatch):
+    source = tmp_path / "scan.pdf"
+    source.write_bytes(_blank_pdf())
+    monkeypatch.setattr(e, "require_ocr_capabilities", lambda: e.OcrCapabilities("renderer", "tesseract", ("eng",)))
+
+    def run(command, **_kwargs):
+        if command[0] == "renderer":
+            Path(command[-1]).with_suffix(".png").write_bytes(b"fixture-image")
+            return CompletedProcess(command, 0, "", "")
+        return CompletedProcess(command, 0, "OCR page text", "")
+
+    monkeypatch.setattr(e, "_run_checked", run)
+    plain = e.load_pdf_documents(str(source))
+    with e.observe_extraction() as observation:
+        observed = e.load_pdf_documents(str(source))
+    assert [d.page_content for d in observed] == [d.page_content for d in plain] == ["OCR page text"]
+    assert observation.page_count == 1 and observation.ocr_page_count == 1
+    assert observation.ocr_started_at is not None and observation.ocr_ended_at >= observation.ocr_started_at
+
+
+def test_a_note_outside_an_observation_is_a_no_op_and_never_raises():
+    assert e._OBSERVATION.get() is None
+    e.note_extraction(page_count=3, unknown_fact="ignored")
+    with e.observe_extraction() as observation:
+        e.note_extraction(page_count=3, unknown_fact="ignored")
+    assert observation.page_count == 3 and not hasattr(observation, "unknown_fact")
+    assert e._OBSERVATION.get() is None

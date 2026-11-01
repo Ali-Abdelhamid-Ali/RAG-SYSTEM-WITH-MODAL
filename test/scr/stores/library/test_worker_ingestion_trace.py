@@ -229,3 +229,103 @@ def test_the_trace_built_from_a_worker_record_is_rooted_at_the_ingestion_job(mon
     raw = build_ingestion_trace(sink.records[0])
     assert raw.spans[0].name == "ingestion_job" and raw.trace_id == "fedcba9876543210fedcba9876543210"
     assert uuid4() != sink.records[0].job_id
+
+
+# ---------------------------------------------------------------------------
+# Tracing coverage (2026-11-01): upload metadata, queue wait and OCR
+# ---------------------------------------------------------------------------
+
+from dataclasses import replace  # noqa: E402
+from datetime import UTC, timedelta  # noqa: E402
+
+from scr.stores.documents.extraction import note_extraction  # noqa: E402
+from scr.trace_redaction import IDENTIFIERS_ONLY  # noqa: E402
+
+T_CREATED = datetime(2026, 11, 1, 9, 0, tzinfo=UTC)
+
+
+class ObservedPipeline(TracedPipeline):
+    """Notes what the real loaders note: byte size, pages and an OCR pass."""
+
+    def prepare(self, context):
+        note_extraction(source_byte_size=48_213, page_count=12)
+        note_extraction(ocr_page_count=2, ocr_started_at=T_CREATED + timedelta(seconds=40))
+        note_extraction(ocr_ended_at=T_CREATED + timedelta(seconds=43))
+        return super().prepare(context)
+
+
+def _metadata_worker(monkeypatch, *, sink, scope: str = "private", policy: str = "strict"):
+    worker, repo, pipeline, context = _traced_worker(monkeypatch, sink=sink, pipeline=ObservedPipeline())
+    repo.context = replace(
+        context, scope=scope, course_ref="lms-course/anatomy-101", chapter_ref="lms-chapter/heart",
+        lesson_ref="lms-lesson/valves", trace_title="Heart valves (lecture 7)", extraction_policy=policy,
+        owner_user_id="student@example.invalid" if scope == "private" else None,
+    )
+    repo.job = replace(
+        repo.job, created_at=T_CREATED, available_at=T_CREATED + timedelta(seconds=5),
+        claimed_at=T_CREATED + timedelta(seconds=35),
+    )
+    return worker, repo
+
+
+def test_an_upload_trace_carries_its_metadata_queue_wait_and_ocr(monkeypatch) -> None:
+    sink = RecordingTraceSink()
+    worker, _repo = _metadata_worker(monkeypatch, sink=sink)
+    assert worker.run_once().outcome == "completed"
+    record = sink.records[0]
+    assert (record.source_byte_size, record.source_page_count, record.ocr_page_count) == (48_213, 12, 2)
+    assert (record.course_ref, record.chapter_ref, record.lesson_ref) == (
+        "lms-course/anatomy-101", "lms-chapter/heart", "lms-lesson/valves",
+    )
+    assert record.upload_channel == "student_upload" and record.resource_title == "Heart valves (lecture 7)"
+
+    full = TraceRedactor(mode=FULL, pseudonym_key=b"k" * 32).redact_trace(build_ingestion_trace(record))
+    assert full is not None
+    root = dict(full.root.attributes)
+    assert root["source_byte_size"] == 48_213 and root["source_page_count"] == 12
+    assert root["upload_channel"] == "student_upload"
+    assert root["course_ref"] == "lms-course/anatomy-101" and root["lesson_ref"] == "lms-lesson/valves"
+    assert root["resource_title"] == "Heart valves (lecture 7)"
+    by_name = {span.name: span for span in full.spans}
+    queue = by_name["queue_wait"]
+    # From the attempt's ``available_at`` to the claim; the root starts there too.
+    assert queue.attributes["duration_ms"] == 30_000 and queue.attributes["job_age_ms"] == 35_000
+    assert queue.parent_span_id == full.root.span_id and full.root.start_time_utc == queue.start_time_utc
+    ocr = by_name["ocr"]
+    assert ocr.parent_span_id == by_name["extraction"].span_id
+    assert ocr.attributes["ocr_page_count"] == 2 and ocr.attributes["duration_ms"] == 3_000
+
+    plain = TraceRedactor(mode=IDENTIFIERS_ONLY, pseudonym_key=b"k" * 32).redact_trace(build_ingestion_trace(record))
+    assert plain is not None
+    plain_root = dict(plain.root.attributes)
+    # Numbers and closed codes stay; placement and title are text and do not.
+    assert plain_root["source_byte_size"] == 48_213 and plain_root["upload_channel"] == "student_upload"
+    for key in ("course_ref", "chapter_ref", "lesson_ref", "resource_title", "source_name"):
+        assert key not in plain_root
+    assert "anatomy" not in repr([dict(span.attributes) for span in plain.spans])
+
+
+@pytest.mark.parametrize(
+    ("scope", "policy", "channel"),
+    [("public", "strict", "admin_upload"), ("private", "strict", "student_upload"), ("public", "lms_tolerant", "lms_sync")],
+)
+def test_the_upload_channel_names_who_put_the_file_in(monkeypatch, scope, policy, channel) -> None:
+    sink = RecordingTraceSink()
+    worker, _repo = _metadata_worker(monkeypatch, sink=sink, scope=scope, policy=policy)
+    worker.run_once()
+    assert sink.records[0].upload_channel == channel
+
+
+def test_tracing_off_opens_no_extraction_observation(monkeypatch) -> None:
+    seen: list[object] = []
+
+    class Probe(TracedPipeline):
+        def prepare(self, context):
+            from scr.stores.documents import extraction
+
+            seen.append(extraction._OBSERVATION.get())
+            return super().prepare(context)
+
+    worker, *_ = _traced_worker(monkeypatch, sink=None, pipeline=Probe())
+    assert worker.run_once().outcome == "completed"
+    assert seen == [None]

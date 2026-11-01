@@ -198,6 +198,12 @@ class ClaimedLibraryJob:
     traceparent: str | None = None
     #: An ``lms_sync`` job's scope (``LmsSyncTargets``); ``None`` = everything.
     lms_sync_targets: "LmsSyncTargets | None" = None
+    #: Tracing coverage (2026-11-01): the durable ``rag_library_jobs`` times
+    #: and the claim time, for the ingestion trace's ``queue_wait``.  Read by
+    #: nothing else.
+    created_at: datetime | None = None
+    available_at: datetime | None = None
+    claimed_at: datetime | None = None
 
 
 _MAX_LMS_DOCUMENT_NAME = 140
@@ -395,6 +401,11 @@ class ClaimedIndexContext:
     #: ``lms_tolerant`` for an LMS-mirrored resource (decision ق-K), set by
     #: the core from ``lms_source_key``; ``strict`` for every upload.
     extraction_policy: ExtractionPolicy = "strict"
+    #: Tracing coverage (2026-11-01): the resource's own title whatever its
+    #: scope, for the ingestion trace only.  ``resource_title`` above stays
+    #: ``None`` for a private upload so the title never reaches Qdrant; this
+    #: field is never copied into a payload.
+    trace_title: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

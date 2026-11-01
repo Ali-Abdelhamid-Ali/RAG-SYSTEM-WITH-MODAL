@@ -341,3 +341,56 @@ def test_timestamps_survive_the_round_trip() -> None:
     assert root["end_time"] == datetime(2026, 10, 6, 9, 0, tzinfo=UTC) + timedelta(seconds=4)
     assert root["dotted_order"].startswith("20261006T090000000000Z")
     assert uuid4() != root["id"]
+
+
+# ---------------------------------------------------------------------------
+# Tracing coverage (2026-11-01)
+# ---------------------------------------------------------------------------
+
+
+def test_candidates_cold_start_wait_and_request_entry_render_in_langsmith() -> None:
+    from test.scr.test_trace_export import coverage_record
+
+    runs = build_langsmith_runs(redacted(FULL, coverage_record()), project_name="p")
+    by_name = {run["name"]: run for run in runs}
+    root = by_name["rag_answer_job"]
+    wait = by_name["model_cold_start_wait"]
+    assert wait["run_type"] == "chain" and wait["parent_run_id"] == root["id"]
+    assert wait["extra"]["metadata"]["cold_start_wait_ms"] == 179_000
+    assert wait["extra"]["metadata"]["cold_start_reschedules"] == 2
+    assert root["extra"]["metadata"]["request_channel"] == "raven"
+    assert root["extra"]["metadata"]["message_to_complete_ms"] == 188_000
+    search = by_name["qdrant_search"]["outputs"]["candidates"]
+    assert [item["metadata"]["rank"] for item in search] == [1, 2, 3]
+    assert search[0]["page_content"] == f"{ARABIC} candidate one" and search[0]["type"] == "Document"
+    assert "chunk_text" not in search[0]["metadata"]
+    rerank = by_name["rerank"]["outputs"]["rerank"]
+    assert [item["decision"] for item in rerank] == ["kept", "dropped", "kept"]
+    assert "scores" in by_name["rerank"]["outputs"], "the M8.1 per-source scores stay"
+    assert by_name["neighbor_lookup"]["outputs"]["merged_chunks"][0]["merged_chunk_indexes"] == [40, 42]
+
+
+def test_identifiers_only_candidates_render_without_any_text() -> None:
+    from test.scr.test_trace_export import coverage_record
+
+    runs = build_langsmith_runs(redacted(IDENTIFIERS_ONLY, coverage_record()), project_name="p")
+    search = next(run for run in runs if run["name"] == "qdrant_search")["outputs"]["candidates"]
+    assert [item["page_content"] for item in search] == ["", "", ""]
+    assert ARABIC not in repr(runs) and QUESTION not in repr(runs)
+
+
+def test_an_ingestion_queue_wait_and_ocr_render_as_runs() -> None:
+    item = ingestion_record(
+        job_created_at=datetime(2026, 10, 6, 8, 59, tzinfo=UTC), job_available_at=datetime(2026, 10, 6, 8, 59, 30, tzinfo=UTC),
+        claimed_at=datetime(2026, 10, 6, 9, 0, tzinfo=UTC), ocr_page_count=2,
+        ocr_started_at=datetime(2026, 10, 6, 9, 0, 1, tzinfo=UTC), ocr_ended_at=datetime(2026, 10, 6, 9, 0, 3, tzinfo=UTC),
+        resource_title=FILE_NAME,
+    )
+    trace = TraceRedactor(mode=FULL, pseudonym_key=KEY).redact_trace(build_ingestion_trace(item))
+    by_name = {run["name"]: run for run in build_langsmith_runs(trace, project_name="p")}
+    root = by_name["library_ingestion_job"]
+    assert by_name["queue_wait"]["parent_run_id"] == root["id"]
+    assert by_name["queue_wait"]["end_time"] - by_name["queue_wait"]["start_time"] == timedelta(seconds=30)
+    assert by_name["ocr"]["run_type"] == "tool" and by_name["ocr"]["parent_run_id"] == by_name["extraction"]["id"]
+    assert by_name["ocr"]["extra"]["metadata"]["ocr_page_count"] == 2
+    assert root["inputs"]["resource_title"] == FILE_NAME

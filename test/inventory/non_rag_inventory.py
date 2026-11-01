@@ -366,6 +366,51 @@ AUTHORED_BEHAVIOR_TESTS = {
     "scr/trace_export.py:JobTraceFactBuffer.record_model_run": (
         "test/scr/test_trace_export.py::test_model_runs_reach_the_record_through_the_fact_buffer_bounded_per_job",
     ),
+    # Tracing coverage (2026-11-01): request entry, cold-start wait, candidates, ingestion metadata.
+    "scr/trace_export.py:JobTraceFactBuffer.record_requeue": (
+        "test/scr/test_trace_export.py::test_the_fact_buffer_keeps_candidates_requeues_and_the_message_time_bounded",
+    ),
+    "scr/trace_export.py:JobTraceFactBuffer.record_retrieval_candidates": (
+        "test/scr/test_trace_export.py::test_the_fact_buffer_keeps_candidates_requeues_and_the_message_time_bounded",
+        "test/scr/test_trace_export.py::test_the_bounded_sink_keeps_candidate_text_only_in_full_mode",
+    ),
+    "scr/trace_export.py:JobTraceFactBuffer.record_request_entry": (
+        "test/scr/test_trace_export.py::test_the_fact_buffer_keeps_candidates_requeues_and_the_message_time_bounded",
+    ),
+    "scr/trace_export.py:_cold_start_wait_span": (
+        "test/scr/test_trace_export.py::test_cold_model_requeues_become_one_wait_span_with_its_total_and_count",
+        "test/scr/integrations/test_raven_job_service_trace_wiring.py::test_a_three_minute_cold_start_is_visible_on_the_exported_answer_trace",
+    ),
+    "scr/trace_export.py:_request_entry_attributes": (
+        "test/scr/test_trace_export.py::test_the_root_shows_where_and_when_the_student_asked_and_the_wait_before_generation",
+    ),
+    "scr/trace_export.py:_candidate_attributes": (
+        "test/scr/test_trace_export.py::test_search_and_rerank_candidates_reach_their_stage_spans_in_full_mode",
+        "test/scr/test_trace_export.py::test_identifiers_only_keeps_every_candidate_number_and_drops_every_candidate_text",
+    ),
+    "scr/trace_redaction.py:TraceRedactor._records": (
+        "test/scr/test_trace_redaction.py::test_candidate_records_keep_typed_numbers_and_ids_and_drop_text_in_identifiers_only",
+        "test/scr/test_trace_redaction.py::test_candidate_records_carry_their_text_only_in_full_mode_and_never_an_identity",
+    ),
+    "scr/stores/library/retrieval_context.py:retrieval_trace_facts": (
+        "test/scr/stores/library/test_retrieval_context.py::test_trace_facts_record_every_candidate_and_why_each_was_kept_or_dropped",
+        "test/scr/stores/library/test_retrieval_context.py::test_trace_facts_name_the_chunks_merged_into_each_source",
+        "test/scr/stores/library/test_retrieval_context.py::test_a_failing_trace_projection_never_changes_or_fails_retrieval",
+    ),
+    "scr/stores/documents/extraction.py:observe_extraction": (
+        "test/scr/stores/documents/test_extraction.py::test_an_upload_pdf_notes_its_page_count_through_the_ingestion_graph",
+        "test/scr/stores/documents/test_extraction.py::test_ocr_notes_its_page_count_and_interval_without_changing_the_result",
+    ),
+    "scr/stores/documents/extraction.py:note_extraction": (
+        "test/scr/stores/documents/test_extraction.py::test_a_note_outside_an_observation_is_a_no_op_and_never_raises",
+    ),
+    "scr/stores/library/worker.py:_upload_channel": (
+        "test/scr/stores/library/test_worker_ingestion_trace.py::test_the_upload_channel_names_who_put_the_file_in",
+    ),
+    "scr/integrations/raven_job_service.py:NativeRavenJobGenerationHandler._record_trace_request_entry": (
+        "test/scr/integrations/test_raven_job_service_trace_wiring.py::test_the_handler_hands_the_retrieval_candidates_and_message_time_to_the_sink",
+        "test/scr/integrations/test_raven_job_service_trace_wiring.py::test_the_message_time_is_recorded_right_after_the_source_is_proven",
+    ),
     "scr/stores/library/audit_log.py:queue_library_audit": (
         "test/scr/stores/library/test_audit_log.py::test_an_audit_event_is_logged_once_and_only_after_commit",
         "test/scr/stores/library/test_audit_log.py::test_a_rolled_back_mutation_leaves_no_audit_line",

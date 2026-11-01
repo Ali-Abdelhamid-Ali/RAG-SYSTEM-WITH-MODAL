@@ -524,3 +524,127 @@ def test_a_summary_chunk_run_is_keyed_by_the_job_id() -> None:
     source = inspect.getsource(jobs.NativeRavenJobGenerationHandler._generate_auxiliary)
     assert 'logical_request_id=f"' not in source
     assert "logical_request_id=str(job.id)" in source
+
+
+# ---------------------------------------------------------------------------
+# Tracing coverage (2026-11-01): cold-start waits, candidates, request entry
+# ---------------------------------------------------------------------------
+
+
+class _FactSink(RecordingSink):
+    def __init__(self) -> None:
+        super().__init__()
+        self.requeues: list[tuple[object, object, object]] = []
+        self.candidates: list[tuple[object, object]] = []
+        self.entries: list[tuple[object, object]] = []
+
+    def record_requeue(self, job_id, *, failure_kind, delay_seconds) -> None:
+        self.requeues.append((job_id, failure_kind, delay_seconds))
+
+    def record_retrieval_candidates(self, job_id, facts) -> None:
+        self.candidates.append((job_id, facts))
+
+    def record_request_entry(self, job_id, *, message_created_at) -> None:
+        self.entries.append((job_id, message_created_at))
+
+
+def test_every_requeue_and_its_delay_reach_the_sink_and_a_terminal_one_does_not() -> None:
+    sink = _FactSink()
+    job_id = uuid4()
+    kwargs = {"job_id": job_id, "lease_fence": 3, "failure_kind": jobs.COLD_MODEL_FAILURE_KIND, "delay_seconds": 15.0}
+    jobs._submit_trace_after_transition(sink, "reschedule_pre_dispatch", kwargs, PreDispatchRescheduleResult.REQUEUED)
+    jobs._submit_trace_after_transition(sink, "reschedule_pre_dispatch", kwargs, PreDispatchRescheduleResult.EXHAUSTED)
+    jobs._submit_trace_after_transition(sink, "reschedule_delivery", kwargs, None)
+    assert sink.requeues == [(job_id, "model_cold_start", 15.0)]
+    assert sink.submitted == [job_id]
+
+
+def test_a_three_minute_cold_start_is_visible_on_the_exported_answer_trace() -> None:
+    """Dispatcher -> real repo call -> bounded sink -> redaction: one wait span, two reschedules."""
+
+    from datetime import UTC, datetime, timedelta
+
+    from scr.trace_redaction import IDENTIFIERS_ONLY, TraceRedactor
+
+    class Exporter:
+        def __init__(self) -> None:
+            self.traces = []
+
+        async def export(self, trace) -> None:
+            self.traces.append(trace)
+
+    job = _job()
+    accepted = datetime.now(UTC) - timedelta(minutes=3)
+    job.first_pre_dispatch_at = accepted + timedelta(seconds=1)
+    loader_record = JobTraceRecord(
+        job_id=job.id, kind="answer", state="delivered", owner_user_id=job.owner_user_id, site=job.site,
+        channel_id=job.channel_id, question_message_id=job.question_message_id, accepted_at=accepted,
+        first_pre_dispatch_at=job.first_pre_dispatch_at, generation_started_at=datetime.now(UTC) + timedelta(seconds=1),
+        completed_at=datetime.now(UTC) + timedelta(seconds=5), attempts=3, request_channel="raven",
+    )
+    sink = BoundedJobTraceSink(
+        loader=SimpleNamespace(load_job_trace=lambda _job_id: loader_record), exporter=Exporter(),
+        redactor=TraceRedactor(mode=IDENTIFIERS_ONLY, pseudonym_key=b"k" * 32), capacity=4, max_age_seconds=60,
+    )
+    dispatcher = _dispatcher_with_real_repo_call(sink, {"reschedule_pre_dispatch": PreDispatchRescheduleResult.REQUEUED})
+    dispatcher._schedule_job_preview = lambda *_args, **_kwargs: None
+    assert asyncio.run(dispatcher._reschedule_for_cold_model(job)) is True
+    assert asyncio.run(dispatcher._reschedule_pre_dispatch(job, delay_seconds=1, failure_kind="channel_busy")) is False
+    assert asyncio.run(dispatcher._reschedule_for_cold_model(job, delay_seconds=2)) is True
+    assert sink.submit_job_completed(job.id) is True
+    assert asyncio.run(sink.drain_once()) == 1
+    (trace,) = sink._exporter.traces
+    (wait,) = [span for span in trace.spans if span.name == "model_cold_start_wait"]
+    assert wait.attributes["cold_start_reschedules"] == 2
+    assert wait.attributes["cold_start_wait_ms"] >= 0
+    assert trace.root.attributes["reschedule_count"] == 2
+    assert trace.root.attributes["pre_generation_wait_ms"] >= 180_000
+
+
+def test_the_handler_hands_the_retrieval_candidates_and_message_time_to_the_sink() -> None:
+    from datetime import UTC, datetime
+
+    from scr.trace_export import RetrievalTraceFacts
+
+    sink = _FactSink()
+    handler = jobs.NativeRavenJobGenerationHandler(
+        session_factory=lambda: None, chat_service=SimpleNamespace(), history_provider=object(),
+        native_store_factory=lambda: SimpleNamespace(), trace_sink=sink,
+    )
+    job = _job()
+    facts = RetrievalTraceFacts(search_candidate_count=3)
+    handler._record_trace_retrieval_query(job, SimpleNamespace(
+        query="q", query_rewrite_status="deterministic_baseline", decision=SimpleNamespace(trace_facts=facts),
+    ))
+    created = datetime(2026, 11, 1, 8, 59, 58, tzinfo=UTC)
+    handler._record_trace_request_entry(job, SimpleNamespace(message_created_at=created))
+    assert sink.candidates == [(job.id, facts)] and sink.entries == [(job.id, created)]
+    # No decision (a no-library answer) records no candidates.
+    handler._record_trace_retrieval_query(job, SimpleNamespace(query="q", query_rewrite_status="x"))
+    assert len(sink.candidates) == 1
+
+
+def test_failing_candidate_and_entry_recorders_never_disturb_generation() -> None:
+    class Exploding(RecordingSink):
+        def record_retrieval_candidates(self, *_args, **_kwargs) -> None:
+            raise RuntimeError("sink failure must not reach generation")
+
+        def record_request_entry(self, *_args, **_kwargs) -> None:
+            raise RuntimeError("sink failure must not reach generation")
+
+    handler = jobs.NativeRavenJobGenerationHandler(
+        session_factory=lambda: None, chat_service=SimpleNamespace(), history_provider=object(),
+        native_store_factory=lambda: SimpleNamespace(), trace_sink=Exploding(),
+    )
+    handler._record_trace_retrieval_query(_job(), SimpleNamespace(decision=SimpleNamespace(trace_facts=object())))
+    handler._record_trace_request_entry(_job(), SimpleNamespace(message_created_at=None))
+
+
+def test_the_message_time_is_recorded_right_after_the_source_is_proven() -> None:
+    import inspect
+
+    source = inspect.getsource(jobs.NativeRavenJobGenerationHandler._generate_answer)
+    proven = source.index("source = self._validate_native_history(")
+    recorded = source.index("self._record_trace_request_entry(job, source)")
+    assistant_turn = source.index("assistant_turn = await self._assistant_turn(")
+    assert proven < recorded < assistant_turn

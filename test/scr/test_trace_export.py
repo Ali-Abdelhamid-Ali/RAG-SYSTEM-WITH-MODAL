@@ -819,3 +819,254 @@ def test_a_model_run_span_carries_the_request_parameters() -> None:
     ))
     (span,) = [item for item in trace.spans if item.name == "model_run"]
     assert (span.attributes["max_tokens"], span.attributes["temperature"], span.attributes["has_image"]) == (512, 0.2, False)
+
+
+# ---------------------------------------------------------------------------
+# Tracing coverage (2026-11-01): request entry, cold-start wait, candidates
+# ---------------------------------------------------------------------------
+
+from scr.trace_export import (  # noqa: E402
+    COLD_START_FAILURE_KIND,
+    NeighborMergeFact,
+    RequeueFact,
+    RerankCandidateFact,
+    RetrievalTraceFacts,
+    SearchCandidateFact,
+)
+
+
+def _candidate_facts(evidence: tuple[EvidenceFact, ...]) -> RetrievalTraceFacts:
+    point_one, point_two, point_dropped = uuid4(), uuid4(), uuid4()
+    first = evidence[0]
+    return RetrievalTraceFacts(
+        search_candidate_count=27,
+        search=(
+            SearchCandidateFact(rank=1, point_id=point_one, resource_id=first.resource_id, version_id=first.version_id,
+                                chunk_index=41, page=12, vector_score=0.81, sparse_score=4.2, fused_rank_score=0.032,
+                                chunk_text=f"{ARABIC} candidate one"),
+            SearchCandidateFact(rank=2, point_id=point_dropped, resource_id=first.resource_id, version_id=first.version_id,
+                                chunk_index=7, page=2, vector_score=0.79, chunk_text=f"{QUESTION} candidate two"),
+            SearchCandidateFact(rank=3, point_id=point_two, resource_id=first.resource_id, version_id=first.version_id,
+                                chunk_index=42, page=13, vector_score=0.7),
+        ),
+        rerank=(
+            RerankCandidateFact(rank=1, rerank_rank=1, decision="kept", selected_rank=1, point_id=point_one,
+                                chunk_index=41, reranker_score=3.1, reranker_relevance=0.957),
+            RerankCandidateFact(rank=2, rerank_rank=3, decision="dropped", drop_reason="keep_limit",
+                                point_id=point_dropped, chunk_index=7, reranker_score=-2.0),
+            RerankCandidateFact(rank=3, rerank_rank=2, decision="kept", selected_rank=2, point_id=point_two,
+                                chunk_index=42, reranker_score=1.5),
+        ),
+        neighbors=(NeighborMergeFact(selected_rank=1, seed_chunk_index=41, chunk_indexes=(40, 41, 42), point_id=point_one),),
+    )
+
+
+def coverage_record(**overrides: object) -> JobTraceRecord:
+    from dataclasses import replace as _replace
+
+    base = staged_record()
+    facts = _candidate_facts(base.evidence)
+    # The evidence rows as the loader returns them in identifiers_only mode:
+    # point id known, chunk index not read from the manifest.
+    evidence = tuple(
+        _replace(item, point_id=facts.rerank[0 if item.selected_rank == 1 else 2].point_id, chunk_index=None)
+        for item in base.evidence
+    )
+    values: dict[str, object] = dict(
+        evidence=evidence,
+        retrieval_candidates=facts,
+        request_channel="raven",
+        message_created_at=T0 - timedelta(seconds=2),
+        attempts=3,
+        generation_started_at=T0 + timedelta(minutes=3),
+        completed_at=T0 + timedelta(minutes=3, seconds=6),
+        requeues=(
+            RequeueFact(COLD_START_FAILURE_KIND, T0 + timedelta(seconds=1), T0 + timedelta(seconds=91)),
+            RequeueFact("channel_busy", T0 + timedelta(seconds=92), T0 + timedelta(seconds=93)),
+            RequeueFact(COLD_START_FAILURE_KIND, T0 + timedelta(seconds=95), T0 + timedelta(seconds=175)),
+        ),
+    )
+    values.update(overrides)
+    return _replace(base, **values)  # type: ignore[arg-type]
+
+
+def _spans(trace) -> dict[str, list]:
+    found: dict[str, list] = {}
+    for span in trace.spans:
+        found.setdefault(span.name, []).append(span)
+    return found
+
+
+def test_the_root_shows_where_and_when_the_student_asked_and_the_wait_before_generation() -> None:
+    for mode in (IDENTIFIERS_ONLY, FULL):
+        trace = redactor(mode).redact_trace(build_job_trace(coverage_record()))
+        assert trace is not None
+        root = dict(trace.root.attributes)
+        assert root["request_channel"] == "raven"
+        assert root["message_created_at"] == "2026-10-06T08:59:58.000Z"
+        assert root["job_accepted_at"] == "2026-10-06T09:00:00.000Z"
+        assert root["message_to_accept_ms"] == 2_000
+        assert root["message_to_complete_ms"] == 188_000
+        # From the first acceptance, so the 3-minute cold start is inside it.
+        assert root["pre_generation_wait_ms"] == 180_000 and root["reschedule_count"] == 2
+        # Identity stays a keyed pseudonym exactly as before.
+        assert "student_pseudonym" in root and STUDENT not in repr(root)
+    mobile = redactor().redact_trace(build_job_trace(coverage_record(request_channel="mobile")))
+    assert mobile is not None and mobile.root.attributes["request_channel"] == "mobile"
+    # A clock skew that puts the message after acceptance is dropped, not exported negative.
+    skewed = redactor().redact_trace(build_job_trace(coverage_record(message_created_at=T0 + timedelta(seconds=5))))
+    assert skewed is not None and "message_to_accept_ms" not in skewed.root.attributes
+
+
+def test_cold_model_requeues_become_one_wait_span_with_its_total_and_count() -> None:
+    trace = redactor().redact_trace(build_job_trace(coverage_record()))
+    assert trace is not None
+    (wait,) = _spans(trace)["model_cold_start_wait"]
+    assert wait.parent_span_id == trace.root.span_id
+    # First cold requeue (T0+1 s) to the start of generation (T0+180 s); the
+    # channel_busy requeue in between is not a cold start and is not counted.
+    assert wait.attributes["cold_start_reschedules"] == 2
+    assert wait.attributes["cold_start_wait_ms"] == 179_000 == wait.attributes["duration_ms"]
+    assert wait.start_time_utc == "2026-10-06T09:00:01.000Z" and wait.end_time_utc == "2026-10-06T09:03:00.000Z"
+    # Without generation (the job failed while waiting) it ends when the last
+    # cold requeue made the job claimable again.
+    failed = build_job_trace(coverage_record(generation_started_at=None))
+    (span,) = [item for item in failed.spans if item.name == "model_cold_start_wait"]
+    assert span.end == T0 + timedelta(seconds=175)
+    no_cold = build_job_trace(coverage_record(requeues=(RequeueFact("channel_busy", T0, T0),)))
+    assert "model_cold_start_wait" not in [item.name for item in no_cold.spans]
+
+
+def test_the_cold_start_kind_is_the_dispatcher_one() -> None:
+    from scr.integrations.raven_job_service import COLD_MODEL_FAILURE_KIND
+
+    assert COLD_START_FAILURE_KIND == COLD_MODEL_FAILURE_KIND
+
+
+def test_search_and_rerank_candidates_reach_their_stage_spans_in_full_mode() -> None:
+    trace = redactor(FULL).redact_trace(build_job_trace(coverage_record()))
+    assert trace is not None
+    spans = _spans(trace)
+    search = spans["qdrant_search"][0].attributes
+    assert search["search_candidate_count"] == 27
+    assert [item["rank"] for item in search["search_candidates"]] == [1, 2, 3]
+    assert search["search_candidates"][0]["chunk_text"] == f"{ARABIC} candidate one"
+    assert dict(search["search_candidates"][0]) | {"chunk_text": None} == {
+        "rank": 1, "point_id": search["search_candidates"][0]["point_id"],
+        "resource_id": search["search_candidates"][0]["resource_id"],
+        "version_id": search["search_candidates"][0]["version_id"], "chunk_index": 41, "page": 12,
+        "vector_score": 0.81, "sparse_score": 4.2, "fused_rank_score": 0.032, "chunk_text": None,
+    }
+    rerank = spans["rerank"][0].attributes["rerank_candidates"]
+    assert [(item["decision"], item.get("drop_reason"), item["reranker_score"]) for item in rerank] == [
+        ("kept", None, 3.1), ("dropped", "keep_limit", -2.0), ("kept", None, 1.5),
+    ]
+    assert rerank[0]["selected_rank"] == 1 and rerank[1]["rerank_rank"] == 3
+    merges = spans["neighbor_lookup"][0].attributes["neighbor_merges"]
+    assert [(item["selected_rank"], item["chunk_indexes"], item["merged_chunk_indexes"]) for item in merges] == [
+        (1, (40, 41, 42), (40, 42)),
+    ]
+
+
+def test_identifiers_only_keeps_every_candidate_number_and_drops_every_candidate_text() -> None:
+    trace = redactor().redact_trace(build_job_trace(coverage_record()))
+    assert_no_student_bytes(trace)
+    assert trace is not None
+    search = _spans(trace)["qdrant_search"][0].attributes["search_candidates"]
+    assert len(search) == 3 and all("chunk_text" not in item for item in search)
+    assert search[1]["vector_score"] == 0.79 and search[1]["chunk_index"] == 7
+    assert len(_spans(trace)["rerank"][0].attributes["rerank_candidates"]) == 3
+
+
+def test_each_evidence_document_keeps_its_upload_link_and_chunk_index() -> None:
+    record_value = coverage_record()
+    for mode in (IDENTIFIERS_ONLY, FULL):
+        trace = redactor(mode).redact_trace(build_job_trace(record_value))
+        assert trace is not None
+        evidence = sorted(_spans(trace)["evidence"], key=lambda span: span.attributes["selected_rank"])
+        for span, row in zip(evidence, sorted(record_value.evidence, key=lambda item: item.selected_rank)):
+            assert span.attributes["resource_id"] == str(row.resource_id)
+            assert span.attributes["version_id"] == str(row.version_id)
+            assert span.attributes["point_id"] == str(row.point_id)
+        # The chunk index comes from the in-process candidate of the same point.
+        assert [span.attributes["chunk_index"] for span in evidence] == [41, 42]
+
+
+def test_candidates_whose_stage_was_not_observed_stay_on_the_retrieval_span() -> None:
+    staged = coverage_record(stage_timings=(_stage("retrieval", 420, 950),))
+    trace = redactor().redact_trace(build_job_trace(staged))
+    assert trace is not None
+    spans = _spans(trace)
+    assert "qdrant_search" not in spans and "rerank" not in spans
+    retrieval = spans["retrieval"][0].attributes
+    assert retrieval["search_candidate_count"] == 27 and len(retrieval["rerank_candidates"]) == 3
+
+
+def test_the_fact_buffer_keeps_candidates_requeues_and_the_message_time_bounded() -> None:
+    clock = _Clock()
+    buffer = JobTraceFactBuffer(clock=clock)
+    job_id = uuid4()
+    facts = _candidate_facts(record().evidence)
+    buffer.record_retrieval_candidates(job_id, facts, keep_text=False)
+    buffer.record_requeue(job_id, failure_kind=COLD_START_FAILURE_KIND, delay_seconds=2.5)
+    buffer.record_requeue(job_id, failure_kind=COLD_START_FAILURE_KIND, delay_seconds=-1)  # refused
+    buffer.record_requeue(job_id, failure_kind=None, delay_seconds=1)  # refused
+    buffer.record_request_entry(job_id, message_created_at=datetime(2026, 10, 6, 8, 0))  # naive: refused
+    buffer.record_request_entry(job_id, message_created_at=T0 - timedelta(seconds=3))
+    buffer.record_retrieval_candidates(job_id, "not facts")  # ignored, never raises
+    buffer.record_requeue("not-a-uuid", failure_kind="x", delay_seconds=1)
+    merged = buffer.take(job_id).apply(record(job_id))
+    assert merged.retrieval_candidates is not None
+    assert all(item.chunk_text is None for item in merged.retrieval_candidates.search)
+    assert merged.requeues == (RequeueFact(COLD_START_FAILURE_KIND, T0, T0 + timedelta(seconds=2.5)),)
+    assert merged.message_created_at == T0 - timedelta(seconds=3)
+
+
+def test_the_bounded_sink_keeps_candidate_text_only_in_full_mode() -> None:
+    facts = _candidate_facts(record().evidence)
+    for mode, kept in ((IDENTIFIERS_ONLY, False), (FULL, True)):
+        bounded = sink(DictLoader({}), RecordingExporter(), mode=mode)
+        job_id = uuid4()
+        bounded.record_retrieval_candidates(job_id, facts)
+        stored = bounded.facts.take(job_id).retrieval_candidates
+        assert (stored.search[0].chunk_text is not None) is kept
+
+
+def test_the_null_sink_accepts_the_new_facts_and_keeps_nothing() -> None:
+    assert NULL_JOB_TRACE_SINK.record_retrieval_candidates(uuid4(), object()) is None
+    assert NULL_JOB_TRACE_SINK.record_requeue(uuid4(), failure_kind="model_cold_start", delay_seconds=1) is None
+    assert NULL_JOB_TRACE_SINK.record_request_entry(uuid4(), message_created_at=T0) is None
+
+
+# -- ingestion -------------------------------------------------------------
+
+
+def test_an_ingestion_queue_wait_and_ocr_span_are_built_from_the_record() -> None:
+    item = ingestion_record(
+        job_created_at=T0 - timedelta(seconds=40), job_available_at=T0 - timedelta(seconds=30), claimed_at=T0,
+        ocr_page_count=4, ocr_started_at=T0 + timedelta(milliseconds=500), ocr_ended_at=T0 + timedelta(milliseconds=3_500),
+        source_byte_size=1_234_567, source_page_count=40, upload_channel="admin_upload",
+        course_ref="lms-course/cardiology", resource_title=FILE_NAME,
+    )
+    raw = build_ingestion_trace(item)
+    names = [span.name for span in raw.spans]
+    assert names[:4] == ["ingestion_job", "queue_wait", "extraction", "ocr"]
+    root, queue, extraction, ocr = raw.spans[:4]
+    assert root.start == queue.start == T0 - timedelta(seconds=30) and queue.end == T0
+    assert queue.attributes["duration_ms"] == 30_000 and queue.attributes["job_age_ms"] == 40_000
+    assert ocr.parent_span_id == extraction.span_id and ocr.attributes["ocr_page_count"] == 4
+    assert ocr.attributes["duration_ms"] == 3_000
+    plain = redactor().redact_trace(raw)
+    assert_no_student_bytes(plain)
+    assert plain is not None
+    assert plain.root.attributes["source_byte_size"] == 1_234_567 and plain.root.attributes["source_page_count"] == 40
+    assert plain.root.attributes["upload_channel"] == "admin_upload"
+    assert "course_ref" not in plain.root.attributes and "resource_title" not in plain.root.attributes
+    full = redactor(FULL).redact_trace(raw)
+    assert full is not None and full.root.attributes["resource_title"] == FILE_NAME
+    assert full.root.attributes["course_ref"] == "lms-course/cardiology"
+
+
+def test_an_ingestion_without_queue_times_or_ocr_keeps_the_m81_tree() -> None:
+    names = [span.name for span in build_ingestion_trace(ingestion_record()).spans]
+    assert "queue_wait" not in names and "ocr" not in names
