@@ -17,7 +17,10 @@ errors into ``MobileRefusal`` / ``MobileUnavailable``.
 * ``LifecycleJobAcceptor`` -- ``JobAcceptor``: the native acceptance use case;
 * ``MobileQuestionSources`` -- ``SourceFactory`` over
   ``channel.mobile_question_source``;
-* ``citations.MobileTurnCitationReader`` -- ``TurnCitationReader``.
+* ``citations.MobileTurnCitationReader`` -- ``TurnCitationReader``;
+* ``DevStaticTokenIdentity`` / ``DevStaticEnrollmentReader`` -- the two
+  Frappe-backed ports answered from the local identity file when
+  ``LIBRARY_IDENTITY_SOURCE=dev_static`` (the local backend, 2026-11-01).
 
 ``install_assistant_mobile_service`` runs in the lifespan, after the chat
 runtime, the native lifecycle and the library runtime exist.  It installs the
@@ -31,6 +34,7 @@ integration) with the library runtime mounted; otherwise the routes answer
 
 from __future__ import annotations
 
+import hmac
 import logging
 from collections.abc import Callable
 from functools import partial
@@ -47,9 +51,11 @@ from scr.integrations.assistant_mobile.routes import ASSISTANT_MOBILE_SERVICE_ST
 from scr.integrations.assistant_mobile.service import AssistantMobileService, MobileRefusal, MobileUnavailable
 from scr.integrations.assistant_mobile.settings import AssistantMobileSettings
 from scr.integrations.assistant_mobile.store import MobileTurnStore
+from scr.integrations.dev_identity import StaticStudentIdentity
 from scr.integrations.frappe_rest.client import FrappeRestClient
 from scr.integrations.frappe_rest.composition import raven_integration_for
 from scr.integrations.frappe_rest.errors import FrappeRestError
+from scr.integrations.library_access import LibraryIdentityDenied
 from scr.integrations.library_api import resolve_native_library_selection, resolve_saved_course_selection
 from scr.integrations.raven_job_service import RavenJobQueueFull, RavenJobServiceError
 from scr.integrations.raven_native_source import (
@@ -63,6 +69,8 @@ from scr.stores.library.lms_import import lms_node_alias
 
 __all__ = [
     "BearerTokenIdentity",
+    "DevStaticEnrollmentReader",
+    "DevStaticTokenIdentity",
     "FrappeEnrollmentReader",
     "LifecycleJobAcceptor",
     "MobileQuestionSources",
@@ -88,6 +96,43 @@ class BearerTokenIdentity:
             raise MobileRefusal(401, "Not permitted") from None
         except MobileAuthUnavailable:
             raise MobileUnavailable("identity unavailable") from None
+
+
+class DevStaticTokenIdentity:
+    """``TokenIdentity`` for the local backend: ``Bearer <development token>:<user>``.
+
+    The development token is the chat service token (``RAVEN_CHAT_SERVICE_TOKEN``,
+    compared in constant time); the user must be in the dev identity file.
+    Composed only with ``LIBRARY_IDENTITY_SOURCE=dev_static``, which itself
+    refuses any environment but isolated/development.
+    """
+
+    def __init__(self, *, secret: str, identities: StaticStudentIdentity) -> None:
+        self._secret = secret.encode("utf-8")
+        self._identities = identities
+
+    def verify(self, token: str) -> str:
+        secret, separator, user = token.partition(":")
+        if not separator or not hmac.compare_digest(secret.encode("utf-8"), self._secret):
+            raise MobileRefusal(401, "Not permitted")
+        try:
+            self._identities.fetch(user)
+        except LibraryIdentityDenied:
+            raise MobileRefusal(401, "Not permitted") from None
+        return user
+
+
+class DevStaticEnrollmentReader:
+    """``EnrollmentReader``: the ``lms_courses`` of the dev identity file."""
+
+    def __init__(self, identities: StaticStudentIdentity) -> None:
+        self._identities = identities
+
+    def is_enrolled(self, *, owner_user_id: str, course: str) -> bool:
+        try:
+            return course in self._identities.fetch(owner_user_id).lms_course_ids
+        except LibraryIdentityDenied:
+            return False
 
 
 class FrappeEnrollmentReader:
@@ -185,12 +230,19 @@ def build_assistant_mobile_service(
     if getattr(app.state, "rag_library_runtime", None) is None:
         LOGGER.error("assistant_mobile_unavailable reason=library_runtime_missing")
         return None
-    client = integration.rest_client()
     adapter = RavenNativeSourceAdapter(site=chat_settings.site, resolver=None)  # type: ignore[arg-type]
+    if integration.identity_source.source == "dev_static":
+        identities = integration.library_identity_client()
+        verifier: Any = DevStaticTokenIdentity(secret=chat_settings.service_token, identities=identities)
+        enrollments: Any = DevStaticEnrollmentReader(identities)
+    else:
+        client = integration.rest_client()
+        verifier = BearerTokenIdentity(BearerIdentityVerifier(client, cache_seconds=settings.token_cache_seconds))
+        enrollments = FrappeEnrollmentReader(client)
     return AssistantMobileService(
         settings=settings,
-        verifier=BearerTokenIdentity(BearerIdentityVerifier(client, cache_seconds=settings.token_cache_seconds)),
-        enrollments=FrappeEnrollmentReader(client),
+        verifier=verifier,
+        enrollments=enrollments,
         store=MobileTurnStore(session_factory),
         acceptor=LifecycleJobAcceptor(job_service),
         source_factory=MobileQuestionSources(partial(mobile_question_source, adapter=adapter)),

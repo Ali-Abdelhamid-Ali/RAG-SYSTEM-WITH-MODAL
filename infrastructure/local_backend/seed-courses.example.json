@@ -4,15 +4,30 @@
       "name": "LOCAL-COURSE-ANATOMY",
       "title": "Anatomy",
       "chapters": [
-        {"name": "LOCAL-CH-ANATOMY-1", "title": "Upper limb"},
-        {"name": "LOCAL-CH-ANATOMY-2", "title": "Lower limb"}
+        {
+          "name": "LOCAL-CH-ANATOMY-1",
+          "title": "Upper limb",
+          "lessons": [
+            {
+              "name": "LOCAL-LESSON-ANATOMY-BOOK",
+              "title": "Anatomy and Physiology 2e (full book)"
+            }
+          ]
+        },
+        {
+          "name": "LOCAL-CH-ANATOMY-2",
+          "title": "Lower limb"
+        }
       ]
     },
     {
       "name": "LOCAL-COURSE-OPHTHALMOLOGY",
       "title": "Ophthalmology",
       "chapters": [
-        {"name": "LOCAL-CH-OPHTHAL-1", "title": "Cornea"}
+        {
+          "name": "LOCAL-CH-OPHTHAL-1",
+          "title": "Cornea"
+        }
       ]
     }
   ]

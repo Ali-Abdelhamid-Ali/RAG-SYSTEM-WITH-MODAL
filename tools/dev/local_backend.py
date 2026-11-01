@@ -17,11 +17,13 @@ USAGE (each long-running command in its own terminal)::
     python tools/dev/local_backend.py init        # secrets + identity file, once
     python tools/dev/local_backend.py up          # Docker infrastructure
     python tools/dev/local_backend.py migrate     # alembic + Qdrant collections
-    python tools/dev/local_backend.py seed        # test LMS courses and chapters
+    python tools/dev/local_backend.py seed        # test LMS courses, chapters and lessons
+    python tools/dev/local_backend.py bind-lesson --resource <id> --lesson <name>
     python tools/dev/local_backend.py api         # http://127.0.0.1:18080/scalar
     python tools/dev/local_backend.py dispatcher
     python tools/dev/local_backend.py worker
     python tools/dev/local_backend.py token       # the bearer for Scalar
+    python tools/dev/local_backend.py token --user student01@example.com  # /v1/assistant bearer
     python tools/dev/local_backend.py down
 
 Secrets live in ``infrastructure/local_backend/.local.runtime.env`` (mode
@@ -141,6 +143,9 @@ def app_environment(values: dict[str, str]) -> dict[str, str]:
         "LIBRARY_DEV_IDENTITY_FILE": str(IDENTITY_FILE),
         "LEGACY_BRIDGE_ROUTES_ENABLED": "false",
         "RAVEN_STREAM_ENABLED": "false",
+        # /v1/assistant/* is how a question is asked without Raven; its bearer
+        # is ``<token>:<user>`` (``token --user``).
+        "ASSISTANT_MOBILE_API_ENABLED": "true",
         "MODEL_GATEWAY_URL": f"http://127.0.0.1:{GATEWAY_PORT}",
         "MODEL_GATEWAY_API_KEY": values["LOCAL_GATEWAY_API_KEY"],
         "MEDMO_SERVED_MODEL_NAME": "medmo-8b-fp8",
@@ -228,6 +233,10 @@ def cmd_seed(_: argparse.Namespace) -> int:
     return _run_app(["-m", "tools.dev.local_seed", str(SEED_FILE)])
 
 
+def cmd_bind_lesson(args: argparse.Namespace) -> int:
+    return _run_app(["-m", "tools.dev.local_seed", "bind", args.resource, args.lesson])
+
+
 def cmd_api(_: argparse.Namespace) -> int:
     return _run_app(["-m", "uvicorn", "scr.main:create_app", "--factory", "--host", API_HOST, "--port", str(API_PORT)])
 
@@ -240,8 +249,10 @@ def cmd_worker(_: argparse.Namespace) -> int:
     return _run_app(["-m", "scr.integrations.lms_sync_app"])
 
 
-def cmd_token(_: argparse.Namespace) -> int:
-    print(read_secrets()["LOCAL_DEV_TOKEN"])
+def cmd_token(args: argparse.Namespace) -> int:
+    token = read_secrets()["LOCAL_DEV_TOKEN"]
+    # ``--user``: the /v1/assistant/* bearer, ``<token>:<user>``.
+    print(f"{token}:{args.user}" if args.user else token)
     return 0
 
 
@@ -250,9 +261,16 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     for name, handler in (
         ("init", cmd_init), ("up", cmd_up), ("migrate", cmd_migrate), ("seed", cmd_seed), ("api", cmd_api),
-        ("dispatcher", cmd_dispatcher), ("worker", cmd_worker), ("token", cmd_token),
+        ("dispatcher", cmd_dispatcher), ("worker", cmd_worker),
     ):
         commands.add_parser(name).set_defaults(handler=handler)
+    bind = commands.add_parser("bind-lesson", help="place an indexed resource in a seeded lesson (no re-embedding)")
+    bind.add_argument("--resource", required=True)
+    bind.add_argument("--lesson", required=True, help="the seeded lesson name")
+    bind.set_defaults(handler=cmd_bind_lesson)
+    token = commands.add_parser("token")
+    token.add_argument("--user", help="print the /v1/assistant bearer for this user of the identity file")
+    token.set_defaults(handler=cmd_token)
     down = commands.add_parser("down")
     down.add_argument("--volumes", action="store_true", help="also delete the database and Qdrant data")
     down.set_defaults(handler=cmd_down)

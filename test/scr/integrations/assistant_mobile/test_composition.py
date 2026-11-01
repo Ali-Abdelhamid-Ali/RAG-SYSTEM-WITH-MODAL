@@ -38,6 +38,18 @@ from scr.stores.library.contracts import canonical_lms_course_ref
 from scr.stores.library.lms_import import lms_node_alias
 
 
+_FRAPPE_SOURCE = SimpleNamespace(source="frappe_rest")
+_SECRET = "s" * 40
+
+
+def _dev_identities(tmp_path):
+    from scr.integrations.dev_identity import DevIdentityFile, StaticStudentIdentity
+
+    return StaticStudentIdentity(DevIdentityFile.model_validate(
+        {"users": {"student01@example.com": {"roles": ["Student"], "lms_courses": ["ANATOMY"]}}}
+    ))
+
+
 # -- the port adapters -----------------------------------------------------------
 
 
@@ -129,7 +141,7 @@ def test_the_service_is_built_only_in_rest_mode_with_the_runtime(monkeypatch) ->
     legacy = SimpleNamespace(mode="legacy_bridge")
     monkeypatch.setattr(composition, "raven_integration_for", lambda _app: legacy)
     assert build_assistant_mobile_service(app) is None
-    rest = SimpleNamespace(mode="rest", rest_client=lambda: SimpleNamespace())
+    rest = SimpleNamespace(mode="rest", rest_client=lambda: SimpleNamespace(), identity_source=_FRAPPE_SOURCE)
     monkeypatch.setattr(composition, "raven_integration_for", lambda _app: rest)
     assert build_assistant_mobile_service(app) is None, "no chat runtime yet"
     app.state.raven_chat_settings = SimpleNamespace(site="college.test")
@@ -143,7 +155,7 @@ def test_the_service_is_built_only_in_rest_mode_with_the_runtime(monkeypatch) ->
 
 def test_the_built_service_runs_over_one_adapter_per_port(monkeypatch) -> None:
     app = FastAPI()
-    rest = SimpleNamespace(mode="rest", rest_client=lambda: SimpleNamespace())
+    rest = SimpleNamespace(mode="rest", rest_client=lambda: SimpleNamespace(), identity_source=_FRAPPE_SOURCE)
     monkeypatch.setattr(composition, "raven_integration_for", lambda _app: rest)
     app.state.raven_chat_settings = SimpleNamespace(site="college.test")
     app.state.raven_chat_session_factory = lambda: None
@@ -179,3 +191,45 @@ def test_the_routes_are_mounted_by_the_composition_root() -> None:
     install_assistant_mobile_routes(app)
     # Against ``app.openapi()``, never an ``app.routes`` walk (CLAUDE.md §10).
     assert set(app.openapi()["paths"]) == {"/v1/assistant/ask", "/v1/assistant/turns", "/v1/assistant/turns/{request_id}"}
+
+
+# -- dev_static (the local backend, 2026-11-01) -----------------------------------
+
+
+def test_the_dev_token_names_a_user_of_the_identity_file(tmp_path) -> None:
+    identity = composition.DevStaticTokenIdentity(secret=_SECRET, identities=_dev_identities(tmp_path))
+    assert isinstance(identity, TokenIdentity)
+    assert identity.verify(f"{_SECRET}:student01@example.com") == "student01@example.com"
+    for token in ("student01@example.com", "wrong:student01@example.com", f"{_SECRET}:nobody@example.com", _SECRET):
+        with pytest.raises(MobileRefusal) as refused:
+            identity.verify(token)
+        assert refused.value.status_code == 401
+
+
+def test_the_dev_enrolments_are_the_identity_file_courses(tmp_path) -> None:
+    reader = composition.DevStaticEnrollmentReader(_dev_identities(tmp_path))
+    assert isinstance(reader, EnrollmentReader)
+    assert reader.is_enrolled(owner_user_id="student01@example.com", course="ANATOMY")
+    assert not reader.is_enrolled(owner_user_id="student01@example.com", course="PHYSIO")
+    assert not reader.is_enrolled(owner_user_id="nobody@example.com", course="ANATOMY")
+
+
+def test_dev_static_builds_the_service_without_any_frappe_client(monkeypatch, tmp_path) -> None:
+    app = FastAPI()
+    identities = _dev_identities(tmp_path)
+
+    def no_frappe():
+        raise AssertionError("dev_static must not build a Frappe client")
+
+    integration = SimpleNamespace(
+        mode="rest", rest_client=no_frappe, identity_source=SimpleNamespace(source="dev_static"),
+        library_identity_client=lambda: identities,
+    )
+    monkeypatch.setattr(composition, "raven_integration_for", lambda _app: integration)
+    app.state.raven_chat_settings = SimpleNamespace(site="college.test", service_token=_SECRET)
+    app.state.raven_chat_session_factory = lambda: None
+    app.state.raven_job_service = object()
+    app.state.rag_library_runtime = object()
+    service = build_assistant_mobile_service(app)
+    assert isinstance(service.verifier, composition.DevStaticTokenIdentity)
+    assert isinstance(service.enrollments, composition.DevStaticEnrollmentReader)
