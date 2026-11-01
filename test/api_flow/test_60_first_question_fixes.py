@@ -13,7 +13,9 @@ Raven played by the in-process fakes (no network, no paid call):
 * a terminally failed job left the Raven thread ``accepted`` forever; it now
   delivers a short, closed Arabic notice through the same signed callback;
 * a question arriving while the model is cold failed at the 90-second
-  embedding timeout; the dispatcher now waits a bounded cold start out;
+  embedding timeout; the dispatcher now waits a cold start out in its durable
+  queue, up to one deadline from acceptance (2026-11-01: 480 s by default,
+  with no count cap);
 * opening a chat now wakes the model with one ``/readyz``.
 """
 from __future__ import annotations
@@ -189,13 +191,14 @@ def test_a_stale_source_failure_sends_no_notice(db, start_api):
 
 
 # ---------------------------------------------------------------------------
-# Issue 1b: a cold model is waited out, within a hard bound
+# Issue 1b: a cold or busy model is waited out, within one deadline
 # ---------------------------------------------------------------------------
 
 
 def test_a_question_arriving_cold_waits_for_the_model_instead_of_failing(db, start_api):
     api = start_api("native", workers=True, env={
-        "RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS": "60", "RAVEN_JOB_MODEL_COLD_START_POLL_SECONDS": "0.5",
+        "RAVEN_JOB_QUEUE_MAX_WAIT_SECONDS": "60", "RAVEN_JOB_QUEUE_WAIT_POLL_SECONDS": "0.5",
+        "RAVEN_JOB_QUEUE_WAIT_MAX_DELAY_SECONDS": "1",
     })
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
     j.bootstrap(ctx)
@@ -213,13 +216,14 @@ def test_a_ready_gateway_whose_upstream_still_refuses_defers_the_first_retrieval
     """M13 T4: /readyz said ready, the first two query embeddings met a gateway 502.
 
     Measured on 2026-10-12: the first question after idle failed
-    ``library_context_unavailable``.  Within the cold-start budget it now
+    ``library_context_unavailable``.  Within the queue deadline it now
     waits, with no provider rejection counted and no answer call made, and is
     delivered once the upstream serves.
     """
 
     api = start_api("native+library", workers=True, env={
-        "RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS": "60", "RAVEN_JOB_MODEL_COLD_START_POLL_SECONDS": "0.5",
+        "RAVEN_JOB_QUEUE_MAX_WAIT_SECONDS": "60", "RAVEN_JOB_QUEUE_WAIT_POLL_SECONDS": "0.5",
+        "RAVEN_JOB_QUEUE_WAIT_MAX_DELAY_SECONDS": "1",
     })
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
     j.bootstrap(ctx)
@@ -264,18 +268,21 @@ def _answer_job(api, message_id: str) -> tuple[str, str | None]:
         ), {"m": message_id}).one())
 
 
-def test_an_upstream_that_keeps_refusing_is_retried_only_up_to_the_cap(db, start_api):
+def test_an_upstream_that_keeps_refusing_waits_until_the_deadline_then_fails_with_the_notice(db, start_api):
     """Readiness says verified ready, the gateway keeps answering 502 (or a static 503).
 
-    The job is requeued twice, then fails as before: three paid query
-    embeddings and no answer call, not one embedding per poll for 360 s.
+    No count cap any more (owner, 2026-11-01): the answer keeps waiting in the
+    durable queue until its one deadline from acceptance (3 s here), then
+    fails with the model wait's kind and the ordinary notice.  No answer call
+    is ever made.
     """
 
     api, ctx = _library_world(start_api, {
-        "RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS": "60", "RAVEN_JOB_MODEL_COLD_START_POLL_SECONDS": "0.5",
+        "RAVEN_JOB_QUEUE_MAX_WAIT_SECONDS": "3", "RAVEN_JOB_QUEUE_WAIT_POLL_SECONDS": "0.5",
+        "RAVEN_JOB_QUEUE_WAIT_MAX_DELAY_SECONDS": "1",
     })
     gateway = api.world.gateway
-    gateway.embedding_failure_script = [502, 503, 502, 502, 502]
+    gateway.embedding_failure_script = [502, 503] + [502] * 200
     start = _calls(api)
     embeddings_before = len(gateway.embedding_inputs)
     started = time.monotonic()
@@ -283,45 +290,92 @@ def test_an_upstream_that_keeps_refusing_is_retried_only_up_to_the_cap(db, start
     message_id, outcome = _ask(ctx, "What does my note say about diuretics?", selection=True)
 
     assert outcome["status"] == "failed", outcome
-    assert _answer_job(api, message_id) == ("failed", "library_context_unavailable")
-    assert len(gateway.embedding_inputs) - embeddings_before == 3
-    spent = _delta(_calls(api), start)
-    assert spent == {"chat": 0, "embedding": 3}, spent
+    assert _answer_job(api, message_id) == ("failed", "model_cold_start")
+    # More than the old cap of three: only the deadline ended it.
+    assert len(gateway.embedding_inputs) - embeddings_before > 3
+    assert _delta(_calls(api), start)["chat"] == 0
+    notices = [d["reply"] for d in api.world.bridge.deliveries if d["question_message_id"] == message_id]
+    assert notices == [FAILURE_NOTICE_GENERAL]
     assert time.monotonic() - started < 20
 
 
-def test_a_cold_upstream_beyond_the_budget_still_fails_as_before(db, start_api):
-    """The budget ends the wait: readiness stays cold past it, the retrieval is refused again, it fails."""
+def test_a_busy_gateway_requeues_the_question_instead_of_failing_it(db, start_api):
+    """A marked 429 (pool at capacity) is a wait, not a failure: the answer is delivered once a slot frees."""
 
     api, ctx = _library_world(start_api, {
-        "RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS": "2", "RAVEN_JOB_MODEL_COLD_START_POLL_SECONDS": "0.5",
+        "RAVEN_JOB_QUEUE_MAX_WAIT_SECONDS": "60", "RAVEN_JOB_QUEUE_WAIT_POLL_SECONDS": "0.5",
+        "RAVEN_JOB_QUEUE_WAIT_MAX_DELAY_SECONDS": "1",
     })
     gateway = api.world.gateway
-    gateway.embedding_failure_script = [502] * 10
-    # Ready for the first claim, then cold for longer than the 2 s budget.
-    gateway.readiness_script = ["ready"] + ["starting"] * 50
-    readiness_before = gateway.readiness_requests
-    start = _calls(api)
-    embeddings_before = len(gateway.embedding_inputs)
-    started = time.monotonic()
+    gateway.embedding_failure_script = [429, 429]
 
     message_id, outcome = _ask(ctx, "What does my note say about diuretics?", selection=True)
 
-    assert outcome["status"] == "failed", outcome
-    assert _answer_job(api, message_id) == ("failed", "library_context_unavailable")
-    # One refused retrieval before the wait, one after the budget ran out
-    # (only the first, on a machine slow enough to spend the budget inside
-    # it): fewer than the cap allows (3), so only the budget can have ended it.
-    refused = len(gateway.embedding_inputs) - embeddings_before
-    assert 1 <= refused <= 2
-    if refused == 2:  # it waited: at least the first claim, one cold answer, the last claim
-        assert gateway.readiness_requests - readiness_before >= 3
-    assert _delta(_calls(api), start)["chat"] == 0
-    assert time.monotonic() - started < 20
+    assert outcome["status"] == "delivered", outcome
+    assert gateway.embedding_failure_script == []
+    with api.app.state.raven_chat_session_factory() as session:
+        failure, rejections = session.execute(text(
+            "SELECT failure_kind, pre_dispatch_retry_count FROM rag_chat_jobs"
+            " WHERE question_message_id = :m AND kind = 'answer'"
+        ), {"m": message_id}).one()
+    assert (failure, rejections) == (None, 0)
+
+
+def test_a_generation_refused_before_dispatch_is_requeued_and_then_answered(db, start_api):
+    """A marked 429 (GPU at capacity) and a marked 503 (still warming) on the answer call itself.
+
+    The gateway proved the generation never reached the model, so the answer
+    waits in the durable queue -- no provider rejection counted -- and is
+    delivered once the model takes it.
+    """
+
+    api = start_api("native", workers=True, env={
+        "RAVEN_JOB_QUEUE_MAX_WAIT_SECONDS": "60", "RAVEN_JOB_QUEUE_WAIT_POLL_SECONDS": "0.5",
+        "RAVEN_JOB_QUEUE_WAIT_MAX_DELAY_SECONDS": "1",
+    })
+    ctx = j.JourneyContext(api=api, runtime=api.runtime)
+    j.bootstrap(ctx)
+    gateway = api.world.gateway
+    chats_before = len(gateway.chat_requests)
+    gateway.chat_failure_script = [(429, True), (503, True), (429, True)]
+
+    message_id, outcome = _ask(ctx, "Explain the mechanism of loop diuretics in heart failure.")
+
+    assert outcome["status"] == "delivered", outcome
+    assert gateway.chat_failure_script == []
+    with api.app.state.raven_chat_session_factory() as session:
+        failure, rejections = session.execute(text(
+            "SELECT failure_kind, pre_dispatch_retry_count FROM rag_chat_jobs"
+            " WHERE question_message_id = :m AND kind = 'answer'"
+        ), {"m": message_id}).one()
+    assert (failure, rejections) == (None, 0)
+    # Three refused answer calls, the served answer, then the title.
+    assert len(gateway.chat_requests) - chats_before == 5
+
+
+def test_a_generation_failure_that_may_have_reached_the_model_is_never_requeued(db, start_api):
+    """An unmarked 503 cannot prove the model did not begin: no second generation, ever."""
+
+    api = start_api("native", workers=True, env={
+        "RAVEN_JOB_QUEUE_MAX_WAIT_SECONDS": "60", "RAVEN_JOB_QUEUE_WAIT_POLL_SECONDS": "0.5",
+        "RAVEN_JOB_QUEUE_WAIT_MAX_DELAY_SECONDS": "1",
+    })
+    ctx = j.JourneyContext(api=api, runtime=api.runtime)
+    j.bootstrap(ctx)
+    gateway = api.world.gateway
+    chats_before = len(gateway.chat_requests)
+    gateway.chat_failure_script = [(503, False)]
+
+    message_id, _outcome = _ask(ctx, "Explain the mechanism of loop diuretics in heart failure.")
+
+    state, failure = _answer_job(api, message_id)
+    assert state == "uncertain", (state, failure)
+    assert failure not in {"model_cold_start", "model_capacity"}
+    assert len(gateway.chat_requests) - chats_before == 1
 
 
 def test_a_cold_upstream_with_the_wait_disabled_fails_at_once(db, start_api):
-    api, ctx = _library_world(start_api, {"RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS": "0"})
+    api, ctx = _library_world(start_api, {"RAVEN_JOB_QUEUE_MAX_WAIT_SECONDS": "0"})
     api.world.gateway.embedding_failure_script = [502]
     start = _calls(api)
 
@@ -332,17 +386,22 @@ def test_a_cold_upstream_with_the_wait_disabled_fails_at_once(db, start_api):
     assert _delta(_calls(api), start)["chat"] == 0
 
 
-def test_a_cold_start_longer_than_the_budget_proceeds_rather_than_waiting_forever(db, start_api):
+def test_a_cold_start_longer_than_the_deadline_fails_with_the_notice_rather_than_waiting_forever(db, start_api):
     api = start_api("native", workers=True, env={
-        "RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS": "1", "RAVEN_JOB_MODEL_COLD_START_POLL_SECONDS": "0.5",
+        "RAVEN_JOB_QUEUE_MAX_WAIT_SECONDS": "2", "RAVEN_JOB_QUEUE_WAIT_POLL_SECONDS": "0.5",
+        "RAVEN_JOB_QUEUE_WAIT_MAX_DELAY_SECONDS": "1",
     })
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
     j.bootstrap(ctx)
     api.world.gateway.readiness_script = ["starting"] * 50
+    chats_before = len(api.world.gateway.chat_requests)
     started = time.monotonic()
-    _, outcome = _ask(ctx, "Explain the mechanism of loop diuretics in heart failure.")
-    # The (fake) model answers once asked: the bound ended the wait.
-    assert outcome["status"] == "delivered", outcome
+    message_id, outcome = _ask(ctx, "Explain the mechanism of loop diuretics in heart failure.")
+    # The one deadline ended the wait: the usual notice, and no model call.
+    assert outcome["status"] == "failed", outcome
+    assert len(api.world.gateway.chat_requests) == chats_before
+    notices = [d["reply"] for d in api.world.bridge.deliveries if d["question_message_id"] == message_id]
+    assert notices == [FAILURE_NOTICE_GENERAL]
     assert time.monotonic() - started < 20
 
 

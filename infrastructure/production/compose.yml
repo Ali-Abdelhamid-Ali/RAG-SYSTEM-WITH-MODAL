@@ -377,6 +377,9 @@ services:
       GATEWAY_MEDMO_READINESS_PATH: /readyz
       GATEWAY_RETRIEVAL_READINESS_PATH: /health
       GATEWAY_FALLBACK_POLICY: graceful_error
+      # A short cold-start retry, then a clear not_ready / not-dispatched
+      # answer: the dispatcher's durable queue does the long wait (2026-11-01).
+      GATEWAY_COLD_START_RETRY_BUDGET_SECONDS: "20"
     volumes:
       - rag-gateway-secrets:/run/gateway-secrets:ro
     read_only: true

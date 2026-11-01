@@ -576,6 +576,11 @@ class FakeGateway:
         # fake serves vectors again: plays a gateway whose /readyz said ready
         # while its upstream still refused connections (M13 T4, a 502).
         self.embedding_failure_script: list[int] = []
+        # ``(status, not_dispatched)`` the next chat completions answer with
+        # before the fake answers again (the durable answer queue,
+        # 2026-11-01): a marked 429/503 is the gateway's provable refusal
+        # before dispatch, an unmarked 5xx may have reached the model.
+        self.chat_failure_script: list[tuple[int, bool]] = []
 
     def __call__(self, request: httpx.Request, body: bytes) -> FakeResponse:
         if request.method == "GET" and request.url.path == "/readyz":
@@ -595,6 +600,13 @@ class FakeGateway:
             self.embedding_inputs.append(texts)
             if self.embedding_failure_script:
                 status = self.embedding_failure_script.pop(0)
+                if status == 429:
+                    # The real gateway's pool-full refusal: marked as never
+                    # dispatched, so the dispatcher may requeue the answer.
+                    return json_response(
+                        429, {"error": {"message": "bge-m3 is at capacity; retry shortly"}},
+                        headers={"X-RAG-Dispatch-State": "not-dispatched", "Retry-After": "1"},
+                    )
                 return json_response(status, {"error": {"message": "Modal model service is unreachable"}})
             return json_response(200, {
                 "data": [{"index": index, "embedding": embed_text(text)} for index, text in enumerate(texts)],
@@ -608,6 +620,10 @@ class FakeGateway:
             ]})
         if path == "/v1/chat/completions":
             self.chat_requests.append(payload)
+            if self.chat_failure_script:
+                status, not_dispatched = self.chat_failure_script.pop(0)
+                headers = {"X-RAG-Dispatch-State": "not-dispatched", "Retry-After": "1"} if not_dispatched else {}
+                return json_response(status, {"error": {"message": "synthetic gateway refusal"}}, headers=headers)
             return self._chat(payload)
         return json_response(404, {"detail": "not_found"})
 

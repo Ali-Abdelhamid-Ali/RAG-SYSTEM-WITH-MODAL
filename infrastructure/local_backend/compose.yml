@@ -51,6 +51,10 @@ services:
     environment:
       GATEWAY_API_KEY: ${LOCAL_GATEWAY_API_KEY:?run tools/dev/local_backend.py init}
       GATEWAY_API_KEYS: ${LOCAL_GATEWAY_API_KEY:?run tools/dev/local_backend.py init}
+      # Set here, not in .gateway.runtime.env (environment wins over env_file):
+      # a short cold-start retry, then a clear not_ready / not-dispatched
+      # answer; the dispatcher's durable queue does the long wait (2026-11-01).
+      GATEWAY_COLD_START_RETRY_BUDGET_SECONDS: "20"
     ports: ["127.0.0.1:28000:8000"]
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/healthz', timeout=2).read()"]

@@ -507,15 +507,19 @@ async def _post_with_cold_start_retry(
         attempt += 1
         upstream_started = time.perf_counter()
         try:
-            request_timeout = min(settings.request_timeout_seconds, remaining)
+            # The cold-start budget bounds only whether another attempt starts
+            # (it is short: a long wait belongs to the dispatcher's durable
+            # queue, ``config.py``).  One attempt keeps the full request
+            # timeout, so a serving upstream's long embedding batch, rerank
+            # or generation stream is never cut by the retry window.
+            request_timeout = settings.request_timeout_seconds
             built = request.app.state.http.build_request(
                 "POST",
                 url,
                 json=body,
                 headers=_upstream_headers(settings, request.state.request_id),
                 # A per-request timeout replaces the client's defaults. Keep the
-                # short connection limit while bounding read/write/pool time by
-                # the remaining cold-start window.
+                # short connection limit.
                 timeout=httpx.Timeout(request_timeout, connect=min(settings.connect_timeout_seconds, request_timeout)),
             )
             upstream = await request.app.state.http.send(built, stream=stream)
@@ -599,7 +603,9 @@ class _MedMoReadinessGate:
         """Wait for generation readiness before an irreversible generation POST.
 
         A GET against a scaled-to-zero Modal container wakes it; a 503 or a
-        transport failure is retried within the bounded cold-start window.
+        transport failure is retried within the short cold-start window, and
+        past it the request is refused ``503`` + ``not-dispatched`` so the
+        dispatcher requeues the answer in its durable queue (``config.py``).
         """
         settings: GatewaySettings = request.app.state.settings
         readiness_started = time.perf_counter()

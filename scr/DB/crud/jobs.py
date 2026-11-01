@@ -8,6 +8,7 @@ from enum import Enum
 import hashlib
 import json
 import re
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import Engine, and_, exists, func, or_, select, text
@@ -53,6 +54,15 @@ FAILURE_NOTICE_WINDOW_SECONDS = 3_600
 FAILURE_NOTICE_EXCLUDED_FAILURE_KINDS = frozenset(
     {"stale_source", "delivery_source_gone", "native_source_stale", "cancelled"}
 )
+#: The ``failure_kind`` values a model wait writes when it requeues an answer
+#: (the durable answer queue, 2026-11-01): the model upstream was starting
+#: (``model_cold_start``) or refused the work before dispatch because it was
+#: at capacity (``model_capacity``).  Declared once here, where the row lives;
+#: the dispatcher imports it and the trace exporter mirrors it by value.
+MODEL_COLD_START_FAILURE_KIND = "model_cold_start"
+MODEL_CAPACITY_FAILURE_KIND = "model_capacity"
+ModelWaitFailureKind = Literal["model_cold_start", "model_capacity"]
+MODEL_WAIT_FAILURE_KINDS: frozenset[str] = frozenset({MODEL_COLD_START_FAILURE_KIND, MODEL_CAPACITY_FAILURE_KIND})
 #: The least time an answer must have been ``uncertain`` before an operator may
 #: fail it (M13 F4, ``python -m tools.chat_jobs``).  No worker claims an
 #: uncertain job, so none moves it on its own (only the owner's
@@ -1574,7 +1584,13 @@ class RagChatJobRepository:
         job.lease_fence += 1
         job.lease_expires_at = expires
         job.updated_at = current
-        job.failure_kind = None
+        # A model wait's kind survives the claim: the next dispatcher reads it
+        # back (``ClaimedRagChatJob.failure_kind``) as durable proof the job
+        # has already waited, whichever process or restart claims it.  It is
+        # cleared once the job runs (``mark_generation_started``) or replaced
+        # when it ends; any other kind is a previous attempt's and is cleared.
+        if job.failure_kind not in MODEL_WAIT_FAILURE_KINDS:
+            job.failure_kind = None
         return self._claimed(job)
 
     def fail_pre_dispatch_if_budget_exhausted(
@@ -1721,6 +1737,9 @@ class RagChatJobRepository:
         job = self._active_lease(job_id=job_id, lease_fence=lease_fence, state="processing", now=now)
         job.state = "generating"
         job.generation_started_at = _now(now)
+        # The job runs: it is no longer waiting for the model.
+        if job.failure_kind in MODEL_WAIT_FAILURE_KINDS:
+            job.failure_kind = None
         job.updated_at = _now(now)
 
     def reschedule_known_rejection(

@@ -19,15 +19,10 @@ import pytest
 
 from scr.integrations import model_gateway_readiness as readiness_module
 from scr.integrations.model_gateway_readiness import (
-    COLD_START_POLL_SECONDS,
-    DEFAULT_COLD_START_BUDGET_SECONDS,
-    MAX_COLD_START_BUDGET_SECONDS,
     ModelGatewayReadiness,
     ModelGatewayWarmer,
     WakeOnOpenSettings,
     classify_readiness_response,
-    cold_start_budget_seconds_from_environment,
-    cold_start_poll_seconds_from_environment,
     readiness_url,
 )
 
@@ -199,22 +194,6 @@ def test_an_unreachable_gateway_is_unknown_even_to_a_caller_that_demands_proof()
             await probe.close()
 
     assert asyncio.run(scenario()) == "unknown"
-
-
-def test_cold_start_settings_have_defaults_bounds_and_an_off_switch(monkeypatch) -> None:
-    monkeypatch.delenv("RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS", raising=False)
-    monkeypatch.delenv("RAVEN_JOB_MODEL_COLD_START_POLL_SECONDS", raising=False)
-    assert cold_start_budget_seconds_from_environment() == DEFAULT_COLD_START_BUDGET_SECONDS == 360.0
-    assert cold_start_poll_seconds_from_environment() == COLD_START_POLL_SECONDS
-    monkeypatch.setenv("RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS", "0")
-    assert cold_start_budget_seconds_from_environment() == 0.0
-    for bad in (str(MAX_COLD_START_BUDGET_SECONDS + 1), "-1", "soon"):
-        monkeypatch.setenv("RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS", bad)
-        with pytest.raises(ValueError, match="RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS"):
-            cold_start_budget_seconds_from_environment()
-    monkeypatch.setenv("RAVEN_JOB_MODEL_COLD_START_POLL_SECONDS", "0.1")
-    with pytest.raises(ValueError, match="RAVEN_JOB_MODEL_COLD_START_POLL_SECONDS"):
-        cold_start_poll_seconds_from_environment()
 
 
 def test_wake_on_open_settings_are_strict(monkeypatch) -> None:

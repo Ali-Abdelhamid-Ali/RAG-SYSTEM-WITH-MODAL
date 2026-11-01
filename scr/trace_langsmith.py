@@ -19,7 +19,7 @@ One answered question becomes::
     │   ├── qdrant_search     (retriever)  every candidate: text, page, ids, dense/sparse/RRF
     │   ├── rerank            (tool)       every candidate: score, kept/dropped and why
     │   └── neighbor_lookup   (tool)       the chunk indexes merged into each source
-    ├── model_cold_start_wait (chain)      requeued for a cold model: total wait, reschedules
+    ├── model_cold_start_wait (chain)      requeued for a cold or busy model: total wait, reschedules
     ├── query_rewrite         (llm)        the auxiliary rewrite model run
     ├── prompt_build          (prompt)     the final prompt messages
     ├── generation            (llm)        prompt -> answer, finish_reason, tokens, model

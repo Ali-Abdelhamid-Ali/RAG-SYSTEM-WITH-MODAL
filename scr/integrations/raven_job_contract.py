@@ -214,7 +214,16 @@ class RavenDeliveryTerminal(RavenDeliveryError):
 
 
 class GatewayAdmissionRejected(RuntimeError):
-    """Gateway proved this request was refused before any model dispatch."""
+    """Gateway proved this request was refused before any model dispatch.
+
+    ``status_code`` is the gateway's marked refusal status: ``429`` (at
+    capacity or rate limited) or ``503`` (the model not ready, or its pool's
+    circuit open), or ``None`` when the raiser did not say.
+    """
+
+    def __init__(self, message: str = "Gateway rejected before model dispatch", *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class RavenDeliveryStaleSource(RavenDeliveryTerminal):

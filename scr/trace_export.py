@@ -678,9 +678,12 @@ def build_job_trace(record: JobTraceRecord) -> RawTrace:
     return RawTrace(trace_id=_trace_id(record), spans=tuple(spans))
 
 
-#: ``raven_job_service.COLD_MODEL_FAILURE_KIND``, read by value: platform
-#: may not import ``answering`` (pinned equal by the mirror test).
+#: ``scr.DB.crud.jobs.MODEL_COLD_START_FAILURE_KIND`` and
+#: ``MODEL_CAPACITY_FAILURE_KIND``, read by value: platform may not import
+#: ``answering`` (pinned equal by the mirror test).
 COLD_START_FAILURE_KIND = "model_cold_start"
+CAPACITY_FAILURE_KIND = "model_capacity"
+MODEL_WAIT_FAILURE_KINDS = frozenset({COLD_START_FAILURE_KIND, CAPACITY_FAILURE_KIND})
 #: Which stage span carries each candidate attribute.
 _CANDIDATE_STAGE: Mapping[str, str] = {
     "search_candidate_count": "qdrant_search",
@@ -723,15 +726,18 @@ def _request_entry_attributes(record: JobTraceRecord) -> dict[str, object]:
 
 
 def _cold_start_wait_span(record: JobTraceRecord, *, parent: str) -> RawSpan | None:
-    """The time an answer spent requeued for a cold model, or ``None``.
+    """The time an answer spent in the queue waiting for the model, or ``None``.
 
-    It starts at the first ``model_cold_start`` requeue and ends when
-    generation started (durable) or, without it, when the last such requeue
-    made the job claimable again.  The requeues are observed in process.
+    The durable answer queue (2026-11-01) waits for a cold model
+    (``model_cold_start``) and for a busy one (``model_capacity``); both are
+    this one span, with a count of each.  It starts at the first such requeue
+    and ends when generation started (durable) or, without it, when the last
+    such requeue made the job claimable again.  The requeues are observed in
+    process.
     """
 
     cold = sorted(
-        (item for item in record.requeues if isinstance(item, RequeueFact) and item.failure_kind == COLD_START_FAILURE_KIND),
+        (item for item in record.requeues if isinstance(item, RequeueFact) and item.failure_kind in MODEL_WAIT_FAILURE_KINDS),
         key=lambda item: item.requeued_at,
     )
     if not cold:
@@ -752,7 +758,8 @@ def _cold_start_wait_span(record: JobTraceRecord, *, parent: str) -> RawSpan | N
             "job_id": record.job_id,
             "duration_ms": waited,
             "cold_start_wait_ms": waited,
-            "cold_start_reschedules": len(cold),
+            "cold_start_reschedules": sum(1 for item in cold if item.failure_kind == COLD_START_FAILURE_KIND),
+            "capacity_reschedules": sum(1 for item in cold if item.failure_kind == CAPACITY_FAILURE_KIND),
         },
     )
 

@@ -108,7 +108,7 @@ reserve. The difference between the two runs is the value of the one-line fix.
 **GPU kill — what the run will reveal.** After the upstream stops, a chat
 request first meets the gateway's readiness gate. A transport-level failure is
 retried inside the cold-start budget — up to `GATEWAY_COLD_START_RETRY_BUDGET_SECONDS`
-(300 s) — before a `503 not-dispatched` (`scr/gpu_modal/gateway/app.py:798-824`),
+(20 s by default since 2026-11-01; the long wait is the dispatcher's durable queue) — before a `503 not-dispatched` (`_MedMoReadinessGate.ensure_ready` in `scr/gpu_modal/gateway/app.py`),
 and concurrent requests wait on the same singleflight lock. So the first
 failures may be slow, and the breaker (5 consecutive failures, then 30 s open)
 only makes refusals fast after that. How fast the outage becomes fast refusals

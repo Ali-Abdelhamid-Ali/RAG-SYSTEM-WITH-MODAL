@@ -94,10 +94,16 @@ def refusal_before_dispatch(
 #: gateway ``502``/``503``/``504`` -- the model upstream unreachable or still
 #: starting -- from a malformed response or a configuration error.
 GATEWAY_STATUS_ATTRIBUTE = "gateway_status_code"
+#: Set to ``True`` beside the status when the answer was a marked refusal
+#: before dispatch (``refusal_before_dispatch``): the dispatcher reads it by
+#: name to tell a gateway "at capacity" ``429`` (wait in the durable queue)
+#: from any other ``4xx`` (a real failure).
+GATEWAY_NOT_DISPATCHED_ATTRIBUTE = "gateway_not_dispatched"
 
 
-def with_gateway_status(error: BaseException, status_code: int) -> BaseException:
-    """Record the gateway's HTTP ``status_code`` on ``error`` and return it."""
+def with_gateway_status(error: BaseException, status_code: int, *, not_dispatched: bool = False) -> BaseException:
+    """Record the gateway's HTTP ``status_code`` (and the refusal marker) on ``error``."""
 
     setattr(error, GATEWAY_STATUS_ATTRIBUTE, status_code)
+    setattr(error, GATEWAY_NOT_DISPATCHED_ATTRIBUTE, bool(not_dispatched))
     return error

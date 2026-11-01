@@ -44,6 +44,8 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/integrations/model_telemetry.py": "model_telemetry",
     # Ledger-free ``GET /readyz`` client: cold-start wait and wake-on-open.
     "scr/integrations/model_gateway_readiness.py": "model_gateway_readiness_client",
+    # The durable answer queue's one deadline and backoff (2026-11-01).
+    "scr/integrations/answer_queue_wait.py": "raven_native_chat",
     "scr/integrations/service_auth.py": "service_auth_adapter",
     # M13: the pure LMS read contract between the bridge and the API (no I/O).
     "scr/integrations/lms_contract.py": "lms_read_contract",
@@ -306,8 +308,13 @@ AUTHORED_BEHAVIOR_TESTS = {
         "test/scr/DB/crud/test_jobs.py::test_native_generation_and_delivery_fences_preserve_one_durable_answer",
         "test/scr/DB/crud/test_jobs.py::test_native_channel_waits_for_confirmed_receipt_but_not_other_channels_or_terminal_failure",
         "test/scr/DB/crud/test_jobs.py::test_native_stale_delivery_terminal_releases_a_newer_revision_of_the_same_source",
+        "test/scr/DB/crud/test_jobs.py::test_a_model_wait_kind_survives_the_next_claim_and_clears_once_the_job_runs",
+        "test/scr/DB/crud/test_jobs.py::test_any_other_kind_is_still_cleared_by_the_next_claim",
     ),
-    "scr/DB/crud/jobs.py:RagChatJobRepository.mark_generation_started": "test/scr/DB/crud/test_jobs.py::test_native_generation_and_delivery_fences_preserve_one_durable_answer",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.mark_generation_started": (
+        "test/scr/DB/crud/test_jobs.py::test_native_generation_and_delivery_fences_preserve_one_durable_answer",
+        "test/scr/DB/crud/test_jobs.py::test_a_model_wait_kind_survives_the_next_claim_and_clears_once_the_job_runs",
+    ),
     "scr/DB/crud/jobs.py:RagChatJobRepository.persist_native_answer_if_fenced": (
         "test/scr/DB/crud/test_jobs.py::test_native_generation_and_delivery_fences_preserve_one_durable_answer",
         # M5.3: an ``outside_sources`` answer must open with its declaration.
@@ -379,6 +386,7 @@ AUTHORED_BEHAVIOR_TESTS = {
     ),
     "scr/trace_export.py:_cold_start_wait_span": (
         "test/scr/test_trace_export.py::test_cold_model_requeues_become_one_wait_span_with_its_total_and_count",
+        "test/scr/test_trace_export.py::test_capacity_requeues_join_the_one_model_wait_span_with_their_own_count",
         "test/scr/integrations/test_raven_job_service_trace_wiring.py::test_a_three_minute_cold_start_is_visible_on_the_exported_answer_trace",
     ),
     "scr/trace_export.py:_request_entry_attributes": (
@@ -979,12 +987,42 @@ AUTHORED_BEHAVIOR_TESTS.update({
         "test/scr/integrations/test_model_gateway_readiness.py::test_a_wake_in_flight_absorbs_every_other_wake_and_close_cancels_it",
         "test/scr/integrations/test_model_gateway_readiness.py::test_a_disabled_warmer_or_one_outside_a_loop_does_nothing",
     ),
-    "scr/integrations/model_gateway_readiness.py:cold_start_budget_seconds_from_environment": "test/scr/integrations/test_model_gateway_readiness.py::test_cold_start_settings_have_defaults_bounds_and_an_off_switch",
+    # The durable answer queue (owner's decision, 2026-11-01): one deadline
+    # from acceptance, a doubling backoff, no count cap.
+    "scr/integrations/answer_queue_wait.py:AnswerQueueWaitSettings.from_environment": "test/scr/integrations/test_answer_queue_wait.py::test_the_queue_wait_settings_have_the_owners_defaults_bounds_and_an_off_switch",
+    "scr/integrations/answer_queue_wait.py:AnswerQueueWaitSettings.__post_init__": "test/scr/integrations/test_answer_queue_wait.py::test_the_queue_wait_settings_have_the_owners_defaults_bounds_and_an_off_switch",
+    "scr/integrations/answer_queue_wait.py:AnswerQueueWaitSettings.enabled": "test/scr/integrations/test_answer_queue_wait.py::test_the_queue_wait_settings_have_the_owners_defaults_bounds_and_an_off_switch",
+    "scr/integrations/answer_queue_wait.py:_bounded_float": "test/scr/integrations/test_answer_queue_wait.py::test_the_queue_wait_settings_have_the_owners_defaults_bounds_and_an_off_switch",
+    "scr/integrations/answer_queue_wait.py:_utc": "test/scr/integrations/test_answer_queue_wait.py::test_the_deadline_is_acceptance_plus_the_max_wait_whatever_the_claims",
+    "scr/integrations/answer_queue_wait.py:queue_deadline": "test/scr/integrations/test_answer_queue_wait.py::test_the_deadline_is_acceptance_plus_the_max_wait_whatever_the_claims",
+    "scr/integrations/answer_queue_wait.py:next_wait": (
+        "test/scr/integrations/test_answer_queue_wait.py::test_the_backoff_starts_at_the_poll_and_doubles_up_to_the_cap",
+        "test/scr/integrations/test_answer_queue_wait.py::test_past_the_deadline_the_answer_stops_waiting_and_the_last_wait_is_clipped",
+    ),
+    "scr/integrations/raven_job_service.py:RavenJobDispatcher.wait_for_model": (
+        "test/scr/integrations/test_raven_job_service.py::test_model_waits_have_no_count_cap_only_the_deadline",
+        "test/scr/integrations/test_raven_job_service.py::test_a_generation_refused_before_dispatch_waits_in_the_queue_and_fails_only_at_the_deadline",
+        "test/scr/integrations/test_raven_job_service.py::test_past_the_queue_deadline_a_starting_model_fails_the_answer_with_the_usual_notice",
+        "test/scr/integrations/test_raven_job_service.py::test_the_deadline_is_measured_from_acceptance_not_from_the_first_claim",
+    ),
+    "scr/integrations/raven_job_service.py:RavenJobDispatcher._model_wait_enabled": "test/scr/integrations/test_raven_job_service.py::test_only_answers_with_a_probe_and_a_budget_ever_wait",
+    "scr/integrations/raven_job_service.py:NativeRavenJobGenerationHandler._wait_for_model": (
+        "test/scr/integrations/test_raven_job_service.py::test_a_gateway_that_keeps_refusing_keeps_the_answer_waiting_until_the_deadline",
+        "test/scr/integrations/test_raven_job_service.py::test_a_ready_gateway_whose_upstream_still_answers_502_defers_the_answer_and_delivers_it_later",
+    ),
+    "scr/integrations/raven_job_service.py:_model_wait_kind_for_upstream_failure": (
+        "test/scr/integrations/test_raven_job_service.py::test_a_gateway_502_503_504_from_the_real_embedding_client_is_a_cold_upstream",
+        "test/scr/integrations/test_raven_job_service.py::test_a_marked_429_from_the_real_embedding_client_is_a_capacity_wait",
+        "test/scr/integrations/test_raven_job_service.py::test_other_gateway_statuses_keep_their_existing_path",
+        "test/scr/integrations/test_raven_job_service.py::test_a_reranker_502_is_a_cold_upstream_even_behind_a_from_none_wrapper",
+    ),
+    "scr/integrations/raven_job_service.py:_model_wait_kind_for_admission_rejection": "test/scr/integrations/test_raven_job_service.py::test_a_generation_refusal_marked_429_is_a_capacity_wait_and_503_a_cold_one",
     "scr/integrations/model_gateway_readiness.py:WakeOnOpenSettings.from_environment": "test/scr/integrations/test_model_gateway_readiness.py::test_wake_on_open_settings_are_strict",
     "scr/integrations/raven_job_service.py:native_summary_compaction_needed": "test/scr/integrations/test_raven_job_service.py::test_a_summary_is_due_only_when_the_prompt_budget_or_the_history_page_requires_it",
     "scr/integrations/raven_job_service.py:RavenJobDispatcher._defer_for_cold_model": (
         "test/scr/integrations/test_raven_job_service.py::test_a_cold_model_reschedules_the_answer_without_counting_a_rejection_and_announces_once",
-        "test/scr/integrations/test_raven_job_service.py::test_the_cold_wait_has_a_hard_bound_after_which_the_answer_proceeds",
+        "test/scr/integrations/test_raven_job_service.py::test_past_the_queue_deadline_a_starting_model_fails_the_answer_with_the_usual_notice",
+        "test/scr/DB/crud/test_jobs.py::test_a_second_dispatcher_keeps_the_waited_before_guarantee_from_the_durable_row",
         "test/scr/integrations/test_raven_job_service.py::test_a_deferred_claim_holds_no_owner_slot_and_never_reaches_the_handler",
     ),
     "scr/integrations/raven_job_service.py:RavenJobDispatcher._run_claimed_failure_notice": (
@@ -2758,6 +2796,9 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # probe the dispatcher waits a cold start out with, and the wake-on-open
     # warmer the composition root installs.  It imports no first-party module.
     "scr/integrations/model_gateway_readiness.py": "answering",
+    # The durable answer queue's deadline and backoff (2026-11-01): pure
+    # policy the dispatcher applies; it imports no first-party module.
+    "scr/integrations/answer_queue_wait.py": "answering",
     # M13 T15: course commands the dispatcher answers before retrieval; it
     # reads the conversation's stored choice type (``conversation``) only.
     "scr/integrations/assistant_commands.py": "answering",

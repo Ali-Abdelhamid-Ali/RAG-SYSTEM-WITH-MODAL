@@ -51,13 +51,13 @@ from scr.integrations.raven_job_contract import (
     deterministic_reply_id,
     failure_notice_text,
 )
-from scr.integrations.model_gateway_readiness import (
-    COLD_START_POLL_SECONDS,
-    DEFAULT_COLD_START_BUDGET_SECONDS,
-    MAX_COLD_START_BUDGET_SECONDS,
-    ModelGatewayReadiness,
-    cold_start_budget_seconds_from_environment,
-    cold_start_poll_seconds_from_environment,
+from scr.integrations.model_gateway_readiness import ModelGatewayReadiness
+# Same slice (``answering``): the durable answer queue's one deadline and its
+# backoff (the owner's decision, 2026-11-01).
+from scr.integrations.answer_queue_wait import (
+    RETIRED_QUEUE_WAIT_ENVS,
+    AnswerQueueWaitSettings,
+    next_wait,
 )
 from scr.shared.env_flags import (
     library_hybrid_enabled_from_environment,
@@ -153,6 +153,10 @@ from scr.stores.library.literal_grounding import (
 from scr.DB.crud.jobs import (
     ASSISTANT_TURN_IMAGE_REASON,
     ASSISTANT_TURN_REASONS,
+    MODEL_CAPACITY_FAILURE_KIND,
+    MODEL_COLD_START_FAILURE_KIND,
+    MODEL_WAIT_FAILURE_KINDS,
+    ModelWaitFailureKind,
     PreDispatchRescheduleResult,
     RagChatJobNativeStore,
     RagChatJobRepository,
@@ -168,15 +172,11 @@ NATIVE_SUMMARY_RECENT_HISTORY_MESSAGES = 4
 # Qdrant transport fails.  Reuse the durable pre-dispatch budget, but leave a
 # short gap for a cold isolated dependency to become reachable.
 NATIVE_LIBRARY_TRANSIENT_RETRY_DELAY_SECONDS = 2.0
-#: How many times one answer's retrieval may be requeued because the model
-#: upstream refused it (a gateway 502/503/504) before the old failure path
-#: runs.  Each refused retrieval already cost a paid query embedding (and, if
-#: the rerank was the one refused, a rerank), and a gateway 502 can follow a
-#: request the upstream did run, so the retry is bounded by count, not only
-#: by the time budget (M13 B4 review, 2026-10-12).  The count lives in the
-#: dispatcher process: a restart or a second dispatcher can grant at most this
-#: many more, still inside the durable cold-start time budget.
-MAX_COLD_UPSTREAM_DEFERRALS = 2
+# A retrieval refused by a cold or busy model upstream used to be requeued at
+# most twice (``MAX_COLD_UPSTREAM_DEFERRALS``, M13 B4).  The owner's decision
+# of 2026-11-01 replaced that count with the one durable deadline of the
+# answer queue (``answer_queue_wait``): the deadline and the doubling backoff
+# are now the bound, so a question is never failed only because the GPU slept.
 
 # M13 T15: a course-command reply is model-free, like a clarification.  Its
 # decision records the plain-chat prompt version: no library prompt was built.
@@ -559,11 +559,12 @@ class RavenJobRuntimeSettings:
     delivery_retry_delay_seconds: float = 2.0
     global_queue_limit: int = 120
     owner_queue_limit: int = 8
-    #: Bounded wait for a cold model before an answer starts (first-question
-    #: fixes, 2026-10-11).  Applies only when the dispatcher is given a
-    #: readiness probe; 0 disables it.
-    model_cold_start_budget_seconds: float = DEFAULT_COLD_START_BUDGET_SECONDS
-    model_cold_start_poll_seconds: float = COLD_START_POLL_SECONDS
+    #: The durable answer queue (2026-11-01): one deadline from acceptance
+    #: (``RAVEN_JOB_QUEUE_MAX_WAIT_SECONDS``, default 480 s) within which an
+    #: answer waits for a cold or busy model, and the backoff between looks.
+    #: Applies only when the dispatcher is given a readiness probe; a max
+    #: wait of 0 disables it.
+    queue_wait: AnswerQueueWaitSettings = AnswerQueueWaitSettings()
     #: Delay between two failure-notice callback attempts.
     failure_notice_retry_delay_seconds: float = 10.0
 
@@ -582,9 +583,14 @@ class RavenJobRuntimeSettings:
             delivery_retry_delay_seconds=_positive_float("RAVEN_JOB_DELIVERY_RETRY_DELAY_SECONDS", "2"),
             global_queue_limit=_positive_int("RAVEN_JOB_GLOBAL_QUEUE_LIMIT", "120"),
             owner_queue_limit=_positive_int("RAVEN_JOB_OWNER_QUEUE_LIMIT", "8"),
-            model_cold_start_budget_seconds=cold_start_budget_seconds_from_environment(),
-            model_cold_start_poll_seconds=cold_start_poll_seconds_from_environment(),
+            queue_wait=AnswerQueueWaitSettings.from_environment(),
         )
+        for retired in RETIRED_QUEUE_WAIT_ENVS:
+            if os.getenv(retired, "").strip():
+                LOGGER.warning(
+                    "raven_job_retired_setting_ignored name=%s replacement=RAVEN_JOB_QUEUE_MAX_WAIT_SECONDS",
+                    retired,
+                )
         if active.concurrency > 2:
             raise ValueError("RAVEN_JOB_DISPATCH_CONCURRENCY must not exceed 2")
         if not 5 < active.generation_lease_seconds <= 3_600:
@@ -593,11 +599,13 @@ class RavenJobRuntimeSettings:
             raise ValueError("RAVEN_JOB_MAX_PROVIDER_REJECTIONS must not exceed 10")
         if not 30 <= active.max_pre_dispatch_elapsed_seconds <= 3_600:
             raise ValueError("RAVEN_JOB_MAX_PRE_DISPATCH_ELAPSED_SECONDS must be between 30 and 3600")
-        # A cold wait is pre-dispatch time.  It must end with enough of the
-        # pre-dispatch budget left for the answer to start at all.
-        if active.model_cold_start_budget_seconds > max(0.0, active.max_pre_dispatch_elapsed_seconds - 60):
+        # A model wait is pre-dispatch time.  The pre-dispatch budget (from
+        # the first claim, never earlier than acceptance) must outlast the
+        # queue deadline (from acceptance) by enough for the answer to start
+        # at all, so it can never cut the queue short.
+        if active.queue_wait.max_wait_seconds > max(0.0, active.max_pre_dispatch_elapsed_seconds - 60):
             raise ValueError(
-                "RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS must leave at least 60 seconds of "
+                "RAVEN_JOB_QUEUE_MAX_WAIT_SECONDS must leave at least 60 seconds of "
                 "RAVEN_JOB_MAX_PRE_DISPATCH_ELAPSED_SECONDS"
             )
         return active
@@ -1128,16 +1136,20 @@ class NativeRavenJobGenerationHandler:
             raise ValueError("native preview handler is already attached")
         self._preview_dispatcher = dispatcher
 
-    async def _defer_for_cold_upstream(self, job: Any) -> bool:
-        """Hand a cold-upstream retrieval failure to the owning dispatcher.
+    async def _wait_for_model(
+        self, job: Any, failure_kind: ModelWaitFailureKind, *, generation_started: bool = False,
+    ) -> bool:
+        """Hand a cold or busy model upstream to the owning dispatcher.
 
-        The dispatcher owns the cold-start budget and the readiness probe; a
+        The dispatcher owns the queue deadline and the readiness probe; a
         handler with no dispatcher attached (isolated tests) never waits.
         """
 
         if self._preview_dispatcher is None:
             return False
-        return await self._preview_dispatcher.defer_for_cold_upstream(job)
+        return await self._preview_dispatcher.wait_for_model(
+            job, failure_kind=failure_kind, generation_started=generation_started,
+        )
 
     def _preview(
         self,
@@ -1996,18 +2008,25 @@ class NativeRavenJobGenerationHandler:
                 self._preview(job, "uncertain", state="uncertain")
             else:
                 self._preview(job, "failed", state="failed")
-        except GatewayAdmissionRejected:
+        except GatewayAdmissionRejected as rejection:
             _stage_timing(job.id, stage, stage_started, run_id=run_id, outcome="failed")
             if delta_buffer is not None:
                 await delta_buffer.close()
-            exhausted = await self._reschedule_known_rejection(
-                job,
-                delay_seconds=1,
-                failure_kind="gateway_admission_rejected",
-                counts_as_provider_rejection=True,
+            # The gateway proved the generation never reached the model
+            # (``429``/``503`` marked ``not-dispatched``), so waiting for the
+            # model is safe.  An unmarked failure never comes here.
+            waited = await self._wait_for_model(
+                job, _model_wait_kind_for_admission_rejection(rejection), generation_started=generation_started,
             )
-            if not exhausted:
-                self._preview(job, "snapshot", state="pending")
+            if not waited:
+                exhausted = await self._reschedule_known_rejection(
+                    job,
+                    delay_seconds=1,
+                    failure_kind="gateway_admission_rejected",
+                    counts_as_provider_rejection=True,
+                )
+                if not exhausted:
+                    self._preview(job, "snapshot", state="pending")
         except GatewaySigningUnavailable:
             _stage_timing(job.id, stage, stage_started, run_id=run_id, outcome="failed")
             if delta_buffer is not None:
@@ -2158,9 +2177,13 @@ class NativeRavenJobGenerationHandler:
                     failure_kind="library_context_failure",
                 )
                 self._preview(job, "uncertain", state="uncertain")
-            elif _is_cold_model_upstream_failure(error) and await self._defer_for_cold_upstream(job):
-                # The model upstream is still starting: wait it out within the
-                # cold-start budget instead of failing the first question.
+            elif (
+                (wait_kind := _model_wait_kind_for_upstream_failure(error)) is not None
+                and await self._wait_for_model(job, wait_kind)
+            ):
+                # The model upstream is starting or busy: the answer waits in
+                # the durable queue, within its one deadline, instead of
+                # failing (or fails there with the usual notice).
                 pass
             elif _is_transient_library_transport_failure(error):
                 exhausted = await self._reschedule_pre_dispatch(
@@ -3167,14 +3190,12 @@ class RavenJobDispatcher:
         # (every test double and any composition without a gateway URL)
         # keeps the previous behaviour exactly.
         self._model_readiness = model_readiness
-        if not 0 <= settings.model_cold_start_budget_seconds <= MAX_COLD_START_BUDGET_SECONDS:
-            raise ValueError("model cold-start budget is out of range")
+        if not isinstance(settings.queue_wait, AnswerQueueWaitSettings):
+            raise ValueError("the answer queue wait settings are required")
+        # Jobs this process has already shown the one ``starting`` snapshot
+        # for.  Only the snapshot is deduplicated here; "has this job waited"
+        # is the durable ``failure_kind`` (``MODEL_WAIT_FAILURE_KINDS``).
         self._cold_start_announced: set[UUID] = set()
-        # Retrievals each job has already had refused by a cold upstream and
-        # requeued (``defer_for_cold_upstream``).  Each one cost a paid query
-        # embedding, perhaps a rerank, so the count is capped at
-        # ``MAX_COLD_UPSTREAM_DEFERRALS``; past it the old failure path runs.
-        self._cold_upstream_deferrals: dict[UUID, int] = {}
         # P11: the job-completion hand-off to the trace exporter seam.  The
         # default is the null sink, which queues and constructs nothing.
         self._trace_sink: JobTraceSink = trace_sink if trace_sink is not None else NULL_JOB_TRACE_SINK
@@ -3408,99 +3429,96 @@ class RavenJobDispatcher:
         finally:
             await self._leave_owner(job.owner_user_id)
 
+    def _model_wait_enabled(self, job: Any) -> bool:
+        return (
+            self._model_readiness is not None
+            and self._settings.queue_wait.enabled
+            and getattr(job, "kind", None) == "answer"
+        )
+
     async def _defer_for_cold_model(self, job: Any) -> bool:
-        """Wait out a cold model start instead of failing the first question.
+        """Wait out a starting model instead of failing the question.
 
         Asked once per claim, before any history, retrieval or model work:
         when the gateway reports its model upstream *starting*, the answer job
-        is rescheduled (no worker, owner slot or channel lease is held while
-        it waits) and the student's stream gets one ``starting`` snapshot.
-        Bounds: the wait is measured from the job's first claim and stops at
-        ``model_cold_start_budget_seconds`` (default 360 s, hard ceiling
-        480 s), after which the job proceeds and the normal failure paths
-        apply; the durable pre-dispatch budget and the native library
-        deadline still fence it independently.  A deferral never counts as a
-        provider rejection.  Any other readiness answer -- ready, unknown,
-        unreachable, circuit open -- proceeds immediately, exactly as before.
+        waits in the durable queue (``wait_for_model``): it is rescheduled, no
+        worker, owner slot or channel lease is held while it waits, and the
+        student's stream gets one ``starting`` snapshot.  Any other readiness
+        answer -- ready, unknown, unreachable, circuit open -- proceeds at
+        once; a model that then refuses the work is waited for by the caller
+        that saw the refusal.
 
-        Once a job has waited (a ``starting`` answer here, or a cold upstream
-        failure of its retrieval, ``defer_for_cold_upstream``), the readiness
-        is asked with ``require_verified``: a 200 that does not prove the
-        upstream serving is then ``starting`` and the job keeps waiting,
-        because the first question after idle once went on to a gateway 502
-        that way (M13 T4, 2026-10-12).  ``unknown`` (the gateway itself is
-        unreachable) and ``unavailable`` (circuit open) still proceed at once:
-        waiting would not help, and the old failure path is faster.  "Has
-        waited" is read from the durable ``failure_kind`` the reschedule wrote,
-        not only from this process's memory, so a restart or another
-        dispatcher keeps the guarantee.
+        Once a job has waited (its durable ``failure_kind`` is a model wait,
+        ``MODEL_WAIT_FAILURE_KINDS``, kept across claims by
+        ``claim_next_generation``), the readiness is asked with
+        ``require_verified``: a 200 that does not prove the upstream serving
+        is then ``starting`` and the job keeps waiting, because the first
+        question after idle once went on to a gateway 502 that way (M13 T4,
+        2026-10-12).  The durable kind, not this process's memory, is the
+        proof, so a restart or a second dispatcher keeps the guarantee.
         """
 
-        budget = self._settings.model_cold_start_budget_seconds
-        if self._model_readiness is None or budget <= 0 or getattr(job, "kind", None) != "answer":
+        if not self._model_wait_enabled(job):
             return False
         waited_before = (
             job.id in self._cold_start_announced
-            or getattr(job, "failure_kind", None) == COLD_MODEL_FAILURE_KIND
+            or getattr(job, "failure_kind", None) in MODEL_WAIT_FAILURE_KINDS
         )
         state = await self._model_readiness.state(require_verified=waited_before)
         if state != "starting":
             return False
-        return await self._reschedule_for_cold_model(job)
+        return await self.wait_for_model(job, failure_kind=MODEL_COLD_START_FAILURE_KIND)
 
-    async def defer_for_cold_upstream(self, job: Any) -> bool:
-        """Requeue an answer whose retrieval met a cold model upstream.
+    async def wait_for_model(
+        self,
+        job: Any,
+        *,
+        failure_kind: ModelWaitFailureKind,
+        generation_started: bool = False,
+    ) -> bool:
+        """Keep an answer in the durable queue until the model can take it.
 
-        Called by the native handler before any model generation, when the
-        embedding or rerank request failed because the gateway could not
-        reach a ready upstream (``_is_cold_model_upstream_failure``).  Within
-        the cold-start budget, measured from the job's first claim, the job
-        is rescheduled like a ``starting`` readiness answer: no provider
-        rejection is counted and no worker, owner slot or lease is held, and
-        its next claim proceeds only on a verified ``ready``.  Each such
-        retry repeats paid retrieval calls, so a job gets at most
-        ``MAX_COLD_UPSTREAM_DEFERRALS`` of them, with a doubling delay
-        (one poll, then two).  Returns ``False`` (the caller keeps its normal
-        failure path) when the wait is disabled, the job is not an answer,
-        the cap is reached, or the budget is spent.
+        The one deadline is ``queue_wait.max_wait_seconds`` from the job's
+        durable acceptance (``accepted_at``); no claim, retry or restart grants
+        a second window.  Within it the job is rescheduled with the doubling
+        backoff of ``answer_queue_wait.next_wait`` and ``failure_kind``
+        recorded (``model_cold_start`` or ``model_capacity``); it counts as no
+        provider rejection.  Past it the job fails with that same kind, which
+        the failure notice path turns into the ordinary student-facing notice.
+
+        ``generation_started`` is for a generation the gateway refused
+        provably before dispatch (the job is ``generating``); only such a
+        refusal may come here -- an unmarked generation failure may have
+        reached the model and is never requeued.
+
+        Returns ``False`` only when waiting does not apply (no readiness
+        probe, a max wait of 0, or not an answer job); the caller then keeps
+        its own failure path.  ``True`` means the job was requeued or failed.
         """
 
-        budget = self._settings.model_cold_start_budget_seconds
-        if self._model_readiness is None or budget <= 0 or getattr(job, "kind", None) != "answer":
+        if not self._model_wait_enabled(job):
             return False
-        deferred = self._cold_upstream_deferrals.get(job.id, 0)
-        if deferred >= MAX_COLD_UPSTREAM_DEFERRALS:
-            LOGGER.warning("raven_model_cold_upstream_retries_exhausted job_id=%s", job.id)
-            return False
-        poll = self._settings.model_cold_start_poll_seconds
-        if not await self._reschedule_for_cold_model(job, delay_seconds=poll * (2 ** deferred)):
-            return False
-        if job.id not in self._cold_upstream_deferrals and len(self._cold_upstream_deferrals) >= 1_024:
-            self._cold_upstream_deferrals.clear()
-        self._cold_upstream_deferrals[job.id] = deferred + 1
-        return True
-
-    async def _reschedule_for_cold_model(self, job: Any, *, delay_seconds: float | None = None) -> bool:
-        budget = self._settings.model_cold_start_budget_seconds
-        first_claim = getattr(job, "first_pre_dispatch_at", None)
-        now = datetime.now(timezone.utc)
-        if isinstance(first_claim, datetime):
-            if first_claim.tzinfo is None:
-                # MariaDB DATETIME carries no zone; its contract is UTC.
-                first_claim = first_claim.replace(tzinfo=timezone.utc)
-            waited = (now - first_claim).total_seconds()
-        else:
-            waited = 0.0
-        if waited >= budget:
-            LOGGER.warning("raven_model_cold_start_budget_exhausted job_id=%s", job.id)
-            return False
-        exhausted = await self._reschedule_pre_dispatch(
+        decision = next_wait(
+            accepted_at=getattr(job, "accepted_at", None),
+            first_claimed_at=getattr(job, "first_pre_dispatch_at", None),
+            now=datetime.now(timezone.utc),
+            settings=self._settings.queue_wait,
+        )
+        if decision.expired:
+            LOGGER.warning("raven_model_wait_deadline_exceeded job_id=%s failure_kind=%s", job.id, failure_kind)
+            await self._repo_call(
+                "fail_generation_terminal" if generation_started else "fail_pre_dispatch",
+                job_id=job.id,
+                lease_fence=job.lease_fence,
+                failure_kind=failure_kind,
+            )
+            self._schedule_job_preview(job, "failed", state="failed")
+            return True
+        reschedule = self._reschedule_known_rejection if generation_started else self._reschedule_pre_dispatch
+        exhausted = await reschedule(
             job,
-            delay_seconds=min(
-                self._settings.model_cold_start_poll_seconds if delay_seconds is None else delay_seconds,
-                max(0.5, budget - waited),
-            ),
-            failure_kind=COLD_MODEL_FAILURE_KIND,
+            delay_seconds=decision.delay_seconds,
+            failure_kind=failure_kind,
             counts_as_provider_rejection=False,
         )
         if not exhausted and job.id not in self._cold_start_announced:
@@ -4223,7 +4241,7 @@ def _submit_trace_after_transition(sink: Any, method: str, kwargs: Mapping[str, 
         if method in _TRACE_TERMINAL_WHEN_EXHAUSTED and result is PreDispatchRescheduleResult.REQUEUED:
             _trace_verification_event(sink, job_id, "requeue", lease_fence=kwargs.get("lease_fence"))
             # Tracing coverage (2026-11-01): each requeue and its delay, so a
-            # cold-model wait shows as ``model_cold_start_wait``.
+            # model wait (cold start or capacity) shows as ``model_cold_start_wait``.
             record_requeue = getattr(sink, "record_requeue", None)
             if callable(record_requeue):
                 record_requeue(
@@ -4242,53 +4260,70 @@ def _safe_failure_kind(error: BaseException) -> str:
     return (name[:60] or "runtime_failure")
 
 
-#: The ``failure_kind`` a cold-model reschedule writes.  The next claim reads
-#: it back (``ClaimedRagChatJob.failure_kind``) as durable proof the job has
-#: already waited.
-COLD_MODEL_FAILURE_KIND = "model_cold_start"
+#: The ``failure_kind`` values a model wait writes (``scr.DB.crud.jobs``).
+#: ``COLD_MODEL_FAILURE_KIND`` keeps its earlier name for its readers.
+COLD_MODEL_FAILURE_KIND = MODEL_COLD_START_FAILURE_KIND
+CAPACITY_MODEL_FAILURE_KIND = MODEL_CAPACITY_FAILURE_KIND
 #: Gateway answers that mean its model upstream is not serving yet: 502
-#: unreachable, 503 not ready, 504 not ready before the gateway's retry
-#: deadline (``scr/gpu_modal/gateway/app.py`` ``_failure_reason``).  A 503 is
-#: taken marked ``not-dispatched`` or not, because the gateway relays an
-#: upstream 503 unmarked once its own cold-start retries run out
-#: (``_post_with_cold_start_retry``), which is exactly the cold case.  The few
-#: static 503s (hybrid embeddings not configured, an evaluation allocation
-#: refusal) are bounded by ``MAX_COLD_UPSTREAM_DEFERRALS`` rather than told
-#: apart here.
+#: unreachable, 503 not ready (or its pool's circuit open), 504 not ready
+#: before the gateway's retry deadline (``scr/gpu_modal/gateway/app.py``
+#: ``_failure_reason``).  A 503 is taken marked ``not-dispatched`` or not,
+#: because the gateway relays an upstream 503 unmarked once its own short
+#: cold-start retries run out (``_post_with_cold_start_retry``), which is
+#: exactly the cold case.  Retrieval is never irreversible, so repeating it
+#: within the queue deadline is safe; the deadline bounds the repeats.
 COLD_MODEL_GATEWAY_STATUSES = frozenset({502, 503, 504})
-#: ``scr.stores.embeddings.gateway_admission.GATEWAY_STATUS_ATTRIBUTE``, read
-#: by name: ``answering`` may not import the gateway clients' module.
+#: A gateway refusal for capacity (pool full, rate limit).  Only a refusal
+#: marked ``not-dispatched`` counts; any other 429 keeps its failure path.
+CAPACITY_MODEL_GATEWAY_STATUSES = frozenset({429})
+#: ``scr.stores.embeddings.gateway_admission.GATEWAY_STATUS_ATTRIBUTE`` and
+#: ``GATEWAY_NOT_DISPATCHED_ATTRIBUTE``, read by name: ``answering`` may not
+#: import the gateway clients' module.
 _GATEWAY_STATUS_ATTRIBUTE = "gateway_status_code"
+_GATEWAY_NOT_DISPATCHED_ATTRIBUTE = "gateway_not_dispatched"
 
 
-def _is_cold_model_upstream_failure(error: LibraryRetrievalUnavailable) -> bool:
-    """Return true when retrieval failed because the model upstream is not up.
+def _model_wait_kind_for_upstream_failure(error: LibraryRetrievalUnavailable) -> ModelWaitFailureKind | None:
+    """Which model wait a retrieval failure calls for, or ``None`` for none.
 
-    Only a gateway answer of 502/503/504 qualifies, which the embedding and
-    rerank clients record on their error as ``gateway_status_code``.  The
-    gateway turns its own failure to reach the upstream into a 502, so an
-    ``httpx.ConnectError`` seen *here* means this process could not reach the
-    gateway, Qdrant or another service: that is not a cold model, and it
-    keeps the bounded transient path.  The chain is followed through
-    ``__cause__`` and, where a wrapper raised ``from None`` (the reranker),
-    through the suppressed ``__context__``.  Anything else -- a malformed
-    response, a configuration or provenance error, a transport failure --
-    keeps its existing path.
+    Only a gateway answer qualifies, which the embedding and rerank clients
+    record on their error (``gateway_status_code``, and
+    ``gateway_not_dispatched`` for a marked refusal): 502/503/504 is a cold
+    or unavailable upstream (``model_cold_start``); a marked 429 is a busy one
+    (``model_capacity``).  The gateway turns its own failure to reach the
+    upstream into a 502, so an ``httpx.ConnectError`` seen *here* means this
+    process could not reach the gateway, Qdrant or another service: that is
+    not the model, and it keeps the bounded transient path.  The chain is
+    followed through ``__cause__`` and, where a wrapper raised ``from None``
+    (the reranker), through the suppressed ``__context__``.  Anything else --
+    a malformed response, a configuration or provenance error, a transport
+    failure -- keeps its existing path.
     """
 
     current: BaseException | None = error
     seen: set[int] = set()
     while current is not None and id(current) not in seen:
         seen.add(id(current))
-        if getattr(current, _GATEWAY_STATUS_ATTRIBUTE, None) in COLD_MODEL_GATEWAY_STATUSES:
-            return True
+        status = getattr(current, _GATEWAY_STATUS_ATTRIBUTE, None)
+        if status in COLD_MODEL_GATEWAY_STATUSES:
+            return MODEL_COLD_START_FAILURE_KIND
+        if status in CAPACITY_MODEL_GATEWAY_STATUSES and getattr(current, _GATEWAY_NOT_DISPATCHED_ATTRIBUTE, False) is True:
+            return MODEL_CAPACITY_FAILURE_KIND
         if current.__cause__ is not None:
             current = current.__cause__
         elif current.__suppress_context__:
             current = current.__context__
         else:
             current = None
-    return False
+    return None
+
+
+def _model_wait_kind_for_admission_rejection(error: GatewayAdmissionRejected) -> ModelWaitFailureKind:
+    """A marked generation refusal: ``429`` is capacity, anything else a cold model."""
+
+    if getattr(error, "status_code", None) in CAPACITY_MODEL_GATEWAY_STATUSES:
+        return MODEL_CAPACITY_FAILURE_KIND
+    return MODEL_COLD_START_FAILURE_KIND
 
 
 def _is_transient_library_transport_failure(error: LibraryRetrievalUnavailable) -> bool:
@@ -4741,7 +4776,7 @@ async def run_native_dispatcher_from_environment(
             checkpoints = NativeMySQLCheckpoints(session_factory)
             await anyio.to_thread.run_sync(checkpoints.check_ready)
             native_memory = NativeLangGraphMemory(session_factory=session_factory, checkpoints=checkpoints, renderer=chat._memory)
-        if runtime_settings.model_cold_start_budget_seconds > 0:
+        if runtime_settings.queue_wait.enabled:
             model_readiness = ModelGatewayReadiness(gateway_url=chat_settings.model_gateway_url)
         dispatcher = create_native_raven_dispatcher(
             session_factory=session_factory,

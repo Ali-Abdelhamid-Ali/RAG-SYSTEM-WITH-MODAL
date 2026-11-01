@@ -586,16 +586,20 @@ def test_a_three_minute_cold_start_is_visible_on_the_exported_answer_trace() -> 
         loader=SimpleNamespace(load_job_trace=lambda _job_id: loader_record), exporter=Exporter(),
         redactor=TraceRedactor(mode=IDENTIFIERS_ONLY, pseudonym_key=b"k" * 32), capacity=4, max_age_seconds=60,
     )
+    job.accepted_at = accepted
     dispatcher = _dispatcher_with_real_repo_call(sink, {"reschedule_pre_dispatch": PreDispatchRescheduleResult.REQUEUED})
+    dispatcher._model_readiness = SimpleNamespace()  # the wait is enabled only with a readiness probe
     dispatcher._schedule_job_preview = lambda *_args, **_kwargs: None
-    assert asyncio.run(dispatcher._reschedule_for_cold_model(job)) is True
+    assert asyncio.run(dispatcher.wait_for_model(job, failure_kind=jobs.COLD_MODEL_FAILURE_KIND)) is True
     assert asyncio.run(dispatcher._reschedule_pre_dispatch(job, delay_seconds=1, failure_kind="channel_busy")) is False
-    assert asyncio.run(dispatcher._reschedule_for_cold_model(job, delay_seconds=2)) is True
+    assert asyncio.run(dispatcher.wait_for_model(job, failure_kind=jobs.CAPACITY_MODEL_FAILURE_KIND)) is True
     assert sink.submit_job_completed(job.id) is True
     assert asyncio.run(sink.drain_once()) == 1
     (trace,) = sink._exporter.traces
+    # One wait span for the whole model wait, counting each kind apart.
     (wait,) = [span for span in trace.spans if span.name == "model_cold_start_wait"]
-    assert wait.attributes["cold_start_reschedules"] == 2
+    assert wait.attributes["cold_start_reschedules"] == 1
+    assert wait.attributes["capacity_reschedules"] == 1
     assert wait.attributes["cold_start_wait_ms"] >= 0
     assert trace.root.attributes["reschedule_count"] == 2
     assert trace.root.attributes["pre_generation_wait_ms"] >= 180_000

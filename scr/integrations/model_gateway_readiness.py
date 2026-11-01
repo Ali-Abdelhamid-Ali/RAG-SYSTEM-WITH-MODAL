@@ -7,8 +7,9 @@ embedding timeout, so a question arriving cold failed.  Two consumers share
 this module:
 
 * the native dispatcher asks :class:`ModelGatewayReadiness` whether the model
-  upstream is starting before it begins an answer, and waits (by rescheduling
-  the job, never by holding a worker) instead of failing; and
+  upstream is starting before it begins an answer, and waits in the durable
+  answer queue (by rescheduling the job, never by holding a worker, within
+  the one deadline of ``answer_queue_wait``) instead of failing; and
 * the API's chat-open event asks :class:`ModelGatewayWarmer` to send one
   deduplicated, rate-limited readiness request, so the model warms while the
   student types.
@@ -49,16 +50,9 @@ READINESS_PATH = "/readyz"
 #: without it ``/readyz`` is shallow and never wakes the model.
 READINESS_QUERY = "probe=upstream"
 DEFAULT_READINESS_TIMEOUT_SECONDS = 8.0
-#: Default bounded wait for a cold model before an answer proceeds anyway.
-#: Measured cold start was 289 s; this leaves room above it.
-DEFAULT_COLD_START_BUDGET_SECONDS = 360.0
-#: The hard ceiling.  The native library deadline is 600 s from acceptance and
-#: retrieval keeps a 120 s search deadline, so a longer wait could never be
-#: followed by a grounded answer.
-MAX_COLD_START_BUDGET_SECONDS = 480.0
-#: How long a cold answer job waits before its readiness is asked again.  The
-#: job is rescheduled, so no worker is held while it waits.
-COLD_START_POLL_SECONDS = 5.0
+# How long an answer waits for a cold or busy model, and how often it asks
+# again, is the durable answer queue's policy (``answer_queue_wait``,
+# 2026-11-01), not this client's.
 DEFAULT_WAKE_COOLDOWN_SECONDS = 300.0
 DEFAULT_WAKE_GLOBAL_INTERVAL_SECONDS = 5.0
 MAX_TRACKED_WAKE_CONVERSATIONS = 4_096
@@ -82,25 +76,6 @@ def _bounded_float(name: str, default: float, *, minimum: float, maximum: float)
     if not minimum <= value <= maximum:
         raise ValueError(f"{name} must be a number from {minimum:g} to {maximum:g}")
     return value
-
-
-def cold_start_budget_seconds_from_environment() -> float:
-    """``RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS``: 0 disables the wait."""
-
-    return _bounded_float(
-        "RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS",
-        DEFAULT_COLD_START_BUDGET_SECONDS,
-        minimum=0.0,
-        maximum=MAX_COLD_START_BUDGET_SECONDS,
-    )
-
-
-def cold_start_poll_seconds_from_environment() -> float:
-    """``RAVEN_JOB_MODEL_COLD_START_POLL_SECONDS``: delay between two checks."""
-
-    return _bounded_float(
-        "RAVEN_JOB_MODEL_COLD_START_POLL_SECONDS", COLD_START_POLL_SECONDS, minimum=0.5, maximum=30.0,
-    )
 
 
 def readiness_url(gateway_url: str) -> str:
@@ -195,7 +170,7 @@ class ModelGatewayReadiness:
         ``ready`` (``is_verified_ready``) is ``ready``, and any other 200 is
         ``starting`` -- the gateway answered but has not proven the upstream,
         so a caller that is already waiting keeps waiting, within its own
-        budget (M13 T4, 2026-10-12).  ``unknown`` (no answer, or not a 200 or
+        deadline (M13 T4, 2026-10-12).  ``unknown`` (no answer, or not a 200 or
         503 this module understands) and ``unavailable`` (circuit open) keep
         their meaning: waiting would not help.
         """

@@ -238,6 +238,9 @@ _TRACE_FAILURE_KINDS = frozenset({
     "native_library_e2e_deadline_exceeded", "native_source_stale", "native_summary_coverage_deferred",
     "owner_serialization", "paid_budget_refused", "paid_budget_unavailable", "pre_dispatch_retry_exhausted",
     "provider_output_too_large", "query_rewrite_failed", "stale_source",
+    # The durable answer queue (2026-11-01): a model wait, and a job that
+    # failed at the queue deadline while waiting.
+    "model_cold_start", "model_capacity",
 })
 
 #: Span names an exporter may receive.  Anything else is dropped.
@@ -383,9 +386,11 @@ IDENTIFIER_FIELDS: Mapping[str, _FieldKind] = MappingProxyType({
     "message_to_complete_ms": "int",
     "pre_generation_wait_ms": "int",
     "reschedule_count": "int",
-    # ``model_cold_start_wait``.
+    # ``model_cold_start_wait``: the whole model wait (cold start and
+    # capacity), with a count of each kind of requeue.
     "cold_start_wait_ms": "int",
     "cold_start_reschedules": "int",
+    "capacity_reschedules": "int",
     # Retrieval: the evidence row's Qdrant point, every search candidate,
     # every rerank decision and every neighbour merge.  A record's text
     # sub-field leaves only in ``full`` mode (``_RECORD_SCHEMAS``).

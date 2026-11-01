@@ -1762,3 +1762,136 @@ def test_a_resolved_answer_with_a_bound_reply_owes_no_notice(migrated_native_sch
         assert (result.outcome, result.notice_due) == ("resolved", False)
         assert repository.claim_next_failure_notice(lease_seconds=30, now=later) is None
         session.rollback()
+
+
+def _accept_waiting_answer(session, *, label: str):
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    job_id = uuid4()
+    question = f"Synthetic queue-wait question {label}"
+    RagChatJobRepository(session).accept_native_answer_in_transaction(
+        access=access, job_id=job_id, site=f"synthetic-{label}.test", channel_id=f"thread-{job_id.hex}",
+        question_message_id=f"question-{job_id.hex}", source_revision=1,
+        question=question, question_digest=sha256(question.encode()).hexdigest(),
+        raven_reply_message_id=None, global_queue_limit=10_000, owner_queue_limit=10_000,
+    )
+    return job_id
+
+
+def _claim_job(repository, job_id, *, now):
+    """Claim until ``job_id`` comes up (the disposable schema is shared)."""
+    for _ in range(50):
+        claimed = repository.claim_next_generation(lease_seconds=30, now=now, native_only=True)
+        assert claimed is not None
+        if claimed.id == job_id:
+            return claimed
+    raise AssertionError("the job was never claimed")
+
+
+@pytest.mark.non_rag_mariadb
+@pytest.mark.parametrize("kind", ["model_cold_start", "model_capacity"])
+def test_a_model_wait_kind_survives_the_next_claim_and_clears_once_the_job_runs(migrated_native_schema, kind) -> None:
+    """The durable "has this job waited" proof (2026-11-01): no restart or second dispatcher loses it."""
+    from scr.DB.crud.jobs import MODEL_WAIT_FAILURE_KINDS, PreDispatchRescheduleResult
+    from scr.DB.models import RagChatJob
+
+    assert kind in MODEL_WAIT_FAILURE_KINDS
+    t0 = datetime.now(UTC).replace(tzinfo=None) + timedelta(days=3650)
+    with Session(migrated_native_schema) as session:
+        job_id = _accept_waiting_answer(session, label=kind.replace("_", "-"))
+        session.commit()
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        first = _claim_job(repository, job_id, now=t0)
+        assert first.failure_kind is None
+        assert repository.reschedule_pre_dispatch(
+            job_id=job_id, lease_fence=first.lease_fence, delay_seconds=5, failure_kind=kind,
+            counts_as_provider_rejection=False, max_provider_rejections=3,
+            max_pre_dispatch_elapsed_seconds=900, now=t0,
+        ) is PreDispatchRescheduleResult.REQUEUED
+        session.commit()
+    # A fresh session: a restarted or second dispatcher.
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        again = _claim_job(repository, job_id, now=t0 + timedelta(seconds=10))
+        assert again.failure_kind == kind
+        assert again.pre_dispatch_retry_count == 0
+        repository.mark_generation_started(job_id=job_id, lease_fence=again.lease_fence, now=t0 + timedelta(seconds=11))
+        session.commit()
+        assert session.get(RagChatJob, job_id).failure_kind is None
+
+
+@pytest.mark.non_rag_mariadb
+def test_any_other_kind_is_still_cleared_by_the_next_claim(migrated_native_schema) -> None:
+    from scr.DB.crud.jobs import PreDispatchRescheduleResult
+
+    t0 = datetime.now(UTC).replace(tzinfo=None) + timedelta(days=3651)
+    with Session(migrated_native_schema) as session:
+        job_id = _accept_waiting_answer(session, label="other-kind")
+        session.commit()
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        first = _claim_job(repository, job_id, now=t0)
+        assert repository.reschedule_pre_dispatch(
+            job_id=job_id, lease_fence=first.lease_fence, delay_seconds=1, failure_kind="channel_busy",
+            counts_as_provider_rejection=False, max_provider_rejections=3,
+            max_pre_dispatch_elapsed_seconds=900, now=t0,
+        ) is PreDispatchRescheduleResult.REQUEUED
+        session.commit()
+    with Session(migrated_native_schema) as session:
+        assert _claim_job(RagChatJobRepository(session), job_id, now=t0 + timedelta(seconds=5)).failure_kind is None
+
+
+@pytest.mark.non_rag_mariadb
+def test_a_second_dispatcher_keeps_the_waited_before_guarantee_from_the_durable_row(migrated_native_schema) -> None:
+    """Restart/second dispatcher: the claimed row alone makes a fresh process demand a verified ready."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from scr.DB.crud.jobs import PreDispatchRescheduleResult
+    from scr.integrations.answer_queue_wait import AnswerQueueWaitSettings
+    from scr.integrations.raven_job_service import RavenJobDispatcher, RavenJobRuntimeSettings
+
+    t0 = datetime.now(UTC).replace(tzinfo=None) + timedelta(days=3652)
+    with Session(migrated_native_schema) as session:
+        job_id = _accept_waiting_answer(session, label="second-dispatcher")
+        session.commit()
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        first = _claim_job(repository, job_id, now=t0)
+        repository.reschedule_pre_dispatch(
+            job_id=job_id, lease_fence=first.lease_fence, delay_seconds=5, failure_kind="model_cold_start",
+            counts_as_provider_rejection=False, max_provider_rejections=3,
+            max_pre_dispatch_elapsed_seconds=900, now=t0,
+        )
+        session.commit()
+    with Session(migrated_native_schema) as session:
+        claimed = _claim_job(RagChatJobRepository(session), job_id, now=t0 + timedelta(seconds=10))
+        session.commit()
+
+    class Readiness:
+        asked: list[bool] = []
+
+        async def state(self, *, require_verified: bool = False) -> str:
+            self.asked.append(require_verified)
+            # An unproven 200: ready to a plain caller, starting to one that waited.
+            return "starting" if require_verified else "ready"
+
+    readiness = Readiness()
+    fresh = RavenJobDispatcher(
+        session_factory=lambda: None, chat_service=SimpleNamespace(_llm=object()),
+        delivery_client=SimpleNamespace(),
+        settings=RavenJobRuntimeSettings(queue_wait=AnswerQueueWaitSettings()),
+        native_worker_store_factory=lambda: SimpleNamespace(), native_generation_handler=lambda _job: None,
+        native_only=True, model_readiness=readiness,
+    )
+    calls: list[str] = []
+
+    async def repo_call(method: str, **_kwargs):
+        calls.append(method)
+        return PreDispatchRescheduleResult.REQUEUED
+
+    fresh._repo_call = repo_call  # type: ignore[method-assign]
+    fresh._schedule_job_preview = lambda *_args, **_kwargs: None  # type: ignore[method-assign]
+    assert asyncio.run(fresh._defer_for_cold_model(claimed)) is True
+    assert readiness.asked == [True]
+    assert calls == ["reschedule_pre_dispatch"]

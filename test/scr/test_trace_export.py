@@ -938,9 +938,29 @@ def test_cold_model_requeues_become_one_wait_span_with_its_total_and_count() -> 
 
 
 def test_the_cold_start_kind_is_the_dispatcher_one() -> None:
-    from scr.integrations.raven_job_service import COLD_MODEL_FAILURE_KIND
+    from scr.DB.crud.jobs import MODEL_WAIT_FAILURE_KINDS as REPOSITORY_KINDS
+    from scr.integrations.raven_job_service import CAPACITY_MODEL_FAILURE_KIND, COLD_MODEL_FAILURE_KIND
+    from scr.trace_export import CAPACITY_FAILURE_KIND, MODEL_WAIT_FAILURE_KINDS
 
     assert COLD_START_FAILURE_KIND == COLD_MODEL_FAILURE_KIND
+    assert CAPACITY_FAILURE_KIND == CAPACITY_MODEL_FAILURE_KIND
+    assert MODEL_WAIT_FAILURE_KINDS == REPOSITORY_KINDS
+
+
+def test_capacity_requeues_join_the_one_model_wait_span_with_their_own_count() -> None:
+    """The durable answer queue (2026-11-01): a busy GPU is a wait like a cold one."""
+    record = coverage_record(requeues=(
+        RequeueFact("model_capacity", T0 + timedelta(seconds=1), T0 + timedelta(seconds=6)),
+        RequeueFact("model_cold_start", T0 + timedelta(seconds=6), T0 + timedelta(seconds=16)),
+        RequeueFact("model_capacity", T0 + timedelta(seconds=16), T0 + timedelta(seconds=46)),
+    ))
+    trace = redactor().redact_trace(build_job_trace(record))
+    assert trace is not None
+    (wait,) = _spans(trace)["model_cold_start_wait"]
+    assert wait.attributes["capacity_reschedules"] == 2
+    assert wait.attributes["cold_start_reschedules"] == 1
+    # From the first model-wait requeue (T0+1 s) to the start of generation (T0+180 s).
+    assert wait.attributes["cold_start_wait_ms"] == 179_000
 
 
 def test_search_and_rerank_candidates_reach_their_stage_spans_in_full_mode() -> None:

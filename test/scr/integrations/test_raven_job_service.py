@@ -17,6 +17,7 @@ from scr.integrations.raven_job_service import (
     _native_recent_history_after_summary_watermark,
     _worker_model_client,
 )
+from scr.integrations.answer_queue_wait import AnswerQueueWaitSettings
 from scr.stores.Orchestration.memory_store import PersistentChatMemory, SQLChatMemoryOrchestrator
 from scr.stores.access.backend_client import ChatMessage, StudentAccessContext
 from scr.shared.service_auth import ServiceAuthSettings, ServiceKey, ServicePurpose
@@ -5074,14 +5075,18 @@ class _Readiness:
         return state
 
 
-def _cold_dispatcher(readiness, *, budget: float = 360.0):
+def _queue_settings(max_wait: float = 480.0) -> RavenJobRuntimeSettings:
+    return RavenJobRuntimeSettings(queue_wait=AnswerQueueWaitSettings(max_wait_seconds=max_wait, poll_seconds=5.0))
+
+
+def _cold_dispatcher(readiness, *, budget: float = 480.0):
     from scr.DB.crud.jobs import PreDispatchRescheduleResult
 
     dispatcher = RavenJobDispatcher(
         session_factory=lambda: None,
         chat_service=SimpleNamespace(_llm=object()),
         delivery_client=SimpleNamespace(),
-        settings=RavenJobRuntimeSettings(model_cold_start_budget_seconds=budget, model_cold_start_poll_seconds=5.0),
+        settings=_queue_settings(budget),
         native_worker_store_factory=lambda: SimpleNamespace(),
         native_generation_handler=lambda _job: None,
         native_only=True,
@@ -5103,9 +5108,10 @@ def _cold_job(*, kind: str = "answer", waited_seconds: float = 10.0, naive: bool
     from datetime import UTC, datetime, timedelta
 
     first = datetime.now(UTC) - timedelta(seconds=waited_seconds)
+    stored = first.replace(tzinfo=None) if naive else first
     return SimpleNamespace(
         id=uuid4(), kind=kind, lease_fence=3, owner_user_id="student-a",
-        first_pre_dispatch_at=first.replace(tzinfo=None) if naive else first,
+        accepted_at=stored, first_pre_dispatch_at=stored,
     )
 
 
@@ -5120,7 +5126,9 @@ def test_a_cold_model_reschedules_the_answer_without_counting_a_rejection_and_an
     for _, kwargs in calls:
         assert kwargs["failure_kind"] == "model_cold_start"
         assert kwargs["counts_as_provider_rejection"] is False
-        assert 0 < kwargs["delay_seconds"] <= 5.0
+        # The doubling backoff, from the time already spent since the first
+        # claim (10 s here), capped at 30 s.
+        assert kwargs["delay_seconds"] == pytest.approx(10.0, abs=0.5)
     assert previews == [("snapshot", "starting")]
 
 
@@ -5131,14 +5139,30 @@ def test_any_answer_but_starting_proceeds_immediately(state) -> None:
     assert calls == [] and previews == []
 
 
-def test_the_cold_wait_has_a_hard_bound_after_which_the_answer_proceeds() -> None:
-    dispatcher, calls, _ = _cold_dispatcher(_Readiness("starting"), budget=360.0)
-    assert asyncio.run(dispatcher._defer_for_cold_model(_cold_job(waited_seconds=361.0))) is False
-    assert calls == []
+def test_past_the_queue_deadline_a_starting_model_fails_the_answer_with_the_usual_notice() -> None:
+    """One deadline, 480 s from acceptance: then the existing student-facing failure."""
+    from scr.integrations.raven_job_contract import FAILURE_NOTICE_GENERAL, failure_notice_text
+
+    dispatcher, calls, previews = _cold_dispatcher(_Readiness("starting"))
+    job = _cold_job(waited_seconds=481.0)
+    assert asyncio.run(dispatcher._defer_for_cold_model(job)) is True
+    assert calls == [("fail_pre_dispatch", {"job_id": job.id, "lease_fence": 3, "failure_kind": "model_cold_start"})]
+    assert previews == [("failed", "failed")]
+    assert failure_notice_text("model_cold_start") == failure_notice_text("model_capacity") == FAILURE_NOTICE_GENERAL
+
+
+def test_the_deadline_is_measured_from_acceptance_not_from_the_first_claim() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    dispatcher, calls, _ = _cold_dispatcher(_Readiness("starting"))
+    job = _cold_job(waited_seconds=5.0)  # claimed only 5 s ago ...
+    job.accepted_at = datetime.now(UTC) - timedelta(seconds=490)  # ... but accepted 490 s ago
+    assert asyncio.run(dispatcher._defer_for_cold_model(job)) is True
+    assert [method for method, _ in calls] == ["fail_pre_dispatch"]
 
 
 @pytest.mark.parametrize(("kind", "budget", "readiness"), [
-    ("title", 360.0, True), ("summary", 360.0, True), ("answer", 0.0, True), ("answer", 360.0, False),
+    ("title", 480.0, True), ("summary", 480.0, True), ("answer", 0.0, True), ("answer", 480.0, False),
 ])
 def test_only_answers_with_a_probe_and_a_budget_ever_wait(kind, budget, readiness) -> None:
     probe = _Readiness("starting")
@@ -5175,14 +5199,26 @@ def test_a_deferred_claim_holds_no_owner_slot_and_never_reaches_the_handler() ->
     assert [method for method, _ in calls] == ["fail_pre_dispatch_if_budget_exhausted", "reschedule_pre_dispatch"]
 
 
-def test_runtime_settings_refuse_a_cold_budget_that_would_eat_the_pre_dispatch_budget(monkeypatch) -> None:
-    monkeypatch.setenv("RAVEN_JOB_MAX_PRE_DISPATCH_ELAPSED_SECONDS", "300")
-    monkeypatch.setenv("RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS", "360")
-    with pytest.raises(ValueError, match="RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS"):
+def test_runtime_settings_refuse_a_queue_wait_that_would_eat_the_pre_dispatch_budget(monkeypatch) -> None:
+    monkeypatch.setenv("RAVEN_JOB_MAX_PRE_DISPATCH_ELAPSED_SECONDS", "500")
+    monkeypatch.setenv("RAVEN_JOB_QUEUE_MAX_WAIT_SECONDS", "480")
+    with pytest.raises(ValueError, match="RAVEN_JOB_QUEUE_MAX_WAIT_SECONDS"):
         RavenJobRuntimeSettings.from_environment()
     monkeypatch.delenv("RAVEN_JOB_MAX_PRE_DISPATCH_ELAPSED_SECONDS")
-    monkeypatch.delenv("RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS")
-    assert RavenJobRuntimeSettings.from_environment().model_cold_start_budget_seconds == 360.0
+    monkeypatch.delenv("RAVEN_JOB_QUEUE_MAX_WAIT_SECONDS")
+    active = RavenJobRuntimeSettings.from_environment()
+    assert active.queue_wait == AnswerQueueWaitSettings()
+    assert active.queue_wait.max_wait_seconds == 480.0
+    # The pre-dispatch budget outlasts the queue deadline, so it never cuts it short.
+    assert active.max_pre_dispatch_elapsed_seconds >= active.queue_wait.max_wait_seconds + 60
+
+
+def test_a_retired_cold_start_setting_is_ignored_with_a_warning(monkeypatch, caplog) -> None:
+    monkeypatch.setenv("RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS", "360")
+    with caplog.at_level("WARNING", logger="raven.job_service"):
+        active = RavenJobRuntimeSettings.from_environment()
+    assert active.queue_wait.max_wait_seconds == 480.0
+    assert "RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS" in caplog.text
 
 
 def test_a_job_that_waited_proceeds_only_on_a_verified_ready() -> None:
@@ -5225,6 +5261,14 @@ def test_a_job_that_waited_on_another_dispatcher_still_demands_proof() -> None:
     assert readiness.require_verified == [True]
     assert [kwargs["failure_kind"] for _, kwargs in calls] == ["model_cold_start"]
 
+    # A capacity wait is a wait too.
+    busy = _Readiness("ready-unproven")
+    third, third_calls, _ = _cold_dispatcher(busy)
+    waited_busy = _cold_job()
+    waited_busy.failure_kind = "model_capacity"
+    assert asyncio.run(third._defer_for_cold_model(waited_busy)) is True
+    assert busy.require_verified == [True] and [method for method, _ in third_calls] == ["reschedule_pre_dispatch"]
+
     other = _Readiness("ready-unproven")
     fresh, fresh_calls, _ = _cold_dispatcher(other)
     unwaited = _cold_job()
@@ -5233,30 +5277,52 @@ def test_a_job_that_waited_on_another_dispatcher_still_demands_proof() -> None:
     assert other.require_verified == [False] and fresh_calls == []
 
 
-def test_a_job_that_waited_still_proceeds_once_the_budget_is_spent() -> None:
+def test_a_job_that_waited_fails_once_the_deadline_is_spent() -> None:
     readiness = _Readiness("starting", "ready-unproven")
-    dispatcher, calls, _ = _cold_dispatcher(readiness)
+    dispatcher, calls, previews = _cold_dispatcher(readiness)
     job = _cold_job(waited_seconds=10.0)
     assert asyncio.run(dispatcher._defer_for_cold_model(job)) is True
     from datetime import UTC, datetime, timedelta
-    job.first_pre_dispatch_at = datetime.now(UTC) - timedelta(seconds=361.0)
-    assert asyncio.run(dispatcher._defer_for_cold_model(job)) is False
-    assert len(calls) == 1
+    job.accepted_at = job.first_pre_dispatch_at = datetime.now(UTC) - timedelta(seconds=481.0)
+    assert asyncio.run(dispatcher._defer_for_cold_model(job)) is True
+    assert [method for method, _ in calls] == ["reschedule_pre_dispatch", "fail_pre_dispatch"]
+    assert calls[-1][1]["failure_kind"] == "model_cold_start"
+    assert previews == [("snapshot", "starting"), ("failed", "failed")]
 
 
-def test_cold_upstream_retries_are_capped_and_back_off() -> None:
+def test_model_waits_have_no_count_cap_only_the_deadline() -> None:
+    """The old cap of two cold-upstream requeues is gone (owner, 2026-11-01)."""
     import scr.integrations.raven_job_service as jobs
 
+    assert not hasattr(jobs, "MAX_COLD_UPSTREAM_DEFERRALS")
     dispatcher, calls, _ = _cold_dispatcher(_Readiness())
-    job = _cold_job()
-    results = [asyncio.run(dispatcher.defer_for_cold_upstream(job)) for _ in range(jobs.MAX_COLD_UPSTREAM_DEFERRALS + 2)]
-
-    assert jobs.MAX_COLD_UPSTREAM_DEFERRALS == 2
-    assert results == [True, True, False, False]
-    assert [kwargs["delay_seconds"] for _, kwargs in calls] == [5.0, 10.0]
+    job = _cold_job(waited_seconds=200.0)
+    results = [
+        asyncio.run(dispatcher.wait_for_model(job, failure_kind=kind))
+        for kind in ("model_cold_start", "model_capacity") * 5
+    ]
+    assert results == [True] * 10
+    assert [method for method, _ in calls] == ["reschedule_pre_dispatch"] * 10
+    assert [kwargs["failure_kind"] for _, kwargs in calls] == ["model_cold_start", "model_capacity"] * 5
     assert all(kwargs["counts_as_provider_rejection"] is False for _, kwargs in calls)
-    # Another job has its own count.
-    assert asyncio.run(dispatcher.defer_for_cold_upstream(_cold_job())) is True
+    # Backed off to the 30 s cap (the job has waited 200 s already).
+    assert all(kwargs["delay_seconds"] == 30.0 for _, kwargs in calls)
+
+
+def test_a_generation_refused_before_dispatch_waits_in_the_queue_and_fails_only_at_the_deadline() -> None:
+    """The job is ``generating``: the requeue clears that, the deadline fails it terminal."""
+    dispatcher, calls, previews = _cold_dispatcher(_Readiness())
+    job = _cold_job(waited_seconds=30.0)
+    assert asyncio.run(dispatcher.wait_for_model(job, failure_kind="model_capacity", generation_started=True)) is True
+    assert [(method, kwargs["failure_kind"], kwargs["counts_as_provider_rejection"]) for method, kwargs in calls] == [
+        ("reschedule_known_rejection", "model_capacity", False),
+    ]
+    late = _cold_job(waited_seconds=481.0)
+    assert asyncio.run(dispatcher.wait_for_model(late, failure_kind="model_capacity", generation_started=True)) is True
+    assert calls[-1] == (
+        "fail_generation_terminal", {"job_id": late.id, "lease_fence": 3, "failure_kind": "model_capacity"},
+    )
+    assert ("failed", "failed") in previews
 
 
 def _hybrid_gateway_error(status: int, *, marked: bool = False) -> BaseException:
@@ -5299,18 +5365,25 @@ def _wrapped(cause: BaseException, *, suppress: bool = False):
         return error
 
 
-@pytest.mark.parametrize(("status", "marked"), [(502, False), (503, False), (503, True), (504, False)])
-def test_a_gateway_502_503_504_from_the_real_embedding_client_is_a_cold_upstream(monkeypatch, status, marked) -> None:
+def _wait_kind(error):
     import scr.integrations.raven_job_service as jobs
 
-    assert jobs._is_cold_model_upstream_failure(_wrapped(_hybrid_gateway_error(status, marked=marked))) is True
+    return jobs._model_wait_kind_for_upstream_failure(error)
+
+
+@pytest.mark.parametrize(("status", "marked"), [(502, False), (503, False), (503, True), (504, False)])
+def test_a_gateway_502_503_504_from_the_real_embedding_client_is_a_cold_upstream(monkeypatch, status, marked) -> None:
+    assert _wait_kind(_wrapped(_hybrid_gateway_error(status, marked=marked))) == "model_cold_start"
+
+
+def test_a_marked_429_from_the_real_embedding_client_is_a_capacity_wait() -> None:
+    assert _wait_kind(_wrapped(_hybrid_gateway_error(429, marked=True))) == "model_capacity"
 
 
 @pytest.mark.parametrize("status", [400, 401, 429, 500])
 def test_other_gateway_statuses_keep_their_existing_path(monkeypatch, status) -> None:
-    import scr.integrations.raven_job_service as jobs
-
-    assert jobs._is_cold_model_upstream_failure(_wrapped(_hybrid_gateway_error(status))) is False
+    # An unmarked 429 is not a proof of refusal before dispatch.
+    assert _wait_kind(_wrapped(_hybrid_gateway_error(status))) is None
 
 
 def test_a_reranker_502_is_a_cold_upstream_even_behind_a_from_none_wrapper(monkeypatch) -> None:
@@ -5326,8 +5399,10 @@ def test_a_reranker_502_is_a_cold_upstream_even_behind_a_from_none_wrapper(monke
         replay_redis_url="redis://replay:6379/0", allow_insecure_same_host_http=True,
     )
 
-    def failure(status: int) -> BaseException:
-        http = httpx.Client(transport=httpx.MockTransport(lambda _request: httpx.Response(status, json={})))
+    def failure(status: int, headers: dict[str, str] | None = None) -> BaseException:
+        http = httpx.Client(transport=httpx.MockTransport(
+            lambda _request: httpx.Response(status, json={}, headers=headers or {})
+        ))
         try:
             ModalBGEReranker(http_client=http, service_auth_settings=signing).score("q", ["d"])
         except Exception as error:  # noqa: BLE001 - the error is the subject
@@ -5336,8 +5411,15 @@ def test_a_reranker_502_is_a_cold_upstream_even_behind_a_from_none_wrapper(monke
             http.close()
         raise AssertionError("the gateway failure did not raise")
 
-    assert jobs._is_cold_model_upstream_failure(_wrapped(failure(502), suppress=True)) is True
-    assert jobs._is_cold_model_upstream_failure(_wrapped(failure(500), suppress=True)) is False
+    assert jobs._model_wait_kind_for_upstream_failure(_wrapped(failure(502), suppress=True)) == "model_cold_start"
+    assert jobs._model_wait_kind_for_upstream_failure(_wrapped(failure(500), suppress=True)) is None
+    marked = {"X-RAG-Dispatch-State": "not-dispatched", "Retry-After": "1"}
+    assert jobs._model_wait_kind_for_upstream_failure(_wrapped(failure(429, marked), suppress=True)) == "model_capacity"
+    assert jobs._model_wait_kind_for_upstream_failure(_wrapped(failure(429), suppress=True)) is None
+
+
+def _is_cold(error) -> bool:
+    return _wait_kind(error) == "model_cold_start"
 
 
 def test_a_transport_failure_seen_by_this_process_is_never_a_cold_upstream() -> None:
@@ -5350,13 +5432,13 @@ def test_a_transport_failure_seen_by_this_process_is_never_a_cold_upstream() -> 
     import scr.integrations.raven_job_service as jobs
     from qdrant_client.http.exceptions import ResponseHandlingException
 
-    assert jobs._is_cold_model_upstream_failure(_wrapped(httpx.ConnectError("refused"))) is False
-    assert jobs._is_cold_model_upstream_failure(
+    assert _is_cold(_wrapped(httpx.ConnectError("refused"))) is False
+    assert _is_cold(
         _wrapped(ResponseHandlingException(httpx.ConnectError("qdrant refused")))
     ) is False
     assert jobs._is_transient_library_transport_failure(_wrapped(httpx.ConnectError("refused"))) is True
-    assert jobs._is_cold_model_upstream_failure(_wrapped(httpx.ReadTimeout("slow"))) is False
-    assert jobs._is_cold_model_upstream_failure(_wrapped(ValueError("bad provenance"))) is False
+    assert _is_cold(_wrapped(httpx.ReadTimeout("slow"))) is False
+    assert _is_cold(_wrapped(ValueError("bad provenance"))) is False
     # An implicit context (an unrelated error raised while handling another)
     # is not followed: only ``__cause__`` and a suppressed ``from None``.
     from scr.stores.library.retrieval_context import LibraryRetrievalUnavailable
@@ -5366,7 +5448,7 @@ def test_a_transport_failure_seen_by_this_process_is_never_a_cold_upstream() -> 
         except Exception:
             raise LibraryRetrievalUnavailable("native library selection digest is invalid")
     except LibraryRetrievalUnavailable as error:
-        assert jobs._is_cold_model_upstream_failure(error) is False
+        assert _is_cold(error) is False
 
 
 def _cold_upstream_world(
@@ -5462,7 +5544,7 @@ def _cold_upstream_world(
         session_factory=lambda: None,
         chat_service=SimpleNamespace(_llm=object()),
         delivery_client=SimpleNamespace(),
-        settings=RavenJobRuntimeSettings(model_cold_start_budget_seconds=360.0, model_cold_start_poll_seconds=5.0),
+        settings=_queue_settings(),
         native_worker_store_factory=lambda: SimpleNamespace(),
         native_generation_handler=handler,
         native_only=True,
@@ -5477,13 +5559,15 @@ def _cold_upstream_world(
         calls.append((method, kwargs))
         if method in {"fail_pre_dispatch_if_budget_exhausted", "fail_native_library_pre_dispatch_if_deadline_exhausted"}:
             return False
-        if method == "reschedule_pre_dispatch":
+        if method in {"reschedule_pre_dispatch", "reschedule_known_rejection"}:
             # Durable, like the row the next claim reads back.
             job.failure_kind = kwargs["failure_kind"]
             return PreDispatchRescheduleResult.REQUEUED
         return None
 
     async def native_call(method, **kwargs):
+        if method == "fail_native_library_pre_dispatch_if_deadline_exhausted":
+            return False
         if method == "reconcile_native_persisted_answer":
             return False
         if method == "persist_native_answer_if_fenced":
@@ -5501,6 +5585,8 @@ def _cold_upstream_world(
         channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1,
         rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest,
         rag_library_selection_version=1,
+        # No ``accepted_at``: like the other selected-library fakes, the queue
+        # deadline then falls back to the first claim.
         first_pre_dispatch_at=datetime.now(UTC) - timedelta(seconds=waited_seconds),
     )
     return SimpleNamespace(
@@ -5530,9 +5616,11 @@ def test_a_ready_gateway_whose_upstream_still_answers_502_defers_the_answer_and_
         (kwargs["lease_fence"], kwargs["failure_kind"], kwargs["counts_as_provider_rejection"], kwargs["delay_seconds"])
         for kwargs in reschedules
     ] == [
-        (1, "model_cold_start", False, 5.0),   # upstream refusal 1
-        (2, "model_cold_start", False, 5.0),   # unproven 200: no retrieval
-        (3, "model_cold_start", False, 10.0),  # upstream refusal 2, backed off
+        # Backed off from the 10 s the job has already spent since its first
+        # claim (the test clock does not move between claims).
+        (1, "model_cold_start", False, pytest.approx(10.0, abs=0.5)),  # upstream refusal 1
+        (2, "model_cold_start", False, pytest.approx(10.0, abs=0.5)),  # unproven 200: no retrieval
+        (3, "model_cold_start", False, pytest.approx(10.0, abs=0.5)),  # upstream refusal 2
     ]
     assert not any(method == "fail_pre_dispatch" for method, _ in world.calls)
     assert [method for method, _ in world.calls].count("mark_generation_started") == 1
@@ -5545,33 +5633,39 @@ def test_a_ready_gateway_whose_upstream_still_answers_502_defers_the_answer_and_
     assert world.dispatcher._active_owners == set()
 
 
-@pytest.mark.parametrize(("status", "marked"), [(502, False), (503, False), (503, True), (504, False)])
-def test_a_gateway_that_keeps_refusing_costs_at_most_the_capped_retries(monkeypatch, status, marked) -> None:
-    """A static 503 (hybrid not configured, allocation refused) or a 502 after the upstream ran.
+@pytest.mark.parametrize(("status", "marked"), [(502, False), (503, False), (503, True), (504, False), (429, True)])
+def test_a_gateway_that_keeps_refusing_keeps_the_answer_waiting_until_the_deadline(monkeypatch, status, marked) -> None:
+    """No count cap any more: a long cold start or a full GPU is waited out.
 
-    Readiness keeps saying verified ready, so only the cap stops the loop:
-    two requeues, then the old terminal failure -- seconds, not the 360 s
-    budget, and three paid embeddings, not one per poll.
+    Readiness keeps saying verified ready, so only the queue deadline stops
+    the loop: every refusal requeues the answer (no provider rejection), and
+    once 480 s have passed since acceptance the job fails with the model
+    wait's kind and the usual notice -- never ``library_context_unavailable``.
     """
-    import scr.integrations.raven_job_service as jobs
+    from datetime import UTC, datetime, timedelta
 
     world = _cold_upstream_world(
         monkeypatch, failures=100, readiness=_Readiness(),
         error=lambda: _wrapped(_hybrid_gateway_error(status, marked=marked)),
     )
+    kind = "model_capacity" if status == 429 else "model_cold_start"
 
-    _claims(world, jobs.MAX_COLD_UPSTREAM_DEFERRALS + 1)
-
+    _claims(world, 6)
     reschedules = [kwargs for method, kwargs in world.calls if method == "reschedule_pre_dispatch"]
-    assert len(reschedules) == jobs.MAX_COLD_UPSTREAM_DEFERRALS
-    assert sum(kwargs["delay_seconds"] for kwargs in reschedules) == 15.0
-    assert world.calls[-1][0] == "fail_pre_dispatch"
-    assert world.calls[-1][1]["failure_kind"] == "library_context_unavailable"
-    assert world.context.embeddings == 1 + jobs.MAX_COLD_UPSTREAM_DEFERRALS
-    assert world.generated == []
+    assert [(kwargs["failure_kind"], kwargs["counts_as_provider_rejection"]) for kwargs in reschedules] == [
+        (kind, False),
+    ] * 6
+    assert not any(method == "fail_pre_dispatch" for method, _ in world.calls)
+    assert world.context.embeddings == 6 and world.generated == []
+
+    world.job.first_pre_dispatch_at = datetime.now(UTC) - timedelta(seconds=481)
+    world.job.lease_fence = 7
+    asyncio.run(world.dispatcher._run_claimed_generation_in_span(world.job))
+    assert world.calls[-1] == ("fail_pre_dispatch", {"job_id": world.job.id, "lease_fence": 7, "failure_kind": kind})
+    assert world.generated == [] and ("failed", "failed") in world.previews
 
 
-def test_a_rerank_refusal_repeats_the_embedding_only_within_the_cap(monkeypatch) -> None:
+def test_a_rerank_refusal_repeats_the_whole_retrieval_while_it_waits(monkeypatch) -> None:
     """A rerank 502 requeues the whole retrieval: each retry repeats one embedding and one rerank."""
     import httpx
     from scr.stores.rerankers.providers.modal_bge_reranker import ModalBGEReranker
@@ -5599,11 +5693,9 @@ def test_a_rerank_refusal_repeats_the_embedding_only_within_the_cap(monkeypatch)
     assert (twice.context.embeddings, twice.context.reranks, len(twice.generated)) == (3, 3, 1)
 
     always = _cold_upstream_world(monkeypatch, failures=100, readiness=_Readiness(), error=rerank_502, at_rerank=True)
-    _claims(always, 3)  # the third refusal is past the cap: the job fails
+    _claims(always, 3)  # no count cap: each refusal is one more wait
     assert (always.context.embeddings, always.context.reranks, len(always.generated)) == (3, 3, 0)
-    assert [kwargs["failure_kind"] for method, kwargs in always.calls if method == "fail_pre_dispatch"][0] == (
-        "library_context_unavailable"
-    )
+    assert not any(method == "fail_pre_dispatch" for method, _ in always.calls)
 
 
 def test_a_connect_error_inside_retrieval_keeps_the_transient_path(monkeypatch) -> None:
@@ -5622,13 +5714,13 @@ def test_a_connect_error_inside_retrieval_keeps_the_transient_path(monkeypatch) 
     assert ("snapshot", "starting") not in world.previews
 
 
-def test_a_cold_upstream_outside_the_budget_fails_as_before(monkeypatch) -> None:
-    world = _cold_upstream_world(monkeypatch, failures=1, readiness=_Readiness(), waited_seconds=361.0)
+def test_a_cold_upstream_past_the_deadline_fails_with_the_usual_notice(monkeypatch) -> None:
+    world = _cold_upstream_world(monkeypatch, failures=1, readiness=_Readiness(), waited_seconds=481.0)
 
     asyncio.run(world.dispatcher._run_claimed_generation_in_span(world.job))
 
     assert [method for method, _ in world.calls if not method.endswith("_exhausted")] == ["fail_pre_dispatch"]
-    assert world.calls[-1][1]["failure_kind"] == "library_context_unavailable"
+    assert world.calls[-1][1]["failure_kind"] == "model_cold_start"
     assert world.context.embeddings == 1 and world.generated == []
     assert ("failed", "failed") in world.previews
 
@@ -6178,3 +6270,13 @@ def _expected_no_source(legacy):
         if legacy.startswith(notice + "\n\n"):
             return legacy[len(notice)+2:].rstrip() + "\n\n" + ("المصادر: لا توجد" if language == "ar" else "Sources: None")
     return legacy
+
+
+def test_a_generation_refusal_marked_429_is_a_capacity_wait_and_503_a_cold_one() -> None:
+    import scr.integrations.raven_job_service as jobs
+    from scr.integrations.raven_job_contract import GatewayAdmissionRejected
+
+    kind = jobs._model_wait_kind_for_admission_rejection
+    assert kind(GatewayAdmissionRejected("refused", status_code=429)) == "model_capacity"
+    assert kind(GatewayAdmissionRejected("refused", status_code=503)) == "model_cold_start"
+    assert kind(GatewayAdmissionRejected()) == "model_cold_start"

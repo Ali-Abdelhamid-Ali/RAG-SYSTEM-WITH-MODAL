@@ -228,3 +228,48 @@ def test_queue_wait_must_fit_inside_the_aligned_request_window(monkeypatch: pyte
     # The deployed 600 s query window with the defaults is coherent.
     _gateway_environment(monkeypatch, GATEWAY_REQUEST_TIMEOUT_SECONDS="600", GATEWAY_POOL_QUEUE_WAIT_SECONDS="0.05")
     assert GatewaySettings.from_env().request_timeout_seconds == 600
+
+
+def test_the_cold_start_retry_is_short_by_default_so_the_durable_queue_does_the_long_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-11-01: the gateway answers not_ready fast; the dispatcher's job table waits up to 8 minutes."""
+    _gateway_environment(monkeypatch)
+    monkeypatch.delenv("GATEWAY_COLD_START_RETRY_BUDGET_SECONDS", raising=False)
+    monkeypatch.delenv("GATEWAY_COLD_START_RETRY_MAX_ATTEMPTS", raising=False)
+    settings = GatewaySettings.from_env()
+    assert settings.cold_start_retry_budget_seconds == gateway_config.DEFAULT_COLD_START_RETRY_BUDGET_SECONDS == 20.0
+    assert settings.cold_start_retry_max_attempts == gateway_config.DEFAULT_COLD_START_RETRY_MAX_ATTEMPTS == 8
+    # The dataclass default and the environment default are the same number.
+    field_defaults = {name: field.default for name, field in GatewaySettings.__dataclass_fields__.items()}
+    assert field_defaults["cold_start_retry_budget_seconds"] == 20.0
+    assert field_defaults["cold_start_retry_max_attempts"] == 8
+    # Never again the old 300 s: that number now means only Modal's scaledown_window.
+    assert settings.cold_start_retry_budget_seconds < 300
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "message"),
+    [
+        ("GATEWAY_COLD_START_RETRY_BUDGET_SECONDS", "301", "GATEWAY_COLD_START_RETRY_BUDGET_SECONDS"),
+        ("GATEWAY_COLD_START_RETRY_BUDGET_SECONDS", "0", "GATEWAY_COLD_START_RETRY_BUDGET_SECONDS"),
+        ("GATEWAY_COLD_START_RETRY_MAX_ATTEMPTS", "65", "GATEWAY_COLD_START_RETRY_MAX_ATTEMPTS"),
+    ],
+)
+def test_a_long_or_empty_cold_start_retry_refuses_startup(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str, message: str,
+) -> None:
+    _gateway_environment(monkeypatch, **{name: value})
+    with pytest.raises(ValueError, match=message):
+        GatewaySettings.from_env()
+
+
+def test_the_cold_start_retry_must_end_before_the_request_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    _gateway_environment(
+        monkeypatch, GATEWAY_COLD_START_RETRY_BUDGET_SECONDS="30", GATEWAY_REQUEST_TIMEOUT_SECONDS="30",
+        GATEWAY_POOL_QUEUE_WAIT_SECONDS="0.05", GATEWAY_CONNECT_TIMEOUT_SECONDS="5",
+    )
+    with pytest.raises(ValueError, match="below GATEWAY_REQUEST_TIMEOUT_SECONDS"):
+        GatewaySettings.from_env()
+    _gateway_environment(monkeypatch, GATEWAY_COLD_START_RETRY_BUDGET_SECONDS="25", GATEWAY_REQUEST_TIMEOUT_SECONDS="30")
+    assert GatewaySettings.from_env().cold_start_retry_budget_seconds == 25.0

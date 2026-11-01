@@ -318,7 +318,7 @@ class ModalBGEEmbeddingProvider(EmbeddingInterface):
                         f"BGE gateway refused before dispatch with status {response.status_code}",
                         status_code=refusal[0],
                         retry_after_seconds=refusal[1],
-                    ), response.status_code)
+                    ), response.status_code, not_dispatched=True)
                 raise with_gateway_status(
                     BGEProviderUnavailable(f"BGE gateway request failed with status {response.status_code}"),
                     response.status_code,

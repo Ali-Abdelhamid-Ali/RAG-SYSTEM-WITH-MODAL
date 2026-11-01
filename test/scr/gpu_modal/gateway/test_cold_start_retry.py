@@ -170,3 +170,43 @@ def test_the_gateway_carries_no_cost_allocation_or_budget_guard() -> None:
     source = Path(gateway_app.__file__).read_text(encoding="utf-8")
     for removed in ("_evaluation_allocation", "evaluation_budget", "RAVEN_EVALUATION_BUDGET", "PAID_RESERVATIONS"):
         assert removed not in source, removed
+
+
+class _TimeoutRecorder(_Transport):
+    def __init__(self, outcomes: list[object]) -> None:
+        super().__init__(outcomes)
+        self.read_timeouts: list[float | None] = []
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.read_timeouts.append(request.extensions.get("timeout", {}).get("read"))
+        return await super().handle_async_request(request)
+
+
+def test_one_attempt_keeps_the_full_request_timeout_whatever_the_short_retry_window() -> None:
+    """2026-11-01: the 20 s window bounds only whether another attempt starts.
+
+    A serving upstream's long embedding batch must not be cut at the retry
+    window; the long wait for a cold model is the dispatcher's durable queue.
+    """
+    transport = _TimeoutRecorder([httpx.Response(503, json={}), httpx.Response(200, json={"ok": True})])
+    settings = _settings(cold_start_retry_budget_seconds=20, request_timeout_seconds=660)
+
+    with TestClient(create_app(settings, transport=transport)) as client:
+        response = client.post("/v1/embeddings", headers=_headers(), json={"model": "bge-m3", "input": ["x"]})
+
+    assert response.status_code == 200
+    assert transport.read_timeouts == [660, 660]
+
+
+def test_a_cold_model_past_the_short_window_is_refused_fast_and_marked_not_dispatched() -> None:
+    """The readiness gate gives the dispatcher a clear 503 not-dispatched to requeue on."""
+    transport = _Transport([httpx.Response(503, json={"status": "warming"}) for _ in range(3)])
+
+    with TestClient(create_app(_settings(cold_start_retry_max_attempts=3), transport=transport)) as client:
+        response = client.post(
+            "/v1/chat/completions", headers=_headers(), json={"messages": [{"role": "user", "content": "q"}]},
+        )
+
+    assert response.status_code == 503
+    assert response.headers["X-RAG-Dispatch-State"] == "not-dispatched"
+    assert transport.requests == [("GET", "/readyz")] * 3

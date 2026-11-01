@@ -977,7 +977,9 @@ class MedMoHttpChatClient:
                     failure_kind="gateway_admission_rejected",
                     gateway_request_id=_gateway_request_id(response),
                 )
-                raise GatewayAdmissionRejected("Gateway rejected before model dispatch")
+                raise GatewayAdmissionRejected(
+                    "Gateway rejected before model dispatch", status_code=response.status_code
+                )
             if response.status_code != 200:
                 # A 5xx response may follow an upstream timeout after work was
                 # accepted. Mark the analytic outcome explicitly uncertain;
@@ -1178,7 +1180,9 @@ class MedMoHttpChatClient:
                                 failure_kind="gateway_admission_rejected",
                                 gateway_request_id=gateway_request_id,
                             )
-                            raise GatewayAdmissionRejected("Gateway rejected before model dispatch")
+                            raise GatewayAdmissionRejected(
+                                "Gateway rejected before model dispatch", status_code=response.status_code
+                            )
                         if response.status_code != 200:
                             await response.aread()
                             if 400 <= response.status_code < 500:

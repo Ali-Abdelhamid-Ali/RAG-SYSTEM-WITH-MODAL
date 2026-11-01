@@ -11,6 +11,7 @@ import httpx
 
 from scr.model_gateway_settings import ModelGatewaySettings
 from scr.observability import outbound_trace_headers
+from scr.stores.embeddings.gateway_admission import refusal_before_dispatch, with_gateway_status
 from scr.shared.service_auth import (
     ServiceAuthConfigurationError,
     ServiceAuthError,
@@ -129,12 +130,15 @@ class ModalBGEReranker(RerankerInterface):
             raise RuntimeError("Reranker gateway is unreachable") from error
         try:
             if response.status_code != 200:
-                failure = RuntimeError(f"Reranker gateway request failed with status {response.status_code}")
-                # The status travels by attribute name, the contract of
-                # ``scr.stores.embeddings.gateway_admission.with_gateway_status``:
-                # the dispatcher waits out a cold model on a 502/503/504.
-                failure.gateway_status_code = response.status_code  # type: ignore[attr-defined]
-                raise failure
+                # The status and the "refused before dispatch" marker travel
+                # by attribute name (``with_gateway_status``): the dispatcher
+                # waits out a cold model on a 502/503/504 and a busy one on a
+                # marked 429.
+                raise with_gateway_status(
+                    RuntimeError(f"Reranker gateway request failed with status {response.status_code}"),
+                    response.status_code,
+                    not_dispatched=refusal_before_dispatch(response.status_code, response.headers) is not None,
+                )
             payload = response.json()
             if isinstance(payload, list):
                 data = payload

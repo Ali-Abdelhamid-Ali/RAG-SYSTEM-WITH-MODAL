@@ -104,6 +104,15 @@ UNAVAILABLE_FALLBACK_POLICIES = {
 
 READINESS_PATHS = frozenset({"/health", "/readyz"})
 MAX_REPLICAS = 16
+#: The gateway's short cold-start retry (see ``GatewaySettings``): long waits
+#: belong to the dispatcher's durable answer queue, not to a held connection.
+DEFAULT_COLD_START_RETRY_BUDGET_SECONDS = 20.0
+#: The hard ceiling is the old 300 s only so the Kubernetes manifest, which is
+#: outside this project's Docker scope and is not edited, still validates; a
+#: deployment should not come near it (see ``GatewaySettings``).
+MAX_COLD_START_RETRY_BUDGET_SECONDS = 300.0
+DEFAULT_COLD_START_RETRY_MAX_ATTEMPTS = 8
+MAX_COLD_START_RETRY_MAX_ATTEMPTS = 64
 MAX_POOL_QUEUE_WAIT_SECONDS = 5.0
 
 
@@ -180,27 +189,42 @@ class GatewaySettings:
     max_inflight_embedding: int = 8
     max_inflight_rerank: int = 8
     rate_limit_requests_per_minute: int = 120
-    # What actually bounds a cold-start retry sequence
-    # -----------------------------------------------
-    # ``app.py`` sleeps ``min(2 ** (attempt - 1), 16, remaining)`` between
-    # attempts, so the wait accumulates 1, 2, 4, 8, 16, 16, ... seconds. At the
-    # 300 s default budget that reaches 287 s of pure waiting before attempt 22
-    # and exhausts the budget during it, with **zero** upstream latency
-    # counted. Attempts 23 and 24 are therefore unreachable: the budget is the
-    # real ceiling and 24 overstates it.
+    # The gateway's cold-start retry is short on purpose (2026-11-01)
+    # ---------------------------------------------------------------
+    # The owner's decision: a student's question waits for a sleeping or busy
+    # GPU in the dispatcher's **durable job table**, up to one 8-minute
+    # deadline from acceptance (``RAVEN_JOB_QUEUE_MAX_WAIT_SECONDS``,
+    # ``scr/integrations/answer_queue_wait.py``) -- never in an HTTP
+    # connection held open here.  The only 300 s left in the system is the
+    # Modal container's idle ``scaledown_window``; it is not a retry budget.
     #
-    # The ceiling is left at 24 deliberately. The nearest cold-start
-    # observations on this stack are 70.610 s and 160,791 ms, neither measured
-    # for this purpose; cumulative backoff first passes 160.791 s between
-    # attempt 14 (159 s) and attempt 15 (175 s). Any ceiling at or below 14
-    # would turn that exact observed cold start into a student-visible failure,
-    # and 15..17 would leave only 9..29 % headroom on a sample of two. The
-    # exposure that made a low ceiling look attractive was the *accounting*,
-    # not the attempt count: ``app.py``'s two-charge policy now commits at most
-    # two allocation units per logical operation however many attempts run, so
-    # lowering this buys bounded waiting, not bounded spend.
-    cold_start_retry_budget_seconds: float = 300.0
-    cold_start_retry_max_attempts: int = 24
+    # So this budget only smooths a *brief* upstream 503 (a container that is
+    # just finishing its load, a replica scaling up), then gives the caller a
+    # fast, clear answer: an idempotent call relays the upstream 503
+    # (``not_ready``) and a generation's readiness gate refuses with
+    # ``503`` + ``X-RAG-Dispatch-State: not-dispatched``.  The dispatcher reads
+    # either as "the model is starting" and requeues the answer with its own
+    # doubling backoff (5 s up to 30 s).
+    #
+    # 20 s, because: it is four doublings of ``app.py``'s ``min(2 ** (attempt
+    # - 1), 16, remaining)`` backoff (attempts at 0, 1, 3, 7 and 15 s), enough
+    # to ride out a short blip; it is well below the
+    # application's 90 s retrieval-embedding timeout, so the caller always gets
+    # the gateway's answer and never its own timeout; and it holds a worker
+    # connection and a pool slot for at most 20 s instead of 300 s, which is
+    # what let a cold start starve the pool.  An override above about 60 s
+    # would outlast that client timeout; the hard ceiling
+    # (``MAX_COLD_START_RETRY_BUDGET_SECONDS``) stays at the old 300 s only so
+    # the untouched Kubernetes manifest still validates.  The budget bounds
+    # only *whether another attempt starts*; one attempt that reached a
+    # serving upstream keeps the full ``request_timeout_seconds``.
+    #
+    # The attempt ceiling of 8 is headroom, never the binding limit: with zero
+    # upstream latency only five attempts fit in 20 s, so the budget is the
+    # real bound.  ``app.py``'s two-charge policy commits at most two
+    # allocation units per logical operation however many attempts run.
+    cold_start_retry_budget_seconds: float = DEFAULT_COLD_START_RETRY_BUDGET_SECONDS
+    cold_start_retry_max_attempts: int = DEFAULT_COLD_START_RETRY_MAX_ATTEMPTS
     medmo_readiness_ttl_seconds: float = 15.0
     api_keys: tuple[str, ...] = field(default=(), repr=False)
     service_auth_mode: str = "development"
@@ -266,8 +290,12 @@ class GatewaySettings:
             max_inflight_embedding=_positive_int("GATEWAY_MAX_INFLIGHT_EMBEDDING", "8"),
             max_inflight_rerank=_positive_int("GATEWAY_MAX_INFLIGHT_RERANK", "8"),
             rate_limit_requests_per_minute=_positive_int("GATEWAY_RATE_LIMIT_REQUESTS_PER_MINUTE", "120"),
-            cold_start_retry_budget_seconds=_positive_float("GATEWAY_COLD_START_RETRY_BUDGET_SECONDS", "300"),
-            cold_start_retry_max_attempts=_positive_int("GATEWAY_COLD_START_RETRY_MAX_ATTEMPTS", "24"),
+            cold_start_retry_budget_seconds=_positive_float(
+                "GATEWAY_COLD_START_RETRY_BUDGET_SECONDS", str(DEFAULT_COLD_START_RETRY_BUDGET_SECONDS)
+            ),
+            cold_start_retry_max_attempts=_positive_int(
+                "GATEWAY_COLD_START_RETRY_MAX_ATTEMPTS", str(DEFAULT_COLD_START_RETRY_MAX_ATTEMPTS)
+            ),
             medmo_readiness_ttl_seconds=_positive_float("GATEWAY_MEDMO_READINESS_TTL_SECONDS", "15"),
             service_auth_mode=os.getenv("GATEWAY_SERVICE_AUTH_MODE", "development").strip().lower(),
             environment=os.getenv("GATEWAY_ENVIRONMENT", "development").strip().lower(),
@@ -450,6 +478,15 @@ def plan_admission(settings: GatewaySettings) -> AdmissionPlan:
     # aligned request window, never extend it.
     if settings.pool_queue_wait_seconds + settings.connect_timeout_seconds >= settings.request_timeout_seconds:
         raise ValueError("GATEWAY_POOL_QUEUE_WAIT_SECONDS must fit inside GATEWAY_REQUEST_TIMEOUT_SECONDS")
+    if not 0 < settings.cold_start_retry_budget_seconds <= MAX_COLD_START_RETRY_BUDGET_SECONDS:
+        raise ValueError(
+            f"GATEWAY_COLD_START_RETRY_BUDGET_SECONDS must be within (0, {MAX_COLD_START_RETRY_BUDGET_SECONDS:g}]: "
+            "a long wait for a cold model belongs to the dispatcher's durable queue"
+        )
+    if settings.cold_start_retry_budget_seconds >= settings.request_timeout_seconds:
+        raise ValueError("GATEWAY_COLD_START_RETRY_BUDGET_SECONDS must be below GATEWAY_REQUEST_TIMEOUT_SECONDS")
+    if not 1 <= settings.cold_start_retry_max_attempts <= MAX_COLD_START_RETRY_MAX_ATTEMPTS:
+        raise ValueError(f"GATEWAY_COLD_START_RETRY_MAX_ATTEMPTS must be between 1 and {MAX_COLD_START_RETRY_MAX_ATTEMPTS}")
     if not 1 <= settings.pool_queue_max_waiters <= 1024:
         raise ValueError("GATEWAY_POOL_QUEUE_MAX_WAITERS must be between 1 and 1024")
     if not 1 <= settings.batch_retry_after_seconds <= 300:
