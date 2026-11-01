@@ -28,6 +28,9 @@ MAX_UPLOAD_BYTES = _integer("MAX_UPLOAD_BYTES", 50 * 1024 * 1024)
 # policy), but a loader must never accept an unbounded local path.
 MAX_DOCUMENT_SOURCE_BYTES = _integer("MAX_DOCUMENT_SOURCE_BYTES", MAX_UPLOAD_BYTES)
 MAX_EXTRACTED_CHARACTERS = _integer("MAX_EXTRACTED_CHARACTERS", 2_000_000)
+# The per-chunk span record a version keeps next to its text (a LONGTEXT
+# column); it grows with the number of chunks, not with the text alone.
+MAX_EXTRACTION_MANIFEST_CHARACTERS = _integer("MAX_EXTRACTION_MANIFEST_CHARACTERS", 4 * 1024 * 1024)
 MAX_DOCUMENT_CHUNKS = _integer("MAX_DOCUMENT_CHUNKS", 5_000)
 MAX_EMBEDDING_BATCH_SIZE = _integer("MAX_EMBEDDING_BATCH_SIZE", 64)
 MAX_WEB_RESPONSE_BYTES = _integer("MAX_WEB_RESPONSE_BYTES", 5 * 1024 * 1024)

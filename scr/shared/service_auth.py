@@ -60,10 +60,30 @@ MAX_SIGNED_BODY_BYTES = 98_304
 # every other Gateway operation at the generic cap, including embeddings and
 # reranking.  Keep this in sync with the Gateway's independent transport cap.
 MAX_GATEWAY_CHAT_IMAGE_SIGNED_BODY_BYTES = 14 * 1024 * 1024
-# Library uploads have their own larger signed envelope. The content ceiling is
-# 50 MiB; the extra 64 KiB permits multipart framing and small resource fields.
-# All remaining purpose/route combinations retain the tighter general envelope.
-MAX_LIBRARY_SIGNED_BODY_BYTES = (50 * 1024 * 1024) + (64 * 1024)
+# Library uploads have their own larger signed envelope: the content ceiling
+# plus 64 KiB for multipart framing and small resource fields.  The ceiling is
+# ``MAX_UPLOAD_BYTES`` (``scr/helper``, default 50 MiB), read here by the same
+# name because this package is installed on its own (the Gateway image), so the
+# two can never disagree.  All remaining purpose/route combinations retain the
+# tighter general envelope.
+DEFAULT_LIBRARY_UPLOAD_BYTES = 50 * 1024 * 1024
+LIBRARY_SIGNED_BODY_FRAMING_BYTES = 64 * 1024
+
+
+def _library_upload_bytes() -> int:
+    raw = os.getenv("MAX_UPLOAD_BYTES", "").strip()
+    if not raw:
+        return DEFAULT_LIBRARY_UPLOAD_BYTES
+    try:
+        value = int(raw)
+    except ValueError:
+        raise RuntimeError("MAX_UPLOAD_BYTES must be an integer") from None
+    if value < 1:
+        raise RuntimeError("MAX_UPLOAD_BYTES must be at least 1")
+    return value
+
+
+MAX_LIBRARY_SIGNED_BODY_BYTES = _library_upload_bytes() + LIBRARY_SIGNED_BODY_FRAMING_BYTES
 SIGNED_BODY_READ_TIMEOUT_SECONDS = 5.0
 REPLAY_COMMAND_TIMEOUT_SECONDS = 2.0
 

@@ -1,0 +1,63 @@
+# The backend's infrastructure on a developer machine, with no Raven and no
+# Frappe (the owner's request of 2026-11-01).  Driven only by
+# ``python tools/dev/local_backend.py`` -- it writes the mode-0600
+# ``.local.runtime.env`` this file reads, then runs the API, the dispatcher and
+# the library worker on the host from ``.venv``.
+#
+# Every port is bound to 127.0.0.1.  The gateway is the real one and calls the
+# deployed Modal endpoints (paid, scale-to-zero); its URLs and proxy token come
+# from the prepare2 output in infrastructure/raven_isolated (never printed).
+name: rag-local-backend
+
+services:
+  mariadb:
+    # The digest the local deployment and the MariaDB test suite pin.
+    image: mariadb@sha256:d61191467af1bb3e1bf29077c3af7bb41574da6aba245e79540a970ea2cfa767
+    environment:
+      MARIADB_ROOT_PASSWORD: ${LOCAL_DB_ROOT_PASSWORD:?run tools/dev/local_backend.py init}
+      MARIADB_DATABASE: rag_local
+      MARIADB_USER: rag
+      MARIADB_PASSWORD: ${LOCAL_DB_PASSWORD:?run tools/dev/local_backend.py init}
+    # A whole book writes its text and manifest in one statement.
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci", "--max-allowed-packet=64M"]
+    ports: ["127.0.0.1:23306:3306"]
+    volumes: [mariadb-data:/var/lib/mysql]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    ports: ["127.0.0.1:26379:6379"]
+
+  qdrant:
+    image: qdrant/qdrant:v1.13.6
+    ports: ["127.0.0.1:26333:6333"]
+    volumes: [qdrant-data:/qdrant/storage]
+
+  gateway:
+    image: rag-local-gateway:latest
+    build:
+      context: ../..
+      dockerfile: scr/gpu_modal/gateway/Dockerfile
+    env_file:
+      - ../raven_isolated/.gateway.runtime.env
+      - path: ../raven_isolated/.modal-endpoints.runtime.env
+        required: true
+      - path: ../raven_isolated/.modal-proxy-token.runtime.env
+        required: true
+    environment:
+      GATEWAY_API_KEY: ${LOCAL_GATEWAY_API_KEY:?run tools/dev/local_backend.py init}
+      GATEWAY_API_KEYS: ${LOCAL_GATEWAY_API_KEY:?run tools/dev/local_backend.py init}
+    ports: ["127.0.0.1:28000:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/healthz', timeout=2).read()"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+volumes:
+  mariadb-data:
+  qdrant-data:

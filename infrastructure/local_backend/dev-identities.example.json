@@ -1,0 +1,20 @@
+{
+  "users": {
+    "admin@example.com": {
+      "enabled": true,
+      "roles": ["System Manager", "Moderator"]
+    },
+    "student01@example.com": {
+      "enabled": true,
+      "roles": ["Student", "LMS Student"],
+      "has_student_record": true,
+      "lms_courses": ["LOCAL-COURSE-ANATOMY"]
+    },
+    "student02@example.com": {
+      "enabled": true,
+      "roles": ["Student", "LMS Student"],
+      "has_student_record": true,
+      "lms_courses": []
+    }
+  }
+}

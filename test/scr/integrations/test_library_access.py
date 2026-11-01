@@ -791,6 +791,19 @@ def test_the_gate_refuses_any_environment_but_isolated_or_production(
         initialize_isolated_library_runtime(_app())
 
 
+def test_development_is_accepted_only_with_the_dev_static_identity_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "development")
+    for source in ("", "frappe_rest", "static"):
+        monkeypatch.setenv("LIBRARY_IDENTITY_SOURCE", source)
+        with pytest.raises(RuntimeError, match="isolated or signed production deployment"):
+            require_library_deployment_environment(integration_mode="rest")
+    monkeypatch.setenv("LIBRARY_IDENTITY_SOURCE", "dev_static")
+    assert require_library_deployment_environment(integration_mode="rest") == "development"
+    monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "staging")
+    with pytest.raises(RuntimeError, match="isolated or signed production deployment"):
+        require_library_deployment_environment(integration_mode="rest")
+
+
 @pytest.mark.parametrize(
     ("name", "value", "message"),
     [

@@ -16,6 +16,7 @@ from scr.DB.models.rag_library import (
     RagLibrarySearchLease, RagLibraryVersion,
 )
 from scr.DB.models.base import utc_now
+from scr.helper import MAX_EXTRACTION_MANIFEST_CHARACTERS
 from .audit_log import queue_library_audit
 from .contracts import (
     AcademicNodeInput, ClaimedCleanupContext, ClaimedIndexContext, ClaimedLibraryJob, LibraryAccessDenied, LibraryActor,
@@ -753,7 +754,7 @@ class LibraryRepository:
         if not draft.extracted_text.strip() or sha256(draft.extracted_text.encode("utf-8")).hexdigest() != draft.text_digest:
             raise LibraryConflict("extracted text is absent or does not match its digest")
         if draft.extraction_manifest is not None:
-            self._require_text(draft.extraction_manifest, "extraction manifest", 4 * 1024 * 1024)
+            self._require_text(draft.extraction_manifest, "extraction manifest", MAX_EXTRACTION_MANIFEST_CHARACTERS)
         version = self._version_for_resource(job.version_id, job.resource_id, lock=True)
         if version.state != "staged":
             raise LibraryConflict("version extraction is immutable")

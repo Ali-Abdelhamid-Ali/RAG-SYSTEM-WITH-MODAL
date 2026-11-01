@@ -64,6 +64,8 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/integrations/frappe_rest/lms_": "frappe_rest_lms",
     # ... and its composition module, which picks them by RAVEN_INTEGRATION_MODE.
     "scr/integrations/frappe_rest/composition.py": "application_lifecycle",
+    # 2026-11-01: the development-only identity source (LIBRARY_IDENTITY_SOURCE=dev_static).
+    "scr/integrations/dev_identity.py": "dev_identity_source",
     # WS2 (2026-10-29): the Raven inbox wiring and its process entry point.
     "scr/integrations/frappe_rest/inbox_runtime.py": "application_lifecycle",
     "scr/raven_inbox.py": "application_lifecycle",
@@ -2609,6 +2611,7 @@ MODULE_BY_PREFIX: dict[str, str] = {
 
     # --- library: ingestion, extraction, chunking, indexing, catalogue --
     "scr/integrations/library_access.py": "library",
+    "scr/integrations/dev_identity.py": "library",
     "scr/integrations/library_api.py": "library",
     "scr/integrations/library_browser.py": "library",
     "scr/routes/schemes/library.py": "library",

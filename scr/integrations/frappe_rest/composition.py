@@ -46,6 +46,7 @@ from scr.integrations.assistant_mobile.channel import (
     MobileChannelHistoryRouter,
     MobileTurnHistory,
 )
+from scr.integrations.dev_identity import LibraryIdentitySourceSettings, StaticStudentIdentity
 from scr.integrations.frappe_native_reader import build_native_raven_runtime_ports
 from scr.integrations.frappe_rest.client import FrappeRestClient
 from scr.integrations.frappe_rest.delivery import FrappeRestReplyPublisher
@@ -149,6 +150,7 @@ class RavenIntegration:
         student_record_required: bool | None = None,
         lms_reader_settings: LmsRestReaderSettings | None = None,
         lms_change_settings: LmsChangePollSettings | None = None,
+        identity_source: LibraryIdentitySourceSettings | None = None,
     ) -> None:
         if mode == "rest" and rest_settings is None and rest_client is None:
             raise ValueError("rest mode needs FrappeRestSettings")
@@ -156,6 +158,7 @@ class RavenIntegration:
         self.inbox_settings = inbox_settings if inbox_settings is not None else RavenInboxSettings()
         self.lms_reader_settings = lms_reader_settings if lms_reader_settings is not None else LmsRestReaderSettings()
         self.lms_change_settings = lms_change_settings if lms_change_settings is not None else LmsChangePollSettings()
+        self.identity_source = identity_source if identity_source is not None else LibraryIdentitySourceSettings()
         # ``None``: read ``RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD`` once, when
         # the identity client is first built (rest mode only).
         self._student_record_required = student_record_required
@@ -191,9 +194,16 @@ class RavenIntegration:
             raven=ports.history_provider, mobile=MobileTurnHistory(session_factory, site=site),
         ))
 
-    def library_identity_client(self) -> RestLibraryIdentityClient:
-        """REST identity for the library resolver (rest mode only)."""
+    def library_identity_client(self) -> RestLibraryIdentityClient | StaticStudentIdentity:
+        """The library resolver's identity (rest mode only).
 
+        ``LIBRARY_IDENTITY_SOURCE=dev_static`` answers from a local file
+        (development only, ``scr/integrations/dev_identity.py``); the default
+        reads Frappe REST.
+        """
+
+        if self.identity_source.source == "dev_static":
+            return StaticStudentIdentity.from_settings(self.identity_source)
         if self._student_record_required is None:
             self._student_record_required = library_student_record_required_from_environment()
         return RestLibraryIdentityClient(
@@ -267,6 +277,7 @@ def raven_integration_from_environment(environ: Mapping[str, str] | None = None)
         inbox_settings=RavenInboxSettings.from_environment(environ),
         lms_reader_settings=LmsRestReaderSettings.from_environment(environ),
         lms_change_settings=LmsChangePollSettings.from_environment(environ),
+        identity_source=LibraryIdentitySourceSettings.from_environment(environ),
     )
 
 

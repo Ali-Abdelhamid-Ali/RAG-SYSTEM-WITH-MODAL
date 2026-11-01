@@ -955,6 +955,10 @@ _PRODUCTION_HTTPS_SETTINGS: dict[str, tuple[str, ...]] = {
 }
 
 
+#: Named, not imported: ``scr/integrations/dev_identity.py`` imports this module.
+_DEV_IDENTITY_SOURCE_ENV = "LIBRARY_IDENTITY_SOURCE"
+
+
 def require_library_deployment_environment(*, integration_mode: LibraryIntegrationMode = "legacy_bridge") -> str:
     """Refuse a library runtime outside an isolated or signed production deployment.
 
@@ -966,8 +970,9 @@ def require_library_deployment_environment(*, integration_mode: LibraryIntegrati
     only with every guarantee the isolated stack gets from its own transport,
     stated here instead of assumed: explicit signed service auth, no
     same-host plain-HTTP allowance, and HTTPS for both outbound bridge calls
-    (the result callback and the identity method).  ``development`` and any
-    other value are refused.  No value is ever echoed into the message.
+    (the result callback and the identity method).  ``development`` is
+    accepted only with ``LIBRARY_IDENTITY_SOURCE=dev_static`` (the local
+    backend); any other value is refused.  No value is ever echoed into the message.
 
     ``integration_mode="rest"`` (WS4, chosen by the composition root) asks for
     the Frappe REST settings (``FRAPPE_REST_*``, HTTPS base URL) instead of the
@@ -976,6 +981,11 @@ def require_library_deployment_environment(*, integration_mode: LibraryIntegrati
 
     environment = os.getenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "").strip().lower()
     if environment == "isolated":
+        return environment
+    if environment == "development" and os.getenv(_DEV_IDENTITY_SOURCE_ENV, "").strip() == "dev_static":
+        # The local backend (tools/dev/local_backend.py, 2026-11-01): no
+        # Frappe, identities from a local file.  dev_static itself refuses
+        # any environment but isolated/development (scr/integrations/dev_identity.py).
         return environment
     if environment != "production":
         raise RuntimeError(
