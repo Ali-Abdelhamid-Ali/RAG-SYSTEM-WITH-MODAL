@@ -48,6 +48,8 @@ async def submit_academic_resource(
     file: Annotated[UploadFile, File(...)],
     course_ref: Annotated[str | None, Form(max_length=255)] = None,
     chapter_ref: Annotated[str | None, Form(max_length=255)] = None,
+    # Required in an LMS course: the lesson (``lms:lesson:...``) the file belongs to.
+    lesson_ref: Annotated[str | None, Form(max_length=255)] = None,
     title: Annotated[str | None, Form(max_length=512)] = None,
     idempotency_key: Annotated[str | None, Form(max_length=128)] = None,
     resource_id: Annotated[str | None, Form(max_length=64)] = None,
@@ -68,6 +70,7 @@ async def submit_academic_resource(
                 scope="public",
                 course_ref=course_ref,
                 chapter_ref=chapter_ref,
+                lesson_ref=lesson_ref or None,
                 title=title,
                 filename=file.filename or "resource",
                 content_type=file.content_type,
@@ -96,7 +99,7 @@ async def submit_academic_web_resource(
         accepted = await run_in_threadpool(
             LibraryApiService(resolved.runtime).stage_web,
             actor=resolved.actor, scope="public", course_ref=payload.course_ref, chapter_ref=payload.chapter_ref,
-            title=payload.title, source_url=str(payload.url), idempotency_key=payload.idempotency_key,
+            lesson_ref=payload.lesson_ref, title=payload.title, source_url=str(payload.url), idempotency_key=payload.idempotency_key,
             resource_id=payload.resource_id,
         )
     except Exception as error:

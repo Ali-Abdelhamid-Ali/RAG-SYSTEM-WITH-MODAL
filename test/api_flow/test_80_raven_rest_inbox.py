@@ -75,8 +75,8 @@ def _world(start_api, api_flow_world, tmp_path, **env) -> j.JourneyContext:
     _seed_lms_course(api)
     accepted = j.ok(j.upload(
         ctx, path="/v1/admin/academic-resources", purpose=j.LIB_ADMIN, owner=h.MODERATOR,
-        fields={"course_ref": LMS_REF, "chapter_ref": LMS_CHAPTER_ALIAS, "title": "Heart failure guideline",
-                "idempotency_key": j.key("rest-lms")},
+        fields={"course_ref": LMS_REF, "chapter_ref": LMS_CHAPTER_ALIAS, "lesson_ref": LMS_LESSON_ALIAS,
+                "title": "Heart failure guideline", "idempotency_key": j.key("rest-lms")},
         filename="guideline.txt", content=j.PUBLIC_TEXT.encode(),
     ), 202)
     api.settle()
@@ -84,11 +84,6 @@ def _world(start_api, api_flow_world, tmp_path, **env) -> j.JourneyContext:
     j.ok(j.moderator(ctx, "PATCH", path, json_body={"published": True, "version_id": accepted["version_id"]}))
     ctx.ids["resource"] = accepted["resource_id"]
     api.settle()
-    # The LMS sync binds a lesson's file to its lesson; the manual route has no
-    # lesson field, so the binding the sync writes is set directly.
-    with api.app.state.raven_chat_session_factory() as session, session.begin():
-        session.execute(text("UPDATE rag_library_resources SET lesson_ref = :lesson WHERE id = :id"),
-                        {"lesson": LMS_LESSON_ALIAS, "id": accepted["resource_id"]})
     return ctx
 
 
@@ -243,3 +238,25 @@ def test_a_frappe_outage_backs_the_inbox_off_without_losing_a_question(db, start
     assert ctx.api.poll_inbox().accepted == 1
     ctx.api.settle()
     assert _job_for(ctx, message)[0]["state"] == "delivered"
+
+
+def test_a_manual_upload_into_an_lms_course_must_name_one_of_its_chapters_lessons(
+    db, start_api, api_flow_world, tmp_path
+) -> None:
+    """2026-11-01: without a lesson the file would be indexed but never searched (the live lesson check)."""
+
+    ctx = _world(start_api, api_flow_world, tmp_path)
+    with ctx.api.app.state.raven_chat_session_factory() as session:
+        stored = session.execute(text("SELECT lesson_ref, lms_source_key FROM rag_library_resources WHERE id = :id"),
+                                 {"id": ctx.ids["resource"]}).one()
+    assert tuple(stored) == (LMS_LESSON_ALIAS, None), "the route stores the lesson; the sync's key stays empty"
+
+    def upload(**placement: str) -> dict:
+        fields = {"course_ref": LMS_REF, "chapter_ref": LMS_CHAPTER_ALIAS, "title": "Another guideline",
+                  "idempotency_key": j.key("lesson-rule"), **placement}
+        return j.upload(ctx, path="/v1/admin/academic-resources", purpose=j.LIB_ADMIN, owner=h.MODERATOR,
+                        fields=fields, filename="other.txt", content=j.PUBLIC_TEXT.encode())
+
+    assert upload().status_code == 400, "an LMS course upload without a lesson"
+    assert upload(lesson_ref=lms_node_alias("lesson", "no-such-lesson")).status_code == 409
+    assert upload(lesson_ref=LMS_LESSON_ALIAS).status_code == 202

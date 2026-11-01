@@ -1551,19 +1551,24 @@ class LibraryRepository:
             raise LibraryAccessDenied("course access is not verified")
         if draft.scope == "public":
             self._require_moderator(actor)
-        lms_fields = (draft.component, draft.lesson_ref, draft.lms_source_key, draft.source_digest, draft.source_modified)
-        if any(value is not None for value in lms_fields):
-            # LMS content is university material: public scope only, and a
-            # mirrored LMS field always names its component and source key.
+        # A lesson placement is university material: public only, and always an
+        # imported lesson of the resource's own chapter and course.  It is set
+        # by the LMS sync (with the mirrored fields below) and by a moderator's
+        # own upload into an LMS lesson (2026-11-01), which has no LMS source.
+        if draft.lesson_ref is not None:
+            if draft.scope != "public":
+                raise LibraryConflict("LMS content must be a public resource")
+            self._require_text(draft.lesson_ref, "lesson reference", 255)
+            self._require_lesson_placement(draft)
+        mirrored_fields = (draft.component, draft.lms_source_key, draft.source_digest, draft.source_modified)
+        if any(value is not None for value in mirrored_fields):
+            # A mirrored LMS field always names its component and source key.
             if draft.scope != "public":
                 raise LibraryConflict("LMS content must be a public resource")
             if draft.component not in LMS_RESOURCE_COMPONENTS:
                 raise LibraryConflict("LMS resource component is invalid")
             if not is_lms_source_key(draft.lms_source_key):
                 raise LibraryConflict("LMS source key is invalid")
-            if draft.lesson_ref is not None:
-                self._require_text(draft.lesson_ref, "lesson reference", 255)
-                self._require_lesson_placement(draft)
             if draft.source_digest is not None:
                 self._validate_digest(draft.source_digest, "LMS source digest")
             if draft.source_modified is not None and not isinstance(draft.source_modified, datetime):

@@ -299,6 +299,37 @@ def test_a_resource_lesson_must_be_an_imported_lesson_of_its_own_chapter_and_cou
     assert accepted.lesson_ref == "oph/ch1/l1"
 
 
+def _admin_lesson_draft(**extra) -> ResourceDraft:
+    """A moderator's own upload into an LMS lesson: a lesson, none of the sync's mirrored fields."""
+    fields = {
+        "scope": "public", "course_ref": LMS_COURSE, "chapter_ref": "oph/ch1", "title": "Admin handout",
+        "original_digest": _digest("handout"), "retention": "academic_ephemeral", "lesson_ref": "oph/ch1/l1",
+    }
+    fields.update(extra)
+    return ResourceDraft(**fields)
+
+
+def test_a_moderator_upload_carries_a_lesson_without_any_lms_source_fact(session) -> None:
+    repository = LibraryRepository(session)
+    _tree(repository, lessons=True)
+    created = repository.create_resource(actor=MODERATOR, draft=_admin_lesson_draft())
+    assert (created.lesson_ref, created.component, created.lms_source_key) == ("oph/ch1/l1", None, None)
+
+
+@pytest.mark.parametrize("overrides, message", [
+    ({"lesson_ref": "oph/ch1/missing"}, "not a lesson of the resource's chapter"),
+    ({"lesson_ref": "oph/ch2/l3"}, "not a lesson of the resource's chapter"),
+    ({"lesson_ref": "  "}, "lesson reference"),
+    ({"chapter_ref": None}, "must name its chapter"),
+    ({"course_ref": canonical_lms_course_ref("OTHER")}, "not a lesson of the resource's course"),
+])
+def test_a_moderator_upload_lesson_gets_the_same_placement_check(session, overrides, message) -> None:
+    repository = LibraryRepository(session)
+    _tree(repository, lessons=True)
+    with pytest.raises(LibraryConflict, match=message):
+        repository.create_resource(actor=MODERATOR, draft=_admin_lesson_draft(**overrides))
+
+
 def test_a_private_upload_cannot_carry_lms_facts(session) -> None:
     repository = LibraryRepository(session)
     for overrides in ({"component": "notes"}, {"lesson_ref": "oph/ch1/l1"}, {"lms_source_key": "File:abc"},

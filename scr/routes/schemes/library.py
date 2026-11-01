@@ -99,6 +99,8 @@ class LibraryWebStageRequest(BaseModel):
 
     course_ref: str = Field(min_length=1, max_length=255)
     chapter_ref: str = Field(min_length=1, max_length=255)
+    # Required in an LMS course: the lesson the page belongs to.
+    lesson_ref: str | None = Field(default=None, min_length=1, max_length=255)
     title: str = Field(min_length=1, max_length=512)
     url: AnyHttpUrl
     idempotency_key: str = Field(min_length=16, max_length=128)

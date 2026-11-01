@@ -39,6 +39,7 @@ from scr.stores.library.contracts import (
     ResourceDraft,
     SourceVersionDraft,
     canonical_lms_course_ref,
+    is_lms_course_ref,
 )
 from scr.stores.documents.safe_web import SafeWebFetchError, validate_public_url
 from scr.stores.library.core import LibraryRepository
@@ -390,6 +391,7 @@ class LibraryApiService:
         idempotency_key: str,
         resource_id: UUID | None = None,
         authorize_before_stage=None,
+        lesson_ref: str | None = None,
     ) -> LibraryJobAcceptance:
         if authorize_before_stage is not None and not callable(authorize_before_stage):
             raise BadRequest("stage authorization callback is invalid")
@@ -411,6 +413,7 @@ class LibraryApiService:
             scope=scope,
             course_ref=course_ref,
             chapter_ref=chapter_ref,
+            lesson_ref=lesson_ref,
             resource_id=resource_id,
             title=display_title,
             filename=Path(filename).name,
@@ -439,6 +442,7 @@ class LibraryApiService:
             scope=scope,
             course_ref=course_ref,
             chapter_ref=chapter_ref,
+            lesson_ref=lesson_ref,
             title=display_title,
             digest=digest,
             key=key,
@@ -545,6 +549,7 @@ class LibraryApiService:
         request_digest: str,
         resource_id: UUID | None,
         index_profile: str,
+        lesson_ref: str | None = None,
     ) -> tuple[Any, bool, UUID | None, LibraryJobAcceptance | None]:
         """Resolve or create the owning resource in one short transaction.
 
@@ -565,7 +570,7 @@ class LibraryApiService:
                 existing_count = 0
                 if resource_id is None:
                     _validate_chapter(
-                        session, scope=scope, course_ref=course_ref, chapter_ref=chapter_ref
+                        session, scope=scope, course_ref=course_ref, chapter_ref=chapter_ref, lesson_ref=lesson_ref,
                     )
                     resource = repository.create_resource(
                         actor=actor,
@@ -573,6 +578,7 @@ class LibraryApiService:
                             scope=scope,
                             course_ref=course_ref,
                             chapter_ref=chapter_ref,
+                            lesson_ref=lesson_ref,
                             title=title,
                             original_digest=digest,
                             retention="private" if scope == "private" else "academic_ephemeral",
@@ -582,10 +588,11 @@ class LibraryApiService:
                     )
                 else:
                     resource = repository.get_resource_metadata(actor=actor, resource_id=resource_id)
-                    if (resource.scope, resource.course_ref, resource.chapter_ref) != (
+                    if (resource.scope, resource.course_ref, resource.chapter_ref, resource.lesson_ref) != (
                         scope,
                         course_ref,
                         chapter_ref,
+                        lesson_ref,
                     ):
                         raise LibraryConflict(
                             "replacement version cannot change resource scope or catalog location"
@@ -689,7 +696,7 @@ class LibraryApiService:
 
     def stage_web(
         self, *, actor: LibraryActor, scope: str, course_ref: str, chapter_ref: str | None, title: str,
-        source_url: str, idempotency_key: str, resource_id: UUID | None = None,
+        source_url: str, idempotency_key: str, resource_id: UUID | None = None, lesson_ref: str | None = None,
     ) -> LibraryJobAcceptance:
         """Durably stage private or public URL metadata; only the worker fetches it."""
 
@@ -703,7 +710,7 @@ class LibraryApiService:
         display_title = _title(title, "web-source")
         url_digest = sha256(url.encode("utf-8")).hexdigest()
         request_digest = _request_digest(
-            actor=actor, scope=scope, course_ref=course_ref, chapter_ref=chapter_ref,
+            actor=actor, scope=scope, course_ref=course_ref, chapter_ref=chapter_ref, lesson_ref=lesson_ref,
             resource_id=resource_id, title=display_title, filename=url,
             media_type="text/html", original_digest=url_digest,
         )
@@ -714,11 +721,13 @@ class LibraryApiService:
                 if scope not in {"private", "public"}:
                     raise BadRequest("library scope is invalid")
                 if resource_id is None:
-                    _validate_chapter(session, scope=scope, course_ref=course_ref, chapter_ref=chapter_ref)
+                    _validate_chapter(
+                        session, scope=scope, course_ref=course_ref, chapter_ref=chapter_ref, lesson_ref=lesson_ref,
+                    )
                     resource = repository.create_resource(
                         actor=actor,
                         draft=ResourceDraft(
-                            scope=scope, course_ref=course_ref, chapter_ref=chapter_ref,
+                            scope=scope, course_ref=course_ref, chapter_ref=chapter_ref, lesson_ref=lesson_ref,
                             title=display_title, original_digest=url_digest,
                             retention="private" if scope == "private" else "academic_ephemeral",
                             idempotency_key=key, request_digest=request_digest,
@@ -726,7 +735,9 @@ class LibraryApiService:
                     )
                 else:
                     resource = repository.get_resource_metadata(actor=actor, resource_id=resource_id)
-                    if (resource.scope, resource.course_ref, resource.chapter_ref) != (scope, course_ref, chapter_ref):
+                    if (resource.scope, resource.course_ref, resource.chapter_ref, resource.lesson_ref) != (
+                        scope, course_ref, chapter_ref, lesson_ref,
+                    ):
                         raise LibraryConflict("replacement version cannot change resource scope or catalog location")
                 version = repository.stage_source_version(
                     index_profile=index_profile,
@@ -995,11 +1006,18 @@ def _request_digest(
     filename: str,
     media_type: str,
     original_digest: str,
+    lesson_ref: str | None = None,
 ) -> str:
-    """Bind one idempotency key to its exact actor, target, metadata, and bytes."""
+    """Bind one idempotency key to its exact actor, target, metadata, and bytes.
 
+    ``lesson_ref`` is bound only when present, so every digest computed
+    before it existed (an in-flight retry) is unchanged.
+    """
+
+    lesson = {"lesson_ref": lesson_ref} if lesson_ref is not None else {}
     canonical = json.dumps(
         {
+            **lesson,
             "actor": actor.owner_user_id,
             "scope": scope,
             "course_ref": course_ref,
@@ -1017,11 +1035,24 @@ def _request_digest(
     return sha256(canonical).hexdigest()
 
 
-def _validate_chapter(session: Any, *, scope: str, course_ref: str, chapter_ref: str | None) -> None:
-    """Bind a staged resource to the imported course/chapter tree before I/O."""
+def _validate_chapter(
+    session: Any, *, scope: str, course_ref: str, chapter_ref: str | None, lesson_ref: str | None = None,
+) -> None:
+    """Bind a staged resource to the imported course/chapter tree before I/O.
+
+    In an LMS course every public source is lesson-bound (the live lesson
+    check, ``scr/shared/lms_access.py``), so a public upload there must name
+    one of the chapter's lessons; without it the file would be indexed but
+    never searched.  The lesson's placement itself is checked by the core
+    (``LibraryRepository._require_lesson_placement``).
+    """
 
     if scope == "public" and not chapter_ref:
         raise BadRequest("public library resources require a chapter_ref")
+    if scope == "public" and is_lms_course_ref(course_ref) and not lesson_ref:
+        raise BadRequest("public library resources in an LMS course require a lesson_ref")
+    if lesson_ref is not None and scope != "public":
+        raise BadRequest("only public library resources take a lesson_ref")
     if chapter_ref is None:
         return
     node = session.scalar(
