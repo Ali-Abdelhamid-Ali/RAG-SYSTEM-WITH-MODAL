@@ -217,8 +217,12 @@ class QueryPathSettings(BaseModel):
     rerank_max_length: int = Field(8_192, ge=1, le=8_192, description="Maximum tokens per reranker query-document pair.")
     rerank_top_k_in: int = Field(50, ge=1, description="Maximum candidates sent to the reranker.")
     rerank_top_k_out: int = Field(5, ge=1, description="Maximum ranked candidates returned from local reranking.")
-    gpu_semaphore: int = Field(2, ge=1, description="Maximum simultaneous local FlagEmbedding GPU calls.")
-    thread_pool_size: int = Field(4, ge=1, description="Bounded worker-thread count for synchronous FlagEmbedding calls.")
+    # 2 -> 200 by the owner on 2026-11-01, against the stated risk: every
+    # embedding/rerank call shares the one GPU with SGLang, so many at once can
+    # exhaust memory and take the whole container down.  In practice concurrency
+    # is also capped by max_inputs and the gateway's in-flight limits.
+    gpu_semaphore: int = Field(200, ge=1, description="Maximum simultaneous local FlagEmbedding GPU calls.")
+    thread_pool_size: int = Field(200, ge=1, description="Bounded worker-thread count for synchronous FlagEmbedding calls.")
     microbatch_enabled: bool = Field(False, description="Optional embedding micro-batching gate; disabled pending measurement.")
     microbatch_window_ms: int = Field(10, ge=1, description="Embedding micro-batch collection window in milliseconds.")
 

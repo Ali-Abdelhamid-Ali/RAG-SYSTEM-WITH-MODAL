@@ -60,6 +60,7 @@ def test_the_rerank_pair_limit_is_the_models_8192_ceiling() -> None:
     assert _settings().rerank_max_length == 8_192
     assert _settings().embedding_batch_size == 32
     assert _settings().rerank_batch_size == 32
+    assert (_settings().gpu_semaphore, _settings().thread_pool_size) == (200, 200)
     with _pytest.raises(pydantic.ValidationError):
         _settings(rerank_max_length=8_193)
 
