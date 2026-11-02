@@ -107,25 +107,48 @@ def _source():
 
 
 @pytest.mark.parametrize("raw", [GOOD, "not json"])
-def test_the_worker_inserts_a_valid_plan_and_otherwise_sends_the_v10_prompt_unchanged(raw: str) -> None:
+def test_the_worker_inserts_a_valid_plan_and_otherwise_sends_the_v10_prompt_unchanged(raw: str, monkeypatch) -> None:
+    """Plan P3: the worker's v10 graph (plan -> answer -> check) sends one answer call."""
+    from functools import partial
     from uuid import uuid4
 
+    from scr.integrations.raven_chat_service import ModelAnswer
     from scr.shared.prompts.settings import PromptSystemSettings
     from scr.stores.access import StudentAccessContext
 
     client = _Client(raw)
     handler, jobs = _handler_with(client, PromptSystemSettings(system="v10", plan_max_tokens=300))
+    handler._v10_question_plan = partial(jobs.NativeRavenJobGenerationHandler._v10_question_plan, handler)
+    recorded = []
+    handler._trace_sink = SimpleNamespace(record_answer_check=lambda job_id, check, run_id=None: recorded.append(check))
+    answer_calls = []
+
+    async def generate(llm, **arguments):
+        answer_calls.append(arguments)
+        return ModelAnswer(text="## What is glaucoma?\nOptic nerve damage [S1].", finish_reason="stop")
+
+    monkeypatch.setattr(jobs, "_generate_with_telemetry", generate)
     prompt = _v10_prompt()
     access = StudentAccessContext("student-a", "student", ())
-    messages = asyncio.run(jobs.NativeRavenJobGenerationHandler._v10_answer_messages_with_plan(
-        handler, job=SimpleNamespace(id=uuid4()), access=access, source=_source(), prompt=prompt,
+    run_id = uuid4()
+    answer = asyncio.run(jobs.NativeRavenJobGenerationHandler._v10_answer(
+        handler, job=SimpleNamespace(id=uuid4()), access=access,
+        source=SimpleNamespace(**vars(_source()), content="What is glaucoma?"), prompt=prompt,
+        generation_arguments={"user_id": "student-a", "chat_id": None, "messages": [], "invocation": None},
+        run_id=run_id,
     ))
     [call] = client.calls
     assert call["max_tokens"] == 300
     assert call["invocation"].kind == "answer_plan" and call["invocation"].prompt_version == plan.VERSION
     assert [(message.role, message.content) for message in call["messages"]] == list(prompt.plan_messages)
-    sent = [(message.role, message.content) for message in messages]
+    [sent_call] = answer_calls
+    sent = [(message.role, message.content) for message in sent_call["messages"]]
     if raw == GOOD:
         assert "<plan_json>" in sent[1][1] and sent[1][1].endswith(prompt.question_tail)
     else:
         assert sent == list(prompt.messages)
+    assert answer.text.startswith("## What is glaucoma?")
+    [check] = recorded
+    assert check.answer_section_count == 1 and check.section_citation_counts == (1,)
+    assert check.plan_sub_question_count == (1 if raw == GOOD else 0)
+    assert check.finish_reason == "stop" and check.script_matches

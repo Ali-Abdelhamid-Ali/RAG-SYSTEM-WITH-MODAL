@@ -14,6 +14,9 @@ rule of its own, which is why it lives in the composition root:
 3. **Replace its text** with the stored answer as escaped HTML
    (``plain_text_to_raven_html``).  The stored answer already ends with the
    server's «📚 المصادر» block (M13 T20), so the sources line goes with it.
+   ``present_text`` runs on the stored text first: the bidi isolation of an
+   Arabic answer (``scr.shared.bidi``, ``RAVEN_BIDI_ISOLATION_ENABLED``), so
+   the stored answer itself never carries the marks.
 
 Errors keep the dispatcher's meaning: ``RavenDeliveryError`` is retried later,
 ``RavenDeliveryTerminal`` (question gone) and ``RavenDeliveryStaleSource``
@@ -31,7 +34,7 @@ from __future__ import annotations
 
 import logging
 from functools import partial
-from typing import Any
+from typing import Any, Callable
 
 import anyio
 
@@ -74,11 +77,14 @@ class RestRavenDeliveryClient:
         source_adapter: RavenNativeSourceAdapter,
         publisher: RavenReplyPublisher,
         superseded_text: str,
+        present_text: Callable[[str], str] | None = None,
     ) -> None:
         # Only ``revalidate_delivery_source`` is used; acceptance is the API's.
         self._lifecycle = RavenNativeJobLifecycle(source_adapter=source_adapter, job_service=None)
         self._publisher = publisher
-        self._superseded_html = plain_text_to_raven_html(superseded_text)
+        #: The presentation edge's last text step (bidi isolation); identity when unset.
+        self._present = present_text if present_text is not None else (lambda text: text)
+        self._superseded_html = plain_text_to_raven_html(self._present(superseded_text))
 
     async def deliver(self, payload: RavenDeliveryCallback) -> RavenDeliveryReceipt:
         reply_key = str(payload.reply_message_id)
@@ -87,7 +93,7 @@ class RestRavenDeliveryClient:
             reply = await self._publisher.post_placeholder(
                 channel_id=payload.channel_id, question_message_id=payload.question_message_id, reply_key=reply_key
             )
-            await self._publisher.publish_final(reply=reply, text_html=plain_text_to_raven_html(payload.reply))
+            await self._publisher.publish_final(reply=reply, text_html=plain_text_to_raven_html(self._present(payload.reply)))
         except RavenReplyUnavailable:
             raise RavenDeliveryError("Raven REST reply is unavailable") from None
         except RavenReplyTerminal:

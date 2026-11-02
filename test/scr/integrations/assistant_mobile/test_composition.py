@@ -36,6 +36,7 @@ from scr.integrations.raven_job_service import RavenJobQueueFull, RavenJobServic
 from scr.integrations.raven_native_source import RavenNativeSourceDenied
 from scr.stores.library.contracts import canonical_lms_course_ref
 from scr.stores.library.lms_import import lms_node_alias
+from scr.shared.bidi import BidiSettings, isolate_ltr_runs
 
 
 _FRAPPE_SOURCE = SimpleNamespace(source="frappe_rest")
@@ -141,7 +142,8 @@ def test_the_service_is_built_only_in_rest_mode_with_the_runtime(monkeypatch) ->
     legacy = SimpleNamespace(mode="legacy_bridge")
     monkeypatch.setattr(composition, "raven_integration_for", lambda _app: legacy)
     assert build_assistant_mobile_service(app) is None
-    rest = SimpleNamespace(mode="rest", rest_client=lambda: SimpleNamespace(), identity_source=_FRAPPE_SOURCE)
+    rest = SimpleNamespace(mode="rest", rest_client=lambda: SimpleNamespace(), identity_source=_FRAPPE_SOURCE,
+                           bidi_settings=BidiSettings())
     monkeypatch.setattr(composition, "raven_integration_for", lambda _app: rest)
     assert build_assistant_mobile_service(app) is None, "no chat runtime yet"
     app.state.raven_chat_settings = SimpleNamespace(site="college.test")
@@ -155,7 +157,8 @@ def test_the_service_is_built_only_in_rest_mode_with_the_runtime(monkeypatch) ->
 
 def test_the_built_service_runs_over_one_adapter_per_port(monkeypatch) -> None:
     app = FastAPI()
-    rest = SimpleNamespace(mode="rest", rest_client=lambda: SimpleNamespace(), identity_source=_FRAPPE_SOURCE)
+    rest = SimpleNamespace(mode="rest", rest_client=lambda: SimpleNamespace(), identity_source=_FRAPPE_SOURCE,
+                           bidi_settings=BidiSettings())
     monkeypatch.setattr(composition, "raven_integration_for", lambda _app: rest)
     app.state.raven_chat_settings = SimpleNamespace(site="college.test")
     app.state.raven_chat_session_factory = lambda: None
@@ -166,6 +169,8 @@ def test_the_built_service_runs_over_one_adapter_per_port(monkeypatch) -> None:
     assert isinstance(service.acceptor, JobAcceptor) and isinstance(service.source_factory, SourceFactory)
     assert isinstance(service.citation_reader, TurnCitationReader)
     assert isinstance(service.selections(object()), SelectionResolver)
+    # Plan P3: the answer and the titles leave through the integration's bidi setting.
+    assert service.present_text("القلب {{1}}") == isolate_ltr_runs("القلب {{1}}")
 
 
 def test_the_token_adapter_turns_a_refusal_into_401_and_an_outage_into_503() -> None:
@@ -223,6 +228,7 @@ def test_dev_static_builds_the_service_without_any_frappe_client(monkeypatch, tm
 
     integration = SimpleNamespace(
         mode="rest", rest_client=no_frappe, identity_source=SimpleNamespace(source="dev_static"),
+        bidi_settings=BidiSettings(),
         library_identity_client=lambda: identities,
     )
     monkeypatch.setattr(composition, "raven_integration_for", lambda _app: integration)

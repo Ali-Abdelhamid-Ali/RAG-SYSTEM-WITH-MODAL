@@ -41,6 +41,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from scr.helper import MAX_UPLOAD_BYTES
+from scr.shared.bidi import BidiSettings
 from scr.integrations.assistant_mobile.channel import (
     MobileChannelDeliveryRouter,
     MobileChannelHistoryRouter,
@@ -151,6 +152,7 @@ class RavenIntegration:
         lms_reader_settings: LmsRestReaderSettings | None = None,
         lms_change_settings: LmsChangePollSettings | None = None,
         identity_source: LibraryIdentitySourceSettings | None = None,
+        bidi_settings: BidiSettings | None = None,
     ) -> None:
         if mode == "rest" and rest_settings is None and rest_client is None:
             raise ValueError("rest mode needs FrappeRestSettings")
@@ -159,6 +161,8 @@ class RavenIntegration:
         self.lms_reader_settings = lms_reader_settings if lms_reader_settings is not None else LmsRestReaderSettings()
         self.lms_change_settings = lms_change_settings if lms_change_settings is not None else LmsChangePollSettings()
         self.identity_source = identity_source if identity_source is not None else LibraryIdentitySourceSettings()
+        # Plan P3: the bidi isolation of a delivered Arabic answer (default on).
+        self.bidi_settings = bidi_settings if bidi_settings is not None else BidiSettings()
         # ``None``: read ``RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD`` once, when
         # the identity client is first built (rest mode only).
         self._student_record_required = student_record_required
@@ -256,6 +260,7 @@ class RavenIntegration:
             source_adapter=ports.source_adapter,
             publisher=self.reply_publisher(),
             superseded_text=self.inbox_settings.superseded_text,
+            present_text=self.bidi_settings.present,
         ))
 
     def close(self) -> None:
@@ -278,6 +283,7 @@ def raven_integration_from_environment(environ: Mapping[str, str] | None = None)
         lms_reader_settings=LmsRestReaderSettings.from_environment(environ),
         lms_change_settings=LmsChangePollSettings.from_environment(environ),
         identity_source=LibraryIdentitySourceSettings.from_environment(environ),
+        bidi_settings=BidiSettings.from_environment(environ),
     )
 
 

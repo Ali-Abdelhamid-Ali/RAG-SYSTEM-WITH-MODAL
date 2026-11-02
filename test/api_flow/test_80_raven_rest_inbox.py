@@ -20,6 +20,7 @@ import json
 
 from sqlalchemy import text
 
+from scr.shared.bidi import LRI, PDI, RLM
 from scr.integrations import assistant_commands as commands
 from scr.integrations.frappe_rest.delivery import REPLY_KEY_FIELD, plain_text_to_raven_html
 from scr.integrations.frappe_rest.settings import DEFAULT_PLACEHOLDER_TEXT, DEFAULT_SUPERSEDED_TEXT
@@ -120,9 +121,11 @@ def test_a_student_writes_in_raven_and_gets_a_placeholder_then_the_library_answe
     listing, job = _ask(ctx, "/مواد")
     assert job["answer_reason"] == "assistant_command" and job["state"] == "delivered"
     [reply] = frappe.replies(listing)
-    assert commands._LIST_HEADER in reply["content"] and "1. Cardiology (LMS)" in reply["content"]
+    # Plan P3: the Raven edge isolates the LTR runs of an Arabic reply (default on).
+    assert reply["content"].startswith(RLM) and LRI + "Cardiology (LMS)" + PDI in reply["content"]
+    assert commands._LIST_HEADER in _unmarked(reply) and "1. Cardiology (LMS)" in _unmarked(reply)
     chosen, job = _ask(ctx, "/مادة 1")
-    assert commands._CHOSEN in frappe.replies(chosen)[0]["content"]
+    assert commands._CHOSEN in _unmarked(frappe.replies(chosen)[0])
     assert len(ctx.gateway.chat_requests) == chats_before, "a command reached the model"
 
     # The question: poll -> accept -> "⏳" -> retrieval -> final edit of the same message.
@@ -142,7 +145,7 @@ def test_a_student_writes_in_raven_and_gets_a_placeholder_then_the_library_answe
     assert len(posts) == 1 and json.loads(posts[0].content)["text"] == plain_text_to_raven_html(DEFAULT_PLACEHOLDER_TEXT)
     assert len(edits) == 1 and frappe.site.requests.index(posts[0]) < frappe.site.requests.index(edits[0])
     assert reply["text"] != plain_text_to_raven_html(DEFAULT_PLACEHOLDER_TEXT)
-    assert "المصادر" in reply["content"] and "Heart failure guideline" in reply["content"].split("المصادر")[-1], (
+    assert "المصادر" in _unmarked(reply) and "Heart failure guideline" in _unmarked(reply).split("المصادر")[-1], (
         "the answer lost its cited sources line"
     )
     assert job["raven_reply_message_id"] == reply["name"], "the receipt records Raven's own reply name"
@@ -159,6 +162,11 @@ def test_a_student_writes_in_raven_and_gets_a_placeholder_then_the_library_answe
     # The reconciler finds nothing open and changes nothing.
     report = ctx.api.reconcile_inbox()
     assert (report.open_jobs, report.cancelled, report.unavailable) == (0, 0, False) and frappe.site.sent == sent
+
+
+def _unmarked(reply: dict) -> str:
+    """A delivered reply without the bidi marks the presentation edge adds."""
+    return reply["content"].replace(LRI, "").replace(PDI, "").replace(RLM, "")
 
 
 def _reply_key(ctx: j.JourneyContext, question: str) -> str:

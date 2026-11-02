@@ -12,6 +12,7 @@ import pytest
 from scr.integrations.assistant_mobile.channel import MobileChannelDeliveryRouter, MobileChannelHistoryRouter
 
 import scr.integrations.frappe_rest.composition as composition
+from scr.shared.bidi import BidiSettings
 from scr.integrations.frappe_rest.composition import (
     RavenIntegration,
     RestLibraryIdentityClient,
@@ -89,6 +90,12 @@ def test_a_rest_dispatcher_gets_the_rest_delivery_client_ws2() -> None:
     # WS3: wrapped so a mobile job is stored, never posted; Raven jobs reach the REST client.
     assert isinstance(delivery, MobileChannelDeliveryRouter) and delivery.assigns_reply_names is True
     assert isinstance(delivery._raven, RestRavenDeliveryClient)
+    # Plan P3: the Raven edge isolates an Arabic answer's LTR runs by default.
+    from scr.shared.bidi import isolate_ltr_runs
+
+    assert delivery._raven._present("القلب {{1}}") == isolate_ltr_runs("القلب {{1}}")
+    off = RavenIntegration(mode="rest", rest_client=FakeFrappe().client(), bidi_settings=BidiSettings(enabled=False))
+    assert off.dispatcher_delivery_client(site="raven.localhost")._raven._present("القلب {{1}}") == "القلب {{1}}"
     with pytest.raises(RuntimeError, match="rest mode"):
         RavenIntegration(mode="legacy_bridge").dispatcher_delivery_client(site="raven.localhost")
 

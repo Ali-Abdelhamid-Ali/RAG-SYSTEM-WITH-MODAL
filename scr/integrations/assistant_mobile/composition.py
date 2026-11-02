@@ -250,6 +250,7 @@ def build_assistant_mobile_service(
         answer_text=strip_cited_sources_block,
         selection_factory=RequestSelectionResolver,
         site=chat_settings.site,
+        present_text=integration.bidi_settings.present,
     )
 
 

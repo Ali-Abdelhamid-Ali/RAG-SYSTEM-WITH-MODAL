@@ -74,6 +74,7 @@ from typing import Protocol, runtime_checkable
 from uuid import UUID, uuid4
 
 from scr.operational_metrics import add_safe_event_observer, remove_safe_event_observer
+from scr.shared.answer_check import AnswerCheck
 from scr.trace_redaction import (
     LMS_PAGE_SKIP_REASONS,
     LMS_SYNC_FAILURE_CODES,
@@ -399,6 +400,15 @@ class RequeueFact:
 
 
 @dataclass(frozen=True)
+class AnswerCheckFact:
+    """The v10 answer check of one answer run (plan P3), observed in process."""
+
+    check: AnswerCheck
+    run_id: UUID | None
+    checked_at: datetime
+
+
+@dataclass(frozen=True)
 class FeedbackFact:
     """The ``message_feedback`` row for the delivered reply, if any."""
 
@@ -457,6 +467,8 @@ class JobTraceRecord:
     message_created_at: datetime | None = None
     retrieval_candidates: RetrievalTraceFacts | None = field(default=None, repr=False)
     requeues: tuple[RequeueFact, ...] = ()
+    # Plan P3 (2026-11-02): the v10 answer check, captured in process.
+    answer_check: AnswerCheckFact | None = None
 
 
 def _span_id(job_id: UUID, *parts: object) -> str:
@@ -661,6 +673,16 @@ def build_job_trace(record: JobTraceRecord) -> RawTrace:
                 },
             )
         )
+    if isinstance(record.answer_check, AnswerCheckFact):
+        check = record.answer_check
+        spans.append(RawSpan(
+            name="answer_check",
+            span_id=_span_id(record.job_id, "answer_check"),
+            parent_span_id=run_spans.get(check.run_id, root_id) if check.run_id is not None else root_id,
+            start=check.checked_at,
+            end=check.checked_at,
+            attributes={**check.check.attributes(), "section_citation_counts": check.check.section_citation_counts},
+        ))
     delivery = stages.get("delivery")
     if delivery is not None:
         spans.append(_stage_span(record.job_id, delivery, parent=root_id, span_id=_span_id(record.job_id, "delivery")))
@@ -881,6 +903,7 @@ class _JobFacts:
     retrieval_candidates: RetrievalTraceFacts | None = field(default=None, repr=False)
     requeues: list[RequeueFact] = field(default_factory=list)
     message_created_at: datetime | None = None
+    answer_check: AnswerCheckFact | None = None
 
     def apply(self, record: JobTraceRecord) -> JobTraceRecord:
         merged: dict[str, StageTimingFact] = {}
@@ -915,6 +938,7 @@ class _JobFacts:
             message_created_at=(
                 self.message_created_at if self.message_created_at is not None else record.message_created_at
             ),
+            answer_check=self.answer_check if self.answer_check is not None else record.answer_check,
         )
 
 
@@ -1053,6 +1077,19 @@ class JobTraceFactBuffer:
         except Exception:
             return
 
+    def record_answer_check(self, job_id: UUID | str | None, check: object, *, run_id: object = None) -> None:
+        """Remember the v10 answer check of a job (the last check wins).  Never raises."""
+
+        try:
+            parsed = _job_uuid(job_id)
+            if parsed is None or not isinstance(check, AnswerCheck):
+                return
+            fact = AnswerCheckFact(check=check, run_id=_job_uuid(run_id), checked_at=self._clock())
+            with self._lock:
+                self._facts_for(parsed).answer_check = fact
+        except Exception:
+            return
+
     def record_model_run(self, job_id: UUID | str | None, fact: object) -> None:
         """Remember one model call of a job (M8.2).  Never raises."""
 
@@ -1168,6 +1205,9 @@ class NullJobTraceSink:
     def record_request_entry(self, job_id: UUID | str | None, *, message_created_at: object) -> None:
         return None
 
+    def record_answer_check(self, job_id: UUID | str | None, check: object, *, run_id: object = None) -> None:
+        return None
+
 
 NULL_JOB_TRACE_SINK = NullJobTraceSink()
 
@@ -1255,6 +1295,11 @@ class BoundedJobTraceSink:
         """Remember when the student's message was created.  Never raises or blocks."""
 
         self.facts.record_request_entry(job_id, message_created_at=message_created_at)
+
+    def record_answer_check(self, job_id: UUID | str | None, check: object, *, run_id: object = None) -> None:
+        """Remember the v10 answer check of a job (plan P3).  Never raises or blocks."""
+
+        self.facts.record_answer_check(job_id, check, run_id=run_id)
 
     @property
     def captures_full_text(self) -> bool:
@@ -1873,6 +1918,7 @@ __all__ = [
     "RequeueFact",
     "RerankCandidateFact",
     "RetrievalTraceFacts",
+    "AnswerCheckFact",
     "SearchCandidateFact",
     "StageTimingFact",
     "SyncTraceExporter",

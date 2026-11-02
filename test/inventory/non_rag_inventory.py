@@ -113,6 +113,10 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/shared/answer_style.py": "answer_presentation_policy",
     # review-fix-a: the one ``Authorization: Bearer`` shape parser.
     "scr/shared/bearer_token.py": "bearer_token_header",
+    # Plan P3 (2026-11-02): the code-only v10 answer check, and the bidi
+    # isolation of an Arabic answer at the presentation edges (platform).
+    "scr/shared/answer_check.py": "answer_presentation_policy",
+    "scr/shared/bidi.py": "answer_presentation_policy",
     "scr/shared/env_flags.py": "environment_settings",
     "scr/shared/lms_access.py": "lms_access_contract",
     "scr/shared/local_gpu_gate.py": "local_gpu_readiness_gate",
@@ -1609,7 +1613,14 @@ AUTHORED_BEHAVIOR_TESTS.update({
         "test/scr/integrations/test_raven_question_plan.py::test_every_plan_failure_is_a_plan_less_outcome",
         "test/scr/integrations/test_raven_question_plan.py::test_cancellation_still_propagates",
     ),
-    "scr/integrations/raven_job_service.py:NativeRavenJobGenerationHandler._v10_answer_messages_with_plan": (
+    "scr/integrations/raven_job_service.py:NativeRavenJobGenerationHandler._v10_question_plan": (
+        "test/scr/integrations/test_raven_question_plan.py::test_the_worker_inserts_a_valid_plan_and_otherwise_sends_the_v10_prompt_unchanged",
+    ),
+    # Plan P3 (2026-11-02): the worker's v10 graph (plan -> answer -> check).
+    "scr/integrations/raven_job_service.py:NativeRavenJobGenerationHandler._v10_answer": (
+        "test/scr/integrations/test_raven_question_plan.py::test_the_worker_inserts_a_valid_plan_and_otherwise_sends_the_v10_prompt_unchanged",
+    ),
+    "scr/integrations/raven_job_service.py:_v10_answer_messages": (
         "test/scr/integrations/test_raven_question_plan.py::test_the_worker_inserts_a_valid_plan_and_otherwise_sends_the_v10_prompt_unchanged",
     ),
     "scr/stores/library/retrieval_context.py:build_outside_sources_prompt": (

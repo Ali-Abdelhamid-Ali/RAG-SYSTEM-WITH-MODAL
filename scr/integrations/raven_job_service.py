@@ -8,6 +8,7 @@ can be mistaken for durable work after an API restart.
 from __future__ import annotations
 
 from scr.shared import local_gpu_gate
+from scr.shared.answer_check import AnswerCheck, check_answer, record_answer_check
 from scr.shared.answer_style import STYLE_INSTRUCTION, is_social_turn, without_emoji
 
 
@@ -91,6 +92,7 @@ from scr.integrations.model_telemetry import (
 )
 # Same slice (``answering``): v10 call 1, the question plan (2026-11-02).
 from scr.integrations.raven_question_plan import run_question_plan
+from scr.integrations.chat_graph import V10AnswerSteps, run_v10_answer_graph
 from scr.integrations.raven_native_source import (
     RavenNativeSourceDenied,
     RavenNativeSourceUnavailable,
@@ -1258,6 +1260,9 @@ class NativeRavenJobGenerationHandler:
             # True only when retrieval found no context for a text question and
             # the v5 general-knowledge prompt is the one sent (M5.3).
             used_general_prompt = False
+            # v10 (plan P3): the sourced text prompt whose answer runs through
+            # the ``plan -> answer -> check`` graph; ``None`` for every other turn.
+            v10_prompt = None
             selection_json = getattr(job, "rag_library_selection_json", None)
             selected_image = None
             if selection_json is not None:
@@ -1492,11 +1497,11 @@ class NativeRavenJobGenerationHandler:
                 and library_context.prompt is not None
                 and getattr(library_context.prompt, "plan_messages", None) is not None
             ):
-                # v10 call 1: the question plan.  A failed, invalid or slow
-                # plan never fails the student: the answer goes on without it.
-                model_messages = await self._v10_answer_messages_with_plan(
-                    job=job, access=access, source=source, prompt=library_context.prompt,
-                )
+                # v10: the question plan, the answer and the answer check run
+                # as one graph at the model call below.  A failed, invalid or
+                # slow plan never fails the student: the answer goes on with
+                # these plan-less messages.
+                v10_prompt = library_context.prompt
             invocation = ModelInvocation(
                 run_id=uuid4(),
                 chat_id=None,
@@ -1579,10 +1584,19 @@ class NativeRavenJobGenerationHandler:
             }
             if structured_response_format is not None:
                 generation_arguments["response_format"] = structured_response_format
-            outcome = await self._run_native_library_generation(
-                job,
-                _generate_with_telemetry(self._chat._llm, **generation_arguments),
-            )
+            if v10_prompt is not None:
+                outcome = await self._run_native_library_generation(
+                    job,
+                    self._v10_answer(
+                        job=job, access=access, source=source, prompt=v10_prompt,
+                        generation_arguments=generation_arguments, run_id=run_id,
+                    ),
+                )
+            else:
+                outcome = await self._run_native_library_generation(
+                    job,
+                    _generate_with_telemetry(self._chat._llm, **generation_arguments),
+                )
             _stage_timing(job.id, stage, stage_started, run_id=run_id)
             answer, _ = _answer_fields(outcome)
             observation_kind: str | None = None
@@ -2161,10 +2175,40 @@ class NativeRavenJobGenerationHandler:
                     await delta_buffer.close()
             await lease.release()
 
-    async def _v10_answer_messages_with_plan(
+    async def _v10_answer(
         self, *, job: Any, access: StudentAccessContext, source: Any, prompt: Any,
-    ) -> list[ChatMessage]:
-        """v10 call 1: plan the question, then return the answer messages.
+        generation_arguments: dict[str, Any], run_id: UUID,
+    ) -> Any:
+        """The v10 graph (plan P3): plan, answer (the one existing call), check.
+
+        The check is measured in code and recorded (metric + trace span); it
+        never changes the answer, its status or its delivery.
+        """
+        def check(answer: Any, plan: Any) -> AnswerCheck:
+            result = check_answer(
+                answer=getattr(answer, "text", ""), question=source.content, plan=plan,
+                finish_reason=getattr(answer, "finish_reason", None),
+            )
+            record_answer_check(result, job_id=job.id, run_id=run_id, trace_sink=getattr(self, "_trace_sink", None))
+            return result
+
+        result = await run_v10_answer_graph(
+            steps=V10AnswerSteps(
+                plan=partial(self._v10_question_plan, job=job, access=access, source=source, prompt=prompt),
+                with_plan=partial(_v10_answer_messages, prompt),
+                answer=lambda messages: _generate_with_telemetry(
+                    self._chat._llm, **{**generation_arguments, "messages": messages}
+                ),
+                check=check,
+            ),
+            messages=_v10_answer_messages(prompt, None),
+        )
+        return result.answer
+
+    async def _v10_question_plan(
+        self, *, job: Any, access: StudentAccessContext, source: Any, prompt: Any,
+    ) -> Any:
+        """v10 call 1: plan the question (the graph's ``plan`` node).
 
         The plan is its own model run (kind ``answer_plan``, version
         ``plan.VERSION``), traced under the job.  Without a valid plan the v10
@@ -2203,8 +2247,7 @@ class NativeRavenJobGenerationHandler:
             outcome="completed" if outcome.plan is not None else "fallback",
         )
         LOGGER.info("raven_question_plan job_id=%s status=%s", job.id, outcome.status)
-        planned = with_question_plan(prompt, outcome.plan) if outcome.plan is not None else prompt
-        return [ChatMessage(role=role, content=content) for role, content in planned.messages]
+        return outcome
 
     async def _native_library_remaining_or_fail(self, job: Any) -> float | None:
         """Return this attempt's remaining durable window or fence it terminal.
@@ -4037,6 +4080,12 @@ def _native_summary_prefix(
     if last_assistant < 0:
         raise NativeRavenHistoryUnavailable("native summary has no complete assistant boundary")
     return selected[: last_assistant + 1]
+
+
+def _v10_answer_messages(prompt: Any, plan: Any) -> list[ChatMessage]:
+    """The v10 answer messages, with the plan inserted when there is one."""
+    planned = with_question_plan(prompt, plan) if plan is not None else prompt
+    return [ChatMessage(role=role, content=content) for role, content in planned.messages]
 
 
 async def _generate_with_telemetry(

@@ -156,6 +156,9 @@ class AssistantMobileService:
     #: One ``SelectionResolver`` per HTTP request (it reads the request's runtime).
     selection_factory: Callable[[Any], SelectionResolver]
     site: str
+    #: The presentation edge's last text step on the answer and each citation
+    #: title (plan P3: ``scr.shared.bidi``); the stored answer stays unmarked.
+    present_text: Callable[[str], str] = lambda text: text
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     monotonic: Callable[[], float] = time.monotonic
 
@@ -301,10 +304,14 @@ class AssistantMobileService:
         if job is not None and job.state == "delivered":
             rows = await self._call(self.citation_reader.citations, job)
             citations = tuple(
-                MobileCitation(course=row.course or record.course, lesson=row.lesson, title=row.title) for row in rows
+                MobileCitation(
+                    course=row.course or record.course, lesson=row.lesson,
+                    title=self.present_text(row.title) if isinstance(row.title, str) else row.title,
+                )
+                for row in rows
             )
             if status in _ANSWER_STATUSES and record.mode == "answer" and job.answer_content:
-                answer = self.answer_text(job.answer_content)
+                answer = self.present_text(self.answer_text(job.answer_content))
         return TurnView(
             status=status, request_id=record.request_id, course=record.course, lesson=record.lesson,
             turn_id=str(record.job_id), created_at=record.created_at, answer=answer, citations=citations,

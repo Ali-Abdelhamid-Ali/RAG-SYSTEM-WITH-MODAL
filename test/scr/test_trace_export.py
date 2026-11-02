@@ -1090,3 +1090,50 @@ def test_an_ingestion_queue_wait_and_ocr_span_are_built_from_the_record() -> Non
 def test_an_ingestion_without_queue_times_or_ocr_keeps_the_m81_tree() -> None:
     names = [span.name for span in build_ingestion_trace(ingestion_record()).spans]
     assert "queue_wait" not in names and "ocr" not in names
+
+
+# -- plan P3 (2026-11-02): the v10 answer check ------------------------------
+
+from scr.shared.answer_check import check_answer  # noqa: E402
+from scr.trace_export import AnswerCheckFact  # noqa: E402
+
+
+def _check():
+    return check_answer(answer="## a\nx [S1]\n## b\ny", question="ما هو؟", plan=None, finish_reason="length")
+
+
+def test_the_answer_check_becomes_a_counts_only_span_under_the_answer_run() -> None:
+    base = record()
+    answer_run = next(run for run in base.model_runs if run.invocation_kind == "answer")
+    from dataclasses import replace
+
+    traced = replace(base, answer_check=AnswerCheckFact(check=_check(), run_id=answer_run.run_id, checked_at=T0 + timedelta(seconds=3)))
+    raw = build_job_trace(traced)
+    (run_span,) = [span for span in raw.spans if span.name == "model_run" and span.attributes["run_id"] == answer_run.run_id]
+    for mode in (IDENTIFIERS_ONLY, FULL):
+        trace = redactor(mode).redact_trace(raw)
+        assert trace is not None
+        (span,) = _spans(trace)["answer_check"]
+        assert span.parent_span_id == run_span.span_id
+        assert span.attributes["answer_section_count"] == 2
+        assert span.attributes["section_citation_counts"] == (1, 0)
+        assert span.attributes["uncited_section_count"] == 1
+        assert span.attributes["question_script"] == "arabic" and span.attributes["answer_script"] == "latin"
+        assert span.attributes["script_matches"] is False and span.attributes["finish_reason"] == "length"
+        assert "sections_match_plan" not in span.attributes, "no plan: no match is claimed"
+    assert "answer_check" not in [span.name for span in build_job_trace(record()).spans]
+
+
+def test_the_fact_buffer_and_the_sinks_keep_the_answer_check() -> None:
+    clock = _Clock()
+    buffer = JobTraceFactBuffer(clock=clock)
+    job_id, run_id = uuid4(), uuid4()
+    buffer.record_answer_check(job_id, "not a check", run_id=run_id)  # ignored, never raises
+    buffer.record_answer_check("not-a-uuid", _check())
+    buffer.record_answer_check(job_id, _check(), run_id=run_id)
+    merged = buffer.take(job_id).apply(record(job_id))
+    assert merged.answer_check == AnswerCheckFact(check=_check(), run_id=run_id, checked_at=T0)
+    bounded = sink(DictLoader({}), RecordingExporter())
+    bounded.record_answer_check(job_id, _check(), run_id=None)
+    assert bounded.facts.take(job_id).answer_check.run_id is None
+    assert NULL_JOB_TRACE_SINK.record_answer_check(job_id, _check(), run_id=run_id) is None

@@ -75,6 +75,25 @@ def test_the_placeholder_posted_at_acceptance_becomes_the_final_answer_with_its_
     assert "📚 المصادر" in stored["text"] and fake.sent == 1
 
 
+def test_the_final_edit_carries_the_bidi_isolated_text_and_the_payload_is_unchanged(fake: FakeFrappe) -> None:
+    """Plan P3: the presentation step runs on the text sent to Raven only."""
+    from scr.shared.bidi import LRI, PDI, RLM, isolate_ltr_runs
+
+    answer = "القلب يضخ الدم {{1}} عبر Aorta.\n\nالمصادر:\n• {{1}}Gray's Anatomy — ص 44"
+    client = fake.client()
+    ports = build_rest_native_raven_ports(site="raven.localhost", client=client)
+    delivery = RestRavenDeliveryClient(
+        source_adapter=ports.source_adapter, publisher=FrappeRestReplyPublisher(client),
+        superseded_text=DEFAULT_SUPERSEDED_TEXT, present_text=isolate_ltr_runs,
+    )
+    payload = _payload(reply=answer)
+    receipt = _deliver(delivery, payload)
+    stored = fake.documents["Raven Message"][receipt.raven_reply_message_id]
+    assert stored["text"] == plain_text_to_raven_html(isolate_ltr_runs(answer))
+    assert RLM in stored["text"] and LRI + "{{1}}Gray's Anatomy" + PDI in stored["text"]
+    assert LRI + "Aorta" in stored["text"] and payload.reply == answer
+
+
 def test_delivery_without_a_placeholder_posts_one_and_a_repeat_is_idempotent(fake: FakeFrappe) -> None:
     client = _client(fake)
     first = _deliver(client, _payload())

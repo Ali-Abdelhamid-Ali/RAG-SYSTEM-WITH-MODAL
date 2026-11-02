@@ -258,6 +258,8 @@ SPAN_NAMES: frozenset[str] = frozenset({
     # Tracing coverage (2026-11-01): the cold-model wait of an answer, and an
     # ingestion's queue wait and OCR pass.
     "model_cold_start_wait", "ocr",
+    # Plan P3 (2026-11-02): the v10 answer check under the answer run.
+    "answer_check",
 })
 #: The only names a trace root may carry.
 ROOT_SPAN_NAMES: frozenset[str] = frozenset({"job", "ingestion_job", "lms_sync_job"})
@@ -407,6 +409,18 @@ IDENTIFIER_FIELDS: Mapping[str, _FieldKind] = MappingProxyType({
     "source_byte_size": "int",
     "job_age_ms": "int",
     "ocr_page_count": "int",
+    # Plan P3 (2026-11-02): the v10 answer check (counts, flags, scripts).
+    # Every key but the per-section tuple is also an ``answer_check`` metric
+    # field, so the logging policy validates it first.
+    "plan_sub_question_count": "obs",
+    "answer_section_count": "obs",
+    "uncited_section_count": "obs",
+    "citation_marker_count": "obs",
+    "sections_match_plan": "obs",
+    "script_matches": "obs",
+    "question_script": "obs",
+    "answer_script": "obs",
+    "section_citation_counts": "int_tuple",
     **{key: "pseudonym" for key in _PSEUDONYM_OUTPUT},
 })
 

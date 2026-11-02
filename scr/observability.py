@@ -32,7 +32,7 @@ _SCHEMA_VERSION = "1"
 _SERVICE_NAME = "raven"
 _ENVIRONMENT = "unknown"
 _REDACTED = "[redacted]"
-_EVENTS = frozenset({"ingestion_stage", "ingestion_completed", "ingestion_failed", "library_audit", "medmo_gateway", "medmo_generation", "qdrant_search", "reranker", "stage_begin", "stage_end", "stage_failure"})
+_EVENTS = frozenset({"answer_check", "ingestion_stage", "ingestion_completed", "ingestion_failed", "library_audit", "medmo_gateway", "medmo_generation", "qdrant_search", "reranker", "stage_begin", "stage_end", "stage_failure"})
 _STAGES = frozenset({"accepted", "admission", "analytics_bind", "analytics_finish", "analytics_reconcile", "analytics_start", "callback", "claimed", "cleanup", "chunking", "delivery", "dispatch", "embedding", "extraction", "first_content_received", "first_transport_byte", "generation", "http_request", "indexing", "job_accept", "job_delivery", "job_generation", "library_retrieval", "memory_write", "metadata_event", "metadata_feedback", "neighbor_lookup", "pending", "preparing", "qdrant_query", "query_embedding", "query_rewrite", "queued", "readiness", "rerank", "response_headers", "retry", "sql_connection_acquire", "sql_pool_wait", "sql_query", "sql_transaction", "sql_transaction_scope", "stream", "stream_closed", "unknown", "upstream_headers", "upstream_response", "body_received"})
 _OUTCOMES = frozenset({"success", "failure", "cancelled"})
 _STATUSES = frozenset({"accepted", "answered", "cancelled", "claimed", "deduplicated", "delivered", "failed", "generating", "pending", "ready", "recorded", "uncertain"})
@@ -70,6 +70,14 @@ _AUDIT_ACTION = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 _CANONICAL_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _AUDIT_UUID_FIELDS = frozenset({"audit_resource_id", "audit_version_id", "audit_node_id"})
 _SAFE_FIELDS = _SAFE_FIELDS | _AUDIT_UUID_FIELDS | {"audit_action"}
+# Plan P3 (2026-11-02): the v10 answer check (``scr/shared/answer_check.py``),
+# counts, flags and two scripts only -- never the answer or question text.
+_ANSWER_CHECK_INTEGER_FIELDS = frozenset({"plan_sub_question_count", "answer_section_count", "uncited_section_count", "citation_marker_count"})
+_ANSWER_CHECK_BOOLEAN_FIELDS = frozenset({"sections_match_plan", "script_matches"})
+_BOOLEAN_FIELDS = frozenset({"has_image", "cache_hit"}) | _ANSWER_CHECK_BOOLEAN_FIELDS
+_INTEGER_FIELDS = _INTEGER_FIELDS | _ANSWER_CHECK_INTEGER_FIELDS
+_FINITE_VALUES["question_script"] = _FINITE_VALUES["answer_script"] = frozenset({"arabic", "latin", "none"})
+_SAFE_FIELDS = _SAFE_FIELDS | _ANSWER_CHECK_INTEGER_FIELDS | _ANSWER_CHECK_BOOLEAN_FIELDS | {"question_script", "answer_script"}
 _MAX_ERROR_FRAMES = 64
 
 
@@ -530,7 +538,7 @@ def _safe_scalar(key: str, value: Any) -> int | str | bool | None:
         return value if isinstance(value, str) and value in _FINITE_VALUES[key] else _REDACTED
     if key in _OPAQUE_ID_FIELDS:
         return value if isinstance(value, str) and _SAFE_OPAQUE_ID.fullmatch(value) else _REDACTED
-    if key in {"has_image", "cache_hit"}:
+    if key in _BOOLEAN_FIELDS:
         return value if isinstance(value, bool) else None
     if key == "audit_action":
         return value if isinstance(value, str) and _AUDIT_ACTION.fullmatch(value) else _REDACTED

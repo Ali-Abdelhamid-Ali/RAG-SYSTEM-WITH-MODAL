@@ -188,6 +188,32 @@ def test_an_answered_question_returns_the_stored_answer_and_cited_sources() -> N
     assert data["request_id"] == str(request_id) and data["created_at"] == "2026-10-29T11:00:00+00:00"
 
 
+def test_the_answer_and_titles_leave_through_the_presentation_step_and_the_store_stays_unmarked() -> None:
+    """Plan P3: bidi isolation runs on the way out, never on the stored answer."""
+    from scr.shared.bidi import LRI, RLM, isolate_ltr_runs
+
+    arabic = "القلب يضخ الدم {{1}} عبر Aorta.\n\n📚 المصادر:\n• {{1}}Gray's Anatomy — ص 44"
+    service, store, _ = _service()
+    service.present_text = isolate_ltr_runs
+    acceptor = service.acceptor
+    original = acceptor.accept
+
+    async def accept(source, *, library_selection):
+        job_id = await original(source, library_selection=library_selection)
+        store.jobs[job_id] = replace(store.jobs[job_id], answer_content=arabic)
+        store.cited[UUID(source.message_id.split(":", 1)[1])] = [
+            TurnCitationRow(rank=1, title="تشريح Gray", course=COURSE, lesson="cornea")]
+        return job_id
+
+    acceptor.accept = accept
+    data = _data(_ask(service, _body()))
+    assert data["answer"] == isolate_ltr_runs(strip_cited_sources_block(arabic))
+    assert data["answer"].startswith(RLM) and LRI + "Aorta" in data["answer"]
+    assert data["citations"][0]["title"] == isolate_ltr_runs("تشريح Gray")
+    [job] = store.jobs.values()
+    assert job.answer_content == arabic, "the stored answer carries no mark"
+
+
 def test_the_same_request_id_returns_the_same_turn_without_a_second_question() -> None:
     service, store, _ = _service()
     acceptor = service.acceptor
