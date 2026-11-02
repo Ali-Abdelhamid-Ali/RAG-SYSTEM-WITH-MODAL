@@ -311,7 +311,7 @@ def record_actual_dispatch(arguments, manifest_path, evidence_dir):
     require(invocation.prompt_version in (expected_version, jobs.NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION))
     schema = arguments.get('response_format')
     require(schema == jobs._structured_answer_response_format(
-        image_only=invocation.prompt_version == jobs.NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION, educational_image_v3=True))
+        image_only=invocation.prompt_version == jobs.NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION))
     evidence_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     record = dict(case=item['case'], run_id=run, logical_request_id=invocation.logical_request_id,
         prompt_version=invocation.prompt_version, actual_image_sha256=digest(image.content),

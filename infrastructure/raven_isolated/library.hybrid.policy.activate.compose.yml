@@ -34,7 +34,6 @@ services:
       # (neighbours as separate sources) refuses when true, so it is not set.
       RAVEN_LIBRARY_RERANK_CANDIDATES: "20"
       RAVEN_LIBRARY_DIVERSITY_ENABLED: "false"
-      RAVEN_LIBRARY_QUERY_REWRITE_ENABLED: "false"
   rag-chat-native-dispatcher:
     environment: *library-hybrid-policy
   # WS4: the Raven REST inbox runs the API's composition, library included.

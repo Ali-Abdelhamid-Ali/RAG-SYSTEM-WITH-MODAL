@@ -36,7 +36,6 @@ from ..validation import (
 from .memory import ChatMemoryRepository
 from .ownership import ChatNotFound
 from .raven_provenance import canonical_raven_provenance_key
-from scr.integrations.raven_job_contract import deterministic_generation_job_id
 from scr.integrations.raven_native_source import deterministic_native_conversation_state_id
 from scr.shared.mobile_channel import MOBILE_CHANNEL_PREFIX
 
@@ -978,13 +977,12 @@ class RagChatJobRepository:
         access: StudentAccessContext,
         actual_raven_reply_message_id: str,
         summary_job_id: UUID,
-        title_job_id: UUID | None = None,
     ) -> RagChatJob:
-        """Commit callback receipt and native auxiliary intent in one transaction.
+        """Commit callback receipt and native summary intent in one transaction.
 
-        Summary is always coalesced from the callback-confirmed source. A title
-        is accepted only while the conversation state still has its default
-        title; ordinary Raven titles use ``title_source=None`` and are skipped.
+        Summary is always coalesced from the callback-confirmed source.  No
+        title job is created any more (owner, 2026-11-02: no REST consumer
+        shows a title); title rows already stored stay valid.
         """
         job = self.record_native_delivery_receipt(
             job_id=job_id, lease_fence=lease_fence,
@@ -1001,17 +999,6 @@ class RagChatJobRepository:
             question_message_id=job.question_message_id, source_revision=job.source_revision, question=job.question,
             request_id=job.request_id, trace_id=job.trace_id, traceparent=job.traceparent,
         )
-        if title_job_id is not None:
-            state = ChatMemoryRepository(self._session).get_native_conversation_state(
-                access=access, site=job.site, channel_id=job.channel_id
-            )
-            if state is not None and state.title_source == "default":
-                self.accept_native_thread_title_intent(
-                    access=access, job_id=title_job_id, kind="title", site=job.site,
-                    channel_id=job.channel_id, question_message_id=job.question_message_id,
-                    source_revision=job.source_revision, question=job.question,
-                    request_id=job.request_id, trace_id=job.trace_id, traceparent=job.traceparent,
-                )
         return job
 
     def load_native_answer_context(self, *, job_id: UUID) -> NativeAnswerContext | None:
@@ -1113,114 +1100,18 @@ class RagChatJobRepository:
         trace_id: str | None = None,
         traceparent: str | None = None,
     ) -> RagChatJob:
-        """Accept a native title/summary task with no projection identifiers."""
-        if kind not in {"title", "summary"}:
-            raise ValueError("native generation job kind must be title or summary")
+        """Accept a native summary task with no projection identifiers.
+
+        ``title`` is no longer accepted (2026-11-02); the enum value stays for
+        rows stored before.
+        """
+        if kind != "summary":
+            raise ValueError("native generation job kind must be summary")
         return self._accept(
             access=access, job_id=job_id, kind=kind, site=site, channel_id=channel_id,
             question_message_id=question_message_id, source_revision=source_revision, question=question,
             chat_id=None, reply_message_id=None, queue_limits=None,
             request_id=request_id, trace_id=trace_id, traceparent=traceparent,
-        )
-
-    def accept_native_thread_title_intent(
-        self,
-        *,
-        access: StudentAccessContext,
-        job_id: UUID,
-        kind: str,
-        site: str,
-        channel_id: str,
-        question_message_id: str,
-        source_revision: int = 0,
-        question: str | None = None,
-        request_id: str | None = None,
-        trace_id: str | None = None,
-        traceparent: str | None = None,
-    ) -> RagChatJob:
-        """Keep the first native title intent for a conversation.
-
-        A title has one deterministic job identity per conversation.  Later
-        answers can still need a delivery receipt and summary intent after
-        that title job has completed, so they must not replay acceptance with
-        their different question text.  An existing job is valid only when it
-        has either the current canonical binding or the verified historical
-        first-source binding; any other collision remains a conflict.
-        """
-
-        if kind != "title":
-            raise ValueError("native thread title intent must be a title job")
-        validate_access_user_id(access.user_id)
-        validate_uuid(job_id, "job_id")
-        normalized_site = validate_job_site(site)
-        normalized_channel = validate_job_source_identifier(channel_id, "channel_id")
-        normalized_question_id = validate_job_source_identifier(question_message_id, "question_message_id")
-        normalized_revision = _source_revision(source_revision)
-        # The deterministic title-job UUID is conversation scoped.  Its row
-        # still retains the actual first verified user source so a worker can
-        # fetch trustworthy title context instead of resolving a synthetic
-        # ``title:<channel>`` pseudo-message.
-        expected_question_id = f"title:{normalized_channel}"
-        # Keep the UUID derivation in the trusted Raven contract.  The native
-        # store accepts no browser-selected title identity.
-
-        if job_id != deterministic_generation_job_id(
-            "title", normalized_site, normalized_channel, expected_question_id
-        ):
-            raise JobConflict("native title identity is not canonical")
-
-        existing = self._session.scalar(
-            select(RagChatJob).where(RagChatJob.id == job_id).with_for_update()
-        )
-        if existing is not None:
-            if (
-                existing.kind != "title"
-                or existing.owner_user_id != access.user_id
-                or existing.site != normalized_site
-                or existing.channel_id != normalized_channel
-                or existing.chat_id is not None
-                or existing.reply_message_id is not None
-            ):
-                raise JobConflict("native title identity is bound to different data")
-            expected_existing_key = self.job_key_for(
-                kind="title",
-                site=normalized_site,
-                channel_id=normalized_channel,
-                question_message_id=existing.question_message_id,
-                source_revision=existing.source_revision,
-            )
-            canonical_source = (
-                existing.question_message_id == expected_question_id
-                and existing.source_revision == 0
-                and existing.job_key == expected_existing_key
-            )
-            # Older isolated/native title jobs bound the stable deterministic
-            # title UUID to the first verified question ID.  Preserve that
-            # immutable binding so a later answer can still commit its receipt
-            # and summary; require the original stored question/digest pair so
-            # an arbitrary row with the same thread scope cannot qualify.
-            historical_source = (
-                existing.question is not None
-                and existing.job_key == expected_existing_key
-                and existing.question_digest
-                == hashlib.sha256(existing.question.encode("utf-8")).hexdigest()
-            )
-            if not canonical_source and not historical_source:
-                raise JobConflict("native title identity has no verified source binding")
-            return existing
-
-        return self.accept_native_generation_job(
-            access=access,
-            job_id=job_id,
-            kind="title",
-            site=normalized_site,
-            channel_id=normalized_channel,
-            question_message_id=normalized_question_id,
-            source_revision=normalized_revision,
-            question=question,
-            request_id=request_id,
-            trace_id=trace_id,
-            traceparent=traceparent,
         )
 
     def accept_or_coalesce_native_summary(
@@ -1279,27 +1170,6 @@ class RagChatJobRepository:
             question_message_id=question_message_id, source_revision=source_revision, question=question,
             request_id=request_id, trace_id=trace_id, traceparent=traceparent,
         )
-
-    def complete_native_title_if_fenced(
-        self,
-        *,
-        job_id: UUID,
-        lease_fence: int,
-        access: StudentAccessContext,
-        title: str | None,
-    ) -> bool:
-        """CAS a generated title into native conversation state, then complete."""
-        current = utc_now()
-        job = self._active_lease(job_id=job_id, lease_fence=lease_fence, state="generating", now=current)
-        if job.kind != "title" or job.chat_id is not None or job.owner_user_id != access.user_id:
-            raise JobLeaseLost("native title job is no longer active")
-        changed = False
-        if title is not None:
-            changed = ChatMemoryRepository(self._session).set_native_title_if_not_manual(
-                access=access, site=job.site, channel_id=job.channel_id, title=title, title_source="generated"
-            )
-        self._complete_auxiliary(job, current)
-        return changed
 
     def complete_native_summary_if_fenced(
         self,
@@ -1571,7 +1441,9 @@ class RagChatJobRepository:
         if job is None:
             job = self._session.scalar(
                 select(RagChatJob)
-                .where(eligible, provenance, RagChatJob.kind.in_({"title", "summary"}))
+                # Title jobs are no longer claimed (2026-11-02); a stored
+                # pending title row simply stays unclaimed.
+                .where(eligible, provenance, RagChatJob.kind == "summary")
                 .order_by(RagChatJob.available_at.asc(), RagChatJob.accepted_at.asc(), RagChatJob.id.asc())
                 .with_for_update(skip_locked=True)
                 .limit(1)
@@ -2682,11 +2554,6 @@ class RagChatJobNativeStore:
         with self._session_factory() as session:
             with session.begin():
                 return RagChatJobRepository(session).accept_or_coalesce_native_summary(**kwargs)
-
-    def complete_native_title_if_fenced(self, **kwargs) -> bool:
-        with self._session_factory() as session:
-            with session.begin():
-                return RagChatJobRepository(session).complete_native_title_if_fenced(**kwargs)
 
     def complete_native_summary_if_fenced(self, **kwargs) -> bool:
         with self._session_factory() as session:

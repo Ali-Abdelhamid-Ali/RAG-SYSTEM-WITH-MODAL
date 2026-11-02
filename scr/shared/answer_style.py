@@ -1,14 +1,12 @@
 """Presentation rules shared by native answers; never strip scientific symbols."""
 import re
 
+from scr.shared.prompts import style as style_prompts
+
 # Pictographs, flags, emoji modifiers, keycaps and presentation selectors.
 _EMOJI = re.compile(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D\u20E3]|[0-9#*]\uFE0F?\u20E3")
-STYLE_INSTRUCTION = (
-    "Respond naturally in the language of the current question; answer Arabic greetings in Arabic. Greetings and casual conversation do not require course material. "
-    "Use selected material only when relevant to this question; never answer a greeting with a lesson title. If the question is casual conversation or unrelated to the excerpts, ignore the excerpts and answer without citations (use kind insufficient_sources when JSON is required). "
-    "Never use emoji. Preserve scientific notation. Do not write a sources footer or source disclaimer; the service adds it. "
-    "For an explicit question about a particular document, say when the document does not establish the answer. "
-)
+#: The presentation rules every native answer carries (``scr/shared/prompts/style.py``).
+STYLE_INSTRUCTION = style_prompts.STYLE
 
 def without_emoji(text: str) -> str:
     return _EMOJI.sub(lambda match: match.group() if match.group() in {"♀", "♂"} else "", text)

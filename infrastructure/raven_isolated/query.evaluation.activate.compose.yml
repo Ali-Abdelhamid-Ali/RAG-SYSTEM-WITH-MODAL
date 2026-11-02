@@ -29,7 +29,6 @@ services:
       RAVEN_LIBRARY_DENSE_CALIBRATION_ENABLED: "false"
       RAVEN_LIBRARY_NEIGHBORS_ENABLED: "false"
       RAVEN_LIBRARY_DIVERSITY_ENABLED: "false"
-      RAVEN_LIBRARY_QUERY_REWRITE_ENABLED: "false"
       RAVEN_LIBRARY_LOCAL_QUERY_HYBRID_PARITY_RECEIPT_PATH: /run/query-policy/hybrid-parity.json
       RAVEN_LIBRARY_LOCAL_QUERY_HYBRID_PARITY_SHA256: ${RAVEN_ISOLATED_QUERY_HYBRID_PARITY_RECEIPT_SHA256:?set only after a fresh measured parity receipt}
       # This is the matching canonical policy receipt. Its absence is a

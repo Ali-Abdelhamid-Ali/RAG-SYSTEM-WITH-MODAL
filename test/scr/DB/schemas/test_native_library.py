@@ -191,7 +191,7 @@ def test_visual_observation_decision_rejects_forged_context(override: dict) -> N
 # and v5 rows stored before it keep validating.
 _OUTSIDE_SOURCES_VERSIONS = (
     "raven-native-library-answer-v5", "raven-native-library-answer-v6", "raven-native-library-answer-v7", "raven-native-library-answer-v8",
-    "raven-native-library-answer-v9",
+    "raven-native-library-answer-v9", "raven-native-library-answer-v10",
 )
 _OUTSIDE_SOURCES_BASE = dict(
     outcome="outside_sources", finish_reason="stop", citation_status="missing",

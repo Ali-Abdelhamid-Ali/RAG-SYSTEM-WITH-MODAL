@@ -162,8 +162,7 @@ def test_unicode_memory_respects_all_schema_headers_and_only_reports_whole_facts
         fact_contents[key] = content
         facts.put(facts.namespace, key, {"kind": "preference", "content": content})
     question = source(content="السؤال الحالي لا يتم اختصاره " * 15)
-    headers = [(_native_library_additional_instruction(structured=structured, has_image=image) or "")
-        for structured in (False, True) for image in (False, True)]
+    headers = [(_native_library_additional_instruction(has_image=image) or "") for image in (False, True)]
     budget = 4000 - 2 - max(len(value.encode()) for value in headers)
     result = service(resources, facts).assemble(access=StudentAccessContext("student-a", "student", ()),
         site=question.site, channel_id=question.conversation_channel_id, selection_epoch=1, sources=(question,),

@@ -116,6 +116,9 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/shared/env_flags.py": "environment_settings",
     "scr/shared/lms_access.py": "lms_access_contract",
     "scr/shared/local_gpu_gate.py": "local_gpu_readiness_gate",
+    # Plan P1 (2026-11-02): every LLM prompt text as Python constants, one
+    # module per purpose, plus the strict ``render`` helper (platform slice).
+    "scr/shared/prompts/": "prompt_registry",
     "scr/stores/Orchestration/memory_store.py": "chat_memory_runtime",
     "scr/stores/access/": "access_context",
     # ``token_count`` is also used by the active chat-memory prompt builder.
@@ -198,7 +201,6 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/stores/library/neighbors.py": "library_retrieval",
     "scr/stores/library/pipeline.py": "library_ingestion",
     "scr/stores/library/qdrant.py": "library_vector_storage",
-    "scr/stores/library/query_rewriter.py": "query_rewriting",
     "scr/stores/library/reranker_calibration.py": "retrieval_calibration",
     "scr/stores/library/retrieval_context.py": "library_retrieval",
     "scr/stores/library/search_pipeline.py": "library_retrieval",
@@ -322,8 +324,8 @@ AUTHORED_BEHAVIOR_TESTS = {
     ),
     "scr/DB/crud/jobs.py:RagChatJobRepository.claim_next_delivery": "test/scr/DB/crud/test_jobs.py::test_native_generation_and_delivery_fences_preserve_one_durable_answer",
     "scr/DB/crud/jobs.py:RagChatJobRepository.record_native_delivery_receipt": "test/scr/DB/crud/test_jobs.py::test_native_generation_and_delivery_fences_preserve_one_durable_answer",
-    "scr/DB/crud/jobs.py:RagChatJobRepository.record_native_delivery_receipt_and_enqueue_followups": "test/scr/DB/crud/test_jobs.py::test_native_receipt_enqueues_one_title_and_coalesces_summary_for_the_matching_revision",
-    "scr/DB/crud/jobs.py:RagChatJobRepository.accept_or_coalesce_native_summary": "test/scr/DB/crud/test_jobs.py::test_native_receipt_enqueues_one_title_and_coalesces_summary_for_the_matching_revision",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.record_native_delivery_receipt_and_enqueue_followups": "test/scr/DB/crud/test_jobs.py::test_native_receipt_coalesces_summary_for_the_matching_revision_and_creates_no_title",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.accept_or_coalesce_native_summary": "test/scr/DB/crud/test_jobs.py::test_native_receipt_coalesces_summary_for_the_matching_revision_and_creates_no_title",
     "scr/DB/crud/jobs.py:RagChatJobRepository.mark_ambiguous_failure": "test/scr/DB/crud/test_jobs.py::test_native_uncertain_and_pre_dispatch_transitions_are_fenced_and_owner_scoped",
     "scr/DB/crud/jobs.py:RagChatJobRepository.cancel_uncertain_answer": "test/scr/DB/crud/test_jobs.py::test_native_uncertain_and_pre_dispatch_transitions_are_fenced_and_owner_scoped",
     "scr/DB/crud/jobs.py:RagChatJobRepository.reschedule_pre_dispatch": "test/scr/DB/crud/test_jobs.py::test_native_uncertain_and_pre_dispatch_transitions_are_fenced_and_owner_scoped",
@@ -468,16 +470,15 @@ AUTHORED_BEHAVIOR_TESTS = {
     # M5.8: the worker chooses the cited labels it hands the recorder.
     "scr/integrations/raven_job_service.py:NativeRavenJobGenerationHandler._generate_answer": (
         "test/scr/integrations/test_raven_job_service.py::test_native_library_prompt_persists_only_valid_final_citations_and_records_sources",
-        "test/scr/integrations/test_raven_job_service.py::test_structured_answer_records_exactly_its_declared_citations_as_cited",
+        # 2026-11-02: a text answer is free text even with the image JSON gate on.
+        "test/scr/integrations/test_raven_job_service.py::test_a_text_question_is_free_text_even_with_the_image_structured_gate_on",
+        # v10 call 1: a valid plan goes in, any other outcome sends the prompt unchanged.
+        "test/scr/integrations/test_raven_question_plan.py::test_the_worker_inserts_a_valid_plan_and_otherwise_sends_the_v10_prompt_unchanged",
         "test/scr/integrations/test_raven_job_service.py::test_free_text_answer_records_exactly_the_labels_it_shows_as_cited",
-        "test/scr/integrations/test_raven_job_service.py::test_structured_answer_displays_only_declared_labels_its_text_marks",
-        "test/scr/integrations/test_raven_job_service.py::test_structured_answer_declaring_citations_without_any_inline_marker_displays_none",
-        "test/scr/integrations/test_raven_job_service.py::test_structured_grouped_marker_naming_an_undeclared_label_fails_without_persisting",
         # M5.3: zero displayed citations -> ``outside_sources`` + declaration.
         "test/scr/integrations/test_raven_job_service.py::test_library_answer_with_no_displayed_citation_is_outside_sources_with_the_declaration",
         "test/scr/integrations/test_raven_job_service.py::test_library_answer_citing_a_sent_source_has_no_declaration",
         "test/scr/integrations/test_raven_job_service.py::test_unknown_only_citations_are_stripped_then_declared_outside_sources",
-        "test/scr/integrations/test_raven_job_service.py::test_structured_declared_but_unmarked_citations_are_outside_sources",
         "test/scr/integrations/test_raven_job_service.py::test_a_model_written_declaration_is_not_repeated",
         "test/scr/integrations/test_raven_job_service.py::test_native_library_no_context_answers_once_from_general_knowledge_under_the_declaration",
         "test/scr/integrations/test_raven_job_service.py::test_general_knowledge_answer_never_shows_a_marker_with_no_source",
@@ -491,7 +492,6 @@ AUTHORED_BEHAVIOR_TESTS = {
         "test/scr/integrations/test_raven_job_service.py::test_a_model_copied_declaration_in_any_language_is_replaced_by_one_in_the_question_language",
         "test/scr/integrations/test_raven_job_service.py::test_a_model_copied_declaration_before_a_cited_answer_is_removed",
         "test/scr/integrations/test_raven_job_service.py::test_a_reply_that_is_only_a_copied_declaration_is_an_empty_answer",
-        "test/scr/integrations/test_raven_job_service.py::test_a_structured_clarification_with_sources_and_no_citation_is_declared_today",
     ),
     "scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository.native_library_citation_state_for_reply": "test/scr/DB/crud/test_native_answer_evidence.py::test_reply_citation_state_retries_only_a_selected_answer_before_delivery_receipt",
     "scr/stores/Orchestration/memory_store.py:SQLChatMemoryOrchestrator.assemble_with_metadata": "test/scr/stores/Orchestration/test_memory_store.py::test_native_memory_load_owner_expiry_order_and_prompt_assembly",
@@ -572,8 +572,8 @@ AUTHORED_BEHAVIOR_TESTS.update({
     "scr/DB/schemas/conversation_activity.py:NativeMessageFeedbackUpsert": "test/scr/DB/schemas/test_conversation_activity.py::test_native_feedback_rejects_an_unbounded_reason_code",
     "scr/DB/schemas/raven_provenance.py:RavenConversationRef": "test/scr/DB/schemas/test_raven_provenance.py::test_native_reference_rejects_whitespace_and_control_identifier_forms",
     "scr/DB/schemas/raven_provenance.py:RavenMessageRef": "test/scr/DB/schemas/test_raven_provenance.py::test_native_reference_rejects_whitespace_and_control_identifier_forms",
-    "scr/DB/crud/jobs.py:RagChatJobRepository.job_key_for": "test/scr/DB/crud/test_jobs.py::test_native_thread_title_intent_keeps_actual_first_source_and_revision",
-    "scr/DB/crud/jobs.py:RagChatJobRepository.accept_native_thread_title_intent": "test/scr/DB/crud/test_jobs.py::test_native_thread_title_intent_keeps_actual_first_source_and_revision",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.job_key_for": "test/scr/DB/crud/test_jobs.py::test_native_acceptance_replay_is_idempotent_but_same_job_id_cannot_change_source",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.accept_native_generation_job": "test/scr/DB/crud/test_jobs.py::test_a_title_job_is_no_longer_accepted",
     "scr/DB/crud/jobs.py:RagChatJobRepository.fail_pre_dispatch": "test/scr/DB/crud/test_jobs.py::test_native_channel_waits_for_confirmed_receipt_but_not_other_channels_or_terminal_failure",
     "scr/DB/crud/jobs.py:RagChatJobRepository.fail_delivery_terminal": "test/scr/DB/crud/test_jobs.py::test_native_stale_delivery_terminal_releases_a_newer_revision_of_the_same_source",
 })
@@ -1590,7 +1590,27 @@ AUTHORED_BEHAVIOR_TESTS.update({
         "test/scr/DB/schemas/test_native_library.py::test_outside_sources_declarations_are_stripped_from_the_start_only",
     ),
     "scr/integrations/raven_job_service.py:_structured_answer_instruction": (
-        "test/scr/integrations/test_raven_job_service.py::test_the_visual_observation_contract_carries_no_general_knowledge_rule",
+        "test/scr/shared/prompts/test_prompts.py::test_image_contract_prompts_are_byte_identical",
+    ),
+    # Prompts v10 (2026-11-02): the v10 builders, the plan call and its contract digest.
+    "scr/stores/library/retrieval_context.py:with_question_plan": (
+        "test/scr/stores/library/test_retrieval_context_v10.py::test_a_plan_goes_in_before_the_question_as_encoded_data",
+        "test/scr/stores/library/test_retrieval_context_v10.py::test_a_plan_cannot_go_into_a_v9_prompt",
+    ),
+    "scr/stores/library/retrieval_context.py:source_grounded_v10_prompt_contract_evidence": (
+        "test/scr/stores/library/test_retrieval_context_v10.py::test_the_v10_contract_digest_is_separate_and_the_active_one_is_chosen",
+        "test/scr/stores/library/test_retrieval_context_v10.py::test_the_v10_digest_moves_when_a_section_changes",
+    ),
+    "scr/stores/library/retrieval_context.py:prompt_contract_evidence": (
+        "test/scr/stores/library/test_retrieval_context_v10.py::test_the_v10_contract_digest_is_separate_and_the_active_one_is_chosen",
+    ),
+    "scr/integrations/raven_question_plan.py:run_question_plan": (
+        "test/scr/integrations/test_raven_question_plan.py::test_a_valid_plan_is_used_and_unsent_labels_are_dropped",
+        "test/scr/integrations/test_raven_question_plan.py::test_every_plan_failure_is_a_plan_less_outcome",
+        "test/scr/integrations/test_raven_question_plan.py::test_cancellation_still_propagates",
+    ),
+    "scr/integrations/raven_job_service.py:NativeRavenJobGenerationHandler._v10_answer_messages_with_plan": (
+        "test/scr/integrations/test_raven_question_plan.py::test_the_worker_inserts_a_valid_plan_and_otherwise_sends_the_v10_prompt_unchanged",
     ),
     "scr/stores/library/retrieval_context.py:build_outside_sources_prompt": (
         "test/scr/stores/library/test_retrieval_context.py::test_outside_sources_prompt_carries_no_source_and_keeps_the_question_last",
@@ -1610,7 +1630,7 @@ AUTHORED_BEHAVIOR_TESTS.update({
         "test/scr/stores/library/test_retrieval_context.py::test_prepare_builds_a_general_prompt_only_for_no_context",
         "test/scr/stores/library/test_retrieval_context.py::test_reranker_receives_the_bare_question_while_search_keeps_the_labelled_query",
         "test/scr/stores/library/test_retrieval_context.py::test_reranker_receives_the_unlabelled_anchor_for_an_explicit_follow_up",
-        "test/scr/stores/library/test_retrieval_context.py::test_reranker_receives_the_rewrite_only_when_the_rewrite_is_used",
+        "test/scr/stores/library/test_retrieval_context_v10.py::test_the_assembler_takes_its_prompt_system_from_the_composition_root",
         "test/scr/stores/library/test_retrieval_context.py::test_a_clarification_reaches_neither_search_nor_the_reranker",
     ),
     # M9.7 (MVP-2.3): the reranker reads the student's bare question.
@@ -1894,6 +1914,63 @@ AUTHORED_BEHAVIOR_TESTS["tools/production/provision_owned_replay_tls.py:main"] =
 )
 AUTHORED_BEHAVIOR_TESTS["tools/production/provision_owned_replay_tls.py:write_private"] = (
     "test/tools/production/test_provision_owned_replay_tls.py::test_private_material_not_mounted_and_modes_acl_tls_settings",
+)
+
+# Prompts to Python (2026-11-02): the prompt-constant modules hold text only;
+# their behaviour is byte equality with the golden prompts, in one file.
+_PROMPTS_TEST = "test/scr/shared/prompts/test_prompts.py"
+_PROMPTS_GOLDEN_TESTS = {
+    "answer": ("test_sourced_and_outside_sources_prompts_are_byte_identical",
+               "test_the_v10_system_prompt_is_its_named_sections_in_order_and_english_only",
+               "test_the_v10_sections_carry_the_owner_rules"),
+    "outside": ("test_sourced_and_outside_sources_prompts_are_byte_identical",
+                "test_the_v10_chat_and_outside_prompts_hold_no_conflicting_rule"),
+    "image": ("test_image_contract_prompts_are_byte_identical",),
+    "memory": ("test_style_summary_and_memory_texts_are_byte_identical",),
+    "style": ("test_style_summary_and_memory_texts_are_byte_identical",),
+    "summary": ("test_style_summary_and_memory_texts_are_byte_identical",),
+}
+for _module, _tests in _PROMPTS_GOLDEN_TESTS.items():
+    AUTHORED_MODULE_TESTS[f"scr/shared/prompts/{_module}.py"] = tuple(
+        f"{_PROMPTS_TEST}::{name}"
+        for name in (*_tests, "test_every_exported_constant_is_a_non_empty_string_and_only_templates_have_fields")
+    )
+del _module, _tests
+_RENDER_TEST = "test/scr/shared/prompts/test__render.py"
+AUTHORED_BEHAVIOR_TESTS["scr/shared/prompts/_render.py:render"] = (
+    f"{_RENDER_TEST}::test_render_fills_every_field_verbatim_and_never_rescans_a_value",
+    f"{_RENDER_TEST}::test_render_refuses_a_missing_an_extra_or_a_non_string_value",
+)
+AUTHORED_BEHAVIOR_TESTS["scr/shared/prompts/_render.py:template_fields"] = (
+    f"{_RENDER_TEST}::test_only_plain_named_fields_are_allowed",
+    f"{_RENDER_TEST}::test_template_fields_lists_the_named_fields",
+)
+AUTHORED_BEHAVIOR_TESTS["scr/shared/prompts/_render.py:join_sections"] = (
+    f"{_RENDER_TEST}::test_join_sections_joins_fixed_sections_in_order_and_refuses_a_template_or_a_blank",
+)
+# Prompts v10 (2026-11-02): the question plan and the prompt-system setting.
+AUTHORED_MODULE_TESTS["scr/shared/prompts/plan.py"] = tuple(
+    f"test/scr/shared/prompts/test_plan.py::{name}" for name in (
+        "test_the_schema_is_generated_flat_and_closed",
+        "test_the_response_format_is_strict_and_named",
+        "test_the_gpu_server_copy_of_the_schema_is_identical",
+        "test_a_good_plan_parses_and_unsent_labels_are_dropped",
+        "test_plan_text_cannot_forge_a_label_or_close_a_block",
+        "test_a_bad_plan_is_refused",
+        "test_the_plan_instruction_is_english_and_names_every_field",
+    )
+)
+AUTHORED_MODULE_TESTS["scr/shared/prompts/settings.py"] = tuple(
+    f"test/scr/shared/prompts/test_settings.py::{name}" for name in (
+        "test_the_default_is_v9_without_a_plan",
+        "test_v10_and_the_bounds_are_read_from_the_environment",
+        "test_blank_values_keep_their_defaults",
+        "test_an_invalid_value_refuses_to_start",
+        "test_a_direct_construction_is_validated_too",
+    )
+)
+AUTHORED_BEHAVIOR_TESTS["scr/shared/prompts/_render.py:chat_prompt"] = (
+    f"{_RENDER_TEST}::test_chat_prompt_renders_the_same_text_as_render",
 )
 
 # Static constructor-call discovery intentionally cannot see ORM defaults,
@@ -2602,6 +2679,8 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/trace_langsmith.py": PLATFORM_MODULE,
     "scr/helper/": PLATFORM_MODULE,
     "scr/shared/": PLATFORM_MODULE,
+    # Plan P1: stdlib-only prompt constants (langchain_core lazily).
+    "scr/shared/prompts/": PLATFORM_MODULE,
     "scr/integrations/__init__.py": PLATFORM_MODULE,
     "scr/integrations/api_contracts.py": PLATFORM_MODULE,
     # Database session/settings/migration ownership is persistence
@@ -2739,7 +2818,6 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # --- retrieval: authorized search, RRF, rerank, evidence assembly ---
     "scr/stores/library/evaluation_calibration.py": "retrieval",
     "scr/stores/library/neighbors.py": "retrieval",
-    "scr/stores/library/query_rewriter.py": "retrieval",
     "scr/stores/library/reranker_calibration.py": "retrieval",
     "scr/stores/library/retrieval_context.py": "retrieval",
     # Query-time search, split out of ``pipeline.py`` (ق-ك). It imports the
@@ -2799,6 +2877,8 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # The durable answer queue's deadline and backoff (2026-11-01): pure
     # policy the dispatcher applies; it imports no first-party module.
     "scr/integrations/answer_queue_wait.py": "answering",
+    # v10 call 1, the question plan (2026-11-02): the answer path.
+    "scr/integrations/raven_question_plan.py": "answering",
     # M13 T15: course commands the dispatcher answers before retrieval; it
     # reads the conversation's stored choice type (``conversation``) only.
     "scr/integrations/assistant_commands.py": "answering",

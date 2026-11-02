@@ -569,10 +569,9 @@ def test_streaming_transport_accepts_the_reviewed_structured_response_format() -
     client._gateway_request = lambda *, payload, invocation: (
         captured.setdefault("payload", payload) and "http://gateway.invalid:8000/v1/chat/completions", {}, b"{}"
     )
-    response_format = {
-        "type": "json_schema",
-        "json_schema": {"name": "raven_library_answer_v1", "strict": True, "schema": structured_answer_json_schema()},
-    }
+    from scr.shared.prompts import plan
+
+    response_format = plan.response_format()
     visible: list[str] = []
 
     async def on_delta(text: str) -> None:
@@ -592,23 +591,25 @@ def test_streaming_transport_accepts_the_reviewed_structured_response_format() -
     assert visible == ['{\\"text\\":\\"ok\\"}']
 
 
-def test_transport_accepts_only_the_reviewed_visual_only_structured_format() -> None:
-    """The v2 schema is an explicit service-shaped variant, not caller data."""
+def test_transport_accepts_only_the_image_v3_and_question_plan_formats() -> None:
+    """The v1/v2 text-answer envelopes were removed on 2026-11-02."""
     from scr.integrations.raven_chat_service import _validated_structured_answer_response_format
+    from scr.shared.prompts import plan
 
-    visual = {
-        "type": "json_schema",
-        "json_schema": {
-            "name": "raven_library_answer_v2",
-            "strict": True,
-            "schema": structured_answer_json_schema(allow_visual_observation=True),
-        },
-    }
-    assert _validated_structured_answer_response_format(visual) == visual
+    for name, kwargs in (("raven_library_answer_v1", {}), ("raven_library_answer_v1", {"image_only": True}),
+                         ("raven_library_answer_v2", {"allow_visual_observation": True})):
+        legacy = {"type": "json_schema", "json_schema": {
+            "name": name, "strict": True,
+            "schema": __import__("scr.gpu_modal.query_path_inference.http_server", fromlist=["x"])._structured_answer_schema(**kwargs),
+        }}
+        for count in (0, 1):
+            with pytest.raises(ValueError, match="structured answer response format"):
+                _validated_structured_answer_response_format(legacy, image_count=count)
+    assert _validated_structured_answer_response_format(plan.response_format()) == plan.response_format()
     with pytest.raises(ValueError, match="structured answer response format"):
         _validated_structured_answer_response_format({
-            **visual,
-            "json_schema": {**visual["json_schema"], "name": "caller-defined"},
+            **plan.response_format(),
+            "json_schema": {**plan.response_format()["json_schema"], "name": "caller-defined"},
         })
 
 
@@ -714,8 +715,8 @@ def test_nonstream_generate_signs_exact_bytes_and_preserves_provider_usage_and_l
     assert (answer.input_tokens, answer.output_tokens, answer.total_tokens, answer.usage_source) == (3, 2, 5, "upstream_reported")
     assert len(sent) == 1
     assert sent[0].content == (
-        b'{"model":"medmo-8b-fp8","messages":[{"role":"system","content":"You are the university assistant. '
-        b'Answer the student\'s question clearly."},{"role":"user","content":"\xd8\xb3\xd8\xa4\xd8\xa7\xd9\x84 \xd8\xb7\xd8\xa8\xd9\x8a \xd8\xaa\xd8\xb9\xd9\x84\xd9\x8a\xd9\x85\xd9\x8a"}],"max_tokens":' + str(MAX_ANSWER_TOKENS).encode() + b'}'
+        # No fixed gateway system line any more (removed 2026-11-02).
+        b'{"model":"medmo-8b-fp8","messages":[{"role":"user","content":"\xd8\xb3\xd8\xa4\xd8\xa7\xd9\x84 \xd8\xb7\xd8\xa8\xd9\x8a \xd8\xaa\xd8\xb9\xd9\x84\xd9\x8a\xd9\x85\xd9\x8a"}],"max_tokens":' + str(MAX_ANSWER_TOKENS).encode() + b'}'
     )
     assert "signature" in {name.lower() for name in sent[0].headers}
     assert "content-digest" in {name.lower() for name in sent[0].headers}
@@ -736,13 +737,9 @@ def test_nonstream_generate_forwards_only_the_reviewed_structured_response_forma
         sent.append(request)
         return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}]})
 
-    response_format = {
-        "type": "json_schema",
-        "json_schema": {
-            "name": "raven_library_answer_v1", "strict": True,
-            "schema": structured_answer_json_schema(),
-        },
-    }
+    from scr.shared.prompts import plan
+
+    response_format = plan.response_format()
     client = MedMoHttpChatClient(
         _chat_settings(), http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)), service_auth_settings=auth
     )
@@ -759,8 +756,9 @@ def test_nonstream_generate_forwards_only_the_reviewed_structured_response_forma
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("structured", [False, True])
 def test_native_worker_graph_and_http_transport_preserve_structured_profile(streaming, structured) -> None:
-    from scr.integrations.raven_job_service import _generate_with_telemetry, _structured_answer_response_format
+    from scr.integrations.raven_job_service import _generate_with_telemetry
     from scr.gpu_modal.query_path_inference.http_server import _validate_chat_payload
+    from scr.shared.prompts import plan
 
     key = ServiceKey(key_id="api-gateway-a", purpose=ServicePurpose.GATEWAY, site="raven.localhost", secret=b"g" * 32)
     auth = ServiceAuthSettings(mode="signed", environment="isolated", authority="api.internal:8080", keys=(key,),
@@ -787,7 +785,7 @@ def test_native_worker_graph_and_http_transport_preserve_structured_profile(stre
         client = MedMoHttpChatClient(_chat_settings(), http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)), service_auth_settings=auth)
         arguments = dict(user_id="student-a", chat_id=None, messages=[ChatMessage(role="user", content="question")], invocation=None)
         if structured:
-            arguments["response_format"] = _structured_answer_response_format()
+            arguments["response_format"] = plan.response_format()
         if streaming:
             arguments["on_delta"] = on_delta
         try:
@@ -800,7 +798,7 @@ def test_native_worker_graph_and_http_transport_preserve_structured_profile(stre
     assert len(sent) == 1
     payload = json.loads(sent[0].content)
     assert payload["max_tokens"] == MAX_ANSWER_TOKENS
-    assert payload.get("response_format") == (_structured_answer_response_format() if structured else None)
+    assert payload.get("response_format") == (plan.response_format() if structured else None)
     assert visible == ([answer_text] if streaming else [])
 
 
@@ -1485,16 +1483,11 @@ def test_every_legal_answer_budget_configuration_is_accepted_by_the_medmo_client
     assert input_token_capacity() == SERVING_CONTEXT_TOKENS - MAX_ANSWER_TOKENS - 128
 
 
-def test_image_only_singleton_schema_reaches_real_transport_builder_without_rewriting_raw():
+def test_image_only_v3_schema_needs_its_image_and_refuses_nearby_mutants():
     from copy import deepcopy
     from scr.integrations.raven_job_service import _structured_answer_response_format
     from scr.integrations.raven_chat_service import _validated_structured_answer_response_format
-    from scr.stores.library.answer_contract import parse_structured_answer
-    raw = '{"kind":"insufficient_sources","text":"A red circle is visible; its meaning is uncertain.","citations":[]}'
-    client, _ = _stream_client([
-        _event({'choices':[{'index':0,'delta':{'content':raw},'finish_reason':'stop'}]}),
-        b'data: [DONE]\n\n',
-    ])
+    client, _ = _stream_client([b'data: [DONE]\n\n'])
     schema = _structured_answer_response_format(image_only=True)
     captured = []
     def request(*,payload,invocation):
@@ -1504,21 +1497,21 @@ def test_image_only_singleton_schema_reaches_real_transport_builder_without_rewr
     async def delta(text): pass
     async def scenario():
         try:
-            return await client._generate(messages=[ChatMessage(role='user',content='Describe the image.')],
-                invocation=None,response_format=schema,on_delta=delta)
+            with pytest.raises(ValueError, match='one verified image'):
+                await client._generate(messages=[ChatMessage(role='user',content='Describe the image.')],
+                    invocation=None,response_format=schema,on_delta=delta)
         finally:
             await client.close()
-    answer = asyncio.run(scenario())
-    assert len(captured) == 1 and captured[0]['response_format'] == schema
-    assert schema['json_schema']['name'] == 'raven_library_answer_v1'
-    assert answer.text == raw
-    assert parse_structured_answer(answer.text,sent_source_labels=(),image_only=True).kind == 'insufficient_sources'
+    asyncio.run(scenario())
+    assert captured == []
+    assert schema['json_schema']['name'] == 'raven_library_image_educational_v3'
+    assert _validated_structured_answer_response_format(schema, image_count=1) == schema
     mutant = deepcopy(schema)
     mutant['json_schema']['schema']['properties']['citations']['maxItems'] = 1
-    with pytest.raises(ValueError): _validated_structured_answer_response_format(mutant)
+    with pytest.raises(ValueError): _validated_structured_answer_response_format(mutant, image_count=1)
     mutant = deepcopy(schema)
     mutant['json_schema']['schema']['properties']['kind']['enum'].append('answer')
-    with pytest.raises(ValueError): _validated_structured_answer_response_format(mutant)
+    with pytest.raises(ValueError): _validated_structured_answer_response_format(mutant, image_count=1)
 
 
 @pytest.mark.parametrize("streaming", [False, True])

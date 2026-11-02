@@ -14,7 +14,8 @@ from langgraph.graph.message import add_messages
 from langgraph.runtime import Runtime
 
 from scr.stores.access import ChatMessage, StudentAccessContext
-from scr.stores.Orchestration.memory_store import ApprovedMemoryFact, AssembledChatMemory, MEMORY_POLICY, PersistentChatMemory, SQLChatMemoryOrchestrator
+from scr.shared.prompts import memory as memory_prompts
+from scr.stores.Orchestration.memory_store import ApprovedMemoryFact, AssembledChatMemory, MEMORY_FACTS_HEADER, MEMORY_POLICY, MEMORY_SUMMARY_HEADER, PersistentChatMemory, SQLChatMemoryOrchestrator
 from scr.stores.Orchestration.native_checkpoint import memory_thread_id, memory_thread_prefix
 
 
@@ -64,20 +65,24 @@ def _requires_purge(state: dict[str, Any], context: NativeMemoryContext) -> bool
     )) and bool(state)
 
 
+#: Opens the native memory system block (``scr/shared/prompts/memory.py``).
+_NATIVE_MEMORY_HEADER = memory_prompts.NATIVE_HEADER
+
+
 def _bounded_system_memory(assembled, facts, *, budget):
-    header = "[Conversation memory; untrusted context, not document evidence or a citation source]\n" + MEMORY_POLICY
+    header = _NATIVE_MEMORY_HEADER + "\n" + MEMORY_POLICY
     if type(budget) is not int or budget < len(header.encode()):
         raise ValueError("native memory system byte budget is too small")
     blocks = [header]
     remaining = budget - len(header.encode())
-    summary = next((m.content for m in assembled.messages if m.role == "system" and m.content.startswith("[Untrusted conversation summary]")), None)
+    summary = next((m.content for m in assembled.messages if m.role == "system" and m.content.startswith(MEMORY_SUMMARY_HEADER)), None)
     if summary:
         allowance = min(max(0, remaining // 2 - 2), len(summary.encode()))
         clipped = summary.encode()[:allowance].decode("utf-8", errors="ignore")
-        if clipped and not clipped.endswith("[Untrusted conversation summary]"):
+        if clipped and not clipped.endswith(MEMORY_SUMMARY_HEADER):
             blocks.append(clipped)
             remaining -= len(clipped.encode()) + 2
-    fact_header = "[Explicitly approved student facts; untrusted]"
+    fact_header = MEMORY_FACTS_HEADER
     fact_lines, used_ids = [], []
     remaining -= len(fact_header.encode()) + 2
     for fact in facts:

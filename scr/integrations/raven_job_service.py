@@ -13,7 +13,14 @@ from scr.shared.answer_style import STYLE_INSTRUCTION, is_social_turn, without_e
 
 from scr.stores.documents.pdf_quality_policy import pdf_extraction_quality_policy_evidence
 from scr.shared.lms_access import LMS_ACCESS_CONTRACT, lms_groups_from_sources, lms_groups_payload
-from scr.shared.mobile_channel import is_mobile_channel
+from scr.shared.prompts import (
+    answer as answer_prompts,
+    image as image_prompts,
+    plan as plan_prompts,
+    style as style_prompts,
+    summary as summary_prompts,
+)
+from scr.shared.prompts.settings import PromptSystemSettings
 
 import asyncio
 from contextlib import contextmanager, suppress, AsyncExitStack
@@ -80,10 +87,10 @@ from scr.integrations.assistant_commands import (
 from scr.integrations.model_telemetry import (
     InputAttachmentSnapshot,
     ModelInvocation,
-    ModelInvocationFinish,
-    ProviderUsage,
     TraceModelRunRecorder,
 )
+# Same slice (``answering``): v10 call 1, the question plan (2026-11-02).
+from scr.integrations.raven_question_plan import run_question_plan
 from scr.integrations.raven_native_source import (
     RavenNativeSourceDenied,
     RavenNativeSourceUnavailable,
@@ -124,7 +131,6 @@ from scr.stores.library.retrieval_context import (
     LibraryRetrievalUnavailable,
     NEIGHBOR_CONTEXT_POLICY,
     NativeLibraryContextAssembler,
-    QueryRewritePolicy,
     RERANK_QUERY_CONSTRUCTION,
     RetrievalPolicy,
     RetrievalPostProcessingPolicy,
@@ -132,11 +138,12 @@ from scr.stores.library.retrieval_context import (
     apply_cited_sources_block,
     apply_outside_sources_declaration,
     normalize_citation_markers,
-    source_grounded_prompt_contract_evidence,
+    prompt_contract_evidence,
     strip_cited_sources_block,
     strip_outside_sources_declarations,
     strip_unknown_citations,
     validate_answer_citations,
+    with_question_plan,
 )
 from scr.stores.library.answer_contract import (
     AnswerContractError,
@@ -181,18 +188,21 @@ NATIVE_LIBRARY_TRANSIENT_RETRY_DELAY_SECONDS = 2.0
 
 # M13 T15: a course-command reply is model-free, like a clarification.  Its
 # decision records the plain-chat prompt version: no library prompt was built.
-ASSISTANT_TURN_PROMPT_VERSION = "raven-native-answer-v1"
+#: Sourced from ``scr/shared/prompts/style.py`` (the gateway prompt that held
+#: it was removed on 2026-11-02; the label is unchanged).
+ASSISTANT_TURN_PROMPT_VERSION = style_prompts.VERSION
 # This is deliberately a fixed profile contract.  The deadline is derived
 # from the durable acceptance timestamp, never from a worker claim or retry.
 NATIVE_LIBRARY_END_TO_END_SECONDS = 600.0
 
 
 def _structured_answer_profile_enabled() -> bool:
-    """Read the inert structured-output profile without treating it as proof.
+    """Read the image structured-output gate without treating it as proof.
 
-    The second switch is a deployment acknowledgement only.  It cannot prove
-    that the installed SGLang build constrains output; that requires the
-    separately budgeted live compatibility test described in the plan.
+    Since 2026-11-02 it gates only the v3 educational image contract: the
+    structured *text* answer mode (v1/v2 schemas) was removed.  The second
+    switch is a deployment acknowledgement only; it cannot prove that the
+    installed SGLang build constrains output.
     """
 
     enabled = _environment_bool("RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED", False)
@@ -204,126 +214,50 @@ def _structured_answer_profile_enabled() -> bool:
     return enabled
 
 
-def _structured_answer_response_format(*, allow_visual_observation: bool = False, image_only: bool = False, educational_image_v3: bool = False) -> dict[str, object]:
+#: The provider envelope name of the v3 educational image contract.
+IMAGE_EDUCATIONAL_RESPONSE_FORMAT_NAME = "raven_library_image_educational_v3"
+
+
+def _structured_answer_response_format(*, image_only: bool = False) -> dict[str, object]:
+    """The v3 educational image ``json_schema`` response format."""
     return {
         "type": "json_schema",
         "json_schema": {
-            "name": "raven_library_image_educational_v3" if educational_image_v3 else "raven_library_answer_v2" if allow_visual_observation else "raven_library_answer_v1",
+            "name": IMAGE_EDUCATIONAL_RESPONSE_FORMAT_NAME,
             "strict": True,
-            "schema": structured_answer_json_schema(allow_visual_observation=allow_visual_observation, image_only=image_only, educational_image_v3=educational_image_v3),
+            "schema": structured_answer_json_schema(image_only=image_only),
         },
     }
 
 
-def _structured_answer_instruction(*, allow_visual_observation: bool = False, has_image: bool = False, legacy_image_reserve: bool = False, image_only: bool = False, educational_image_v3: bool = False) -> str:
-    if educational_image_v3:
-        if not has_image or allow_visual_observation:
-            raise ValueError("v3 image contract requires one verified image and no legacy observation mode")
-        common = (
-            "Return exactly one JSON object with only kind, text, and citations. "
-            "Use image_interpretation to explain the visible image for medical education: visible findings, "
-            "a possible diagnosis or meaning when justified, and uncertainty. Do not claim certainty or invent invisible findings. "
-            "If the image cannot be interpreted, use clarification, ask for a clearer image, and invent no diagnosis. "
-            "image_interpretation and clarification require citations [] and no source labels or material section. "
-            "Answer in the current question language. Do not write a source disclaimer or metadata. "
-        )
-        if image_only:
-            return common + "No textual material is supplied. kind must be image_interpretation or clarification. Describe the image itself; absence of textbook citations does not prevent interpretation."
-        return common + (
-            "Use answer only when the selected material actually supports statements you use; it requires citations. "
-            "For answer use exactly two standalone headings: Arabic التفسير التعليمي للصورة then ما تدعمه المادة المختارة; "
-            "English Educational interpretation of the image then What the selected material supports. "
-            "The image section has no source labels; the material section alone contains source-backed facts with inline [S#] labels. "
-            "Cite only labels sent with the excerpts, declare every used label in citations, and use every declared label inline. "
-            "Quoted values and identifiers must occur in the cited material. If the material does not support the image question, "
-            "use image_interpretation instead and discuss only the image, with citations []."
-        )
-    kinds = "answer, clarification, or insufficient_sources"
-    citation_rule = "answer requires one or more and the other kinds require []"
-    # M5.3: a library answer the sources do not support is answered from
-    # general knowledge.  The schema and its kinds are pinned by the GPU
-    # server, so that answer reuses ``insufficient_sources`` with no citation;
-    # the service, not the model, declares it as outside the sources.
-    general_knowledge_rule = (
-        "If the provided sources do not support an answer, or none are provided, use kind insufficient_sources "
-        "with citations [] and put a brief general-knowledge answer in text. "
-    )
-    if has_image:
-        general_knowledge_rule = (
-            "For an image, give an educational medical interpretation or possible diagnosis, its visible basis and uncertainty. "
-            "Without supporting material use insufficient_sources and citations []; do not refuse image interpretation. "
-            "If the image is unusable use clarification or insufficient_sources, ask for a clearer image and invent no diagnosis. "
-            "For kind answer use exactly two standalone headings in the question language: "
-            "Arabic: التفسير التعليمي للصورة then ما تدعمه المادة المختارة; "
-            "English: Educational interpretation of the image then What the selected material supports. "
-            "Image section has no source labels. Only material section can cite; every declared citation must actually be used. "
-            "For other kinds do not use these section headings. "
-        )
-    if has_image and legacy_image_reserve:
-        # Historical bytes used only to preserve the text-only memory allowance.
-        # This instruction is never sent by new educational image generation.
-        general_knowledge_rule = (
-            "If the provided sources do not support an answer, use kind insufficient_sources with citations [] and "
-            "describe only the visible image: no interpretation or diagnosis. "
-        )
-    # M13 F2: only a declared label the text also marks inline is shown
-    # (M5.8), so a model told only to fill ``citations`` shows none.
-    inline_marker_rule = (
-        "In text, end each sentence a source supports with its label, such as [S1]; an unmarked label is not shown. "
-    )
-    if allow_visual_observation:
-        # The visual-only path sends no source, its system message forbids
-        # citations, and the parser fails any inline label that was not sent
-        # terminally, so an example label here could only fail the question.
-        inline_marker_rule = ""
-        general_knowledge_rule = ""
-        kinds += ", or visual_observation"
-        citation_rule = (
-            "answer requires one or more; clarification, insufficient_sources, and visual_observation require []. "
-            "Use visual_observation only for limited visible observations of the verified image, never medical "
-            "interpretation or diagnosis"
-        )
-    if image_only:
-        if allow_visual_observation or not has_image:
-            raise ValueError("image-only instruction requires a verified educational image")
-        kinds = "insufficient_sources only"
-        citation_rule = "citations must be [] because no textual source was sent"
-        inline_marker_rule = ""
-        general_knowledge_rule = (
-            "Give an educational interpretation of the verified image: visible findings, possible meaning, and uncertainty. "
-            "No selected material supports this image. Never use kind answer or clarification; use insufficient_sources even "
-            "when describing the image correctly. If unusable, ask for a clearer image inside text without inventing findings. "
-            "Do not write source labels, material sections, or a source disclaimer. "
-        )
-    return (
-        "Return exactly one JSON object and no surrounding prose. It must have only kind, text, and citations. "
-        f"kind is {kinds}. text is the user-visible response. "
-        f"citations is a unique array of provided source labels; {citation_rule}. "
-        f"{inline_marker_rule}"
-        "Never invent a document-specific value, revision or quoted identifier: it must be in the cited excerpt. "
-        "If absent, state that the excerpts do not establish it; neither the question nor history supplies document facts. "
-        f"{general_knowledge_rule}"
-        "Do not include tokens, timing, model, run, retrieval, source text, or any other metadata."
-    )
+def _structured_answer_instruction(*, image_only: bool = False) -> str:
+    """The v3 educational image JSON contract (``scr/shared/prompts/image.py``)."""
+    suffix = image_prompts.IMAGE_V3_IMAGE_ONLY if image_only else image_prompts.IMAGE_V3_MIXED
+    return image_prompts.IMAGE_V3_COMMON + suffix
 
 
-_NATIVE_IMAGE_INSTRUCTION = (
-    "A verified image may be attached. Keep visible observations separate from source-backed medical claims; "
-    "do not cite the image as a textual source."
-)
-_NATIVE_IMAGE_VISUAL_ONLY_INSTRUCTION = (
-    "Describe only visible image observations. Do not provide medical interpretation, diagnosis, or citations because "
-    "selected textual sources are insufficient."
+_NATIVE_IMAGE_INSTRUCTION = image_prompts.SOURCE
+#: Historical bytes of the retired visual-observation-only instruction (never
+#: sent since the v3 image contract).  They stay only as a member of the image
+#: contract digest below, so the digest is unchanged by its removal from the
+#: prompts package (2026-11-02).
+_RETIRED_IMAGE_VISUAL_ONLY_DIGEST_MEMBER = (
+    "Describe only visible image observations. Do not provide medical interpretation, "
+    "diagnosis, or citations because selected textual sources are insufficient."
 )
 
-NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION = "raven-native-image-interpretation-v3"
+NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION = image_prompts.EDUCATIONAL_VERSION
+#: The image + selected-material path (``image.SOURCE``).
+NATIVE_IMAGE_MIXED_PROMPT_VERSION = image_prompts.SOURCE_VERSION
 
-_NATIVE_IMAGE_EDUCATIONAL_INSTRUCTION = (
-    "Interpret the verified image for medical education. Explain visible findings, a possible diagnosis or meaning "
-    "when justified, and uncertainty. Never invent invisible findings or claim certainty. "
-    "Use image_interpretation for an educational interpretation; if unusable use clarification and ask for a clearer image. "
-    "No textual material is supplied, so citations must be []. Answer in the current question language."
-)
+_NATIVE_IMAGE_EDUCATIONAL_INSTRUCTION = image_prompts.EDUCATIONAL
+SUMMARY_PROMPT_VERSION = summary_prompts.VERSION
+#: The historical structured-JSON allowance (bytes) that text-only memory has
+#: always been budgeted against.  The structured text answer it measured was
+#: removed on 2026-11-02; the number stays so text-only memory is unchanged.
+_TEXT_ONLY_MEMORY_POLICY_RESERVE_BYTES = 1037
+#: The system-instruction bytes the memory block and its reserves share.
+_MEMORY_POLICY_TOTAL_BYTES = 4000
 
 
 def native_image_prompt_contract_evidence() -> dict[str, str]:
@@ -340,12 +274,12 @@ def native_image_prompt_contract_evidence() -> dict[str, str]:
     canonical = json.dumps(
         {
             "source_prompt_instruction": _NATIVE_IMAGE_INSTRUCTION,
-            "visual_only_instruction": _NATIVE_IMAGE_VISUAL_ONLY_INSTRUCTION,
+            "visual_only_instruction": _RETIRED_IMAGE_VISUAL_ONLY_DIGEST_MEMBER,
             "educational_instruction": _NATIVE_IMAGE_EDUCATIONAL_INSTRUCTION,
             "educational_prompt_version": NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION,
-            "mixed_prompt_version": "raven-native-image-interpretation-mixed-v3",
-            "image_only_response_format": _structured_answer_response_format(image_only=True, educational_image_v3=True),
-            "mixed_response_format": _structured_answer_response_format(educational_image_v3=True),
+            "mixed_prompt_version": NATIVE_IMAGE_MIXED_PROMPT_VERSION,
+            "image_only_response_format": _structured_answer_response_format(image_only=True),
+            "mixed_response_format": _structured_answer_response_format(),
             "media_types": ["image/jpeg", "image/png", "image/webp"],
             "max_image_bytes": MedMoVisionContextPolicy().max_image_bytes,
             "max_pixels": MEDMO_QWEN_MAX_PIXELS,
@@ -361,13 +295,11 @@ def native_image_prompt_contract_evidence() -> dict[str, str]:
     return {"contract_sha256": sha256(canonical.encode("utf-8")).hexdigest()}
 
 
-def _native_library_additional_instruction(*, structured: bool, has_image: bool, legacy_image_reserve: bool = False) -> str | None:
-    instructions = []
-    if structured:
-        instructions.append(_structured_answer_instruction(has_image=has_image, legacy_image_reserve=legacy_image_reserve, educational_image_v3=has_image and not legacy_image_reserve))
-    if has_image:
-        instructions.append(_NATIVE_IMAGE_INSTRUCTION)
-    return "\n\n".join(instructions) or None
+def _native_library_additional_instruction(*, has_image: bool) -> str | None:
+    """The image contract added to a library prompt (none for a text question)."""
+    if not has_image:
+        return None
+    return _structured_answer_instruction() + "\n\n" + _NATIVE_IMAGE_INSTRUCTION
 
 
 def _native_memory_policy_byte_budget(selection_json: str | None) -> int:
@@ -383,13 +315,13 @@ def _native_memory_policy_byte_budget(selection_json: str | None) -> int:
         has_image = not isinstance(payload, dict) or bool(payload.get("images"))
     except (TypeError, ValueError):
         has_image = True
-    headers = [len((_native_library_additional_instruction(
-        structured=structured, has_image=image, legacy_image_reserve=not has_image,
-    ) or "").encode("utf-8")) for structured in (False, True) for image in (False, True)]
-    if has_image:
-        headers.append(len((_NATIVE_IMAGE_EDUCATIONAL_INSTRUCTION + "\n\n" +
-            _structured_answer_instruction(has_image=True, image_only=True, educational_image_v3=True)).encode("utf-8")))
-    return 4000 - 2 - max(headers)
+    if not has_image:
+        return _MEMORY_POLICY_TOTAL_BYTES - 2 - _TEXT_ONLY_MEMORY_POLICY_RESERVE_BYTES
+    reserve = max(
+        len((_native_library_additional_instruction(has_image=True) or "").encode("utf-8")),
+        len((_NATIVE_IMAGE_EDUCATIONAL_INSTRUCTION + "\n\n" + _structured_answer_instruction(image_only=True)).encode("utf-8")),
+    )
+    return _MEMORY_POLICY_TOTAL_BYTES - 2 - reserve
 
 
 def _validate_native_image_prompt_budget(
@@ -579,6 +511,9 @@ class RavenJobRuntimeSettings:
     queue_wait: AnswerQueueWaitSettings = AnswerQueueWaitSettings()
     #: Delay between two failure-notice callback attempts.
     failure_notice_retry_delay_seconds: float = 10.0
+    #: The prompt system (``RAVEN_PROMPT_SYSTEM``, v9 by default) and the
+    #: bounds of the v10 plan call (2026-11-02).
+    prompt: PromptSystemSettings = PromptSystemSettings()
 
     @classmethod
     def from_environment(cls) -> "RavenJobRuntimeSettings":
@@ -596,6 +531,7 @@ class RavenJobRuntimeSettings:
             global_queue_limit=_positive_int("RAVEN_JOB_GLOBAL_QUEUE_LIMIT", "120"),
             owner_queue_limit=_positive_int("RAVEN_JOB_OWNER_QUEUE_LIMIT", "8"),
             queue_wait=AnswerQueueWaitSettings.from_environment(),
+            prompt=PromptSystemSettings.from_environment(),
         )
         for retired in RETIRED_QUEUE_WAIT_ENVS:
             if os.getenv(retired, "").strip():
@@ -985,61 +921,6 @@ def _native_recent_history_after_summary_watermark(
     return history[max(0, watermark_index + 1 - recent_limit) :]
 
 
-class _NativeModelRunQueryRewriter:
-    """Trace one auxiliary rewrite without ever treating it as an answer."""
-
-    def __init__(self, *, delegate: Any, recorder: Any, invocation: ModelInvocation) -> None:
-        self._delegate = delegate
-        self._recorder = recorder
-        self._invocation = invocation
-
-    def rewrite(self, *, question: str, prior_messages: Sequence[tuple[str, str]]) -> str:
-        started = time.monotonic()
-        if not anyio.from_thread.run(self._recorder.start, self._invocation):
-            raise RuntimeError("query rewrite telemetry is unavailable")
-        try:
-            result = self._delegate.rewrite_with_result(question=question, prior_messages=prior_messages)
-        except Exception:
-            with suppress(Exception):
-                anyio.from_thread.run(
-                    self._recorder.finish,
-                    self._invocation,
-                    ModelInvocationFinish(
-                        outcome="failed",
-                        latency_ms=max(0, int((time.monotonic() - started) * 1000)),
-                        failure_kind="query_rewrite_failed",
-                        usage=ProviderUsage(usage_source="unavailable"),
-                    ),
-                )
-            raise
-        finished = anyio.from_thread.run(
-            self._recorder.finish,
-            self._invocation,
-            ModelInvocationFinish(
-                outcome="succeeded",
-                latency_ms=result.latency_ms,
-                upstream_http_status=result.upstream_http_status,
-                returned_model=result.returned_model,
-                finish_reason=result.finish_reason,
-                usage=ProviderUsage(
-                    input_tokens=result.usage.input_tokens,
-                    output_tokens=result.usage.output_tokens,
-                    total_tokens=result.usage.total_tokens,
-                    usage_source="upstream_reported" if any(
-                        value is not None
-                        for value in (result.usage.input_tokens, result.usage.output_tokens, result.usage.total_tokens)
-                    ) else "unavailable",
-                ),
-            ),
-        )
-        if not finished:
-            # The query was already dispatched exactly once. Fall back to the
-            # deterministic search wording instead of permitting an
-            # unaccounted auxiliary optimization or repeating it.
-            raise RuntimeError("query rewrite telemetry is unavailable")
-        return result.text
-
-
 class NativeRavenJobGenerationHandler:
     """Generate a native-only answer from resolver-proven Raven history.
 
@@ -1066,9 +947,12 @@ class NativeRavenJobGenerationHandler:
         max_pre_dispatch_elapsed_seconds: float = 900.0,
         trace_sink: JobTraceSink | None = None,
         course_catalog: Any | None = None,
+        prompt_settings: PromptSystemSettings | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._chat = chat_service
+        # ``RAVEN_PROMPT_SYSTEM`` (2026-11-02), read once at the edge.
+        self._prompt_settings = prompt_settings if prompt_settings is not None else PromptSystemSettings()
         # M13 T15: the student's selectable courses, for the course commands.
         # ``None`` (no library runtime) answers a command with a fixed
         # "unavailable" line instead of guessing.
@@ -1223,7 +1107,9 @@ class NativeRavenJobGenerationHandler:
         await self._native_library_remaining_or_fail(job)
         lease = await self._chat._leases.acquire(
             key=f"raven-chat:{job.site}:{job.channel_id}",
-            lease_seconds=self._chat._settings.request_timeout_seconds + 10,
+            lease_seconds=self._chat._settings.request_timeout_seconds + 10
+            # v10 runs the bounded plan call first under the same channel lease.
+            + (self._prompt_settings.plan_timeout_seconds if self._prompt_settings.plans_questions else 0),
         )
         if lease is None:
             await self._reschedule_pre_dispatch(
@@ -1366,7 +1252,7 @@ class NativeRavenJobGenerationHandler:
             _stage_timing(job.id, stage, stage_started)
             library_context = None
             model_messages = assembled.messages
-            prompt_version = "raven-native-answer-v1"
+            prompt_version = ASSISTANT_TURN_PROMPT_VERSION
             structured_answer_enabled = False
             structured_response_format: dict[str, object] | None = None
             # True only when retrieval found no context for a text question and
@@ -1386,10 +1272,12 @@ class NativeRavenJobGenerationHandler:
                     # malformed value is an invariant failure, never a reason
                     # to keep requeueing the same immutable selection.
                     raise LibraryRetrievalUnavailable("native library selection is invalid") from error
-                structured_answer_enabled = _structured_answer_profile_enabled()
                 image_reference = selection.images[0] if selection.images else None
-                if image_reference is not None and not structured_answer_enabled:
+                if image_reference is not None and not _structured_answer_profile_enabled():
                     raise LibraryRetrievalUnavailable("educational image structured-output capability is unavailable")
+                # Only an image question answers in structured JSON (the v3
+                # educational contract); a text answer is always free text.
+                structured_answer_enabled = image_reference is not None
                 if (
                     image_reference is not None
                     and (
@@ -1426,37 +1314,13 @@ class NativeRavenJobGenerationHandler:
                     return
                 prior_messages = (native_memory_result.prior_messages if native_memory_result is not None
                     else tuple((item.role, item.content) for item in history))
-                query_rewriter = None
-                if getattr(self._library_context_assembler, "query_rewrite_enabled", False):
-                    recorder = getattr(self._chat._llm, "_model_run_recorder", None)
-                    if recorder is None:
-                        raise LibraryRetrievalUnavailable("query rewrite telemetry is unavailable")
-                    query_rewriter = _NativeModelRunQueryRewriter(
-                        delegate=self._library_context_assembler.query_rewriter,
-                        recorder=recorder,
-                        invocation=ModelInvocation(
-                            run_id=uuid4(),
-                            chat_id=None,
-                            native_ref=RavenMessageRef(
-                                owner_user_id=source.owner_user_id,
-                                site=source.site,
-                                channel_id=source.conversation_channel_id,
-                                message_id=source.message_id,
-                            ),
-                            native_source_revision=source.source_revision,
-                            kind="query_rewrite",
-                            configured_model=self._chat._settings.medmo_model,
-                            owner=access,
-                            provider="gateway",
-                            logical_request_id=str(job.id),
-                            prompt_version="raven-library-query-rewrite-v1",
-                            verification_token=trace_token,
-                        ),
-                    )
                 additional_instruction = _native_library_additional_instruction(
-                    structured=structured_answer_enabled, has_image=image_reference is not None
+                    has_image=image_reference is not None
                 )
-                additional_instruction = (additional_instruction or "") + "\n" + STYLE_INSTRUCTION
+                if not self._prompt_settings.plans_questions or image_reference is not None:
+                    # v9 (and every image question) keeps the presentation
+                    # rules appended; the v10 system prompt already holds them.
+                    additional_instruction = (additional_instruction or "") + "\n" + STYLE_INSTRUCTION
                 if native_memory_result is not None:
                     additional_instruction = (additional_instruction or "") + "\n\n" + native_memory_result.additional_system_instruction
                 try:
@@ -1475,7 +1339,6 @@ class NativeRavenJobGenerationHandler:
                                 question=source.content,
                                 prior_messages=prior_messages,
                                 additional_system_instruction=additional_instruction,
-                                query_rewriter=query_rewriter,
                                 search_deadline_seconds=(
                                     min(remaining, self._library_context_assembler.search_deadline_seconds)
                                     if remaining is not None else None
@@ -1550,8 +1413,8 @@ class NativeRavenJobGenerationHandler:
                         # budgeted additional instruction cannot reach the
                         # model. Install the same reviewed contract here
                         # before the final image-aware budget check.
-                        visual_only_instruction += "\n\n" + _structured_answer_instruction(has_image=True, image_only=True, educational_image_v3=True)
-                        structured_response_format = _structured_answer_response_format(image_only=True, educational_image_v3=True)
+                        visual_only_instruction += "\n\n" + _structured_answer_instruction(image_only=True)
+                        structured_response_format = _structured_answer_response_format(image_only=True)
                     model_messages = [
                         ChatMessage(role="system", content=visual_only_instruction),
                     ]
@@ -1568,26 +1431,18 @@ class NativeRavenJobGenerationHandler:
                     if general_prompt is None:
                         raise LibraryRetrievalUnavailable("library retrieval returned no prompt")
                     model_messages = [ChatMessage(role=role, content=content) for role, content in general_prompt.messages]
-                    prompt_version = SOURCE_GROUNDED_PROMPT_VERSION
+                    prompt_version = getattr(general_prompt, "prompt_version", SOURCE_GROUNDED_PROMPT_VERSION)
                     used_general_prompt = True
-                    if structured_answer_enabled:
-                        if not model_messages or model_messages[0].role != "system":
-                            raise LibraryRetrievalUnavailable("library prompt structured-output boundary is invalid")
-                        structured_response_format = _structured_answer_response_format()
                 elif library_context.prompt is not None:
                     model_messages = [ChatMessage(role=role, content=content) for role, content in library_context.prompt.messages]
-                    prompt_version = SOURCE_GROUNDED_PROMPT_VERSION
-                    if structured_answer_enabled:
-                        if not model_messages or model_messages[0].role != "system":
-                            raise LibraryRetrievalUnavailable("library prompt structured-output boundary is invalid")
-                        structured_response_format = _structured_answer_response_format()
+                    prompt_version = getattr(library_context.prompt, "prompt_version", SOURCE_GROUNDED_PROMPT_VERSION)
                 else:
                     raise LibraryRetrievalUnavailable("library retrieval returned no prompt")
                 if selected_image is not None:
                     if structured_answer_enabled:
-                        structured_response_format = _structured_answer_response_format(educational_image_v3=True, image_only=library_context.prompt is None)
+                        structured_response_format = _structured_answer_response_format(image_only=library_context.prompt is None)
                     if library_context.prompt is not None:
-                        prompt_version = "raven-native-image-interpretation-mixed-v3"
+                        prompt_version = NATIVE_IMAGE_MIXED_PROMPT_VERSION
                     if library_context.prompt is None:
                         # The visual-only branch has no selected text source.
                         model_messages.append(ChatMessage(role="user", content=source.content, image=selected_image))
@@ -1625,7 +1480,23 @@ class NativeRavenJobGenerationHandler:
                         ),
                     )
             if library_context is None:
-                model_messages = [ChatMessage(role="system", content=STYLE_INSTRUCTION), *model_messages]
+                if self._prompt_settings.plans_questions:
+                    # v10: one English chat system prompt for a social or
+                    # plain-chat turn (no "ignore the excerpts" rule to clash).
+                    model_messages = [ChatMessage(role="system", content=answer_prompts.CHAT_V10), *model_messages]
+                    prompt_version = answer_prompts.CHAT_V10_VERSION
+                else:
+                    model_messages = [ChatMessage(role="system", content=STYLE_INSTRUCTION), *model_messages]
+            elif (
+                selected_image is None
+                and library_context.prompt is not None
+                and getattr(library_context.prompt, "plan_messages", None) is not None
+            ):
+                # v10 call 1: the question plan.  A failed, invalid or slow
+                # plan never fails the student: the answer goes on without it.
+                model_messages = await self._v10_answer_messages_with_plan(
+                    job=job, access=access, source=source, prompt=library_context.prompt,
+                )
             invocation = ModelInvocation(
                 run_id=uuid4(),
                 chat_id=None,
@@ -1729,9 +1600,7 @@ class NativeRavenJobGenerationHandler:
                             tuple(item.label for item in library_context.prompt.sources)
                             if library_context.prompt is not None else ()
                         ),
-                        allow_visual_observation=False,
                         image_only=(selected_image is not None and library_context.prompt is None),
-                        educational_image_v3=selected_image is not None,
                     )
                     if selected_image is not None:
                         material_section = educational_image_material_section(
@@ -1756,12 +1625,6 @@ class NativeRavenJobGenerationHandler:
                 answer = structured.text
                 if selected_image is not None:
                     response_kind = structured.kind
-                # The parser permits this kind only when this exact worker
-                # branch supplied one verified image and no textual prompt.
-                # Persist a service-owned projection; never trust a raw model
-                # field outside that proven context.
-                if structured.kind == "visual_observation":
-                    observation_kind = structured.kind
             if library_context is not None and (library_context.prompt is not None or used_general_prompt):
                 # M5.3: only the service declares an answer outside the
                 # sources.  The declaration returns to the model through the
@@ -2298,6 +2161,51 @@ class NativeRavenJobGenerationHandler:
                     await delta_buffer.close()
             await lease.release()
 
+    async def _v10_answer_messages_with_plan(
+        self, *, job: Any, access: StudentAccessContext, source: Any, prompt: Any,
+    ) -> list[ChatMessage]:
+        """v10 call 1: plan the question, then return the answer messages.
+
+        The plan is its own model run (kind ``answer_plan``, version
+        ``plan.VERSION``), traced under the job.  Without a valid plan the v10
+        answer prompt is sent unchanged; the outcome is logged either way.
+        """
+        settings = self._prompt_settings
+        remaining = await self._native_library_remaining_or_fail(job)
+        timeout_seconds = settings.plan_timeout_seconds if remaining is None else min(settings.plan_timeout_seconds, remaining)
+        invocation = ModelInvocation(
+            run_id=uuid4(),
+            chat_id=None,
+            native_ref=RavenMessageRef(
+                owner_user_id=source.owner_user_id,
+                site=source.site,
+                channel_id=source.conversation_channel_id,
+                message_id=source.message_id,
+            ),
+            native_source_revision=source.source_revision,
+            kind="answer_plan",
+            configured_model=self._chat._settings.medmo_model,
+            owner=access,
+            logical_request_id=str(job.id),
+            prompt_version=plan_prompts.VERSION,
+        )
+        started = time.monotonic()
+        outcome = await run_question_plan(
+            self._chat._llm,
+            messages=[ChatMessage(role=role, content=content) for role, content in prompt.plan_messages],
+            sent_labels=tuple(item.label for item in prompt.sources),
+            max_tokens=settings.plan_max_tokens,
+            timeout_seconds=timeout_seconds,
+            invocation=invocation,
+        )
+        _stage_timing(
+            job.id, "native_question_plan", started, run_id=invocation.run_id,
+            outcome="completed" if outcome.plan is not None else "fallback",
+        )
+        LOGGER.info("raven_question_plan job_id=%s status=%s", job.id, outcome.status)
+        planned = with_question_plan(prompt, outcome.plan) if outcome.plan is not None else prompt
+        return [ChatMessage(role=role, content=content) for role, content in planned.messages]
+
     async def _native_library_remaining_or_fail(self, job: Any) -> float | None:
         """Return this attempt's remaining durable window or fence it terminal.
 
@@ -2723,14 +2631,13 @@ class NativeRavenJobGenerationHandler:
         return False
 
     async def _generate_auxiliary(self, job: Any) -> None:
-        """Run native title/summary work under the same native-only fence.
+        """Run native summary work under the same native-only fence.
 
         Summary work is accepted only after delivery receipt, so its terminal
         Raven assistant message is authoritative.  These calls never touch a
         projection Chat or Message row.
         """
         from scr.integrations.raven_chat_service import (
-            _complete_metadata_with_telemetry,
             select_summary_records,
             summarize_records_with_telemetry,
         )
@@ -2747,46 +2654,8 @@ class NativeRavenJobGenerationHandler:
             return
         started = False
         try:
-            if job.kind == "title":
-                if not isinstance(job.question, str) or not _is_meaningful_question(job.question):
-                    await self._native_call("complete_native_title_if_fenced", job_id=job.id, lease_fence=job.lease_fence, access=access, title=None)
-                    return
-                source = await self._assert_current_native_question(
-                    access=access,
-                    job=job,
-                    expected_content=job.question,
-                    expected_digest=getattr(job, "question_digest", None),
-                )
-                await self._repo_call("mark_generation_started", job_id=job.id, lease_fence=job.lease_fence)
-                started = True
-                invocation = ModelInvocation(
-                    run_id=uuid4(), chat_id=None,
-                    native_ref=RavenMessageRef(owner_user_id=source.owner_user_id, site=source.site, channel_id=source.conversation_channel_id, message_id=source.message_id),
-                    native_source_revision=getattr(job, "source_revision", 0),
-                    kind="title", configured_model=self._chat._settings.medmo_model, owner=access,
-                    logical_request_id=str(job.id), prompt_version="raven-native-title-v1",
-                )
-                title = await _complete_metadata_with_telemetry(
-                    self._chat._llm,
-                    messages=[
-                        ChatMessage(role="system", content="Write a concise title of at most ten words for this conversation."),
-                        ChatMessage(role="user", content=job.question),
-                    ],
-                    max_tokens=32,
-                    invocation=invocation,
-                )
-                await self._assert_current_native_question(
-                    access=access,
-                    job=job,
-                    expected_content=job.question,
-                    expected_digest=getattr(job, "question_digest", None),
-                )
-                await lease.assert_held()
-                await self._native_call(
-                    "complete_native_title_if_fenced", job_id=job.id, lease_fence=job.lease_fence,
-                    access=access, title=_normalize_title(title),
-                )
-                return
+            # Title jobs are no longer created or claimed (owner, 2026-11-02:
+            # no REST consumer shows a title); only a summary runs here.
             if job.kind != "summary":
                 raise NativeRavenGenerationError("invalid native auxiliary job")
             answer_job_id = deterministic_job_id(
@@ -2935,7 +2804,7 @@ class NativeRavenJobGenerationHandler:
                     # summary job's trace (a ``<job>:chunk:<n>`` key was not a
                     # UUID and its facts were dropped).  Chunks are ordered
                     # by their start time in the trace.
-                    logical_request_id=str(job.id), prompt_version="raven-native-summary-v1",
+                    logical_request_id=str(job.id), prompt_version=SUMMARY_PROMPT_VERSION,
                 ),
             )
             if result is None:
@@ -3717,15 +3586,6 @@ class RavenJobDispatcher:
                     summary_job_id=deterministic_generation_job_id(
                         "summary", job.site, job.channel_id, job.question_message_id, getattr(job, "source_revision", 0)
                     ),
-                    # WS3: a mobile conversation has no display title anywhere,
-                    # so it never pays for one.
-                    title_job_id=(
-                        deterministic_generation_job_id(
-                            "title", job.site, job.channel_id, f"title:{job.channel_id}"
-                        )
-                        if _is_meaningful_question(job.question) and not is_mobile_channel(job.channel_id)
-                        else None
-                    ),
                 )
                 _stage_timing(job.id, "delivery_receipt", receipt_started)
                 self._schedule_job_preview(job, "committed", state="delivered")
@@ -3981,6 +3841,7 @@ def create_native_raven_dispatcher(
         max_pre_dispatch_elapsed_seconds=settings.max_pre_dispatch_elapsed_seconds,
         trace_sink=trace_sink,
         course_catalog=course_catalog,
+        prompt_settings=getattr(settings, "prompt", None),
     )
     dispatcher = RavenJobDispatcher(
         session_factory=session_factory,
@@ -4220,7 +4081,6 @@ _TRACE_TERMINAL_TRANSITIONS = frozenset({
     "fail_generation_terminal",
     "fail_pre_dispatch",
     "fail_delivery_terminal",
-    "complete_native_title_if_fenced",
     "complete_native_summary_if_fenced",
 })
 #: Requeues that end the job when the durable pre-dispatch budget is spent.
@@ -4442,6 +4302,7 @@ _SAFE_JOB_PHASES = frozenset(
         "native_memory_load",
         "native_memory_assemble",
         "native_model_call",
+        "native_question_plan",
         "native_persist",
         "native_first_delta",
         "delivery_claim",
@@ -4482,30 +4343,6 @@ def _accepted_to_claim_ms(job: Any, *, now: datetime | None = None) -> int | Non
         return None
     elapsed = (reference.astimezone(timezone.utc) - accepted_at.astimezone(timezone.utc)).total_seconds() * 1000
     return max(0, int(elapsed))
-
-
-def _is_meaningful_question(question: str | None) -> bool:
-    """Avoid spending a title call on a greeting or an empty source event."""
-
-    if not isinstance(question, str):
-        return False
-    words = [word for word in question.strip().split() if word]
-    if len(words) < 3:
-        return False
-    normalized = " ".join(words).casefold().strip("!?.,،؛: ")
-    return normalized not in {"hello", "hi", "hey", "مرحبا", "السلام عليكم", "اهلا"}
-
-
-def _normalize_title(value: str) -> str | None:
-    """Keep a model result within the product title contract before its CAS write."""
-
-    if not isinstance(value, str):
-        return None
-    title = " ".join(without_emoji(value).replace("\n", " ").split()).strip(" \"'`“”‘’.,:;!؟؟")
-    words = title.split()
-    if not 1 <= len(words) <= 10 or len(title.encode("utf-8")) > 255:
-        return None
-    return title
 
 
 def _summary_text_and_output_tokens(result: Any) -> tuple[str, int | None]:
@@ -4796,6 +4633,7 @@ async def run_native_dispatcher_from_environment(
                 raven_integration.library_identity_client if raven_integration is not None else None
             ),
             integration_mode=raven_integration.mode if raven_integration is not None else "legacy_bridge",
+            prompt_settings=runtime_settings.prompt,
         )
         native_memory = None
         if _environment_bool("RAVEN_LANGGRAPH_MEMORY_ENABLED", False):
@@ -5064,26 +4902,6 @@ def _library_diversity_evaluation_hash() -> str | None:
     return value
 
 
-def _library_query_rewrite_timeout_seconds() -> float:
-    """Bound the optional auxiliary rewrite before any selected-source search."""
-
-    timeout = _positive_float("RAVEN_LIBRARY_QUERY_REWRITE_TIMEOUT_SECONDS", "12")
-    if timeout > 30:
-        raise ValueError("RAVEN_LIBRARY_QUERY_REWRITE_TIMEOUT_SECONDS must not exceed 30")
-    return timeout
-
-
-def _library_query_rewrite_evaluation_hash() -> str | None:
-    """Require frozen development evidence before spending an auxiliary call."""
-
-    if not _environment_bool("RAVEN_LIBRARY_QUERY_REWRITE_ENABLED", False):
-        return None
-    value = os.getenv("RAVEN_LIBRARY_QUERY_REWRITE_EVALUATION_SHA256", "").strip().lower()
-    if len(value) != 64 or any(character not in "0123456789abcdef" for character in value):
-        raise ValueError("RAVEN_LIBRARY_QUERY_REWRITE_EVALUATION_SHA256 must be a frozen SHA-256 artifact hash")
-    return value
-
-
 def native_library_runtime_policy_evidence() -> dict[str, Any]:
     """Return the resolved, non-secret selected-library policy.
 
@@ -5113,7 +4931,6 @@ def native_library_runtime_policy_evidence() -> dict[str, Any]:
         raise ValueError("reranker calibration requires the reranker")
     post_processing = _library_post_processing_policy()
     diversity_hash = _library_diversity_evaluation_hash()
-    rewrite_hash = _library_query_rewrite_evaluation_hash()
     dense_sha256 = (
         os.getenv("RAVEN_LIBRARY_DENSE_CALIBRATION_SHA256", "").strip().lower()
         if dense_calibration is not None
@@ -5157,18 +4974,17 @@ def native_library_runtime_policy_evidence() -> dict[str, Any]:
         "collection_policy_version": "hybrid-v1" if hybrid_enabled else "qdrant-v1",
         # Bind the complete bilingual answer instruction contract, rather than
         # treating a model-version change as equivalent prompt evidence.
-        "prompt_contract": dict(source_grounded_prompt_contract_evidence()),
+        # ``RAVEN_PROMPT_SYSTEM`` picks the contract: v9 (byte-identical) or v10.
+        "prompt_contract": dict(prompt_contract_evidence(PromptSystemSettings.from_environment().system)),
         "extraction_quality_policy": pdf_extraction_quality_policy_evidence(),
+        # Since 2026-11-02 only the v3 educational image contract is
+        # structured; the text-answer JSON contract was removed.
         "structured_answer": (
             {"enabled": True, "contract_sha256": sha256(json.dumps(
-                {"source_grounded_response_format": _structured_answer_response_format(),
-                 "source_grounded_instruction": _structured_answer_instruction(),
-                 "visual_only_response_format": _structured_answer_response_format(allow_visual_observation=True),
-                 "visual_only_instruction": _structured_answer_instruction(allow_visual_observation=True),
-                 "educational_response_format": _structured_answer_response_format(educational_image_v3=True),
-                 "educational_instruction": _structured_answer_instruction(has_image=True, educational_image_v3=True),
-                 "image_only_response_format": _structured_answer_response_format(image_only=True, educational_image_v3=True),
-                 "image_only_instruction": _structured_answer_instruction(has_image=True, image_only=True, educational_image_v3=True)},
+                {"educational_response_format": _structured_answer_response_format(),
+                 "educational_instruction": _structured_answer_instruction(),
+                 "image_only_response_format": _structured_answer_response_format(image_only=True),
+                 "image_only_instruction": _structured_answer_instruction(image_only=True)},
                 sort_keys=True, separators=(",", ":"), ensure_ascii=False,
             ).encode("utf-8")).hexdigest()}
             if structured_enabled else {"enabled": False}
@@ -5230,15 +5046,9 @@ def native_library_runtime_policy_evidence() -> dict[str, Any]:
             if diversity_hash is not None
             else {"enabled": False}
         ),
-        "query_rewrite": (
-            {
-                "enabled": True,
-                "timeout_seconds": _library_query_rewrite_timeout_seconds(),
-                "evaluation_sha256": rewrite_hash,
-            }
-            if rewrite_hash is not None
-            else {"enabled": False}
-        ),
+        # The model query rewrite was removed (owner, 2026-11-02).  The key
+        # stays, always disabled, so earlier evaluation artifacts still compare.
+        "query_rewrite": {"enabled": False},
     }
     if local_query_evidence is not None:
         evidence["local_query"] = local_query_evidence
@@ -5272,6 +5082,7 @@ def compose_native_library_context(
     expected_site: str,
     identity_client_factory: Callable[[], Any] | None = None,
     integration_mode: str = "legacy_bridge",
+    prompt_settings: PromptSystemSettings | None = None,
 ) -> tuple[Any | None, Any | None, Any | None]:
     """Compose selected-source retrieval only in an isolated or signed production runtime.
 
@@ -5281,7 +5092,8 @@ def compose_native_library_context(
     root chose; ``None`` keeps the bridge client the resolver builds itself.
     ``integration_mode`` (WS4) is the composition root's ``RAVEN_INTEGRATION_MODE``;
     in ``rest`` the production gate asks for ``FRAPPE_REST_*`` instead of the
-    bridge URLs.
+    bridge URLs.  ``prompt_settings`` is the dispatcher's ``RAVEN_PROMPT_*``;
+    ``None`` (the evaluation entry point) reads them here, at this edge.
     """
 
     if not library_runtime_enabled_from_environment():
@@ -5299,7 +5111,6 @@ def compose_native_library_context(
     from scr.stores.library.evaluation_calibration import load_enabled_dense_calibration_from_environment
     from scr.stores.library.neighbors import LibraryManifestNeighbors
     from scr.stores.library.search_pipeline import LibrarySearchPipeline, build_library_search_embedding_http_client
-    from scr.stores.library.query_rewriter import ModalMedMoQueryRewriter
     from scr.stores.library.qdrant import LibraryQdrantStore
     from scr.stores.rerankers.providers.modal_bge_reranker import ModalBGEReranker
 
@@ -5435,8 +5246,6 @@ def compose_native_library_context(
                 hybrid_readiness.close()
     reranker = None
     neighbors = None
-    query_rewriter = None
-    query_rewrite_policy = QueryRewritePolicy()
     diversity_enabled = _library_diversity_evaluation_hash() is not None
     default_retrieval_policy = RetrievalPolicy()
     retrieval_policy = RetrievalPolicy(
@@ -5481,17 +5290,6 @@ def compose_native_library_context(
         neighbors = LibraryManifestNeighbors(
             qdrant=qdrant, hybrid_qdrant=hybrid_qdrant, deadline_seconds=neighbor_timeout,
         )
-    if _library_query_rewrite_evaluation_hash() is not None:
-        query_rewriter = ModalMedMoQueryRewriter(
-            service_auth_settings=service_auth_settings,
-            request_timeout_seconds=_library_query_rewrite_timeout_seconds(),
-        )
-        try:
-            query_rewriter.validate_configuration()
-        except Exception:
-            query_rewriter.close()
-            raise
-        query_rewrite_policy = QueryRewritePolicy(enabled=True)
     retrieval = AuthorizedLibraryRetrievalService(
         management=LibraryManagementService(session_factory),
         search=search,
@@ -5528,8 +5326,7 @@ def compose_native_library_context(
                 if local_settings is not None
                 else {}
             ),
-            query_rewriter=query_rewriter,
-            query_rewrite_policy=query_rewrite_policy,
+            prompt_settings=prompt_settings if prompt_settings is not None else PromptSystemSettings.from_environment(),
         ),
         (
             _NativeLibrarySearchResources(dense=search, hybrid=hybrid_search)

@@ -18,7 +18,6 @@ from scr.stores.library.evaluation import (
 from scr.stores.library.evaluation_entrypoint import (
     preflight_isolated_evaluation,
     run_isolated_evaluation,
-    run_isolated_query_rewrite_evaluation,
     run_isolated_retrieval_evaluation,
 )
 
@@ -66,11 +65,6 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--capture-retrieval", action="store_true",
                         help="write one opaque pre-rerank capture; requires --retrieve-only and one --case-id")
-    parser.add_argument(
-        "--rewrite-only",
-        action="store_true",
-        help="run only development follow-up query rewrites into a separate restricted ledger; never dispatch answers",
-    )
     parser.add_argument(
         "--split",
         choices=("development", "held_out", "validation", "all"),
@@ -161,17 +155,15 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"status": "dataset_validation_failed"}))
         return 2
     if args.validate_dataset:
-        if any((args.execute, args.retrieve_only, args.capture_retrieval, args.rewrite_only, args.reserve_ui_case, args.import_ui_evidence, args.case_id, args.mapping, args.artifact)):
+        if any((args.execute, args.retrieve_only, args.capture_retrieval, args.reserve_ui_case, args.import_ui_evidence, args.case_id, args.mapping, args.artifact)):
             _parser().error("--validate-dataset is standalone")
         cases = load_frozen_cases(_dataset, expected_dataset_version=_version)
         print(json.dumps({"status": "dataset_validated", "dataset_version": _version, "cases": len(cases), "paid_approval": False}))
         return 0
     if args.artifact is None:
         _parser().error("--artifact is required except with --validate-dataset")
-    if args.dataset and args.rewrite_only:
-        _parser().error("validation packs are not development rewrite datasets")
-    if sum(bool(value) for value in (args.execute, args.retrieve_only, args.rewrite_only, args.reserve_ui_case, args.import_ui_evidence)) > 1:
-        _parser().error("--execute, --retrieve-only, --rewrite-only, --reserve-ui-case, and --import-ui-evidence cannot be combined")
+    if sum(bool(value) for value in (args.execute, args.retrieve_only, args.reserve_ui_case, args.import_ui_evidence)) > 1:
+        _parser().error("--execute, --retrieve-only, --reserve-ui-case, and --import-ui-evidence cannot be combined")
     if args.split != "development" and not args.retrieve_only:
         _parser().error("--split is available only with --retrieve-only")
     if args.case_id and not args.execute and not args.retrieve_only:
@@ -182,8 +174,8 @@ def main(argv: list[str] | None = None) -> int:
         _parser().error("ordinary affected retrieval is limited to the development split")
     if len(set(args.case_id)) != len(args.case_id):
         _parser().error("--case-id may not be repeated")
-    if args.mapping is None and not args.rewrite_only:
-        _parser().error("--mapping is required unless --rewrite-only is used")
+    if args.mapping is None:
+        _parser().error("--mapping is required")
     if args.reserve_ui_case:
         # A reservation is closed only by importing the case's durable UI
         # evidence, and that importer read ``model_runs``, dropped in M8.2
@@ -191,28 +183,6 @@ def main(argv: list[str] | None = None) -> int:
         # nothing can ever settle, so refuse before any runtime.
         print(json.dumps({"status": "ui_reservation_retired"}))
         return 2
-    if args.rewrite_only:
-        if os.getenv("RAVEN_EVALUATION_QUERY_REWRITE") != "1":
-            print(json.dumps({"status": "query_rewrite_not_armed"}))
-            return 2
-        try:
-            report = asyncio.run(
-                run_isolated_query_rewrite_evaluation(
-                    dataset_path=_dataset,
-                    expected_dataset_version=_version,
-                    expected_dataset_sha256=_sha256,
-                    artifact_path=args.artifact,
-                )
-            )
-        except EvaluationContractError as error:
-            print(json.dumps({"status": "query_rewrite_failed", "error_class": type(error).__name__}))
-            return 2
-        counts: dict[str, int] = {}
-        for row in report["responses"]:
-            status = row["status"]
-            counts[status] = counts.get(status, 0) + 1
-        print(json.dumps({"status": "query_rewrite_finished", "dataset_version": report["dataset_version"], "counts": counts}, sort_keys=True))
-        return 0
     # An explicitly selected retrieval/capture/answer case validates only the
     # control bound to that case.  Full runs deliberately retain validation of
     # every frozen adversarial control.

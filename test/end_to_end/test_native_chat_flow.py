@@ -353,8 +353,8 @@ def test_signed_native_answer_flow_crosses_route_mariadb_worker_telemetry_and_re
                     RagChatJob.kind.in_(("title", "summary")),
                 )
             ).all()
-            assert len(followups) == 2
-            assert {followup.kind for followup in followups} == {"title", "summary"}
+            # No title job is created any more (owner, 2026-11-02).
+            assert [followup.kind for followup in followups] == ["summary"]
 
         job_id = accepted_payload["job_id"]
         own_stage_events = [

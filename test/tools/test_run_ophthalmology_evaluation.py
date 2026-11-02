@@ -268,9 +268,11 @@ def test_cli_ordinary_affected_retrieval_is_development_only_and_never_dispatche
     assert calls == [] and answer_calls == []
 
 
-def test_cli_query_rewrite_only_requires_its_explicit_network_arm_without_mapping(tmp_path: Path, capsys) -> None:
-    assert main(["--artifact", str(tmp_path / "rewrites.json"), "--rewrite-only"]) == 2
-    assert json.loads(capsys.readouterr().out) == {"status": "query_rewrite_not_armed"}
+def test_cli_has_no_query_rewrite_mode_any_more(tmp_path: Path) -> None:
+    # The query rewrite and its evaluation were removed (owner, 2026-11-02).
+    with pytest.raises(SystemExit) as error:
+        main(["--artifact", str(tmp_path / "rewrites.json"), "--rewrite-only"])
+    assert error.value.code == 2
 
 
 def test_cli_rejects_held_out_split_outside_retrieval_only_mode(tmp_path: Path) -> None:

@@ -574,7 +574,9 @@ def test_chat_forwards_only_the_reviewed_nonstreaming_structured_response_format
             "type": "json_schema",
             "json_schema": {
                 "name": "raven_library_answer_v1", "strict": True,
-                "schema": structured_answer_json_schema(),
+                # The legacy text envelope the deployed GPU still accepts until
+                # its next redeploy (the backend stopped sending it 2026-11-02).
+                "schema": http_server._structured_answer_schema(),
             },
         }
         try:
@@ -929,7 +931,7 @@ def test_chat_accepts_only_exact_visual_structured_schema_with_one_verified_imag
             "type": "json_schema",
             "json_schema": {
                 "name": "raven_library_answer_v2", "strict": True,
-                "schema": structured_answer_json_schema(allow_visual_observation=True),
+                "schema": http_server._structured_answer_schema(allow_visual_observation=True),
             },
         }
         try:
@@ -947,14 +949,14 @@ def test_chat_accepts_only_exact_visual_structured_schema_with_one_verified_imag
                 "messages": [{"role": "user", "content": "hello"}],
                 "response_format": {"type": "json_schema", "json_schema": {
                     "name": "raven_library_answer_v3", "strict": True,
-                    "schema": structured_answer_json_schema(allow_visual_observation=True),
+                    "schema": http_server._structured_answer_schema(allow_visual_observation=True),
                 }},
             })
             malformed_name = await _request(app, "POST", "/v1/chat/completions", json={
                 "messages": [{"role": "user", "content": "hello"}],
                 "response_format": {"type": "json_schema", "json_schema": {
                     "name": ["raven_library_answer_v2"], "strict": True,
-                    "schema": structured_answer_json_schema(allow_visual_observation=True),
+                    "schema": http_server._structured_answer_schema(allow_visual_observation=True),
                 }},
             })
         finally:
@@ -991,14 +993,42 @@ def test_body_read_timeout_default_and_environment_override():
     assert QueryPathSettings.from_env({'RAG_QUERY_BODY_READ_TIMEOUT_SECONDS':'30'}).body_read_timeout_seconds == 30
 
 
-@pytest.mark.parametrize("profile,image_count", [("base", 0), ("base", 1), ("image_only", 0), ("image_only", 1), ("visual", 1)])
+def _legacy_v1_image_only_envelope() -> dict[str, Any]:
+    """The legacy v1 image-only envelope, which only the GPU copy still builds."""
+    return {"type": "json_schema", "json_schema": {
+        "name": "raven_library_answer_v1", "strict": True,
+        "schema": http_server._structured_answer_schema(image_only=True),
+    }}
+
+
+@pytest.mark.parametrize("profile,image_count", [("mixed", 1), ("image_only", 1), ("plan", 0)])
 def test_structured_transport_schema_matches_production_builder(profile, image_count):
     """Every caller-approved grammar crosses the actual Modal allowlist unchanged."""
+    from scr.shared.prompts import plan
 
-    value = _structured_answer_response_format(
-        image_only=profile == "image_only", allow_visual_observation=profile == "visual",
+    value = plan.response_format() if profile == "plan" else _structured_answer_response_format(
+        image_only=profile == "image_only",
     )
     assert http_server._validate_structured_response_format(value, image_count=image_count) is value
+
+
+def test_the_question_plan_schema_crosses_only_without_an_image_and_unmutated():
+    from scr.integrations.raven_chat_service import _validated_structured_answer_response_format
+    from scr.shared.prompts import plan
+
+    value = plan.response_format()
+    assert _validated_structured_answer_response_format(value, image_count=0) == value
+    for count in (1, 2):
+        with pytest.raises(HTTPException):
+            http_server._validate_structured_response_format(value, image_count=count)
+        with pytest.raises(ValueError):
+            _validated_structured_answer_response_format(value, image_count=count)
+    mutated = plan.response_format()
+    mutated["json_schema"]["schema"]["properties"]["strategy"]["enum"].append("lecture")
+    with pytest.raises(HTTPException):
+        http_server._validate_structured_response_format(mutated, image_count=0)
+    with pytest.raises(ValueError):
+        _validated_structured_answer_response_format(mutated, image_count=0)
 
 
 @pytest.mark.parametrize("mutation", ["kind", "citations", "extra", "strict", "name", "required", "visual"])
@@ -1032,7 +1062,7 @@ def test_modal_http_forwards_image_only_probe_schema_byte_equivalent_without_ima
     async def scenario():
         seen = []
         upstream = _sglang_client(seen)
-        value = _structured_answer_response_format(image_only=True)
+        value = _legacy_v1_image_only_envelope()
         try:
             app = create_app(runtime=_Runtime(), sglang_client=upstream)
             response = await _request(app, "POST", "/v1/chat/completions", json={
@@ -1079,7 +1109,8 @@ def test_wire_diagnostic_preserves_exact_last_hop_bytes_and_raw_response(stream,
                 body = {'request_id':rid, 'stream':stream, 'messages':[
                     {'role':'system','content':'GLOBAL_SECRET'}, {'role':'system','content':'POLICY_SECRET'},
                     {'role':'user','content':[{'type':'text','text':'QUESTION_SECRET'}, {'type':'image_url','image_url':{'url':uri}}]}],
-                    'response_format':_structured_answer_response_format(image_only=True, educational_image_v3=educational_image_v3)}
+                    'response_format':(_structured_answer_response_format(image_only=True) if educational_image_v3
+                                       else _legacy_v1_image_only_envelope())}
                 # Repeated matching requests can proceed; observation itself must occur once only.
                 for _ in range(2):
                     response = await _request(app, 'POST', '/v1/chat/completions', json=body)
@@ -1119,7 +1150,7 @@ def test_wire_diagnostic_collection_failure_does_not_fail_model_request(monkeypa
 @pytest.mark.parametrize('image_only',[False,True])
 def test_v3_educational_schema_crosses_exact_local_boundary_only_with_one_image(image_only):
     from scr.integrations.raven_chat_service import _validated_structured_answer_response_format
-    value = _structured_answer_response_format(image_only=image_only, educational_image_v3=True)
+    value = _structured_answer_response_format(image_only=image_only)
     original = json.dumps(value,sort_keys=True)
     assert http_server._validate_structured_response_format(value,image_count=1) is value
     assert _validated_structured_answer_response_format(value,image_count=1) == value
@@ -1134,7 +1165,7 @@ def test_v3_educational_schema_crosses_exact_local_boundary_only_with_one_image(
 @pytest.mark.parametrize('mutation',['kinds','citations','extra','name','required'])
 def test_v3_schema_nearby_mutations_are_not_accepted_by_either_transport(mutation):
     from scr.integrations.raven_chat_service import _validated_structured_answer_response_format
-    value = _structured_answer_response_format(image_only=True, educational_image_v3=True)
+    value = _structured_answer_response_format(image_only=True)
     schema = value['json_schema']['schema']
     if mutation == 'kinds': schema['properties']['kind']['enum'].append('answer')
     elif mutation == 'citations': schema['properties']['citations']['maxItems'] = 1

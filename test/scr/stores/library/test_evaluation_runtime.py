@@ -435,63 +435,33 @@ def test_model_free_clarification_retains_terminal_text_without_generation():
     assert not chat.calls
 
 
-def test_structured_evaluator_forwards_native_schema_and_parses_once(monkeypatch):
-    from scr.integrations.raven_job_service import _structured_answer_response_format, _structured_answer_instruction
+def test_a_text_case_is_free_text_even_with_the_image_structured_gate_on(monkeypatch):
+    """The structured text-answer mode was removed (2026-11-02): no schema, no JSON contract."""
     monkeypatch.setenv('RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED', 'true')
     monkeypatch.setenv('RAVEN_LIBRARY_STRUCTURED_OUTPUT_TRANSPORT_VERIFIED', 'true')
     runtime, assembler, chat = _runtime(prepared=_prepared())
     calls = []
     async def generate(**kwargs):
         calls.append(kwargs)
-        return ModelAnswer(text='{"kind":"answer","text":"The cornea refracts light. [S1]","citations":["S1"]}',
-                           input_tokens=21, output_tokens=8, total_tokens=29, returned_model='MedMo', finish_reason='stop')
+        return ModelAnswer(text='The cornea refracts light. [S1]', input_tokens=21, output_tokens=8, total_tokens=29,
+                           returned_model='MedMo', finish_reason='stop')
     chat.generate = generate
     result = asyncio.run(runtime.evaluate_case(_case()))
-    assert calls[0]['response_format'] == _structured_answer_response_format()
-    assert assembler.calls[0]['additional_system_instruction'] == _structured_answer_instruction()
-    assert result.status == 'completed'
+    assert 'response_format' not in calls[0]
+    assert assembler.calls[0]['additional_system_instruction'] is None
+    assert result.status == 'completed' and result.generation.structured_kind is None
     assert result.generation.answer == 'The cornea refracts light. [S1]'
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize('raw', ['[', '{"kind":"answer","text":"Unsupported [S9]","citations":["S9"]}'])
-def test_structured_evaluator_invalid_response_is_failed_without_retry(monkeypatch, raw):
-    monkeypatch.setenv('RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED', 'true')
-    monkeypatch.setenv('RAVEN_LIBRARY_STRUCTURED_OUTPUT_TRANSPORT_VERIFIED', 'true')
-    runtime, _, chat = _runtime(prepared=_prepared())
-    calls = []
-    async def generate(**kwargs):
-        calls.append(kwargs)
-        return ModelAnswer(text=raw, input_tokens=12, output_tokens=3, total_tokens=15,
-                           returned_model='MedMo', finish_reason='stop')
-    chat.generate = generate
-    result = asyncio.run(runtime.evaluate_case(_case()))
-    assert result.status == 'failed'
-    assert result.failure_code == 'invalid_structured_answer_output'
-    assert result.generation.answer == raw
-    assert len(calls) == 1
-
-
-def test_structured_evaluator_unverified_gate_prevents_retrieval_and_generation(monkeypatch):
+def test_an_unverified_image_gate_prevents_retrieval_and_generation(monkeypatch):
     monkeypatch.setenv('RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED', 'true')
     monkeypatch.setenv('RAVEN_LIBRARY_STRUCTURED_OUTPUT_TRANSPORT_VERIFIED', 'false')
-    runtime, assembler, chat = _runtime(prepared=_prepared())
+    runtime, assembler, chat = _runtime(prepared=_prepared(no_context=True))
+    runtime._images = _Images()
     with pytest.raises(Exception, match='transport capability gate'):
-        asyncio.run(runtime.evaluate_case(_case()))
+        asyncio.run(runtime.evaluate_case(_case(media_asset_id='public-eye-diagram')))
     assert assembler.calls == [] and chat.calls == []
-
-
-def test_structured_evaluator_final_budget_rejects_before_generation(monkeypatch):
-    monkeypatch.setenv('RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED', 'true')
-    monkeypatch.setenv('RAVEN_LIBRARY_STRUCTURED_OUTPUT_TRANSPORT_VERIFIED', 'true')
-    runtime, assembler, chat = _runtime(prepared=_prepared())
-    class Counter:
-        def count(self, text): return 5000
-    assembler.prompt_token_counter = Counter()
-    assembler._serving_context_tokens = 1000
-    with pytest.raises(EvaluationContractError, match='context budget'):
-        asyncio.run(runtime.evaluate_case(_case()))
-    assert chat.calls == []
 
 
 @pytest.mark.parametrize('enabled', [False, True])
@@ -521,8 +491,8 @@ def test_structured_visual_only_keeps_parsed_kind_and_no_citations(monkeypatch, 
     chat.generate = generate
     result = asyncio.run(runtime.evaluate_case(_case(media_asset_id='public-eye-diagram')))
     assert len(calls) == 1
-    assert _structured_answer_instruction(has_image=True, image_only=True, educational_image_v3=True) in calls[0]['messages'][0].content
-    assert calls[0]['response_format'] == _structured_answer_response_format(image_only=True, educational_image_v3=True)
+    assert _structured_answer_instruction(image_only=True) in calls[0]['messages'][0].content
+    assert calls[0]['response_format'] == _structured_answer_response_format(image_only=True)
     if kind in ('visual_observation', 'insufficient_sources'):
         assert result.status == 'failed' and result.failure_code == 'invalid_structured_answer_output'
         return
@@ -875,7 +845,7 @@ def test_evaluation_image_schema_uses_actual_prepared_prompt_boundary(monkeypatc
     chat.generate = generate
     result = asyncio.run(runtime.evaluate_case(_case(media_asset_id='public-eye-diagram')))
     assert len(calls) == 1 and result.status == 'completed'
-    assert calls[0]['response_format'] == _structured_answer_response_format(image_only=no_context, educational_image_v3=True)
+    assert calls[0]['response_format'] == _structured_answer_response_format(image_only=no_context)
     assert result.generation.prompt_version == ('raven-native-image-interpretation-v3' if no_context else 'raven-native-image-interpretation-mixed-v3')
 
 

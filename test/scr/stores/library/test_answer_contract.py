@@ -27,7 +27,7 @@ def test_parse_structured_answer_accepts_only_sent_citations() -> None:
     ("kind", "text"),
     (
         ("clarification", "Which structure do you mean?"),
-        ("insufficient_sources", "The selected sources do not establish this."),
+        ("image_interpretation", "A red circle is visible; its meaning is uncertain."),
     ),
 )
 def test_parse_structured_answer_accepts_non_answer_terminal_outcomes(kind: str, text: str) -> None:
@@ -39,34 +39,6 @@ def test_parse_structured_answer_accepts_non_answer_terminal_outcomes(kind: str,
     assert result.kind == kind
     assert result.text == text
     assert result.citation_labels == ()
-
-
-def test_visual_observation_requires_caller_verified_visual_only_permission() -> None:
-    raw = json.dumps({
-        "kind": "visual_observation",
-        "text": "A circular optic-disc illustration is visible.",
-        "citations": [],
-    })
-
-    with pytest.raises(AnswerContractError, match="kind is invalid"):
-        parse_structured_answer(raw, sent_source_labels=())
-
-    result = parse_structured_answer(
-        raw,
-        sent_source_labels=(),
-        allow_visual_observation=True,
-    )
-    assert result.kind == "visual_observation"
-    assert result.citation_labels == ()
-
-
-def test_visual_observation_never_permits_textual_citations() -> None:
-    with pytest.raises(AnswerContractError, match="non-answer outcome cannot cite"):
-        parse_structured_answer(
-            json.dumps({"kind": "visual_observation", "text": "A diagram is visible.", "citations": ["S1"]}),
-            sent_source_labels=("S1",),
-            allow_visual_observation=True,
-        )
 
 
 @pytest.mark.parametrize(
@@ -109,12 +81,6 @@ def test_generated_schema_has_only_provider_generated_fields() -> None:
     for service_field in ("finish_reason", "tokens", "timing", "model", "run_id", "retrieval", "source_text"):
         assert service_field not in encoded
     assert "visual_observation" not in schema["properties"]["kind"]["enum"]
-
-
-def test_visual_only_schema_is_a_separate_opt_in_contract() -> None:
-    schema = structured_answer_json_schema(allow_visual_observation=True)
-
-    assert "visual_observation" in schema["properties"]["kind"]["enum"]
 
 
 def test_stream_decoder_emits_only_decoded_text_across_json_and_unicode_boundaries() -> None:
@@ -271,45 +237,31 @@ def test_display_canonicalization_reuses_validated_structured_range_without_muta
         with pytest.raises(AnswerContractError):canonicalize_validated_citation_markers(text,cited_labels=('S1','S2','S3'))
 
 
-def test_image_only_v1_schema_is_singleton_without_any_wire_shape_change():
-    image = structured_answer_json_schema(image_only=True)
-    base = structured_answer_json_schema()
-    assert image['required'] == base['required'] == ['kind','text','citations']
-    assert image['properties']['kind']['enum'] == ['insufficient_sources']
-    assert image['properties']['citations']['maxItems'] == 0
-    assert base['properties']['kind']['enum'] == ['answer','clarification','insufficient_sources']
-    assert base['properties']['citations']['maxItems'] == 20
-    with pytest.raises(ValueError):
-        structured_answer_json_schema(image_only=True,allow_visual_observation=True)
+def test_the_text_answer_schemas_v1_and_v2_are_gone():
+    # Only the v3 educational image contract is structured (2026-11-02).
+    with pytest.raises(TypeError):
+        structured_answer_json_schema(allow_visual_observation=True)
+    with pytest.raises(TypeError):
+        parse_structured_answer('{"kind":"answer","text":"x","citations":[]}', sent_source_labels=(), educational_image_v3=True)
+    for raw in (
+        '{"kind":"insufficient_sources","text":"A red circle is visible.","citations":[]}',
+        '{"kind":"visual_observation","text":"A red circle is visible.","citations":[]}',
+    ):
+        for kwargs in ({}, {'image_only': True}):
+            with pytest.raises(AnswerContractError, match='kind is invalid'):
+                parse_structured_answer(raw, sent_source_labels=(), **kwargs)
 
-
-def test_actual_correct_red_circle_but_illegal_answer_kind_stays_terminally_invalid():
-    raw = '{"kind":"answer","text":"The visible shape is a circle and the color is red. The material selected is not relevant to the image observations.","citations":[]}'
-    for kwargs in ({}, {'image_only':True}):
-        with pytest.raises(AnswerContractError):
-            parse_structured_answer(raw,sent_source_labels=(),**kwargs)
-    # No historical reinterpretation; the raw object has not been repaired.
-    assert json.loads(raw)['kind'] == 'answer'
-    legal = '{"kind":"insufficient_sources","text":"A red circle is visible; its meaning is uncertain.","citations":[]}'
-    parsed = parse_structured_answer(legal,sent_source_labels=(),image_only=True)
-    assert parsed.text == json.loads(legal)['text']
-    assert parsed.kind == 'insufficient_sources' and parsed.citation_labels == ()
-    with pytest.raises(AnswerContractError):
-        parse_structured_answer('{"kind":"clarification","text":"Please provide a clearer image.","citations":[]}',
-            sent_source_labels=(),image_only=True)
 
 @pytest.mark.parametrize('kind', ['image_interpretation', 'clarification'])
-def test_v3_image_outcomes_are_explicit_and_never_reinterpret_historical_contracts(kind):
+def test_v3_image_outcomes_are_explicit(kind):
     raw = json.dumps({'kind':kind, 'text':'A red circular lesion may represent inflammation; the red boundary is visible, but diagnosis is uncertain.' if kind == 'image_interpretation' else 'Please provide a clearer image.', 'citations':[]})
-    parsed = parse_structured_answer(raw, sent_source_labels=(), image_only=True, educational_image_v3=True)
+    parsed = parse_structured_answer(raw, sent_source_labels=(), image_only=True)
     assert parsed.kind == kind and parsed.text == json.loads(raw)['text']
-    if kind == 'image_interpretation':
-        for flags in ({}, {'image_only':True}, {'allow_visual_observation':True}):
-            with pytest.raises(AnswerContractError):
-                parse_structured_answer(raw, sent_source_labels=(), **flags)
     with pytest.raises(AnswerContractError):
         parse_structured_answer('{"kind":"answer","text":"A red circle.","citations":[]}',
-            sent_source_labels=(), image_only=True, educational_image_v3=True)
+            sent_source_labels=(), image_only=True)
+    with pytest.raises(AnswerContractError, match='cannot have sent material'):
+        parse_structured_answer(raw, sent_source_labels=('S1',), image_only=True)
 
 
 @pytest.mark.parametrize('text,citations', [
@@ -320,16 +272,14 @@ def test_v3_uncited_image_cannot_borrow_material_labels_or_sections(text,citatio
     from scr.stores.library.answer_contract import educational_image_material_section
     with pytest.raises(AnswerContractError):
         result = parse_structured_answer(json.dumps({'kind':'image_interpretation','text':text,'citations':citations}),
-            sent_source_labels=('S1',), educational_image_v3=True)
+            sent_source_labels=('S1',))
         educational_image_material_section(result, language='en', has_sources=True)
 
 
-def test_v3_schema_retains_wire_shape_and_old_schema_bytes():
+def test_v3_schema_retains_its_wire_shape():
     for only, kinds in [(True,['clarification','image_interpretation']), (False,['answer','clarification','image_interpretation'])]:
-        schema = structured_answer_json_schema(image_only=only, educational_image_v3=True)
+        schema = structured_answer_json_schema(image_only=only)
         assert schema['required'] == ['kind','text','citations']
         assert schema['additionalProperties'] is False
         assert schema['properties']['kind']['enum'] == kinds
         assert schema['properties']['citations']['maxItems'] == (0 if only else 20)
-    assert structured_answer_json_schema(image_only=True)['properties']['kind']['enum'] == ['insufficient_sources']
-    assert 'image_interpretation' not in structured_answer_json_schema(allow_visual_observation=True)['properties']['kind']['enum']

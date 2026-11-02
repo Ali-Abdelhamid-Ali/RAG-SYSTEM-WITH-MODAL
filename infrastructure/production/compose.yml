@@ -139,7 +139,6 @@ x-app-environment: &app-environment
   # (raven_job_service.py), so it is not set, exactly as in the overlay.
   RAVEN_LIBRARY_RERANK_CANDIDATES: "20"
   RAVEN_LIBRARY_DIVERSITY_ENABLED: "false"
-  RAVEN_LIBRARY_QUERY_REWRITE_ENABLED: "false"
   # LMS sync (M13 T12/T13).  One switch for the API and the library worker,
   # set once here so the two can never disagree: the API installs the notice
   # requester (POST /v1/admin/lms-sync/notify) only when it is "true", and the

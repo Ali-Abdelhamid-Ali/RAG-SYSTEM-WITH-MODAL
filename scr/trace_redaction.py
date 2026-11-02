@@ -170,8 +170,10 @@ _PROMPT_VERSIONS = frozenset({
     "raven-native-answer-v1", "raven-native-library-answer-v1", "raven-native-library-answer-v2",
     "raven-native-library-answer-v3", "raven-native-library-answer-v4", "raven-native-library-answer-v5",
     "raven-native-library-answer-v6", "raven-native-library-answer-v7", "raven-native-library-answer-v8",
-    "raven-native-library-answer-v9",
+    "raven-native-library-answer-v9", "raven-native-library-answer-v10",
+    "raven-native-chat-v10", "raven-native-question-plan-v1",
     "raven-native-image-interpretation-v3", "raven-native-image-interpretation-mixed-v3",
+    # The rewrite and title versions stay for older rows (both retired 2026-11-02).
     "raven-native-image-observation-v1", "raven-native-image-educational-v1", "raven-native-image-educational-v2", "raven-native-image-educational-mixed-v1", "raven-library-query-rewrite-v1", "raven-native-summary-v1", "raven-native-title-v1",
 })
 _MODEL_NAMES = frozenset({"bge-m3", "bge-reranker-v2-m3", "medmo", "medmo-8b", "medmo-8b-fp8", "rag-query-medmo"})
@@ -1279,7 +1281,7 @@ def verification_expectation_payload(value):
     starts, completions = [], []
     for start in _verification_list(value["starts"], 16):
         start = _verification_shape(start, ("run_id", "kind", "prompt_snapshot_complete", "prompt", "context"))
-        if start["kind"] not in ("answer", "query_rewrite", "title", "summary") or type(start["prompt_snapshot_complete"]) is not bool:
+        if start["kind"] not in ("answer", "answer_plan", "query_rewrite", "title", "summary") or type(start["prompt_snapshot_complete"]) is not bool:
             raise ValueError("invalid verification invocation")
         prompt = None
         if start["prompt"] is not None:
@@ -1294,7 +1296,7 @@ def verification_expectation_payload(value):
                        "context": _verification_context(start["context"])})
     for completed in _verification_list(value["completions"], 16):
         completed = _verification_shape(completed, ("run_id", "kind", "outcome", "raw_completion"))
-        if completed["kind"] not in ("answer", "query_rewrite", "title", "summary") \
+        if completed["kind"] not in ("answer", "answer_plan", "query_rewrite", "title", "summary") \
                 or completed["outcome"] not in ("succeeded", "failed", "cancelled", "uncertain"):
             raise ValueError("invalid verification completion")
         completions.append({"run_id": _verification_id(completed["run_id"]), "kind": completed["kind"],

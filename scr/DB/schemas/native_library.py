@@ -46,7 +46,7 @@ _PROMPT_VERSIONS = frozenset({
     "raven-native-answer-v1", "raven-native-library-answer-v1", "raven-native-library-answer-v2",
     "raven-native-library-answer-v3", "raven-native-library-answer-v4", "raven-native-library-answer-v5",
     "raven-native-library-answer-v6", "raven-native-library-answer-v7", "raven-native-library-answer-v8",
-    "raven-native-library-answer-v9",
+    "raven-native-library-answer-v9", "raven-native-library-answer-v10", "raven-native-chat-v10",
     "raven-native-image-interpretation-v3", "raven-native-image-interpretation-mixed-v3",
     "raven-native-image-observation-v1", "raven-native-image-educational-v1", "raven-native-image-educational-v2", "raven-native-image-educational-mixed-v1",
 })
@@ -58,11 +58,12 @@ _PROMPT_VERSIONS = frozenset({
 # before each excerpt) and how the citation rule is worded; every v5 rule
 # holds.  v5 and v6 stay here so rows stored before v7 keep validating.
 # v9 (2026-11-02) asks for a complete, detailed answer; every v5 rule holds.
+# v10 (2026-11-02, English, plan then answer) keeps every v5 citation rule.
 _OUTSIDE_SOURCES_PROMPT_VERSIONS = frozenset({
     "raven-native-image-interpretation-mixed-v3",
     "raven-native-image-educational-mixed-v1",
     "raven-native-library-answer-v5", "raven-native-library-answer-v6", "raven-native-library-answer-v7", "raven-native-library-answer-v8",
-    "raven-native-library-answer-v9",
+    "raven-native-library-answer-v9", "raven-native-library-answer-v10",
 })
 _OUTSIDE_SOURCES_FALLBACK_STATUSES = frozenset({"none", "reranker_fallback", "rewrite_fallback", "no_context"})
 _OUTSIDE_SOURCES_SOURCED_CITATION_STATUSES = frozenset({"missing", "unknown_stripped", "unknown_stripped_overflow"})

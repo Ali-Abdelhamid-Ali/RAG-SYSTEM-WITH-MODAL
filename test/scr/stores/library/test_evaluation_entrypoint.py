@@ -576,7 +576,7 @@ def test_structured_output_mode_cannot_change_under_old_receipt(tmp_path, monkey
     assert load_verified_evaluation_runtime_policy()['policy']['structured_answer']['enabled']
 
 
-def test_structured_policy_hash_binds_default_and_visual_only_schema_variants(monkeypatch):
+def test_structured_policy_hash_binds_only_the_image_v3_schema_variants(monkeypatch):
     import scr.integrations.raven_job_service as jobs
 
     monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED", "true")
@@ -586,10 +586,26 @@ def test_structured_policy_hash_binds_default_and_visual_only_schema_variants(mo
     structured = entrypoint._normalize_runtime_policy(policy)["structured_answer"]
 
     assert structured["enabled"] is True
-    assert jobs._structured_answer_response_format()["json_schema"]["name"] == "raven_library_answer_v1"
-    assert jobs._structured_answer_response_format(allow_visual_observation=True)["json_schema"]["name"] == "raven_library_answer_v2"
-    assert "visual_observation" not in jobs._structured_answer_response_format()["json_schema"]["schema"]["properties"]["kind"]["enum"]
-    assert "visual_observation" in jobs._structured_answer_response_format(allow_visual_observation=True)["json_schema"]["schema"]["properties"]["kind"]["enum"]
+    # Only the v3 educational image contract is structured (2026-11-02).
+    for image_only in (False, True):
+        value = jobs._structured_answer_response_format(image_only=image_only)
+        assert value["json_schema"]["name"] == "raven_library_image_educational_v3"
+        assert "visual_observation" not in value["json_schema"]["schema"]["properties"]["kind"]["enum"]
+    assert policy["query_rewrite"] == {"enabled": False}
+
+
+def test_the_runtime_policy_binds_the_active_prompt_system_contract(monkeypatch):
+    import scr.integrations.raven_job_service as jobs
+    from scr.stores.library.retrieval_context import (
+        source_grounded_prompt_contract_evidence,
+        source_grounded_v10_prompt_contract_evidence,
+    )
+
+    monkeypatch.setenv("RAVEN_LIBRARY_LOCAL_QUERY_ENABLED", "false")
+    monkeypatch.delenv("RAVEN_PROMPT_SYSTEM", raising=False)
+    assert jobs.native_library_runtime_policy_evidence()["prompt_contract"] == dict(source_grounded_prompt_contract_evidence())
+    monkeypatch.setenv("RAVEN_PROMPT_SYSTEM", "v10")
+    assert jobs.native_library_runtime_policy_evidence()["prompt_contract"] == dict(source_grounded_v10_prompt_contract_evidence())
 
 
 def test_fresh_verified_ui_cases_cannot_be_auto_dispatched_as_affected_cases():

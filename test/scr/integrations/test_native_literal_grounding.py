@@ -34,8 +34,8 @@ def test_recorded_notes_cannot_become_a_citation_for_invented_document_values(mo
 
 def test_supported_literal_answer_remains_cited_and_unmodified(monkeypatch):
     text='Revision 7 has code "ZX-42" [S1].'
-    run=_run_m53_library_answer(monkeypatch,raw=json.dumps({'kind':'answer','text':text,'citations':['S1']}),
-        structured=True,source_text='Revision 7 has code ZX-42.')
+    # Free text: the structured text-answer mode was removed (2026-11-02).
+    run=_run_m53_library_answer(monkeypatch,raw=text,source_text='Revision 7 has code ZX-42.')
     [(_,payload)]=run.persisted
     assert 'Revision 7 has code "ZX-42"'in payload['content']
     assert payload['answer_decision'].outcome=='model'

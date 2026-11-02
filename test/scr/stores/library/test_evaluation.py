@@ -25,7 +25,6 @@ from scr.stores.library.evaluation import (
     reserve_ui_evaluation_case,
     run_frozen_evaluation,
     run_frozen_retrieval_evaluation,
-    run_frozen_query_rewrite_evaluation,
     write_restricted_artifact,
 )
 from scr.DB.schemas.native_library import NativeLibrarySelection
@@ -388,86 +387,12 @@ def test_run_captures_only_error_class_and_restricted_artifact_keeps_answer_priv
     assert "القرنية تكسر الضوء" in artifact.read_text(encoding="utf-8")
 
 
-def test_query_rewrite_evaluation_uses_only_development_followups_and_keeps_a_separate_ledger(tmp_path: Path) -> None:
-    bundle = _bundle(tmp_path)
-    raw = bundle.read_bytes()
-    cases = load_frozen_cases(bundle, expected_dataset_version="ophthalmology-eval-v1.3")
-    calls: list[str] = []
+def test_the_query_rewrite_evaluation_was_removed() -> None:
+    # The model query rewrite and its evaluation were removed (owner, 2026-11-02).
+    from scr.stores.library import evaluation, evaluation_entrypoint
 
-    class Rewriter:
-        def rewrite_with_result(self, *, question, prior_messages):
-            calls.append(question)
-            assert prior_messages == (("user", "Earlier supported context."),)
-            return type("Result", (), {
-                "text": "rewritten follow-up", "finish_reason": "stop",
-                "returned_model": "medmo-8b-fp8", "upstream_http_status": 200,
-                "usage": type("Usage", (), {"input_tokens": 8, "output_tokens": 2, "total_tokens": 10})(),
-            })()
-
-    artifact = tmp_path / "restricted" / "rewrites.json"
-    report = asyncio.run(run_frozen_query_rewrite_evaluation(
-        rewriter=Rewriter(), cases=cases, dataset_path=bundle,
-        expected_dataset_version="ophthalmology-eval-v1.3", expected_dataset_sha256=sha256(raw).hexdigest(),
-        artifact_path=artifact,
-    ))
-
-    assert calls == ["question 1"]
-    assert report["artifact_version"] == "ophthalmology-query-rewrite-eval-v1"
-    assert len(report["responses"]) == 1
-    row = report["responses"][0]
-    assert (row["id"], row["status"], row["rewritten_query"]) == ("case-1", "succeeded", "rewritten follow-up")
-    assert (row["input_tokens"], row["output_tokens"], row["total_tokens"], row["finish_reason"]) == (8, 2, 10, "stop")
-    serialized = artifact.read_text(encoding="utf-8")
-    assert "native_ref" not in serialized and "logical_request_id" not in serialized
-    assert stat.S_IMODE(artifact.stat().st_mode) == 0o600
-
-
-def test_query_rewrite_resume_marks_interrupted_auxiliary_dispatch_uncertain_without_retry(tmp_path: Path) -> None:
-    """A process interruption after the durable intent never spends it again."""
-
-    bundle = _bundle(tmp_path)
-    raw = bundle.read_bytes()
-    cases = load_frozen_cases(bundle, expected_dataset_version="ophthalmology-eval-v1.3")
-    artifact = tmp_path / "restricted" / "rewrite-interrupted.json"
-
-    class InterruptedRewriter:
-        def rewrite_with_result(self, *, question, prior_messages):
-            raise KeyboardInterrupt("test-only interruption")
-
-    with pytest.raises(KeyboardInterrupt):
-        asyncio.run(run_frozen_query_rewrite_evaluation(
-            rewriter=InterruptedRewriter(), cases=cases, dataset_path=bundle,
-            expected_dataset_version="ophthalmology-eval-v1.3", expected_dataset_sha256=sha256(raw).hexdigest(),
-            artifact_path=artifact,
-        ))
-
-    calls = 0
-
-    class MustNotCall:
-        def rewrite_with_result(self, *, question, prior_messages):
-            nonlocal calls
-            calls += 1
-            raise AssertionError("an uncertain auxiliary dispatch must not be retried")
-
-    resumed = asyncio.run(run_frozen_query_rewrite_evaluation(
-        rewriter=MustNotCall(), cases=cases, dataset_path=bundle,
-        expected_dataset_version="ophthalmology-eval-v1.3", expected_dataset_sha256=sha256(raw).hexdigest(),
-        artifact_path=artifact,
-    ))
-
-    assert calls == 0
-    assert resumed["responses"] == [
-        {
-            "id": "case-1", "split": "development", "status": "uncertain_dispatch",
-            "failure_code": "query_rewrite_dispatch_interrupted",
-            "case_fixture_sha256": load_frozen_cases(bundle, expected_dataset_version="ophthalmology-eval-v1.3")[1].fixture_sha256,
-            "prompt_sha256": load_frozen_cases(bundle, expected_dataset_version="ophthalmology-eval-v1.3")[1].prompt_sha256,
-            "history_sha256": sha256(
-                json.dumps((("user", "Earlier supported context."),), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-            ).hexdigest(),
-            "evidence_status": "uncertain_requires_manual_reconciliation",
-        }
-    ]
+    assert not hasattr(evaluation, "run_frozen_query_rewrite_evaluation")
+    assert not hasattr(evaluation_entrypoint, "run_isolated_query_rewrite_evaluation")
 
 
 def test_current_frozen_public_bundle_is_loadable_with_its_declared_version() -> None:

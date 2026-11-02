@@ -205,70 +205,6 @@ def test_native_acceptance_replay_is_idempotent_but_same_job_id_cannot_change_so
 
 
 @pytest.mark.non_rag_mariadb
-def test_native_thread_title_intent_keeps_actual_first_source_and_revision(migrated_native_schema) -> None:
-    """The stable per-thread title UUID is not a synthetic history source."""
-    from scr.integrations.raven_job_contract import deterministic_generation_job_id
-
-    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
-    site = "synthetic-title.test"
-    channel = f"thread-{uuid4().hex}"
-    title_key = f"title:{channel}"
-    title_job_id = deterministic_generation_job_id("title", site, channel, title_key)
-    first_source, later_source = f"source-{uuid4().hex}", f"source-{uuid4().hex}"
-
-    with Session(migrated_native_schema) as session:
-        repository = RagChatJobRepository(session)
-        first = repository.accept_native_thread_title_intent(
-            access=access,
-            job_id=title_job_id,
-            kind="title",
-            site=site,
-            channel_id=channel,
-            question_message_id=first_source,
-            source_revision=1,
-            question="First verified question",
-        )
-        first_id = first.id
-        session.commit()
-
-    with Session(migrated_native_schema) as session:
-        replay = RagChatJobRepository(session).accept_native_thread_title_intent(
-            access=access,
-            job_id=title_job_id,
-            kind="title",
-            site=site,
-            channel_id=channel,
-            question_message_id=later_source,
-            source_revision=1,
-            question="Later verified question",
-        )
-        replay_id = replay.id
-        session.commit()
-
-    assert replay_id == first_id == title_job_id
-    with Session(migrated_native_schema) as session:
-        stored = session.get(type(replay), title_job_id)
-        assert stored is not None
-        assert (
-            stored.question_message_id,
-            stored.source_revision,
-            stored.question,
-            stored.job_key,
-        ) == (
-            first_source,
-            1,
-            "First verified question",
-            RagChatJobRepository.job_key_for(
-                kind="title",
-                site=site,
-                channel_id=channel,
-                question_message_id=first_source,
-                source_revision=1,
-            ),
-        )
-
-
-@pytest.mark.non_rag_mariadb
 def test_native_generation_and_delivery_fences_preserve_one_durable_answer(migrated_native_schema) -> None:
     """A stale worker cannot overwrite or deliver an answer after its fence changes."""
 
@@ -500,10 +436,10 @@ def test_native_stale_delivery_terminal_releases_a_newer_revision_of_the_same_so
 
 
 @pytest.mark.non_rag_mariadb
-def test_native_receipt_enqueues_one_title_and_coalesces_summary_for_the_matching_revision(
+def test_native_receipt_coalesces_summary_for_the_matching_revision_and_creates_no_title(
     migrated_native_schema,
 ) -> None:
-    """Receipt follow-ups use the delivered source revision and do not duplicate title work."""
+    """Receipt follow-ups use the delivered source revision; no title job is created (2026-11-02)."""
 
     from scr.DB.crud.memory import ChatMemoryRepository
     from scr.DB.models import RagChatJob
@@ -542,7 +478,6 @@ def test_native_receipt_enqueues_one_title_and_coalesces_summary_for_the_matchin
         repository.record_native_delivery_receipt_and_enqueue_followups(
             job_id=answer_job_id, lease_fence=delivery.lease_fence, access=access,
             actual_raven_reply_message_id=f"answer-{answer_job_id.hex}", summary_job_id=summary_job_id,
-            title_job_id=title_job_id,
         )
         coalesced = repository.accept_or_coalesce_native_summary(
             access=access, job_id=uuid4(), site=site, channel_id=channel,
@@ -554,24 +489,30 @@ def test_native_receipt_enqueues_one_title_and_coalesces_summary_for_the_matchin
     with Session(migrated_native_schema) as session:
         answer_job = session.get(RagChatJob, answer_job_id)
         summary_job = session.get(RagChatJob, summary_job_id)
-        title_job = session.get(RagChatJob, title_job_id)
-        assert answer_job is not None and summary_job is not None and title_job is not None
+        assert answer_job is not None and summary_job is not None
+        assert session.get(RagChatJob, title_job_id) is None
         assert (
             answer_job.state, answer_job.source_revision, answer_job.raven_reply_message_id,
             summary_job.kind, summary_job.state, summary_job.source_revision, summary_job.summary_coalesce_version,
-            title_job.kind, title_job.question_message_id, title_job.source_revision, title_job.question,
             (answer_job.request_id, answer_job.trace_id, answer_job.traceparent),
             (summary_job.request_id, summary_job.trace_id, summary_job.traceparent),
-            (title_job.request_id, title_job.trace_id, title_job.traceparent),
             coalesced_id,
         ) == (
             "delivered", 1, f"answer-{answer_job_id.hex}",
             "summary", "pending", 1, 1,
-            "title", question_id, 1, question,
-            (correlation["request_id"], correlation["trace_id"], correlation["traceparent"]),
             (correlation["request_id"], correlation["trace_id"], correlation["traceparent"]),
             (correlation["request_id"], correlation["trace_id"], correlation["traceparent"]),
             summary_job_id,
+        )
+
+
+def test_a_title_job_is_no_longer_accepted() -> None:
+    """Title jobs are not created any more (owner, 2026-11-02); stored rows stay valid."""
+    with pytest.raises(ValueError, match="must be summary"):
+        RagChatJobRepository(None).accept_native_generation_job(
+            access=StudentAccessContext("synthetic.student@example.invalid", "student", ()),
+            job_id=uuid4(), kind="title", site="synthetic.test", channel_id="thread-a",
+            question_message_id="title:thread-a", question=None,
         )
 
 

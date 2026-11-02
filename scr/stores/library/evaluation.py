@@ -6,7 +6,6 @@ text to logs, or infer clinical correctness from a model response.
 """
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
 from hashlib import sha256
 from contextlib import contextmanager
@@ -216,14 +215,6 @@ class OphthalmologyRetrievalEvaluationRuntime(Protocol):
     async def retrieve_case(self, case: EvaluationCase) -> RetrievalEvaluationExecution: ...
 
     async def close(self) -> None: ...
-
-
-class QueryRewriteEvaluationAdapter(Protocol):
-    """One auxiliary rewrite transport; it is not a Raven job or answer port."""
-
-    def rewrite_with_result(
-        self, *, question: str, prior_messages: Sequence[tuple[str, str]]
-    ) -> object: ...
 
 
 HISTORICAL_REGRESSION_VERSION = "ophthalmology-historical-regression-v1"
@@ -736,76 +727,6 @@ async def run_frozen_retrieval_evaluation(
     return report
 
 
-async def run_frozen_query_rewrite_evaluation(
-    *,
-    rewriter: QueryRewriteEvaluationAdapter,
-    cases: Sequence[EvaluationCase],
-    dataset_path: Path,
-    expected_dataset_version: str,
-    expected_dataset_sha256: str,
-    artifact_path: Path | None,
-) -> dict[str, Any]:
-    """Ledger the small follow-up-only rewrite comparison outside answer rows.
-
-    This intentionally has no Raven message, native reference, ModelRun, or
-    answer dispatch.  It is a restricted development artifact whose durable
-    pre-dispatch row prevents a crash from silently spending the same
-    auxiliary call twice.
-    """
-
-    raw = dataset_path.read_bytes()
-    if sha256(raw).hexdigest() != expected_dataset_sha256 or _dataset_version(raw) != expected_dataset_version:
-        raise EvaluationContractError("query rewrite evaluation bundle is not frozen")
-    frozen = load_frozen_cases(dataset_path, expected_dataset_version=expected_dataset_version)
-    if tuple(cases) != frozen:
-        raise EvaluationContractError("query rewrite evaluation cases must exactly match the frozen bundle")
-    selected = tuple(case for case in frozen if case.split == "development" and case.conversation_context)
-    if not selected:
-        raise EvaluationContractError("query rewrite evaluation has no development follow-up cases")
-    base: dict[str, Any] = {
-        "artifact_version": "ophthalmology-query-rewrite-eval-v1",
-        "mode": "query_rewrite_only",
-        "dataset_version": expected_dataset_version,
-        "dataset_sha256": expected_dataset_sha256,
-        "split": "development_follow_up_only",
-        "responses": [],
-        "limitations": [
-            "This restricted artifact records a bounded auxiliary rewrite only; it contains no generated answer or clinical judgement.",
-            "Rows have no Raven message, job, reply, or model-run identity and must not be treated as production answer telemetry.",
-        ],
-    }
-    with _artifact_lock(artifact_path):
-        report, prior = _load_query_rewrite_ledger(artifact_path=artifact_path, base=base, cases=selected)
-        rows: list[dict[str, Any]] = []
-        for case in selected:
-            previous = prior.get(case.case_id)
-            if previous is not None and previous.get("status") in {"succeeded", "failed", "uncertain_dispatch"}:
-                rows.append(previous)
-                continue
-            _replace_ledger_row(report, _query_rewrite_dispatch_started_row(case))
-            _persist_ledger(artifact_path, report)
-            started = perf_counter()
-            try:
-                result = await asyncio.to_thread(
-                    rewriter.rewrite_with_result,
-                    question=case.prompt,
-                    prior_messages=case.conversation_context,
-                )
-                row = _query_rewrite_succeeded_row(
-                    case, result=result, wall_latency_ms=max(0, int((perf_counter() - started) * 1000)),
-                )
-            except Exception as error:
-                row = _query_rewrite_failed_row(
-                    case, type(error).__name__, wall_latency_ms=max(0, int((perf_counter() - started) * 1000)),
-                )
-            _replace_ledger_row(report, row)
-            _persist_ledger(artifact_path, report)
-            rows.append(row)
-        report["responses"] = rows
-        _persist_ledger(artifact_path, report)
-        return report
-
-
 def write_restricted_artifact(path: Path, report: dict[str, Any]) -> None:
     """Write public-evaluation answer text only to an owner-restricted local file."""
 
@@ -1203,81 +1124,6 @@ def evaluation_selection_binding_digest(selection: NativeLibrarySelection) -> st
     ).digest
 
 
-def _query_rewrite_dispatch_started_row(case: EvaluationCase) -> dict[str, Any]:
-    return {
-        "id": case.case_id,
-        "split": case.split,
-        "status": "dispatch_started",
-        "case_fixture_sha256": case.fixture_sha256,
-        "prompt_sha256": case.prompt_sha256,
-        "history_sha256": sha256(
-            json.dumps(case.conversation_context, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        ).hexdigest(),
-        "evidence_status": "pending_auxiliary_dispatch",
-    }
-
-
-def _query_rewrite_succeeded_row(
-    case: EvaluationCase, *, result: object, wall_latency_ms: int
-) -> dict[str, Any]:
-    text = getattr(result, "text", None)
-    finish_reason = getattr(result, "finish_reason", None)
-    usage = getattr(result, "usage", None)
-    returned_model = getattr(result, "returned_model", None)
-    upstream_http_status = getattr(result, "upstream_http_status", None)
-    if (
-        not isinstance(text, str)
-        or not text.strip()
-        or not isinstance(finish_reason, str)
-        or finish_reason != "stop"
-        or (returned_model is not None and (not isinstance(returned_model, str) or len(returned_model) > 128))
-        or not isinstance(upstream_http_status, int)
-        or not 200 <= upstream_http_status <= 299
-    ):
-        return _query_rewrite_failed_row(case, "invalid_query_rewrite_result", wall_latency_ms=wall_latency_ms)
-    counters: dict[str, int | None] = {}
-    for source, target in (
-        ("input_tokens", "input_tokens"),
-        ("output_tokens", "output_tokens"),
-        ("total_tokens", "total_tokens"),
-    ):
-        value = getattr(usage, source, None)
-        counters[target] = value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
-    return {
-        **_query_rewrite_dispatch_started_row(case),
-        "status": "succeeded",
-        "evidence_status": "auxiliary_rewrite_observed",
-        # The rewritten query is restricted local evaluation evidence. It is
-        # never logged, injected into a Raven job, or mixed into answer rows.
-        "rewritten_query": text.strip(),
-        "rewritten_query_sha256": sha256(text.strip().encode("utf-8")).hexdigest(),
-        "returned_model": returned_model,
-        "finish_reason": finish_reason,
-        "upstream_http_status": upstream_http_status,
-        "wall_latency_ms": wall_latency_ms,
-        **counters,
-    }
-
-
-def _query_rewrite_failed_row(case: EvaluationCase, code: str, *, wall_latency_ms: int) -> dict[str, Any]:
-    return {
-        **_query_rewrite_dispatch_started_row(case),
-        "status": "failed",
-        "failure_code": code[:64],
-        "evidence_status": "auxiliary_rewrite_failed",
-        "wall_latency_ms": wall_latency_ms,
-    }
-
-
-def _query_rewrite_uncertain_row(case: EvaluationCase) -> dict[str, Any]:
-    return {
-        **_query_rewrite_dispatch_started_row(case),
-        "status": "uncertain_dispatch",
-        "failure_code": "query_rewrite_dispatch_interrupted",
-        "evidence_status": "uncertain_requires_manual_reconciliation",
-    }
-
-
 def _uncertain_dispatch_row(case: EvaluationCase) -> dict[str, Any]:
     return {
         "id": case.case_id, "split": case.split, "status": "uncertain_dispatch",
@@ -1364,44 +1210,6 @@ def _load_ledger(
             raise EvaluationContractError("evaluation resume artifact response does not match the frozen case")
         parsed[row["id"]] = row
     return artifact, parsed
-
-
-def _load_query_rewrite_ledger(
-    *, artifact_path: Path | None, base: dict[str, Any], cases: Sequence[EvaluationCase]
-) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
-    if artifact_path is None or not artifact_path.exists():
-        return {**base, "responses": []}, {}
-    try:
-        artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
-    except (UnicodeDecodeError, OSError, json.JSONDecodeError) as error:
-        raise EvaluationContractError("query rewrite resume artifact is invalid") from error
-    if (
-        not isinstance(artifact, dict)
-        or any(artifact.get(key) != base[key] for key in ("artifact_version", "dataset_version", "dataset_sha256", "split"))
-        or not isinstance(artifact.get("responses"), list)
-    ):
-        raise EvaluationContractError("query rewrite resume artifact is not bound to this frozen bundle")
-    expected = {case.case_id: case for case in cases}
-    rows: dict[str, dict[str, Any]] = {}
-    for row in artifact["responses"]:
-        case_id = row.get("id") if isinstance(row, dict) else None
-        case = expected.get(case_id)
-        if (
-            case is None
-            or case_id in rows
-            or row.get("case_fixture_sha256") != case.fixture_sha256
-            or row.get("prompt_sha256") != case.prompt_sha256
-            or row.get("status") not in {"succeeded", "failed", "dispatch_started", "uncertain_dispatch"}
-        ):
-            raise EvaluationContractError("query rewrite resume artifact response does not match the frozen case")
-        rows[case_id] = row
-    for case_id, row in tuple(rows.items()):
-        if row["status"] == "dispatch_started":
-            uncertain = _query_rewrite_uncertain_row(expected[case_id])
-            _replace_ledger_row(artifact, uncertain)
-            rows[case_id] = uncertain
-    artifact["limitations"] = base["limitations"]
-    return artifact, rows
 
 
 def _dataset_version(raw: bytes) -> str:

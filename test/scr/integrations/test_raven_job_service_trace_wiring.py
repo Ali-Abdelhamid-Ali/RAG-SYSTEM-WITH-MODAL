@@ -348,7 +348,6 @@ from scr.trace_export import BoundedJobTraceSink, JobTraceRecord, ModelRunFact  
         ("fail_generation_terminal", None, True),
         ("fail_pre_dispatch", None, True),
         ("fail_delivery_terminal", None, True),
-        ("complete_native_title_if_fenced", False, True),
         ("complete_native_summary_if_fenced", True, True),
         ("reschedule_pre_dispatch", PreDispatchRescheduleResult.EXHAUSTED, True),
         ("reschedule_pre_dispatch", PreDispatchRescheduleResult.REQUEUED, False),
@@ -466,11 +465,10 @@ def _fact(kind: str, outcome: str, *, failure_kind: str | None = None, http_stat
     [
         ("answer", "failed", "answer", "failed"),
         ("answer", "uncertain", "answer", "uncertain"),
-        ("title", "delivered", "title", "succeeded"),
         ("summary", "delivered", "summary", "succeeded"),
     ],
 )
-def test_title_summary_and_failed_runs_reach_the_exported_trace(job_kind, job_state, run_kind, run_outcome) -> None:
+def test_summary_and_failed_runs_reach_the_exported_trace(job_kind, job_state, run_kind, run_outcome) -> None:
     """In process, end to end: fact -> sink -> loader record -> built trace."""
 
     from scr.trace_export import build_job_trace

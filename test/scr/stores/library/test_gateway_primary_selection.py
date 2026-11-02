@@ -8,7 +8,6 @@ from scr.shared.service_auth import ServiceAuthSettings, ServiceKey, ServicePurp
 from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import ModalBGEEmbeddingProvider
 from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import ModalBGEHybridEmbeddingProvider
 from scr.stores.rerankers.providers.modal_bge_reranker import ModalBGEReranker
-from scr.stores.library.query_rewriter import ModalMedMoQueryRewriter
 
 
 def _dual_auth() -> ServiceAuthSettings:
@@ -46,12 +45,6 @@ def test_signed_retrieval_clients_choose_configured_primary_with_dual_gateway_ke
             body, headers = provider._gateway_request({"model": "test", "input": ["configured"]})
             assert body
             assert _signature_key_id(headers) == "gateway-primary"
-        rewriter = ModalMedMoQueryRewriter(
-            http_client=client, service_auth_settings=auth, gateway_url="http://gateway.internal:8000",
-            site="raven.localhost", model="medmo-8b-fp8", request_timeout_seconds=12,
-        )
-        rewriter.validate_configuration()
-        assert _signature_key_id(rewriter._signed_headers(b"{}")) == "gateway-primary"
     finally:
         client.close()
     assert sent == []

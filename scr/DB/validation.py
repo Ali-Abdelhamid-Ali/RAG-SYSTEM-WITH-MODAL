@@ -54,7 +54,7 @@ MAX_FEEDBACK_REASON_CODE_LENGTH = 64
 # repository policy bound for a student-authored replacement answer.  It is a
 # byte bound because the storage limit it protects is a byte limit.
 MAX_FEEDBACK_SUGGESTED_ANSWER_BYTES = 12_000
-VALID_MODEL_RUN_KINDS = frozenset({"answer", "title", "summary", "query_rewrite"})
+VALID_MODEL_RUN_KINDS = frozenset({"answer", "answer_plan", "title", "summary", "query_rewrite"})
 VALID_MODEL_RUN_OUTCOMES = frozenset({"started", "succeeded", "failed", "cancelled", "uncertain"})
 VALID_MODEL_RUN_USAGE_SOURCES = frozenset({"upstream_reported", "gateway_reported", "unavailable"})
 VALID_CHAT_EVENT_TYPES = frozenset(get_args(ChatEventType))

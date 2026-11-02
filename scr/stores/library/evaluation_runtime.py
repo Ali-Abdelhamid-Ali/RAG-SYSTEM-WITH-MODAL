@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from scr.DB.models.rag_library import RagLibraryResource, RagLibraryVersion
 from scr.DB.schemas.native_library import NativeLibrarySelection
+from scr.shared.prompts import image as image_prompts
 from scr.integrations.raven_chat_service import MedMoHttpChatClient, ModelAnswer
 from scr.stores.access import ChatMessage
 from scr.prompt_budget import (
@@ -42,10 +43,11 @@ from .pipeline import deterministic_point_id
 from .retrieval_context import (
     LibrarySource, NativeLibraryContextAssembler, RetrievalDecision,
     SEARCH_PROFILE_RECALL, SOURCE_GROUNDED_PROMPT_VERSION,
-    build_source_grounded_prompt, ConservativeUtf8TokenCounter,
+    build_source_grounded_prompt, ConservativeUtf8TokenCounter, with_question_plan,
 )
 from .literal_grounding import validate_cited_literals
 from .answer_contract import AnswerContractError, parse_structured_answer, educational_image_material_section
+from scr.shared.prompts.settings import PromptSystemSettings
 
 
 #: The sweep width every isolated evaluation query asks for.  Offline
@@ -389,12 +391,13 @@ class IsolatedNativeLibraryEvaluationRuntime:
             _structured_answer_profile_enabled, _structured_answer_response_format,
             _structured_answer_instruction, _native_library_additional_instruction,
             _NATIVE_IMAGE_EDUCATIONAL_INSTRUCTION, _validate_native_image_prompt_budget,
-            NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION,
+            NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION, run_question_plan,
         )
-        structured_enabled = _structured_answer_profile_enabled()
-        additional_instruction = _native_library_additional_instruction(
-            structured=structured_enabled, has_image=case.media_asset_id is not None,
-        ) if structured_enabled else None
+        # Only an image case answers in JSON (the v3 educational contract);
+        # the structured text-answer mode was removed on 2026-11-02.
+        has_image = case.media_asset_id is not None
+        structured_enabled = has_image and _structured_answer_profile_enabled()
+        additional_instruction = _native_library_additional_instruction(has_image=True) if structured_enabled else None
         selection = self._selection_resolver.selection_for_case(case)
         if not isinstance(selection, NativeLibrarySelection):
             raise EvaluationContractError("evaluation selection is invalid")
@@ -442,19 +445,34 @@ class IsolatedNativeLibraryEvaluationRuntime:
                 ChatMessage(
                     role="system",
                     content=_NATIVE_IMAGE_EDUCATIONAL_INSTRUCTION + (
-                        "\n\n" + _structured_answer_instruction(has_image=True, image_only=True, educational_image_v3=True) if structured_enabled else ""
+                        "\n\n" + _structured_answer_instruction(image_only=True) if structured_enabled else ""
                     ),
                 ),
                 ChatMessage(role="user", content=case.prompt, image=selected_image),
             ]
             generation_prompt_version = NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION
         else:
-            messages = [ChatMessage(role=role, content=content) for role, content in prepared.prompt.messages]
-            generation_prompt_version = self._prompt_version
+            answer_prompt = prepared.prompt
+            if selected_image is None and answer_prompt.plan_messages is not None:
+                # v10: the same call 1 (question plan) as production; without
+                # a valid plan the v10 prompt goes on unchanged.
+                settings = getattr(self._assembler, "prompt_settings", None) or PromptSystemSettings(system="v10")
+                planned = await run_question_plan(
+                    self._chat,
+                    messages=[ChatMessage(role=role, content=content) for role, content in answer_prompt.plan_messages],
+                    sent_labels=tuple(source.label for source in answer_prompt.sources),
+                    max_tokens=settings.plan_max_tokens, timeout_seconds=settings.plan_timeout_seconds,
+                )
+                if planned.plan is not None:
+                    answer_prompt = with_question_plan(answer_prompt, planned.plan)
+            messages = [ChatMessage(role=role, content=content) for role, content in answer_prompt.messages]
+            generation_prompt_version = (
+                answer_prompt.prompt_version if answer_prompt.plan_messages is not None else self._prompt_version
+            )
         if selected_image is not None and not structured_enabled:
             raise EvaluationContractError("educational image structured-output capability is unavailable")
         if selected_image is not None and prepared.prompt is not None:
-            generation_prompt_version = "raven-native-image-interpretation-mixed-v3"
+            generation_prompt_version = image_prompts.SOURCE_VERSION
             if not messages or messages[-1].role != "user":
                 raise EvaluationContractError("evaluation image prompt boundary is invalid")
             last = messages[-1]
@@ -469,9 +487,7 @@ class IsolatedNativeLibraryEvaluationRuntime:
         answer_limit = self._chat._settings.max_new_tokens
         if structured_enabled:
             generation_arguments["response_format"] = _structured_answer_response_format(
-                allow_visual_observation=False,
-                image_only=(selected_image is not None and prepared.prompt is None),
-                educational_image_v3=selected_image is not None)
+                image_only=(selected_image is not None and prepared.prompt is None))
         if selected_image is not None:
             _validate_native_image_prompt_budget(messages, serving_context_tokens=context_limit,
                 answer_tokens=answer_limit, token_counter=counter)
@@ -495,9 +511,7 @@ class IsolatedNativeLibraryEvaluationRuntime:
             try:
                 parsed = parse_structured_answer(answer.text,
                     sent_source_labels=tuple(source.label for source in (() if prepared.prompt is None else prepared.prompt.sources)),
-                    allow_visual_observation=False,
-                    image_only=(selected_image is not None and prepared.prompt is None),
-                    educational_image_v3=selected_image is not None)
+                    image_only=(selected_image is not None and prepared.prompt is None))
                 if selected_image is not None:
                     material = educational_image_material_section(parsed,
                         language="ar" if re.search(r"[\u0600-\u06ff]", case.prompt) else "en",
@@ -659,6 +673,7 @@ class IsolatedNativeLibraryEvaluationRuntime:
                 token_counter=getattr(self._assembler, "prompt_token_counter", CONSERVATIVE_TOKEN_COUNTER),
                 # Same instructions as production ``prepare`` for an image case.
                 has_image=bool(selection.images),
+                prompt_system=getattr(getattr(self._assembler, "prompt_settings", None), "system", "v9"),
             )
         except Exception as error:
             raise EvaluationContractError("evaluation retrieval control does not fit the bounded prompt") from error

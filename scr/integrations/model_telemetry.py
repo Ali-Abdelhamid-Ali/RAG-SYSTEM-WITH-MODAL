@@ -39,9 +39,11 @@ from scr.trace_export import ModelRunFact, ModelStartFact, NullJobTraceSink
 from scr.trace_redaction import PromptContextCapture, prompt_context_expectation, text_expectation
 
 
-# Query rewriting is an optional, separately ledgered model call.  It is not
-# an answer and therefore can never be bound to a Raven reply.
-InvocationKind = Literal["answer", "title", "summary", "query_rewrite"]
+# ``answer_plan`` (2026-11-02) is v10 call 1, the question plan: a separate
+# run that is not an answer and is never bound to a Raven reply.
+# ``query_rewrite`` and ``title`` stay valid for older runs; nothing creates
+# them any more.
+InvocationKind = Literal["answer", "answer_plan", "title", "summary", "query_rewrite"]
 InvocationOutcome = Literal["succeeded", "failed", "cancelled", "uncertain"]
 
 

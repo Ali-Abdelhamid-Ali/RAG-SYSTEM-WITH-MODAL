@@ -23,7 +23,6 @@ from sqlalchemy import text
 
 from scr.shared.service_auth import ServicePurpose
 
-from scr.integrations.raven_job_contract import FAILURE_NOTICE_GENERAL
 from scr.DB.schemas.native_library import OUTSIDE_SOURCES_DECLARATIONS, outside_sources_declared
 from . import _fakes
 from . import _harness as h
@@ -35,7 +34,7 @@ STRUCTURED = {
 }
 
 
-def _library(start_api, *, structured: bool = True) -> j.JourneyContext:
+def _library(start_api, *, structured: bool = False) -> j.JourneyContext:
     api = start_api("native+library", workers=True, env=STRUCTURED if structured else None)
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
     j.bootstrap(ctx)
@@ -63,7 +62,9 @@ def _ask(ctx: j.JourneyContext, question: str, *, chapter_refs=None, private=Tru
 
 
 def _answer_requests(ctx: j.JourneyContext) -> list[dict]:
-    return [request for request in ctx.gateway.chat_requests if request.get("response_format")]
+    # A text answer is free text since 2026-11-02 (no response_format): the
+    # answer calls are the ones whose prompt ends with the current question.
+    return [request for request in ctx.gateway.chat_requests if _is_answer_prompt(request)]
 
 
 def _is_answer_prompt(request: dict) -> bool:
@@ -99,24 +100,24 @@ def test_a_grounded_answer_cites_only_retrieved_authorized_sources(db, start_api
     assert {item["title"] for item in citations["citations"]} <= {"My cardiology notes", "Heart failure guideline"}
 
 
-def test_a_model_citing_a_source_it_was_never_sent_is_refused_not_delivered(db, start_api):
-    ctx = _library(start_api)
+def test_a_model_citing_a_source_it_was_never_sent_shows_no_citation(db, start_api):
+    """Free text (2026-11-02): an unsent ``[S99]`` is stripped and the answer is declared."""
+    ctx = _library(start_api, structured=False)
     before = len(_answer_requests(ctx))
-    ctx.gateway.script.mode = "cite_unsent"
+    ctx.gateway.script.mode = "fixed"
+    ctx.gateway.script.fixed_text = "Fabricated claim [S99]."
+    ctx.gateway.script.cite = "none"
     try:
         message_id, outcome = _ask(ctx, "Which drug class reduces mortality?")
     finally:
         ctx.gateway.script.mode = "echo"
-    assert outcome["status"]["status"] == "failed", outcome
-    # The refused answer is never delivered.  Since 2026-10-11 the thread gets
-    # the closed Arabic failure notice instead, through the same callback.
+        ctx.gateway.script.fixed_text = None
+        ctx.gateway.script.cite = "first"
+    assert outcome["status"]["status"] == "delivered", outcome
+    assert outcome["status"]["terminal"]["outcome"] == "outside_sources"
     delivered = [d["reply"] for d in ctx.bridge.deliveries if d["question_message_id"] == message_id]
-    assert delivered == [FAILURE_NOTICE_GENERAL], "a fabricated citation was delivered"
-    assert "S99" not in delivered[0]
-    assert len(_answer_requests(ctx)) == before + 1, "a contract failure must not schedule another paid call"
-    citations = j.jobs(ctx, "/v1/raven/jobs/citations", j.status_body(h.STUDENT_A, j.CHANNEL_A, message_id),
-                       owner=h.STUDENT_A, channel=j.CHANNEL_A)
-    assert citations.status_code == 404
+    assert len(delivered) == 1 and "S99" not in delivered[0] and _declared(delivered[0])
+    assert len(_answer_requests(ctx)) == before + 1, "a stripped citation must not schedule another paid call"
 
 
 @pytest.mark.parametrize("structured", [False, True], ids=["free-text", "structured"])

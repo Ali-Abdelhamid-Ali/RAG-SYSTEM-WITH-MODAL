@@ -1196,87 +1196,6 @@ def test_native_summary_accepts_confirmed_assistant_reply_with_its_own_revision(
     assert repo_calls[-1] == "mark_ambiguous_failure"
 
 
-def test_native_title_does_not_write_after_its_question_is_edited_during_generation(monkeypatch) -> None:
-    """Derived title state cannot race an edit that happened during its call."""
-
-    import asyncio
-    from datetime import UTC, datetime, timedelta
-    from types import SimpleNamespace
-    from uuid import uuid4
-
-    import scr.integrations.raven_chat_service as service
-    import scr.integrations.raven_job_service as jobs
-    from scr.integrations.raven_native_source import VerifiedRavenSource
-
-    now = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
-
-    def user(content: str, revision: int) -> VerifiedRavenSource:
-        return VerifiedRavenSource(
-            owner_user_id="student-a", assigned_bot_id="bot-a", site="raven.localhost",
-            conversation_channel_id="channel-a", message_channel_id="channel-a", source_title=None,
-            channel_created_at=now, channel_last_activity_at=now, last_activity_is_creation_fallback=False,
-            message_id="question-1", content=content, message_created_at=now + timedelta(seconds=revision),
-            role="user", source_key="a" * 64, source_revision=revision,
-        )
-
-    initial = user("Explain renal physiology.", 1)
-    edited = user("Explain renal physiology with diagrams.", 2)
-    current = [initial]
-
-    class History:
-        def resolve_verified_message(self, **_kwargs):
-            return current[0]
-
-    class Lease:
-        async def assert_held(self):
-            return None
-
-        async def release(self):
-            return None
-
-    class Leases:
-        async def acquire(self, **_kwargs):
-            return Lease()
-
-    async def complete_title(_llm, **_kwargs):
-        current[0] = edited
-        return "Renal Physiology"
-
-    monkeypatch.setattr(service, "_complete_metadata_with_telemetry", complete_title)
-    handler = jobs.NativeRavenJobGenerationHandler(
-        session_factory=lambda: None,
-        chat_service=SimpleNamespace(
-            _leases=Leases(), _llm=object(),
-            _settings=SimpleNamespace(request_timeout_seconds=60, medmo_model="medmo-test"),
-        ),
-        history_provider=History(),
-        native_store_factory=lambda: SimpleNamespace(),
-    )
-    repo_calls: list[str] = []
-    writes: list[str | None] = []
-
-    async def repo_call(method: str, **_kwargs):
-        repo_calls.append(method)
-
-    async def native_call(method: str, **kwargs):
-        if method == "complete_native_title_if_fenced":
-            writes.append(kwargs["title"])
-            return None
-        raise AssertionError(method)
-
-    handler._repo_call = repo_call
-    handler._native_call = native_call
-    job = SimpleNamespace(
-        id=uuid4(), chat_id=None, kind="title", question=initial.content,
-        question_digest=initial.question_digest, question_message_id=initial.message_id,
-        owner_user_id=initial.owner_user_id, site=initial.site, channel_id=initial.conversation_channel_id,
-        source_revision=1, lease_fence=1,
-    )
-    asyncio.run(handler._generate_auxiliary(job))
-    assert writes == []
-    assert repo_calls == ["mark_generation_started", "mark_ambiguous_failure"]
-
-
 def test_the_dispatcher_runs_no_model_run_repair_loop() -> None:
     """M8.2: ``model_runs`` is gone, and with it the receipt-time bind and its repair loop."""
 
@@ -2162,7 +2081,8 @@ def _run_m53_library_answer(
     )
 
 
-@pytest.mark.parametrize("structured", (False, True))
+# The structured text-answer mode was removed (2026-11-02): free text only.
+@pytest.mark.parametrize("structured", (False,))
 @pytest.mark.parametrize("question,language", (("What is the retina?", "en"), ("ما وظيفة الشبكية؟", "ar")))
 def test_library_answer_with_no_displayed_citation_is_outside_sources_with_the_declaration(
     monkeypatch, structured, question, language,
@@ -2225,20 +2145,6 @@ def test_unknown_only_citations_are_stripped_then_declared_outside_sources(monke
     )
 
 
-def test_structured_declared_but_unmarked_citations_are_outside_sources(monkeypatch) -> None:
-    """M5.8's declared-without-any-marker answer displays nothing, so it is declared."""
-    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
-
-    run = _run_m53_library_answer(
-        monkeypatch, raw='{"kind":"answer","text":"Light without markers.","citations":["S1"]}', structured=True,
-    )
-
-    [(_method, payload)] = run.persisted
-    assert payload["content"] == _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\nLight without markers.")
-    assert payload["answer_decision"].outcome == "outside_sources"
-    assert run.recorded[0]["cited_labels"] == ()
-
-
 def test_a_model_written_declaration_is_not_repeated(monkeypatch) -> None:
     from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
 
@@ -2250,7 +2156,8 @@ def test_a_model_written_declaration_is_not_repeated(monkeypatch) -> None:
     assert payload["answer_decision"].outcome == "outside_sources"
 
 
-@pytest.mark.parametrize("structured", (False, True))
+# The structured text-answer mode was removed (2026-11-02): free text only.
+@pytest.mark.parametrize("structured", (False,))
 def test_native_library_no_context_answers_once_from_general_knowledge_under_the_declaration(
     monkeypatch, structured,
 ) -> None:
@@ -2392,7 +2299,8 @@ def test_native_answer_decision_for_outside_sources() -> None:
 
 
 @pytest.mark.parametrize("mode", ("image", "sourced_image"))
-@pytest.mark.parametrize("structured", (False, True))
+# The structured text-answer mode was removed (2026-11-02): free text only.
+@pytest.mark.parametrize("structured", (False,))
 def test_educational_image_requires_structured_and_persists_honest_evidence(monkeypatch, mode, structured):
     from scr.DB.schemas.native_library import IMAGE_EDUCATIONAL_DECLARATIONS
     text = "The red circular region may be a marker; the visible red boundary is the basis, but diagnosis is uncertain."
@@ -2422,7 +2330,7 @@ def test_educational_image_requires_structured_and_persists_honest_evidence(monk
 
 def test_educational_image_contract_keeps_diagnosis_and_source_basis_separate():
     import scr.integrations.raven_job_service as jobs
-    instruction = jobs._native_library_additional_instruction(structured=True, has_image=True)
+    instruction = jobs._native_library_additional_instruction(has_image=True)
     assert "possible diagnosis" in instruction and "uncertainty" in instruction
     assert "material section alone" in instruction
     # Actual rendered/tokenized budget checks replace the old byte-length assumption.
@@ -2476,25 +2384,6 @@ def test_a_copied_declaration_behind_invisible_characters_is_declared_once(monke
     assert payload["content"].count("Sources: None") + payload["content"].count("المصادر: لا توجد") == 1
 
 
-def test_a_structured_general_prompt_without_its_system_policy_fails_before_dispatch(monkeypatch) -> None:
-    """The structured contract needs the general prompt's system message; without it, no model call."""
-    run = _run_m53_library_answer(monkeypatch, raw=None, mode="general_no_system", structured=True)
-
-    assert run.persisted == [] and run.generated == []
-    assert [method for method, _ in run.calls] == ["fail_pre_dispatch"]
-    assert run.calls[0][1]["failure_kind"] == "library_context_unavailable"
-
-
-def test_the_visual_observation_contract_carries_no_general_knowledge_rule() -> None:
-    """Only the textual library contract may tell the model to answer from general knowledge."""
-    import scr.integrations.raven_job_service as jobs
-
-    textual = jobs._structured_answer_instruction()
-    visual = jobs._structured_answer_instruction(allow_visual_observation=True)
-    assert "general-knowledge answer" in textual
-    assert "general-knowledge" not in visual and "general knowledge" not in visual
-
-
 def test_a_general_answer_that_is_only_markers_fails_closed(monkeypatch) -> None:
     """No source was sent; once its markers are removed nothing is left, so nothing is stored."""
     run = _run_m53_library_answer(monkeypatch, raw="[S1] [S2]", mode="general")
@@ -2527,7 +2416,8 @@ def test_a_model_copied_declaration_in_any_language_is_replaced_by_one_in_the_qu
     assert finished[0]["text"] == payload["content"]
 
 
-@pytest.mark.parametrize("structured", (False, True))
+# The structured text-answer mode was removed (2026-11-02): free text only.
+@pytest.mark.parametrize("structured", (False,))
 def test_a_model_copied_declaration_before_a_cited_answer_is_removed(monkeypatch, structured) -> None:
     """A cited answer is ``model``; a copied declaration would contradict it, so it is removed."""
     import json
@@ -2561,28 +2451,6 @@ def test_a_reply_that_is_only_a_copied_declaration_is_an_empty_answer(monkeypatc
     assert [method for method, _ in run.calls] == ["mark_generation_started", "fail_generation_terminal"]
     assert run.calls[1][1]["failure_kind"] == "invalid_model_answer"
     assert ("failed", {"state": "failed"}) in run.previews
-
-
-def test_a_structured_clarification_with_sources_and_no_citation_is_declared_today(monkeypatch) -> None:
-    """Known limit, pinned so M9.1 measures it (open decision, see the M5.3 spec §5).
-
-    The rule is "zero displayed citations", whatever the structured ``kind``:
-    a model clarification sent with sources and citing none is stored as
-    ``outside_sources`` and opens with the general-knowledge declaration.
-    Exempting it changes the definition of decision ق-ت, so it is the user's
-    call; when it is made, this test is the one to change.
-    """
-    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
-
-    question = "Which chapter do you want to study?"
-    run = _run_m53_library_answer(
-        monkeypatch, raw='{"kind":"clarification","text":"' + question + '","citations":[]}', structured=True,
-    )
-
-    [(_method, payload)] = run.persisted
-    assert payload["content"] == _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + question)
-    decision = payload["answer_decision"]
-    assert (decision.outcome, decision.citation_status, decision.source_count) == ("outside_sources", "missing", 1)
 
 
 def test_outside_sources_cannot_carry_a_visual_observation() -> None:
@@ -3084,97 +2952,6 @@ def test_native_library_prompt_persists_only_valid_final_citations_and_records_s
     assert recorded[0]["cited_labels"] == ("S1",)
 
 
-def test_structured_answer_records_exactly_its_declared_citations_as_cited(monkeypatch) -> None:
-    """Two sources sent, the structured answer cites ``S2``: only ``S2`` is cited."""
-    import asyncio
-    from datetime import UTC, datetime
-    from types import SimpleNamespace
-    from uuid import uuid4
-
-    import scr.integrations.raven_job_service as jobs
-    from scr.integrations.raven_chat_service import ModelAnswer
-    from scr.integrations.raven_native_source import VerifiedRavenSource
-    from scr.stores.library.retrieval_context import (
-        LibrarySelection, LibrarySource, PreparedNativeLibraryContext, RetrievalDecision, SourceGroundedPrompt,
-    )
-    from scr.DB.schemas.native_library import NativeLibrarySelection
-
-    monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED", "true")
-    monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_OUTPUT_TRANSPORT_VERIFIED", "true")
-    now = datetime(2026, 10, 1, tzinfo=UTC)
-    source = VerifiedRavenSource(
-        owner_user_id="student-a", assigned_bot_id="bot-a", site="raven.localhost",
-        conversation_channel_id="thread-a", message_channel_id="thread-a", source_title=None,
-        channel_created_at=now, channel_last_activity_at=now, last_activity_is_creation_fallback=False,
-        message_id="structured-cited", content="What is the retina?", message_created_at=now,
-        role="user", source_key="e" * 64, source_revision=1,
-    )
-    library_sources = tuple(
-        LibrarySource(
-            label=f"S{rank}", resource_id=uuid4(), version_id=uuid4(), course_ref="course/" + "a" * 64,
-            chapter_ref=None, scope="public", owner_user_id=None, point_id=uuid4(),
-            collection_name="university_materials", chunk_index=rank, page=rank, score=0.9,
-            text=f"Retina fact {rank}.",
-        )
-        for rank in (1, 2)
-    )
-    prompt = SourceGroundedPrompt(
-        messages=(("system", "source policy"), ("user", source.content)), sources=library_sources,
-        max_answer_tokens=512, language="en",
-    )
-    class Context:
-        def prepare(self, **_kwargs):
-            return PreparedNativeLibraryContext(
-                RetrievalDecision(LibrarySelection(library_sources[0].course_ref), library_sources, "not_configured", False),
-                prompt, None, "retina",
-            )
-    class History:
-        def history_through_source(self, **_kwargs): return (source,)
-    class Lease:
-        async def assert_held(self): return None
-        async def release(self): return None
-    class Leases:
-        async def acquire(self, **_kwargs): return Lease()
-
-    async def fake_generate(_llm, **kwargs):
-        return ModelAnswer(text='{"kind":"answer","text":"The retina detects light [S2]","citations":["S2"]}')
-    monkeypatch.setattr(jobs, "_generate_with_telemetry", fake_generate)
-    handler = jobs.NativeRavenJobGenerationHandler(
-        session_factory=lambda: None,
-        chat_service=SimpleNamespace(
-            _leases=Leases(), _memory=SQLChatMemoryOrchestrator(token_budget=6_000), _llm=object(),
-            _settings=SimpleNamespace(history_limit=20, request_timeout_seconds=60, medmo_model="medmo-test"),
-        ),
-        history_provider=History(), native_store_factory=lambda: SimpleNamespace(), library_context_assembler=Context(),
-    )
-    handler._load_native_memory = lambda **_kwargs: SimpleNamespace(summary=None, summary_watermark_message_id=None, facts=())
-    persisted=[]; recorded=[]
-    async def repo_call(method, **kwargs):
-        assert method == "mark_generation_started"
-    async def native_call(method, **kwargs):
-        if method == "reconcile_native_persisted_answer": return False
-        if method == "persist_native_answer_if_fenced": persisted.append(kwargs); return None
-        raise AssertionError(method)
-    async def record(**kwargs): recorded.append(kwargs)
-    handler._repo_call = repo_call
-    handler._native_call = native_call
-    handler._record_native_library_retrieval = record
-    selection = NativeLibrarySelection.from_values(course_ref=library_sources[0].course_ref)
-    job = SimpleNamespace(
-        id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest,
-        question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site,
-        channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1,
-        rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest,
-        rag_library_selection_version=1,
-    )
-
-    asyncio.run(handler._generate_answer(job))
-
-    assert _split_cited_sources(persisted[0]["content"]) == _expected_human_split(("The retina detects light [S2]", ("S2",)))
-    assert recorded[0]["sources"] == library_sources
-    assert recorded[0]["cited_labels"] == ("S2",)
-
-
 def _run_two_source_answer(monkeypatch, *, raw: str, structured: bool, repo_calls: list | None = None):
     """Drive one native library answer over two sent sources ``S1``/``S2``.
 
@@ -3321,83 +3098,6 @@ def test_free_text_answer_records_exactly_the_labels_it_shows_as_cited(monkeypat
     )
 
 
-def test_structured_answer_displays_only_declared_labels_its_text_marks(monkeypatch) -> None:
-    """Declared ``S1``/``S2`` with only ``[S1]`` in the text: ``S2`` is not displayed.
-
-    The parser accepts a declared label the text never marks (inline markers
-    need only be a subset of the declared list).  Displayed = cited, so the
-    worker records the declared labels the delivered text also marks.  The
-    text is delivered byte for byte.
-    """
-    persisted, recorded, _sources = _run_two_source_answer(
-        monkeypatch, raw='{"kind":"answer","text":"Light [S1].","citations":["S1","S2"]}', structured=True,
-    )
-
-    assert _split_cited_sources(persisted[0]["content"]) == _expected_human_split(("Light [S1].", ("S1",)))
-    assert recorded[0]["cited_labels"] == ("S1",)
-    # The durable decision counts the same displayed set, not the declared one.
-    decision = persisted[0]["answer_decision"]
-    assert decision.valid_citation_count == 1
-    assert decision.citation_status == "valid"
-
-
-def test_structured_answer_declaring_citations_without_any_inline_marker_displays_none(monkeypatch) -> None:
-    """Declared ``S1``/``S2`` and no inline marker: delivered as written, nothing displayed.
-
-    There is no fallback that displays the declared list: a source the text
-    never marks is not one the student can see cited.  The durable decision
-    agrees with the display (``missing``, 0 valid), so an audit or a gate
-    reading it cannot count this answer as cited.
-    """
-    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
-
-    persisted, recorded, _sources = _run_two_source_answer(
-        monkeypatch, raw='{"kind":"answer","text":"Light without markers.","citations":["S1","S2"]}', structured=True,
-    )
-
-    # M5.3: nothing displayed as cited, so the delivered text is declared.
-    assert persisted[0]["content"] == _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\nLight without markers.")
-    assert recorded[0]["cited_labels"] == ()
-    decision = persisted[0]["answer_decision"]
-    assert decision.outcome == "outside_sources"
-    assert decision.valid_citation_count == 0
-    assert decision.citation_status == "missing"
-    assert decision.cited_sentence_count == 0
-
-
-@pytest.mark.parametrize("text,citations", [
-    ("Light [S1, S2].", '["S1"]'),
-    ("Light [S1, S9].", '["S1"]'),
-    ("Light [S1-S3].", '["S1"]'),
-    ("Light [S2-S1].", '["S1","S2"]'),
-])
-def test_structured_grouped_marker_naming_an_undeclared_label_fails_without_persisting(
-    monkeypatch, text, citations,
-) -> None:
-    """A grouped marker is held to the canonical rule: terminal failure, no repair, no record."""
-    repo_calls: list = []
-    raw = '{"kind":"answer","text":"' + text + '","citations":' + citations + "}"
-
-    persisted, recorded, _sources = _run_two_source_answer(
-        monkeypatch, raw=raw, structured=True, repo_calls=repo_calls,
-    )
-
-    assert persisted == [] and recorded == []
-    assert [method for method, _kwargs in repo_calls] == ["mark_generation_started", "fail_generation_terminal"]
-    assert repo_calls[1][1]["failure_kind"] == "invalid_structured_answer_output"
-
-
-def test_structured_answer_reads_grouped_markers_without_rewriting_the_text(monkeypatch) -> None:
-    persisted, recorded, _sources = _run_two_source_answer(
-        monkeypatch, raw='{"kind":"answer","text":"Light [S2, S1].","citations":["S1","S2"]}', structured=True,
-    )
-
-    assert _split_cited_sources(persisted[0]["content"]) == _expected_human_split(("Light [S2, S1].", ("S1", "S2")))
-    # Declared order is kept; both are marked inline through the grouped form.
-    assert recorded[0]["cited_labels"] == ("S1", "S2")
-    assert persisted[0]["answer_decision"].valid_citation_count == 2
-
-
 def test_recording_library_retrieval_passes_the_cited_labels_to_the_repository_unchanged() -> None:
     """The real recorder hands ``cited_labels`` to the evidence repository as given."""
     import asyncio
@@ -3459,120 +3159,6 @@ def test_recording_library_retrieval_requires_the_cited_labels() -> None:
         handler._record_native_library_retrieval(  # type: ignore[call-arg]
             job=SimpleNamespace(id=uuid4(), lease_fence=1), source=object(), run_id=uuid4(), sources=(object(),),
         )
-
-
-@pytest.mark.parametrize("raw_override", [
-    None,
-    '{"kind":"answer","text":"Retina [S99]","citations":["S1"]}',
-    '{"kind":"answer","text":"\\ud800","citations":["S1"]}',
-    '{"kind":"visual_observation","text":"A circle is visible.","citations":[]}',
-])
-def test_structured_answer_profile_fails_invalid_output_once_without_repair(monkeypatch, raw_override) -> None:
-    """The opt-in parser rejects one bad completion before durable persistence."""
-    import asyncio
-    from datetime import UTC, datetime
-    from types import SimpleNamespace
-    from uuid import uuid4
-
-    import scr.integrations.raven_job_service as jobs
-    from scr.integrations.raven_chat_service import ModelAnswer
-    from scr.integrations.raven_native_source import VerifiedRavenSource
-    from scr.stores.library.retrieval_context import (
-        LibrarySelection, LibrarySource, PreparedNativeLibraryContext, RetrievalDecision, SourceGroundedPrompt,
-    )
-    from scr.DB.schemas.native_library import NativeLibrarySelection
-
-    monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED", "true")
-    monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_OUTPUT_TRANSPORT_VERIFIED", "true")
-    now = datetime(2026, 10, 1, tzinfo=UTC)
-    source = VerifiedRavenSource(
-        owner_user_id="student-a", assigned_bot_id="bot-a", site="raven.localhost",
-        conversation_channel_id="thread-a", message_channel_id="thread-a", source_title=None,
-        channel_created_at=now, channel_last_activity_at=now, last_activity_is_creation_fallback=False,
-        message_id="structured-invalid", content="What is the retina?", message_created_at=now,
-        role="user", source_key="b" * 64, source_revision=1,
-    )
-    library_source = LibrarySource(
-        label="S1", resource_id=uuid4(), version_id=uuid4(), course_ref="course/" + "a" * 64,
-        chapter_ref=None, scope="public", owner_user_id=None, point_id=uuid4(),
-        collection_name="university_materials", chunk_index=0, page=0, score=0.9,
-        text="The retina detects light.",
-    )
-    prompt = SourceGroundedPrompt(
-        messages=(("system", "source policy"), ("user", source.content)), sources=(library_source,),
-        max_answer_tokens=512, language="en",
-    )
-    class Context:
-        calls=[]
-        def prepare(self, **_kwargs):
-            self.calls.append(_kwargs)
-            return PreparedNativeLibraryContext(
-                RetrievalDecision(LibrarySelection(library_source.course_ref), (library_source,), "not_configured", False),
-                prompt, None, "retina",
-            )
-    class History:
-        def history_through_source(self, **_kwargs): return (source,)
-    class Lease:
-        async def assert_held(self): return None
-        async def release(self): return None
-    class Leases:
-        async def acquire(self, **_kwargs): return Lease()
-
-    generated=[]
-    visible=[]
-    async def fake_generate(_llm, **kwargs):
-        generated.append(kwargs)
-        raw = '{"kind":"answer","text":"Retina \\u0639\\u0631\\u0628\\u064a","citations":["S99"]}'
-        raw = raw_override or raw
-        if kwargs["on_delta"] is not None:
-            for chunk in (raw[:24], raw[24:38], raw[38:]):
-                await kwargs["on_delta"](chunk)
-        return ModelAnswer(text=raw)
-    async def on_delta(_job, text):
-        visible.append(text)
-    monkeypatch.setattr(jobs, "_generate_with_telemetry", fake_generate)
-    handler = jobs.NativeRavenJobGenerationHandler(
-        session_factory=lambda: None,
-        chat_service=SimpleNamespace(
-            _leases=Leases(), _memory=SQLChatMemoryOrchestrator(token_budget=6_000), _llm=object(),
-            _settings=SimpleNamespace(history_limit=20, request_timeout_seconds=60, medmo_model="medmo-test"),
-        ),
-        history_provider=History(), native_store_factory=lambda: SimpleNamespace(), library_context_assembler=Context(),
-        on_delta=on_delta,
-    )
-    handler._load_native_memory = lambda **_kwargs: SimpleNamespace(summary=None, summary_watermark_message_id=None, facts=())
-    calls=[]
-    async def repo_call(method, **kwargs):
-        calls.append((method, kwargs))
-    async def native_call(method, **_kwargs):
-        assert method == "reconcile_native_persisted_answer"
-        return False
-    handler._repo_call = repo_call
-    handler._native_call = native_call
-    selection = NativeLibrarySelection.from_values(course_ref=library_source.course_ref)
-    job = SimpleNamespace(
-        id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest,
-        question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site,
-        channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1,
-        rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest,
-        rag_library_selection_version=1,
-    )
-
-    asyncio.run(handler._generate_answer(job))
-
-    assert len(generated) == 1
-    assert generated[0]["response_format"]["type"] == "json_schema"
-    assert "Return exactly one JSON object" in Context.calls[0]["additional_system_instruction"]
-    # Source-cited text is terminally validated before any visible delta.
-    assert generated[0]["on_delta"] is None
-    assert visible == []
-    assert all("{" not in item and "S99" not in item and "kind" not in item for item in visible)
-    assert calls == [
-        ("mark_generation_started", {"job_id": job.id, "lease_fence": 1}),
-        ("fail_generation_terminal", {
-            "job_id": job.id, "lease_fence": 1, "failure_kind": "invalid_structured_answer_output",
-        }),
-    ]
 
 
 @pytest.mark.parametrize("framework,over_budget", [(False, False), (True, False), (True, True)])
@@ -3711,7 +3297,6 @@ def test_structured_image_only_observation_uses_budgeted_json_contract(monkeypat
     # M5.3: the general-knowledge rule belongs to the textual library
     # contract only; an image without sources stays a visual observation.
     assert "general-knowledge" not in generated[0]["messages"][0].content
-    assert "general-knowledge" not in jobs._structured_answer_instruction(allow_visual_observation=True)
     assert "JSON object" in Context.calls[0]["additional_system_instruction"]
     from scr.DB.schemas.native_library import IMAGE_EDUCATIONAL_DECLARATIONS
     assert persisted[0]["content"] == IMAGE_EDUCATIONAL_DECLARATIONS["en"] + "\n\nA circular bright area is visible."
@@ -4485,126 +4070,6 @@ def test_native_library_page_diversity_is_default_off_and_requires_frozen_develo
         jobs._library_diversity_evaluation_hash()
     monkeypatch.setenv("RAVEN_LIBRARY_DIVERSITY_EVALUATION_SHA256", "d" * 64)
     assert jobs._library_diversity_evaluation_hash() == "d" * 64
-
-
-def test_native_library_query_rewrite_is_default_off_and_requires_frozen_development_evidence(monkeypatch) -> None:
-    import scr.integrations.raven_job_service as jobs
-
-    monkeypatch.delenv("RAVEN_LIBRARY_QUERY_REWRITE_ENABLED", raising=False)
-    assert jobs._library_query_rewrite_evaluation_hash() is None
-
-    monkeypatch.setenv("RAVEN_LIBRARY_QUERY_REWRITE_ENABLED", "true")
-    with pytest.raises(ValueError, match="frozen SHA-256"):
-        jobs._library_query_rewrite_evaluation_hash()
-    monkeypatch.setenv("RAVEN_LIBRARY_QUERY_REWRITE_EVALUATION_SHA256", "b" * 64)
-    assert jobs._library_query_rewrite_evaluation_hash() == "b" * 64
-    monkeypatch.setenv("RAVEN_LIBRARY_QUERY_REWRITE_TIMEOUT_SECONDS", "31")
-    with pytest.raises(ValueError, match="must not exceed 30"):
-        jobs._library_query_rewrite_timeout_seconds()
-
-
-def test_native_library_query_rewriter_is_opt_in_validated_and_closed_with_assembler(monkeypatch) -> None:
-    import importlib
-    import scr.integrations.raven_job_service as jobs
-    import scr.integrations.library_access as library_access
-    import scr.integrations.vision_context_policy as vision_policy
-    import scr.stores.library.management as management_module
-    import scr.stores.library.search_pipeline as search_pipeline_module
-    import scr.stores.library.qdrant as qdrant_module
-    import scr.stores.library.query_rewriter as rewriter_module
-
-    embedding_module = importlib.import_module("scr.stores.embeddings.providers.ModalBGEEmbeddingProvider")
-    created: dict[str, object] = {}
-
-    class FakeSearch:
-        def __init__(self, **_kwargs):
-            pass
-
-    class FakeRewriter:
-        def __init__(self, **kwargs):
-            created["kwargs"] = kwargs
-
-        def validate_configuration(self):
-            created["validated"] = True
-
-        def close(self):
-            created["closed"] = True
-
-    monkeypatch.setenv("RAG_LIBRARY_ENABLED", "true")
-    monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "isolated")
-    monkeypatch.setenv("RAVEN_LIBRARY_QUERY_REWRITE_ENABLED", "true")
-    monkeypatch.setenv("RAVEN_LIBRARY_QUERY_REWRITE_EVALUATION_SHA256", "b" * 64)
-    monkeypatch.setenv("RAVEN_LIBRARY_QUERY_REWRITE_TIMEOUT_SECONDS", "12")
-    monkeypatch.setattr(search_pipeline_module, "LibrarySearchPipeline", FakeSearch)
-    monkeypatch.setattr(qdrant_module, "LibraryQdrantStore", lambda: object())
-    monkeypatch.setattr(embedding_module, "ModalBGEEmbeddingProvider", lambda **_kwargs: object())
-    monkeypatch.setattr(management_module, "LibraryManagementService", lambda _session_factory: object())
-    monkeypatch.setattr(library_access, "RavenLibraryIdentityResolver", lambda _session_factory: object())
-    monkeypatch.setattr(vision_policy, "isolated_medmo_vision_context_policy", lambda: object())
-    monkeypatch.setattr(rewriter_module, "ModalMedMoQueryRewriter", FakeRewriter)
-
-    settings = object()
-    assembler, _search, reranker = jobs.compose_native_library_context(
-        session_factory=object(), service_auth_settings=settings, expected_site="raven.localhost"
-    )
-
-    assert reranker is None
-    assert created["kwargs"] == {"service_auth_settings": settings, "request_timeout_seconds": 12.0}
-    assert created["validated"] is True
-    assert assembler._query_rewrite_policy.enabled is True
-    assembler.close()
-    assert created["closed"] is True
-
-
-def test_native_query_rewriter_records_one_auxiliary_model_run_without_prompt_or_answer_binding() -> None:
-    import scr.integrations.raven_job_service as jobs
-    from scr.DB.schemas.raven_provenance import RavenMessageRef
-    from scr.stores.library.query_rewriter import QueryRewriteResult, QueryRewriteUsage
-
-    recorded: list[tuple[str, object]] = []
-
-    class Recorder:
-        async def start(self, invocation):
-            recorded.append(("start", invocation))
-            return True
-
-        async def finish(self, invocation, result):
-            recorded.append(("finish", (invocation, result)))
-            return True
-
-    class Delegate:
-        def rewrite_with_result(self, *, question, prior_messages):
-            assert question == "What causes this?"
-            assert prior_messages == (("user", "Discuss myopia"),)
-            return QueryRewriteResult(
-                text="myopia causes", returned_model="medmo-8b-fp8", finish_reason="stop",
-                usage=QueryRewriteUsage(input_tokens=11, output_tokens=3, total_tokens=14),
-                latency_ms=7, upstream_http_status=200,
-            )
-
-    source = RavenMessageRef(owner_user_id="student-a", site="raven.localhost", channel_id="thread-a", message_id=str(uuid4()))
-    invocation = jobs.ModelInvocation(
-        run_id=uuid4(), chat_id=None, native_ref=source, native_source_revision=2,
-        kind="query_rewrite", configured_model="medmo-8b-fp8", owner=SimpleNamespace(user_id="student-a"),
-        logical_request_id=str(uuid4()), prompt_version="raven-library-query-rewrite-v1",
-    )
-    wrapper = jobs._NativeModelRunQueryRewriter(delegate=Delegate(), recorder=Recorder(), invocation=invocation)
-
-    async def run() -> str:
-        return await anyio.to_thread.run_sync(
-            lambda: wrapper.rewrite(question="What causes this?", prior_messages=(("user", "Discuss myopia"),))
-        )
-
-    assert asyncio.run(run()) == "myopia causes"
-    started = recorded[0][1]
-    assert started.kind == "query_rewrite"
-    assert started.native_ref == source and started.native_source_revision == 2
-    assert started.logical_request_id == invocation.logical_request_id
-    assert started.prompt_messages is None and started.request_parameters is None
-    result = recorded[1][1][1]
-    assert result.outcome == "succeeded"
-    assert result.usage.input_tokens == 11 and result.usage.total_tokens == 14
-    assert result.finish_reason == "stop" and result.returned_model == "medmo-8b-fp8"
 
 
 def test_native_library_neighbors_reuse_the_selected_qdrant_store_outside_the_vector_budget(monkeypatch) -> None:
@@ -5963,31 +5428,6 @@ def test_history_drops_the_outside_sources_declaration_of_replies_only() -> None
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("body", ["Light without any marker.", "Light [S2]."])
-def test_a_structured_text_closing_with_a_copied_sources_block_fails_terminally(monkeypatch, body) -> None:
-    """The parser counts the ``[S#]`` lines of a copied «📚 المصادر» block as inline markers.
-
-    The structured text is never rewritten, so stripping the copy after the
-    parse would display a label the delivered text never marks.  Such output
-    breaks the contract: terminal failure, nothing persisted or recorded.
-    """
-    from scr.DB.schemas.native_library import CITED_SOURCES_HEADER
-
-    text = body + "\n\n" + CITED_SOURCES_HEADER + "\n[S1] 📕 Atlas — ص 4"
-    import json
-
-    raw = json.dumps({"kind": "answer", "text": text, "citations": ["S1", "S2"] if "S2" in body else ["S1"]})
-    repo_calls: list = []
-
-    persisted, recorded, _sources = _run_two_source_answer(
-        monkeypatch, raw=raw, structured=True, repo_calls=repo_calls,
-    )
-
-    assert persisted == [] and recorded == []
-    assert [method for method, _kwargs in repo_calls] == ["mark_generation_started", "fail_generation_terminal"]
-    assert repo_calls[1][1]["failure_kind"] == "invalid_structured_answer_output"
-
-
 def test_a_free_text_copy_of_the_sources_block_never_counts_as_a_citation(monkeypatch) -> None:
     """Free text is rewritten: the copy is removed before citations are read."""
     from scr.DB.schemas.native_library import CITED_SOURCES_HEADER
@@ -6109,34 +5549,6 @@ def test_the_summary_transcript_never_carries_a_reply_sources_block(monkeypatch)
     assert all(CITED_SOURCES_HEADER not in content and "📕" not in content for content in contents), contents
 
 
-def test_every_structured_contract_asks_for_the_inline_marker_it_displays() -> None:
-    """M13 F2: displayed = declared AND marked inline (M5.8); the schema alone never asks for the marker."""
-    import re
-
-    import scr.integrations.raven_job_service as jobs
-
-    rule = "In text, end each sentence a source supports with its label, such as [S1]; an unmarked label is not shown."
-    for kwargs in ({}, {"has_image": True}):
-        assert rule in jobs._structured_answer_instruction(**kwargs), kwargs
-    # The visual-only contract travels with no source and a system message
-    # that forbids citations; an example label there could only be copied
-    # into text and fail the answer terminally (answer_contract.py).
-    visual_only = jobs._structured_answer_instruction(allow_visual_observation=True)
-    assert rule not in visual_only
-    assert re.search(r"\[S[0-9]", visual_only) is None
-    assert "Only material section can cite" in jobs._structured_answer_instruction(has_image=True)
-
-
-def test_structured_range_is_human_only_in_native_delivered_reply(monkeypatch):
-    persisted,recorded,sources=_run_two_source_answer(monkeypatch,
-        raw='{"kind":"answer","text":"Evidence [S1-S2].","citations":["S1","S2"]}',structured=True)
-    content=persisted[0]['content']
-    assert '[S1' not in content and '[S2' not in content
-    assert 'ص 2' in content and 'ص 3' in content
-    assert recorded[0]['sources']==sources
-    assert recorded[0]['cited_labels']==('S1','S2')
-
-
 def test_mixed_unknown_group_cannot_escape_next_to_valid_native_citation(monkeypatch):
     persisted,recorded,_=_run_two_source_answer(monkeypatch,
         raw='Evidence [S1,S999] then [S1].',structured=False)
@@ -6237,25 +5649,6 @@ def test_educational_versions_and_historical_observation_survive_trace_redaction
 
 
 
-def test_new_image_policy_preserves_the_historical_text_only_memory_allowance():
-    import scr.integrations.raven_job_service as jobs
-    # Freeze the historical rule's actual bytes, not a shorter-image assertion.
-    old_rule = (
-        "If the provided sources do not support an answer, use kind insufficient_sources with citations [] and "
-        "describe only the visible image: no interpretation or diagnosis. "
-    )
-    historical = jobs._structured_answer_instruction(has_image=True, legacy_image_reserve=True)
-    assert old_rule in historical
-    expected = 4000 - 2 - max(
-        len(jobs._structured_answer_instruction().encode('utf-8')),
-        len((historical + '\n\n' + jobs._NATIVE_IMAGE_INSTRUCTION).encode('utf-8')),
-        len(jobs._NATIVE_IMAGE_INSTRUCTION.encode('utf-8')),
-    )
-    assert jobs._native_memory_policy_byte_budget(None) == expected
-    assert jobs._native_memory_policy_byte_budget('{"format":"courses-v1","courses":[]}') == expected
-    assert jobs._native_memory_policy_byte_budget('{"images":[{}]}') < expected
-
-
 @pytest.mark.parametrize('mode', ['image','sourced_image'])
 def test_actual_no_citation_answer_raw_fails_once_without_reinterpretation(monkeypatch,mode):
     raw = '{"kind":"answer","text":"The visible shape is a circle and the color is red. The material selected is not relevant to the image observations.","citations":[]}'
@@ -6301,3 +5694,41 @@ def test_a_generation_refusal_marked_429_is_a_capacity_wait_and_503_a_cold_one()
     assert kind(GatewayAdmissionRejected("refused", status_code=429)) == "model_capacity"
     assert kind(GatewayAdmissionRejected("refused", status_code=503)) == "model_cold_start"
     assert kind(GatewayAdmissionRejected()) == "model_cold_start"
+
+
+def test_text_only_memory_keeps_its_historical_allowance_and_an_image_reserves_more():
+    """The structured text contract that sized it is gone; the bytes are frozen."""
+    import scr.integrations.raven_job_service as jobs
+
+    assert jobs._native_memory_policy_byte_budget(None) == 4000 - 2 - 1037 == 2961
+    assert jobs._native_memory_policy_byte_budget('{"format":"courses-v1","courses":[]}') == 2961
+    image = jobs._native_memory_policy_byte_budget('{"images":[{}]}')
+    assert image == 4000 - 2 - len(jobs._native_library_additional_instruction(has_image=True).encode("utf-8"))
+    assert image < 2961
+
+
+def test_a_text_question_is_free_text_even_with_the_image_structured_gate_on(monkeypatch) -> None:
+    """The gate now covers only the v3 image contract: a text answer sends no schema."""
+    monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_OUTPUT_TRANSPORT_VERIFIED", "true")
+    run = _run_m53_library_answer(monkeypatch, raw="The retina converts light [S1].")
+
+    assert [call.get("response_format") for call in run.generated] == [None]
+    [(_method, payload)] = run.persisted
+    assert payload["answer_decision"].outcome == "model"
+    assert payload["answer_decision"].prompt_version == "raven-native-library-answer-v9"
+
+
+def test_no_title_job_and_no_query_rewrite_remain_in_the_worker() -> None:
+    import inspect
+
+    import scr.integrations.raven_job_service as jobs
+    from scr.DB.crud.jobs import RagChatJobRepository
+
+    source = inspect.getsource(jobs)
+    assert "title_job_id" not in source and "query_rewriter" not in source
+    assert not hasattr(jobs, "TITLE_PROMPT_VERSION") and not hasattr(jobs, "QUERY_REWRITE_PROMPT_VERSION")
+    assert "title_job_id" not in inspect.signature(
+        RagChatJobRepository.record_native_delivery_receipt_and_enqueue_followups).parameters
+    assert not hasattr(RagChatJobRepository, "accept_native_thread_title_intent")
+    assert not hasattr(RagChatJobRepository, "complete_native_title_if_fenced")

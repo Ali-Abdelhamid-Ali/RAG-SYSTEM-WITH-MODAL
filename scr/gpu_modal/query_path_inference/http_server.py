@@ -971,7 +971,7 @@ async def _validate_chat_payload(body: dict[str, Any], *, max_new_tokens: int) -
 
 
 def _validate_structured_response_format(value: object, *, image_count: int) -> dict[str, object]:
-    """Pass only the five reviewed JSON-schema envelopes to SGLang.
+    """Pass only the reviewed JSON-schema envelopes to SGLang (plus the v10 plan).
 
     The narrowed v1 envelope is a strict subset of base v1 and is also valid
     for text-only transport probes. Image/source authority stays with the
@@ -990,6 +990,8 @@ def _validate_structured_response_format(value: object, *, image_count: int) -> 
         raise HTTPException(status_code=400, detail="structured response format is invalid")
     name = envelope.get("name")
     expected = {
+        # The v10 question plan (2026-11-02); a text call, never with an image.
+        "raven_question_plan_v1": (_question_plan_schema(),),
         "raven_library_answer_v1": (_structured_answer_schema(), _structured_answer_schema(image_only=True)),
         "raven_library_answer_v2": (_structured_answer_schema(allow_visual_observation=True),),
         "raven_library_image_educational_v3": tuple(_structured_answer_schema(educational_image_v3=True, image_only=only) for only in (False, True)),
@@ -998,7 +1000,59 @@ def _validate_structured_response_format(value: object, *, image_count: int) -> 
         raise HTTPException(status_code=400, detail="structured response format is invalid")
     if name in {"raven_library_answer_v2", "raven_library_image_educational_v3"} and image_count != 1:
         raise HTTPException(status_code=400, detail="visual structured response format requires one verified image")
+    if name == "raven_question_plan_v1" and image_count != 0:
+        raise HTTPException(status_code=400, detail="question plan response format takes no image")
     return value
+
+
+def _question_plan_schema() -> dict[str, object]:
+    """Local copy of the v10 plan schema (``scr/shared/prompts/plan.py``).
+
+    This image does not import the application package; a test pins this copy
+    to the Pydantic-generated schema, so the two cannot drift.
+    """
+
+    def text(max_length: int, min_length: int | None = None) -> dict[str, object]:
+        value: dict[str, object] = {"maxLength": max_length, "type": "string"}
+        if min_length is not None:
+            value["minLength"] = min_length
+        return value
+
+    return {
+        "additionalProperties": False,
+        "properties": {
+            "sub_questions": {
+                "items": {
+                    "additionalProperties": False,
+                    "properties": {
+                        "id": {"pattern": "^q[1-6]$", "type": "string"},
+                        "text": text(400, 1),
+                        "source_labels": {
+                            "items": {"pattern": "^S[1-9][0-9]*$", "type": "string"},
+                            "maxItems": 20, "type": "array",
+                        },
+                    },
+                    "required": ["id", "text", "source_labels"],
+                    "type": "object",
+                },
+                "maxItems": 6, "minItems": 1, "type": "array",
+            },
+            "diagnosis": {
+                "additionalProperties": False,
+                "properties": {
+                    "likely_gap": text(400),
+                    "needs_background": {"type": "boolean"},
+                    "prerequisites": {"items": text(120, 1), "maxItems": 5, "type": "array"},
+                },
+                "required": ["likely_gap", "needs_background", "prerequisites"],
+                "type": "object",
+            },
+            "strategy": {"enum": ["background_first", "direct_explain", "worked_example", "compare_contrast"], "type": "string"},
+            "grounding": {"enum": ["sufficient", "partial", "insufficient"], "type": "string"},
+        },
+        "required": ["sub_questions", "diagnosis", "strategy", "grounding"],
+        "type": "object",
+    }
 
 
 def _structured_answer_schema(*, allow_visual_observation: bool = False, image_only: bool = False, educational_image_v3: bool = False) -> dict[str, object]:

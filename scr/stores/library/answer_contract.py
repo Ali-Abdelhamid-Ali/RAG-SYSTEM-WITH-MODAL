@@ -23,12 +23,14 @@ CITED_LITERAL_REFUSALS: Mapping[str, str] = MappingProxyType({
 #: introduced it; v9 keeps every v8 rule).
 _CITED_LITERAL_REFUSAL_PROMPT_VERSIONS = frozenset({
     "raven-native-library-answer-v8", "raven-native-library-answer-v9",
+    # v10 (2026-11-02) keeps the excerpt-proof rule for document values.
+    "raven-native-library-answer-v10",
 })
 
 
 def is_canonical_cited_literal_refusal(content: str, *, prompt_version: str, outcome: str, source_count: int,
     valid_citation_count: int, cited_sentence_count: int) -> bool:
-    """A fixed v8/v9 source-refusal is not a general-medical answer declaration.
+    """A fixed v8+ source-refusal is not a general-medical answer declaration.
 
     The same canonical decision still records the actual source count. This
     exception never licenses arbitrary unprefixed model prose or a legacy
@@ -42,9 +44,7 @@ def is_canonical_cited_literal_refusal(content: str, *, prompt_version: str, out
     )
 
 
-AnswerKind = Literal["answer", "clarification", "insufficient_sources", "visual_observation", "image_interpretation"]
-_BASE_KINDS = frozenset(("answer", "clarification", "insufficient_sources"))
-_VISUAL_OBSERVATION_KIND = "visual_observation"
+AnswerKind = Literal["answer", "clarification", "image_interpretation"]
 _LABEL = re.compile(r"S[1-9][0-9]*\Z")
 _INLINE_LABEL = re.compile(r"\[(S[0-9]+)\]")
 # A grouped inline marker: a bracket holding labels and label ranges, e.g.
@@ -279,17 +279,15 @@ class StructuredAnswerTextStreamDecoder:
         emitted.append(value)
 
 
-def structured_answer_json_schema(*, allow_visual_observation: bool = False, image_only: bool = False, educational_image_v3: bool = False) -> dict[str, object]:
-    """Return the generated-output schema for a compatible provider.
+def structured_answer_json_schema(*, image_only: bool = False) -> dict[str, object]:
+    """Return the v3 educational image output schema for a compatible provider.
 
-    This schema intentionally has no token, timing, model, run, retrieval, or
-    persistence properties.  The service derives those values after parsing.
-    Runtime validation below remains authoritative because provider schema
-    support is transport-specific.
+    Only an image question answers in JSON since 2026-11-02: the text-answer
+    schemas (v1/v2) were removed.  The schema has no token, timing, model,
+    run, retrieval, or persistence properties; runtime validation below stays
+    authoritative because provider schema support is transport-specific.
     """
 
-    if (image_only or educational_image_v3) and allow_visual_observation:
-        raise ValueError("educational image-only schema cannot enable legacy observations")
     return {
         "type": "object",
         "additionalProperties": False,
@@ -297,9 +295,7 @@ def structured_answer_json_schema(*, allow_visual_observation: bool = False, ima
         "properties": {
             "kind": {
                 "type": "string",
-                "enum": ((["clarification", "image_interpretation"] if image_only else ["answer", "clarification", "image_interpretation"]) if educational_image_v3 else ["insufficient_sources"]) if (educational_image_v3 or image_only) else sorted(
-                    _BASE_KINDS | ({_VISUAL_OBSERVATION_KIND} if allow_visual_observation else set())
-                ),
+                "enum": sorted(_image_kinds(image_only=image_only)),
             },
             "text": {"type": "string", "minLength": 1, "maxLength": _MAX_TEXT_BYTES},
             "citations": {
@@ -312,15 +308,17 @@ def structured_answer_json_schema(*, allow_visual_observation: bool = False, ima
     }
 
 
+def _image_kinds(*, image_only: bool) -> frozenset[str]:
+    return frozenset({"clarification", "image_interpretation"} | (set() if image_only else {"answer"}))
+
+
 def parse_structured_answer(
     raw: object,
     *,
     sent_source_labels: Sequence[object],
-    allow_visual_observation: bool = False,
     image_only: bool = False,
-    educational_image_v3: bool = False,
 ) -> StructuredAnswer:
-    """Parse exactly one complete JSON output against the sent-source set.
+    """Parse exactly one complete v3 image JSON output against the sent-source set.
 
     No coercion, unknown-label stripping, or format repair occurs here.  The
     caller must terminally fail the existing job on ``AnswerContractError``;
@@ -332,14 +330,9 @@ def parse_structured_answer(
     if frozenset(value) != _REQUIRED_FIELDS:
         raise AnswerContractError("structured answer fields are invalid")
     kind = value.get("kind")
-    if (image_only or educational_image_v3) and allow_visual_observation:
-        raise AnswerContractError("educational image-only answer cannot enable legacy observations")
-    allowed_kinds = {"insufficient_sources"} if image_only else _BASE_KINDS | ({_VISUAL_OBSERVATION_KIND} if allow_visual_observation else set())
-    if educational_image_v3:
-        allowed_kinds = {"image_interpretation", "clarification"} | ({"answer"} if not image_only else set())
-        if image_only and allowed:
-            raise AnswerContractError("image-only educational answer cannot have sent material")
-    if not isinstance(kind, str) or kind not in allowed_kinds:
+    if image_only and allowed:
+        raise AnswerContractError("image-only educational answer cannot have sent material")
+    if not isinstance(kind, str) or kind not in _image_kinds(image_only=image_only):
         raise AnswerContractError("structured answer kind is invalid")
     text = value.get("text")
     if not isinstance(text, str) or not text.strip() or _utf8_size(text) > _MAX_TEXT_BYTES:
@@ -395,7 +388,7 @@ def educational_image_material_section(answer: StructuredAnswer, *, language: st
     """Validate the image policy without repairing provider text.
 
     Image interpretation has no PDF labels; only the material section can
-    carry sent, declared and actually used citations. Legacy v2 is unaffected.
+    carry sent, declared and actually used citations.
     """
     headings = IMAGE_EDUCATIONAL_HEADINGS["ar" if language == "ar" else "en"]
     all_headings = tuple(h for pair in IMAGE_EDUCATIONAL_HEADINGS.values() for h in pair)

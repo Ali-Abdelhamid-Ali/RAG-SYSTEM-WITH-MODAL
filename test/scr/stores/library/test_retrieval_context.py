@@ -22,14 +22,12 @@ from scr.stores.library.retrieval_context import (
     LibraryCourseSelection,
     LibrarySource,
     RetrievalDecision,
-    QueryRewritePolicy,
     RetrievalPolicy,
     RetrievalPostProcessingPolicy,
     SOURCE_GROUNDED_PROMPT_VERSION,
     build_source_grounded_prompt,
     no_context_response,
     normalize_citation_markers,
-    select_native_retrieval_query,
     source_grounded_prompt_contract_evidence,
     strip_unknown_citations,
     validate_answer_citations,
@@ -91,31 +89,6 @@ def _hit(candidate: LibrarySearchCandidate, *, text: str = "Source-backed fact",
             "page": 3, "text": text, "text_digest": sha256(text.encode("utf-8")).hexdigest(),
         },
     )
-
-
-def test_query_rewrite_only_spends_an_auxiliary_call_for_a_follow_up() -> None:
-    class Rewriter:
-        calls = 0
-
-        def rewrite(self, *, question, prior_messages):
-            self.calls += 1
-            return "rewritten retrieval query"
-
-    rewriter = Rewriter()
-    baseline, status = select_native_retrieval_query(
-        question="What is myopia?", prior_messages=(), rewriter=rewriter, policy=QueryRewritePolicy(enabled=True),
-    )
-    assert baseline == "user: What is myopia?"
-    assert status == "deterministic_baseline"
-    assert rewriter.calls == 0
-
-    rewritten, status = select_native_retrieval_query(
-        question="What causes this?", prior_messages=(("user", "Tell me about myopia."),),
-        rewriter=rewriter, policy=QueryRewritePolicy(enabled=True),
-    )
-    assert rewritten == "rewritten retrieval query"
-    assert status == "rewrite_used"
-    assert rewriter.calls == 1
 
 
 def test_authorized_retrieval_copies_verified_provenance_then_releases_all_leases() -> None:
@@ -1939,7 +1912,7 @@ class _RecordingSearch:
         return self.hits
 
 
-def _native_rerank_fixture(*, rewriter=None, rewrite_policy=None):
+def _native_rerank_fixture():
     from scr.DB.schemas.native_library import NativeLibrarySelection
     from scr.stores.library.retrieval_context import NativeLibraryContextAssembler
 
@@ -1975,8 +1948,6 @@ def _native_rerank_fixture(*, rewriter=None, rewrite_policy=None):
                 rerank_candidates=1, rerank_keep=1, neighbor_seeds=0,
             )),
         ),
-        query_rewriter=rewriter,
-        query_rewrite_policy=rewrite_policy,
     )
 
     def prepare(question, prior_messages):
@@ -2010,43 +1981,6 @@ def test_reranker_receives_the_unlabelled_anchor_for_an_explicit_follow_up() -> 
     assert search.queries == ["prior_user_topic: Tell me about myopia.\nuser: What causes this?"]
     assert reranker.queries == ["Tell me about myopia.\nWhat causes this?"]
     assert prepared.query_rewrite_status == "deterministic_baseline"
-
-
-class _FixedRewriter:
-    def __init__(self, result) -> None:
-        self.result = result
-
-    def rewrite(self, *, question, prior_messages):
-        if isinstance(self.result, Exception):
-            raise self.result
-        return self.result
-
-
-@pytest.mark.parametrize(("rewriter", "status", "search_query", "rerank_query"), [
-    (_FixedRewriter("  myopia causes  "), "rewrite_used", "myopia causes", "myopia causes"),
-    (
-        _FixedRewriter(RuntimeError("rewrite failed")), "rewrite_fallback",
-        "prior_user_topic: Tell me about myopia.\nuser: What causes this?",
-        "Tell me about myopia.\nWhat causes this?",
-    ),
-    (
-        None, "rewrite_unavailable_fallback",
-        "prior_user_topic: Tell me about myopia.\nuser: What causes this?",
-        "Tell me about myopia.\nWhat causes this?",
-    ),
-], ids=["rewrite_used", "rewrite_fallback", "rewrite_unavailable_fallback"])
-def test_reranker_receives_the_rewrite_only_when_the_rewrite_is_used(
-    rewriter, status: str, search_query: str, rerank_query: str,
-) -> None:
-    prepare, search, reranker = _native_rerank_fixture(
-        rewriter=rewriter, rewrite_policy=QueryRewritePolicy(enabled=True),
-    )
-
-    prepared = prepare("What causes this?", (("user", "Tell me about myopia."),))
-
-    assert prepared.query_rewrite_status == status
-    assert search.queries == [search_query]
-    assert reranker.queries == [rerank_query]
 
 
 def test_a_clarification_reaches_neither_search_nor_the_reranker() -> None:

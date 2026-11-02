@@ -20,7 +20,8 @@ One answered question becomes::
     │   ├── rerank            (tool)       every candidate: score, kept/dropped and why
     │   └── neighbor_lookup   (tool)       the chunk indexes merged into each source
     ├── model_cold_start_wait (chain)      requeued for a cold or busy model: total wait, reschedules
-    ├── query_rewrite         (llm)        the auxiliary rewrite model run
+    ├── query_rewrite         (llm)        the auxiliary rewrite model run (retired 2026-11-02)
+    ├── question_plan         (llm)        v10 call 1: the JSON question plan
     ├── prompt_build          (prompt)     the final prompt messages
     ├── generation            (llm)        prompt -> answer, finish_reason, tokens, model
     └── delivery              (chain)
@@ -357,6 +358,8 @@ def _run_name(span: RedactedSpan) -> str:
             return "generation"
         if kind == "query_rewrite":
             return "query_rewrite"
+        if kind == "answer_plan":
+            return "question_plan"
         return f"model_run:{kind}" if isinstance(kind, str) else "model_run"
     if span.name == "job":
         kind = span.attributes.get("job_kind")
@@ -471,6 +474,10 @@ def _fill(run: _Run, root_attributes: Mapping[str, object], *, mode: str) -> Non
             if isinstance(answer, str):
                 choice["message"] = {"role": "assistant", "content": answer}
             run.outputs["choices"] = [choice]
+        elif kind == "answer_plan":
+            # v10 call 1: the raw JSON plan the answer call was given.
+            if isinstance(raw_completion, str):
+                run.outputs["plan"] = raw_completion
         elif kind == "query_rewrite":
             if "question" not in run.inputs and isinstance(root_attributes.get("question_text"), str):
                 run.inputs["question"] = root_attributes["question_text"]

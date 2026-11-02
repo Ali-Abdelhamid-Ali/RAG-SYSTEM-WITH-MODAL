@@ -8,8 +8,8 @@ four behaviours these tests now pin end to end, with the model gateway and
 Raven played by the in-process fakes (no network, no paid call):
 
 * each question made three model completions (answer, summary, title); it
-  now makes one answer plus, once per conversation, one title, and a summary
-  only when history needs compacting;
+  now makes one answer, and a summary only when history needs compacting
+  (no title job since 2026-11-02: no REST consumer shows a title);
 * a terminally failed job left the Raven thread ``accepted`` forever; it now
   delivers a short, closed Arabic notice through the same signed callback;
 * a question arriving while the model is cold failed at the 90-second
@@ -74,7 +74,7 @@ def _delta(after: dict[str, int], before: dict[str, int]) -> dict[str, int]:
 # ---------------------------------------------------------------------------
 
 
-def test_a_question_makes_one_answer_and_the_title_once_per_conversation(db, start_api):
+def test_a_question_makes_one_answer_and_no_title(db, start_api):
     api = start_api("native", workers=True)
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
     j.bootstrap(ctx)
@@ -89,13 +89,13 @@ def test_a_question_makes_one_answer_and_the_title_once_per_conversation(db, sta
 
     first_question = _delta(after_first, start)
     second_question = _delta(after_second, after_first)
-    # After: one answer, plus the conversation's single title.
-    assert first_question == {"chat": 2, "embedding": 0}
-    # A follow-up makes its answer only: no second title, no summary yet.
+    # After: one answer; no title job (2026-11-02).
+    assert first_question == {"chat": 1, "embedding": 0}
+    # A follow-up makes its answer only: no summary yet.
     assert second_question == {"chat": 1, "embedding": 0}
     assert first_question["chat"] < BEFORE_FIRST_QUESTION["chat"]
-    assert after_second["chat"] - start["chat"] == 3
-    assert [state for state, _ in _jobs(api, "title")] == ["delivered"]
+    assert after_second["chat"] - start["chat"] == 2
+    assert _jobs(api, "title") == []
     # Summary intents were resolved without a model call.
     assert [state for state, _ in _jobs(api, "summary")] == ["delivered", "delivered"]
 
@@ -109,8 +109,8 @@ def test_a_summary_runs_once_history_needs_compacting(db, start_api):
     start = _calls(api)
     _, outcome = _ask(ctx, "Explain the mechanism of loop diuretics in heart failure.")
     assert outcome["status"] == "delivered", outcome
-    # The answer, the title and the summary.
-    assert _delta(_calls(api), start) == {"chat": 3, "embedding": 0}
+    # The answer and the summary (no title job since 2026-11-02).
+    assert _delta(_calls(api), start) == {"chat": 2, "embedding": 0}
     with api.app.state.raven_chat_session_factory() as session:
         summaries = session.execute(text(
             "SELECT COUNT(*) FROM user_memory_facts WHERE record_type = 'conversation_state' AND summary IS NOT NULL"
@@ -208,7 +208,7 @@ def test_a_question_arriving_cold_waits_for_the_model_instead_of_failing(db, sta
     assert outcome["status"] == "delivered", outcome
     assert gateway.readiness_requests >= 3, "the dispatcher must ask again until the model is ready"
     # No model request was sent while the gateway reported a cold start.
-    assert len(gateway.chat_requests) == 2  # the answer, then the title
+    assert len(gateway.chat_requests) == 1  # the answer (no title job since 2026-11-02)
     assert outcome.get("terminal") is not None
 
 
@@ -245,10 +245,10 @@ def test_a_ready_gateway_whose_upstream_still_refuses_defers_the_first_retrieval
         ), {"m": message_id}).one()
     assert (state, failure, rejections) == ("delivered", None, 0)
     # No extra paid call: the two refused query embeddings and the one that
-    # was served, then one answer and the conversation's title.
+    # was served, then one answer (no title job since 2026-11-02).
     assert len(gateway.embedding_inputs) - embeddings_before == 3
     spent = _delta(_calls(api), start)
-    assert spent == {"chat": 2, "embedding": 3}, spent
+    assert spent == {"chat": 1, "embedding": 3}, spent
     assert FAILURE_NOTICE_LIBRARY not in [d["reply"] for d in api.world.bridge.deliveries]
 
 
@@ -349,8 +349,8 @@ def test_a_generation_refused_before_dispatch_is_requeued_and_then_answered(db, 
             " WHERE question_message_id = :m AND kind = 'answer'"
         ), {"m": message_id}).one()
     assert (failure, rejections) == (None, 0)
-    # Three refused answer calls, the served answer, then the title.
-    assert len(gateway.chat_requests) - chats_before == 5
+    # Three refused answer calls, then the served answer (no title job).
+    assert len(gateway.chat_requests) - chats_before == 4
 
 
 def test_a_generation_failure_that_may_have_reached_the_model_is_never_requeued(db, start_api):

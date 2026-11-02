@@ -45,7 +45,6 @@ def test_the_process_environment_is_the_default_source(monkeypatch: pytest.Monke
         "scr/stores/embeddings/providers/ModalBGEEmbeddingProvider.py",
         "scr/stores/embeddings/providers/ModalBGEHybridEmbeddingProvider.py",
         "scr/stores/rerankers/providers/modal_bge_reranker.py",
-        "scr/stores/library/query_rewriter.py",
         "scr/integrations/raven_chat_service.py",
     ],
 )

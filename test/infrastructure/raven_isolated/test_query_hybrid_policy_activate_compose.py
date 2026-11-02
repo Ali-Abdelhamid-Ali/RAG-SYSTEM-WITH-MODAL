@@ -40,6 +40,6 @@ def test_hybrid_policy_does_not_apply_dense_calibration_or_change_indexing() -> 
     assert "RAVEN_LIBRARY_NEIGHBOR_SEEDS" not in OVERLAY
     assert 'RAVEN_LIBRARY_NEIGHBORS_ENABLED:' not in OVERLAY
     assert 'RAVEN_LIBRARY_DIVERSITY_ENABLED: "false"' in OVERLAY
-    assert 'RAVEN_LIBRARY_QUERY_REWRITE_ENABLED: "false"' in OVERLAY
+    assert "RAVEN_LIBRARY_QUERY_REWRITE" not in OVERLAY  # retired 2026-11-02
     assert "RAVEN_LIBRARY_DENSE_CALIBRATION_PATH" not in OVERLAY
     assert "raven-library-worker:" not in OVERLAY

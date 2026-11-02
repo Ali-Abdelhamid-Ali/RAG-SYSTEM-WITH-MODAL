@@ -31,7 +31,7 @@ def test_post_assembly_instruction_would_overflow_and_is_now_guarded():
     with pytest.raises(LibraryRetrievalUnavailable,match='context budget'):
         _validate_native_image_prompt_budget(appended,serving_context_tokens=limit,answer_tokens=512,token_counter=exact)
     # Assembly receives both policies before the final window check.
-    instruction=_native_library_additional_instruction(structured=True,has_image=True)
+    instruction=_native_library_additional_instruction(has_image=True)
     assert _NATIVE_IMAGE_INSTRUCTION in instruction
     assert 'JSON object' in instruction
 

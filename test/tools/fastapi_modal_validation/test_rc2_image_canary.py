@@ -64,7 +64,7 @@ def arguments(path,data,index=0,version=None):
     version = version or ('raven-native-image-interpretation-mixed-v3' if item['selected_irrelevant_pdf'] else 'raven-native-image-interpretation-v3')
     return dict(messages=[ChatMessage(role='system',content='Actual system'),ChatMessage(role='user',content=item['question'],image=image)],
         invocation=SimpleNamespace(run_id=uuid4(),logical_request_id=str(uuid4()),prompt_version=version),
-        response_format=_structured_answer_response_format(image_only=version == 'raven-native-image-interpretation-v3', educational_image_v3=True))
+        response_format=_structured_answer_response_format(image_only=version == 'raven-native-image-interpretation-v3'))
 
 
 def test_boundary_records_real_verified_bytes_prompt_and_schema_hash_once(tmp_path):
@@ -97,7 +97,12 @@ def test_actual_dispatch_refuses_legacy_schema_or_wrong_binding(tmp_path,bad):
     from scr.stores.access.backend_client import ChatMessage
     path,data = prepared(tmp_path)
     kwargs = arguments(path,data)
-    if bad == 'legacy_schema': kwargs['response_format'] = _structured_answer_response_format(allow_visual_observation=True)
+    if bad == 'legacy_schema':
+        # The legacy v2 envelope, which only the GPU copy still builds.
+        from scr.gpu_modal.query_path_inference.http_server import _structured_answer_schema
+        kwargs['response_format'] = {'type': 'json_schema', 'json_schema': {
+            'name': 'raven_library_answer_v2', 'strict': True,
+            'schema': _structured_answer_schema(allow_visual_observation=True)}}
     elif bad == 'wrong_prompt': kwargs['invocation'].prompt_version = 'raven-native-image-observation-v1'
     else:
         image=kwargs['messages'][-1].image

@@ -318,7 +318,7 @@ def test_an_image_is_read_inside_the_chosen_course_and_never_dropped_without_one
             any(p.get("type") == "image_url" for p in m["content"]) for m in payload.get("messages", []))
         if has_image:
             from scr.integrations.raven_job_service import _structured_answer_response_format
-            assert payload["response_format"] == _structured_answer_response_format(educational_image_v3=True)
+            assert payload["response_format"] == _structured_answer_response_format()
             import base64
             from hashlib import sha256
             image_parts = [part for message in payload["messages"] if isinstance(message.get("content"), list)

@@ -180,7 +180,7 @@ def test_the_reply_and_the_choice_are_stored_together_and_get_no_follow_up(migra
         assert delivery is not None and delivery.id == job_id
         jobs.record_native_delivery_receipt_and_enqueue_followups(
             job_id=job_id, lease_fence=delivery.lease_fence, access=ACCESS,
-            actual_raven_reply_message_id="reply-command-1", summary_job_id=uuid4(), title_job_id=uuid4(),
+            actual_raven_reply_message_id="reply-command-1", summary_job_id=uuid4(),
         )
     with Session(migrated_native_schema) as session:
         kinds = set(session.scalars(select(RagChatJob.kind).where(RagChatJob.channel_id == channel)))

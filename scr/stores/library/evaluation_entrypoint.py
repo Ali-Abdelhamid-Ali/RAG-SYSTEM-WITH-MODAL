@@ -33,7 +33,6 @@ from .evaluation import (
     load_frozen_provenance_contract,
     run_frozen_evaluation,
     reserved_ui_case_ids,
-    run_frozen_query_rewrite_evaluation,
     run_frozen_retrieval_evaluation,
     write_restricted_artifact,
 )
@@ -860,46 +859,6 @@ async def _close_isolated_evaluation_resources(*, runtime: Any, chat: Any, pipel
             finally:
                 if reranker is not None:
                     reranker.close()
-
-
-async def run_isolated_query_rewrite_evaluation(
-    *,
-    dataset_path: Path,
-    expected_dataset_version: str,
-    expected_dataset_sha256: str,
-    artifact_path: Path,
-) -> dict[str, Any]:
-    """Run only development follow-up rewrites in a restricted auxiliary ledger.
-
-    This builds no library selection, Raven source, native job, or answer
-    client.  The signed Gateway call is a bounded optional retrieval
-    comparison, not an answer-evaluation dispatch.
-    """
-
-    from scr.stores.library.query_rewriter import ModalMedMoQueryRewriter
-
-    try:
-        raw = dataset_path.read_bytes()
-    except OSError as error:
-        raise EvaluationContractError("frozen evaluation dataset is unavailable") from error
-    if sha256(raw).hexdigest() != expected_dataset_sha256:
-        raise EvaluationContractError("frozen evaluation dataset hash does not match the approved bundle")
-    cases = load_frozen_cases(dataset_path, expected_dataset_version=expected_dataset_version)
-    rewriter = ModalMedMoQueryRewriter(service_auth_settings=ServiceAuthSettings.from_environment())
-    try:
-        rewriter.validate_configuration()
-        report = await run_frozen_query_rewrite_evaluation(
-            rewriter=rewriter,
-            cases=cases,
-            dataset_path=dataset_path,
-            expected_dataset_version=expected_dataset_version,
-            expected_dataset_sha256=expected_dataset_sha256,
-            artifact_path=artifact_path,
-        )
-        write_restricted_artifact(artifact_path, report)
-        return report
-    finally:
-        rewriter.close()
 
 
 def _source_version_bindings(value: object) -> dict[UUID, FrozenSourceVersionBinding]:

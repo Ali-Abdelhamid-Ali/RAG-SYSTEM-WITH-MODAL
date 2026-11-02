@@ -3,15 +3,12 @@
 These checks guard what reaches retrieval, not model correctness. A live
 grounded-answer comparison is still required to judge useful Arabic answers.
 """
-from unittest.mock import Mock
 
 import pytest
 
 from scr.stores.library.retrieval_context import (
-    QueryRewritePolicy,
     build_native_rerank_query,
     build_native_retrieval_query,
-    select_native_retrieval_query,
 )
 
 
@@ -107,40 +104,26 @@ def test_followup_anchor_is_bounded_without_clipping_the_current_question():
     assert len(rerank) <= 256 + 1 + len(question)
 
 
-def test_standalone_topic_switch_does_not_spend_optional_rewrite_call():
-    rewriter = Mock()
-    query, status = select_native_retrieval_query(
-        question=ARABIC_EXAM, prior_messages=OLD_TURN,
-        rewriter=rewriter, policy=QueryRewritePolicy(enabled=True),
-    )
+def test_standalone_topic_switch_searches_the_bare_question():
+    # The optional model rewrite was removed (owner, 2026-11-02): the search
+    # query is always the deterministic one.
+    query = build_native_retrieval_query(question=ARABIC_EXAM, prior_messages=OLD_TURN)
     assert query == f"user: {ARABIC_EXAM}"
-    assert status == "deterministic_baseline"
-    rewriter.rewrite.assert_not_called()
     assert build_native_rerank_query(question=ARABIC_EXAM, prior_messages=OLD_TURN) == ARABIC_EXAM
 
 
-def test_failed_optional_rewrite_keeps_bounded_user_anchor_and_current_question():
-    rewriter = Mock()
-    rewriter.rewrite.side_effect = RuntimeError("offline fixture")
-    query, status = select_native_retrieval_query(
-        question="What causes it?", prior_messages=OLD_TURN,
-        rewriter=rewriter, policy=QueryRewritePolicy(enabled=True),
-    )
-    assert status == "rewrite_fallback"
+def test_a_follow_up_keeps_the_bounded_user_anchor_and_the_current_question():
+    query = build_native_retrieval_query(question="What causes it?", prior_messages=OLD_TURN)
     assert WHO_QUESTION in query
     assert WHO_ANSWER not in query
     assert query.endswith("user: What causes it?")
 
 
-def test_enabled_rewriter_receives_only_relevant_user_anchor_not_old_answers_or_other_topics():
-    rewriter = Mock()
-    rewriter.rewrite.return_value = "What causes myopia?"
-    topic = "What is myopia?"
-    select_native_retrieval_query(
-        question="What causes it?", prior_messages=(*OLD_TURN, ("user", topic), ("assistant", "FALSE_CLAIM")),
-        rewriter=rewriter, policy=QueryRewritePolicy(enabled=True),
-    )
-    rewriter.rewrite.assert_called_once_with(question="What causes it?", prior_messages=(("user", topic),))
+def test_the_query_rewrite_is_gone():
+    from scr.stores.library import retrieval_context
+
+    for name in ("QueryRewritePolicy", "LibraryQueryRewriterPort", "select_native_retrieval_query"):
+        assert not hasattr(retrieval_context, name), name
 
 
 def _topic_switch_decision(text="Visual acuity is assessed at an eye examination."):

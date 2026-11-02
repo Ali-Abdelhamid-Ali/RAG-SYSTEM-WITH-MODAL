@@ -170,7 +170,7 @@ class VerificationLifecycle:
         if not self._accept(token):
             return
         if type(fact) is not ModelStartFact or type(fact.run_id) is not UUID or fact.kind not in {
-            "answer", "query_rewrite", "title", "summary"
+            "answer", "answer_plan", "query_rewrite", "title", "summary"
         } or len(self.starts) >= 16 or any(item.run_id == fact.run_id for item in self.starts):
             self.loss_detected = True
             return

@@ -44,7 +44,6 @@ FIRST_QUESTION_RUN_OVERLAY = {
     # default, the single source, so no overlay pins them.
     "RAVEN_LIBRARY_RERANK_CANDIDATES": "20",
     "RAVEN_LIBRARY_DIVERSITY_ENABLED": "false",
-    "RAVEN_LIBRARY_QUERY_REWRITE_ENABLED": "false",
 }
 
 
