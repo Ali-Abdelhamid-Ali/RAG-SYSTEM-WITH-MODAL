@@ -430,6 +430,24 @@ def test_native_channel_waits_for_confirmed_receipt_but_not_other_channels_or_te
         )
         after_failed = repository.claim_next_generation(lease_seconds=30, native_only=True)
         assert after_failed is not None and after_failed.id == after_failed_id
+        repository.fail_pre_dispatch(
+            job_id=after_failed_id, lease_fence=after_failed.lease_fence, failure_kind="source_denied"
+        )
+
+        # An uncertain prior answer is never claimed again, so it releases the
+        # following question exactly like a terminal failure.
+        uncertain_id, after_uncertain_id = uuid4(), uuid4()
+        uncertain_channel = f"thread-{uncertain_id.hex}"
+        accept(repository, uncertain_id, channel_id=uncertain_channel, label="uncertain")
+        accept(repository, after_uncertain_id, channel_id=uncertain_channel, label="after-uncertain")
+        uncertain = repository.claim_next_generation(lease_seconds=30, native_only=True)
+        assert uncertain is not None and uncertain.id == uncertain_id
+        repository.mark_generation_started(job_id=uncertain_id, lease_fence=uncertain.lease_fence)
+        repository.mark_ambiguous_failure(
+            job_id=uncertain_id, lease_fence=uncertain.lease_fence, failure_kind="generation_lease_expired"
+        )
+        after_uncertain = repository.claim_next_generation(lease_seconds=30, native_only=True)
+        assert after_uncertain is not None and after_uncertain.id == after_uncertain_id
         session.commit()
 
 
@@ -1572,8 +1590,8 @@ def test_an_operator_resolves_only_a_stale_uncertain_answer_and_the_thread_moves
         _accept_in_thread(repository, access=access, job_id=waiting_id, site=site, channel_id=channel)
         t0 = (utc_now() + timedelta(seconds=1)).replace(microsecond=0)
         claim = _make_uncertain(repository, job_id=stuck_id, now=t0)
-        # The barrier: the later question of the thread waits behind it.
-        assert repository.claim_next_generation(lease_seconds=30, now=t0 + timedelta(hours=1), native_only=True) is None
+        # No barrier: an uncertain answer never blocks the thread (the later
+        # question is claimed below, after the operator step).
         listed = [row for row in repository.list_uncertain_answers() if row.job_id == stuck_id]
         assert len(listed) == 1 and isinstance(listed[0], UncertainAnswerJob)
         assert (listed[0].site, listed[0].channel_id, listed[0].failure_kind, listed[0].waiting_jobs) == (

@@ -41,9 +41,13 @@ def test_the_status_vocabulary_is_eye_colleges_exactly() -> None:
     assert set(STATUS_MESSAGES) == MOBILE_STATUSES
 
 
-@pytest.mark.parametrize("state", [None, "pending", "processing", "generating", "answered", "delivering", "uncertain"])
+@pytest.mark.parametrize("state", [None, "pending", "processing", "generating", "answered", "delivering"])
 def test_every_unfinished_job_is_in_progress(state) -> None:
     assert status_for_job(state) == "request_in_progress"
+
+
+def test_an_uncertain_job_ends_the_turn_as_no_answer() -> None:
+    assert status_for_job("uncertain", failure_kind="generation_lease_expired") == "no_answer"
 
 
 @pytest.mark.parametrize(("outcome", "status"), [

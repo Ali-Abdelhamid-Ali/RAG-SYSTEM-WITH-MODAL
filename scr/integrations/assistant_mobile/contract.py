@@ -99,8 +99,9 @@ ERROR_TYPES: dict[int, str] = {
     503: "ServiceUnavailableError",
 }
 
-#: Job states after which a turn no longer changes.
-TERMINAL_JOB_STATES: frozenset[str] = frozenset({"delivered", "failed"})
+#: Job states after which a turn no longer changes.  ``uncertain`` is final
+#: for the student: no worker claims it again, so it ends as ``no_answer``.
+TERMINAL_JOB_STATES: frozenset[str] = frozenset({"delivered", "failed", "uncertain"})
 assert TERMINAL_JOB_STATES <= frozenset(get_args(RagChatJobState))
 
 # -- the one mapping table ---------------------------------------------------
@@ -144,7 +145,8 @@ def status_for_job(state: str | None, *, outcome: str | None = None, failure_kin
     * ``delivered`` -> by ``AnswerOutcome`` (``_OUTCOME_STATUS``); a
       delivered answer whose decision is unreadable is still ``answered``;
     * ``failed`` -> by ``failure_kind`` (``_FAILURE_STATUS``, then
-      ``_FAILURE_PREFIX_STATUS``), anything else ``no_answer``.
+      ``_FAILURE_PREFIX_STATUS``), anything else ``no_answer``;
+    * ``uncertain`` -> ``no_answer`` (the student may ask again).
 
     ``answer_partial``, ``privacy_blocked`` and ``retention_unconfigured``
     have no counterpart in this service and are never produced;
@@ -156,6 +158,8 @@ def status_for_job(state: str | None, *, outcome: str | None = None, failure_kin
         return "request_in_progress"
     if state == "delivered":
         return _OUTCOME_STATUS.get(outcome or "", "answered")
+    if state == "uncertain":
+        return "no_answer"
     if failure_kind in _FAILURE_STATUS:
         return _FAILURE_STATUS[failure_kind]
     for prefix, status in _FAILURE_PREFIX_STATUS:

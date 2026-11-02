@@ -1532,8 +1532,9 @@ class RagChatJobRepository:
         # follow-up must also wait for callback-confirmed delivery of the
         # preceding answer: Raven history cannot include a merely persisted
         # local answer, so starting it sooner would omit conversational
-        # context.
-        blocking_answer_states = {"pending", "processing", "generating", "uncertain"}
+        # context.  An ``uncertain`` answer never blocks: it is never claimed
+        # again and has no reply to wait for, exactly like a ``failed`` one.
+        blocking_answer_states = {"pending", "processing", "generating"}
         # The predicate stays candidate-scoped (``RagChatJob.chat_id IS NULL``)
         # exactly as it was written for mixed claims; since the projection
         # claim was retired every candidate is native, so the native receipt
