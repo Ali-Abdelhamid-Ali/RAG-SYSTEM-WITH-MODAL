@@ -143,6 +143,15 @@ class ModelOutputIncompleteError(ModelUnavailableError):
     """
 
 
+class ModelRequestRejectedError(ModelUnavailableError):
+    """The model service refused this exact request with a 4xx (not admission).
+
+    For example a prompt longer than the serving window.  The refusal is
+    final: the same request gets the same answer, so a dispatcher fails the
+    job at once instead of retrying or leaving it uncertain.
+    """
+
+
 class AnalyticsCaptureUnavailable(ModelUnavailableError):
     """The pre-dispatch audit write failed, so no Gateway POST was attempted."""
 
@@ -413,7 +422,7 @@ class RavenChatServiceSettings:
     max_inflight: int = 2
     history_limit: int = 20
     history_char_budget: int = 24_000
-    max_new_tokens: int = 512
+    max_new_tokens: int = MAX_ANSWER_TOKENS
     lock_lease_seconds: float = 460.0
     memory_token_budget: int = 6_000
     summary_source_limit: int = 12
@@ -441,7 +450,7 @@ class RavenChatServiceSettings:
             max_inflight=_positive_int("RAVEN_CHAT_MAX_INFLIGHT", "2"),
             history_limit=_positive_int("RAVEN_CHAT_HISTORY_LIMIT", "20"),
             history_char_budget=_positive_int("RAVEN_CHAT_HISTORY_CHAR_BUDGET", "24000"),
-            max_new_tokens=_positive_int("RAVEN_CHAT_MAX_NEW_TOKENS", "512"),
+            max_new_tokens=_positive_int("RAVEN_CHAT_MAX_NEW_TOKENS", str(MAX_ANSWER_TOKENS)),
             lock_lease_seconds=_positive_float("RAVEN_CHAT_LOCK_LEASE_SECONDS", "460"),
             memory_token_budget=_positive_int("RAVEN_CHAT_MEMORY_TOKEN_BUDGET", "6000"),
             summary_source_limit=_positive_int("RAVEN_CHAT_SUMMARY_SOURCE_LIMIT", "12"),
@@ -487,9 +496,7 @@ class RavenChatServiceSettings:
             raise ServiceConfigurationError(
                 f"RAVEN_CHAT_HISTORY_CHAR_BUDGET must be {MAX_QUESTION_CHARS}..{MAX_TEXT_BYTES}"
             )
-        # The accepted range was 1..2048 while the MedMo client rejected
-        # anything above the 512-token answer reservation, so 513..2048 was
-        # legal here and refused downstream.  The ceiling is the completion
+        # The ceiling is the completion
         # reservation that ``input_token_capacity()`` withholds from the proven
         # serving window, so this is the largest answer the budget can honour;
         # the API now returns a configuration error for exactly what the client
@@ -993,6 +1000,7 @@ class MedMoHttpChatClient:
                         failure_kind="gateway_http_rejection",
                         gateway_request_id=_gateway_request_id(response),
                     )
+                    raise ModelRequestRejectedError("MedMo refused the request")
                 else:
                     await self._record_unknown(
                         invocation,
@@ -1194,6 +1202,7 @@ class MedMoHttpChatClient:
                                     failure_kind="gateway_http_rejection",
                                     gateway_request_id=gateway_request_id,
                                 )
+                                raise ModelRequestRejectedError("MedMo refused the request")
                             else:
                                 await self._record_unknown(
                                     invocation,

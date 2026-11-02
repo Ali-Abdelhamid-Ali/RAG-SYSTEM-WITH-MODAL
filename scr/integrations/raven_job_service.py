@@ -106,7 +106,8 @@ from scr.prompt_budget import (
     MAX_ANSWER_TOKENS,
     SERVING_CONTEXT_TOKENS,
     TEMPLATE_OVERHEAD_TOKENS,
-    prompt_envelope_tokens,
+    PromptBudgetExceeded,
+    check_prompt_fits_serving_window,
 )
 from scr.trace_export import (
     NULL_JOB_TRACE_SINK,
@@ -402,13 +403,24 @@ def _validate_native_image_prompt_budget(
         raise LibraryRetrievalUnavailable("native image context budget is unavailable")
     reserve = isolated_medmo_vision_context_policy().reserve_visual_context(images[0].reference)
     counter = token_counter or CONSERVATIVE_TOKEN_COUNTER
-    text_tokens = prompt_envelope_tokens(
-        tuple((message.role, message.content) for message in messages),
-        counter,
-        TEMPLATE_OVERHEAD_TOKENS,
-    )
-    if text_tokens + reserve + answer_tokens > serving_context_tokens:
-        raise LibraryRetrievalUnavailable("native image prompt exceeds the context budget")
+    # Owner, 2026-11-02: only the exact MedMo counter may refuse a prompt; the
+    # byte bound over-counts several-fold, so its overflow is recorded instead.
+    try:
+        check = check_prompt_fits_serving_window(
+            tuple((message.role, message.content) for message in messages),
+            counter=counter,
+            serving_context_tokens=serving_context_tokens,
+            max_answer_tokens=answer_tokens,
+            template_overhead_tokens=TEMPLATE_OVERHEAD_TOKENS,
+            image_reserve_tokens=reserve,
+        )
+    except PromptBudgetExceeded as error:
+        raise LibraryRetrievalUnavailable("native image prompt exceeds the context budget") from error
+    if not check.fits:
+        log_metric(
+            "prompt_window_estimate_exceeded", stage="native_image_prompt",
+            counter="conservative_utf8", prompt_tokens=check.tokens,
+        )
 
 
 # Bounded backoff (about 0.8 s in total, jittered) while a native acceptance
@@ -1194,6 +1206,7 @@ class NativeRavenJobGenerationHandler:
             AnalyticsCaptureUnavailable,
             GatewaySigningUnavailable,
             ModelOutputIncompleteError,
+            ModelRequestRejectedError,
         )
         from scr.stores.Orchestration.memory_store import ApprovedMemoryFact, PersistentChatMemory
 
@@ -2088,6 +2101,21 @@ class NativeRavenJobGenerationHandler:
                 job_id=job.id,
                 lease_fence=job.lease_fence,
                 failure_kind="incomplete_provider_output",
+            )
+            self._preview(job, "failed", state="failed")
+        except ModelRequestRejectedError:
+            # The model service refused this exact request (for example a
+            # prompt longer than its window).  The same request would be
+            # refused again, so the job fails now with the student's normal
+            # failure notice: no wait, no retry, no uncertain state.
+            _stage_timing(job.id, stage, stage_started, run_id=run_id, outcome="failed")
+            if delta_buffer is not None:
+                await delta_buffer.close()
+            await self._repo_call(
+                "fail_generation_terminal",
+                job_id=job.id,
+                lease_fence=job.lease_fence,
+                failure_kind="provider_request_rejected",
             )
             self._preview(job, "failed", state="failed")
         except RavenNativeSourceUnavailable as error:
@@ -5412,7 +5440,7 @@ def compose_native_library_context(
     diversity_enabled = _library_diversity_evaluation_hash() is not None
     default_retrieval_policy = RetrievalPolicy()
     retrieval_policy = RetrievalPolicy(
-        # The student sees at most ``rerank_keep`` references (3), with or
+        # The student sees at most ``rerank_keep`` references (5), with or
         # without a reranker.
         max_sources=post_processing.rerank_keep,
         # Ask Qdrant for at least the reranker window: the global limit (50)

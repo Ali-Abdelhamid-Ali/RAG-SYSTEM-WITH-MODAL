@@ -49,7 +49,7 @@ def test_every_fixture_prompt_fits_the_serving_floor_and_shows_every_label() -> 
     code, output = _preview()
     assert code == EXIT_OK
     lines = output.splitlines()
-    assert lines[0].startswith("prompt_version=raven-native-library-answer-v8 contract_sha256=8bdd59a5fc3990781f331303fd41fd7a28d763466d59b0a75e0608bb9d18ae59")
+    assert lines[0].startswith("prompt_version=raven-native-library-answer-v9 contract_sha256=4f971a8af2efda30e098ec43df089e121c20e0c3d88c4172e948add322eae7e6")
     rows = [line for line in lines if line.startswith("f2-")]
     assert len(rows) == len(load_fixture(DEFAULT_FIXTURE).questions) == 6
     for row in rows:
@@ -86,8 +86,18 @@ def test_show_prints_the_messages_and_image_selects_the_image_instructions() -> 
     assert "How is diabetic retinopathy graded?" in output
 
 
-def test_a_budget_too_small_for_a_source_is_reported_not_raised() -> None:
+def test_a_small_window_still_renders_every_source_whole() -> None:
+    """No trimming (owner, 2026-11-02): a byte estimate over the window shows
+    as negative headroom; it never drops a source."""
     code, output = _preview("--max-total-tokens", "1100", "--max-answer-tokens", "64")
+    assert code == EXIT_OK
+    rows = [line for line in output.splitlines() if line.startswith("f2-")]
+    assert rows and all("all_visible=true" in row for row in rows)
+    assert any(int(dict(part.split("=", 1) for part in row.split()[2:])["headroom"]) < 0 for row in rows)
+
+
+def test_an_invalid_budget_is_reported_not_raised() -> None:
+    code, output = _preview("--max-total-tokens", "1100", "--max-answer-tokens", "1100")
     assert code == EXIT_DOES_NOT_FIT
     assert "DOES_NOT_FIT" in output
 

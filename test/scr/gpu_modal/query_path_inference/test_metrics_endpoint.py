@@ -124,7 +124,7 @@ def test_metrics_relays_sglang_and_reports_wrapper_series() -> None:
             "rag_query_kv_bytes_per_token 147456",
             'rag_query_kv_dtype_resolution{basis="sglang_kv_pool_bytes"} 1',
             "rag_query_kv_pool_tokens_at_startup 47000",
-            "rag_query_kv_pool_requests_at_context_length 5",
+            "rag_query_kv_pool_requests_at_context_length 1",  # 47000 // 32768
             'rag_query_kv_guard_projection{assumed_peak="context_length"} 1',
             'rag_query_gpu_process_memory_bytes{owner="sglang_process_tree"} 16',
             'rag_query_gpu_process_memory_bytes{owner="wrapper_process"} 3',

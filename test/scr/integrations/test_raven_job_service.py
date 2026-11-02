@@ -1980,6 +1980,7 @@ def _run_m53_library_answer(
     mode: str = "sourced",
     structured: bool = False,
     source_text: str = "Retina fact.",
+    generate_error: Exception | None = None,
 ):
     """Drive one native answer for M5.3 without a database.
 
@@ -2103,6 +2104,8 @@ def _run_m53_library_answer(
         if raw is None:
             raise AssertionError("this branch must not call the model")
         generated.append(kwargs)
+        if generate_error is not None:
+            raise generate_error
         return ModelAnswer(text=raw, finish_reason="stop")
 
     monkeypatch.setattr(jobs, "_generate_with_telemetry", fake_generate)
@@ -2184,7 +2187,7 @@ def test_library_answer_with_no_displayed_citation_is_outside_sources_with_the_d
         "outside_sources", "missing", 0, 1,
     )
     assert (decision.fallback_status, decision.finish_reason, decision.prompt_version) == (
-        "none", "stop", "raven-native-library-answer-v8",
+        "none", "stop", "raven-native-library-answer-v9",
     )
     # Sentences are counted on the model's own text, not on the declaration.
     assert (decision.cited_sentence_count, decision.answer_sentence_count) == (0, 1)
@@ -2263,7 +2266,7 @@ def test_native_library_no_context_answers_once_from_general_knowledge_under_the
     assert run.context_calls and run.context_calls[0]["prior_messages"] == ()
     assert len(run.generated) == 1
     generation = run.generated[0]
-    assert generation["invocation"].prompt_version == "raven-native-library-answer-v8"
+    assert generation["invocation"].prompt_version == "raven-native-library-answer-v9"
     contents = "\n".join(message.content for message in generation["messages"])
     assert "source_data_json" not in contents
     assert "general medical knowledge" in generation["messages"][0].content
@@ -2310,6 +2313,22 @@ def test_unresolved_reference_clarification_stays_model_free(monkeypatch) -> Non
     assert method == "persist_native_no_context_answer_if_fenced"
     assert payload["content"] == "Which condition or procedure are you referring to?"
     assert payload["answer_decision"].outcome == "clarification"
+
+
+def test_a_model_refusal_of_the_request_fails_the_job_at_once_without_retry(monkeypatch) -> None:
+    """A 4xx from the model service (e.g. a prompt longer than its window) is
+    final: a terminal failure with the student's notice, never a wait, a
+    retry or an uncertain state (owner, 2026-11-02)."""
+    from scr.integrations.raven_chat_service import ModelRequestRejectedError
+
+    run = _run_m53_library_answer(
+        monkeypatch, raw="unused", generate_error=ModelRequestRejectedError("MedMo refused the request"),
+    )
+
+    assert run.persisted == [] and len(run.generated) == 1
+    assert [method for method, _ in run.calls] == ["mark_generation_started", "fail_generation_terminal"]
+    assert run.calls[1][1]["failure_kind"] == "provider_request_rejected"
+    assert ("failed", {"state": "failed"}) in run.previews
 
 
 def test_plain_chat_without_a_library_selection_is_never_declared(monkeypatch) -> None:
@@ -3057,7 +3076,7 @@ def test_native_library_prompt_persists_only_valid_final_citations_and_records_s
     ) == (
         "model", "unknown", "unknown_stripped", 1, 1, 1,
         "not_configured", "vector_baseline", "deterministic_baseline",
-            "none", "raven-native-library-answer-v8",
+            "none", "raven-native-library-answer-v9",
     )
     assert recorded[0]["sources"] == (library_source,)
     # Only the label the delivered answer still cites is marked cited; the
@@ -4019,7 +4038,7 @@ def test_native_runtime_policy_evidence_fingerprints_the_local_query_configurati
     # M13 T18: these are the GPU query service's own rerank caps, now read from
     # its settings (they were literals); the backend's 20/3 cycle is recorded
     # in ``retrieval_cycle``.
-    assert (evidence["max_new_tokens"], evidence["rerank_candidates"], evidence["rerank_keep"]) == (512, 50, 5)
+    assert (evidence["max_new_tokens"], evidence["rerank_candidates"], evidence["rerank_keep"]) == (2048, 50, 5)
     monkeypatch.setenv("RAG_QUERY_RERANK_TOP_K_IN", "30")
     monkeypatch.setenv("RAG_QUERY_RERANK_TOP_K_OUT", "4")
     moved = jobs.native_library_runtime_policy_evidence()["local_query"]
@@ -4276,11 +4295,11 @@ def test_native_library_hybrid_neighbors_read_the_same_hybrid_store_as_the_searc
     post_processor = assembler._retrieval._post_processor
     assert post_processor._neighbors is not None
     assert (post_processor._policy.rerank_candidates, post_processor._policy.rerank_keep,
-            post_processor._policy.neighbor_seeds, post_processor._policy.neighbors_per_seed) == (20, 3, 3, 2)
+            post_processor._policy.neighbor_seeds, post_processor._policy.neighbors_per_seed) == (20, 5, 5, 2)
     # Only the reranker is reserved from the 120-second envelope, so the
     # reviewed 90-second query embedding still fits.
     assert assembler._policy.search_deadline_seconds == 100.0
-    assert assembler._policy.max_sources == 3
+    assert assembler._policy.max_sources == 5
     assert assembler._policy.search_limit >= 20
     assert assembler._policy.per_version_limit == 20
 
@@ -4307,7 +4326,7 @@ def test_native_library_retired_neighbor_gate_refuses_before_any_store_opens(mon
         jobs._library_post_processing_policy()
     assert "a" * 64 not in str(failure.value)
     monkeypatch.delenv("RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256")
-    assert jobs._library_post_processing_policy().neighbor_seeds == 3
+    assert jobs._library_post_processing_policy().neighbor_seeds == 5
 
 
 @pytest.mark.parametrize("digest", ["a" * 64, "not-a-digest"])
@@ -4330,7 +4349,7 @@ def test_native_library_retired_neighbor_digest_alone_refuses_before_any_store_o
         jobs.native_library_runtime_policy_evidence()
     # Blank is unset.
     monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256", "   ")
-    assert jobs._library_post_processing_policy().neighbor_seeds == 3
+    assert jobs._library_post_processing_policy().neighbor_seeds == 5
 
 
 @pytest.mark.parametrize(
@@ -4342,7 +4361,8 @@ def test_native_library_retired_neighbor_digest_alone_refuses_before_any_store_o
         ("RAVEN_LIBRARY_RERANK_CANDIDATES", "21"),
         ("RAVEN_LIBRARY_RERANK_CANDIDATES", "twenty"),
         ("RAVEN_LIBRARY_RERANK_KEEP", "21"),
-        ("RAVEN_LIBRARY_NEIGHBOR_SEEDS", "4"),
+        # Seeds are bounded by the resolved keep (5 by default).
+        ("RAVEN_LIBRARY_NEIGHBOR_SEEDS", "6"),
     ],
 )
 def test_native_library_invalid_retrieval_cycle_refuses_before_any_store_opens(monkeypatch, name, value) -> None:
@@ -4409,7 +4429,7 @@ def test_native_library_rerank_window_cannot_exceed_the_local_query_window(monke
 
 
 def test_native_runtime_policy_evidence_records_the_resolved_retrieval_cycle(monkeypatch) -> None:
-    """M13 T18: the receipt states the real cycle (20/3/3/2 by default) and the
+    """M13 T18: the receipt states the real cycle (20/5/5/2 by default) and the
     merged-neighbour context policy, never literals."""
     import scr.integrations.raven_job_service as jobs
     from scr.stores.library.evaluation_entrypoint import _normalize_runtime_policy
@@ -4423,7 +4443,7 @@ def test_native_runtime_policy_evidence_records_the_resolved_retrieval_cycle(mon
 
     policy = jobs.native_library_runtime_policy_evidence()
 
-    assert policy["retrieval_cycle"] == {"candidates": 20, "keep": 3, "neighbor_seeds": 3, "neighbors_per_seed": 2}
+    assert policy["retrieval_cycle"] == {"candidates": 20, "keep": 5, "neighbor_seeds": 5, "neighbors_per_seed": 2}
     assert policy["neighbors"] == {"enabled": True, "timeout_seconds": 15.0, "context": "merged-into-source-v1"}
     assert _normalize_runtime_policy(policy)["retrieval_cycle"] == policy["retrieval_cycle"]
     monkeypatch.setenv("RAVEN_LIBRARY_RERANK_CANDIDATES", "12")
@@ -4635,8 +4655,9 @@ def test_native_library_neighbors_reuse_the_selected_qdrant_store_outside_the_ve
     assert created["neighbor_kwargs"] == {"qdrant": qdrant, "hybrid_qdrant": None, "deadline_seconds": 15.0}
     assert assembler._policy.search_deadline_seconds == 120.0
     assert assembler._retrieval._post_processor._neighbors is not None
-    # No reranker: the vector order is kept, but the student still sees 3.
-    assert assembler._policy.max_sources == 3
+    # No reranker: the vector order is kept, but the student still sees the
+    # default keep (5).
+    assert assembler._policy.max_sources == 5
     assert assembler._policy.per_version_limit == 8
 
 

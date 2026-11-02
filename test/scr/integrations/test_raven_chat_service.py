@@ -108,13 +108,14 @@ def test_an_oversized_answer_cap_names_both_variables_and_the_maximum_but_not_th
     assert "7919" not in str(malformed.value)
 
 
-def test_raven_chat_settings_default_to_the_approved_512_token_cap() -> None:
+def test_raven_chat_settings_default_to_the_approved_answer_cap() -> None:
     """A new deployment gets the same answer budget as the isolated runtime.
 
-    2026-10-04 decision: the answer cap is 512 (supersedes the earlier 2000).
+    2026-11-02 decision (owner): the answer cap is 2048 (supersedes 512 of
+    2026-10-04), the single ``scr.prompt_budget.MAX_ANSWER_TOKENS``.
     """
 
-    assert _chat_settings().max_new_tokens == 512
+    assert _chat_settings().max_new_tokens == MAX_ANSWER_TOKENS
 
 
 def test_signed_gateway_request_uses_one_exact_utf8_json_body() -> None:
@@ -714,7 +715,7 @@ def test_nonstream_generate_signs_exact_bytes_and_preserves_provider_usage_and_l
     assert len(sent) == 1
     assert sent[0].content == (
         b'{"model":"medmo-8b-fp8","messages":[{"role":"system","content":"You are the university assistant. '
-        b'Answer the student\'s question clearly."},{"role":"user","content":"\xd8\xb3\xd8\xa4\xd8\xa7\xd9\x84 \xd8\xb7\xd8\xa8\xd9\x8a \xd8\xaa\xd8\xb9\xd9\x84\xd9\x8a\xd9\x85\xd9\x8a"}],"max_tokens":512}'
+        b'Answer the student\'s question clearly."},{"role":"user","content":"\xd8\xb3\xd8\xa4\xd8\xa7\xd9\x84 \xd8\xb7\xd8\xa8\xd9\x8a \xd8\xaa\xd8\xb9\xd9\x84\xd9\x8a\xd9\x85\xd9\x8a"}],"max_tokens":' + str(MAX_ANSWER_TOKENS).encode() + b'}'
     )
     assert "signature" in {name.lower() for name in sent[0].headers}
     assert "content-digest" in {name.lower() for name in sent[0].headers}
@@ -771,7 +772,7 @@ def test_native_worker_graph_and_http_transport_preserve_structured_profile(stre
     async def handler(request):
         sent.append(request)
         payload = json.loads(request.content)
-        assert await _validate_chat_payload(dict(payload), max_new_tokens=512) is streaming
+        assert await _validate_chat_payload(dict(payload), max_new_tokens=MAX_ANSWER_TOKENS) is streaming
         if streaming:
             return httpx.Response(200, stream=_Chunks([
                 _event({"choices": [{"index": 0, "delta": {"content": answer_text}, "finish_reason": "stop"}]}),
@@ -798,7 +799,7 @@ def test_native_worker_graph_and_http_transport_preserve_structured_profile(stre
     asyncio.run(scenario())
     assert len(sent) == 1
     payload = json.loads(sent[0].content)
-    assert payload["max_tokens"] == 512
+    assert payload["max_tokens"] == MAX_ANSWER_TOKENS
     assert payload.get("response_format") == (_structured_answer_response_format() if structured else None)
     assert visible == ([answer_text] if streaming else [])
 
@@ -1444,10 +1445,8 @@ def test_every_legal_answer_budget_configuration_is_accepted_by_the_medmo_client
 
     settings = _chat_settings()
     # The configuration layer now stops exactly where the client stops.
-    with pytest.raises(raven_chat_service.ServiceConfigurationError, match="1\\.\\.512"):
+    with pytest.raises(raven_chat_service.ServiceConfigurationError, match=f"1\\.\\.{MAX_ANSWER_TOKENS}"):
         replace(settings, max_new_tokens=MAX_ANSWER_TOKENS + 1).validate()
-    with pytest.raises(raven_chat_service.ServiceConfigurationError):
-        replace(settings, max_new_tokens=2048).validate()
 
     legal = (1, 2, MAX_ANSWER_TOKENS - 1, MAX_ANSWER_TOKENS)
     forwarded: list[int] = []
@@ -1520,3 +1519,35 @@ def test_image_only_singleton_schema_reaches_real_transport_builder_without_rewr
     mutant = deepcopy(schema)
     mutant['json_schema']['schema']['properties']['kind']['enum'].append('answer')
     with pytest.raises(ValueError): _validated_structured_answer_response_format(mutant)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize(("status", "rejected"), [(400, True), (413, True), (503, False)])
+def test_a_model_4xx_is_a_final_refusal_and_a_5xx_stays_unavailable(streaming, status, rejected) -> None:
+    """Owner, 2026-11-02: a prompt the model refuses (4xx) must end the job,
+    not look like an unavailable model; a 5xx keeps its old meaning."""
+    from scr.integrations.raven_job_service import _generate_with_telemetry
+
+    key = ServiceKey(key_id="api-gateway-a", purpose=ServicePurpose.GATEWAY, site="raven.localhost", secret=b"g" * 32)
+    auth = ServiceAuthSettings(mode="signed", environment="isolated", authority="api.internal:8080", keys=(key,),
+        replay_redis_url="redis://replay:6379/0", allow_insecure_same_host_http=True)
+
+    async def handler(_request):
+        return httpx.Response(status, json={"detail": "local generation rejected the request"})
+
+    async def on_delta(_value):
+        return None
+
+    async def scenario():
+        client = MedMoHttpChatClient(_chat_settings(), http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)), service_auth_settings=auth)
+        arguments = dict(user_id="student-a", chat_id=None, messages=[ChatMessage(role="user", content="question")], invocation=None)
+        if streaming:
+            arguments["on_delta"] = on_delta
+        try:
+            with pytest.raises(raven_chat_service.ModelUnavailableError) as raised:
+                await _generate_with_telemetry(client, **arguments)
+        finally:
+            await client.close()
+        assert isinstance(raised.value, raven_chat_service.ModelRequestRejectedError) is rejected
+
+    asyncio.run(scenario())

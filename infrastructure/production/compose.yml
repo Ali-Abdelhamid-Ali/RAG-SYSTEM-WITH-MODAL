@@ -107,7 +107,7 @@ x-app-environment: &app-environment
   RAVEN_CHAT_MAX_INFLIGHT: "2"
   RAVEN_CHAT_HISTORY_LIMIT: "20"
   RAVEN_CHAT_HISTORY_CHAR_BUDGET: "24000"
-  RAVEN_CHAT_MAX_NEW_TOKENS: "512"
+  RAVEN_CHAT_MAX_NEW_TOKENS: "2048"
   RAVEN_CHAT_LOCK_LEASE_SECONDS: "460"
   RAVEN_CHAT_MEMORY_TOKEN_BUDGET: "6000"
   RAVEN_CHAT_SUMMARY_SOURCE_LIMIT: "12"
@@ -138,8 +138,6 @@ x-app-environment: &app-environment
   # The retired RAVEN_LIBRARY_NEIGHBORS_ENABLED gate refuses startup when true
   # (raven_job_service.py), so it is not set, exactly as in the overlay.
   RAVEN_LIBRARY_RERANK_CANDIDATES: "20"
-  RAVEN_LIBRARY_RERANK_KEEP: "3"
-  RAVEN_LIBRARY_NEIGHBOR_SEEDS: "3"
   RAVEN_LIBRARY_DIVERSITY_ENABLED: "false"
   RAVEN_LIBRARY_QUERY_REWRITE_ENABLED: "false"
   # LMS sync (M13 T12/T13).  One switch for the API and the library worker,

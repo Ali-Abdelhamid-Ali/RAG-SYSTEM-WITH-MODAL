@@ -321,11 +321,11 @@ def test_populating_kv_bytes_per_token_cannot_make_startup_refuse() -> None:
 
 
 def test_the_conflict_the_guard_would_raise_if_fed_a_full_context_peak() -> None:
-    """Recorded, not acted on: 32 x 8,192 tokens exceeds any pool an L4 can hold."""
+    """Recorded, not acted on: 32 x 32,768 tokens exceeds any pool one GPU can hold."""
 
     settings = QueryPathSettings()
     demand = settings.sglang_max_running_requests * settings.sglang_context_length
-    assert demand == 262_144
-    assert demand * 147_456 / sm.GIB == pytest.approx(36.0)  # GiB of bf16 KV, above the L4's 24 GB
+    assert demand == 1_048_576
+    assert demand * 147_456 / sm.GIB == pytest.approx(144.0)  # GiB of bf16 KV, above the L40S's 48 GB
     assert settings.kv_guard_would_refuse(kv_pool_tokens=demand - 1, peak_context_tokens=settings.sglang_context_length)
     assert not settings.kv_guard_would_refuse(kv_pool_tokens=demand, peak_context_tokens=settings.sglang_context_length)

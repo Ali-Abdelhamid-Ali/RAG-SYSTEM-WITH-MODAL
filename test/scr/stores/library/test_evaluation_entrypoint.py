@@ -60,7 +60,7 @@ def test_local_query_receipt_binds_settings_before_dispatch(monkeypatch):
     monkeypatch.setenv("RAVEN_LIBRARY_QUERY_MODEL_URL", "http://gateway.invalid")
     monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "false")
     policy = native_library_runtime_policy_evidence()
-    assert _normalize_runtime_policy(policy)["local_query"]["max_new_tokens"] == 512
+    assert _normalize_runtime_policy(policy)["local_query"]["max_new_tokens"] == 2048
     policy["local_query"]["max_new_tokens"] = 2000
     with pytest.raises(EvaluationContractError, match="numeric policy"):
         _normalize_runtime_policy(policy)

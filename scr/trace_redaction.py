@@ -170,6 +170,7 @@ _PROMPT_VERSIONS = frozenset({
     "raven-native-answer-v1", "raven-native-library-answer-v1", "raven-native-library-answer-v2",
     "raven-native-library-answer-v3", "raven-native-library-answer-v4", "raven-native-library-answer-v5",
     "raven-native-library-answer-v6", "raven-native-library-answer-v7", "raven-native-library-answer-v8",
+    "raven-native-library-answer-v9",
     "raven-native-image-interpretation-v3", "raven-native-image-interpretation-mixed-v3",
     "raven-native-image-observation-v1", "raven-native-image-educational-v1", "raven-native-image-educational-v2", "raven-native-image-educational-mixed-v1", "raven-library-query-rewrite-v1", "raven-native-summary-v1", "raven-native-title-v1",
 })
@@ -1042,7 +1043,6 @@ class ContextSource:
     fused_rank_score: float | None
     score_basis: str
     collection_policy_version: str
-    seed_text_previously_truncated: bool
 
     def payload(self, *, owner_pseudonym):
         # Only a boundary-owned pseudonym callback is accepted by composition;
@@ -1059,8 +1059,6 @@ class ContextSource:
             raise ValueError("invalid context part order")
         if any(left["end"] > right["start"] for left, right in zip(parts, parts[1:])):
             raise ValueError("overlapping context ranges")
-        if type(self.seed_text_previously_truncated) is not bool:
-            raise ValueError("invalid context clipping flag")
         rank = _uint(self.rank)
         if not 1 <= rank <= MAX_CONTEXT_SOURCES or self.label != f"S{rank}":
             raise ValueError("invalid context label")
@@ -1085,7 +1083,6 @@ class ContextSource:
             "reranker_relevance_transform": _text(self.reranker_relevance_transform, optional=True),
             "sparse_score": _score(self.sparse_score), "fused_rank_score": _score(self.fused_rank_score),
             "score_basis": _text(self.score_basis), "collection_policy_version": _text(self.collection_policy_version),
-            "seed_text_previously_truncated": self.seed_text_previously_truncated,
             **_provenance(self.page, self.pages, self.source_spans),
         }
         return {"rank": rank, "label": self.label, "text": text, **text_expectation(text),
@@ -1174,8 +1171,7 @@ def copy_context_source(source, rank):
         vector_score=source.score, reranker_score=source.reranker_score,
         reranker_relevance=source.reranker_relevance, reranker_relevance_transform=source.reranker_relevance_transform,
         sparse_score=source.sparse_score, fused_rank_score=source.fused_rank_score,
-        score_basis=source.score_basis, collection_policy_version=source.collection_policy_version,
-        seed_text_previously_truncated=source.text_truncated)
+        score_basis=source.score_basis, collection_policy_version=source.collection_policy_version)
 
 
 def capture_prompt_context(sources):

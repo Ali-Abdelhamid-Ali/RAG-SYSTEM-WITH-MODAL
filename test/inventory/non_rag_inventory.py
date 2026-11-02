@@ -1594,7 +1594,7 @@ AUTHORED_BEHAVIOR_TESTS.update({
     ),
     "scr/stores/library/retrieval_context.py:build_outside_sources_prompt": (
         "test/scr/stores/library/test_retrieval_context.py::test_outside_sources_prompt_carries_no_source_and_keeps_the_question_last",
-        "test/scr/stores/library/test_retrieval_context.py::test_outside_sources_prompt_trims_the_oldest_history_and_refuses_what_cannot_fit",
+        "test/scr/stores/library/test_retrieval_context.py::test_outside_sources_prompt_keeps_the_whole_history_and_only_an_exact_overflow_refuses",
     ),
     "scr/stores/library/retrieval_context.py:outside_sources_declaration": (
         "test/scr/stores/library/test_retrieval_context.py::test_outside_sources_declarations_are_fixed_and_carry_no_citation_marker",

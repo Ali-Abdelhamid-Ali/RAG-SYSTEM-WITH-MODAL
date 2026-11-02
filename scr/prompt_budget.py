@@ -17,33 +17,26 @@ unacceptable for a bilingual Arabic/English assistant.
 
 The deployed serving window
 ---------------------------
-``SERVING_CONTEXT_TOKENS`` defaults to 8192 because that is the window the
-deployed generation server is actually launched with:
+``SERVING_CONTEXT_TOKENS`` defaults to 32768 (owner, 2026-11-02; was 8192).
+It must equal the window the generation server is launched with:
 
 * The live generation app is ``rag-query-path-inference``
-  (``scr/gpu_modal/query_path_inference/deployment.py``), confirmed by the
-  retained deploy/handoff receipt, by the gateway chat route forwarding to the
-  co-resident embed/rerank URL, and by its ``/readyz`` readiness path which no
-  other serving app implements.
+  (``scr/gpu_modal/query_path_inference/deployment.py``).
 * That app launches SGLang with ``--context-length sglang_context_length``
-  (``scr/gpu_modal/query_path_inference/runtime.py``), whose default is 8192
-  (``scr/gpu_modal/query_path_inference/config.py``).
-* No compose file, env file, or deploy script in this repository sets the only
-  override name ``RAG_QUERY_SGLANG_CONTEXT_LENGTH``, so the deployed value is
-  the default.
-* The model checkpoint pins nothing: neither the pinned content manifest nor
-  any serving receipt records ``max_position_embeddings`` / ``max_model_len``,
-  so the server flag is the only operative limit.
+  (``scr/gpu_modal/query_path_inference/runtime.py``), whose default is also
+  32768 (``scr/gpu_modal/query_path_inference/config.py``); the override name
+  is ``RAG_QUERY_SGLANG_CONTEXT_LENGTH``.
 
-The ``24_576`` that used to appear here is the default of the separate,
-*not currently deployed* ``medmo-8b-fp8-inference`` app.  Treating it as the
-window let the API build a prompt roughly three times wider than the server
-accepts.
-
-The governing rule is: **never raise a budget above a window that can be
-proven.**  Raising ``SERVING_CONTEXT_TOKENS`` requires a deployed-config
-receipt showing a larger launched ``--context-length``, and it must be raised
-on the serving side first.
+No prompt trimming
+------------------
+The owner's decision (2026-11-02): a prompt is never trimmed to a budget.
+Every selected source goes to the model in full.  The only remaining check is
+``check_prompt_fits_serving_window``: with the exact MedMo chat-template
+counter it rejects a prompt that cannot fit (``PromptBudgetExceeded``); with
+only the conservative UTF-8 byte bound it never rejects, because that bound
+over-counts Arabic and English several-fold, and the caller records the
+estimate instead.  The model server itself refuses a prompt that is really too
+long, and that refusal ends as a terminal student failure.
 """
 
 from __future__ import annotations
@@ -67,6 +60,7 @@ from scr.library_errors import LibraryConflict
 
 
 __all__ = [
+    "DEFAULT_SERVING_CONTEXT_TOKENS",
     "SERVING_CONTEXT_TOKENS",
     "MAX_ANSWER_TOKENS",
     "TEMPLATE_OVERHEAD_TOKENS",
@@ -89,6 +83,9 @@ __all__ = [
     "prompt_envelope_tokens",
     "input_token_capacity",
     "assert_prompt_fits_serving_window",
+    "PromptWindowCheck",
+    "is_exact_token_counter",
+    "check_prompt_fits_serving_window",
 ]
 
 
@@ -102,11 +99,12 @@ __all__ = [
 MIN_SERVING_CONTEXT_TOKENS = 4_096
 MAX_SERVING_CONTEXT_TOKENS = 65_536
 
-# ``MEDMO_CONTEXT_LENGTH`` is retained as the environment name because it is
-# the one already documented for operators.  Only the default changes, from an
-# unprovable 24576 down to the window the deployed server is launched with.
+# ``MEDMO_CONTEXT_LENGTH`` is the environment name operators already know.  Its
+# default is the window the generation server is launched with
+# (``RAG_QUERY_SGLANG_CONTEXT_LENGTH``); the two must stay equal.
+DEFAULT_SERVING_CONTEXT_TOKENS = 32_768
 SERVING_CONTEXT_TOKENS = _integer(
-    "MEDMO_CONTEXT_LENGTH", 8_192, minimum=MIN_SERVING_CONTEXT_TOKENS
+    "MEDMO_CONTEXT_LENGTH", DEFAULT_SERVING_CONTEXT_TOKENS, minimum=MIN_SERVING_CONTEXT_TOKENS
 )
 if SERVING_CONTEXT_TOKENS > MAX_SERVING_CONTEXT_TOKENS:
     raise RuntimeError(
@@ -115,7 +113,7 @@ if SERVING_CONTEXT_TOKENS > MAX_SERVING_CONTEXT_TOKENS:
     )
 
 # The completion half of the window.  ``scr/helper`` already owns this value
-# and the serving config carries the same 512 default, so it is re-exported
+# and the serving config carries the same 2048 default, so it is re-exported
 # rather than re-declared.
 MAX_ANSWER_TOKENS = MEDMO_DEFAULT_MAX_NEW_TOKENS
 
@@ -301,3 +299,54 @@ def assert_prompt_fits_serving_window(
     if tokens + max_answer_tokens + image_reserve_tokens > serving_context_tokens:
         raise PromptBudgetExceeded("prompt exceeds the serving context window")
     return tokens
+
+
+def is_exact_token_counter(counter: TokenCounter) -> bool:
+    """Whether ``counter`` renders the serving chat template (an exact count)."""
+
+    return callable(getattr(counter, "count_messages", None))
+
+
+@dataclass(frozen=True, slots=True)
+class PromptWindowCheck:
+    """The one final window check of a prompt that is never trimmed.
+
+    ``tokens`` is the envelope count under the counter used; ``exact`` says
+    whether that counter is the serving tokenizer; ``fits`` whether prompt,
+    answer and image reserve fit the window under that count.  A result with
+    ``fits`` false is only ever returned for a non-exact (byte) count.
+    """
+
+    tokens: int
+    exact: bool
+    fits: bool
+
+
+def check_prompt_fits_serving_window(
+    messages: Sequence[tuple[str, str]],
+    *,
+    counter: TokenCounter,
+    serving_context_tokens: int = SERVING_CONTEXT_TOKENS,
+    max_answer_tokens: int = MAX_ANSWER_TOKENS,
+    template_overhead_tokens: int = TEMPLATE_OVERHEAD_TOKENS,
+    image_reserve_tokens: int = 0,
+) -> PromptWindowCheck:
+    """Reject only a prompt the exact counter proves too long; never trim.
+
+    With the exact MedMo counter this raises ``PromptBudgetExceeded`` exactly
+    like ``assert_prompt_fits_serving_window``; so does any counter when the
+    answer and image reserves alone already fill the window.  With the conservative byte
+    bound it never raises: that bound over-counts real tokens several-fold, so
+    it would refuse prompts the model accepts.  The caller records a result
+    whose ``fits`` is false; the model server remains the authority.
+    """
+
+    if max_answer_tokens + image_reserve_tokens >= serving_context_tokens:
+        # Certain under any counter: the reserves alone fill the window.
+        raise PromptBudgetExceeded("prompt reserves exceed the serving context window")
+    exact = is_exact_token_counter(counter)
+    tokens = prompt_envelope_tokens(messages, counter, template_overhead_tokens)
+    fits = tokens + max_answer_tokens + image_reserve_tokens <= serving_context_tokens
+    if exact and not fits:
+        raise PromptBudgetExceeded("prompt exceeds the serving context window")
+    return PromptWindowCheck(tokens=tokens, exact=exact, fits=fits)

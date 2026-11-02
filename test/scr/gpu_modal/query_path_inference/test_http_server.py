@@ -24,9 +24,11 @@ from scr.gpu_modal.query_path_inference.http_server import (
     HYBRID_EMBEDDING_MODEL,
     LOCAL_CHAT_MODEL,
     RERANKER_MODEL,
+    NON_IMAGE_CHAT_BYTES_PER_CONTEXT_TOKEN,
     _bounded_response_iterator,
     _forward_stream,
     create_app,
+    max_non_image_chat_bytes,
 )
 from scr.gpu_modal.query_path_inference.providers import (
     HYBRID_PARITY_PROBE_TEXTS,
@@ -535,7 +537,7 @@ def test_queue_rejection_is_visible_as_retryable_capacity_not_a_provider_trace()
     asyncio.run(scenario())
 
 
-def test_chat_proxies_stream_without_buffering_and_clamps_generation_to_512() -> None:
+def test_chat_proxies_stream_without_buffering_and_clamps_generation_to_the_answer_cap() -> None:
     async def scenario() -> None:
         seen: list[dict[str, Any]] = []
         upstream = _sglang_client(seen)
@@ -555,7 +557,7 @@ def test_chat_proxies_stream_without_buffering_and_clamps_generation_to_512() ->
         assert len(seen) == 1
         forwarded = __import__("json").loads(seen[0]["body"])
         assert forwarded["model"] == LOCAL_CHAT_MODEL
-        assert forwarded["max_tokens"] == 512
+        assert forwarded["max_tokens"] == 2_048
         assert forwarded["stream"] is True
         assert forwarded["rid"] == "chatcmpl-abc_1"
         assert "request_id" not in forwarded
@@ -728,7 +730,7 @@ def test_chat_rejects_unbounded_completion_and_external_images_before_sglang() -
             app = create_app(runtime=_Runtime(), sglang_client=upstream)
             too_many = await _request(
                 app, "POST", "/v1/chat/completions",
-                json={"max_tokens": 513, "messages": [{"role": "user", "content": "hello"}]},
+                json={"max_tokens": 2_049, "messages": [{"role": "user", "content": "hello"}]},
             )
             external = await _request(
                 app, "POST", "/v1/chat/completions",
@@ -1143,3 +1145,34 @@ def test_v3_schema_nearby_mutations_are_not_accepted_by_either_transport(mutatio
         http_server._validate_structured_response_format(value,image_count=1)
     with pytest.raises(ValueError):
         _validated_structured_answer_response_format(value,image_count=1)
+
+
+def test_an_sglang_4xx_is_a_final_400_and_a_5xx_stays_a_503() -> None:
+    """Owner, 2026-11-02: SGLang refusing a request (e.g. a prompt longer than
+    its window) is final, so it must not look like an unavailable model."""
+
+    async def scenario(status: int) -> httpx.Response:
+        async def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(status, json={"error": "input is longer than the context length"})
+
+        upstream = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://127.0.0.1:8000")
+        try:
+            app = create_app(runtime=_Runtime(), sglang_client=upstream)
+            return await _request(
+                app, "POST", "/v1/chat/completions", json={"messages": [{"role": "user", "content": "hello"}]},
+            )
+        finally:
+            await upstream.aclose()
+
+    refused = asyncio.run(scenario(400))
+    assert refused.status_code == 400
+    assert "context length" not in refused.text  # the upstream text is not echoed
+    assert asyncio.run(scenario(500)).status_code == 503
+
+
+def test_the_text_chat_body_limit_follows_the_serving_window() -> None:
+    settings = QueryPathSettings()
+    assert max_non_image_chat_bytes(settings) == settings.sglang_context_length * NON_IMAGE_CHAT_BYTES_PER_CONTEXT_TOKEN
+    # The former fixed 98,304 bytes is exactly the 8,192-token window.
+    assert max_non_image_chat_bytes(QueryPathSettings(sglang_context_length=8_192)) == 98_304
+    assert max_non_image_chat_bytes(settings) == 393_216

@@ -199,7 +199,7 @@ def test_framework_memory_reaches_budgeted_grounded_prompt_without_becoming_evid
             return sum(len(role.encode()) + len(content.encode()) + 4 for role, content in messages)
     counter = Counter()
     prompt = build_source_grounded_prompt(question=question.content, decision=decision, max_answer_tokens=512,
-        max_total_tokens=12000, token_counter=counter, prior_messages=memory.prior_messages,
+        serving_context_tokens=12000, token_counter=counter, prior_messages=memory.prior_messages,
         additional_system_instruction=memory.additional_system_instruction)
     assert "Prefer brief explanations" in prompt.messages[0][1]
     assert "A complete short summary." in prompt.messages[0][1]

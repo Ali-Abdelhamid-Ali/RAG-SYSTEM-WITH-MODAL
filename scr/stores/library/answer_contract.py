@@ -19,16 +19,23 @@ CITED_LITERAL_REFUSALS: Mapping[str, str] = MappingProxyType({
 })
 
 
+#: The sourced contracts whose fixed cited-literal refusal is recognised (v8
+#: introduced it; v9 keeps every v8 rule).
+_CITED_LITERAL_REFUSAL_PROMPT_VERSIONS = frozenset({
+    "raven-native-library-answer-v8", "raven-native-library-answer-v9",
+})
+
+
 def is_canonical_cited_literal_refusal(content: str, *, prompt_version: str, outcome: str, source_count: int,
     valid_citation_count: int, cited_sentence_count: int) -> bool:
-    """A fixed v8 source-refusal is not a general-medical answer declaration.
+    """A fixed v8/v9 source-refusal is not a general-medical answer declaration.
 
     The same canonical decision still records the actual source count. This
     exception never licenses arbitrary unprefixed model prose or a legacy
     version. All lease, owner, digest and idempotency checks remain downstream.
     """
     return bool(
-        prompt_version == "raven-native-library-answer-v8"
+        prompt_version in _CITED_LITERAL_REFUSAL_PROMPT_VERSIONS
         and outcome == "outside_sources" and source_count > 0
         and valid_citation_count == 0 and cited_sentence_count == 0
         and type(content) is str and content in CITED_LITERAL_REFUSALS.values()

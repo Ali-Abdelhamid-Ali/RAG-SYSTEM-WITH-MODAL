@@ -296,9 +296,13 @@ def test_the_query_policy_is_the_isolated_overlays_literally(service: str) -> No
         for key, value in _POLICY_OVERLAY["services"]["raven-isolated-api"]["environment"].items()
     }
     assert policy["RAVEN_LIBRARY_RERANK_CANDIDATES"] == "20"
-    assert policy["RAVEN_LIBRARY_RERANK_KEEP"] == "3"
-    assert policy["RAVEN_LIBRARY_NEIGHBOR_SEEDS"] == "3"
+    # Owner decision (2026-11-02): keep and neighbour seeds come from the code
+    # default (5, seeds = keep), the single source; no compose file pins them.
+    assert "RAVEN_LIBRARY_RERANK_KEEP" not in policy
+    assert "RAVEN_LIBRARY_NEIGHBOR_SEEDS" not in policy
     environment = _environment(service)
+    assert "RAVEN_LIBRARY_RERANK_KEEP" not in environment
+    assert "RAVEN_LIBRARY_NEIGHBOR_SEEDS" not in environment
     for name, value in policy.items():
         assert environment.get(name) == value, name
     # Every RAVEN_LIBRARY_ query-policy name production sets is one the overlay
@@ -315,7 +319,7 @@ def test_the_query_policy_is_the_isolated_overlays_literally(service: str) -> No
 
 
 @pytest.mark.parametrize("service", ["api", "dispatcher"])
-def test_the_runtime_reads_this_environment_as_the_20_3_3_cycle(
+def test_the_runtime_reads_this_environment_as_the_20_5_5_cycle(
     service: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Through the composition-time reader, which also refuses the retired
@@ -324,7 +328,7 @@ def test_the_runtime_reads_this_environment_as_the_20_3_3_cycle(
     for name, value in _environment(service).items():
         monkeypatch.setenv(name, value)
     policy = raven_job_service._library_post_processing_policy()
-    assert (policy.rerank_candidates, policy.rerank_keep, policy.neighbor_seeds) == (20, 3, 3)
+    assert (policy.rerank_candidates, policy.rerank_keep, policy.neighbor_seeds) == (20, 5, 5)
     monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_ENABLED", "true")
     with pytest.raises(ValueError, match="RAVEN_LIBRARY_NEIGHBORS_ENABLED is retired"):
         raven_job_service._library_post_processing_policy()

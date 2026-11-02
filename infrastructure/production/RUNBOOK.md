@@ -1133,8 +1133,8 @@ Modal بيحاسب بالثانية. الحماية الوحيدة للفلوس 
   مش بيقوموا غير لما يخلص بنجاح، لأن `verify_ready` بيرفض لحد ما كل الـpayload indexes تبقى موجودة
   (`lesson_ref` و`component` من `20261017`). الـ`migrate` عمره ما بيبقى dependency (لازم backup قبله، §2.6).
 - **سياسة البحث:** نفس قيم `library.hybrid.policy.activate.compose.yml` حرفيًا: hybrid، والـrerank على أحسن 20،
-  و3 بس بيوصلوا للموديل، وكل واحد منهم معاه الـchunk اللي قبله واللي بعده (`RERANK_CANDIDATES=20`،
-  `RERANK_KEEP=3`، `NEIGHBOR_SEEDS=3`). `RAVEN_LIBRARY_NEIGHBORS_ENABLED` اتلغى ومش متضبط (لو `true` الـprocess بيرفض يقوم).
+  و5 بيوصلوا للموديل، وكل واحد منهم معاه الـchunk اللي قبله واللي بعده (`RERANK_CANDIDATES=20`؛
+  `RAVEN_LIBRARY_RERANK_KEEP` افتراضيه 5 في الكود و`NEIGHBOR_SEEDS` بيتبعه، ومش متحطين في الـcompose). `RAVEN_LIBRARY_NEIGHBORS_ENABLED` اتلغى ومش متضبط (لو `true` الـprocess بيرفض يقوم).
 - **مصدر المكتبة:** المزامنة من الـLMS شغالة افتراضيًا (`RAG_LMS_SYNC_ENABLED` لو مش متحط = `true`، ولازم
   `RAVEN_LMS_SYNC_PRINCIPAL` في `app.env`)، والرفع اليدوي مقفول افتراضيًا (`RAG_LIBRARY_MANUAL_UPLOAD_ENABLED` = `false`، §11.6).
 - **الشبكات:** `backend` (`internal: true`، كل الـdata stores هنا بس)، و`egress` (الـgateway لـModal، والـapi

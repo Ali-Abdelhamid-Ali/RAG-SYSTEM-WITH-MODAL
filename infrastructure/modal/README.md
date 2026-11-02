@@ -41,29 +41,24 @@ traffic, and graceful process-group shutdown. The API
 reaches models only over HTTP through the gateway (`MODEL_GATEWAY_URL`); the
 legacy `*_TRANSPORT=rpc` fallback and its Modal RPC providers have been removed.
 
-## The live generation window: 8192 tokens
+## The live generation window: 32768 tokens
 
 `rag-query-path-inference` launches SGLang with `--context-length` taken from
-`sglang_context_length`, whose default is `8192`
-(`scr/gpu_modal/query_path_inference/config.py`), and no compose file, env file
-or deploy script in this repository sets its only override name
-`RAG_QUERY_SGLANG_CONTEXT_LENGTH`. So **8192** is the serving window: prompt
-plus generated tokens combined.
+`sglang_context_length`, whose default is `32768`
+(`scr/gpu_modal/query_path_inference/config.py`; override name
+`RAG_QUERY_SGLANG_CONTEXT_LENGTH`). That is the serving window: prompt plus
+generated tokens combined. The answer cap is `max_new_tokens`, default `2048`
+(`RAG_QUERY_MAX_NEW_TOKENS`).
 
-State the strength of that claim accurately. 8192 is the *proven and smallest
-credible* value, derived from the default plus the absence of any override in
-the tree — it is **not** cryptographically pinned. The byte-exact confirmation
-would be recomputing `settings_sha256` in the handoff receipt, which needs the
-live private env files and was not done here. A smaller window is therefore
-conceivable only via an override that does not exist in this repository; a
-larger one cannot be assumed at all.
-
-Raising the window requires, in this order: a deployed-config receipt showing a
-larger launched `--context-length`, the serving-side change itself, and only
-then any backend prompt-budget increase. Never raise a budget above a window
-that can be proven. Note also that the `8192` appearing in
-`query_path_inference/model_contract.json` is BGE-M3's *embedding* length — a
-numeric coincidence with this context window, not the same quantity.
+The owner raised both on 2026-11-02 (from 8192 / 512) and removed prompt
+trimming: every selected source goes to the model in full. The API mirrors the
+window as `MEDMO_CONTEXT_LENGTH` and the answer cap as
+`MEDMO_DEFAULT_MAX_NEW_TOKENS` / `RAVEN_CHAT_MAX_NEW_TOKENS`
+(`scr/prompt_budget.py`); keep the two sides equal. The KV pool is sized by
+`sglang_mem_fraction_static`, not by the window, so a longer window lowers how
+many full-length prompts SGLang runs at once; it does not change what loads.
+Note that the `8192` in `query_path_inference/model_contract.json` is BGE-M3's
+*embedding* length, not this context window.
 
 Install `scr/requirements.txt` in the deployment environment, from the
 repository root (`python -m pip install -r scr/requirements.txt`): it includes

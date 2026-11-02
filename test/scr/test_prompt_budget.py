@@ -19,6 +19,7 @@ from tokenizers.pre_tokenizers import Whitespace
 
 from scr.prompt_budget import (
     CONSERVATIVE_TOKEN_COUNTER,
+    DEFAULT_SERVING_CONTEXT_TOKENS,
     IMAGE_CONTEXT_RESERVE_TOKENS,
     MAX_ANSWER_TOKENS,
     MAX_SERVING_CONTEXT_TOKENS,
@@ -28,7 +29,9 @@ from scr.prompt_budget import (
     TEMPLATE_OVERHEAD_TOKENS,
     ConservativeUtf8TokenCounter,
     assert_prompt_fits_serving_window,
+    check_prompt_fits_serving_window,
     input_token_capacity,
+    is_exact_token_counter,
     prompt_envelope_tokens,
     truncate_to_token_budget,
 )
@@ -143,11 +146,46 @@ def test_the_serving_window_matches_the_window_the_deployed_server_is_launched_w
     from scr.gpu_modal.query_path_inference.config import QueryPathSettings
 
     launched = QueryPathSettings.model_fields["sglang_context_length"].default
-    assert launched == 8_192
-    assert SERVING_CONTEXT_TOKENS <= launched, (
-        "the prompt budget must never exceed the proven serving window"
+    # Owner, 2026-11-02: 8192 -> 32768 on both sides.
+    assert launched == 32_768 == DEFAULT_SERVING_CONTEXT_TOKENS
+    assert SERVING_CONTEXT_TOKENS == launched, (
+        "the API window must equal the window SGLang is launched with"
     )
     assert MIN_SERVING_CONTEXT_TOKENS <= SERVING_CONTEXT_TOKENS <= MAX_SERVING_CONTEXT_TOKENS
+
+
+def test_the_answer_cap_is_2048_on_both_sides() -> None:
+    """Owner, 2026-11-02: 512 -> 2048, one named setting re-exported everywhere."""
+    from scr.gpu_modal.query_path_inference.config import QueryPathSettings
+    from scr.helper import MEDMO_DEFAULT_MAX_NEW_TOKENS
+    from scr.integrations.raven_chat_service import RavenChatServiceSettings
+
+    # The code default; a local environment may still override the value.
+    helper_source = (_REPOSITORY_ROOT / "scr" / "helper" / "__init__.py").read_text(encoding="utf-8")
+    assert '_integer("MEDMO_DEFAULT_MAX_NEW_TOKENS", 2_048)' in helper_source
+    assert MAX_ANSWER_TOKENS == MEDMO_DEFAULT_MAX_NEW_TOKENS
+    assert QueryPathSettings.model_fields["max_new_tokens"].default == 2_048
+    assert RavenChatServiceSettings.__dataclass_fields__["max_new_tokens"].default == MAX_ANSWER_TOKENS
+
+
+def test_the_final_check_never_rejects_on_the_byte_bound() -> None:
+    """Only the exact counter may refuse; the byte bound only reports."""
+    oversized = (("system", "policy"), ("user", "ا" * (SERVING_CONTEXT_TOKENS * 4)))
+    check = check_prompt_fits_serving_window(oversized, counter=CONSERVATIVE_TOKEN_COUNTER)
+    assert not check.exact and not check.fits
+    assert check.tokens > SERVING_CONTEXT_TOKENS
+
+
+def test_the_final_check_rejects_an_exact_overflow(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    counter = _exact_counter(monkeypatch, tmp_path)
+    assert is_exact_token_counter(counter)
+    small = (("system", "policy"), ("user", _ARABIC_SENTENCE))
+    fitting = check_prompt_fits_serving_window(small, counter=counter)
+    assert fitting.exact and fitting.fits
+    with pytest.raises(PromptBudgetExceeded):
+        check_prompt_fits_serving_window(
+            small, counter=counter, serving_context_tokens=fitting.tokens + MAX_ANSWER_TOKENS - 1,
+        )
 
 
 def test_every_reserve_fits_inside_the_proven_window() -> None:

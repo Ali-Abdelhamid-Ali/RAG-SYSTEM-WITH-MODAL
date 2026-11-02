@@ -6,7 +6,7 @@ from scr.integrations.raven_job_service import (
     _validate_native_image_prompt_budget,
 )
 from scr.stores.access.backend_client import ChatMessage
-from scr.stores.library.retrieval_context import ConservativeUtf8TokenCounter, LibraryRetrievalUnavailable, _prompt_tokens
+from scr.stores.library.retrieval_context import LibraryRetrievalUnavailable
 from scr.integrations.vision_context_policy import MEDMO_QWEN_VISUAL_CONTEXT_RESERVE
 
 
@@ -15,31 +15,44 @@ def image():
     return VerifiedNativeImageAttachment(reference=reference,content=b'png')
 
 
+class _ExactCharacters:
+    """A stand-in exact chat-template counter: one token per byte of content."""
+
+    def count(self, text): return len(text.encode('utf-8'))
+    def count_messages(self, messages): return sum(len(content.encode('utf-8')) for _, content in messages)
+
+
 def test_post_assembly_instruction_would_overflow_and_is_now_guarded():
+    exact=_ExactCharacters()
     original=[ChatMessage(role='system',content='policy'),ChatMessage(role='user',content='describe',image=image())]
-    limit=_prompt_tokens(tuple((m.role,m.content) for m in original),ConservativeUtf8TokenCounter(),128)+MEDMO_QWEN_VISUAL_CONTEXT_RESERVE+512
-    _validate_native_image_prompt_budget(original,serving_context_tokens=limit,answer_tokens=512)
+    limit=exact.count_messages(tuple((m.role,m.content) for m in original))+MEDMO_QWEN_VISUAL_CONTEXT_RESERVE+512
+    _validate_native_image_prompt_budget(original,serving_context_tokens=limit,answer_tokens=512,token_counter=exact)
     appended=[ChatMessage(role='system',content='policy\n'+_NATIVE_IMAGE_INSTRUCTION),original[1]]
     with pytest.raises(LibraryRetrievalUnavailable,match='context budget'):
-        _validate_native_image_prompt_budget(appended,serving_context_tokens=limit,answer_tokens=512)
-    # Assembly now receives both policies before trimming sources/history.
+        _validate_native_image_prompt_budget(appended,serving_context_tokens=limit,answer_tokens=512,token_counter=exact)
+    # Assembly receives both policies before the final window check.
     instruction=_native_library_additional_instruction(structured=True,has_image=True)
     assert _NATIVE_IMAGE_INSTRUCTION in instruction
     assert 'JSON object' in instruction
 
 
-def test_visual_only_path_rejects_large_text_even_without_rag_sources():
+def test_the_byte_bound_alone_never_rejects_an_image_prompt():
+    """Owner, 2026-11-02: only the exact counter may refuse; bytes only report."""
     messages=[ChatMessage(role='system',content='visible observations only'),ChatMessage(role='user',content='ع'*4000,image=image())]
+    _validate_native_image_prompt_budget(messages,serving_context_tokens=8192,answer_tokens=512)
     with pytest.raises(LibraryRetrievalUnavailable,match='context budget'):
-        _validate_native_image_prompt_budget(messages,serving_context_tokens=8192,answer_tokens=512)
+        _validate_native_image_prompt_budget(
+            messages,serving_context_tokens=8192,answer_tokens=512,token_counter=_ExactCharacters(),
+        )
 
 
 def test_visual_guard_reserves_output_and_rejects_multiple_images():
+    exact=_ExactCharacters()
     messages=[ChatMessage(role='user',content='describe',image=image())]
-    text=_prompt_tokens((('user','describe'),),ConservativeUtf8TokenCounter(),128)
+    text=exact.count_messages((('user','describe'),))
     limit=text+MEDMO_QWEN_VISUAL_CONTEXT_RESERVE+511
     with pytest.raises(LibraryRetrievalUnavailable):
-        _validate_native_image_prompt_budget(messages,serving_context_tokens=limit,answer_tokens=512)
+        _validate_native_image_prompt_budget(messages,serving_context_tokens=limit,answer_tokens=512,token_counter=exact)
     with pytest.raises(LibraryRetrievalUnavailable):
         _validate_native_image_prompt_budget(messages*2,serving_context_tokens=8192,answer_tokens=512)
 

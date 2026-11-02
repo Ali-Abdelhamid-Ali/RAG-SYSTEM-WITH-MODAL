@@ -154,8 +154,15 @@ class QueryPathSettings(BaseModel):
     sglang_tensor_parallel_size: int = Field(1, ge=1, description="Single-GPU tensor-parallel size.")
     sglang_mem_fraction_static: float = Field(0.75, gt=0, lt=1, description="SGLang static model/KV memory fraction.")
     sglang_max_running_requests: int = Field(32, ge=1, description="Maximum simultaneous SGLang generations.")
-    sglang_context_length: int = Field(8_192, ge=1, description="Maximum prompt plus completion token context.")
-    max_new_tokens: int = Field(512, ge=1, description="Maximum generated completion tokens.")
+    # 8192 -> 32768 and 512 -> 2048 by the owner on 2026-11-02: prompts are no
+    # longer trimmed, so every selected source goes in full and a detailed
+    # question gets a complete answer.  The API mirrors both
+    # (``MEDMO_CONTEXT_LENGTH`` and ``MEDMO_DEFAULT_MAX_NEW_TOKENS``).  The KV
+    # pool is sized by ``sglang_mem_fraction_static``, not by this window, so
+    # a longer window lowers how many full-length prompts run at once, not
+    # whether the model loads.
+    sglang_context_length: int = Field(32_768, ge=1, description="Maximum prompt plus completion token context.")
+    max_new_tokens: int = Field(2_048, ge=1, description="Maximum generated completion tokens.")
     sglang_chunked_prefill_size: int = Field(4_096, ge=1, description="Maximum tokens per SGLang prefill chunk.")
     sglang_max_prefill_tokens: int = Field(16_384, ge=1, description="Maximum tokens in one SGLang prefill batch.")
     sglang_schedule_policy: Literal["fcfs", "lpm"] = Field("fcfs", description="SGLang request scheduling policy.")

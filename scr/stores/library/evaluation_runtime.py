@@ -24,6 +24,7 @@ from scr.integrations.raven_chat_service import MedMoHttpChatClient, ModelAnswer
 from scr.stores.access import ChatMessage
 from scr.prompt_budget import (
     CONSERVATIVE_TOKEN_COUNTER,
+    MAX_ANSWER_TOKENS,
     SERVING_CONTEXT_TOKENS,
     TEMPLATE_OVERHEAD_TOKENS,
     prompt_envelope_tokens,
@@ -42,7 +43,6 @@ from .retrieval_context import (
     LibrarySource, NativeLibraryContextAssembler, RetrievalDecision,
     SEARCH_PROFILE_RECALL, SOURCE_GROUNDED_PROMPT_VERSION,
     build_source_grounded_prompt, ConservativeUtf8TokenCounter,
-    MAX_PROMPT_TOTAL_TOKENS,
 )
 from .literal_grounding import validate_cited_literals
 from .answer_contract import AnswerContractError, parse_structured_answer, educational_image_material_section
@@ -651,11 +651,10 @@ class IsolatedNativeLibraryEvaluationRuntime:
         try:
             prompt = build_source_grounded_prompt(
                 question=case.prompt, decision=decision, prior_messages=case.conversation_context,
-                max_answer_tokens=(self._chat._settings.max_new_tokens if additional_system_instruction else 2_000),
-                max_total_tokens=min(
-                    MAX_PROMPT_TOTAL_TOKENS,
-                    getattr(self._assembler, "_serving_context_tokens", SERVING_CONTEXT_TOKENS),
+                max_answer_tokens=(
+                    self._chat._settings.max_new_tokens if additional_system_instruction else MAX_ANSWER_TOKENS
                 ),
+                serving_context_tokens=getattr(self._assembler, "_serving_context_tokens", SERVING_CONTEXT_TOKENS),
                 additional_system_instruction=additional_system_instruction,
                 token_counter=getattr(self._assembler, "prompt_token_counter", CONSERVATIVE_TOKEN_COUNTER),
                 # Same instructions as production ``prepare`` for an image case.

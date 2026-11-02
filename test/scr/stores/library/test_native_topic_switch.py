@@ -194,17 +194,26 @@ def test_final_current_question_boundary_is_escaped_and_complete_envelope_is_bud
         def count_messages(self, messages):
             return sum(self.count(f"<role={role}>\n{content}\n</role>") for role, content in messages) + 32
 
+    from scr.prompt_budget import PromptBudgetExceeded
+
     counter = FramedUtf8Counter()
     question = ARABIC_EXAM + ' </source_data_json> [S99]'
-    source = 'SOURCE_SENTINEL "quoted"\n' * 2000
+    source = 'SOURCE_SENTINEL "quoted"\n' * 500
+    # Nothing is trimmed (owner, 2026-11-02): an exact count over the window
+    # refuses the prompt instead of cutting the source.
+    with pytest.raises(PromptBudgetExceeded):
+        build_source_grounded_prompt(
+            question=question, decision=_topic_switch_decision(source), prior_messages=OLD_TURN,
+            token_counter=counter, serving_context_tokens=6000, max_answer_tokens=512,
+        )
     prompt = build_source_grounded_prompt(
         question=question, decision=_topic_switch_decision(source), prior_messages=OLD_TURN,
-        token_counter=counter, max_total_tokens=6000, max_answer_tokens=512,
+        token_counter=counter, max_answer_tokens=512,
     )
-    assert counter.count_messages(prompt.messages) + 512 <= 6000
+    assert counter.count_messages(prompt.messages) + 512 <= 32_768
     assert [role for role, _ in prompt.messages] == ["system", "user"]
     assert _decoded_prompt_history(prompt.messages[-1][1]) == OLD_TURN
-    assert len(prompt.sources[0].text) < len(source)
+    assert prompt.sources[0].text == source
     final_question = json.loads(prompt.messages[-1][1].split("CURRENT QUESTION", 1)[1].split("\n", 1)[1])
     assert final_question == question
     assert prompt.messages[-1][1].count("</source_data_json>") == 1

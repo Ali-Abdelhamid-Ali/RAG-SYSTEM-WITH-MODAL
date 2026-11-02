@@ -38,8 +38,7 @@ def source(**changes):
         source_name="TITLE_CANARY", resource_title="TITLE_CANARY", lesson_title="TITLE_CANARY",
         course_title="TITLE_CANARY", component=None, seed_text_digest="a" * 64, vector_score=0.7,
         reranker_score=None, reranker_relevance=None, reranker_relevance_transform=None,
-        sparse_score=None, fused_rank_score=None, score_basis="vector", collection_policy_version="v1",
-        seed_text_previously_truncated=False)
+        sparse_score=None, fused_rank_score=None, score_basis="vector", collection_policy_version="v1")
     return replace(value, **changes)
 
 def capture(*sources, **changes):
@@ -54,7 +53,7 @@ def live_source(value):
     fields = dict(vars(value))
     for old, new in (("seed_point_id", "point_id"), ("seed_chunk_index", "chunk_index"),
                      ("parts", "merged_parts"), ("seed_text_digest", "text_digest"),
-                     ("vector_score", "score"), ("seed_text_previously_truncated", "text_truncated")):
+                     ("vector_score", "score")):
         fields[new] = fields.pop(old)
     fields["merged_parts"] = tuple(SimpleNamespace(**vars(part)) for part in value.parts)
     fields["source_spans"] = tuple(SimpleNamespace(**vars(span)) for span in value.source_spans)

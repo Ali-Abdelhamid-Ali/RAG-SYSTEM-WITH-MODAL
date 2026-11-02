@@ -37,12 +37,12 @@ FIRST_QUESTION_RUN_OVERLAY = {
     "RAVEN_LIBRARY_RERANK_ENABLED": "true",
     "RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS": "20",
     "RAVEN_LIBRARY_DENSE_CALIBRATION_ENABLED": "false",
-    # M13 T18 (the user's decision): 20 reranked, 3 kept, each widened with its
-    # neighbours merged into its own label.  The retired neighbour gate
+    # M13 T18 (the user's decision): 20 reranked, each kept source widened with
+    # its neighbours merged into its own label.  The retired neighbour gate
     # (neighbours as separate sources) refuses when true, so it is not set.
+    # Owner decision (2026-11-02): keep (5) and seeds (= keep) are the code
+    # default, the single source, so no overlay pins them.
     "RAVEN_LIBRARY_RERANK_CANDIDATES": "20",
-    "RAVEN_LIBRARY_RERANK_KEEP": "3",
-    "RAVEN_LIBRARY_NEIGHBOR_SEEDS": "3",
     "RAVEN_LIBRARY_DIVERSITY_ENABLED": "false",
     "RAVEN_LIBRARY_QUERY_REWRITE_ENABLED": "false",
 }

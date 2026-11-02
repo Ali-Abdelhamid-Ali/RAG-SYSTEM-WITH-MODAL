@@ -42,5 +42,7 @@ RAG_CHUNK_TOKENS = _integer("RAG_CHUNK_TOKENS", 700)
 RAG_CHUNK_OVERLAP_TOKENS = _integer("RAG_CHUNK_OVERLAP_TOKENS", 200, minimum=0)
 if RAG_CHUNK_OVERLAP_TOKENS >= RAG_CHUNK_TOKENS:
     raise RuntimeError("RAG_CHUNK_OVERLAP_TOKENS must be smaller than RAG_CHUNK_TOKENS")
-MEDMO_DEFAULT_MAX_NEW_TOKENS = _integer("MEDMO_DEFAULT_MAX_NEW_TOKENS", 512)
+# The answer cap (owner, 2026-11-02: 512 -> 2048, so a detailed question gets a
+# complete answer).  ``scr.prompt_budget.MAX_ANSWER_TOKENS`` re-exports it.
+MEDMO_DEFAULT_MAX_NEW_TOKENS = _integer("MEDMO_DEFAULT_MAX_NEW_TOKENS", 2_048)
 QDRANT_TIMEOUT_SECONDS = _integer("QDRANT_TIMEOUT_SECONDS", 10)

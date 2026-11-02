@@ -272,14 +272,14 @@ def test_neighbor_widening_retains_original_native_lesson_provenance():
     result, _ = retrieval([item], resolver(lambda **kwargs: frozenset({"open"})).authorize_native_lms_candidates)
     source = result.sources[0]
     widened, = _merge_neighbor_context(sources=(source,), neighbors={source.point_id: (hit(item, "Neighbor material", index=1),)},
-                                     owner_user_id=OWNER, max_context_tokens=8_000)
+                                     owner_user_id=OWNER)
     assert widened.text == "Allowed material\nNeighbor material"
     assert widened.chunk_indexes == (0, 1)
     assert (widened.native_lms_course_id, widened.native_lms_lesson_id) == (COURSE, "open")
     assert decision_for((widened,)).lms_source_lessons == (LmsSourceLessons(COURSE, ("open",)),)
     with pytest.raises(LibraryRetrievalUnavailable):
         _merge_neighbor_context(sources=(source,), neighbors={source.point_id: (hit(candidate("locked"), "secret", index=1),)},
-                                owner_user_id=OWNER, max_context_tokens=8_000)
+                                owner_user_id=OWNER)
 
 
 def dispatcher_fixture(provenance, *, failing=False):

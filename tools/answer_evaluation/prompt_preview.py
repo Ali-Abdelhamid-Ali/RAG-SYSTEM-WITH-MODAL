@@ -26,14 +26,18 @@ figure here does not prove a question fits in production;
 ``--show ID`` also prints that question's rendered messages (fixture text only).
 ``--image`` renders the verified-image wording of the source prompt only: neither
 ``_NATIVE_IMAGE_INSTRUCTION`` nor the image's tokens are reserved here
-(``test_retrieval_context.py`` pins the 4 096 + image budget).
+(``test_retrieval_context.py`` covers the image reserve).
 
 The paid comparison (v6 against v7 on MedMo) is not run from here: it needs a
 stack built from each revision and an approved GPU run of the evaluation shard
 ``tools/answer_evaluation/sets/citation-v7.seed.yaml`` (see that file's header
 for the exact commands).
 
-Exit codes: 0 every prompt rendered; 1 a question did not fit the budget
+The prompt is never trimmed (owner, 2026-11-02): every fixture source is sent
+whole.  A negative ``headroom`` is a byte-bound estimate only and does not stop
+rendering; only an invalid input raises.
+
+Exit codes: 0 every prompt rendered; 1 a question was refused
 (``LibraryConflict``); 2 the fixture file was refused.
 """
 
@@ -50,7 +54,13 @@ from uuid import NAMESPACE_URL, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from scr.prompt_budget import CONSERVATIVE_TOKEN_COUNTER, TEMPLATE_OVERHEAD_TOKENS, prompt_envelope_tokens
+from scr.prompt_budget import (
+    CONSERVATIVE_TOKEN_COUNTER,
+    MAX_ANSWER_TOKENS,
+    SERVING_CONTEXT_TOKENS,
+    TEMPLATE_OVERHEAD_TOKENS,
+    prompt_envelope_tokens,
+)
 from scr.stores.library.contracts import LibraryConflict
 from scr.stores.library.retrieval_context import (
     LibrarySelection,
@@ -63,9 +73,9 @@ from scr.stores.library.retrieval_context import (
 SCHEMA_ID = "citation-prompt-fixture/1"
 DEFAULT_FIXTURE = Path(__file__).resolve().parent / "sets" / "citation-prompt-fixture.json"
 MAX_FIXTURE_BYTES = 256 * 1024
-#: The isolated stack's serving floor and ``RAVEN_ISOLATED_MAX_NEW_TOKENS`` maximum.
-DEFAULT_MAX_TOTAL_TOKENS = 4_096
-DEFAULT_MAX_ANSWER_TOKENS = 512
+#: The serving window and answer cap the API runs with (``scr.prompt_budget``).
+DEFAULT_MAX_TOTAL_TOKENS = SERVING_CONTEXT_TOKENS
+DEFAULT_MAX_ANSWER_TOKENS = MAX_ANSWER_TOKENS
 EXIT_OK = 0
 EXIT_DOES_NOT_FIT = 1
 EXIT_REFUSED = 2
@@ -181,7 +191,7 @@ def render_question(
 ) -> RenderedQuestion:
     prompt = build_source_grounded_prompt(
         question=question.text, decision=fixture_decision(question, fixture_id=fixture_id),
-        max_answer_tokens=max_answer_tokens, max_total_tokens=max_total_tokens, has_image=has_image,
+        max_answer_tokens=max_answer_tokens, serving_context_tokens=max_total_tokens, has_image=has_image,
     )
     system = prompt.messages[0][1]
     user = prompt.messages[-1][1]
@@ -219,7 +229,7 @@ def run(argv: Sequence[str] | None, out: TextIO) -> int:
         return EXIT_REFUSED
     evidence = source_grounded_prompt_contract_evidence()
     version = "raven-native-image-interpretation-mixed-v3" if args.image else evidence['prompt_version']
-    profile = "rc2-image-interpretation-source-v3" if args.image else "source-v8"
+    profile = "rc2-image-interpretation-source-v3" if args.image else "source-v9"
     print(f"prompt_version={version} contract_sha256={evidence['prompt_contract_sha256']} preview_profile={profile}", file=out)
     print(f"fixture={fixture.id} questions={len(fixture.questions)} max_total_tokens={args.max_total_tokens}"
           f" max_answer_tokens={args.max_answer_tokens} image={str(args.image).lower()}"

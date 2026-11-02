@@ -61,7 +61,10 @@ _COMPATIBLE_CHAT_MODELS = frozenset({LOCAL_CHAT_MODEL, "medmo-8b-fp8"})
 
 MAX_MODEL_REQUEST_BYTES = 256 * 1024
 MAX_CHAT_REQUEST_BYTES = 14 * 1024 * 1024
-MAX_NON_IMAGE_CHAT_BYTES = 98_304
+# A text-only chat body may carry this many serialized bytes per token of the
+# serving window.  12 reproduces the former 98,304-byte limit at 8192 tokens;
+# the limit now follows ``sglang_context_length`` instead of pinning it.
+NON_IMAGE_CHAT_BYTES_PER_CONTEXT_TOKEN = 12
 MAX_CHAT_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_CHAT_IMAGE_PIXELS = 1_638_400
 MAX_CHAT_IMAGE_ASPECT_RATIO = 200.0
@@ -480,7 +483,8 @@ def create_app(
             body["messages"] = consolidate_system_messages(body["messages"])
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from None
-        if not _has_chat_image(body) and _serialized_size(body) > MAX_NON_IMAGE_CHAT_BYTES:
+        settings = request.app.state.settings
+        if not _has_chat_image(body) and _serialized_size(body) > max_non_image_chat_bytes(settings):
             raise HTTPException(status_code=413, detail="chat request exceeds the non-image limit")
         _require_runtime(request, "embedder")  # Do not proxy chat while the co-resident runtime is unavailable.
         client = cast(httpx.AsyncClient | None, request.app.state.sglang_client)
@@ -500,6 +504,12 @@ def create_app(
                 )
         except (TimeoutError, httpx.HTTPError):
             raise HTTPException(status_code=503, detail="local generation is unavailable") from None
+        if 400 <= upstream.status_code < 500:
+            # SGLang refused this request itself (for example a prompt longer
+            # than the context window).  It is final: a retry gets the same
+            # answer, so it must not look like an unavailable model (503).
+            await upstream.aclose()
+            raise HTTPException(status_code=400, detail="local generation rejected the request")
         if upstream.status_code < 200 or upstream.status_code >= 300:
             await upstream.aclose()
             raise HTTPException(status_code=503, detail="local generation is unavailable")
@@ -920,7 +930,7 @@ async def _validate_chat_payload(body: dict[str, Any], *, max_new_tokens: int) -
     body["max_tokens"] = max_tokens
     # The local process serves one durable Raven job per request.  Multiple
     # completions would multiply generation work while sharing one request ID,
-    # telemetry record, cancellation target, and 512-token policy.
+    # telemetry record, cancellation target, and answer-token policy.
     completions = body.get("n", 1)
     if isinstance(completions, bool) or not isinstance(completions, int) or completions != 1:
         raise HTTPException(status_code=400, detail="n must be exactly 1")
@@ -1046,6 +1056,12 @@ def _validate_image_url(part: dict[str, Any]) -> None:
         raise HTTPException(status_code=413, detail="image exceeds the supported pixel limit")
     if max(width, height) / min(width, height) > MAX_CHAT_IMAGE_ASPECT_RATIO:
         raise HTTPException(status_code=413, detail="image exceeds the supported aspect ratio")
+
+
+def max_non_image_chat_bytes(settings: QueryPathSettings) -> int:
+    """The serialized-byte limit of a text-only chat body for this window."""
+
+    return settings.sglang_context_length * NON_IMAGE_CHAT_BYTES_PER_CONTEXT_TOKEN
 
 
 def _serialized_size(value: dict[str, Any]) -> int:

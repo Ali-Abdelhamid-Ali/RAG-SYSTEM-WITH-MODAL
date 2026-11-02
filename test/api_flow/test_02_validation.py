@@ -147,18 +147,19 @@ def test_a_chat_title_is_bounded_by_255_characters_not_bytes(start_api):
 
 
 def test_the_answer_token_ceiling_is_a_startup_refusal_not_a_request_failure(start_api):
-    """RAVEN_CHAT_MAX_NEW_TOKENS above 512 cannot reach a request at all."""
+    """RAVEN_CHAT_MAX_NEW_TOKENS above the answer cap cannot reach a request at all."""
 
     from scr.prompt_budget import MAX_ANSWER_TOKENS
 
-    assert MAX_ANSWER_TOKENS == 512
-    with pytest.raises(ServiceConfigurationError, match="RAVEN_CHAT_MAX_NEW_TOKENS must be 1..512"):
-        start_api("native", env={"RAVEN_CHAT_MAX_NEW_TOKENS": "513"})
+    with pytest.raises(ServiceConfigurationError, match=f"RAVEN_CHAT_MAX_NEW_TOKENS must be 1..{MAX_ANSWER_TOKENS}"):
+        start_api("native", env={"RAVEN_CHAT_MAX_NEW_TOKENS": str(MAX_ANSWER_TOKENS + 1)})
 
 
 def test_the_answer_token_ceiling_itself_is_accepted(start_api):
-    api = start_api("native", env={"RAVEN_CHAT_MAX_NEW_TOKENS": "512"})
-    assert api.app.state.raven_chat_settings.max_new_tokens == 512
+    from scr.prompt_budget import MAX_ANSWER_TOKENS
+
+    api = start_api("native", env={"RAVEN_CHAT_MAX_NEW_TOKENS": str(MAX_ANSWER_TOKENS)})
+    assert api.app.state.raven_chat_settings.max_new_tokens == MAX_ANSWER_TOKENS
     assert api.call("GET", "/v1/health/chat/live").status_code == 200
 
 
