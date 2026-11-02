@@ -454,7 +454,9 @@ class LibraryManagementService:
         A course qualifies when its ``course_ref`` is in
         ``actor.allowed_course_refs`` and at least one *public* resource of it
         is ``published``, sits in a chapter, and has an active version whose
-        index was verified for exactly its text.  Course nodes are grouped by
+        index was verified for exactly its text -- or the actor *owns* a ready
+        private file in it (``_owned_ready_private_resource_filters``); another
+        student's private file never makes a course selectable.  Course nodes are grouped by
         their LMS course key (decision ق-W), so a course several programmes
         list appears once.  Ordered by title, then key.
         """
@@ -472,9 +474,15 @@ class LibraryManagementService:
         A key that is no longer selectable (enrolment ended, content withdrawn)
         is reported in ``dropped_refs`` and contributes nothing.  ``over_limit``
         is set, and no selection is built, when the kept courses exceed the
-        eight-course or fifty-chapter bound of one native selection.  The
-        caller still authorizes the result with
-        :meth:`validate_native_raven_multi_selection`.
+        eight-course or fifty-chapter bound of one native selection.
+
+        Each course entry also names the actor's *own* ready private files in
+        that course (``_owned_ready_private_resource_ids``): a whole-course
+        question searches the student's uploads alongside the library, and
+        never another user's.  They share the fifty-entry bound with the
+        chapters; past it the newest files are kept.  The caller still
+        authorizes the result with :meth:`validate_native_raven_multi_selection`,
+        which re-checks each private file's owner, course and active version.
         """
 
         if not isinstance(course_keys, tuple) or not all(isinstance(value, str) for value in course_keys):
@@ -486,14 +494,19 @@ class LibraryManagementService:
             dropped = tuple(key for key in dict.fromkeys(course_keys) if key not in offered)
             refs = tuple(dict.fromkeys(ref for course in kept for ref in course.course_refs))
             chapters = _course_chapter_aliases(session, course_refs=refs)
-            if (
-                len(refs) > WHOLE_COURSE_MAX_COURSE_REFS
-                or sum(len(chapters.get(ref, ())) for ref in refs) > WHOLE_COURSE_MAX_CHAPTERS
-            ):
+            chapter_total = sum(len(chapters.get(ref, ())) for ref in refs)
+            if len(refs) > WHOLE_COURSE_MAX_COURSE_REFS or chapter_total > WHOLE_COURSE_MAX_CHAPTERS:
                 return WholeCourseSelectionPlan(kept, dropped, (), True)
+            # The student's own ready files in these courses fill what the
+            # chapters leave of the one-selection bound, newest first.
+            private = _owned_ready_private_resource_ids(
+                session, actor=actor, course_refs=refs, limit=WHOLE_COURSE_MAX_CHAPTERS - chapter_total,
+            )
             selections = tuple(
-                NativeLibraryCourseSelection.from_values(course_ref=ref, chapter_refs=chapters[ref])
-                for ref in refs if chapters.get(ref)
+                NativeLibraryCourseSelection.from_values(
+                    course_ref=ref, chapter_refs=chapters.get(ref, ()), private_resource_ids=private.get(ref, ()),
+                )
+                for ref in refs if chapters.get(ref) or private.get(ref)
             )
             return WholeCourseSelectionPlan(kept, dropped, selections, False)
 
@@ -808,6 +821,47 @@ def _retrievable_public_resource_filters() -> tuple:
     )
 
 
+def _owned_ready_private_resource_filters(actor: LibraryActor) -> tuple:
+    """A private file the actor's own search can return: owned by exactly this
+    actor, not withdrawn, with an active version whose index was verified for
+    its text (the same readiness test a public resource passes)."""
+
+    return (
+        RagLibraryResource.scope == "private",
+        RagLibraryResource.owner_user_id == actor.owner_user_id,
+        RagLibraryResource.publication_state == "private",
+        RagLibraryVersion.resource_id == RagLibraryResource.id,
+        RagLibraryVersion.state == "active",
+        RagLibraryVersion.index_verified_at.is_not(None),
+        RagLibraryVersion.indexed_text_digest == RagLibraryVersion.text_digest,
+    )
+
+
+def _owned_ready_private_resource_ids(
+    session: Session, *, actor: LibraryActor, course_refs: tuple[str, ...], limit: int = WHOLE_COURSE_MAX_CHAPTERS,
+) -> dict[str, tuple[UUID, ...]]:
+    """The actor's own ready private files in its granted ``course_refs``.
+
+    At most ``limit`` in all, newest first (``created_at``, then ``id``), so a
+    student with more files than one selection holds searches the latest.
+    An actor without an owner id, or without a grant for a course, gets none.
+    """
+
+    refs = tuple(sorted(ref for ref in set(course_refs) if actor.permits_course(ref)))
+    if not refs or limit <= 0 or not isinstance(actor.owner_user_id, str) or not actor.owner_user_id:
+        return {}
+    owned: dict[str, list[UUID]] = {}
+    for resource_id, course_ref in session.execute(
+        select(RagLibraryResource.id, RagLibraryResource.course_ref)
+        .join(RagLibraryVersion, RagLibraryVersion.id == RagLibraryResource.active_version_id)
+        .where(RagLibraryResource.course_ref.in_(refs), *_owned_ready_private_resource_filters(actor))
+        .order_by(RagLibraryResource.created_at.desc(), RagLibraryResource.id.desc())
+        .limit(limit)
+    ):
+        owned.setdefault(course_ref, []).append(resource_id)
+    return {ref: tuple(ids) for ref, ids in owned.items()}
+
+
 def _selectable_courses(session: Session, *, actor: LibraryActor) -> tuple[SelectableCourse, ...]:
     allowed = tuple(sorted(actor.allowed_course_refs))
     if not allowed:
@@ -818,6 +872,15 @@ def _selectable_courses(session: Session, *, actor: LibraryActor) -> tuple[Selec
         .where(RagLibraryResource.course_ref.in_(allowed), *_retrievable_public_resource_filters())
         .distinct()
     ))
+    if actor.owner_user_id:
+        # The actor's own ready files make their course selectable for the
+        # actor alone; the owner filter keeps every other student's out.
+        with_content |= set(session.scalars(
+            select(RagLibraryResource.course_ref)
+            .join(RagLibraryVersion, RagLibraryVersion.id == RagLibraryResource.active_version_id)
+            .where(RagLibraryResource.course_ref.in_(allowed), *_owned_ready_private_resource_filters(actor))
+            .distinct()
+        ))
     if not with_content:
         return ()
     nodes = list(session.scalars(

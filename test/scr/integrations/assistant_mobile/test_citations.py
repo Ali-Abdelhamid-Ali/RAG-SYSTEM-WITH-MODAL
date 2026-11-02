@@ -52,3 +52,36 @@ def test_citations_are_the_cited_published_rows_with_their_lms_names(sessions) -
         (1, "Cornea notes", COURSE, "cornea"),
         (3, "Book", COURSE, None),
     ]
+
+
+def test_a_cited_private_file_shows_to_its_owner_only(sessions) -> None:
+    """The asker's own file is a displayed citation; another user's never is."""
+
+    store = MobileTurnStore(sessions)
+    reader = MobileTurnCitationReader(sessions)
+    record = _record()
+    course_ref = canonical_lms_course_ref(COURSE)
+    with sessions() as session, session.begin():
+        session.add(_job(record))
+        session.add(RagLibraryNode(source_system="lms", source_id=COURSE, local_alias=lms_node_alias("course", COURSE),
+                                   kind="course", title="Eye anatomy", course_ref=course_ref))
+        resources = []
+        for title, owner, state in (("WHO World report on vision", USER, "private"),
+                                    ("Someone else's notes", "other@example.invalid", "private"),
+                                    ("My withdrawn file", USER, "deletion_pending")):
+            resource = RagLibraryResource(scope="private", owner_user_id=owner, course_ref=course_ref, title=title,
+                                          publication_state=state, created_by_user_id=owner)
+            session.add(resource)
+            resources.append(resource)
+        session.flush()
+        for rank, resource in enumerate(resources, start=1):
+            session.add(RetrievalResult(
+                id=uuid4(), raven_owner_user_id=USER, raven_site=SITE, raven_channel_id=record.channel_id,
+                raven_query_message_id=mobile_message_id(record.request_id), raven_source_revision=0,
+                raven_provenance_key=f"{rank:064d}", rag_library_resource_id=resource.id, retrieval_request_id=uuid4(),
+                provider="qdrant", collection_name="c", chunk_id=f"chunk-{rank}", selected_rank=rank, cited=True,
+            ))
+    rows = reader.citations(store.job(record))
+    assert [(row.rank, row.title, row.course, row.lesson) for row in rows] == [
+        (1, "WHO World report on vision", COURSE, None),
+    ]

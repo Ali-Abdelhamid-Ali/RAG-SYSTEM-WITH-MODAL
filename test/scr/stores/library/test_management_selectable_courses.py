@@ -7,7 +7,9 @@ Course nodes group by their LMS course key (decision ق-W), so one LMS course
 listed by two programmes is one line.  ``plan_whole_course_selection`` expands
 chosen keys to every chapter *with retrievable content* of every course behind
 them; an empty chapter is neither counted nor selected (review fix), and a
-course too large to be chosen even alone is not offered.
+course too large to be chosen even alone is not offered.  A student's own
+ready private files in a course also make it selectable -- for that student
+only -- and a whole-course plan names them (2026-11-01).
 """
 from __future__ import annotations
 
@@ -391,3 +393,134 @@ def test_menu_titles_name_a_chosen_key_whether_or_not_it_is_offered(factory) -> 
     for bad in ((ANATOMY,) * 9, [ANATOMY], ("",), (None,)):
         with pytest.raises(LibraryConflict):
             service.course_menu_titles(course_keys=bad)
+
+
+# ---------------------------------------------------------------------------
+# A student's own private files in a whole-course question (2026-11-01)
+# ---------------------------------------------------------------------------
+
+OPHTHALMOLOGY = canonical_lms_course_ref("LMS-OPHTHALMOLOGY")
+
+
+def _own_file(session, ref: str, owner: str, *, title: str = "My notes", created_at: datetime | None = None,
+              state: str = "private", verified: bool = True, version_state: str = "active"):
+    digest = sha256(uuid4().bytes).hexdigest()
+    resource = RagLibraryResource(
+        scope="private", owner_user_id=owner, course_ref=ref, chapter_ref=None, title=title,
+        created_by_user_id=owner, publication_state=state,
+        **({"created_at": created_at} if created_at is not None else {}),
+    )
+    session.add(resource)
+    session.flush()
+    version = RagLibraryVersion(
+        resource_id=resource.id, version_number=1, state=version_state, text_digest=digest,
+        indexed_text_digest=digest, index_verified_at=datetime.now(UTC).replace(tzinfo=None) if verified else None,
+        original_retention="private", created_by_user_id=owner,
+    )
+    session.add(version)
+    session.flush()
+    resource.active_version_id = version.id
+    return resource.id
+
+
+def _users(factory, *names: str) -> None:
+    with factory.begin() as session:
+        for name in names:
+            session.execute(text("INSERT IGNORE INTO tabUser (name) VALUES (:name)"), {"name": name})
+
+
+def test_a_whole_course_plan_includes_only_the_askers_own_ready_files(factory) -> None:
+    from scr.stores.library.contracts import LibraryAccessDenied
+
+    _seed(factory)
+    _users(factory, "owner@example.com", "other@example.com")
+    with factory.begin() as session:
+        mine = _own_file(session, PHARMACOLOGY, "owner@example.com", title="WHO report")
+        theirs = _own_file(session, PHARMACOLOGY, "other@example.com", title="Their notes")
+        # Not ready, withdrawn, or not indexed: never selected.
+        _own_file(session, PHARMACOLOGY, "owner@example.com", verified=False)
+        _own_file(session, PHARMACOLOGY, "owner@example.com", state="deletion_pending")
+        _own_file(session, PHARMACOLOGY, "owner@example.com", version_state="superseded")
+    service = LibraryManagementService(factory)
+    owner = LibraryActor("owner@example.com", frozenset(), frozenset({PHARMACOLOGY}))
+    other = LibraryActor("other@example.com", frozenset(), frozenset({PHARMACOLOGY}))
+
+    plan = service.plan_whole_course_selection(actor=owner, course_keys=(PHARMACOLOGY,))
+    assert plan.course_selections == (NativeLibraryCourseSelection.from_values(
+        course_ref=PHARMACOLOGY, chapter_refs=["chapter:phar-1"], private_resource_ids=[mine],
+    ),)
+    # The same validator a bridge selection passes authorizes it.
+    selection = service.validate_native_raven_multi_selection(actor=owner, course_selections=plan.course_selections)
+    assert selection.course_entries[0].private_resource_ids == (str(mine),)
+    # The search covers the library chapter and the owner's own file only.
+    candidates = service.acquire_search_candidates(
+        actor=owner, course_ref=PHARMACOLOGY, holder="own-files", chapter_refs=frozenset({"chapter:phar-1"}),
+        private_resource_ids=frozenset({mine}),
+    )
+    found = {(candidate.resource_id, candidate.scope) for candidate in candidates}
+    assert (mine, "private") in found and theirs not in {resource_id for resource_id, _ in found}
+    for candidate in candidates:
+        service.release_search_candidate(lease_id=candidate.lease.id, holder="own-files")
+
+    # The other student's plan names only their own file, never the owner's.
+    other_plan = service.plan_whole_course_selection(actor=other, course_keys=(PHARMACOLOGY,))
+    assert other_plan.course_selections[0].private_resource_ids == (str(theirs),)
+    # And a forged selection naming the owner's file is refused for them.
+    with pytest.raises(LibraryAccessDenied):
+        service.validate_native_raven_multi_selection(actor=other, course_selections=plan.course_selections)
+    with pytest.raises(LibraryAccessDenied):
+        service.acquire_search_candidates(
+            actor=other, course_ref=PHARMACOLOGY, holder="forged", chapter_refs=frozenset(),
+            private_resource_ids=frozenset({mine}),
+        )
+
+
+def test_a_course_with_only_the_owners_file_is_selectable_for_the_owner_alone(factory) -> None:
+    _seed(factory)
+    _users(factory, "owner@example.com", "other@example.com")
+    with factory.begin() as session:
+        _course(session, OPHTHALMOLOGY, "Ophthalmology", lms=OPHTHALMOLOGY)
+        mine = _own_file(session, OPHTHALMOLOGY, "owner@example.com", title="WHO report")
+    service = LibraryManagementService(factory)
+    owner = LibraryActor("owner@example.com", frozenset(), frozenset({OPHTHALMOLOGY}))
+    other = LibraryActor("other@example.com", frozenset(), frozenset({OPHTHALMOLOGY}))
+
+    assert service.list_selectable_courses(actor=owner) == (
+        SelectableCourse(OPHTHALMOLOGY, "Ophthalmology", (OPHTHALMOLOGY,), 0),
+    )
+    plan = service.plan_whole_course_selection(actor=owner, course_keys=(OPHTHALMOLOGY,))
+    assert plan.dropped_refs == () and plan.course_selections == (NativeLibraryCourseSelection.from_values(
+        course_ref=OPHTHALMOLOGY, private_resource_ids=[mine],
+    ),)
+    # Another enrolled student: no public content, no file of theirs -> nothing.
+    assert service.list_selectable_courses(actor=other) == ()
+    other_plan = service.plan_whole_course_selection(actor=other, course_keys=(OPHTHALMOLOGY,))
+    assert other_plan.dropped_refs == (OPHTHALMOLOGY,) and other_plan.course_selections == ()
+    # The owner without the course grant gets nothing either.
+    assert service.list_selectable_courses(actor=LibraryActor("owner@example.com", frozenset(), frozenset())) == ()
+
+
+def test_own_files_share_the_selection_bound_and_the_newest_are_kept(factory) -> None:
+    """Chapters first; the files fill what is left of the fifty entries, newest first."""
+
+    _seed(factory)
+    _users(factory, "owner@example.com")
+    chapters = WHOLE_COURSE_MAX_CHAPTERS - 2
+    base = datetime(2026, 1, 1)
+    with factory.begin() as session:
+        for index in range(chapters - 1):  # plus the seed's ``chapter:phar-1``
+            alias = f"chapter:phar-extra-{index:02d}"
+            _chapter(session, PHARMACOLOGY, alias)
+            _resource(session, PHARMACOLOGY, alias)
+        files = [
+            _own_file(session, PHARMACOLOGY, "owner@example.com", created_at=base.replace(day=day))
+            for day in (1, 2, 3, 4)
+        ]
+    service = LibraryManagementService(factory)
+    owner = LibraryActor("owner@example.com", frozenset(), frozenset({PHARMACOLOGY}))
+    plan = service.plan_whole_course_selection(actor=owner, course_keys=(PHARMACOLOGY,))
+    assert plan.over_limit is False
+    (entry,) = plan.course_selections
+    assert len(entry.chapter_refs) == chapters
+    assert set(entry.private_resource_ids) == {str(files[3]), str(files[2])}
+    service.validate_native_raven_multi_selection(actor=owner, course_selections=plan.course_selections)

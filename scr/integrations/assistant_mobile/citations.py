@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 
 from scr.DB.models.rag_library import RagLibraryNode, RagLibraryResource
 from scr.DB.models.retrieval_result import RetrievalResult
@@ -32,7 +32,12 @@ class MobileTurnCitationReader:
         self._session_factory = session_factory
 
     def citations(self, job: TurnJob) -> list[TurnCitationRow]:
-        """The cited, still-published sources of one delivered answer, in label order."""
+        """The cited sources of one delivered answer, in label order.
+
+        A public source shows while it is still published; a private file
+        shows only to its owner (the asker) while it is not withdrawn, under
+        its own title and the turn's course (it has no LMS lesson).
+        """
 
         with self._session_factory() as session:
             rows = session.execute(
@@ -47,8 +52,15 @@ class MobileTurnCitationReader:
                     RetrievalResult.raven_query_message_id == job.question_message_id,
                     RetrievalResult.raven_source_revision == job.source_revision,
                     RetrievalResult.cited.is_(True),
-                    RagLibraryResource.scope == "public",
-                    RagLibraryResource.publication_state == "published",
+                    or_(
+                        and_(RagLibraryResource.scope == "public",
+                             RagLibraryResource.publication_state == "published"),
+                        # The asker's own file, still theirs and not withdrawn;
+                        # another user's private file is never displayed.
+                        and_(RagLibraryResource.scope == "private",
+                             RagLibraryResource.owner_user_id == job.owner_user_id,
+                             RagLibraryResource.publication_state == "private"),
+                    ),
                 )
                 .order_by(RetrievalResult.selected_rank.asc())
             ).all()

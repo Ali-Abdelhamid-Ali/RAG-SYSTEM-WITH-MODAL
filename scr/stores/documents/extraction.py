@@ -698,15 +698,46 @@ def _arabic_pdf_quality_failures(path: Path, texts: list[str], *, deadline: floa
     return failures
 
 
+#: How much of the page one fill must cover for a textless page to count as a
+#: decorative full-page colour fill.  Slightly below 1 so a fill that stops a
+#: hair short of the edge (or a producer's rounding) is still a fill, while a
+#: band, a box or any smaller shape is not.
+try:
+    PDF_DECORATIVE_FILL_MIN_COVERAGE = float(os.getenv("RAG_PDF_DECORATIVE_FILL_MIN_COVERAGE", "0.95"))
+except ValueError as error:  # pragma: no cover - import-time settings validation
+    raise RuntimeError("RAG_PDF_DECORATIVE_FILL_MIN_COVERAGE must be a number") from error
+if not 0.5 <= PDF_DECORATIVE_FILL_MIN_COVERAGE <= 1.0:
+    raise RuntimeError("RAG_PDF_DECORATIVE_FILL_MIN_COVERAGE must be 0.5..1.0")
+
+# Content-stream operators a decorative fill may use: colour-space and colour
+# setup (every colour operator family), a neutral graphics state, save /
+# restore, and a rectangle path that is filled.  Anything else -- text (BT/Tj),
+# an XObject (Do), an inline image (BI/ID/EI), a shading (sh), a transform
+# (cm), a clip (W) or a stroke -- keeps the page OCR-bound.
+_PDF_DECORATIVE_COLOUR_OPERATORS = frozenset({b"rg", b"RG", b"g", b"G", b"k", b"K", b"sc", b"SC", b"scn", b"SCN"})
+_PDF_DECORATIVE_COLOUR_SPACE_OPERATORS = frozenset({b"cs", b"CS"})
+_PDF_DECORATIVE_FILL_OPERATORS = frozenset({b"f", b"F", b"f*"})
+_PDF_DEVICE_COLOUR_SPACES = frozenset({"/DeviceRGB", "/DeviceGray", "/DeviceCMYK"})
+# PieceInfo/LastModified/Tabs are non-rendering producer metadata.
+_PDF_DECORATIVE_PAGE_KEYS = frozenset({
+    "/Type", "/Parent", "/Resources", "/MediaBox", "/Contents",
+    "/CropBox", "/ArtBox", "/BleedBox", "/TrimBox", "/Rotate", "/Tabs", "/PieceInfo", "/LastModified",
+})
+_PDF_DECORATIVE_RESOURCE_KEYS = frozenset({"/ExtGState", "/ColorSpace", "/ProcSet"})
+
+
 def _decorative_pdf_full_page_fill(page: object, reader: object) -> bool:
     """Recognize one deliberately narrow kind of textless decorative page.
 
-    A textless page normally needs OCR.  The sole exception is a page whose
-    entire content stream paints exactly one untransformed device-RGB
-    rectangle over its MediaBox.  That admits intentionally solid versos
-    without silently dropping a scan, image, diagram, crop, clip, or text.
-    Returning ``False`` on every parsing ambiguity keeps the OCR policy
-    fail-closed.
+    A textless page normally needs OCR.  The exception is a page whose entire
+    content stream only sets up colour (any colour operator, in a device or a
+    named non-pattern colour space), applies neutral graphics states, and
+    fills untransformed rectangles each covering at least
+    ``PDF_DECORATIVE_FILL_MIN_COVERAGE`` of its MediaBox -- a solid colour
+    verso or section divider.  Text, images (XObjects or inline), forms,
+    patterns, shadings, transforms, clips, annotations and every parsing
+    ambiguity return ``False``, so a scan still goes to OCR and still fails
+    closed when OCR finds nothing.
     """
 
     try:
@@ -714,14 +745,8 @@ def _decorative_pdf_full_page_fill(page: object, reader: object) -> bool:
 
         # A crop, rotation, annotation, or any other page-level surface can
         # make an apparently simple content stream visually meaningful.
-        # Standard print boxes are accepted only when identical to MediaBox;
-        # PieceInfo/Tabs are non-rendering producer metadata.  Everything
-        # else, including /Annots and transparency groups, stays OCR-bound.
-        allowed_page_keys = {
-            "/Type", "/Parent", "/Resources", "/MediaBox", "/Contents",
-            "/CropBox", "/ArtBox", "/BleedBox", "/TrimBox", "/Rotate", "/Tabs", "/PieceInfo",
-        }
-        if set(page.keys()) - allowed_page_keys:
+        # Standard print boxes are accepted only when identical to MediaBox.
+        if set(page.keys()) - _PDF_DECORATIVE_PAGE_KEYS:
             return False
         media_box = page.mediabox
         bounds = tuple(_finite_pdf_number(value) for value in (media_box.left, media_box.bottom, media_box.right, media_box.top))
@@ -733,45 +758,95 @@ def _decorative_pdf_full_page_fill(page: object, reader: object) -> bool:
             if page.get(key) is not None
         ) or _finite_pdf_number(page.get("/Rotate", 0)) != 0:
             return False
-        resources = page.get("/Resources")
-        resources = resources.get_object() if hasattr(resources, "get_object") else resources
-        if not isinstance(resources, Mapping) or set(resources) - {"/ExtGState"}:
+        resources = _pdf_object(page.get("/Resources"))
+        if not isinstance(resources, Mapping) or set(resources) - _PDF_DECORATIVE_RESOURCE_KEYS:
             return False
-        ext_states = resources.get("/ExtGState", {})
-        ext_states = ext_states.get_object() if hasattr(ext_states, "get_object") else ext_states
-        if not isinstance(ext_states, Mapping) or len(ext_states) > 1:
+        ext_states = _pdf_object(resources.get("/ExtGState", {}))
+        colour_spaces = _pdf_object(resources.get("/ColorSpace", {}))
+        if not isinstance(ext_states, Mapping) or not isinstance(colour_spaces, Mapping):
             return False
         stream = page.get_contents()
         if stream is None:
             return False
         operations = ContentStream(stream, reader).operations
-        if len(operations) not in {3, 4}:
-            return False
-        colour, rectangle, fill = operations[0], operations[-2], operations[-1]
-        if colour[1] != b"rg" or rectangle[1] != b"re" or fill[1] not in {b"f", b"f*"}:
-            return False
-        if fill[0] or len(colour[0]) != 3 or len(rectangle[0]) != 4:
-            return False
-        components = tuple(_finite_pdf_number(value) for value in colour[0])
-        if any(value is None or value < 0 or value > 1 for value in components):
-            return False
-        if len(operations) == 4:
-            state_operands, state_operator = operations[1]
-            if state_operator != b"gs" or len(state_operands) != 1:
-                return False
-            state_name = str(state_operands[0])
-            if state_name not in ext_states or not _neutral_pdf_graphics_state(ext_states[state_name]):
-                return False
-        elif ext_states:
-            return False
-        rectangle_values = tuple(_finite_pdf_number(value) for value in rectangle[0])
-        if any(value is None for value in rectangle_values):
+        if not operations or len(operations) > 64:
             return False
         left, bottom, right, top = bounds
-        x, y, width, height = rectangle_values
-        return right > left and top > bottom and _same_pdf_number(x, left) and _same_pdf_number(y, bottom) and _same_pdf_number(width, right - left) and _same_pdf_number(height, top - bottom)
+        if not (right > left and top > bottom):
+            return False
+        filled = False
+        pending_rectangle = False
+        depth = 0
+        for operands, operator in operations:
+            if operator in _PDF_DECORATIVE_COLOUR_OPERATORS:
+                # Numeric components only: a name operand selects a pattern.
+                if not operands or any(_finite_pdf_number(value) is None for value in operands):
+                    return False
+            elif operator in _PDF_DECORATIVE_COLOUR_SPACE_OPERATORS:
+                if len(operands) != 1 or not _plain_pdf_colour_space(str(operands[0]), colour_spaces):
+                    return False
+            elif operator == b"gs":
+                if len(operands) != 1 or str(operands[0]) not in ext_states:
+                    return False
+                if not _neutral_pdf_graphics_state(ext_states[str(operands[0])]):
+                    return False
+            elif operator == b"q" and not operands:
+                depth += 1
+            elif operator == b"Q" and not operands:
+                depth -= 1
+                if depth < 0:
+                    return False
+            elif operator == b"re":
+                if pending_rectangle or len(operands) != 4:
+                    return False
+                values = tuple(_finite_pdf_number(value) for value in operands)
+                if any(value is None for value in values):
+                    return False
+                if _rectangle_page_coverage(values, bounds) < PDF_DECORATIVE_FILL_MIN_COVERAGE:
+                    return False
+                pending_rectangle = True
+            elif operator in _PDF_DECORATIVE_FILL_OPERATORS:
+                if operands or not pending_rectangle:
+                    return False
+                pending_rectangle = False
+                filled = True
+            else:
+                return False
+        return filled and not pending_rectangle and depth == 0
     except Exception:
         return False
+
+
+def _pdf_object(value: object) -> object:
+    return value.get_object() if hasattr(value, "get_object") else value
+
+
+def _plain_pdf_colour_space(name: str, colour_spaces: Mapping) -> bool:
+    """A device colour space, or a named one that is not a pattern space.
+
+    A pattern colour space can paint arbitrary content (a tiling pattern is
+    a content stream of its own), so it never counts as a plain colour.
+    """
+
+    if name in _PDF_DEVICE_COLOUR_SPACES:
+        return True
+    if name not in colour_spaces:
+        return False
+    space = _pdf_object(colour_spaces[name])
+    family = space[0] if isinstance(space, (list, tuple)) and space else space
+    family = str(_pdf_object(family))
+    return family in {"/ICCBased", "/CalRGB", "/CalGray", "/Lab", "/Separation", "/DeviceN", "/Indexed"} | _PDF_DEVICE_COLOUR_SPACES
+
+
+def _rectangle_page_coverage(rectangle: tuple[float | None, ...], bounds: tuple[float | None, ...]) -> float:
+    """The share of the page box a ``re`` rectangle paints (0..1)."""
+
+    x, y, width, height = rectangle
+    left, bottom, right, top = bounds
+    x0, x1 = sorted((x, x + width))
+    y0, y1 = sorted((y, y + height))
+    overlap = max(0.0, min(x1, right) - max(x0, left)) * max(0.0, min(y1, top) - max(y0, bottom))
+    return overlap / ((right - left) * (top - bottom))
 
 
 def _finite_pdf_number(value: object) -> float | None:
@@ -1319,8 +1394,9 @@ def _structurally_empty_pdf_page(page: object, reader: object) -> bool:
     try:
         from pypdf.generic import ContentStream
 
+        # LastModified/PieceInfo are non-rendering producer metadata.
         allowed = {"/Type", "/Parent", "/Resources", "/MediaBox", "/Contents",
-                   "/CropBox", "/Rotate", "/Tabs"}
+                   "/CropBox", "/Rotate", "/Tabs", "/LastModified", "/PieceInfo"}
         if set(page.keys()) - allowed:
             return False
         resources = page.get("/Resources", {})

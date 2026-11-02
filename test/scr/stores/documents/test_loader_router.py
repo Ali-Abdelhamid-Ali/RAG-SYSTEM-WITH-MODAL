@@ -47,7 +47,8 @@ def _blank_pdf() -> bytes:
 
 
 def _three_page_pdf_with_middle_content(
-    content_stream: bytes, *, middle_resources: bytes = b"<< >>", middle_page_extra: bytes = b""
+    content_stream: bytes, *, middle_resources: bytes = b"<< >>", middle_page_extra: bytes = b"",
+    extra_objects: tuple[bytes, ...] = (),
 ) -> bytes:
     """Make text / textless-middle / text PDF pages without an OCR fixture.
 
@@ -71,6 +72,8 @@ def _three_page_pdf_with_middle_content(
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 9 0 R >> >> /Contents 8 0 R >>",
         stream(b"BT /F1 12 Tf 72 720 Td (last anchor) Tj ET"),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        # Objects 10.. for the middle page's resources (an image, a profile).
+        *extra_objects,
     ]
     content = bytearray(b"%PDF-1.4\n")
     offsets = [0]
@@ -88,6 +91,83 @@ def _three_page_pdf_with_middle_content(
         f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n".encode()
     )
     return bytes(content)
+
+
+_NAMED_COLOUR_RESOURCES = (
+    b"<< /ColorSpace << /CS0 [/ICCBased 10 0 R] >> /ExtGState << /GS0 << /Type /ExtGState /BM /Normal"
+    b" /CA 1 /ca 1 /OP false /op false /OPM 1 /SA true /SMask /None /AIS false >> >> >>"
+)
+#: The page keys an InDesign export carries on a solid colour section page
+#: (WHO "World report on vision" 2019, page 2): producer metadata and print
+#: boxes equal to the MediaBox.
+_PRODUCER_PAGE_KEYS = (
+    b"/LastModified (D:20191007120000+02'00') /PieceInfo << /InDesign << /LastModified (D:20191007) >> >>"
+    b" /ArtBox [0 0 612 792] /BleedBox [0 0 612 792] /TrimBox [0 0 612 792] /CropBox [0 0 612 792]"
+    b" /Rotate 0 /Tabs /W"
+)
+
+
+@pytest.mark.parametrize(
+    "content_stream",
+    [
+        # The WHO page: a fill in a named ICC colour space via ``scn``.
+        b"/CS0 cs 1 0.834 0 scn\n/GS0 gs\n0 0 612 792 re\nf",
+        # Every colour operator family, inside save/restore.
+        b"q /CS0 CS 0.2 0.3 0.4 SCN /CS0 cs 0.2 0.3 0.4 sc 0 0 612 792 re f Q",
+        b"0.5 g 0 0 612 792 re f* 0.1 0.2 0.3 0.4 k 0 0 612 792 re F",
+        b"/DeviceCMYK cs 0 0 0 1 scn 0.5 G 0 0 0 1 K 0 0 0 RG -5 -5 622 802 re f",
+        # A fill a hair short of the edge is still a full-page fill.
+        b"0.9 0.8 0.1 rg 1 0 611 792 re f",
+    ],
+)
+def test_pdf_named_colour_full_page_fill_is_decorative(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_stream: bytes
+) -> None:
+    source = tmp_path / "named-colour.pdf"
+    source.write_bytes(_three_page_pdf_with_middle_content(
+        content_stream, middle_resources=_NAMED_COLOUR_RESOURCES, middle_page_extra=_PRODUCER_PAGE_KEYS,
+    ))
+    monkeypatch.setattr(extraction, "require_ocr_capabilities", lambda: (_ for _ in ()).throw(AssertionError("OCR")))
+
+    documents = extraction.load_pdf_documents(str(source))
+
+    assert [(document.page_content, document.metadata["page"]) for document in documents] == [
+        ("first anchor", 0), ("", 1), ("last anchor", 2)
+    ]
+
+
+def test_pdf_image_page_next_to_a_fill_is_still_ocr_and_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scanned page (an image XObject) goes to OCR; an empty OCR result refuses the file."""
+
+    source = tmp_path / "scan-after-fill.pdf"
+    source.write_bytes(_three_page_pdf_with_middle_content(
+        b"/DeviceRGB cs 1 0.834 0 scn 0 0 612 792 re f q 612 0 0 792 0 0 cm /Im0 Do Q",
+        middle_resources=b"<< /XObject << /Im0 10 0 R >> >>",
+        middle_page_extra=_PRODUCER_PAGE_KEYS,
+        # A real 1x1 greyscale image XObject: the page is a scan.
+        extra_objects=(b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray"
+                       b" /BitsPerComponent 8 /Length 1 >>\nstream\n\x80\nendstream",),
+    ))
+    monkeypatch.setattr(
+        extraction,
+        "require_ocr_capabilities",
+        lambda: OcrCapabilities(renderer="renderer", tesseract="tesseract", languages=("eng",)),
+    )
+    ocr_pages: list[str] = []
+
+    def empty_ocr(command: list[str], **_kwargs) -> CompletedProcess[str]:
+        if command[0] == "renderer":
+            ocr_pages.append(command[2])
+            Path(command[-1]).with_suffix(".png").write_bytes(b"fixture-image")
+        return CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(extraction, "_run_checked", empty_ocr)
+    with pytest.raises(DocumentExtractionRejected, match="did not extract text") as error:
+        extraction.load_pdf_documents(str(source))
+    assert error.value.code == "extraction_invalid_document"
+    assert ocr_pages == ["2"]
 
 
 def test_pdf_decorative_full_page_fill_skips_ocr_and_preserves_page_gap(
@@ -115,8 +195,21 @@ def test_pdf_decorative_boolean_guard_does_not_coerce_text() -> None:
 @pytest.mark.parametrize(
     ("content_stream", "resources", "page_extra"),
     [
-        # Cropping the rectangle must not be treated as a decorative verso.
-        (b"0.9 0.8 0.1 rg\n1 0 611 792 re\nf", b"<< >>", b""),
+        # A band or box (well under a full page) is not a decorative verso.
+        (b"0.9 0.8 0.1 rg\n0 0 306 792 re\nf", b"<< >>", b""),
+        (b"0.9 0.8 0.1 rg\n0 0 612 792 re\nf\n0 g\n72 72 100 100 re\nf", b"<< >>", b""),
+        # Text operators remain OCR-required next to a named-colour fill too.
+        (b"/CS0 cs 1 0.834 0 scn 0 0 612 792 re f BT ET", _NAMED_COLOUR_RESOURCES, b""),
+        # A pattern colour space can paint anything, so it is never a plain fill.
+        (b"/P0 cs /Pat scn 0 0 612 792 re f", b"<< /ColorSpace << /P0 [/Pattern] >> >>", b""),
+        # A colour space the page does not define is ambiguous.
+        (b"/CS9 cs 1 0 0 scn 0 0 612 792 re f", _NAMED_COLOUR_RESOURCES, b""),
+        # An inline image (BI/ID/EI) after a fill keeps the page a possible scan.
+        (b"0 g 0 0 612 792 re f q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \x00 EI Q", b"<< >>", b""),
+        # A form XObject may hold text or images.
+        (b"0 g 0 0 612 792 re f /Fm0 Do", b"<< /XObject << /Fm0 10 0 R >> >>", b""),
+        # A stroke or a clip is outside the fill-only grammar.
+        (b"0 G 0 0 612 792 re S", b"<< >>", b""),
         # Text operators remain OCR-required even if pypdf cannot extract it.
         (b"BT ET", b"<< >>", b""),
         # An XObject resource makes a textless page potentially scanned.
