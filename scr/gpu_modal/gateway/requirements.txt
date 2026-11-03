@@ -8,3 +8,5 @@ structlog>=26.1,<27.0
 # Security floor (MVP-6.2a): 12.3.0 is the first release that fixes all 18
 # pip-audit advisories against 11.3.0. test/boundaries/test_dependency_security_floors.py pins it.
 pillow>=12.3.0,<13
+# 2.1 dropped the http_sfv re-export raven_service_auth imports (the shared package allows >=2.0.1).
+http-message-signatures==2.0.1
