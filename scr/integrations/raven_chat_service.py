@@ -421,6 +421,9 @@ class RavenChatServiceSettings:
     history_limit: int = 20
     history_char_budget: int = 24_000
     max_new_tokens: int = MAX_ANSWER_TOKENS
+    #: Answer ceiling of a question with an image (2026-11-03): MedMO's own examples
+    #: use 512 and its training capped answers at 1024 (arXiv 2602.06965).
+    image_max_new_tokens: int = 1024
     #: Sampling temperature of an answer call. 0 (greedy) by default: with the
     #: model's own sampling defaults the served MedMO checkpoint ends answers
     #: early, often mid-sentence (measured 2026-11-02). ``None`` sends none.
@@ -453,6 +456,7 @@ class RavenChatServiceSettings:
             history_limit=_positive_int("RAVEN_CHAT_HISTORY_LIMIT", "20"),
             history_char_budget=_positive_int("RAVEN_CHAT_HISTORY_CHAR_BUDGET", "24000"),
             max_new_tokens=_positive_int("RAVEN_CHAT_MAX_NEW_TOKENS", str(MAX_ANSWER_TOKENS)),
+            image_max_new_tokens=_positive_int("RAVEN_CHAT_IMAGE_MAX_NEW_TOKENS", "1024"),
             answer_temperature=_optional_temperature("RAVEN_CHAT_ANSWER_TEMPERATURE", "0"),
             lock_lease_seconds=_positive_float("RAVEN_CHAT_LOCK_LEASE_SECONDS", "460"),
             memory_token_budget=_positive_int("RAVEN_CHAT_MEMORY_TOKEN_BUDGET", "6000"),
@@ -517,6 +521,8 @@ class RavenChatServiceSettings:
                 "in the isolated stack it is set from RAVEN_ISOLATED_MAX_NEW_TOKENS in .api.runtime.env; "
                 "the configured value is not shown"
             )
+        if not 1 <= self.image_max_new_tokens <= MAX_ANSWER_TOKENS:
+            raise ServiceConfigurationError(f"RAVEN_CHAT_IMAGE_MAX_NEW_TOKENS must be 1..{MAX_ANSWER_TOKENS}")
         if not 1 <= self.memory_token_budget <= 12_000:
             raise ServiceConfigurationError("RAVEN_CHAT_MEMORY_TOKEN_BUDGET must be 1..12000")
         if not 1 <= self.summary_source_limit <= 40:
@@ -879,7 +885,11 @@ class MedMoHttpChatClient:
             # system line was removed (owner, 2026-11-02), so each prompt has
             # one versioned system message.
             "messages": [_gateway_chat_message(item) for item in messages],
-            "max_tokens": self._settings.max_new_tokens,
+            # A question with an image has its own, shorter ceiling.
+            "max_tokens": (
+                min(self._settings.image_max_new_tokens, self._settings.max_new_tokens)
+                if any(item.image is not None for item in messages) else self._settings.max_new_tokens
+            ),
         }
         if self._settings.answer_temperature is not None:
             payload["temperature"] = self._settings.answer_temperature

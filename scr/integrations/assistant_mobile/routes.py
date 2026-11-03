@@ -1,6 +1,6 @@
 """HTTP surface of the mobile assistant API (WS3; ``answering`` since review-fix-a).
 
-Four operations, mounted by ``scr/main.py`` (``composition.
+The operations below are mounted by ``scr/main.py`` (``composition.
 install_assistant_mobile_routes``) only when ``ASSISTANT_MOBILE_API_ENABLED=true``
 (``ApiSurfaceSettings``):
 
@@ -8,6 +8,8 @@ install_assistant_mobile_routes``) only when ``ASSISTANT_MOBILE_API_ENABLED=true
 * ``GET /v1/assistant/turns/{request_id}``
 * ``GET /v1/assistant/turns?course=&limit=&before=``
 * ``GET /v1/assistant/status``
+* ``POST /v1/assistant/files``, ``GET /v1/assistant/files?course=``,
+  ``DELETE /v1/assistant/files/{file_id}`` (a student's own course files, ``files.py``)
 
 The signed service gate (``service_auth._route_policy``) does not intercept
 ``/v1/assistant/``: these routes authenticate the student's own OAuth bearer
@@ -22,12 +24,14 @@ adapters it runs over are wired by ``composition.py``.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from scr.integrations.assistant_mobile.contract import AssistantAskRequest, frappe_error_body
+from scr.integrations.assistant_mobile.files import MobileFiles
 from scr.integrations.assistant_mobile.service import (
     AssistantMobileService,
     MobileRefusal,
@@ -35,14 +39,23 @@ from scr.integrations.assistant_mobile.service import (
 )
 from scr.shared.bearer_token import BearerTokenMalformed, bearer_token
 from scr.shared.client_ip import client_ip
+from scr.shared.image_type import MAX_IMAGE_BYTES
 
 __all__ = [
+    "ASSISTANT_MOBILE_FILES_STATE",
     "ASSISTANT_MOBILE_SERVICE_STATE",
     "ASSISTANT_MOBILE_TAG",
     "router",
 ]
 
 ASSISTANT_MOBILE_SERVICE_STATE = "assistant_mobile_service"
+ASSISTANT_MOBILE_FILES_STATE = "assistant_mobile_files"
+#: Non-file form fields of an upload (``course``, ``request_id``) and their room.
+_UPLOAD_FORM_FIELDS = 4
+_UPLOAD_FORM_OVERHEAD_BYTES = 64 * 1024
+_READ_CHUNK_BYTES = 1024 * 1024
+#: The text fields of a multipart ``ask`` (the same names as the JSON body).
+_ASK_FIELDS = ("course", "question", "lesson", "mode", "request_id")
 ASSISTANT_MOBILE_TAG = "assistant-mobile"
 _MAX_BODY_BYTES = 32 * 1024
 
@@ -117,16 +130,28 @@ router = APIRouter(tags=[ASSISTANT_MOBILE_TAG])
 @router.post(
     "/v1/assistant/ask",
     operation_id="assistant_mobile_ask",
-    summary="Ask the course assistant (eye_college contract)",
+    summary="Ask the course assistant (eye_college contract), optionally with one image",
     responses={200: _ENVELOPE, **{status: _ERRORS[status] for status in (401, 403, 417, 429, 503)}},
-    openapi_extra={"requestBody": {"required": True, "content": {"application/json": {
-        "schema": AssistantAskRequest.model_json_schema()}}}},
+    openapi_extra={"requestBody": {"required": True, "content": {
+        "application/json": {"schema": AssistantAskRequest.model_json_schema()},
+        "multipart/form-data": {"schema": {
+            "type": "object", "required": ["course", "question", "request_id"],
+            "properties": {
+                **{name: {"type": "string"} for name in _ASK_FIELDS},
+                "image": {"type": "string", "format": "binary",
+                          "description": "One PNG, JPEG, WebP, BMP, TIFF, GIF or DICOM (.dcm) file, at most 25 MiB; "
+                                         "the server resizes it to what the model reads and deletes it once answered."},
+            },
+        }},
+    }}},
 )
 async def assistant_ask(request: Request) -> JSONResponse:
     gate = await _authenticated(request)
     if isinstance(gate, JSONResponse):
         return gate
     service, owner = gate
+    if (request.headers.get("content-type") or "").lower().startswith("multipart/form-data"):
+        return await _ask_with_image(request, service, owner)
     declared = request.headers.get("content-length")
     if declared is not None and (not declared.isdigit() or int(declared) > _MAX_BODY_BYTES):
         return _error(417, "Invalid request.")
@@ -134,6 +159,29 @@ async def assistant_ask(request: Request) -> JSONResponse:
     if len(body) > _MAX_BODY_BYTES:
         return _error(417, "Invalid request.")
     return await _run(service.ask(owner, body, selections=service.selections(request)))
+
+
+async def _ask_with_image(request: Request, service: AssistantMobileService, owner: str) -> JSONResponse:
+    """``ask`` as ``multipart/form-data``: the same fields plus at most one ``image`` (2026-11-03)."""
+
+    image_limit = getattr(service.image_stager, "max_input_bytes", MAX_IMAGE_BYTES)
+    declared = request.headers.get("content-length")
+    if declared is not None and (not declared.isdigit() or int(declared) > image_limit + _MAX_BODY_BYTES):
+        return _error(417, "Invalid request.")
+    try:
+        form = await request.form(max_files=1, max_fields=len(_ASK_FIELDS), max_part_size=_MAX_BODY_BYTES)
+    except Exception:  # noqa: BLE001 - any multipart refusal is the contract's 417
+        return _error(417, "Invalid request.")
+    try:
+        fields = {name: form.get(name) for name in _ASK_FIELDS if isinstance(form.get(name), str) and form.get(name)}
+        upload = form.get("image")
+        image = await _read_file(upload, image_limit) if upload is not None and hasattr(upload, "read") else None
+        body = json.dumps(fields, ensure_ascii=False).encode("utf-8")
+        return await _run(service.ask(owner, body, selections=service.selections(request), image=image))
+    except MobileRefusal as refusal:
+        return _error(refusal.status_code, refusal.message)
+    finally:
+        await form.close()
 
 
 @router.get(
@@ -178,3 +226,122 @@ async def assistant_status(request: Request) -> JSONResponse:
         return gate
     service, _owner = gate
     return JSONResponse(status_code=200, content=service.status())
+
+
+# -- student files (files.py) ------------------------------------------------------
+
+
+def _files(request: Request) -> MobileFiles | JSONResponse:
+    files = getattr(request.app.state, ASSISTANT_MOBILE_FILES_STATE, None)
+    if not isinstance(files, MobileFiles):
+        return _error(503, "The assistant is not available.")
+    return files
+
+
+async def _read_file(upload: Any, limit: int) -> bytes:
+    """One uploaded file, read in chunks and refused (417) past ``limit`` bytes or when empty."""
+
+    chunks: list[bytes] = []
+    total = 0
+    while chunk := await upload.read(_READ_CHUNK_BYTES):
+        total += len(chunk)
+        if total > limit:
+            raise MobileRefusal(417, "A file is larger than the limit.")
+        chunks.append(chunk)
+    if not chunks:
+        raise MobileRefusal(417, "A file is empty.")
+    return b"".join(chunks)
+
+
+@router.post(
+    "/v1/assistant/files",
+    operation_id="assistant_mobile_upload_files",
+    summary="Upload my files to a course (multipart: course, request_id, file...)",
+    status_code=202,
+    responses={202: _ENVELOPE, **{status: _ERRORS[status] for status in (401, 403, 417, 429, 503)}},
+)
+async def assistant_upload_files(request: Request) -> JSONResponse:
+    gate = await _authenticated(request)
+    if isinstance(gate, JSONResponse):
+        return gate
+    _service, owner = gate
+    files = _files(request)
+    if isinstance(files, JSONResponse):
+        return files
+    settings = files.settings
+    declared = request.headers.get("content-length")
+    ceiling = settings.max_files_per_upload * settings.file_max_bytes + _UPLOAD_FORM_OVERHEAD_BYTES
+    if declared is not None and (not declared.isdigit() or int(declared) > ceiling):
+        return _error(417, "The upload is larger than the limit.")
+    try:
+        form = await request.form(max_files=settings.max_files_per_upload, max_fields=_UPLOAD_FORM_FIELDS)
+    except Exception:  # noqa: BLE001 - any multipart refusal is the contract's 417
+        return _error(417, "Invalid upload.")
+    try:
+        uploads = [item for item in form.getlist("file") if hasattr(item, "read")]
+        gateway = files.gateway(request)
+        course, request_id = await files.begin_upload(
+            owner, course=form.get("course"), request_id=form.get("request_id"), count=len(uploads)
+        )
+        accepted = []
+        for index, upload in enumerate(uploads):
+            content = await _read_file(upload, settings.file_max_bytes)
+            accepted.append(await files.upload_one(
+                owner, gateway=gateway, course=course, request_id=request_id, index=index,
+                filename=getattr(upload, "filename", None), content_type=getattr(upload, "content_type", None),
+                content=content,
+            ))
+        return JSONResponse(status_code=202, content=files.uploaded(course=course, request_id=request_id, files=accepted))
+    except MobileRefusal as refusal:
+        return _error(refusal.status_code, refusal.message)
+    except MobileUnavailable:
+        return _error(503, "The assistant is not available.")
+    finally:
+        await form.close()
+
+
+@router.get(
+    "/v1/assistant/files",
+    operation_id="assistant_mobile_list_files",
+    summary="List my files in a course, newest first, with their status (cursor: before / next_before)",
+    responses={200: _ENVELOPE, **{status: _ERRORS[status] for status in (401, 403, 417, 429, 503)}},
+)
+async def assistant_list_files(
+    request: Request, course: str | None = None, limit: str | None = None, before: str | None = None
+) -> JSONResponse:
+    gate = await _authenticated(request)
+    if isinstance(gate, JSONResponse):
+        return gate
+    _service, owner = gate
+    files = _files(request)
+    if isinstance(files, JSONResponse):
+        return files
+    try:
+        gateway = files.gateway(request)
+    except MobileUnavailable:
+        return _error(503, "The assistant is not available.")
+    return await _run(files.page(owner, gateway=gateway, course=course, limit=limit, before=before))
+
+
+@router.delete(
+    "/v1/assistant/files/{file_id}",
+    operation_id="assistant_mobile_delete_file",
+    summary="Delete one of my files",
+    status_code=202,
+    responses={202: _ENVELOPE, **{status: _ERRORS[status] for status in (401, 404, 429, 503)}},
+)
+async def assistant_delete_file(file_id: str, request: Request) -> JSONResponse:
+    gate = await _authenticated(request)
+    if isinstance(gate, JSONResponse):
+        return gate
+    _service, owner = gate
+    files = _files(request)
+    if isinstance(files, JSONResponse):
+        return files
+    try:
+        gateway = files.gateway(request)
+        return JSONResponse(status_code=202, content=await files.delete(owner, gateway=gateway, file_id=file_id))
+    except MobileRefusal as refusal:
+        return _error(refusal.status_code, refusal.message)
+    except MobileUnavailable:
+        return _error(503, "The assistant is not available.")

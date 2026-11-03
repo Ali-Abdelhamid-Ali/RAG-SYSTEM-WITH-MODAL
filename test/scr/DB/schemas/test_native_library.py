@@ -293,7 +293,8 @@ def test_the_current_prompt_version_is_one_the_decision_accepts() -> None:
 
     assert SOURCE_GROUNDED_PROMPT_VERSION == "raven-native-library-answer-v9"
     assert SOURCE_GROUNDED_PROMPT_VERSION in _PROMPT_VERSIONS
-    assert _OUTSIDE_SOURCES_PROMPT_VERSIONS == frozenset((*_OUTSIDE_SOURCES_VERSIONS, "raven-native-image-educational-mixed-v1", "raven-native-image-interpretation-mixed-v3"))
+    assert _OUTSIDE_SOURCES_PROMPT_VERSIONS == frozenset((*_OUTSIDE_SOURCES_VERSIONS, "raven-native-image-educational-mixed-v1", "raven-native-image-interpretation-mixed-v3",
+        "raven-native-image-interpretation-mixed-v4"))
     assert _OUTSIDE_SOURCES_PROMPT_VERSIONS <= _PROMPT_VERSIONS
 
 

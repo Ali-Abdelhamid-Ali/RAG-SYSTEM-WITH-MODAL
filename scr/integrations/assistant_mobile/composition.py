@@ -35,6 +35,7 @@ integration) with the library runtime mounted; otherwise the routes answer
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 import hmac
 import logging
 from collections.abc import Callable
@@ -43,6 +44,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import FastAPI, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 
 from scr.DB.schemas.native_library import strip_cited_sources_block
 from scr.integrations.assistant_mobile.auth import (
@@ -55,7 +57,7 @@ from scr.integrations.assistant_mobile.auth import (
 from scr.integrations.assistant_mobile.failed_auth_limit import InProcessFailedAuthLimiter
 from scr.integrations.assistant_mobile.channel import mobile_question_source
 from scr.integrations.assistant_mobile.citations import MobileTurnCitationReader
-from scr.integrations.assistant_mobile.routes import ASSISTANT_MOBILE_SERVICE_STATE, router
+from scr.integrations.assistant_mobile.routes import ASSISTANT_MOBILE_FILES_STATE, ASSISTANT_MOBILE_SERVICE_STATE, router
 from scr.integrations.assistant_mobile.service import AssistantMobileService, MobileRefusal, MobileUnavailable
 from scr.integrations.assistant_mobile.settings import AssistantMobileSettings
 from scr.integrations.assistant_mobile.store import MobileTurnStore
@@ -65,7 +67,20 @@ from scr.integrations.frappe_rest.client import FrappeRestClient
 from scr.integrations.frappe_rest.composition import raven_integration_for
 from scr.integrations.frappe_rest.errors import FrappeRestError
 from scr.integrations.library_access import LibraryIdentityDenied
-from scr.integrations.library_api import resolve_native_library_selection, resolve_saved_course_selection
+from scr.integrations.library_api import (
+    StudentFileCursorInvalid,
+    StudentFiles,
+    decode_file_cursor,
+    encode_file_cursor,
+    library_error_http,
+    resolve_library_actor_for_owner,
+    resolve_native_library_selection,
+    resolve_saved_course_selection,
+    student_file_status,
+)
+from scr.integrations.assistant_mobile.files import MobileFile, MobileFiles
+from scr.integrations.assistant_mobile.question_images import MobileImageStager
+from scr.shared.image_input import ImageInputSettings
 from scr.integrations.raven_job_service import RavenJobQueueFull, RavenJobServiceError
 from scr.integrations.raven_native_source import (
     RavenNativeJobLifecycle,
@@ -84,6 +99,7 @@ __all__ = [
     "LifecycleJobAcceptor",
     "MobileQuestionSources",
     "RequestSelectionResolver",
+    "RequestStudentFiles",
     "build_assistant_mobile_service",
     "install_assistant_mobile_routes",
     "install_assistant_mobile_service",
@@ -178,16 +194,18 @@ class RequestSelectionResolver:
     def __init__(self, request: Request) -> None:
         self._request = request
 
-    async def resolve(self, *, owner_user_id: str, course: str, lesson: str | None) -> Any | None:
+    async def resolve(
+        self, *, owner_user_id: str, course: str, lesson: str | None, images: tuple[Any, ...] = ()
+    ) -> Any | None:
         try:
             course_ref = canonical_lms_course_ref(course)
             if lesson is None:
                 return await resolve_saved_course_selection(
-                    self._request, owner_user_id=owner_user_id, course_keys=(course_ref,)
+                    self._request, owner_user_id=owner_user_id, course_keys=(course_ref,), images=images
                 )
             return await resolve_native_library_selection(
                 self._request, owner_user_id=owner_user_id, course_ref=course_ref,
-                lesson_refs=(lms_node_alias("lesson", lesson),),
+                lesson_refs=(lms_node_alias("lesson", lesson),), images=images,
             )
         except HTTPException as error:
             if error.status_code == 403:
@@ -197,6 +215,90 @@ class RequestSelectionResolver:
             raise MobileUnavailable("library unavailable") from None
         except ValueError:
             raise MobileRefusal(417, "Invalid course or lesson.") from None
+
+
+class RequestStudentFiles:
+    """``StudentFileGateway`` over ``library_api.StudentFiles`` for one HTTP request.
+
+    The student's library actor is resolved from the e-mail the bearer proved
+    (``resolve_library_actor_for_owner``); library errors become the contract's:
+    403 not enrolled, 417 a refused file or request, 404 a file that is not
+    the student's (never 403, so no one learns another student's file exists),
+    503 otherwise.
+    """
+
+    def __init__(self, request: Request) -> None:
+        self._request = request
+
+    async def stage(
+        self, *, owner_user_id: str, course: str, filename: str, content_type: str | None, content: bytes,
+        idempotency_key: str,
+    ) -> MobileFile:
+        resolved = await self._actor(owner_user_id)
+        accepted = await self._library(
+            StudentFiles(resolved.runtime).stage, actor=resolved.actor, course_ref=canonical_lms_course_ref(course),
+            filename=filename, content_type=content_type, content=content, idempotency_key=idempotency_key,
+        )
+        return MobileFile(
+            file_id=str(accepted.resource_id), filename=filename, content_type=content_type,
+            size_bytes=len(content), status="processing", created_at=datetime.now(UTC),
+        )
+
+    async def page(
+        self, *, owner_user_id: str, course: str, limit: int, before: str | None
+    ) -> tuple[list[MobileFile], str | None]:
+        try:
+            cursor = decode_file_cursor(before) if before else None
+        except StudentFileCursorInvalid:
+            raise MobileRefusal(417, "before is invalid.") from None
+        resolved = await self._actor(owner_user_id)
+        page = await self._library(
+            StudentFiles(resolved.runtime).page, actor=resolved.actor, course_ref=canonical_lms_course_ref(course),
+            cursor=cursor, limit=limit,
+        )
+        files = [
+            MobileFile(
+                file_id=str(item.resource_id), filename=item.source_name or item.title,
+                content_type=item.source_media_type, size_bytes=item.original_size_bytes,
+                status=student_file_status(item.state), created_at=item.created_at,
+            )
+            for item in page.items
+        ]
+        return files, encode_file_cursor(page.next_cursor) if page.next_cursor else None
+
+    async def delete(self, *, owner_user_id: str, file_id: str) -> None:
+        resolved = await self._actor(owner_user_id)
+        try:
+            await self._library(StudentFiles(resolved.runtime).delete, actor=resolved.actor, file_id=UUID(file_id))
+        except MobileRefusal as refusal:
+            if refusal.status_code == 403:
+                raise MobileRefusal(404, "File not found.") from None
+            raise
+
+    async def _actor(self, owner_user_id: str) -> Any:
+        try:
+            return await resolve_library_actor_for_owner(self._request, owner_user_id=owner_user_id)
+        except HTTPException as error:
+            raise _mobile_error(error) from None
+
+    @staticmethod
+    async def _library(call: Callable[..., Any], **arguments: Any) -> Any:
+        try:
+            return await run_in_threadpool(call, **arguments)
+        except HTTPException as error:
+            raise _mobile_error(error) from None
+        except Exception as error:  # noqa: BLE001 - the library's typed errors, mapped once
+            raise _mobile_error(library_error_http(error)) from None
+
+
+def _mobile_error(error: HTTPException) -> Exception:
+    if error.status_code == 403:
+        return MobileRefusal(403, "You are not enrolled in this course.")
+    if error.status_code == 404:
+        return MobileRefusal(404, "File not found.")
+    if error.status_code in {400, 409, 413, 415, 422}:
+        return MobileRefusal(417, "The file was refused (type, size or name).")
+    return MobileUnavailable("library unavailable")
 
 
 class LifecycleJobAcceptor:
@@ -290,13 +392,33 @@ def build_assistant_mobile_service(
         selection_factory=RequestSelectionResolver,
         site=chat_settings.site,
         present_text=integration.bidi_settings.present,
+        image_stager=_image_stager(integration, chat_settings, settings),
+    )
+
+
+def _image_stager(integration: Any, chat_settings: Any, settings: AssistantMobileSettings) -> MobileImageStager | None:
+    """Question images wait in the chat Redis; without one configured, an image is refused (503)."""
+
+    redis_url = getattr(chat_settings, "redis_url", "")
+    store_factory = getattr(integration, "mobile_image_store", None)
+    if not isinstance(redis_url, str) or not redis_url or store_factory is None:
+        LOGGER.warning("assistant_mobile_images_unavailable reason=no_redis")
+        return None
+    return MobileImageStager(
+        store_factory(redis_url), ttl_seconds=settings.image_max_age_seconds,
+        image_settings=ImageInputSettings.from_environment(),
     )
 
 
 def install_assistant_mobile_service(app: FastAPI) -> None:
     """Lifespan step: put the service (or ``None``) on ``app.state``."""
 
-    setattr(app.state, ASSISTANT_MOBILE_SERVICE_STATE, build_assistant_mobile_service(app))
+    service = build_assistant_mobile_service(app)
+    setattr(app.state, ASSISTANT_MOBILE_SERVICE_STATE, service)
+    files = None
+    if service is not None:
+        files = MobileFiles(settings=service.settings, enrollments=service.enrollments, gateway_factory=RequestStudentFiles)
+    setattr(app.state, ASSISTANT_MOBILE_FILES_STATE, files)
 
 
 def install_assistant_mobile_routes(app: FastAPI) -> None:

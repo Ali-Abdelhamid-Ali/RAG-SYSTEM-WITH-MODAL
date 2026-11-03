@@ -113,8 +113,9 @@ class Selections:
     def __init__(self, result: Any = "selection", error: Exception | None = None) -> None:
         self.result, self.error, self.calls = result, error, []
 
-    async def resolve(self, *, owner_user_id, course, lesson):
+    async def resolve(self, *, owner_user_id, course, lesson, images=()):
         self.calls.append((owner_user_id, course, lesson))
+        self.images = images
         if self.error is not None:
             raise self.error
         return self.result
@@ -533,3 +534,57 @@ def test_status_reports_the_grounded_setting(grounded) -> None:
     service, _, _ = _service()
     service.settings = replace(service.settings, grounded_enabled=grounded)
     assert _data(service.status()) == {"assistant_grounded": grounded}
+
+
+# -- a question with an image (2026-11-03) -------------------------------------------
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+
+
+class _Stager:
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error, self.staged, self.forgotten = error, [], []
+
+    def stage(self, *, channel_id, message_id, content):
+        if self.error is not None:
+            raise self.error
+        self.staged.append((channel_id, message_id, content))
+        return f"ref:{message_id}"
+
+    def forget(self, *, channel_id, message_id):
+        self.forgotten.append((channel_id, message_id))
+
+
+def test_an_image_is_staged_under_the_question_and_joins_its_selection() -> None:
+    service, _, _ = _service()
+    service.image_stager = stager = _Stager()
+    selections = Selections()
+    request_id = uuid4()
+    data = _data(anyio.run(lambda: service.ask(USER, _body(request_id), selections=selections, image=PNG)))
+    message = mobile_message_id(request_id)
+    assert stager.staged == [(mobile_channel_id(SITE, USER, COURSE), message, PNG)]
+    assert selections.images == (f"ref:{message}",) and data["status"] == "answered"
+    assert stager.forgotten == []
+
+
+def test_an_image_whose_question_is_not_accepted_is_forgotten() -> None:
+    service, store, _ = _service()
+    service.acceptor = Acceptor(store, error=MobileUnavailable("queue full"))
+    service.image_stager = stager = _Stager()
+    with pytest.raises(MobileUnavailable):
+        anyio.run(lambda: service.ask(USER, _body(), selections=Selections(), image=PNG))
+    assert len(stager.staged) == 1 and stager.forgotten == [stager.staged[0][:2]]
+
+
+@pytest.mark.parametrize(("stager", "expected"), [
+    (None, MobileUnavailable), (_Stager(ValueError("not an image")), MobileRefusal),
+    (_Stager(ConnectionError("redis down")), MobileUnavailable),
+])
+def test_an_image_that_cannot_be_staged_is_refused_before_any_job(stager, expected) -> None:
+    service, store, _ = _service()
+    service.image_stager = stager
+    with pytest.raises(expected) as refused:
+        anyio.run(lambda: service.ask(USER, _body(), selections=Selections(), image=PNG))
+    if expected is MobileRefusal:
+        assert refused.value.status_code == 417
+    assert store.jobs == {}

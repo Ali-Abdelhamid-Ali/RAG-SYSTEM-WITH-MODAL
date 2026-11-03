@@ -7,13 +7,15 @@ review-fix-a; their tests are ``test_composition.py``.
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import anyio
 import pytest
 from fastapi import FastAPI
 
-from scr.integrations.assistant_mobile.routes import ASSISTANT_MOBILE_SERVICE_STATE, router
+from scr.integrations.assistant_mobile.files import MobileFile, MobileFiles
+from scr.integrations.assistant_mobile.routes import ASSISTANT_MOBILE_FILES_STATE, ASSISTANT_MOBILE_SERVICE_STATE, router
 from scr.integrations.assistant_mobile.service import AssistantMobileService, MobileRefusal, MobileUnavailable
 from scr.integrations.assistant_mobile.settings import AssistantMobileSettings
 from scr.shared.student_principal import StudentPrincipal
@@ -62,8 +64,8 @@ class StubService(AssistantMobileService):
             expires_at=None,
         )
 
-    async def ask(self, owner, body, *, selections):
-        self.calls.append(("ask", owner, body))
+    async def ask(self, owner, body, *, selections, image=None):
+        self.calls.append(("ask", owner, body) if image is None else ("ask", owner, body, image))
         if isinstance(self._ask, Exception):
             raise self._ask
         return {"message": {"data": {"status": "answered"}, "meta": {"server_time": "x"}}}
@@ -157,7 +159,9 @@ def test_the_routes_document_the_bearer_tag_and_the_417_body() -> None:
     schema = _app().openapi()
     operations = {(path, method) for path, methods in schema["paths"].items() for method in methods}
     assert operations == {("/v1/assistant/ask", "post"), ("/v1/assistant/turns/{request_id}", "get"),
-                          ("/v1/assistant/turns", "get"), ("/v1/assistant/status", "get")}
+                          ("/v1/assistant/turns", "get"), ("/v1/assistant/status", "get"),
+                          ("/v1/assistant/files", "post"), ("/v1/assistant/files", "get"),
+                          ("/v1/assistant/files/{file_id}", "delete")}
     ask = schema["paths"]["/v1/assistant/ask"]["post"]
     assert ask["tags"] == ["assistant-mobile"] and "417" in ask["responses"] and "422" not in ask["responses"]
     assert ask["requestBody"]["content"]["application/json"]["schema"]["additionalProperties"] is False
@@ -201,3 +205,114 @@ def test_the_client_address_comes_from_the_trusted_header_else_the_peer(setting,
     service = StubService(client_ip_header=setting)
     _client(_app(service), {**AUTH, **extra}, ("10.0.0.5", 4321))
     assert service.addresses == [expected]
+
+
+
+# -- student files ---------------------------------------------------------------
+
+class _Enrolled:
+    def is_enrolled(self, *, owner_user_id, course):
+        return course != "NOT-MINE"
+
+
+class _FileGateway:
+    def __init__(self) -> None:
+        self.staged: list[dict] = []
+
+    async def stage(self, **arguments):
+        self.staged.append(arguments)
+        return MobileFile(file_id=f"f{len(self.staged)}", filename=arguments["filename"],
+                          content_type=arguments["content_type"], size_bytes=len(arguments["content"]),
+                          status="processing", created_at=datetime(2026, 11, 3, tzinfo=UTC))
+
+    async def page(self, **arguments):
+        return [], None
+
+    async def delete(self, **arguments):
+        raise MobileRefusal(404, "File not found.")
+
+
+def _multipart(fields: dict[str, str], files: list[tuple[str, str, bytes]]) -> tuple[bytes, str]:
+    boundary = "testboundary7d"
+    parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
+             for name, value in fields.items()]
+    for filename, content_type, content in files:
+        parts.append(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+            f"Content-Type: {content_type}\r\n\r\n".encode() + content + b"\r\n")
+    return b"".join(parts) + f"--{boundary}--\r\n".encode(), f"multipart/form-data; boundary={boundary}"
+
+
+def _files_app(**settings):
+    app = _app(StubService())
+    gateway = _FileGateway()
+    files = MobileFiles(settings=AssistantMobileSettings(**settings), enrollments=_Enrolled(),
+                        gateway_factory=lambda request: gateway)
+    setattr(app.state, ASSISTANT_MOBILE_FILES_STATE, files)
+    return app, gateway
+
+
+def test_an_upload_stages_every_file_and_answers_202() -> None:
+    app, gateway = _files_app()
+    request_id = str(uuid4())
+    body, content_type = _multipart({"course": "C1", "request_id": request_id},
+                                    [("a.pdf", "application/pdf", b"%PDF-1"), ("b.txt", "text/plain", b"hello")])
+    status, _, data, _ = _call(app, "POST", "/v1/assistant/files", body=body,
+                               headers={"authorization": "Bearer token-1", "content-type": content_type})
+    assert status == 202, data
+    files = data["message"]["data"]["files"]
+    assert [item["filename"] for item in files] == ["a.pdf", "b.txt"] and {item["status"] for item in files} == {"processing"}
+    assert [call["content"] for call in gateway.staged] == [b"%PDF-1", b"hello"]
+    assert [call["idempotency_key"][-2:] for call in gateway.staged] == ["-0", "-1"]
+
+
+def test_an_upload_refusals_are_frappe_shaped() -> None:
+    app, gateway = _files_app(max_files_per_upload=1, file_max_bytes=4)
+    headers = {"authorization": "Bearer token-1"}
+    request_id = str(uuid4())
+    too_many, ct = _multipart({"course": "C1", "request_id": request_id},
+                              [("a.txt", "text/plain", b"a"), ("b.txt", "text/plain", b"b")])
+    status, _, body, _ = _call(app, "POST", "/v1/assistant/files", body=too_many, headers={**headers, "content-type": ct})
+    assert (status, body["exc_type"]) == (417, "ValidationError")
+    too_big, ct = _multipart({"course": "C1", "request_id": request_id}, [("a.txt", "text/plain", b"12345")])
+    status, _, body, _ = _call(app, "POST", "/v1/assistant/files", body=too_big, headers={**headers, "content-type": ct})
+    assert (status, body["exc_type"]) == (417, "ValidationError")
+    not_mine, ct = _multipart({"course": "NOT-MINE", "request_id": request_id}, [("a.txt", "text/plain", b"a")])
+    status, _, body, _ = _call(app, "POST", "/v1/assistant/files", body=not_mine, headers={**headers, "content-type": ct})
+    assert (status, body["exc_type"]) == (403, "PermissionError")
+    assert gateway.staged == []
+    status, _, body, _ = _call(app, "POST", "/v1/assistant/files", body=not_mine, headers={"content-type": ct})
+    assert status == 401
+
+
+def test_list_and_delete_routes_reach_the_files_use_case() -> None:
+    app, _ = _files_app()
+    status, _, body, _ = _call(app, "GET", "/v1/assistant/files", headers=AUTH, query="course=C1")
+    assert status == 200 and body["message"]["data"]["files"] == []
+    status, _, body, _ = _call(app, "DELETE", f"/v1/assistant/files/{uuid4()}", headers=AUTH)
+    assert (status, body["exc_type"]) == (404, "DoesNotExistError")
+
+
+def test_files_switched_off_answer_503() -> None:
+    app, _ = _files_app(files_enabled=False)
+    status, headers, body, _ = _call(app, "GET", "/v1/assistant/files", headers=AUTH, query="course=C1")
+    assert (status, body["exc_type"]) == (503, "ServiceUnavailableError")
+
+
+
+def test_a_multipart_ask_carries_the_fields_and_one_image() -> None:
+    service = StubService()
+    app = _app(service)
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
+    boundary = "askboundary"
+    fields = {"course": "C1", "question": "What is this?", "request_id": str(uuid4())}
+    parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+             for k, v in fields.items()]
+    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="image"; filename="x.png"\r\n'
+                 "Content-Type: image/png\r\n\r\n".encode() + png + b"\r\n")
+    body = b"".join(parts) + f"--{boundary}--\r\n".encode()
+    status, _, data, _ = _call(app, "POST", "/v1/assistant/ask", body=body, headers={
+        "authorization": "Bearer token-1", "content-type": f"multipart/form-data; boundary={boundary}"})
+    assert status == 200, data
+    [(_, owner, sent, image)] = [call for call in service.calls if call[0] == "ask"]
+    assert json.loads(sent) == fields and image == png

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from hashlib import sha256
+import base64
+from datetime import UTC, datetime
 import json
 from io import BytesIO
 import logging
@@ -36,6 +38,7 @@ from scr.stores.library.contracts import (
     LibraryError,
     LibraryCorrelation,
     LibraryNotFound,
+    LibraryPrivateResourcePage,
     ResourceDraft,
     SourceVersionDraft,
     canonical_lms_course_ref,
@@ -46,6 +49,7 @@ from scr.stores.library.core import LibraryRepository
 from scr.stores.library.management import LibraryManagementService
 from scr.DB.schemas.native_library import NativeLibraryCourseSelection
 from scr.shared.service_auth import ServicePurpose
+from scr.shared.student_file import STUDENT_FILE_STATUSES, StudentFileStatus
 from scr.DB.models.rag_library import RagLibraryNode, RagLibraryResource, RagLibraryVersion
 from scr.helper import MAX_UPLOAD_BYTES
 from scr.observability import current_correlation_context
@@ -1071,3 +1075,101 @@ def _library_correlation() -> LibraryCorrelation:
         trace_id=context.get("trace_id"),
         traceparent=context.get("traceparent"),
     )
+
+# -- student files (2026-11-03): the one use case every channel calls -------------
+#
+# A student file is a *private* resource in one course: ``stage_file`` above
+# checks and queues it, the worker indexes it once, and whole-course questions
+# search it for its owner only.  ``/v1/data/*``, the mobile API and (later)
+# Raven file messages call ``StudentFiles`` so ``scope="private"``, the status
+# vocabulary and the page cursor are fixed once.  The caller resolves the
+# actor (``resolve_library_actor_for_owner``).
+
+
+#: ``core._private_resource_state`` -> the channel vocabulary.
+_STATUS_BY_STATE: dict[str, StudentFileStatus] = {
+    "pending": "processing",
+    "processing": "processing",
+    "active": "ready",
+    "failed": "failed",
+    "deletion_pending": "deleting",
+    "deleted": "deleting",
+}
+
+
+class StudentFileCursorInvalid(ValueError):
+    """A page cursor that this module did not write."""
+
+
+def student_file_status(state: str) -> StudentFileStatus:
+    """The student-facing status of a private resource state (unknown states read as processing)."""
+
+    return _STATUS_BY_STATE.get(state, "processing")
+
+
+class StudentFiles:
+    """Stage, page and delete one student's private files over the library runtime."""
+
+    def __init__(self, runtime: IsolatedLibraryRuntime) -> None:
+        self._library = LibraryApiService(runtime)
+
+    def stage(
+        self,
+        *,
+        actor: LibraryActor,
+        course_ref: str,
+        filename: str,
+        content_type: str | None,
+        content: bytes,
+        idempotency_key: str,
+        chapter_ref: str | None = None,
+        title: str | None = None,
+    ) -> LibraryJobAcceptance:
+        return self._library.stage_file(
+            actor=actor,
+            scope="private",
+            course_ref=course_ref,
+            chapter_ref=chapter_ref,
+            title=title,
+            filename=filename,
+            content_type=content_type,
+            content=content,
+            idempotency_key=idempotency_key,
+        )
+
+    def page(
+        self, *, actor: LibraryActor, course_ref: str, cursor: tuple[datetime, UUID] | None, limit: int
+    ) -> LibraryPrivateResourcePage:
+        return self._library.list_private_resources_page(actor=actor, course_ref=course_ref, cursor=cursor, limit=limit)
+
+    def delete(self, *, actor: LibraryActor, file_id: UUID) -> tuple[LibraryJobAcceptance, ...]:
+        return self._library.request_resource_deletion(actor=actor, resource_id=file_id)
+
+
+def _file_cursor_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def encode_file_cursor(cursor: tuple[datetime, UUID]) -> str:
+    created_at, resource_id = cursor
+    payload = json.dumps(
+        {"created_at": _file_cursor_utc(created_at).isoformat(), "resource_id": str(resource_id)},
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+
+
+def decode_file_cursor(value: str) -> tuple[datetime, UUID]:
+    try:
+        raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+        data = json.loads(raw.decode("utf-8"))
+        if set(data) != {"created_at", "resource_id"}:
+            raise ValueError
+        created_at = datetime.fromisoformat(data["created_at"])
+        resource_id = UUID(data["resource_id"])
+        if created_at.tzinfo is None:
+            raise ValueError
+        return (_file_cursor_utc(created_at), resource_id)
+    except (TypeError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise StudentFileCursorInvalid("file cursor is invalid") from error

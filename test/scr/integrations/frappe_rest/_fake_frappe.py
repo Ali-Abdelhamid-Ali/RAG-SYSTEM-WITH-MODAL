@@ -30,7 +30,19 @@ CHANNEL = "student@example.invalid _ assistant@example.invalid"
 ASSISTANT_KEY = FrappeApiCredential(api_key="assistantkey", api_secret="assistantsecret-0123456789")
 SERVICE_KEY = FrappeApiCredential(api_key="servicekey", api_secret="servicesecret-0123456789")
 BEARER = "oauth-bearer-token-value"
-PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 56
+def _real_png() -> bytes:
+    """A small, decodable PNG (the reader now prepares every image it downloads)."""
+
+    from io import BytesIO
+
+    from PIL import Image
+
+    out = BytesIO()
+    Image.new("RGB", (64, 64), (200, 30, 30)).save(out, format="PNG")
+    return out.getvalue()
+
+
+PNG = _real_png()
 
 _ASSISTANT_DOCTYPES = {"Raven Channel", "Raven Channel Member", "Raven Message"}
 _SERVICE_DOCTYPES = {"User", "LMS Enrollment", "LMS Course", "Course Chapter", "Course Lesson", "Student", "File"}

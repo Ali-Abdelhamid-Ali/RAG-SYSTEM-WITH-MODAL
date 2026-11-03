@@ -83,6 +83,9 @@ CLASSIFICATION_BY_PREFIX = {
     # client address of the failed-check budget (platform vocabulary).
     "scr/shared/student_principal.py": "assistant_mobile_api",
     "scr/shared/client_ip.py": "assistant_mobile_api",
+    "scr/shared/student_file.py": "library_api",
+    "scr/shared/image_type.py": "answer_presentation_policy",
+    "scr/shared/image_input.py": "answer_presentation_policy",
     "scr/integrations/streaming/": "stream_transport",
     "scr/observability.py": "observability",
     "scr/main.py": "application_lifecycle",
@@ -495,7 +498,7 @@ AUTHORED_BEHAVIOR_TESTS = {
         "test/scr/integrations/test_raven_job_service.py::test_plain_chat_without_a_library_selection_is_never_declared",
         "test/scr/integrations/test_raven_job_service.py::test_a_declared_answer_over_the_byte_limit_fails_closed",
         # M5.3 review fixes.
-        "test/scr/integrations/test_raven_job_service.py::test_educational_image_requires_structured_and_persists_honest_evidence",
+        "test/scr/integrations/test_raven_job_service.py::test_an_image_answers_in_free_text_with_no_schema_and_the_image_declaration",
         "test/scr/integrations/test_raven_job_service.py::test_a_general_answer_that_is_only_markers_fails_closed",
         "test/scr/integrations/test_raven_job_service.py::test_a_model_copied_declaration_in_any_language_is_replaced_by_one_in_the_question_language",
         "test/scr/integrations/test_raven_job_service.py::test_a_model_copied_declaration_before_a_cited_answer_is_removed",
@@ -2884,6 +2887,7 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/integrations/assistant_mobile/settings.py": "answering",
     "scr/integrations/assistant_mobile/store.py": "answering",
     "scr/integrations/assistant_mobile/service.py": "answering",
+    "scr/integrations/assistant_mobile/files.py": "answering",
     "scr/integrations/assistant_mobile/routes.py": "answering",
     "scr/integrations/assistant_mobile/delivery.py": "answering",
     "scr/integrations/raven_job_contract.py": "answering",

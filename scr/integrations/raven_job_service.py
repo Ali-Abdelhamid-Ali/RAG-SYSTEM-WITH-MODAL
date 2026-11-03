@@ -251,6 +251,9 @@ _RETIRED_IMAGE_VISUAL_ONLY_DIGEST_MEMBER = (
 NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION = image_prompts.EDUCATIONAL_VERSION
 #: The image + selected-material path (``image.SOURCE``).
 NATIVE_IMAGE_MIXED_PROMPT_VERSION = image_prompts.SOURCE_VERSION
+#: v4 (2026-11-03): the image answer is free text (no JSON schema).
+NATIVE_IMAGE_FREE_EDUCATIONAL_PROMPT_VERSION = image_prompts.EDUCATIONAL_FREE_VERSION
+NATIVE_IMAGE_FREE_MIXED_PROMPT_VERSION = image_prompts.SOURCE_FREE_VERSION
 
 _NATIVE_IMAGE_EDUCATIONAL_INSTRUCTION = image_prompts.EDUCATIONAL
 SUMMARY_PROMPT_VERSION = summary_prompts.VERSION
@@ -275,13 +278,12 @@ def native_image_prompt_contract_evidence() -> dict[str, str]:
 
     canonical = json.dumps(
         {
-            "source_prompt_instruction": _NATIVE_IMAGE_INSTRUCTION,
-            "visual_only_instruction": _RETIRED_IMAGE_VISUAL_ONLY_DIGEST_MEMBER,
-            "educational_instruction": _NATIVE_IMAGE_EDUCATIONAL_INSTRUCTION,
-            "educational_prompt_version": NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION,
-            "mixed_prompt_version": NATIVE_IMAGE_MIXED_PROMPT_VERSION,
-            "image_only_response_format": _structured_answer_response_format(image_only=True),
-            "mixed_response_format": _structured_answer_response_format(),
+            # v4 (2026-11-03): free-text image answers, no response format.
+            "source_prompt_instruction": image_prompts.SOURCE_FREE,
+            "educational_instruction": image_prompts.EDUCATIONAL_FREE,
+            "educational_prompt_version": NATIVE_IMAGE_FREE_EDUCATIONAL_PROMPT_VERSION,
+            "mixed_prompt_version": NATIVE_IMAGE_FREE_MIXED_PROMPT_VERSION,
+            "response_format": None,
             "media_types": ["image/jpeg", "image/png", "image/webp"],
             "max_image_bytes": MedMoVisionContextPolicy().max_image_bytes,
             "max_pixels": MEDMO_QWEN_MAX_PIXELS,
@@ -301,7 +303,7 @@ def _native_library_additional_instruction(*, has_image: bool) -> str | None:
     """The image contract added to a library prompt (none for a text question)."""
     if not has_image:
         return None
-    return _structured_answer_instruction() + "\n\n" + _NATIVE_IMAGE_INSTRUCTION
+    return image_prompts.SOURCE_FREE
 
 
 def _native_memory_policy_byte_budget(selection_json: str | None) -> int:
@@ -321,7 +323,7 @@ def _native_memory_policy_byte_budget(selection_json: str | None) -> int:
         return _MEMORY_POLICY_TOTAL_BYTES - 2 - _TEXT_ONLY_MEMORY_POLICY_RESERVE_BYTES
     reserve = max(
         len((_native_library_additional_instruction(has_image=True) or "").encode("utf-8")),
-        len((_NATIVE_IMAGE_EDUCATIONAL_INSTRUCTION + "\n\n" + _structured_answer_instruction(image_only=True)).encode("utf-8")),
+        len(image_prompts.EDUCATIONAL_FREE.encode("utf-8")),
     )
     return _MEMORY_POLICY_TOTAL_BYTES - 2 - reserve
 
@@ -1278,11 +1280,9 @@ class NativeRavenJobGenerationHandler:
                     # to keep requeueing the same immutable selection.
                     raise LibraryRetrievalUnavailable("native library selection is invalid") from error
                 image_reference = selection.images[0] if selection.images else None
-                if image_reference is not None and not _structured_answer_profile_enabled():
-                    raise LibraryRetrievalUnavailable("educational image structured-output capability is unavailable")
-                # Only an image question answers in structured JSON (the v3
-                # educational contract); a text answer is always free text.
-                structured_answer_enabled = image_reference is not None
+                # v4 (2026-11-03): an image question answers in free text like
+                # every other answer; the v3 JSON contract is no longer sent.
+                structured_answer_enabled = False
                 if (
                     image_reference is not None
                     and (
@@ -1412,14 +1412,7 @@ class NativeRavenJobGenerationHandler:
                 if library_context.no_context_answer is not None and selected_image is not None:
                     # Image education uses the base v1 schema and no PDF citations.
                     # The historical observation v2 contract remains replayable.
-                    visual_only_instruction = _NATIVE_IMAGE_EDUCATIONAL_INSTRUCTION
-                    if structured_answer_enabled:
-                        # ``prepare`` has no prompt in this branch, so its
-                        # budgeted additional instruction cannot reach the
-                        # model. Install the same reviewed contract here
-                        # before the final image-aware budget check.
-                        visual_only_instruction += "\n\n" + _structured_answer_instruction(image_only=True)
-                        structured_response_format = _structured_answer_response_format(image_only=True)
+                    visual_only_instruction = image_prompts.EDUCATIONAL_FREE
                     model_messages = [
                         ChatMessage(role="system", content=visual_only_instruction),
                     ]
@@ -1427,7 +1420,7 @@ class NativeRavenJobGenerationHandler:
                         model_messages.append(ChatMessage(role="system", content=native_memory_result.additional_system_instruction))
                         model_messages.extend(ChatMessage(role=role, content=content)
                             for role, content in native_memory_result.prior_messages)
-                    prompt_version = NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION
+                    prompt_version = NATIVE_IMAGE_FREE_EDUCATIONAL_PROMPT_VERSION
                 elif library_context.no_context_answer is not None:
                     # No excerpt matched (M5.3, decision ق-ت): one answer call
                     # from general knowledge, with no source in the prompt, and
@@ -1444,10 +1437,8 @@ class NativeRavenJobGenerationHandler:
                 else:
                     raise LibraryRetrievalUnavailable("library retrieval returned no prompt")
                 if selected_image is not None:
-                    if structured_answer_enabled:
-                        structured_response_format = _structured_answer_response_format(image_only=library_context.prompt is None)
                     if library_context.prompt is not None:
-                        prompt_version = NATIVE_IMAGE_MIXED_PROMPT_VERSION
+                        prompt_version = NATIVE_IMAGE_FREE_MIXED_PROMPT_VERSION
                     if library_context.prompt is None:
                         # The visual-only branch has no selected text source.
                         model_messages.append(ChatMessage(role="user", content=source.content, image=selected_image))
@@ -1757,10 +1748,12 @@ class NativeRavenJobGenerationHandler:
                     job=job, source=source, run_id=run_id, sources=library_context.prompt.sources,
                     cited_labels=displayed_cited_labels,
                 )
-            elif used_general_prompt and not structured_answer_enabled:
-                # No source was sent, so a ``[S#]`` the model wrote anyway names
-                # nothing and would show a marker with no source under it.
-                # Remove it (the structured parser already refuses one).
+            elif not structured_answer_enabled and (
+                used_general_prompt or (selected_image is not None and library_context is not None)
+            ):
+                # No source was sent (a general answer, or an image with no
+                # selected material, v4), so a ``[S#]`` the model wrote anyway
+                # names nothing and would show a marker with no source under it.
                 answer = strip_unknown_citations(answer, validate_answer_citations(answer, ()))
                 # Same as the sourced branch: a copy behind a stripped marker.
                 answer = strip_outside_sources_declarations(answer)
@@ -4663,12 +4656,14 @@ async def run_native_dispatcher_from_environment(
         else:
             # WS3: with the session factory the integration also answers the
             # history of mobile conversations from the job ledger.
+            # 2026-11-03: a mobile question's image waits in the chat Redis until delivery.
+            mobile_images = raven_integration.mobile_image_store(chat_settings.redis_url)
             ports = raven_integration.native_ports(
                 site=chat_settings.site, service_auth_settings=service_auth_settings,
-                session_factory=session_factory,
+                session_factory=session_factory, mobile_images=mobile_images,
             )
             delivery = raven_integration.dispatcher_delivery_client(
-                site=chat_settings.site, service_auth_settings=service_auth_settings
+                site=chat_settings.site, service_auth_settings=service_auth_settings, mobile_images=mobile_images,
             )
         stream_settings = RavenStreamSettings.from_environment()
         stream_store = RedisRavenStreamEventStore(stream_settings) if stream_settings.enabled else None

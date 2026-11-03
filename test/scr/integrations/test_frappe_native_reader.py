@@ -263,7 +263,13 @@ def test_reader_classifies_transport_error_as_unavailable(monkeypatch: pytest.Mo
 
 def test_reader_resolves_then_rechecks_server_verified_image_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
     _enable_legacy_reader(monkeypatch)
-    content = b"\x89PNG\r\n\x1a\nverified-image"
+    from io import BytesIO
+
+    from PIL import Image
+
+    buffer = BytesIO()
+    Image.new("RGB", (64, 64), (30, 60, 200)).save(buffer, format="PNG")
+    content = buffer.getvalue()
     attachment = {
         "attachment_id": "image-message", "source_message_id": "source-a", "source_revision": 1,
         "server_handle": "private-file-a", "media_type": "image/png", "byte_size": len(content),
@@ -287,7 +293,10 @@ def test_reader_resolves_then_rechecks_server_verified_image_bytes(monkeypatch: 
     finally:
         reader._client.close()
 
-    assert verified.content == content
+    # The bridge proved the original bytes; the model reads their prepared JPEG.
+    from scr.shared.image_input import prepare_question_image
+    assert verified.content == prepare_question_image(content)
+    assert verified.reference.media_type == "image/jpeg"
     assert [request.url.path.rsplit(".", 1)[-1] for request in captured] == [
         "resolve_native_image_reference", "read_native_image",
     ]

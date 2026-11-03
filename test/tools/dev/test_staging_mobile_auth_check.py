@@ -87,3 +87,23 @@ def test_read_checks_pass_on_a_course_filtered_history_and_status(capsys) -> Non
         assert check.read_checks(client, "http://api.test", TOKEN, course="C1") is True
     out = capsys.readouterr().out
     assert "FAIL" not in out and TOKEN not in out
+
+
+def test_upload_waits_until_every_file_is_ready(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(check, "POLL_SECONDS", 0.0)
+    note = tmp_path / "notes.txt"
+    note.write_text("cornea notes")
+    lists = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            assert b'filename="notes.txt"' in request.content and TOKEN in request.headers["authorization"]
+            return httpx.Response(202, json={"message": {"data": {"files": [{"file_id": "f1", "filename": "notes.txt"}]}}})
+        lists.append(request.url.params["course"])
+        status = "ready" if len(lists) >= 2 else "processing"
+        return httpx.Response(200, json={"message": {"data": {"files": [{"file_id": "f1", "status": status}]}}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        assert check.upload(client, "http://api.test", TOKEN, course="C1", paths=[note], wait_seconds=30) is True
+    out = capsys.readouterr().out
+    assert "notes.txt: ready" in out and lists == ["C1", "C1"] and TOKEN not in out

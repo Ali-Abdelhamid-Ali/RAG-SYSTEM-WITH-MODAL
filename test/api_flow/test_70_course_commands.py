@@ -309,27 +309,28 @@ def _send_image(ctx: j.JourneyContext, images: dict, content: str, *, owner: str
 
 def test_an_image_is_read_inside_the_chosen_course_and_never_dropped_without_one(db, start_api, monkeypatch) -> None:
     ctx = _world(start_api)
-    monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED", "true")
-    monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_OUTPUT_TRANSPORT_VERIFIED", "true")
     original_answer = ctx.gateway._answer_text
     image_payloads = []
     def educational_answer(payload):
         has_image = any(isinstance(m.get("content"), list) and
             any(p.get("type") == "image_url" for p in m["content"]) for m in payload.get("messages", []))
         if has_image:
-            from scr.integrations.raven_job_service import _structured_answer_response_format
-            assert payload["response_format"] == _structured_answer_response_format()
+            # v4 (2026-11-03): an image question answers in free text, never JSON.
+            assert "response_format" not in payload
+            assert payload["max_tokens"] <= 1024, "an image answer has its own, shorter ceiling"
             import base64
             from hashlib import sha256
             image_parts = [part for message in payload["messages"] if isinstance(message.get("content"), list)
                            for part in message["content"] if part.get("type") == "image_url"]
             assert len(image_parts) == 1
             uri = image_parts[0]["image_url"]["url"]
-            assert uri.startswith("data:image/png;base64,")
-            assert sha256(base64.b64decode(uri.split(",", 1)[1], validate=True)).digest() == sha256(_png()).digest()
+            # The model reads the prepared JPEG of the student's image (scr/shared/image_input.py).
+            from scr.shared.image_input import prepare_question_image
+            assert uri.startswith("data:image/jpeg;base64,")
+            assert sha256(base64.b64decode(uri.split(",", 1)[1], validate=True)).digest() == sha256(
+                prepare_question_image(_png())).digest()
             image_payloads.append(payload)
-            return json.dumps({"kind":"image_interpretation",
-                "text":"The visible red diagram needs clearer detail for a certain interpretation.","citations":[]})
+            return "The visible red diagram needs clearer detail for a certain interpretation."
         return original_answer(payload)
     monkeypatch.setattr(ctx.gateway, "_answer_text", educational_answer)
     images = _install_images(ctx)
@@ -360,8 +361,8 @@ def test_an_image_is_read_inside_the_chosen_course_and_never_dropped_without_one
             "SELECT answer_decision_json FROM rag_chat_jobs WHERE id = :id"
         ), {"id": scoped["job_id"]}).scalar_one()
     decision = json.loads(raw_decision)
-    assert decision["prompt_version"] == "raven-native-image-interpretation-mixed-v3"
-    assert decision["response_kind"] == "image_interpretation"
+    assert decision["prompt_version"] == "raven-native-image-interpretation-mixed-v4"
+    assert "response_kind" not in decision
     assert decision["outcome"] == "outside_sources" and decision["source_count"] > 0
     assert decision["valid_citation_count"] == decision["unknown_citation_count"] == 0
     assert "observation_kind" not in decision and "service_grounding_outcome" not in decision

@@ -7,7 +7,8 @@ process.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from hashlib import sha256
 from datetime import UTC, datetime
 from base64 import b64decode
 import json
@@ -28,6 +29,7 @@ from scr.integrations.raven_native_source import (
 )
 from scr.integrations.raven_multimodal import NativeImageAttachmentReference, VerifiedNativeImageAttachment
 from scr.stores.access import StudentAccessContext
+from scr.shared.image_input import PREPARED_IMAGE_MEDIA_TYPE, ImageInputRefused, prepare_question_image
 from scr.integrations.raven_native_history import (
     NativeConversationMetadata,
     NativeHistoryCursor,
@@ -246,9 +248,22 @@ class FrappeNativeRavenClient:
         except (UnicodeEncodeError, Base64Error) as error:
             raise RavenNativeSourceDenied("native Raven bridge returned invalid image bytes") from error
         try:
-            return VerifiedNativeImageAttachment(reference=reference, content=content)
+            verified = VerifiedNativeImageAttachment(reference=reference, content=content)
         except ValueError as error:
             raise RavenNativeSourceDenied("native Raven bridge image evidence changed") from error
+        # The bridge proved the original bytes; the model reads their prepared
+        # JPEG (scr/shared/image_input.py), described by its own metadata.
+        try:
+            prepared = prepare_question_image(verified.content)
+            return VerifiedNativeImageAttachment(
+                reference=replace(
+                    reference, media_type=PREPARED_IMAGE_MEDIA_TYPE, byte_size=len(prepared),
+                    sha256=sha256(prepared).hexdigest(),
+                ),
+                content=prepared,
+            )
+        except (ImageInputRefused, ValueError):
+            raise RavenNativeSourceDenied("native Raven bridge image is not an accepted image") from None
 
     def _headers(self, *, url: str, payload: dict[str, Any], body: bytes) -> dict[str, str]:
         auth = self._settings.service_auth_settings

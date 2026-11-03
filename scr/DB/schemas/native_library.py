@@ -48,6 +48,7 @@ _PROMPT_VERSIONS = frozenset({
     "raven-native-library-answer-v6", "raven-native-library-answer-v7", "raven-native-library-answer-v8",
     "raven-native-library-answer-v9", "raven-native-library-answer-v10", "raven-native-chat-v10",
     "raven-native-image-interpretation-v3", "raven-native-image-interpretation-mixed-v3",
+    "raven-native-image-interpretation-v4", "raven-native-image-interpretation-mixed-v4",
     "raven-native-image-observation-v1", "raven-native-image-educational-v1", "raven-native-image-educational-v2", "raven-native-image-educational-mixed-v1",
 })
 # ``outside_sources`` (M5.3) exists only from the v5 contract on, whose
@@ -60,7 +61,7 @@ _PROMPT_VERSIONS = frozenset({
 # v9 (2026-11-02) asks for a complete, detailed answer; every v5 rule holds.
 # v10 (2026-11-02, English, plan then answer) keeps every v5 citation rule.
 _OUTSIDE_SOURCES_PROMPT_VERSIONS = frozenset({
-    "raven-native-image-interpretation-mixed-v3",
+    "raven-native-image-interpretation-mixed-v3", "raven-native-image-interpretation-mixed-v4",
     "raven-native-image-educational-mixed-v1",
     "raven-native-library-answer-v5", "raven-native-library-answer-v6", "raven-native-library-answer-v7", "raven-native-library-answer-v8",
     "raven-native-library-answer-v9", "raven-native-library-answer-v10",

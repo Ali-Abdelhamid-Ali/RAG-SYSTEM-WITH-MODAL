@@ -22,6 +22,14 @@ Variable                                   Default   Meaning
 ``ASSISTANT_MOBILE_CLIENT_IP_HEADER``      (empty)   trusted proxy header naming the client
                                                      address; empty = the socket peer
 ``ASSISTANT_MOBILE_TIME_ZONE``             UTC       zone of ``server_time``/``created_at``
+``ASSISTANT_MOBILE_FILES_ENABLED``         true      ``/v1/assistant/files``: a student uploads,
+                                                     lists and deletes their own course files
+``ASSISTANT_MOBILE_MAX_FILES_PER_UPLOAD``  5         files one upload request may carry, 1..20
+``ASSISTANT_MOBILE_FILE_MAX_BYTES``        50 MiB    one uploaded file, 1 byte..600 MiB (the
+                                                     library's ``MAX_UPLOAD_BYTES`` still applies)
+``ASSISTANT_MOBILE_IMAGE_MAX_AGE_SECONDS`` 3600     how long a question's image may wait in Redis
+                                                     for its answer (600..86400; it is deleted as
+                                                     soon as the answer is stored)
 ``ASSISTANT_MOBILE_DEV_TOKEN_SITE``        (empty)   local backend only (``LIBRARY_IDENTITY_SOURCE=
                                                      dev_static``): check real mobile tokens against
                                                      this https site; enrolments stay local
@@ -103,6 +111,10 @@ class AssistantMobileSettings:
     time_zone: str = "UTC"
     #: ``""`` = the dev token (``token --user``); an https origin = real tokens (dev_static only).
     dev_token_site: str = ""
+    files_enabled: bool = True
+    max_files_per_upload: int = 5
+    file_max_bytes: int = 50 * 1024 * 1024
+    image_max_age_seconds: int = 3600
 
     def __post_init__(self) -> None:
         if not self.allowed_client_ids or not all(
@@ -147,4 +159,14 @@ class AssistantMobileSettings:
             client_ip_header=(env.get("ASSISTANT_MOBILE_CLIENT_IP_HEADER") or "").strip().lower(),
             time_zone=zone,
             dev_token_site=(env.get("ASSISTANT_MOBILE_DEV_TOKEN_SITE") or "").strip().rstrip("/"),
+            files_enabled=strict_boolean(
+                "ASSISTANT_MOBILE_FILES_ENABLED", env.get("ASSISTANT_MOBILE_FILES_ENABLED"), default=True
+            ),
+            image_max_age_seconds=int(
+                _number(env, "ASSISTANT_MOBILE_IMAGE_MAX_AGE_SECONDS", 3600, 600, 86_400, integer=True)
+            ),
+            max_files_per_upload=int(_number(env, "ASSISTANT_MOBILE_MAX_FILES_PER_UPLOAD", 5, 1, 20, integer=True)),
+            file_max_bytes=int(
+                _number(env, "ASSISTANT_MOBILE_FILE_MAX_BYTES", 50 * 1024 * 1024, 1, 600 * 1024 * 1024, integer=True)
+            ),
         )

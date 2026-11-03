@@ -12,6 +12,7 @@ from fastapi import FastAPI, HTTPException
 import scr.integrations.assistant_mobile.composition as composition
 from scr.integrations.assistant_mobile.auth import BearerIdentityVerifier, BearerVerificationPolicy
 from scr.integrations.assistant_mobile.settings import AssistantMobileSettings
+from scr.stores.library.contracts import LibraryAccessDenied, LibraryConflict, LibraryNotFound
 from scr.shared.student_principal import StudentPrincipal
 from scr.integrations.assistant_mobile.composition import (
     BearerTokenIdentity,
@@ -80,21 +81,22 @@ def test_enrolment_is_one_live_service_read_and_an_error_is_503() -> None:
 def test_a_whole_course_and_a_lesson_resolve_through_the_existing_validators(monkeypatch) -> None:
     seen = []
 
-    async def saved(request, *, owner_user_id, course_keys):
-        seen.append(("course", owner_user_id, course_keys))
+    async def saved(request, *, owner_user_id, course_keys, images):
+        seen.append(("course", owner_user_id, course_keys, images))
         return "whole-course"
 
-    async def native(request, *, owner_user_id, course_ref, lesson_refs):
-        seen.append(("lesson", owner_user_id, course_ref, lesson_refs))
+    async def native(request, *, owner_user_id, course_ref, lesson_refs, images):
+        seen.append(("lesson", owner_user_id, course_ref, lesson_refs, images))
         return "lesson"
 
     monkeypatch.setattr(composition, "resolve_saved_course_selection", saved)
     monkeypatch.setattr(composition, "resolve_native_library_selection", native)
     resolver = RequestSelectionResolver(object())
     assert anyio.run(lambda: resolver.resolve(owner_user_id="s", course="eye-anatomy", lesson=None)) == "whole-course"
-    assert anyio.run(lambda: resolver.resolve(owner_user_id="s", course="eye-anatomy", lesson="cornea")) == "lesson"
+    assert anyio.run(lambda: resolver.resolve(owner_user_id="s", course="eye-anatomy", lesson="cornea",
+                                              images=("img",))) == "lesson"
     ref = canonical_lms_course_ref("eye-anatomy")
-    assert seen == [("course", "s", (ref,)), ("lesson", "s", ref, (lms_node_alias("lesson", "cornea"),))]
+    assert seen == [("course", "s", (ref,), ()), ("lesson", "s", ref, (lms_node_alias("lesson", "cornea"),), ("img",))]
 
 
 @pytest.mark.parametrize(("status", "expected"), [(403, 403), (404, 417), (422, 417), (409, 417)])
@@ -221,6 +223,7 @@ def test_the_routes_are_mounted_by_the_composition_root() -> None:
     # Against ``app.openapi()``, never an ``app.routes`` walk (CLAUDE.md §10).
     assert set(app.openapi()["paths"]) == {
         "/v1/assistant/ask", "/v1/assistant/turns", "/v1/assistant/turns/{request_id}", "/v1/assistant/status",
+        "/v1/assistant/files", "/v1/assistant/files/{file_id}",
     }
 
 
@@ -286,3 +289,66 @@ def test_dev_static_with_a_token_site_checks_real_tokens_but_keeps_local_enrolme
     service = build_assistant_mobile_service(app, settings=settings)
     assert isinstance(service.verifier, composition.BearerTokenIdentity)
     assert isinstance(service.enrollments, composition.DevStaticEnrollmentReader)
+
+
+# -- student files adapter ---------------------------------------------------------
+
+@pytest.mark.parametrize(("error", "status"), [
+    (LibraryAccessDenied("x"), 403), (LibraryNotFound("x"), 404), (LibraryConflict("x"), 417),
+    (RuntimeError("x"), 503),
+])
+def test_the_files_adapter_maps_library_errors_onto_the_contract(monkeypatch, error, status) -> None:
+    resolved = SimpleNamespace(actor="actor", runtime="runtime")
+
+    async def actor(request, *, owner_user_id):
+        return resolved
+
+    class Failing:
+        def __init__(self, runtime):
+            pass
+
+        def stage(self, **arguments):
+            raise error
+
+    monkeypatch.setattr(composition, "resolve_library_actor_for_owner", actor)
+    monkeypatch.setattr(composition, "StudentFiles", Failing)
+    adapter = composition.RequestStudentFiles(request=object())
+    call = adapter.stage(owner_user_id="s@x", course="C1", filename="a.pdf", content_type="application/pdf",
+                         content=b"%PDF-", idempotency_key="mobile-key-0000000001")
+    if status == 503:
+        with pytest.raises(composition.MobileUnavailable):
+            anyio.run(lambda: call)
+    else:
+        with pytest.raises(composition.MobileRefusal) as refused:
+            anyio.run(lambda: call)
+        assert refused.value.status_code == status
+
+
+def test_deleting_another_students_file_is_404_not_403(monkeypatch) -> None:
+    async def actor(request, *, owner_user_id):
+        return SimpleNamespace(actor="actor", runtime="runtime")
+
+    class Foreign:
+        def __init__(self, runtime):
+            pass
+
+        def delete(self, **arguments):
+            raise LibraryAccessDenied("private resource ownership does not match")
+
+    monkeypatch.setattr(composition, "resolve_library_actor_for_owner", actor)
+    monkeypatch.setattr(composition, "StudentFiles", Foreign)
+    with pytest.raises(composition.MobileRefusal) as refused:
+        anyio.run(lambda: composition.RequestStudentFiles(request=object()).delete(
+            owner_user_id="b@x", file_id="6f1c1f4e-6c3a-4f1e-9b9a-2d5f3c1e0a11"))
+    assert refused.value.status_code == 404
+
+
+def test_an_unenrolled_actor_is_403(monkeypatch) -> None:
+    async def actor(request, *, owner_user_id):
+        raise HTTPException(status_code=403, detail="forbidden")
+
+    monkeypatch.setattr(composition, "resolve_library_actor_for_owner", actor)
+    with pytest.raises(composition.MobileRefusal) as refused:
+        anyio.run(lambda: composition.RequestStudentFiles(request=object()).page(
+            owner_user_id="s@x", course="C1", limit=10, before=None))
+    assert refused.value.status_code == 403

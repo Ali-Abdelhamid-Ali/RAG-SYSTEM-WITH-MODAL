@@ -1415,9 +1415,19 @@ def frappe_refused(ctx: JourneyContext, response: httpx.Response, status: int, e
 
 
 def mobile_call(ctx: JourneyContext, method: str, path: str, *, token: str | None = None, json_body: Any = None,
-                body: bytes | None = None, params: dict[str, Any] | None = None) -> httpx.Response:
+                body: bytes | None = None, params: dict[str, Any] | None = None,
+                content_type: str | None = "application/json") -> httpx.Response:
     headers = {"authorization": f"Bearer {token}"} if token is not None else {}
-    return ctx.api.call(method, path, json_body=json_body, body=body, params=params, headers=headers, sign=False)
+    return ctx.api.call(method, path, json_body=json_body, body=body, params=params, headers=headers, sign=False,
+                        content_type=content_type)
+
+
+def mobile_upload(ctx: JourneyContext, *, token: str | None, course: str, request_id: str,
+                  files: list[tuple[str, bytes, str]]) -> httpx.Response:
+    request = httpx.Request("POST", "http://multipart.invalid/", data={"course": course, "request_id": request_id},
+                            files=[("file", item) for item in files])
+    return mobile_call(ctx, "POST", "/v1/assistant/files", token=token, body=request.read(),
+                       content_type=request.headers["content-type"])
 
 
 def mobile_body(ctx: JourneyContext, **overrides: Any) -> dict:
@@ -1425,8 +1435,8 @@ def mobile_body(ctx: JourneyContext, **overrides: Any) -> dict:
             "request_id": str(uuid4()), **overrides}
 
 
-def mobile_data(response: httpx.Response) -> dict:
-    payload = ok(response)
+def mobile_data(response: httpx.Response, status: int = 200) -> dict:
+    payload = ok(response, status)
     exact_keys(payload, {"message"})
     exact_keys(payload["message"], {"data", "meta"})
     server_time = payload["message"]["meta"]["server_time"]
@@ -1491,6 +1501,51 @@ def mobile_status(ctx: JourneyContext) -> None:
     frappe_refused(ctx, mobile_call(ctx, "GET", "/v1/assistant/status"), 401, "AuthenticationError")
     data = mobile_data(mobile_call(ctx, "GET", "/v1/assistant/status", token=ctx.ids["mobile_token"]))
     assert data == {"assistant_grounded": True}
+
+
+
+@step("POST", "/v1/assistant/files")
+def mobile_upload_files(ctx: JourneyContext) -> None:
+    token, course = ctx.ids["mobile_token"], ctx.ids["mobile_course"]
+    note = ("mobile-notes.txt", PRIVATE_A_TEXT.encode(), "text/plain")
+    frappe_refused(ctx, mobile_upload(ctx, token=None, course=course, request_id=str(uuid4()), files=[note]),
+                   401, "AuthenticationError")
+    frappe_refused(ctx, mobile_upload(ctx, token=token, course="api-flow-not-enrolled", request_id=str(uuid4()),
+                                      files=[note]), 403, "PermissionError")
+    frappe_refused(ctx, mobile_upload(ctx, token=token, course=course, request_id=str(uuid4()),
+                                      files=[("run.exe", b"MZ\x00", "application/octet-stream")]), 417, "ValidationError")
+    request_id = str(uuid4())
+    response = mobile_upload(ctx, token=token, course=course, request_id=request_id, files=[note])
+    data = mobile_data(response, 202)
+    exact_keys(data, {"course", "request_id", "files"})
+    [uploaded] = data["files"]
+    exact_keys(uploaded, {"file_id", "filename", "content_type", "size_bytes", "status", "created_at"})
+    assert uploaded["status"] == "processing" and uploaded["filename"] == "mobile-notes.txt"
+    # A retried upload (same request_id) is the same file: no second index job.
+    replay = mobile_data(mobile_upload(ctx, token=token, course=course, request_id=request_id, files=[note]), 202)
+    assert replay["files"][0]["file_id"] == uploaded["file_id"]
+    ctx.ids["mobile_file"] = uploaded["file_id"]
+
+
+@step("GET", "/v1/assistant/files")
+def mobile_list_files(ctx: JourneyContext) -> None:
+    token, course = ctx.ids["mobile_token"], ctx.ids["mobile_course"]
+    frappe_refused(ctx, mobile_call(ctx, "GET", "/v1/assistant/files", params={"course": course}), 401,
+                   "AuthenticationError")
+    ctx.api.settle()
+    data = mobile_data(mobile_call(ctx, "GET", "/v1/assistant/files", token=token, params={"course": course}))
+    exact_keys(data, {"files", "course", "limit", "before", "next_before"})
+    mine = next(item for item in data["files"] if item["file_id"] == ctx.ids["mobile_file"])
+    assert mine["status"] == "ready", mine
+
+
+@step("DELETE", "/v1/assistant/files/{file_id}")
+def mobile_delete_file(ctx: JourneyContext) -> None:
+    token = ctx.ids["mobile_token"]
+    frappe_refused(ctx, mobile_call(ctx, "DELETE", f"/v1/assistant/files/{uuid4()}", token=token), 404,
+                   "DoesNotExistError")
+    response = mobile_call(ctx, "DELETE", f"/v1/assistant/files/{ctx.ids['mobile_file']}", token=token)
+    assert mobile_data(response, 202) == {"file_id": ctx.ids["mobile_file"], "status": "deleting"}
 
 
 # ---------------------------------------------------------------------------

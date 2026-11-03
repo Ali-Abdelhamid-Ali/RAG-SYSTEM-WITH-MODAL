@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
 from scr.controllers.basecontroller import DomainError
+from scr.integrations import library_api
 from scr.routes import data
 from scr.integrations.library_api import LibraryJobAcceptance, ResolvedLibraryActor
 from scr.stores.library.contracts import (
@@ -68,6 +69,7 @@ def test_without_a_library_runtime_every_formerly_legacy_route_answers_503_libra
 
     monkeypatch.setattr(data, "read_upload_limited", no_read)
     monkeypatch.setattr(data, "LibraryApiService", _NoService)
+    monkeypatch.setattr(library_api, "LibraryApiService", _NoService)
     app = _app()
     assert getattr(app.state, "rag_library_runtime", None) is None
     with TestClient(app) as client:
@@ -109,6 +111,7 @@ def test_document_route_uses_explicit_library_runtime_without_touching_legacy_pa
 
     monkeypatch.setattr(data, "resolve_library_actor", resolve)
     monkeypatch.setattr(data, "LibraryApiService", _LibraryService)
+    monkeypatch.setattr(library_api, "LibraryApiService", _LibraryService)
     with TestClient(app) as client:
         response = client.post(
             "/v1/data/documents",
@@ -145,6 +148,7 @@ def test_library_private_delete_returns_only_durable_cleanup_acceptances(
 
     monkeypatch.setattr(data, "resolve_library_actor", resolve)
     monkeypatch.setattr(data, "LibraryApiService", _LibraryService)
+    monkeypatch.setattr(library_api, "LibraryApiService", _LibraryService)
     with TestClient(app) as client:
         response = client.delete(f"/v1/data/my-files/{resource_id}")
 
@@ -192,6 +196,7 @@ def test_library_private_list_uses_owner_scoped_keyset_page_and_returns_truthful
 
     monkeypatch.setattr(data, "resolve_library_actor", resolve)
     monkeypatch.setattr(data, "LibraryApiService", _LibraryService)
+    monkeypatch.setattr(library_api, "LibraryApiService", _LibraryService)
     with TestClient(app) as client:
         response = client.get("/v1/data/my-files?course_ref=course/hash&limit=1")
 
@@ -225,6 +230,7 @@ def test_library_private_list_rejects_malformed_cursor_without_catalog_access(
 
     monkeypatch.setattr(data, "resolve_library_actor", resolve)
     monkeypatch.setattr(data, "LibraryApiService", _LibraryService)
+    monkeypatch.setattr(library_api, "LibraryApiService", _LibraryService)
     with TestClient(app) as client:
         response = client.get("/v1/data/my-files?course_ref=course/hash&cursor=not-a-cursor")
 
@@ -260,6 +266,7 @@ def test_library_tree_uses_library_actor_and_never_reads_the_legacy_file_catalog
 
     monkeypatch.setattr(data, "resolve_library_actor", resolve)
     monkeypatch.setattr(data, "LibraryApiService", _LibraryService)
+    monkeypatch.setattr(library_api, "LibraryApiService", _LibraryService)
     with TestClient(app) as client:
         response = client.get("/v1/data/library/tree?course_ref=course/hash")
 
@@ -299,6 +306,7 @@ def test_library_private_delete_fails_closed_for_foreign_or_nonready_resource(
 
     monkeypatch.setattr(data, "resolve_library_actor", resolve)
     monkeypatch.setattr(data, "LibraryApiService", _LibraryService)
+    monkeypatch.setattr(library_api, "LibraryApiService", _LibraryService)
     with TestClient(app) as client:
         response = client.delete(f"/v1/data/my-files/{resource_id}")
 
@@ -323,6 +331,7 @@ def test_library_private_delete_stops_before_service_when_fresh_enrollment_resol
 
     monkeypatch.setattr(data, "resolve_library_actor", denied)
     monkeypatch.setattr(data, "LibraryApiService", _LibraryService)
+    monkeypatch.setattr(library_api, "LibraryApiService", _LibraryService)
     with TestClient(app) as client:
         response = client.delete(f"/v1/data/my-files/{uuid4()}")
 

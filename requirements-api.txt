@@ -42,6 +42,9 @@ python-multipart>=0.0.9,<1.0
 # Security floor (MVP-6.2a): 12.3.0 is the first release that fixes all 18
 # pip-audit advisories against 11.3.0. test/boundaries/test_dependency_security_floors.py pins it.
 pillow>=12.3.0,<13
+# A DICOM question image becomes one 2D slice before the model sees it (scr/shared/image_input.py,
+# 2026-11-03). Pure Python; uncompressed and RLE files only (no extra codecs).
+pydicom==3.0.1
 # Exact tokenizer runtime for the pinned semantic-chunking policy; no local BGE weights.
 tokenizers==0.23.2
 # Optional exact MedMO chat-template budgeting. This is tokenizer/template code

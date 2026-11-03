@@ -36,12 +36,21 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import replace
+from functools import partial
 from threading import Lock
 from typing import Any
 from urllib.parse import urlsplit
 
 from scr.helper import MAX_UPLOAD_BYTES
 from scr.shared.bidi import BidiSettings
+from scr.integrations.assistant_mobile.delivery import MobileStoredDelivery
+from scr.shared.image_input import ImageInputSettings
+from scr.integrations.assistant_mobile.question_images import (
+    MobileChannelImageRouter,
+    MobileQuestionImageResolver,
+    RedisMobileImageStore,
+    forget_question_image,
+)
 from scr.integrations.assistant_mobile.channel import (
     MobileChannelDeliveryRouter,
     MobileChannelHistoryRouter,
@@ -181,7 +190,7 @@ class RavenIntegration:
 
     def native_ports(
         self, *, site: str, service_auth_settings: Any | None = None,
-        session_factory: Callable[[], Any] | None = None,
+        session_factory: Callable[[], Any] | None = None, mobile_images: Any | None = None,
     ) -> Any:
         """Source adapter, history provider and image reader for one process.
 
@@ -191,12 +200,25 @@ class RavenIntegration:
 
         if self.mode == "legacy_bridge":
             return build_native_raven_runtime_ports(site=site, service_auth_settings=service_auth_settings)
-        ports = build_rest_native_raven_ports(site=site, client=self.rest_client())
+        ports = build_rest_native_raven_ports(
+            site=site, client=self.rest_client(), image_settings=ImageInputSettings.from_environment(),
+        )
         if session_factory is None:
             return ports
-        return replace(ports, history_provider=MobileChannelHistoryRouter(
+        ports = replace(ports, history_provider=MobileChannelHistoryRouter(
             raven=ports.history_provider, mobile=MobileTurnHistory(session_factory, site=site),
         ))
+        if mobile_images is None:
+            return ports
+        # 2026-11-03: a mobile question's image is read back from Redis, a Raven one from Raven.
+        return replace(ports, client=MobileChannelImageRouter(
+            raven=ports.client, mobile=MobileQuestionImageResolver(mobile_images),
+        ))
+
+    def mobile_image_store(self, redis_url: str) -> RedisMobileImageStore:
+        """The Redis store a mobile question's image waits in (the API writes, the dispatcher reads)."""
+
+        return RedisMobileImageStore(redis_url)
 
     def library_identity_client(self) -> RestLibraryIdentityClient | StaticStudentIdentity:
         """The library resolver's identity (rest mode only).
@@ -248,7 +270,9 @@ class RavenIntegration:
 
         return FrappeRestReplyPublisher(self.rest_client())
 
-    def dispatcher_delivery_client(self, *, site: str, service_auth_settings: Any | None = None) -> Any:
+    def dispatcher_delivery_client(
+        self, *, site: str, service_auth_settings: Any | None = None, mobile_images: Any | None = None
+    ) -> Any:
         """WS2: revalidate the question over REST, then the placeholder and its final edit."""
 
         if self.mode != "rest":
@@ -256,12 +280,13 @@ class RavenIntegration:
         del service_auth_settings
         ports = build_rest_native_raven_ports(site=site, client=self.rest_client())
         # WS3: a mobile job's answer is stored, never posted to Raven.
+        forget = partial(forget_question_image, mobile_images) if mobile_images is not None else None
         return MobileChannelDeliveryRouter(RestRavenDeliveryClient(
             source_adapter=ports.source_adapter,
             publisher=self.reply_publisher(),
             superseded_text=self.inbox_settings.superseded_text,
             present_text=self.bidi_settings.present,
-        ))
+        ), mobile=MobileStoredDelivery(forget_image=forget))
 
     def close(self) -> None:
         with self._lock:

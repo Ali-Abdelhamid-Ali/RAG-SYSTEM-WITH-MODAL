@@ -18,11 +18,13 @@ from hashlib import sha256
 import json
 import re
 
+from scr.shared.image_type import IMAGE_MEDIA_TYPES, MAX_IMAGE_BYTES
+
 __all__ = ["NativeImageAttachmentReference", "VerifiedNativeImageAttachment"]
 
 
-_MAX_IMAGE_BYTES = 10 * 1024 * 1024
-_IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
+_MAX_IMAGE_BYTES = MAX_IMAGE_BYTES
+_IMAGE_TYPES = IMAGE_MEDIA_TYPES
 _HEX = re.compile(r"^[0-9a-f]{64}$")
 
 

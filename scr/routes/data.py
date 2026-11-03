@@ -12,8 +12,6 @@ from __future__ import annotations
 
 from typing import Annotated
 from uuid import UUID
-import base64
-import json
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Response, UploadFile, status
@@ -21,7 +19,15 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from scr.controllers.basecontroller import BadRequest
-from scr.integrations.library_api import LibraryApiService, library_error_http, resolve_library_actor
+from scr.integrations.library_api import (
+    LibraryApiService,
+    StudentFileCursorInvalid,
+    StudentFiles,
+    decode_file_cursor,
+    encode_file_cursor,
+    library_error_http,
+    resolve_library_actor,
+)
 from scr.routes.schemes.common import JobAcceptedResponse, LibraryDeletionResponse
 from scr.routes.schemes.data import PrivateFileListResponse
 from scr.routes.schemes.library import LibraryNodeResponse, LibraryTreeResponse
@@ -50,9 +56,8 @@ async def submit_document(
         content = await read_upload_limited(file)
         try:
             accepted = await run_in_threadpool(
-                LibraryApiService(resolved.runtime).stage_file,
+                StudentFiles(resolved.runtime).stage,
                 actor=resolved.actor,
-                scope="private",
                 course_ref=course_ref,
                 chapter_ref=chapter_ref,
                 title=title,
@@ -117,7 +122,7 @@ async def list_my_files(
         raise BadRequest("library course_ref is required")
     try:
         page = await run_in_threadpool(
-            LibraryApiService(resolved.runtime).list_private_resources_page,
+            StudentFiles(resolved.runtime).page,
             actor=resolved.actor,
             course_ref=course_ref,
             cursor=_decode_library_cursor(cursor) if cursor else None,
@@ -156,9 +161,9 @@ async def delete_my_file(request: Request, file_id: str) -> Response:
     resolved = await resolve_library_actor(request, purpose=ServicePurpose.LIBRARY)
     try:
         accepted = await run_in_threadpool(
-            LibraryApiService(resolved.runtime).request_resource_deletion,
+            StudentFiles(resolved.runtime).delete,
             actor=resolved.actor,
-            resource_id=_library_uuid(file_id),
+            file_id=_library_uuid(file_id),
         )
     except Exception as error:
         raise library_error_http(error) from error
@@ -184,27 +189,13 @@ def _library_uuid(value: str) -> UUID:
 
 
 def _encode_library_cursor(cursor: tuple[datetime, UUID]) -> str:
-    created_at, resource_id = cursor
-    payload = json.dumps(
-        {"created_at": _as_utc(created_at).isoformat(), "resource_id": str(resource_id)},
-        separators=(",", ":"),
-        sort_keys=True,
-    ).encode("utf-8")
-    return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+    return encode_file_cursor(cursor)
 
 
 def _decode_library_cursor(value: str) -> tuple[datetime, UUID]:
     try:
-        raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
-        data = json.loads(raw.decode("utf-8"))
-        if set(data) != {"created_at", "resource_id"}:
-            raise ValueError
-        created_at = datetime.fromisoformat(data["created_at"])
-        resource_id = UUID(data["resource_id"])
-        if created_at.tzinfo is None:
-            raise ValueError
-        return (_as_utc(created_at), resource_id)
-    except (TypeError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        return decode_file_cursor(value)
+    except StudentFileCursorInvalid as error:
         raise BadRequest("library cursor is invalid") from error
 
 

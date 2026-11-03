@@ -3,11 +3,15 @@ from __future__ import annotations
 
 __all__ = [
     "EDUCATIONAL",
+    "EDUCATIONAL_FREE",
+    "EDUCATIONAL_FREE_VERSION",
     "EDUCATIONAL_VERSION",
     "IMAGE_V3_COMMON",
     "IMAGE_V3_IMAGE_ONLY",
     "IMAGE_V3_MIXED",
     "SOURCE",
+    "SOURCE_FREE",
+    "SOURCE_FREE_VERSION",
     "SOURCE_VERSION",
 ]
 
@@ -57,4 +61,40 @@ IMAGE_V3_MIXED = (
     "citations, and use every declared label inline. Quoted values and identifiers must "
     "occur in the cited material. If the material does not support the image question, "
     "use image_interpretation instead and discuss only the image, with citations []."
+)
+
+
+# -- v4 (2026-11-03, owner): the image answer is free text --------------------------
+#
+# MedMO was never trained to answer in JSON (MedMO paper, arXiv 2602.06965): under
+# the strict v3 schema a real run spent all 2048 answer tokens and broke the JSON.
+# v4 asks for plain text like every text answer; the service's existing free-text
+# checks ([S#] labels, the «المصادر» block, the image declaration) apply unchanged.
+
+#: Version of the image + selected-material path, free text.
+SOURCE_FREE_VERSION = "raven-native-image-interpretation-mixed-v4"
+#: Version of the image-only path, free text.
+EDUCATIONAL_FREE_VERSION = "raven-native-image-interpretation-v4"
+#: Added to a sourced answer when a verified image is attached (v4).
+SOURCE_FREE = (
+    "A verified medical image is attached to the student's question. First describe what is "
+    "visible in the image and what it may mean for medical education, with your uncertainty; "
+    "never invent findings that are not visible and never claim certainty. Do not put [S#] "
+    "labels on what you say about the image. Then, only where the excerpts above actually "
+    "support it, add what the course material says, with the [S#] label after each sentence "
+    "taken from an excerpt. If the excerpts do not help with this image, say so in one short "
+    "sentence and use no label. Answer in the language of the student's question, keep "
+    "medical terms in English, and keep the whole answer under 300 words. Plain text only, "
+    "no JSON."
+)
+#: Image question with no supporting textual material (v4).
+EDUCATIONAL_FREE = (
+    "You are a medical education assistant. A verified medical image is attached. Describe "
+    "the visible findings, explain what they may mean for a medical student, give a possible "
+    "diagnosis only when the image justifies it, and state your uncertainty. Never invent "
+    "findings that are not visible and never claim certainty. If the image is unclear or not "
+    "a medical image, say so briefly and ask for a clearer image. There is no course "
+    "material, so use no [S#] labels. Answer in the language of the student's question, "
+    "keep medical terms in English, and keep the answer under 300 words. Plain text only, "
+    "no JSON."
 )

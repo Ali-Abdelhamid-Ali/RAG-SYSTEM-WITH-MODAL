@@ -30,10 +30,10 @@ def test_post_assembly_instruction_would_overflow_and_is_now_guarded():
     appended=[ChatMessage(role='system',content='policy\n'+_NATIVE_IMAGE_INSTRUCTION),original[1]]
     with pytest.raises(LibraryRetrievalUnavailable,match='context budget'):
         _validate_native_image_prompt_budget(appended,serving_context_tokens=limit,answer_tokens=512,token_counter=exact)
-    # Assembly receives both policies before the final window check.
+    # Assembly receives the v4 free-text image policy before the final window check.
+    from scr.shared.prompts import image as image_prompts
     instruction=_native_library_additional_instruction(has_image=True)
-    assert _NATIVE_IMAGE_INSTRUCTION in instruction
-    assert 'JSON object' in instruction
+    assert instruction == image_prompts.SOURCE_FREE and 'JSON object' not in instruction
 
 
 def test_the_byte_bound_alone_never_rejects_an_image_prompt():

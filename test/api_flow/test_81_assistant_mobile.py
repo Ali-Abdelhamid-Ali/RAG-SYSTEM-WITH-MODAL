@@ -164,3 +164,113 @@ def test_turns_are_paged_with_a_cursor(db, start_api, api_flow_world, tmp_path) 
     assert [turn["request_id"] for turn in rest["turns"]] == [asked[0]] and rest["next_before"] is None
     j.frappe_refused(ctx, j.mobile_call(ctx, "GET", "/v1/assistant/turns", token=token,
                                         params={"before": str(uuid4())}), 417, "ValidationError")
+
+
+def test_a_students_own_file_is_uploaded_indexed_searched_private_and_deleted(db, start_api, api_flow_world, tmp_path) -> None:
+    ctx = _mobile(start_api, api_flow_world, tmp_path)
+    ctx.api.world.frappe.add_user(h.STUDENT_B, roles=("Student", "LMS Student"), lms_courses=(LMS_COURSE,))
+    j.mobile_upload_files(ctx)
+    j.mobile_list_files(ctx)
+
+    # A whole-course question now searches the student's ready file with the course's books.
+    _request, data = _ask(ctx, question="How do loop diuretics work?")
+    ctx.api.settle()
+    assert "Daily weights guide the dose" in json.dumps(ctx.gateway.chat_requests, ensure_ascii=False)
+
+    # Another student of the same course never sees it: not listed, not deletable.
+    token_b = ctx.api.world.frappe.issue_token(h.STUDENT_B)
+    listed = j.mobile_data(j.mobile_call(ctx, "GET", "/v1/assistant/files", token=token_b,
+                                         params={"course": LMS_COURSE}))
+    assert ctx.ids["mobile_file"] not in {item["file_id"] for item in listed["files"]}
+    j.frappe_refused(ctx, j.mobile_call(ctx, "DELETE", f"/v1/assistant/files/{ctx.ids['mobile_file']}", token=token_b),
+                     404, "DoesNotExistError")
+
+    j.mobile_delete_file(ctx)
+    ctx.api.settle()
+    remaining = j.mobile_data(j.mobile_call(ctx, "GET", "/v1/assistant/files", token=ctx.ids["mobile_token"],
+                                            params={"course": LMS_COURSE}))
+    assert ctx.ids["mobile_file"] not in {item["file_id"] for item in remaining["files"] if item["status"] != "deleting"}
+
+
+class _MemoryImages:
+    """The chat Redis of the image path (api_flow has no sync Redis): one dict for API and dispatcher."""
+
+    values: dict[str, bytes] = {}
+
+    def __init__(self, redis_url: str) -> None:
+        del redis_url
+
+    def put(self, key, content, *, ttl_seconds):
+        assert 600 <= ttl_seconds <= 86_400
+        type(self).values[key] = content
+
+    def get(self, key):
+        return type(self).values.get(key)
+
+    def delete(self, key):
+        type(self).values.pop(key, None)
+
+
+def _png() -> bytes:
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), (30, 90, 200)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def test_a_question_with_an_image_is_answered_from_that_image_and_the_image_is_then_deleted(
+    db, start_api, api_flow_world, tmp_path, monkeypatch,
+) -> None:
+    import base64
+    from hashlib import sha256
+
+    import httpx
+
+    import scr.integrations.frappe_rest.composition as rest_composition
+
+    _MemoryImages.values = {}
+    monkeypatch.setattr(rest_composition, "RedisMobileImageStore", _MemoryImages)
+    ctx = _mobile(start_api, api_flow_world, tmp_path)
+    png = _png()
+    seen: list[bytes] = []
+    original = ctx.gateway._answer_text
+
+    def answer(payload):
+        parts = [part for message in payload.get("messages", []) if isinstance(message.get("content"), list)
+                 for part in message["content"] if part.get("type") == "image_url"]
+        if parts:
+            assert "response_format" not in payload, "v4: free text, never JSON"
+            seen.append(base64.b64decode(parts[0]["image_url"]["url"].split(",", 1)[1], validate=True))
+            return "A blue square diagram."
+        return original(payload)
+
+    monkeypatch.setattr(ctx.gateway, "_answer_text", answer)
+    request_id = str(uuid4())
+    request = httpx.Request("POST", "http://multipart.invalid/", data={
+        "course": LMS_COURSE, "question": "What does this image show?", "request_id": request_id,
+    }, files={"image": ("diagram.png", png, "image/png")})
+    response = j.mobile_call(ctx, "POST", "/v1/assistant/ask", token=ctx.ids["mobile_token"], body=request.read(),
+                             content_type=request.headers["content-type"])
+    j.mobile_data(response)
+    assert len(_MemoryImages.values) == 1, "the image waits for the dispatcher"
+    ctx.api.settle()
+
+    from scr.shared.image_input import prepare_question_image
+    assert [sha256(item).digest() for item in seen] == [sha256(prepare_question_image(png)).digest()], (
+        "the model saw exactly the prepared JPEG of that image")
+    turn = _turn(ctx, request_id)
+    # The answer reads the image and cites no book page, so its status is ``no_sources`` with the answer text.
+    assert turn["status"] == "no_sources" and "blue square" in (turn["answer"] or ""), turn
+    assert _MemoryImages.values == {}, "the image is deleted once the answer is stored"
+
+    # Not an image: refused before any job, nothing stored.
+    bad = httpx.Request("POST", "http://multipart.invalid/", data={
+        "course": LMS_COURSE, "question": "And this?", "request_id": str(uuid4()),
+    }, files={"image": ("notes.txt", b"plain text", "image/png")})
+    j.frappe_refused(ctx, j.mobile_call(ctx, "POST", "/v1/assistant/ask", token=ctx.ids["mobile_token"],
+                                        body=bad.read(), content_type=bad.headers["content-type"]),
+                     417, "ValidationError")
+    assert _MemoryImages.values == {}

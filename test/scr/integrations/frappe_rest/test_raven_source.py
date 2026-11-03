@@ -197,11 +197,18 @@ def test_an_image_reference_is_built_from_the_bytes_and_read_back_verified(fake:
         access=_ACCESS, channel_id=CHANNEL, question_message_id="q2", question_source_revision=0, attachment_id="img1"
     )
     assert isinstance(reference, NativeImageAttachmentReference)
-    assert (reference.media_type, reference.byte_size, reference.server_handle) == ("image/png", len(PNG), "/private/files/heart.png")
+    from scr.shared.image_input import prepare_question_image
+    prepared = prepare_question_image(PNG)
+    assert (reference.media_type, reference.byte_size, reference.server_handle) == (
+        "image/jpeg", len(prepared), "/private/files/heart.png"), "the reference is the model-ready JPEG"
     assert (reference.source_message_id, reference.source_revision) == ("q2", 0)
     image = reader.read_verified_image(access=_ACCESS, channel_id=CHANNEL, reference=reference)
-    assert image.content == PNG
-    fake.files["/private/files/heart.png"] = PNG + b"tampered"
+    assert image.content == prepared
+    from io import BytesIO
+    from PIL import Image
+    other = BytesIO()
+    Image.new("RGB", (64, 64), (0, 0, 255)).save(other, format="PNG")
+    fake.files["/private/files/heart.png"] = other.getvalue()
     with pytest.raises(RavenNativeSourceDenied):
         reader.read_verified_image(access=_ACCESS, channel_id=CHANNEL, reference=reference)
 

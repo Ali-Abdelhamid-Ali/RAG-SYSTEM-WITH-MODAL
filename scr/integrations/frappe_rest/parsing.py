@@ -7,6 +7,8 @@ from hashlib import sha256
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from scr.shared.image_type import sniff_image_media_type
+
 __all__ = [
     "FrappeValueError",
     "frappe_bool",
@@ -73,15 +75,3 @@ def message_source_revision(*, content: str, is_edited: bool) -> int:
         return 0
     value = int.from_bytes(sha256(content.encode("utf-8")).digest()[:4], "big") & _MAX_REVISION
     return value or 1
-
-
-def sniff_image_media_type(content: bytes) -> str | None:
-    """The image type from its magic bytes; never from a name or a header."""
-
-    if content.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if content.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP":
-        return "image/webp"
-    return None

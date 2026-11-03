@@ -26,6 +26,7 @@ import os
 import sys
 import time
 import uuid
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -37,6 +38,10 @@ LOGGED_USER_PATH = "/api/method/frappe.auth.get_logged_user"
 ASK_PATH = "/v1/assistant/ask"
 TURN_PATH = "/v1/assistant/turns"
 STATUS_PATH = "/v1/assistant/status"
+FILES_PATH = "/v1/assistant/files"
+_MEDIA_TYPES = {".pdf": "application/pdf", ".txt": "text/plain",
+                ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation"}
 POLL_SECONDS = 3.0
 TIMEOUT_SECONDS = 45.0  # the app's own per-attempt timeout for ask
 _SHOWN_VALUES = ("active", "client_id")
@@ -119,12 +124,18 @@ def _print_refusal(label: str, response: httpx.Response) -> None:
         pass
 
 
-def ask(client: httpx.Client, api: str, token: str, *, course: str, question: str, wait_seconds: float = 0.0) -> None:
-    """One ``ask``, then -- like the app -- poll ``turns/{request_id}`` every 3 s while in progress."""
+def ask(client: httpx.Client, api: str, token: str, *, course: str, question: str, wait_seconds: float = 0.0,
+        image: Path | None = None) -> None:
+    """One ``ask`` (JSON, or multipart with ``image``), then -- like the app -- poll every 3 s while in progress."""
 
     request_id = str(uuid.uuid4())
     headers = {"Authorization": f"Bearer {token}"}
-    response = client.post(api + ASK_PATH, headers=headers, json={"course": course, "question": question, "request_id": request_id})
+    fields = {"course": course, "question": question, "request_id": request_id}
+    if image is None:
+        response = client.post(api + ASK_PATH, headers=headers, json=fields)
+    else:
+        response = client.post(api + ASK_PATH, headers=headers, data=fields,
+                               files={"image": (image.name, image.read_bytes(), "application/octet-stream")})
     if response.status_code != 200:
         _print_refusal("local /v1/assistant/ask", response)
         return
@@ -144,6 +155,35 @@ def ask(client: httpx.Client, api: str, token: str, *, course: str, question: st
         print(f"  answer ({len(data['answer'])} chars):\n{data['answer']}")
     for item in data.get("citations") or []:
         print(f"  source: {item.get('title')!r}")
+
+
+def upload(client: httpx.Client, api: str, token: str, *, course: str, paths: list[Path], wait_seconds: float) -> bool:
+    """``POST /v1/assistant/files`` with ``paths``, then list the course's files until each is ready or failed."""
+
+    headers = {"Authorization": f"Bearer {token}"}
+    files = [("file", (path.name, path.read_bytes(), _MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream")))
+             for path in paths]
+    response = client.post(api + FILES_PATH, headers=headers, data={"course": course, "request_id": str(uuid.uuid4())},
+                           files=files)
+    if response.status_code != 202:
+        _print_refusal("upload", response)
+        return False
+    uploaded = {item["file_id"]: item["filename"] for item in (_json(response)["message"]["data"]["files"])}
+    print(f"upload: HTTP 202  files = {list(uploaded.values())}")
+    deadline = time.monotonic() + wait_seconds
+    status: dict[str, str] = {}
+    while True:
+        listed = client.get(api + FILES_PATH, headers=headers, params={"course": course, "limit": "50"})
+        rows = ((_json(listed).get("message") or {}).get("data") or {}).get("files") or []
+        status = {row["file_id"]: row["status"] for row in rows if row["file_id"] in uploaded}
+        if all(value in {"ready", "failed"} for value in status.values()) and len(status) == len(uploaded):
+            break
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(POLL_SECONDS)
+    for file_id, name in uploaded.items():
+        print(f"  {name}: {status.get(file_id, 'missing')}")
+    return all(status.get(file_id) == "ready" for file_id in uploaded)
 
 
 def read_checks(client: httpx.Client, api: str, token: str, *, course: str) -> bool:
@@ -184,6 +224,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--course", help="LMS course name for the local ask")
     parser.add_argument("--question", default="What is the cornea?", help="question for the local ask")
     parser.add_argument("--token-file", help="the JSON file get_mobile_test_token.py saved")
+    parser.add_argument("--upload", type=Path, action="append", default=[],
+                        help="a file to upload to --course first (repeat for several); waits until ready")
+    parser.add_argument("--image", type=Path, help="send this image with the question (multipart ask)")
     parser.add_argument("--read-only", action="store_true", help="only status + history checks (no question, no GPU)")
     parser.add_argument("--wait", type=float, default=540.0, help="seconds to poll an in-progress answer (default 540)")
     args = parser.parse_args(argv)
@@ -200,8 +243,13 @@ def main(argv: list[str] | None = None) -> int:
                 ok = read_checks(client, api, token, course=args.course)
                 print("RESULT: PASS" if ok else "RESULT: FAIL")
                 return 0 if ok else 1
+            if api and args.upload:
+                if not upload(client, api, token, course=args.course, paths=args.upload, wait_seconds=args.wait):
+                    print("RESULT: FAIL (a file is not ready)")
+                    return 1
             if api:
-                ask(client, api, token, course=args.course, question=args.question, wait_seconds=args.wait)
+                ask(client, api, token, course=args.course, question=args.question, wait_seconds=args.wait,
+                    image=args.image)
         except httpx.HTTPError as error:
             # The exception text can hold the URL, never the token (it is in a body or header only).
             print(f"request failed: {type(error).__name__}", file=sys.stderr)

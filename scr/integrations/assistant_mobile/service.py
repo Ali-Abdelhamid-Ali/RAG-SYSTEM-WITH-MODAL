@@ -74,6 +74,7 @@ __all__ = [
     "MAX_LIST_LIMIT",
     "MobileRefusal",
     "MobileUnavailable",
+    "QuestionImageStager",
     "SelectionResolver",
     "SourceFactory",
     "TokenIdentity",
@@ -118,8 +119,22 @@ class EnrollmentReader(Protocol):
 
 @runtime_checkable
 class SelectionResolver(Protocol):
-    async def resolve(self, *, owner_user_id: str, course: str, lesson: str | None) -> Any | None:
-        """The authorized ``NativeLibrarySelection``, or ``None`` when the course has nothing to search."""
+    async def resolve(
+        self, *, owner_user_id: str, course: str, lesson: str | None, images: tuple[Any, ...] = ()
+    ) -> Any | None:
+        """The authorized ``NativeLibrarySelection`` (with the question's image references), or ``None``
+        when the course has nothing to search."""
+        ...
+
+
+@runtime_checkable
+class QuestionImageStager(Protocol):
+    def stage(self, *, channel_id: str, message_id: str, content: bytes) -> Any:
+        """Store one question image; its ``NativeImageAttachmentReference``, or ``ValueError`` (not an image)."""
+        ...
+
+    def forget(self, *, channel_id: str, message_id: str) -> None:
+        """Drop a stored question image (the question was not accepted)."""
         ...
 
 
@@ -163,6 +178,8 @@ class AssistantMobileService:
     #: The presentation edge's last text step on the answer and each citation
     #: title (plan P3: ``scr.shared.bidi``); the stored answer stays unmarked.
     present_text: Callable[[str], str] = lambda text: text
+    #: Where a question's image waits for the dispatcher (``None``: images are refused with 503).
+    image_stager: QuestionImageStager | None = None
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     monotonic: Callable[[], float] = time.monotonic
 
@@ -178,12 +195,14 @@ class AssistantMobileService:
 
     # -- POST /v1/assistant/ask ------------------------------------------
 
-    async def ask(self, owner_user_id: str, body: bytes, *, selections: SelectionResolver) -> dict[str, Any]:
+    async def ask(
+        self, owner_user_id: str, body: bytes, *, selections: SelectionResolver, image: bytes | None = None
+    ) -> dict[str, Any]:
         request = self._parse(body)
         digest = canonical_question_digest(request.question)
         existing = await self._call(self.store.find, owner_user_id=owner_user_id, request_id=request.request_id)
         if existing is not None:
-            return await self._replay(existing, request, digest, selections=selections)
+            return await self._replay(existing, request, digest, selections=selections, image=image)
         since = self.clock() - timedelta(seconds=self.settings.rate_window_seconds)
         recent = await self._call(self.store.count_since, owner_user_id=owner_user_id, since=since)
         if recent >= self.settings.rate_limit_per_window:
@@ -195,13 +214,17 @@ class AssistantMobileService:
             return self._envelope(TurnView("invalid_request", request.request_id, request.course, request.lesson, None, None))
         if not await self._call(self.enrollments.is_enrolled, owner_user_id=owner_user_id, course=request.course):
             raise MobileRefusal(403, "You are not enrolled in this course.")
-        selection = await selections.resolve(owner_user_id=owner_user_id, course=request.course, lesson=request.lesson)
+        channel = mobile_channel_id(self.site, owner_user_id, request.course)
+        message = mobile_message_id(request.request_id)
+        images = await self._stage_image(channel, message, image)
+        selection = await selections.resolve(
+            owner_user_id=owner_user_id, course=request.course, lesson=request.lesson, images=images
+        )
         if selection is None:
             # Enrolled, but the course has no indexed source yet: nothing to
             # search and no question worth a model call.  No turn is stored.
+            await self._forget_image(channel, message, images)
             return self._envelope(TurnView("no_sources", request.request_id, request.course, request.lesson, None, None))
-        channel = mobile_channel_id(self.site, owner_user_id, request.course)
-        message = mobile_message_id(request.request_id)
         record = TurnRecord(
             job_id=deterministic_job_id(self.site, channel, message, 0), owner_user_id=owner_user_id,
             request_id=request.request_id, site=self.site, channel_id=channel, course=request.course,
@@ -215,11 +238,12 @@ class AssistantMobileService:
             if winner is None:
                 raise MobileUnavailable("turn unavailable") from None
             return await self._replay(winner, request, digest, selections=selections)
-        await self._accept(record, request.question, selection)
+        await self._accept(record, request.question, selection, images=images)
         return self._envelope(await self._wait(record))
 
     async def _replay(
-        self, record: TurnRecord, request: AssistantAskRequest, digest: str, *, selections: SelectionResolver
+        self, record: TurnRecord, request: AssistantAskRequest, digest: str, *, selections: SelectionResolver,
+        image: bytes | None = None,
     ) -> dict[str, Any]:
         if (record.course, record.lesson, record.mode, record.question_digest) != (
             request.course, request.lesson, request.mode, digest
@@ -227,27 +251,60 @@ class AssistantMobileService:
             raise MobileRefusal(417, "request_id was already used for another question.")
         if await self._call(self.store.job, record) is None:
             # Recorded, but the process stopped before the job was written.
+            message = mobile_message_id(record.request_id)
+            images = await self._stage_image(record.channel_id, message, image)
             selection = await selections.resolve(
-                owner_user_id=record.owner_user_id, course=record.course, lesson=record.lesson
+                owner_user_id=record.owner_user_id, course=record.course, lesson=record.lesson, images=images
             )
             if selection is None:
+                await self._forget_image(record.channel_id, message, images)
                 await self._call(self.store.delete_unaccepted, record)
                 return self._envelope(TurnView("no_sources", record.request_id, record.course, record.lesson, None, None))
-            await self._accept(record, request.question, selection)
+            await self._accept(record, request.question, selection, images=images)
         return self._envelope(await self._wait(record))
 
-    async def _accept(self, record: TurnRecord, question: str, selection: Any) -> None:
+    async def _stage_image(self, channel: str, message: str, image: bytes | None) -> tuple[Any, ...]:
+        """The question's image references: ``()`` without an image, one stored reference with one."""
+
+        if image is None:
+            return ()
+        if self.image_stager is None:
+            raise MobileUnavailable("question images are not configured")
+        stager = self.image_stager
+        try:
+            reference = await anyio.to_thread.run_sync(
+                lambda: stager.stage(channel_id=channel, message_id=message, content=image)
+            )
+        except ValueError:
+            raise MobileRefusal(417, "The image must be a PNG, JPEG or WebP of at most 10 MB.") from None
+        except Exception:  # noqa: BLE001 - the image store is down: retry later
+            raise MobileUnavailable("question image store unavailable") from None
+        return (reference,)
+
+    async def _forget_image(self, channel: str, message: str, images: tuple[Any, ...]) -> None:
+        if not images or self.image_stager is None:
+            return
+        stager = self.image_stager
+        try:
+            await anyio.to_thread.run_sync(lambda: stager.forget(channel_id=channel, message_id=message))
+        except Exception:  # noqa: BLE001 - the TTL removes it anyway
+            pass
+
+    async def _accept(self, record: TurnRecord, question: str, selection: Any, *, images: tuple[Any, ...] = ()) -> None:
+        message = mobile_message_id(record.request_id)
         try:
             source = self.source_factory(
                 owner_user_id=record.owner_user_id, channel_id=record.channel_id,
                 message_id=mobile_message_id(record.request_id), question=question, asked_at=record.created_at,
             )
         except MobileRefusal:
+            await self._forget_image(record.channel_id, message, images)
             await self._call(self.store.delete_unaccepted, record)
             raise MobileRefusal(417, "The question could not be accepted.") from None
         try:
             job_id = await self.acceptor.accept(source, library_selection=selection)
         except (MobileUnavailable, MobileRefusal):
+            await self._forget_image(record.channel_id, message, images)
             await self._call(self.store.delete_unaccepted, record)
             raise
         if job_id != record.job_id:

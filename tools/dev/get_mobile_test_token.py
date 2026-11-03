@@ -123,8 +123,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--site", required=True, help="e.g. https://motc-staging.albasarcamp.org")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="where the token response is saved (0600)")
+    parser.add_argument("--refresh", action="store_true",
+                        help="renew the saved token with its refresh_token, as the app does (no browser)")
     args = parser.parse_args(argv)
     site = _site(args.site)
+    if args.refresh:
+        return _refresh(site, args.out)
     verifier, challenge = pkce_pair()
     state = secrets.token_urlsafe(24)
     pending = load_pending(PENDING_FILE, now=time.time())
@@ -158,6 +162,26 @@ def main(argv: list[str] | None = None) -> int:
         },
         timeout=TIMEOUT_SECONDS,
     )
+    return _save(response, args.out)
+
+
+def _refresh(site: str, out: Path) -> int:
+    """``grant_type=refresh_token`` with the saved token's refresh token; the new response replaces the file."""
+
+    try:
+        refresh_token = str(json.loads(out.read_text(encoding="utf-8")).get("refresh_token") or "")
+    except (OSError, ValueError, AttributeError):
+        refresh_token = ""
+    if not refresh_token:
+        print("stopped: the token file has no refresh_token: run without --refresh", file=sys.stderr)
+        return 2
+    response = httpx.post(site + TOKEN_PATH, data={
+        "grant_type": "refresh_token", "refresh_token": refresh_token, "client_id": CLIENT_ID,
+    }, timeout=TIMEOUT_SECONDS)
+    return _save(response, out)
+
+
+def _save(response: httpx.Response, out: Path) -> int:
     try:
         body = response.json()
     except ValueError:
@@ -166,9 +190,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"get_token failed: HTTP {response.status_code}; fields: {sorted(body) if isinstance(body, dict) else []}"
               " (a code works once and only for a few minutes: start again)", file=sys.stderr)
         return 2
-    _write_private_json(args.out, body)
+    _write_private_json(out, body)
     print(f"get_token: HTTP 200; fields: {', '.join(sorted(body))}; expires_in = {body.get('expires_in')!r}")
-    print(f"saved (not printed) to {args.out}")
+    print(f"saved (not printed) to {out}")
     return 0
 
 

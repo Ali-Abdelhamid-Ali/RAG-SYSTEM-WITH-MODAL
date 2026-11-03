@@ -44,6 +44,7 @@ from scr.integrations.frappe_rest.parsing import (
     sniff_image_media_type,
 )
 from scr.integrations.raven_multimodal import NativeImageAttachmentReference, VerifiedNativeImageAttachment
+from scr.shared.image_input import ImageInputRefused, ImageInputSettings, prepare_question_image
 from scr.integrations.raven_native_history import (
     NativeConversationMetadata,
     NativeHistoryCursor,
@@ -100,10 +101,12 @@ class _ProvenChannel:
 class FrappeRestRavenReader:
     """``RavenNativeSourceResolver`` + image reader over Raven REST."""
 
-    def __init__(self, client: FrappeRestClient) -> None:
+    def __init__(self, client: FrappeRestClient, *, image_settings: ImageInputSettings | None = None) -> None:
         self._client = client
         self._assistant = client.settings.assistant_user
         self._zone = client.settings.zone
+        #: How a downloaded image becomes the image MedMO reads (``scr.shared.image_input``).
+        self._image_settings = image_settings or ImageInputSettings()
 
     @property
     def assistant_user(self) -> str:
@@ -144,7 +147,7 @@ class FrappeRestRavenReader:
             if question.role != "user" or question.source_revision != question_source_revision:
                 raise RavenNativeSourceDenied("native question changed or is not the student's")
             file_url = self._student_image_file(access=access, channel=channel, attachment_id=attachment_id)
-            content = self._client.download_file(file_url)
+            content = self._prepared(self._client.download_file(file_url))
             media_type = sniff_image_media_type(content)
             try:
                 return NativeImageAttachmentReference(
@@ -173,11 +176,19 @@ class FrappeRestRavenReader:
             )
             if file_url != reference.server_handle:
                 raise RavenNativeSourceDenied("native image evidence changed")
-            content = self._client.download_file(file_url)
+            content = self._prepared(self._client.download_file(file_url))
             try:
                 return VerifiedNativeImageAttachment(reference=reference, content=content)
             except ValueError:
                 raise RavenNativeSourceDenied("native image evidence changed") from None
+
+    def _prepared(self, content: bytes) -> bytes:
+        """The model-ready JPEG of a downloaded image (the same bytes on every read)."""
+
+        try:
+            return prepare_question_image(content, self._image_settings)
+        except ImageInputRefused:
+            raise RavenNativeSourceDenied("native image is not an accepted image") from None
 
     # -- shared proofs (also used by the history provider) -----------------
 
@@ -421,10 +432,12 @@ class RestNativeRavenRuntimePorts:
         self.client.close()
 
 
-def build_rest_native_raven_ports(*, site: str, client: FrappeRestClient) -> RestNativeRavenRuntimePorts:
+def build_rest_native_raven_ports(
+    *, site: str, client: FrappeRestClient, image_settings: ImageInputSettings | None = None,
+) -> RestNativeRavenRuntimePorts:
     """Wire the REST reader into the existing source adapter, as the bridge one was."""
 
-    reader = FrappeRestRavenReader(client)
+    reader = FrappeRestRavenReader(client, image_settings=image_settings)
     adapter = RavenNativeSourceAdapter(site=site, resolver=reader)
     return RestNativeRavenRuntimePorts(
         source_adapter=adapter,

@@ -1868,6 +1868,10 @@ _WS3_MOBILE_OPERATIONS = frozenset(
         ("POST", "/v1/assistant/ask"),
         ("GET", "/v1/assistant/turns/{request_id}"),
         ("GET", "/v1/assistant/turns"),
+        ("GET", "/v1/assistant/status"),
+        ("POST", "/v1/assistant/files"),
+        ("GET", "/v1/assistant/files"),
+        ("DELETE", "/v1/assistant/files/{file_id}"),
     }
 )
 
@@ -1882,7 +1886,7 @@ def test_ws3_the_mobile_flag_defaults_to_off_and_parses_strictly(monkeypatch) ->
         main.ApiSurfaceSettings.from_environment({"ASSISTANT_MOBILE_API_ENABLED": "1"})
 
 
-def test_ws3_off_the_mobile_routes_are_absent_from_the_openapi_and_on_exactly_three_are_added(monkeypatch) -> None:
+def test_ws3_off_the_mobile_routes_are_absent_from_the_openapi_and_on_exactly_they_are_added(monkeypatch) -> None:
     monkeypatch.delenv("ASSISTANT_MOBILE_API_ENABLED", raising=False)
     monkeypatch.delenv("LEGACY_BRIDGE_ROUTES_ENABLED", raising=False)
     off_schema = create_app().openapi()

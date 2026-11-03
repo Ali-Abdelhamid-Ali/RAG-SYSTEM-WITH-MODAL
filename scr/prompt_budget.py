@@ -152,6 +152,8 @@ if TEMPLATE_OVERHEAD_TOKENS > MAX_TEMPLATE_OVERHEAD_TOKENS:
 # the same model and the same single image.  4096 was not derived from the
 # processor, and against an 8192 window it burned half the context.
 MEDMO_QWEN_MAX_PIXELS = 1_638_400
+#: The processor's floor (``preprocessor_config.json`` ``min_pixels``).
+MEDMO_QWEN_MIN_PIXELS = 1_024
 MEDMO_QWEN_PATCH_SIZE = 16
 MEDMO_QWEN_MERGE_SIZE = 2
 MEDMO_QWEN_MAX_VISUAL_TOKENS = MEDMO_QWEN_MAX_PIXELS // (
