@@ -37,6 +37,7 @@ MOBILE_OPERATIONS = frozenset({
     ("POST", "/v1/assistant/ask"),
     ("GET", "/v1/assistant/turns/{request_id}"),
     ("GET", "/v1/assistant/turns"),
+    ("GET", "/v1/assistant/status"),
 })
 
 
@@ -105,7 +106,7 @@ def test_the_journey_order_is_the_x_tag_groups_order(start_api, label):
             assert labels[tag].startswith("[Step "), (tag, labels[tag][:40])
 
 
-def test_the_mobile_profile_adds_exactly_the_three_mobile_operations_each_with_a_step(
+def test_the_mobile_profile_adds_exactly_the_mobile_operations_each_with_a_step(
     start_api, api_flow_world, tmp_path
 ):
     default = set(s.operations(_schema(start_api, "native+library")))

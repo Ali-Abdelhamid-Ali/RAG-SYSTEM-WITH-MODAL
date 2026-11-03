@@ -1,12 +1,13 @@
 """HTTP surface of the mobile assistant API (WS3; ``answering`` since review-fix-a).
 
-Three operations, mounted by ``scr/main.py`` (``composition.
+Four operations, mounted by ``scr/main.py`` (``composition.
 install_assistant_mobile_routes``) only when ``ASSISTANT_MOBILE_API_ENABLED=true``
 (``ApiSurfaceSettings``):
 
 * ``POST /v1/assistant/ask``
 * ``GET /v1/assistant/turns/{request_id}``
-* ``GET /v1/assistant/turns?limit=&before=``
+* ``GET /v1/assistant/turns?course=&limit=&before=``
+* ``GET /v1/assistant/status``
 
 The signed service gate (``service_auth._route_policy``) does not intercept
 ``/v1/assistant/``: these routes authenticate the student's own OAuth bearer
@@ -152,12 +153,28 @@ async def assistant_turn(request_id: str, request: Request) -> JSONResponse:
 @router.get(
     "/v1/assistant/turns",
     operation_id="assistant_mobile_list_turns",
-    summary="List my turns, newest first (cursor: before / next_before)",
+    summary="List my turns, newest first, optionally of one course (cursor: before / next_before)",
     responses={200: _ENVELOPE, **{status: _ERRORS[status] for status in (401, 417, 429, 503)}},
 )
-async def assistant_turns(request: Request, limit: str | None = None, before: str | None = None) -> JSONResponse:
+async def assistant_turns(
+    request: Request, limit: str | None = None, before: str | None = None, course: str | None = None
+) -> JSONResponse:
     gate = await _authenticated(request)
     if isinstance(gate, JSONResponse):
         return gate
     service, owner = gate
-    return await _run(service.turns(owner, limit=limit, before=before))
+    return await _run(service.turns(owner, limit=limit, before=before, course=course))
+
+
+@router.get(
+    "/v1/assistant/status",
+    operation_id="assistant_mobile_status",
+    summary="Whether the app shows the assistant screen (data.assistant_grounded)",
+    responses={200: _ENVELOPE, **{status: _ERRORS[status] for status in (401, 429, 503)}},
+)
+async def assistant_status(request: Request) -> JSONResponse:
+    gate = await _authenticated(request)
+    if isinstance(gate, JSONResponse):
+        return gate
+    service, _owner = gate
+    return JSONResponse(status_code=200, content=service.status())

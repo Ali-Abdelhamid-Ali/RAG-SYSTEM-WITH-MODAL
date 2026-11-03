@@ -1477,8 +1477,20 @@ def mobile_turns(ctx: JourneyContext) -> None:
     frappe_refused(ctx, mobile_call(ctx, "GET", "/v1/assistant/turns", token=token, params={"limit": "0"}),
                    417, "ValidationError")
     data = mobile_data(mobile_call(ctx, "GET", "/v1/assistant/turns", token=token, params={"limit": "10"}))
-    exact_keys(data, {"turns", "limit", "before", "next_before"})
+    exact_keys(data, {"turns", "course", "limit", "before", "next_before"})
     assert ctx.ids["mobile_request"]["request_id"] in [turn["request_id"] for turn in data["turns"]]
+    course = ctx.ids["mobile_request"]["course"]
+    mine = mobile_data(mobile_call(ctx, "GET", "/v1/assistant/turns", token=token, params={"course": course}))
+    assert mine["course"] == course and all(turn["course"] == course for turn in mine["turns"]) and mine["turns"]
+    other = mobile_data(mobile_call(ctx, "GET", "/v1/assistant/turns", token=token, params={"course": "NO-SUCH-COURSE"}))
+    assert other["turns"] == [], "the course filter keeps another course's turns out"
+
+
+@step("GET", "/v1/assistant/status")
+def mobile_status(ctx: JourneyContext) -> None:
+    frappe_refused(ctx, mobile_call(ctx, "GET", "/v1/assistant/status"), 401, "AuthenticationError")
+    data = mobile_data(mobile_call(ctx, "GET", "/v1/assistant/status", token=ctx.ids["mobile_token"]))
+    assert data == {"assistant_grounded": True}
 
 
 # ---------------------------------------------------------------------------

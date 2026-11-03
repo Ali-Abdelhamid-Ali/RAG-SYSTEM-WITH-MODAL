@@ -36,6 +36,7 @@ INTROSPECT_PATH = "/api/method/frappe.integrations.oauth2.introspect_token"
 LOGGED_USER_PATH = "/api/method/frappe.auth.get_logged_user"
 ASK_PATH = "/v1/assistant/ask"
 TURN_PATH = "/v1/assistant/turns"
+STATUS_PATH = "/v1/assistant/status"
 POLL_SECONDS = 3.0
 TIMEOUT_SECONDS = 45.0  # the app's own per-attempt timeout for ask
 _SHOWN_VALUES = ("active", "client_id")
@@ -145,6 +146,37 @@ def ask(client: httpx.Client, api: str, token: str, *, course: str, question: st
         print(f"  source: {item.get('title')!r}")
 
 
+def read_checks(client: httpx.Client, api: str, token: str, *, course: str) -> bool:
+    """``status`` and the history (all, this course, an unknown course): no question, no GPU."""
+
+    headers = {"Authorization": f"Bearer {token}"}
+    checks: list[tuple[str, bool]] = []
+    anonymous = client.get(api + STATUS_PATH)
+    checks.append(("status without a token is 401", anonymous.status_code == 401))
+    status = client.get(api + STATUS_PATH, headers=headers)
+    grounded = ((_json(status).get("message") or {}).get("data") or {}).get("assistant_grounded")
+    print(f"status: HTTP {status.status_code}  assistant_grounded = {grounded!r}")
+    checks.append(("status answers assistant_grounded=true", status.status_code == 200 and grounded is True))
+
+    def turns(**params: str) -> list[dict[str, Any]] | None:
+        response = client.get(api + TURN_PATH, headers=headers, params=params)
+        data = (_json(response).get("message") or {}).get("data") or {}
+        return data.get("turns") if response.status_code == 200 else None
+
+    every = turns(limit="50")
+    mine = turns(course=course, limit="50")
+    other = turns(course="NO-SUCH-COURSE", limit="50")
+    print(f"history: all = {None if every is None else len(every)}, {course} = {None if mine is None else len(mine)}, "
+          f"unknown course = {None if other is None else len(other)}")
+    checks.append(("the course history holds only that course",
+                   mine is not None and bool(mine) and all(turn.get("course") == course for turn in mine)))
+    checks.append(("an unknown course has no turns", other == []))
+    checks.append(("the full history includes the course's turns", every is not None and len(every) >= len(mine or [])))
+    for label, ok in checks:
+        print(f"  {'PASS' if ok else 'FAIL'}  {label}")
+    return all(ok for _, ok in checks)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--site", required=True, help="the staging site origin, e.g. https://staging.example")
@@ -152,6 +184,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--course", help="LMS course name for the local ask")
     parser.add_argument("--question", default="What is the cornea?", help="question for the local ask")
     parser.add_argument("--token-file", help="the JSON file get_mobile_test_token.py saved")
+    parser.add_argument("--read-only", action="store_true", help="only status + history checks (no question, no GPU)")
     parser.add_argument("--wait", type=float, default=540.0, help="seconds to poll an in-progress answer (default 540)")
     args = parser.parse_args(argv)
     site = _base(args.site, "--site")
@@ -163,6 +196,10 @@ def main(argv: list[str] | None = None) -> int:
         try:
             introspect(client, site, token)
             logged_user(client, site, token)
+            if api and args.read_only:
+                ok = read_checks(client, api, token, course=args.course)
+                print("RESULT: PASS" if ok else "RESULT: FAIL")
+                return 0 if ok else 1
             if api:
                 ask(client, api, token, course=args.course, question=args.question, wait_seconds=args.wait)
         except httpx.HTTPError as error:

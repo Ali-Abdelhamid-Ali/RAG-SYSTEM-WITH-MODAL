@@ -38,3 +38,19 @@ def test_code_from_callback_checks_address_and_state() -> None:
     ):
         with pytest.raises(ValueError):
             code_from_callback(bad, state="s1")
+
+
+def test_pending_runs_expire_and_the_callback_state_is_read(tmp_path) -> None:
+    import json as _json
+    from tools.dev.get_mobile_test_token import PENDING_MAX_AGE_SECONDS, callback_state, load_pending
+
+    path = tmp_path / "pending.json"
+    path.write_text(_json.dumps({
+        "fresh": {"verifier": "v1", "created": 1000.0},
+        "old": {"verifier": "v2", "created": 1000.0 - PENDING_MAX_AGE_SECONDS - 1},
+        "broken": {"created": 1000.0},
+    }))
+    assert set(load_pending(path, now=1000.0)) == {"fresh"}
+    assert load_pending(tmp_path / "missing.json", now=1000.0) == {}
+    assert callback_state("eyecollege://callback?code=c&state=s9") == "s9"
+    assert callback_state("eyecollege://callback?code=c") == ""

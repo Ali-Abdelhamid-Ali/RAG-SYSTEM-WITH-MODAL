@@ -25,6 +25,7 @@ import json
 import os
 import secrets
 import sys
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -37,6 +38,10 @@ AUTHORIZE_PATH = "/api/method/frappe.integrations.oauth2.authorize"
 TOKEN_PATH = "/api/method/frappe.integrations.oauth2.get_token"
 DEFAULT_OUT = Path(__file__).resolve().parents[2] / ".cache" / "local-backend" / "staging-mobile-token.json"
 TIMEOUT_SECONDS = 20.0
+#: Runs not finished yet: ``{state: {"verifier", "created"}}`` (0600), so a
+#: callback from any recent run of this script still works.
+PENDING_FILE = DEFAULT_OUT.parent / "pkce-pending.json"
+PENDING_MAX_AGE_SECONDS = 600
 
 
 def pkce_pair() -> tuple[str, str]:
@@ -77,6 +82,36 @@ def code_from_callback(callback: str, *, state: str) -> str:
     return codes[0]
 
 
+def callback_state(callback: str) -> str:
+    """The ``state`` of a pasted callback (``""`` when it has none)."""
+
+    values = parse_qs(urlsplit(callback.strip()).query).get("state") or [""]
+    return values[0]
+
+
+def _write_private_json(path: Path, value: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        json.dump(value, handle)
+
+
+def load_pending(path: Path, *, now: float) -> dict[str, dict[str, object]]:
+    """The runs of the last ``PENDING_MAX_AGE_SECONDS``; anything unreadable is dropped."""
+
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        state: entry for state, entry in raw.items()
+        if isinstance(entry, dict) and isinstance(entry.get("verifier"), str)
+        and isinstance(entry.get("created"), (int, float)) and now - entry["created"] < PENDING_MAX_AGE_SECONDS
+    }
+
+
 def _site(url: str) -> str:
     parts = urlsplit(url)
     if parts.scheme != "https" or not parts.netloc or parts.path not in {"", "/"} or parts.query:
@@ -92,14 +127,26 @@ def main(argv: list[str] | None = None) -> int:
     site = _site(args.site)
     verifier, challenge = pkce_pair()
     state = secrets.token_urlsafe(24)
+    pending = load_pending(PENDING_FILE, now=time.time())
+    pending[state] = {"verifier": verifier, "created": time.time()}
+    _write_private_json(PENDING_FILE, pending)
     print("1) Open this address in the browser where you are signed in:\n")
     print(authorize_url(site, challenge=challenge, state=state))
-    print("\n2) The browser cannot open eyecollege://callback?... -- copy that address from the address bar.")
+    print(f"\n   (this run's state ends with ...{state[-6:]}; a callback from any run of the last 10 minutes works)")
+    print("\n2) The browser cannot open eyecollege://callback?... -- copy that address (Network -> 302 -> location).")
+    callback = input("3) Paste it here, then press Enter: ")
+    pending = load_pending(PENDING_FILE, now=time.time())
+    pasted_state = callback_state(callback)
+    if pasted_state not in pending:
+        print("stopped: this callback is not from a run of the last 10 minutes: start again", file=sys.stderr)
+        return 2
     try:
-        code = code_from_callback(input("3) Paste it here: "), state=state)
+        code = code_from_callback(callback, state=pasted_state)
     except ValueError as error:
         print(f"stopped: {error}", file=sys.stderr)
         return 2
+    verifier = str(pending.pop(pasted_state)["verifier"])
+    _write_private_json(PENDING_FILE, pending)
     response = httpx.post(
         site + TOKEN_PATH,
         data={
@@ -116,12 +163,10 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError:
         body = {}
     if response.status_code != 200 or not isinstance(body, dict) or not body.get("access_token"):
-        print(f"get_token failed: HTTP {response.status_code}; fields: {sorted(body) if isinstance(body, dict) else []}", file=sys.stderr)
+        print(f"get_token failed: HTTP {response.status_code}; fields: {sorted(body) if isinstance(body, dict) else []}"
+              " (a code works once and only for a few minutes: start again)", file=sys.stderr)
         return 2
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        json.dump(body, handle)
+    _write_private_json(args.out, body)
     print(f"get_token: HTTP 200; fields: {', '.join(sorted(body))}; expires_in = {body.get('expires_in')!r}")
     print(f"saved (not printed) to {args.out}")
     return 0

@@ -155,10 +155,14 @@ class MobileTurnStore:
                 MobileAssistantTurn.created_at >= normalize_utc(since).replace(tzinfo=None),
             )) or 0)
 
-    def page(self, *, owner_user_id: str, limit: int, before: TurnRecord | None = None) -> list[TurnRecord]:
-        """Newest first; ``before`` is the last turn of the previous page (exclusive)."""
+    def page(
+        self, *, owner_user_id: str, limit: int, before: TurnRecord | None = None, course: str | None = None
+    ) -> list[TurnRecord]:
+        """Newest first; ``before`` is the last turn of the previous page (exclusive); ``course`` filters."""
 
         conditions = [MobileAssistantTurn.owner_user_id == owner_user_id]
+        if course is not None:
+            conditions.append(MobileAssistantTurn.course == course)
         if before is not None:
             created = normalize_utc(before.created_at).replace(tzinfo=None)
             conditions.append(or_(
@@ -171,7 +175,10 @@ class MobileTurnStore:
                 .order_by(MobileAssistantTurn.created_at.desc(), MobileAssistantTurn.job_id.desc())
                 .limit(limit)
             ).all()
-            return [_record(row) for row in rows if row.owner_user_id == owner_user_id]
+            return [
+                _record(row) for row in rows
+                if row.owner_user_id == owner_user_id and (course is None or row.course == course)
+            ]
 
     # -- the job -----------------------------------------------------------
 

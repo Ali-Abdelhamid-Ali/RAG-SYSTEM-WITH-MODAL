@@ -63,6 +63,7 @@ from scr.integrations.assistant_mobile.contract import (
 from scr.integrations.assistant_mobile.settings import AssistantMobileSettings
 from scr.integrations.assistant_mobile.store import MobileTurnStore, TurnCitationRow, TurnExists, TurnJob, TurnRecord
 from scr.integrations.raven_job_contract import canonical_question_digest, deterministic_job_id
+from scr.shared.lms_access import native_lms_name
 from scr.shared.mobile_channel import mobile_channel_id, mobile_message_id
 from scr.shared.student_principal import StudentPrincipal
 
@@ -269,9 +270,25 @@ class AssistantMobileService:
             raise MobileRefusal(404, "Turn not found.")
         return self._envelope(await self.view(record))
 
+    # -- GET /v1/assistant/status ----------------------------------------
+
+    def status(self) -> dict[str, Any]:
+        """Whether the app shows the grounded assistant screen (``ASSISTANT_MOBILE_GROUNDED_ENABLED``)."""
+
+        return envelope(
+            {"assistant_grounded": self.settings.grounded_enabled}, now=self.clock(), zone=self.settings.zone
+        )
+
     # -- GET /v1/assistant/turns -----------------------------------------
 
-    async def turns(self, owner_user_id: str, *, limit: str | None, before: str | None) -> dict[str, Any]:
+    async def turns(
+        self, owner_user_id: str, *, limit: str | None, before: str | None, course: str | None = None
+    ) -> dict[str, Any]:
+        if course is not None:
+            try:
+                course = native_lms_name(course)
+            except ValueError:
+                raise MobileRefusal(417, "course is invalid.") from None
         size = DEFAULT_LIST_LIMIT
         if limit is not None:
             if not limit.isdigit() or not 1 <= int(limit) <= MAX_LIST_LIMIT:
@@ -280,13 +297,16 @@ class AssistantMobileService:
         cursor = None
         if before is not None:
             cursor = await self._call(self.store.find, owner_user_id=owner_user_id, request_id=self._request_id(before, 417))
-            if cursor is None:
+            if cursor is None or (course is not None and cursor.course != course):
                 raise MobileRefusal(417, "before is not one of your turns.")
-        records = await self._call(self.store.page, owner_user_id=owner_user_id, limit=size + 1, before=cursor)
+        records = await self._call(
+            self.store.page, owner_user_id=owner_user_id, limit=size + 1, before=cursor, course=course
+        )
         page = records[:size]
         views = [turn_payload(await self.view(record), self.settings.zone) for record in page]
         data = {
             "turns": views,
+            "course": course,
             "limit": size,
             "before": str(cursor.request_id) if cursor is not None else None,
             "next_before": str(page[-1].request_id) if len(records) > size else None,

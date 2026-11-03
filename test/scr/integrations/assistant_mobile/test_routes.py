@@ -71,8 +71,11 @@ class StubService(AssistantMobileService):
     async def turn(self, owner, request_id):
         raise MobileRefusal(404, "Turn not found.")
 
-    async def turns(self, owner, *, limit, before):
-        return {"message": {"data": {"turns": [], "limit": limit, "before": before}, "meta": {}}}
+    async def turns(self, owner, *, limit, before, course=None):
+        return {"message": {"data": {"turns": [], "limit": limit, "before": before, "course": course}, "meta": {}}}
+
+    def status(self):
+        return {"message": {"data": {"assistant_grounded": True}, "meta": {}}}
 
 
 def _app(service=None) -> FastAPI:
@@ -142,13 +145,19 @@ def test_turn_and_list_routes_reach_the_service() -> None:
     assert (status, body["exc_type"]) == (404, "DoesNotExistError")
     status, _, body, _ = _call(app, "GET", "/v1/assistant/turns", headers=AUTH, query="limit=abc&before=x")
     assert status == 200 and body["message"]["data"]["limit"] == "abc", "query values reach the service unparsed"
+    status, _, body, _ = _call(app, "GET", "/v1/assistant/turns", headers=AUTH, query="course=C1")
+    assert status == 200 and body["message"]["data"]["course"] == "C1"
+    status, _, body, _ = _call(app, "GET", "/v1/assistant/status", headers=AUTH)
+    assert status == 200 and body["message"]["data"] == {"assistant_grounded": True}
+    status, _, body, _ = _call(app, "GET", "/v1/assistant/status")
+    assert (status, body["exc_type"]) == (401, "AuthenticationError"), "status needs the student's bearer"
 
 
 def test_the_routes_document_the_bearer_tag_and_the_417_body() -> None:
     schema = _app().openapi()
     operations = {(path, method) for path, methods in schema["paths"].items() for method in methods}
     assert operations == {("/v1/assistant/ask", "post"), ("/v1/assistant/turns/{request_id}", "get"),
-                          ("/v1/assistant/turns", "get")}
+                          ("/v1/assistant/turns", "get"), ("/v1/assistant/status", "get")}
     ask = schema["paths"]["/v1/assistant/ask"]["post"]
     assert ask["tags"] == ["assistant-mobile"] and "417" in ask["responses"] and "422" not in ask["responses"]
     assert ask["requestBody"]["content"]["application/json"]["schema"]["additionalProperties"] is False

@@ -3,7 +3,10 @@
 =========================================  ========  ======================================
 Variable                                   Default   Meaning
 =========================================  ========  ======================================
-``ASSISTANT_MOBILE_API_ENABLED``           false     mount the three ``/v1/assistant`` routes
+``ASSISTANT_MOBILE_API_ENABLED``           false     mount the ``/v1/assistant`` routes
+``ASSISTANT_MOBILE_GROUNDED_ENABLED``      true      ``GET /v1/assistant/status`` answers
+                                                     ``assistant_grounded``: the app shows the
+                                                     assistant screen only when true
 ``ASSISTANT_SYNC_WAIT_SECONDS``            20        how long ``ask`` waits for the answer
 ``ASSISTANT_SYNC_POLL_SECONDS``            0.5       how often that wait re-reads the job
 ``ASSISTANT_MOBILE_RATE_LIMIT_PER_WINDOW`` 10        new questions per student per window
@@ -87,6 +90,7 @@ def _client_ids(raw: str | None) -> tuple[str, ...]:
 @dataclass(frozen=True, slots=True)
 class AssistantMobileSettings:
     enabled: bool = False
+    grounded_enabled: bool = True
     sync_wait_seconds: float = 20.0
     poll_interval_seconds: float = 0.5
     rate_limit_per_window: int = 10
@@ -125,6 +129,9 @@ class AssistantMobileSettings:
                 raise RuntimeError("ASSISTANT_MOBILE_TIME_ZONE must be an IANA time zone") from None
         return cls(
             enabled=strict_boolean(ASSISTANT_MOBILE_API_VARIABLE, env.get(ASSISTANT_MOBILE_API_VARIABLE), default=False),
+            grounded_enabled=strict_boolean(
+                "ASSISTANT_MOBILE_GROUNDED_ENABLED", env.get("ASSISTANT_MOBILE_GROUNDED_ENABLED"), default=True
+            ),
             sync_wait_seconds=float(_number(env, "ASSISTANT_SYNC_WAIT_SECONDS", 20.0, 0.0, 60.0, integer=False)),
             poll_interval_seconds=float(_number(env, "ASSISTANT_SYNC_POLL_SECONDS", 0.5, 0.05, 5.0, integer=False)),
             rate_limit_per_window=int(_number(env, "ASSISTANT_MOBILE_RATE_LIMIT_PER_WINDOW", 10, 1, 1000, integer=True)),

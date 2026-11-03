@@ -70,3 +70,20 @@ def test_ask_polls_the_same_request_id_until_a_final_status(monkeypatch, capsys)
     assert len(set(polls)) == 1 and len(polls) == 3, "every poll reads the request_id the ask sent"
     assert "final status = 'answered'" in out and "source: 'Book'" in out
     assert TOKEN not in out
+
+
+def test_read_checks_pass_on_a_course_filtered_history_and_status(capsys) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == check.STATUS_PATH:
+            if "authorization" not in request.headers:
+                return httpx.Response(401, json={"exc_type": "AuthenticationError"})
+            return httpx.Response(200, json={"message": {"data": {"assistant_grounded": True}, "meta": {}}})
+        course = request.url.params.get("course")
+        turns = [{"course": "C1"}, {"course": "C2"}]
+        kept = [turn for turn in turns if course in (None, turn["course"])]
+        return httpx.Response(200, json={"message": {"data": {"turns": kept}, "meta": {}}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        assert check.read_checks(client, "http://api.test", TOKEN, course="C1") is True
+    out = capsys.readouterr().out
+    assert "FAIL" not in out and TOKEN not in out

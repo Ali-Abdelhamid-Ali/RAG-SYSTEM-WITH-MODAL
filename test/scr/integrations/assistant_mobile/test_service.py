@@ -57,8 +57,9 @@ class Store:
     def count_since(self, *, owner_user_id, since):
         return sum(1 for (owner, _), turn in self.turns.items() if owner == owner_user_id and turn.created_at >= since)
 
-    def page(self, *, owner_user_id, limit, before=None):
-        mine = sorted((turn for (owner, _), turn in self.turns.items() if owner == owner_user_id),
+    def page(self, *, owner_user_id, limit, before=None, course=None):
+        mine = sorted((turn for (owner, _), turn in self.turns.items()
+                       if owner == owner_user_id and course in (None, turn.course)),
                       key=lambda turn: (turn.created_at, turn.job_id), reverse=True)
         if before is not None:
             mine = [turn for turn in mine if (turn.created_at, turn.job_id) < (before.created_at, before.job_id)]
@@ -503,3 +504,32 @@ def test_a_source_the_adapter_refuses_releases_the_turn_and_is_417() -> None:
     with pytest.raises(MobileRefusal) as refused:
         _ask(service, _body())
     assert refused.value.status_code == 417 and store.turns == {}
+
+
+def test_turns_can_be_filtered_to_one_course() -> None:
+    service, _, clock = _service()
+    first, second = uuid4(), uuid4()
+    _ask(service, _body(first))
+    clock.now += timedelta(seconds=1)
+    _ask(service, _body(second))
+    service.store.turns[(USER, second)] = replace(service.store.turns[(USER, second)], course="OTHER-COURSE")
+
+    def page(**arguments):
+        return _data(anyio.run(lambda: service.turns(USER, limit=None, before=None, **arguments)))
+
+    only = page(course="OTHER-COURSE")
+    assert [turn["request_id"] for turn in only["turns"]] == [str(second)] and only["course"] == "OTHER-COURSE"
+    assert len(page()["turns"]) == 2 and page()["course"] is None
+    with pytest.raises(MobileRefusal) as refused:
+        anyio.run(lambda: service.turns(USER, limit=None, before=str(first), course="OTHER-COURSE"))
+    assert refused.value.status_code == 417, "a cursor from another course is refused"
+    with pytest.raises(MobileRefusal) as refused:
+        anyio.run(lambda: service.turns(USER, limit=None, before=None, course="x" * 141))
+    assert refused.value.status_code == 417
+
+
+@pytest.mark.parametrize("grounded", [True, False])
+def test_status_reports_the_grounded_setting(grounded) -> None:
+    service, _, _ = _service()
+    service.settings = replace(service.settings, grounded_enabled=grounded)
+    assert _data(service.status()) == {"assistant_grounded": grounded}

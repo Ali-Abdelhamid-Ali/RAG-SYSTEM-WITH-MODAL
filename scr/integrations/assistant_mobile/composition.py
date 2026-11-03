@@ -300,6 +300,6 @@ def install_assistant_mobile_service(app: FastAPI) -> None:
 
 
 def install_assistant_mobile_routes(app: FastAPI) -> None:
-    """Mount the three ``/v1/assistant`` operations (``create_app``, behind its flag)."""
+    """Mount the ``/v1/assistant`` operations (``create_app``, behind its flag)."""
 
     app.include_router(router)

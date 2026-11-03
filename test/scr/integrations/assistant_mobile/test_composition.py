@@ -219,7 +219,9 @@ def test_the_routes_are_mounted_by_the_composition_root() -> None:
     app = FastAPI()
     install_assistant_mobile_routes(app)
     # Against ``app.openapi()``, never an ``app.routes`` walk (CLAUDE.md §10).
-    assert set(app.openapi()["paths"]) == {"/v1/assistant/ask", "/v1/assistant/turns", "/v1/assistant/turns/{request_id}"}
+    assert set(app.openapi()["paths"]) == {
+        "/v1/assistant/ask", "/v1/assistant/turns", "/v1/assistant/turns/{request_id}", "/v1/assistant/status",
+    }
 
 
 # -- dev_static (the local backend, 2026-11-01) -----------------------------------
