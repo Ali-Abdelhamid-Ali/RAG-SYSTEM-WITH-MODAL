@@ -897,10 +897,12 @@ class NativeLibraryContextAssembler:
 
         if not selection.images:
             return 0
-        if len(selection.images) != 1 or self._image_context_policy is None:
+        if self._image_context_policy is None:
             raise LibraryRetrievalUnavailable("native image context budget is unavailable")
         try:
-            reserve = self._image_context_policy.reserve_visual_context(selection.images[0])
+            # One full reserve per image (2026-11-03: up to MAX_QUESTION_IMAGES;
+            # the selection schema bounds the count).
+            reserve = sum(self._image_context_policy.reserve_visual_context(image) for image in selection.images)
         except Exception as error:
             raise LibraryRetrievalUnavailable("native image context budget is unavailable") from error
         if (

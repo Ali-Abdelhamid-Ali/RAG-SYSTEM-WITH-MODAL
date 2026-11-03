@@ -77,10 +77,12 @@ SOURCE_FREE_VERSION = "raven-native-image-interpretation-mixed-v4"
 EDUCATIONAL_FREE_VERSION = "raven-native-image-interpretation-v4"
 #: Added to a sourced answer when a verified image is attached (v4).
 SOURCE_FREE = (
-    "A verified medical image is attached to the student's question. First describe what is "
-    "visible in the image and what it may mean for medical education, with your uncertainty; "
-    "never invent findings that are not visible and never claim certainty. Do not put [S#] "
-    "labels on what you say about the image. Then, only where the excerpts above actually "
+    "One or more verified medical images are attached to the student's question, in the order "
+    "the student sent them. First describe what is visible in each image and what it may mean "
+    "for medical education, with your uncertainty; with several images, say which image you mean "
+    "and compare them when that helps. Never invent findings that are not visible and never "
+    "claim certainty. Do not put [S#] labels on what you say about the images. Then, only where "
+    "the excerpts above actually "
     "support it, add what the course material says, with the [S#] label after each sentence "
     "taken from an excerpt. If the excerpts do not help with this image, say so in one short "
     "sentence and use no label. Answer in the language of the student's question, keep "
@@ -89,8 +91,10 @@ SOURCE_FREE = (
 )
 #: Image question with no supporting textual material (v4).
 EDUCATIONAL_FREE = (
-    "You are a medical education assistant. A verified medical image is attached. Describe "
-    "the visible findings, explain what they may mean for a medical student, give a possible "
+    "You are a medical education assistant. One or more verified medical images are attached, "
+    "in the order the student sent them. Describe the visible findings of each (say which image "
+    "you mean and compare them when there are several), explain what they may mean for a "
+    "medical student, give a possible "
     "diagnosis only when the image justifies it, and state your uncertainty. Never invent "
     "findings that are not visible and never claim certainty. If the image is unclear or not "
     "a medical image, say so briefly and ask for a clearer image. There is no course "

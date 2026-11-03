@@ -7,9 +7,13 @@ header), at most ``MAX_IMAGE_BYTES``.
 
 from __future__ import annotations
 
-__all__ = ["IMAGE_MEDIA_TYPES", "MAX_IMAGE_BYTES", "sniff_image_media_type"]
+__all__ = ["IMAGE_MEDIA_TYPES", "MAX_IMAGE_BYTES", "MAX_QUESTION_IMAGES", "sniff_image_media_type"]
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
+#: The ceiling of images in one question (2026-11-03, owner): MedMO reads
+#: several views at once (multi-view and tracking in arXiv 2602.06965).  The
+#: intake setting ``QUESTION_MAX_IMAGES`` may lower it, never raise it.
+MAX_QUESTION_IMAGES = 4
 IMAGE_MEDIA_TYPES: frozenset[str] = frozenset({"image/png", "image/jpeg", "image/webp"})
 
 

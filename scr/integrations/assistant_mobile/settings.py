@@ -30,6 +30,8 @@ Variable                                   Default   Meaning
 ``ASSISTANT_MOBILE_IMAGE_MAX_AGE_SECONDS`` 3600     how long a question's image may wait in Redis
                                                      for its answer (600..86400; it is deleted as
                                                      soon as the answer is stored)
+``QUESTION_MAX_IMAGES``                    4         images one question may carry (1..4, the
+                                                     model's multi-view ceiling)
 ``ASSISTANT_MOBILE_DEV_TOKEN_SITE``        (empty)   local backend only (``LIBRARY_IDENTITY_SOURCE=
                                                      dev_static``): check real mobile tokens against
                                                      this https site; enrolments stay local
@@ -56,6 +58,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from scr.shared.env_flags import strict_boolean
+from scr.shared.image_type import MAX_QUESTION_IMAGES
 
 __all__ = ["ASSISTANT_MOBILE_API_VARIABLE", "AssistantMobileSettings", "DEFAULT_ALLOWED_CLIENT_IDS"]
 
@@ -115,6 +118,7 @@ class AssistantMobileSettings:
     max_files_per_upload: int = 5
     file_max_bytes: int = 50 * 1024 * 1024
     image_max_age_seconds: int = 3600
+    max_images: int = MAX_QUESTION_IMAGES
 
     def __post_init__(self) -> None:
         if not self.allowed_client_ids or not all(
@@ -162,6 +166,7 @@ class AssistantMobileSettings:
             files_enabled=strict_boolean(
                 "ASSISTANT_MOBILE_FILES_ENABLED", env.get("ASSISTANT_MOBILE_FILES_ENABLED"), default=True
             ),
+            max_images=int(_number(env, "QUESTION_MAX_IMAGES", MAX_QUESTION_IMAGES, 1, MAX_QUESTION_IMAGES, integer=True)),
             image_max_age_seconds=int(
                 _number(env, "ASSISTANT_MOBILE_IMAGE_MAX_AGE_SECONDS", 3600, 600, 86_400, integer=True)
             ),

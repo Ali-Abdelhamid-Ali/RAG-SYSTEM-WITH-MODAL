@@ -18,6 +18,7 @@ from uuid import UUID
 from scr.DB.validation import VALID_ANSWER_FALLBACK_STATUSES, VALID_ANSWER_FINISH_REASONS, VALID_ANSWER_OUTCOMES
 from scr.integrations.raven_multimodal import NativeImageAttachmentReference
 from scr.shared.lms_access import LMS_ACCESS_CONTRACT, LmsSourceLessons, lms_groups_payload, parse_lms_groups
+from scr.shared.image_type import MAX_QUESTION_IMAGES
 
 
 # A programme course key (``canonical_course_ref``) or, since M13 T15, an LMS
@@ -30,7 +31,8 @@ from scr.shared.lms_access import LMS_ACCESS_CONTRACT, LmsSourceLessons, lms_gro
 _COURSE_REF = re.compile(r"^(?:lms-)?course/[0-9a-f]{64}$")
 _MAX_SELECTION_ITEMS = 50
 _MAX_SELECTION_COURSES = 8
-_MAX_IMAGE_REFERENCES = 1
+# Up to ``MAX_QUESTION_IMAGES`` verified images per question (2026-11-03).
+_MAX_IMAGE_REFERENCES = MAX_QUESTION_IMAGES
 # Declared once in ``scr/DB/validation.py`` (P4, 2026-10-06).
 _ANSWER_OUTCOMES = VALID_ANSWER_OUTCOMES
 _CITATION_STATUSES = frozenset({"valid", "missing", "unknown_stripped", "unknown_stripped_overflow", "not_applicable"})
@@ -255,7 +257,8 @@ def _images(values: tuple[NativeImageAttachmentReference, ...] | list[NativeImag
         raise ValueError(f"images must contain at most {_MAX_IMAGE_REFERENCES} verified references")
     if not all(isinstance(value, NativeImageAttachmentReference) for value in values):
         raise ValueError("images must contain verified attachment references")
-    ordered = tuple(sorted(values, key=lambda value: value.attachment_id))
+    # Send order is kept (a PA view then its lateral): the model reads them in turn.
+    ordered = tuple(values)
     if len({value.attachment_id for value in ordered}) != len(ordered):
         raise ValueError("images must not repeat an attachment")
     return ordered

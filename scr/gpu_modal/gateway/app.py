@@ -60,6 +60,7 @@ from .config import (
     GatewaySettings,
     MAX_CHAT_IMAGE_ASPECT_RATIO,
     MAX_CHAT_IMAGE_BYTES,
+    MAX_CHAT_IMAGES,
     MAX_CHAT_IMAGE_PIXELS,
     PRIORITY_HEADER,
     PRIORITY_INTERACTIVE,
@@ -301,15 +302,15 @@ def _validate_chat_image_payload(request: Request, body: dict[str, Any]) -> None
                 raise _error(413, "Image payload is too large", "invalid_request_error")
             _validate_decoded_chat_image(decoded, declared_format)
             encoded_image_bytes += len(encoded)
-    if image_count > 1:
-        raise _error(400, "Only one image is supported", "invalid_request_error")
+    if image_count > MAX_CHAT_IMAGES:
+        raise _error(400, f"At most {MAX_CHAT_IMAGES} images are supported", "invalid_request_error")
     raw_bytes = request.state.gateway_raw_body_bytes
     generic_limit = request.app.state.settings.max_request_bytes
     if raw_bytes > generic_limit:
         # Base64 contains ASCII only and is not escaped in JSON, so removing its
         # exact character count leaves every non-image byte in the raw envelope.
         non_image_bytes = raw_bytes - encoded_image_bytes
-        if image_count != 1 or non_image_bytes > generic_limit:
+        if image_count < 1 or non_image_bytes > generic_limit:
             raise _error(413, "Request body is too large", "invalid_request_error")
 
 

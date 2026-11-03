@@ -92,7 +92,7 @@ class NativeJobInboxAcceptor:
                 question_message_id=question.message_id,
                 source_revision=question.source_revision,
                 question=question.question,
-                image_attachment_id=question.image_attachment_id,
+                image_attachment_ids=question.image_attachment_ids,
             )
         except ValidationError:
             return InboxAcceptance("skipped", reason="invalid_question")

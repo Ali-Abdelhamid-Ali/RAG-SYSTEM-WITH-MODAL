@@ -71,6 +71,11 @@ MAX_CHAT_IMAGE_PIXELS = 1_638_400
 # the pixel cap yet still be rejected by the processor for its aspect ratio.
 MAX_CHAT_IMAGE_ASPECT_RATIO = 200
 MAX_CHAT_IMAGE_REQUEST_BYTES = 14 * 1024 * 1024
+# Images one question may carry (2026-11-03).  The application prepares each to
+# one JPEG within MAX_CHAT_IMAGE_PIXELS first, so four stay far below the
+# request cap.  Mirrors ``scr.shared.image_type.MAX_QUESTION_IMAGES`` (this
+# separately deployed package imports nothing from the application).
+MAX_CHAT_IMAGES = 4
 
 #: Mirrors ``scr/shared/env_flags.py``'s ``TRUE_VALUES``/``FALSE_VALUES``
 #: byte-for-byte, after ``strip().lower()``.

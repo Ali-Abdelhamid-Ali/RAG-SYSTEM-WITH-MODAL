@@ -1497,7 +1497,7 @@ def test_image_only_v3_schema_needs_its_image_and_refuses_nearby_mutants():
     async def delta(text): pass
     async def scenario():
         try:
-            with pytest.raises(ValueError, match='one verified image'):
+            with pytest.raises(ValueError, match='requires verified images'):
                 await client._generate(messages=[ChatMessage(role='user',content='Describe the image.')],
                     invocation=None,response_format=schema,on_delta=delta)
         finally:

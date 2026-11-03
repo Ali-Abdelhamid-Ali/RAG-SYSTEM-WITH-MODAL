@@ -989,8 +989,9 @@ def test_body_read_timeout_rejects_unbounded_values(value):
         QueryPathSettings(body_read_timeout_seconds=value)
 
 def test_body_read_timeout_default_and_environment_override():
-    assert QueryPathSettings().body_read_timeout_seconds == 5
-    assert QueryPathSettings.from_env({'RAG_QUERY_BODY_READ_TIMEOUT_SECONDS':'30'}).body_read_timeout_seconds == 30
+    # 30 s (2026-11-03): a 5 s read refused a real chest X-ray upload with 408.
+    assert QueryPathSettings().body_read_timeout_seconds == 30
+    assert QueryPathSettings.from_env({'RAG_QUERY_BODY_READ_TIMEOUT_SECONDS':'10'}).body_read_timeout_seconds == 10
 
 
 def _legacy_v1_image_only_envelope() -> dict[str, Any]:
@@ -1155,7 +1156,7 @@ def test_v3_educational_schema_crosses_exact_local_boundary_only_with_one_image(
     assert http_server._validate_structured_response_format(value,image_count=1) is value
     assert _validated_structured_answer_response_format(value,image_count=1) == value
     assert json.dumps(value,sort_keys=True) == original
-    for count in (0,2):
+    for count in (0,5):
         with pytest.raises(HTTPException):
             http_server._validate_structured_response_format(value,image_count=count)
         with pytest.raises(ValueError):

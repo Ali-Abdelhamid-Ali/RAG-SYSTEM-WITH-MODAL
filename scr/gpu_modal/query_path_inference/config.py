@@ -120,7 +120,9 @@ class QueryPathSettings(BaseModel):
     )
     scaledown_window_seconds: int = Field(600, ge=2, le=1_200, description="Idle scale-down window in seconds.")
     request_timeout_seconds: int = Field(660, ge=1, description="Modal input execution timeout in seconds.")
-    body_read_timeout_seconds: float = Field(5.0, gt=0, le=60, allow_inf_nan=False, description="Bounded request body read deadline before model dispatch.")
+    # 30 s (2026-11-03): a question with images is uploaded from the
+    # application over the internet; 5 s refused a real chest X-ray with 408.
+    body_read_timeout_seconds: float = Field(30.0, gt=0, le=60, allow_inf_nan=False, description="Bounded request body read deadline before model dispatch.")
     startup_timeout_seconds: int = Field(900, ge=1, description="Maximum model/process startup time in seconds.")
     enable_memory_snapshot: bool = Field(
         False,

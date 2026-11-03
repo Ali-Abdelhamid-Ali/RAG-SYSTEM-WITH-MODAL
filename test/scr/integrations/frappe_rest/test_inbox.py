@@ -189,20 +189,27 @@ def test_an_unknown_message_type_is_skipped_and_a_command_is_handed_on_unchanged
     assert world.acceptor.received[-1].question == "/مواد", "a course command reaches the acceptance use case as typed"
 
 
-def test_an_image_in_the_questions_batch_is_attached_and_two_images_are_refused() -> None:
+def test_the_images_in_the_questions_batch_are_attached_in_send_order_and_five_are_refused() -> None:
     world = _world()
     world.fake.documents["Raven Message"]["q2"]["message_batch_id"] = "batch-1"
     world.fake.documents["Raven Message"]["img1"]["message_batch_id"] = "batch-1"
     _run(world.poller().poll_once)
-    assert {q.message_id: q.image_attachment_id for q in world.acceptor.received} == {"q1": None, "q2": "img1"}
+    assert {q.message_id: q.image_attachment_ids for q in world.acceptor.received} == {"q1": (), "q2": ("img1",)}
 
-    second = _world()
-    for name in ("q2", "img1"):
-        second.fake.documents["Raven Message"][name]["message_batch_id"] = "batch-2"
-    second.fake.put("Raven Message", {**second.fake.documents["Raven Message"]["img1"], "name": "img2",
-                                       "modified": "2026-10-29 09:03:40.000000"})
-    report = _run(second.poller().poll_once)
-    assert [q.message_id for q in second.acceptor.received] == ["q1"]
+    def with_images(count: int):
+        other = _world()
+        for name in ("q2", "img1"):
+            other.fake.documents["Raven Message"][name]["message_batch_id"] = "batch-2"
+        for index in range(2, count + 1):
+            other.fake.put("Raven Message", {**other.fake.documents["Raven Message"]["img1"], "name": f"img{index}",
+                                              "creation": f"2026-10-29 09:03:4{index}.000000",
+                                              "modified": f"2026-10-29 09:03:4{index}.000000"})
+        return other, _run(other.poller().poll_once)
+
+    two, _ = with_images(2)
+    assert {q.message_id: q.image_attachment_ids for q in two.acceptor.received}["q2"] == ("img1", "img2")
+    five, report = with_images(5)
+    assert [q.message_id for q in five.acceptor.received] == ["q1"]
     assert report.reasons["too_many_images"] == 1
 
 

@@ -65,6 +65,7 @@ from scr.integrations.raven_job_service import (
 from scr.integrations.assistant_commands import parse_assistant_command
 from scr.integrations.raven_native_source import RavenNativeSourceDenied, RavenNativeSourceUnavailable
 from scr.prompt_budget import MAX_ANSWER_TOKENS
+from scr.shared.image_type import MAX_QUESTION_IMAGES
 from scr.shared.prompts import plan as plan_prompts, render, summary as summary_prompts
 from scr.integrations.raven_metadata_service import RavenMetadataService
 from scr.integrations.library_api import (
@@ -888,7 +889,7 @@ class MedMoHttpChatClient:
             # A question with an image has its own, shorter ceiling.
             "max_tokens": (
                 min(self._settings.image_max_new_tokens, self._settings.max_new_tokens)
-                if any(item.image is not None for item in messages) else self._settings.max_new_tokens
+                if any(item.images for item in messages) else self._settings.max_new_tokens
             ),
         }
         if self._settings.answer_temperature is not None:
@@ -900,7 +901,7 @@ class MedMoHttpChatClient:
             # a bounded cancellation can target only this exact generation.
             payload["request_id"] = str(invocation.run_id)
         if response_format is not None:
-            payload["response_format"] = _validated_structured_answer_response_format(response_format, image_count=sum(item.image is not None for item in messages))
+            payload["response_format"] = _validated_structured_answer_response_format(response_format, image_count=sum(len(item.images) for item in messages))
         if on_delta is not None:
             payload["stream"] = True
             # SGLang/OpenAI-compatible servers send the final provider usage
@@ -1726,9 +1727,9 @@ def _summary_text_and_output_tokens(result: ModelAnswer | str) -> tuple[str, int
 
 
 def _gateway_chat_message(message: ChatMessage) -> dict[str, Any]:
-    """Render text plus at most one server-verified native image for Gateway."""
+    """Render text plus the question's server-verified native images (send order) for Gateway."""
 
-    if message.image is None:
+    if not message.images:
         return {"role": message.role, "content": message.content}
     if message.role != "user":
         raise ValueError("only a user question may carry a native image")
@@ -1736,7 +1737,7 @@ def _gateway_chat_message(message: ChatMessage) -> dict[str, Any]:
         "role": message.role,
         "content": [
             {"type": "text", "text": message.content},
-            {"type": "image_url", "image_url": {"url": message.image.data_uri}},
+            *({"type": "image_url", "image_url": {"url": image.data_uri}} for image in message.images),
         ],
     }
 
@@ -1772,15 +1773,15 @@ async def stream_chat_answer(
         message_type = message_types.get(message.role)
         if message_type is None:
             raise ValueError(f"unsupported MedMo stream role: {message.role}")
-        if message.image is None:
+        if not message.images:
             rendered.append(message_type(content=message.content))
         else:
             rendered.append(message_type(
                 content=[
                     {"type": "text", "text": message.content},
-                    {"type": "image_url", "image_url": {"url": message.image.data_uri}},
+                    *({"type": "image_url", "image_url": {"url": image.data_uri}} for image in message.images),
                 ],
-                additional_kwargs={"raven_verified_image": message.image},
+                additional_kwargs={"raven_verified_images": message.images},
             ))
     model = MedMoChatModel(
         client=client,
@@ -1838,8 +1839,8 @@ def _validated_structured_answer_response_format(value: object, *, image_count: 
         "schema": structured_answer_json_schema(image_only=only),
     }} for only in (False, True))
     if value in image_v3_expected:
-        if image_count != 1:
-            raise ValueError("v3 educational response format requires one verified image")
+        if not 1 <= image_count <= MAX_QUESTION_IMAGES:
+            raise ValueError("v3 educational response format requires verified images")
         return value
     if value == plan_prompts.response_format():
         if image_count != 0:
@@ -2071,26 +2072,27 @@ async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh
         image_needs_course = False
 
         async def selected_images() -> tuple:
-            if payload.image_attachment_id is None:
-                return ()
-            image_reference = await anyio.to_thread.run_sync(
-                partial(
-                    lifecycle.resolve_image_reference,
-                    access=access,
-                    channel_id=payload.channel_id,
-                    question_message_id=source.message_id,
-                    question_source_revision=source.source_revision,
-                    attachment_id=payload.image_attachment_id,
+            references = []
+            for attachment_id in payload.attachment_ids:
+                image_reference = await anyio.to_thread.run_sync(
+                    partial(
+                        lifecycle.resolve_image_reference,
+                        access=access,
+                        channel_id=payload.channel_id,
+                        question_message_id=source.message_id,
+                        question_source_revision=source.source_revision,
+                        attachment_id=attachment_id,
+                    )
                 )
-            )
-            # The bridge reader binds its response to the same source,
-            # but keep this API boundary explicit before freezing it.
-            if (
-                getattr(image_reference, "source_message_id", None) != source.message_id
-                or getattr(image_reference, "source_revision", None) != source.source_revision
-            ):
-                raise HTTPException(status_code=409, detail="native_image_source_conflict")
-            return (image_reference,)
+                # The reader binds its response to the same source, but keep
+                # this API boundary explicit before freezing it.
+                if (
+                    getattr(image_reference, "source_message_id", None) != source.message_id
+                    or getattr(image_reference, "source_revision", None) != source.source_revision
+                ):
+                    raise HTTPException(status_code=409, detail="native_image_source_conflict")
+                references.append(image_reference)
+            return tuple(references)
 
         if payload.library_selection is None and not selection_cleared:
             # M13 T15: the no-patch bridge sends no selection; the student
@@ -2143,7 +2145,7 @@ async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh
                     course_keys=saved.selected, images=await selected_images(), **selection_options,
                 )
                 assistant_turn = library_selection is None
-            elif payload.image_attachment_id is not None:
+            elif payload.attachment_ids:
                 assistant_turn = True
                 image_needs_course = True
         elif payload.library_selection is not None:
@@ -2168,7 +2170,7 @@ async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh
                     private_resource_ids=selection_request.private_resource_ids,
                     images=images, **selection_options,
                 )
-        elif payload.image_attachment_id is not None:
+        elif payload.attachment_ids:
             assistant_turn = True
             image_needs_course = True
         if image_needs_course:

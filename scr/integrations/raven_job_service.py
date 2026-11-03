@@ -8,6 +8,7 @@ can be mistaken for durable work after an API restart.
 from __future__ import annotations
 
 from scr.shared import local_gpu_gate
+from scr.shared.image_type import MAX_QUESTION_IMAGES
 from scr.shared.answer_check import AnswerCheck, check_answer, record_answer_check
 from scr.shared.answer_style import STYLE_INSTRUCTION, is_social_turn, without_emoji
 
@@ -334,10 +335,12 @@ def _validate_native_image_prompt_budget(
     """Guard final text plus a separately conservative verified-image reserve."""
     from scr.integrations.vision_context_policy import isolated_medmo_vision_context_policy
 
-    images = [message.image for message in messages if message.image is not None]
-    if len(images) != 1:
+    images = [image for message in messages for image in message.images]
+    if not 1 <= len(images) <= MAX_QUESTION_IMAGES:
         raise LibraryRetrievalUnavailable("native image context budget is unavailable")
-    reserve = isolated_medmo_vision_context_policy().reserve_visual_context(images[0].reference)
+    # One full visual reserve per image (2026-11-03: up to MAX_QUESTION_IMAGES).
+    policy = isolated_medmo_vision_context_policy()
+    reserve = sum(policy.reserve_visual_context(image.reference) for image in images)
     counter = token_counter or CONSERVATIVE_TOKEN_COUNTER
     # Owner, 2026-11-02: only the exact MedMo counter may refuse a prompt; the
     # byte bound over-counts several-fold, so its overflow is recorded instead.
@@ -1267,6 +1270,7 @@ class NativeRavenJobGenerationHandler:
             v10_prompt = None
             selection_json = getattr(job, "rag_library_selection_json", None)
             selected_image = None
+            selected_images: tuple[Any, ...] = ()
             if selection_json is not None:
                 conversational_selection = NativeLibrarySelection.from_canonical_json(selection_json)
                 if not conversational_selection.images and is_social_turn(source.content):
@@ -1279,16 +1283,17 @@ class NativeRavenJobGenerationHandler:
                     # malformed value is an invariant failure, never a reason
                     # to keep requeueing the same immutable selection.
                     raise LibraryRetrievalUnavailable("native library selection is invalid") from error
-                image_reference = selection.images[0] if selection.images else None
+                image_references = tuple(selection.images)
+                image_reference = image_references[0] if image_references else None
                 # v4 (2026-11-03): an image question answers in free text like
                 # every other answer; the v3 JSON contract is no longer sent.
                 structured_answer_enabled = False
-                if (
-                    image_reference is not None
-                    and (
-                        image_reference.source_message_id != source.message_id
-                        or image_reference.source_revision != source.source_revision
-                        or self._image_resolver is None
+                if image_references and (
+                    self._image_resolver is None
+                    or any(
+                        reference.source_message_id != source.message_id
+                        or reference.source_revision != source.source_revision
+                        for reference in image_references
                     )
                 ):
                     raise LibraryRetrievalUnavailable("native image binding is unavailable")
@@ -1303,17 +1308,18 @@ class NativeRavenJobGenerationHandler:
                     selection_json=selection_json,
                     selection_digest=getattr(job, "rag_library_selection_digest", None),
                     selection_version=getattr(job, "rag_library_selection_version", None)))
-                if image_reference is not None and self._preview_dispatcher is not None:
-                    # Re-prove image metadata before a cold wait can wake a model.
-                    # Bytes remain deferred until the existing pre-model read below.
-                    current_image = await anyio.to_thread.run_sync(partial(
-                        self._image_resolver.resolve_image_reference,
-                        access=access, channel_id=job.channel_id,
-                        question_message_id=source.message_id,
-                        question_source_revision=source.source_revision,
-                        attachment_id=image_reference.attachment_id))
-                    if current_image != image_reference:
-                        raise NativeRavenSourceStale("native image source changed")
+                if image_references and self._preview_dispatcher is not None:
+                    # Re-prove every image's metadata before a cold wait can wake
+                    # a model.  Bytes remain deferred until the pre-model read below.
+                    for reference in image_references:
+                        current_image = await anyio.to_thread.run_sync(partial(
+                            self._image_resolver.resolve_image_reference,
+                            access=access, channel_id=job.channel_id,
+                            question_message_id=source.message_id,
+                            question_source_revision=source.source_revision,
+                            attachment_id=reference.attachment_id))
+                        if current_image != reference:
+                            raise NativeRavenSourceStale("native image source changed")
                 if ((available or image_reference is None) and self._preview_dispatcher is not None
                         and await self._preview_dispatcher._defer_for_cold_model(job)):
                     return
@@ -1362,12 +1368,16 @@ class NativeRavenJobGenerationHandler:
                     # Resolve library authority first, then re-read the image
                     # immediately before the model boundary.  The bridge
                     # re-proves same owner/thread/batch and byte digest.
-                    selected_image = await anyio.to_thread.run_sync(
-                        partial(
-                            self._image_resolver.read_verified_image,
-                            access=access, channel_id=job.channel_id, reference=image_reference,
+                    selected_images = tuple([
+                        await anyio.to_thread.run_sync(
+                            partial(
+                                self._image_resolver.read_verified_image,
+                                access=access, channel_id=job.channel_id, reference=reference,
+                            )
                         )
-                    )
+                        for reference in image_references
+                    ])
+                    selected_image = selected_images[0]
                 if (
                     library_context.no_context_answer is not None
                     and selected_image is None
@@ -1441,7 +1451,7 @@ class NativeRavenJobGenerationHandler:
                         prompt_version = NATIVE_IMAGE_FREE_MIXED_PROMPT_VERSION
                     if library_context.prompt is None:
                         # The visual-only branch has no selected text source.
-                        model_messages.append(ChatMessage(role="user", content=source.content, image=selected_image))
+                        model_messages.append(ChatMessage(role="user", content=source.content, images=selected_images))
                     else:
                         # Preserve the already-budgeted, source-grounded user
                         # message and attach the verified image to it.  A
@@ -1454,7 +1464,7 @@ class NativeRavenJobGenerationHandler:
                             raise LibraryRetrievalUnavailable("library prompt policy boundary is invalid")
                         final_user = model_messages[-1]
                         model_messages[-1] = ChatMessage(
-                            role="user", content=final_user.content, image=selected_image
+                            role="user", content=final_user.content, images=selected_images
                         )
                     _validate_native_image_prompt_budget(
                         model_messages,
@@ -1518,7 +1528,7 @@ class NativeRavenJobGenerationHandler:
                     InputAttachmentSnapshot(
                         content_type=selected_image.reference.media_type,
                         name="verified-native-image",
-                        byte_count=selected_image.reference.byte_size,
+                        byte_count=sum(image.reference.byte_size for image in selected_images),
                     )
                     if selected_image is not None
                     else None

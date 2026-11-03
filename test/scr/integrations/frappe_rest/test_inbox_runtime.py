@@ -18,7 +18,7 @@ from scr.integrations.raven_job_contract import RavenJobAccepted, deterministic_
 from test.scr.integrations.frappe_rest._fake_frappe import CHANNEL, STUDENT, FakeFrappe
 
 QUESTION = InboxQuestion(owner_user_id=STUDENT, channel_id=CHANNEL, message_id="q1", source_revision=0,
-                         question="ما هو القلب؟", image_attachment_id="img1")
+                         question="ما هو القلب؟", image_attachment_ids=("img1", "img2"))
 
 
 def _accept(monkeypatch, outcome):
@@ -44,8 +44,8 @@ def test_the_acceptor_calls_the_existing_use_case_with_the_app_and_the_contract_
     assert (result.outcome, result.reply_key, result.job_state) == ("accepted", str(reply), "pending")
     payload, request = seen[0]
     assert (payload.owner_user_id, payload.channel_id, payload.question_message_id, payload.source_revision,
-            payload.question, payload.image_attachment_id, payload.library_selection) == (
-        STUDENT, CHANNEL, "q1", 0, "ما هو القلب؟", "img1", None)
+            payload.question, payload.attachment_ids, payload.library_selection) == (
+        STUDENT, CHANNEL, "q1", 0, "ما هو القلب؟", ("img1", "img2"), None)
     # Only the application crosses: no header, client or body of any caller.
     assert request.app is app and len(request.headers) == 0 and request.client is None
 

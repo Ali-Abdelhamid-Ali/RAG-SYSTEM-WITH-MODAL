@@ -64,8 +64,8 @@ class StubService(AssistantMobileService):
             expires_at=None,
         )
 
-    async def ask(self, owner, body, *, selections, image=None):
-        self.calls.append(("ask", owner, body) if image is None else ("ask", owner, body, image))
+    async def ask(self, owner, body, *, selections, images=()):
+        self.calls.append(("ask", owner, body) if not images else ("ask", owner, body, images))
         if isinstance(self._ask, Exception):
             raise self._ask
         return {"message": {"data": {"status": "answered"}, "meta": {"server_time": "x"}}}
@@ -314,5 +314,5 @@ def test_a_multipart_ask_carries_the_fields_and_one_image() -> None:
     status, _, data, _ = _call(app, "POST", "/v1/assistant/ask", body=body, headers={
         "authorization": "Bearer token-1", "content-type": f"multipart/form-data; boundary={boundary}"})
     assert status == 200, data
-    [(_, owner, sent, image)] = [call for call in service.calls if call[0] == "ask"]
-    assert json.loads(sent) == fields and image == png
+    [(_, owner, sent, images)] = [call for call in service.calls if call[0] == "ask"]
+    assert json.loads(sent) == fields and images == (png,)

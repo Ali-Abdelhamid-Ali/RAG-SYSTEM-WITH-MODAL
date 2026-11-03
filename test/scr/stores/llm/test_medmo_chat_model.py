@@ -91,7 +91,7 @@ def test_async_model_accepts_only_a_typed_verified_user_image() -> None:
             {"type": "text", "text": "صف الصورة التعليمية"},
             {"type": "image_url", "image_url": {"url": "data:image/png;base64,AQIDBA=="}},
         ],
-        additional_kwargs={"raven_verified_image": verified},
+        additional_kwargs={"raven_verified_images": (verified,)},
     )
 
     [message] = MedMoChatModel._chat_messages([rendered])

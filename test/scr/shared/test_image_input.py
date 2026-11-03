@@ -142,3 +142,15 @@ def test_the_settings_never_exceed_the_models_limits() -> None:
     with pytest.raises(ValueError):
         ImageInputSettings(max_pixels=MEDMO_QWEN_MAX_PIXELS + 1)
     assert ImageInputSettings.from_environment({"QUESTION_IMAGE_JPEG_QUALITY": "85"}).jpeg_quality == 85
+
+
+def test_every_copy_of_the_image_ceiling_is_the_same_number() -> None:
+    """The GPU packages and the REST settings may not import the application; a test pins them."""
+    from scr.gpu_modal.gateway.config import MAX_CHAT_IMAGES as GATEWAY
+    from scr.gpu_modal.query_path_inference.http_server import MAX_CHAT_IMAGES as GPU_SERVER
+    from scr.integrations.assistant_mobile.settings import AssistantMobileSettings
+    from scr.integrations.frappe_rest.settings import RavenInboxSettings
+    from scr.shared.image_type import MAX_QUESTION_IMAGES
+
+    assert GATEWAY == GPU_SERVER == MAX_QUESTION_IMAGES == 4
+    assert RavenInboxSettings().max_images == AssistantMobileSettings().max_images == MAX_QUESTION_IMAGES

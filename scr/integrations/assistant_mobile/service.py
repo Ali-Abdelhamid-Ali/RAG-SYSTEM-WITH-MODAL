@@ -129,8 +129,8 @@ class SelectionResolver(Protocol):
 
 @runtime_checkable
 class QuestionImageStager(Protocol):
-    def stage(self, *, channel_id: str, message_id: str, content: bytes) -> Any:
-        """Store one question image; its ``NativeImageAttachmentReference``, or ``ValueError`` (not an image)."""
+    def stage(self, *, channel_id: str, message_id: str, content: bytes, index: int = 0) -> Any:
+        """Store the ``index``-th question image; its ``NativeImageAttachmentReference``, or ``ValueError``."""
         ...
 
     def forget(self, *, channel_id: str, message_id: str) -> None:
@@ -196,13 +196,13 @@ class AssistantMobileService:
     # -- POST /v1/assistant/ask ------------------------------------------
 
     async def ask(
-        self, owner_user_id: str, body: bytes, *, selections: SelectionResolver, image: bytes | None = None
+        self, owner_user_id: str, body: bytes, *, selections: SelectionResolver, images: tuple[bytes, ...] = ()
     ) -> dict[str, Any]:
         request = self._parse(body)
         digest = canonical_question_digest(request.question)
         existing = await self._call(self.store.find, owner_user_id=owner_user_id, request_id=request.request_id)
         if existing is not None:
-            return await self._replay(existing, request, digest, selections=selections, image=image)
+            return await self._replay(existing, request, digest, selections=selections, image=images)
         since = self.clock() - timedelta(seconds=self.settings.rate_window_seconds)
         recent = await self._call(self.store.count_since, owner_user_id=owner_user_id, since=since)
         if recent >= self.settings.rate_limit_per_window:
@@ -216,14 +216,14 @@ class AssistantMobileService:
             raise MobileRefusal(403, "You are not enrolled in this course.")
         channel = mobile_channel_id(self.site, owner_user_id, request.course)
         message = mobile_message_id(request.request_id)
-        images = await self._stage_image(channel, message, image)
+        staged = await self._stage_image(channel, message, images)
         selection = await selections.resolve(
-            owner_user_id=owner_user_id, course=request.course, lesson=request.lesson, images=images
+            owner_user_id=owner_user_id, course=request.course, lesson=request.lesson, images=staged
         )
         if selection is None:
             # Enrolled, but the course has no indexed source yet: nothing to
             # search and no question worth a model call.  No turn is stored.
-            await self._forget_image(channel, message, images)
+            await self._forget_image(channel, message, staged)
             return self._envelope(TurnView("no_sources", request.request_id, request.course, request.lesson, None, None))
         record = TurnRecord(
             job_id=deterministic_job_id(self.site, channel, message, 0), owner_user_id=owner_user_id,
@@ -238,12 +238,12 @@ class AssistantMobileService:
             if winner is None:
                 raise MobileUnavailable("turn unavailable") from None
             return await self._replay(winner, request, digest, selections=selections)
-        await self._accept(record, request.question, selection, images=images)
+        await self._accept(record, request.question, selection, images=staged)
         return self._envelope(await self._wait(record))
 
     async def _replay(
         self, record: TurnRecord, request: AssistantAskRequest, digest: str, *, selections: SelectionResolver,
-        image: bytes | None = None,
+        image: tuple[bytes, ...] = (),
     ) -> dict[str, Any]:
         if (record.course, record.lesson, record.mode, record.question_digest) != (
             request.course, request.lesson, request.mode, digest
@@ -263,23 +263,32 @@ class AssistantMobileService:
             await self._accept(record, request.question, selection, images=images)
         return self._envelope(await self._wait(record))
 
-    async def _stage_image(self, channel: str, message: str, image: bytes | None) -> tuple[Any, ...]:
-        """The question's image references: ``()`` without an image, one stored reference with one."""
+    async def _stage_image(self, channel: str, message: str, images: tuple[bytes, ...]) -> tuple[Any, ...]:
+        """The question's image references, one stored reference per image in send order."""
 
-        if image is None:
+        if not images:
             return ()
+        if len(images) > self.settings.max_images:
+            raise MobileRefusal(417, f"Send at most {self.settings.max_images} images with one question.")
         if self.image_stager is None:
             raise MobileUnavailable("question images are not configured")
         stager = self.image_stager
-        try:
-            reference = await anyio.to_thread.run_sync(
-                lambda: stager.stage(channel_id=channel, message_id=message, content=image)
-            )
-        except ValueError:
-            raise MobileRefusal(417, "The image must be a PNG, JPEG or WebP of at most 10 MB.") from None
-        except Exception:  # noqa: BLE001 - the image store is down: retry later
-            raise MobileUnavailable("question image store unavailable") from None
-        return (reference,)
+        references = []
+        for index, content in enumerate(images):
+            try:
+                references.append(await anyio.to_thread.run_sync(
+                    lambda content=content, index=index: stager.stage(
+                        channel_id=channel, message_id=message, content=content, index=index,
+                    )
+                ))
+            except ValueError:
+                await self._forget_image(channel, message, (True,))
+                raise MobileRefusal(
+                    417, "Each image must be a PNG, JPEG, WebP, BMP, TIFF, GIF or DICOM file of at most 25 MB."
+                ) from None
+            except Exception:  # noqa: BLE001 - the image store is down: retry later
+                raise MobileUnavailable("question image store unavailable") from None
+        return tuple(references)
 
     async def _forget_image(self, channel: str, message: str, images: tuple[Any, ...]) -> None:
         if not images or self.image_stager is None:

@@ -125,17 +125,18 @@ def _print_refusal(label: str, response: httpx.Response) -> None:
 
 
 def ask(client: httpx.Client, api: str, token: str, *, course: str, question: str, wait_seconds: float = 0.0,
-        image: Path | None = None) -> None:
+        images: tuple[Path, ...] = ()) -> None:
     """One ``ask`` (JSON, or multipart with ``image``), then -- like the app -- poll every 3 s while in progress."""
 
     request_id = str(uuid.uuid4())
     headers = {"Authorization": f"Bearer {token}"}
     fields = {"course": course, "question": question, "request_id": request_id}
-    if image is None:
+    if not images:
         response = client.post(api + ASK_PATH, headers=headers, json=fields)
     else:
-        response = client.post(api + ASK_PATH, headers=headers, data=fields,
-                               files={"image": (image.name, image.read_bytes(), "application/octet-stream")})
+        response = client.post(api + ASK_PATH, headers=headers, data=fields, files=[
+            ("image", (image.name, image.read_bytes(), "application/octet-stream")) for image in images
+        ])
     if response.status_code != 200:
         _print_refusal("local /v1/assistant/ask", response)
         return
@@ -226,7 +227,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--token-file", help="the JSON file get_mobile_test_token.py saved")
     parser.add_argument("--upload", type=Path, action="append", default=[],
                         help="a file to upload to --course first (repeat for several); waits until ready")
-    parser.add_argument("--image", type=Path, help="send this image with the question (multipart ask)")
+    parser.add_argument("--image", type=Path, action="append", default=[],
+                        help="send this image with the question (multipart ask); repeat for up to 4")
     parser.add_argument("--read-only", action="store_true", help="only status + history checks (no question, no GPU)")
     parser.add_argument("--wait", type=float, default=540.0, help="seconds to poll an in-progress answer (default 540)")
     args = parser.parse_args(argv)
@@ -249,7 +251,7 @@ def main(argv: list[str] | None = None) -> int:
                     return 1
             if api:
                 ask(client, api, token, course=args.course, question=args.question, wait_seconds=args.wait,
-                    image=args.image)
+                    images=tuple(args.image))
         except httpx.HTTPError as error:
             # The exception text can hold the URL, never the token (it is in a body or header only).
             print(f"request failed: {type(error).__name__}", file=sys.stderr)

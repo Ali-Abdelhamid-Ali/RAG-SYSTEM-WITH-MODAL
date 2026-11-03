@@ -23,6 +23,7 @@ from scr.DB.validation import (
 from scr.integrations.raven_persistence import RAVEN_PERSISTENCE_NAMESPACE
 from scr.integrations.frappe_native_reader import CALLBACK_TOKEN_HEADER, RavenDeliverySettings
 from scr.shared.service_auth import MAX_SIGNED_BODY_BYTES, ServiceAuthConfigurationError, ServiceAuthError, ServiceAuthSettings, ServicePurpose, legacy_development_mode_enabled, sign_service_request
+from scr.shared.image_type import MAX_QUESTION_IMAGES
 
 
 MAX_QUESTION_CHARS = 12_000
@@ -93,6 +94,9 @@ class RavenJobRequest(BaseModel):
     # An opaque Raven Image message ID only.  FastAPI resolves immutable File
     # evidence over native-read; it never accepts browser bytes or a URL here.
     image_attachment_id: StrictStr | None = Field(default=None, min_length=1, max_length=MAX_RAVEN_IDENTIFIER_LENGTH)
+    #: 2026-11-03: the question's Raven Image message IDs in send order (up to
+    #: ``MAX_QUESTION_IMAGES``).  ``image_attachment_id`` alone still means one.
+    image_attachment_ids: tuple[StrictStr, ...] = Field(default=(), max_length=MAX_QUESTION_IMAGES)
 
     # The repository's own validators, imported rather than restated, so a
     # locator this contract accepts is one the job and provenance stores accept.
@@ -112,10 +116,23 @@ class RavenJobRequest(BaseModel):
         # no-patch bridge sends none).  The API rebuilds the scope from the
         # courses the conversation chose, or answers with a fixed "choose a
         # course first" reply; an image is never answered outside a scope.
-        if self.image_attachment_id is not None:
-            if any(ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF for char in self.image_attachment_id):
+        if self.image_attachment_id is not None and self.image_attachment_ids:
+            raise ValueError("send image_attachment_id or image_attachment_ids, not both")
+        for value in self.attachment_ids:
+            if (not value or len(value) > MAX_RAVEN_IDENTIFIER_LENGTH
+                    or any(ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF for char in value)):
                 raise ValueError("image_attachment_id is invalid")
+        if len(set(self.attachment_ids)) != len(self.attachment_ids):
+            raise ValueError("an image may be attached only once")
         return self
+
+    @property
+    def attachment_ids(self) -> tuple[str, ...]:
+        """Every attached image ID, in send order (one field or the other)."""
+
+        if self.image_attachment_ids:
+            return tuple(self.image_attachment_ids)
+        return (self.image_attachment_id,) if self.image_attachment_id is not None else ()
 
 
 class RavenJobAccepted(BaseModel):

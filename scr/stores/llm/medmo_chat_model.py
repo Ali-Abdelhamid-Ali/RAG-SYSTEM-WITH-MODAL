@@ -84,16 +84,16 @@ class MedMoChatModel(BaseChatModel):
                 for part in message.content
                 if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str)
             ]
-            image = getattr(message, "additional_kwargs", {}).get("raven_verified_image")
-            if len(text_parts) != 1 or not text_parts[0] or image is None or role != "user":
-                raise ValueError("MedMo image messages require one verified user image and text")
+            images = tuple(getattr(message, "additional_kwargs", {}).get("raven_verified_images") or ())
+            if len(text_parts) != 1 or not text_parts[0] or not images or role != "user":
+                raise ValueError("MedMo image messages require verified user images and text")
             # Import here avoids making LangChain adapter construction a native
-            # source dependency.  The object itself was produced by trusted API
-            # code, never parsed from a browser data URL.
+            # source dependency.  The objects themselves were produced by trusted
+            # API code, never parsed from a browser data URL.
             from scr.integrations.raven_multimodal import VerifiedNativeImageAttachment
-            if not isinstance(image, VerifiedNativeImageAttachment):
-                raise ValueError("MedMo image messages require a verified native image")
-            converted.append(ChatMessage(role=role, content=text_parts[0], image=image))
+            if not all(isinstance(image, VerifiedNativeImageAttachment) for image in images):
+                raise ValueError("MedMo image messages require verified native images")
+            converted.append(ChatMessage(role=role, content=text_parts[0], images=images))
         return converted
 
     def _generate(

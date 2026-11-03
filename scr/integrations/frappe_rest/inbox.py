@@ -112,7 +112,6 @@ _IMAGE_TYPE = "Image"
 _TERMINAL_JOB_STATES = frozenset({"delivered", "failed"})
 #: A poll drains at most this many full pages before it yields.
 _MAX_PAGES_PER_POLL = 20
-_MAX_ATTACHED_IMAGES = 1
 
 Outcome = Literal["accepted", "skipped", "retry"]
 
@@ -171,7 +170,8 @@ class InboxQuestion:
     message_id: str
     source_revision: int
     question: str
-    image_attachment_id: str | None = None
+    #: The question's images in send order (2026-11-03: up to ``max_images``).
+    image_attachment_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -518,7 +518,7 @@ class RavenInboxPoller:
             message_id=name,
             source_revision=revision,
             question=content,
-            image_attachment_id=image or None,
+            image_attachment_ids=image,
         )
 
     async def _is_student_dm(self, *, owner: str, channel: str) -> bool:
@@ -532,10 +532,13 @@ class RavenInboxPoller:
         self._channels.put((channel, owner), True)
         return True
 
-    async def _batch_image(self, row: dict[str, Any], *, owner: str, channel: str) -> str | None | Literal[False]:
+    async def _batch_image(self, row: dict[str, Any], *, owner: str, channel: str) -> tuple[str, ...] | Literal[False]:
+        """The images sent with the question (its batch), in send order; ``False`` when too many."""
+
         batch = row.get("message_batch_id")
         if not isinstance(batch, str) or not batch:
-            return None
+            return ()
+        limit = self._settings.max_images
         rows = await self._frappe(
             lambda: self._client.list_messages(
                 filters=(
@@ -546,15 +549,13 @@ class RavenInboxPoller:
                 ),
                 fields=("name",),
                 order_by="creation asc",
-                limit=_MAX_ATTACHED_IMAGES + 1,
+                limit=limit + 1,
             )
         )
-        if len(rows) > _MAX_ATTACHED_IMAGES:
+        if len(rows) > limit:
             return False
-        if not rows:
-            return None
         try:
-            return required_name(rows[0].get("name"))
+            return tuple(required_name(item.get("name")) for item in rows)
         except FrappeValueError:
             return False
 

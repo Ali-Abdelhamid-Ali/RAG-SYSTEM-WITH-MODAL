@@ -26,7 +26,7 @@ from typing import Any, Protocol
 from scr.integrations.raven_multimodal import NativeImageAttachmentReference, VerifiedNativeImageAttachment
 from scr.integrations.raven_native_source import RavenNativeSourceDenied
 from scr.shared.image_input import ImageInputRefused, ImageInputSettings, prepare_question_image
-from scr.shared.image_type import MAX_IMAGE_BYTES, sniff_image_media_type
+from scr.shared.image_type import MAX_IMAGE_BYTES, MAX_QUESTION_IMAGES, sniff_image_media_type
 from scr.shared.mobile_channel import is_mobile_channel
 
 __all__ = [
@@ -72,19 +72,26 @@ class RedisMobileImageStore:
         self._client.delete(key)
 
 
-def _key(channel_id: str, message_id: str) -> str:
-    return _KEY_PREFIX + sha256(f"{channel_id}\n{message_id}".encode("utf-8")).hexdigest()
+def _key(channel_id: str, message_id: str, index: int = 0) -> str:
+    return _KEY_PREFIX + sha256(f"{channel_id}\n{message_id}\n{index}".encode("utf-8")).hexdigest()
 
 
-def mobile_image_attachment_id(message_id: str) -> str:
-    """The attachment id of the one image of a mobile question."""
+def mobile_image_attachment_id(message_id: str, index: int = 0) -> str:
+    """The attachment id of the ``index``-th image of a mobile question (send order)."""
 
-    return f"image:{message_id}"
+    return f"image:{message_id}:{index}"
 
 
-def _reference(*, message_id: str, key: str, content: bytes) -> NativeImageAttachmentReference:
+def _image_index(message_id: str, attachment_id: str) -> int:
+    for index in range(MAX_QUESTION_IMAGES):
+        if attachment_id == mobile_image_attachment_id(message_id, index):
+            return index
+    raise RavenNativeSourceDenied("mobile question image does not belong to this question")
+
+
+def _reference(*, message_id: str, index: int, key: str, content: bytes) -> NativeImageAttachmentReference:
     return NativeImageAttachmentReference(
-        attachment_id=mobile_image_attachment_id(message_id),
+        attachment_id=mobile_image_attachment_id(message_id, index),
         source_message_id=message_id,
         source_revision=0,
         server_handle=key,
@@ -109,7 +116,7 @@ class MobileImageStager:
 
         return self._image_settings.max_input_bytes
 
-    def stage(self, *, channel_id: str, message_id: str, content: bytes) -> NativeImageAttachmentReference:
+    def stage(self, *, channel_id: str, message_id: str, content: bytes, index: int = 0) -> NativeImageAttachmentReference:
         """``ValueError`` for a file that is not a readable image; the reference otherwise.
 
         The stored bytes are the model-ready JPEG (``scr.shared.image_input``):
@@ -122,8 +129,10 @@ class MobileImageStager:
             raise ValueError(str(refused)) from None
         if len(content) > MAX_IMAGE_BYTES or sniff_image_media_type(content) is None:
             raise ValueError("not an accepted image")
-        key = _key(channel_id, message_id)
-        reference = _reference(message_id=message_id, key=key, content=content)
+        if not 0 <= index < MAX_QUESTION_IMAGES:
+            raise ValueError("too many images")
+        key = _key(channel_id, message_id, index)
+        reference = _reference(message_id=message_id, index=index, key=key, content=content)
         self._store.put(key, content, ttl_seconds=self._ttl_seconds)
         return reference
 
@@ -132,9 +141,10 @@ class MobileImageStager:
 
 
 def forget_question_image(store: ImageBytesStore, *, channel_id: str, message_id: str) -> None:
-    """Drop the stored image of one mobile question (the API and the mobile delivery both call it)."""
+    """Drop every stored image of one mobile question (the API and the mobile delivery both call it)."""
 
-    store.delete(_key(channel_id, message_id))
+    for index in range(MAX_QUESTION_IMAGES):
+        store.delete(_key(channel_id, message_id, index))
 
 
 class MobileQuestionImageResolver:
@@ -143,8 +153,8 @@ class MobileQuestionImageResolver:
     def __init__(self, store: ImageBytesStore) -> None:
         self._store = store
 
-    def _content(self, channel_id: str, message_id: str) -> tuple[str, bytes]:
-        key = _key(channel_id, message_id)
+    def _content(self, channel_id: str, message_id: str, index: int) -> tuple[str, bytes]:
+        key = _key(channel_id, message_id, index)
         content = self._store.get(key)
         if content is None:
             raise RavenNativeSourceDenied("mobile question image is gone")
@@ -155,11 +165,12 @@ class MobileQuestionImageResolver:
         attachment_id: str,
     ) -> NativeImageAttachmentReference:
         del access  # the channel binds the student (``mobile_channel_id``)
-        if question_source_revision != 0 or attachment_id != mobile_image_attachment_id(question_message_id):
+        if question_source_revision != 0:
             raise RavenNativeSourceDenied("mobile question image does not belong to this question")
-        key, content = self._content(channel_id, question_message_id)
+        index = _image_index(question_message_id, attachment_id)
+        key, content = self._content(channel_id, question_message_id, index)
         try:
-            return _reference(message_id=question_message_id, key=key, content=content)
+            return _reference(message_id=question_message_id, index=index, key=key, content=content)
         except ValueError:
             raise RavenNativeSourceDenied("mobile question image is not an accepted image") from None
 
@@ -167,7 +178,8 @@ class MobileQuestionImageResolver:
         self, *, access: Any, channel_id: str, reference: NativeImageAttachmentReference
     ) -> VerifiedNativeImageAttachment:
         del access
-        key, content = self._content(channel_id, reference.source_message_id)
+        index = _image_index(reference.source_message_id, reference.attachment_id)
+        key, content = self._content(channel_id, reference.source_message_id, index)
         if key != reference.server_handle:
             raise RavenNativeSourceDenied("mobile question image evidence changed")
         try:

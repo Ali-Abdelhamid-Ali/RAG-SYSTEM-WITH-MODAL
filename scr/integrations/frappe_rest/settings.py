@@ -237,6 +237,10 @@ _INBOX_NUMBERS: dict[str, _Bound] = {
     "reconcile_lookback_seconds": _Bound("RAVEN_RECONCILE_LOOKBACK_SECONDS", 1800.0, 0.0, 7 * 86_400.0),
     "reconcile_grace_seconds": _Bound("RAVEN_RECONCILE_GRACE_SECONDS", 60.0, 0.0, 86_400.0),
     "reconcile_batch_size": _Bound("RAVEN_RECONCILE_BATCH_SIZE", 100, 1, 1000, integer=True),
+    # Images one question may carry (2026-11-03).  The ceiling 4 is
+    # ``scr.shared.image_type.MAX_QUESTION_IMAGES``, repeated as a literal so
+    # this module stays free of first-party imports (a test pins the two).
+    "max_images": _Bound("QUESTION_MAX_IMAGES", 4, 1, 4, integer=True),
 }
 
 
@@ -282,6 +286,7 @@ class RavenInboxSettings:
     reconcile_lookback_seconds: float = 1800.0
     reconcile_grace_seconds: float = 60.0
     reconcile_batch_size: int = 100
+    max_images: int = 4
     superseded_text: str = DEFAULT_SUPERSEDED_TEXT
 
     def __post_init__(self) -> None:

@@ -130,7 +130,7 @@ router = APIRouter(tags=[ASSISTANT_MOBILE_TAG])
 @router.post(
     "/v1/assistant/ask",
     operation_id="assistant_mobile_ask",
-    summary="Ask the course assistant (eye_college contract), optionally with one image",
+    summary="Ask the course assistant (eye_college contract), optionally with up to 4 images",
     responses={200: _ENVELOPE, **{status: _ERRORS[status] for status in (401, 403, 417, 429, 503)}},
     openapi_extra={"requestBody": {"required": True, "content": {
         "application/json": {"schema": AssistantAskRequest.model_json_schema()},
@@ -138,9 +138,10 @@ router = APIRouter(tags=[ASSISTANT_MOBILE_TAG])
             "type": "object", "required": ["course", "question", "request_id"],
             "properties": {
                 **{name: {"type": "string"} for name in _ASK_FIELDS},
-                "image": {"type": "string", "format": "binary",
-                          "description": "One PNG, JPEG, WebP, BMP, TIFF, GIF or DICOM (.dcm) file, at most 25 MiB; "
-                                         "the server resizes it to what the model reads and deletes it once answered."},
+                "image": {"type": "array", "maxItems": 4, "items": {"type": "string", "format": "binary"},
+                          "description": "Up to 4 images (repeat the field), each a PNG, JPEG, WebP, BMP, TIFF, GIF or "
+                                         "DICOM (.dcm) file of at most 25 MiB; the server resizes each to what the "
+                                         "model reads and deletes them once answered."},
             },
         }},
     }}},
@@ -165,19 +166,22 @@ async def _ask_with_image(request: Request, service: AssistantMobileService, own
     """``ask`` as ``multipart/form-data``: the same fields plus at most one ``image`` (2026-11-03)."""
 
     image_limit = getattr(service.image_stager, "max_input_bytes", MAX_IMAGE_BYTES)
+    max_images = service.settings.max_images
     declared = request.headers.get("content-length")
-    if declared is not None and (not declared.isdigit() or int(declared) > image_limit + _MAX_BODY_BYTES):
+    if declared is not None and (
+        not declared.isdigit() or int(declared) > max_images * image_limit + _MAX_BODY_BYTES
+    ):
         return _error(417, "Invalid request.")
     try:
-        form = await request.form(max_files=1, max_fields=len(_ASK_FIELDS), max_part_size=_MAX_BODY_BYTES)
+        form = await request.form(max_files=max_images, max_fields=len(_ASK_FIELDS), max_part_size=_MAX_BODY_BYTES)
     except Exception:  # noqa: BLE001 - any multipart refusal is the contract's 417
         return _error(417, "Invalid request.")
     try:
         fields = {name: form.get(name) for name in _ASK_FIELDS if isinstance(form.get(name), str) and form.get(name)}
-        upload = form.get("image")
-        image = await _read_file(upload, image_limit) if upload is not None and hasattr(upload, "read") else None
+        uploads = [item for item in form.getlist("image") if hasattr(item, "read")]
+        images = tuple([await _read_file(upload, image_limit) for upload in uploads])
         body = json.dumps(fields, ensure_ascii=False).encode("utf-8")
-        return await _run(service.ask(owner, body, selections=service.selections(request), image=image))
+        return await _run(service.ask(owner, body, selections=service.selections(request), images=images))
     except MobileRefusal as refusal:
         return _error(refusal.status_code, refusal.message)
     finally:

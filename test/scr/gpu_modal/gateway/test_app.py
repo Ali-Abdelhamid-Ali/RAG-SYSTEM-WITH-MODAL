@@ -345,8 +345,10 @@ def test_chat_image_validation_rejects_multiple_or_invalid_image_parts() -> None
     })()
     image = {"type": "image_url", "image_url": {"url": _tiny_png_data_uri()}}
 
+    # Up to MAX_CHAT_IMAGES (4) pass (2026-11-03); a fifth is refused.
+    _validate_chat_image_payload(request, {"messages": [{"content": [image] * 4}]})
     with pytest.raises(HTTPException) as multiple:
-        _validate_chat_image_payload(request, {"messages": [{"content": [image, image]}]})
+        _validate_chat_image_payload(request, {"messages": [{"content": [image] * 5}]})
     assert multiple.value.status_code == 400
     with pytest.raises(HTTPException) as unknown:
         _validate_chat_image_payload(request, {"messages": [{"content": [{"type": "input_image"}]}]})

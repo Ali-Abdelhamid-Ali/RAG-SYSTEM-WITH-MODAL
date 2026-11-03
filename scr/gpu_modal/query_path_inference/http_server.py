@@ -61,6 +61,9 @@ _COMPATIBLE_CHAT_MODELS = frozenset({LOCAL_CHAT_MODEL, "medmo-8b-fp8"})
 
 MAX_MODEL_REQUEST_BYTES = 256 * 1024
 MAX_CHAT_REQUEST_BYTES = 14 * 1024 * 1024
+# Images one question may carry (2026-11-03); mirrors the gateway's
+# ``MAX_CHAT_IMAGES`` and the application's ``MAX_QUESTION_IMAGES``.
+MAX_CHAT_IMAGES = 4
 # A text-only chat body may carry this many serialized bytes per token of the
 # serving window.  12 reproduces the former 98,304-byte limit at 8192 tokens;
 # the limit now follows ``sglang_context_length`` instead of pinning it.
@@ -959,8 +962,8 @@ async def _validate_chat_payload(body: dict[str, Any], *, max_new_tokens: int) -
                 await asyncio.to_thread(_validate_image_url, part)
             else:
                 raise HTTPException(status_code=400, detail="unsupported chat content part")
-    if images > 1:
-        raise HTTPException(status_code=400, detail="only one verified image is supported")
+    if images > MAX_CHAT_IMAGES:
+        raise HTTPException(status_code=400, detail=f"at most {MAX_CHAT_IMAGES} verified images are supported")
     stream = body.get("stream", False)
     if not isinstance(stream, bool):
         raise HTTPException(status_code=400, detail="stream must be a boolean")
@@ -998,7 +1001,7 @@ def _validate_structured_response_format(value: object, *, image_count: int) -> 
     }
     if not isinstance(name, str) or name not in expected or envelope.get("strict") is not True or envelope.get("schema") not in expected[name]:
         raise HTTPException(status_code=400, detail="structured response format is invalid")
-    if name in {"raven_library_answer_v2", "raven_library_image_educational_v3"} and image_count != 1:
+    if name in {"raven_library_answer_v2", "raven_library_image_educational_v3"} and not 1 <= image_count <= MAX_CHAT_IMAGES:
         raise HTTPException(status_code=400, detail="visual structured response format requires one verified image")
     if name == "raven_question_plan_v1" and image_count != 0:
         raise HTTPException(status_code=400, detail="question plan response format takes no image")

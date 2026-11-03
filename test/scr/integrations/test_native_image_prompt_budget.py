@@ -53,8 +53,12 @@ def test_visual_guard_reserves_output_and_rejects_multiple_images():
     limit=text+MEDMO_QWEN_VISUAL_CONTEXT_RESERVE+511
     with pytest.raises(LibraryRetrievalUnavailable):
         _validate_native_image_prompt_budget(messages,serving_context_tokens=limit,answer_tokens=512,token_counter=exact)
+    # Two images reserve two visual budgets (2026-11-03); five are refused.
+    _validate_native_image_prompt_budget(messages*2,serving_context_tokens=limit*4,answer_tokens=512,token_counter=exact)
     with pytest.raises(LibraryRetrievalUnavailable):
-        _validate_native_image_prompt_budget(messages*2,serving_context_tokens=8192,answer_tokens=512)
+        _validate_native_image_prompt_budget(messages*2,serving_context_tokens=limit,answer_tokens=512,token_counter=exact)
+    with pytest.raises(LibraryRetrievalUnavailable):
+        _validate_native_image_prompt_budget(messages*5,serving_context_tokens=65536,answer_tokens=512)
 
 
 def test_visual_guard_uses_the_same_exact_chat_template_counter_when_supplied():

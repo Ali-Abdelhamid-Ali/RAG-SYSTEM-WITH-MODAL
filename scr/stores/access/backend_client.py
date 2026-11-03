@@ -29,6 +29,16 @@ class StudentAccessContext:
 class ChatMessage:
     role: str
     content: str
-    # Only a server-verified native attachment may reach the active MedMo
-    # transport.  History/summary records remain text-only.
+    # Only server-verified native attachments may reach the active MedMo
+    # transport.  History/summary records remain text-only.  ``images`` is the
+    # question's images in send order (2026-11-03: up to MAX_QUESTION_IMAGES);
+    # ``image`` stays as the first of them, so a one-image caller is unchanged.
     image: VerifiedNativeImageAttachment | None = None
+    images: tuple[VerifiedNativeImageAttachment, ...] = ()
+
+    def __post_init__(self) -> None:
+        images = tuple(self.images) or ((self.image,) if self.image is not None else ())
+        if self.image is not None and images[0] is not self.image:
+            raise ValueError("ChatMessage image must be the first of its images")
+        object.__setattr__(self, "images", images)
+        object.__setattr__(self, "image", images[0] if images else None)

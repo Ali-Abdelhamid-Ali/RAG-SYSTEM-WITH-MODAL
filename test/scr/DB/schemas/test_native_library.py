@@ -96,8 +96,19 @@ def test_native_library_selection_snapshots_only_verified_image_metadata() -> No
     assert "server_handle" in selection.canonical_json
     assert "content" not in selection.canonical_json
     assert NativeLibrarySelection.from_canonical_json(selection.canonical_json) == selection
-    with pytest.raises(ValueError, match="at most 1"):
+    with pytest.raises(ValueError, match="must not repeat"):
         NativeLibrarySelection.from_values(course_ref="course/" + "a" * 64, images=[image, image])
+    # Up to MAX_QUESTION_IMAGES (4), in send order (2026-11-03); a fifth is refused.
+    from dataclasses import replace
+    several = [replace(image, attachment_id=f"img-{index}") for index in (3, 1, 2)]
+    kept = NativeLibrarySelection.from_values(course_ref="course/" + "a" * 64, images=several)
+    assert [item.attachment_id for item in kept.images] == ["img-3", "img-1", "img-2"]
+    assert NativeLibrarySelection.from_canonical_json(kept.canonical_json) == kept
+    with pytest.raises(ValueError, match="at most 4"):
+        NativeLibrarySelection.from_values(
+            course_ref="course/" + "a" * 64,
+            images=[replace(image, attachment_id=f"img-{index}") for index in range(5)],
+        )
 
 
 def test_native_answer_decision_is_canonical_and_bounded() -> None:

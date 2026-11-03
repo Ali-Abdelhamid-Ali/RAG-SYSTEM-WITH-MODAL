@@ -274,3 +274,62 @@ def test_a_question_with_an_image_is_answered_from_that_image_and_the_image_is_t
                                         body=bad.read(), content_type=bad.headers["content-type"]),
                      417, "ValidationError")
     assert _MemoryImages.values == {}
+
+
+def test_a_question_with_two_images_sends_both_in_order_and_deletes_both(
+    db, start_api, api_flow_world, tmp_path, monkeypatch,
+) -> None:
+    import base64
+    import io
+    from hashlib import sha256
+
+    import httpx
+    from PIL import Image
+
+    import scr.integrations.frappe_rest.composition as rest_composition
+    from scr.shared.image_input import prepare_question_image
+
+    _MemoryImages.values = {}
+    monkeypatch.setattr(rest_composition, "RedisMobileImageStore", _MemoryImages)
+    ctx = _mobile(start_api, api_flow_world, tmp_path)
+
+    def png(colour) -> bytes:
+        buffer = io.BytesIO()
+        Image.new("RGB", (64, 48), colour).save(buffer, format="PNG")
+        return buffer.getvalue()
+
+    first, second = png((200, 20, 20)), png((20, 20, 200))
+    seen: list[list[bytes]] = []
+    original = ctx.gateway._answer_text
+
+    def answer(payload):
+        parts = [part for message in payload.get("messages", []) if isinstance(message.get("content"), list)
+                 for part in message["content"] if part.get("type") == "image_url"]
+        if parts:
+            seen.append([base64.b64decode(part["image_url"]["url"].split(",", 1)[1]) for part in parts])
+            return "The first view is red and the second is blue."
+        return original(payload)
+
+    monkeypatch.setattr(ctx.gateway, "_answer_text", answer)
+    request_id = str(uuid4())
+    request = httpx.Request("POST", "http://multipart.invalid/", data={
+        "course": LMS_COURSE, "question": "Compare these two views.", "request_id": request_id,
+    }, files=[("image", ("pa.png", first, "image/png")), ("image", ("lateral.png", second, "image/png"))])
+    j.mobile_data(j.mobile_call(ctx, "POST", "/v1/assistant/ask", token=ctx.ids["mobile_token"], body=request.read(),
+                                content_type=request.headers["content-type"]))
+    assert len(_MemoryImages.values) == 2
+    ctx.api.settle()
+
+    assert [[sha256(item).digest() for item in call] for call in seen] == [
+        [sha256(prepare_question_image(first)).digest(), sha256(prepare_question_image(second)).digest()]
+    ], "the model saw both prepared images, in the order they were sent"
+    assert "second is blue" in (_turn(ctx, request_id)["answer"] or "")
+    assert _MemoryImages.values == {}, "both images are deleted once the answer is stored"
+
+    five = httpx.Request("POST", "http://multipart.invalid/", data={
+        "course": LMS_COURSE, "question": "And these?", "request_id": str(uuid4()),
+    }, files=[("image", (f"{index}.png", first, "image/png")) for index in range(5)])
+    response = j.mobile_call(ctx, "POST", "/v1/assistant/ask", token=ctx.ids["mobile_token"], body=five.read(),
+                             content_type=five.headers["content-type"])
+    j.frappe_refused(ctx, response, 417, "ValidationError")
+    assert _MemoryImages.values == {}
