@@ -1900,6 +1900,7 @@ def _run_m53_library_answer(
     structured: bool = False,
     source_text: str = "Retina fact.",
     generate_error: Exception | None = None,
+    earlier_answer: str | None = None,
 ):
     """Drive one native answer for M5.3 without a database.
 
@@ -2007,8 +2008,17 @@ def _run_m53_library_answer(
                 ),
             )
 
+    import dataclasses
+
+    earlier = () if earlier_answer is None else (
+        dataclasses.replace(source, message_id="m53-earlier-question", content="Describe this image.",
+                            message_created_at=now.replace(year=2025, month=1)),
+        dataclasses.replace(source, message_id="m53-earlier-answer", content=earlier_answer, role="assistant",
+                            message_created_at=now.replace(year=2025, month=2)),
+    )
+
     class History:
-        def history_through_source(self, **_kwargs): return (source,)
+        def history_through_source(self, **_kwargs): return (*earlier, source)
 
     class Lease:
         async def assert_held(self): return None
@@ -3797,9 +3807,32 @@ def test_native_library_retrieval_cycle_is_configurable_and_zero_seeds_turn_the_
     assert assembler._policy.per_version_limit == 12
     evidence = jobs.native_library_runtime_policy_evidence()
     assert evidence["retrieval_cycle"] == {
-        "candidates": 12, "keep": 4, "neighbor_seeds": 0, "neighbors_per_seed": 2,
+        "candidates": 12, "keep": 4, "neighbor_seeds": 0, "neighbors_per_seed": 2, "min_relevance": 0.1,
     }
     assert evidence["neighbors"] == {"enabled": False}
+    # The relevance floor (2026-11-03) reaches the retrieval policy as the setting's version.
+    assert assembler._policy.min_reranker_relevance == 0.1
+    assert assembler._policy.reranker_calibration_version == "setting-min-relevance-v1"
+
+
+def test_native_library_relevance_floor_is_a_setting_and_zero_turns_it_off(monkeypatch) -> None:
+    import scr.integrations.raven_job_service as jobs
+
+    created: dict[str, object] = {}
+    _patch_composition(monkeypatch, created=created, hybrid=False)
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_LIBRARY_MIN_RERANK_RELEVANCE", "0.25")
+    assembler, _search, _reranker = jobs.compose_native_library_context(
+        session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
+    )
+    assert assembler._policy.min_reranker_relevance == 0.25
+
+    monkeypatch.setenv("RAVEN_LIBRARY_MIN_RERANK_RELEVANCE", "0")
+    assembler, _search, _reranker = jobs.compose_native_library_context(
+        session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
+    )
+    assert assembler._policy.min_reranker_relevance is None
+    assert assembler._policy.reranker_calibration_version is None
 
 
 def test_native_library_rerank_window_cannot_exceed_the_local_query_window(monkeypatch) -> None:
@@ -3835,9 +3868,12 @@ def test_native_runtime_policy_evidence_records_the_resolved_retrieval_cycle(mon
                  "RAVEN_LIBRARY_NEIGHBORS_ENABLED", "RAVEN_LIBRARY_NEIGHBOR_TIMEOUT_SECONDS"):
         monkeypatch.delenv(name, raising=False)
 
+    monkeypatch.delenv("RAVEN_LIBRARY_MIN_RERANK_RELEVANCE", raising=False)
     policy = jobs.native_library_runtime_policy_evidence()
 
-    assert policy["retrieval_cycle"] == {"candidates": 20, "keep": 5, "neighbor_seeds": 5, "neighbors_per_seed": 2}
+    assert policy["retrieval_cycle"] == {
+        "candidates": 20, "keep": 5, "neighbor_seeds": 5, "neighbors_per_seed": 2, "min_relevance": 0.1,
+    }
     assert policy["neighbors"] == {"enabled": True, "timeout_seconds": 15.0, "context": "merged-into-source-v1"}
     assert _normalize_runtime_policy(policy)["retrieval_cycle"] == policy["retrieval_cycle"]
     monkeypatch.setenv("RAVEN_LIBRARY_RERANK_CANDIDATES", "12")
@@ -5450,20 +5486,44 @@ def test_an_image_answers_in_free_text_with_no_schema_and_the_image_declaration(
     run = _run_m53_library_answer(monkeypatch, raw=text, mode=mode)
 
     [generation] = run.generated
-    version = "raven-native-image-interpretation-v4" if mode == "image" else "raven-native-image-interpretation-mixed-v4"
+    version = "raven-native-image-interpretation-v5" if mode == "image" else "raven-native-image-interpretation-mixed-v5"
     assert generation["invocation"].prompt_version == version
     assert generation.get("response_format") is None, "MedMO is never asked for JSON"
     assert generation["messages"][-1].image is not None
     from scr.shared.prompts import image as image_prompts
-    sent = "\n".join(message.content for message in generation["messages"] if message.role == "system")
-    expected = image_prompts.EDUCATIONAL_FREE if mode == "image" else image_prompts.SOURCE_FREE
-    assert expected in sent, "the v4 free-text image instruction reaches the model"
+    from scr.shared.answer_style import STYLE_INSTRUCTION
+    systems = [message.content for message in generation["messages"] if message.role == "system"]
+    sent = "\n".join(systems)
+    # v5: one short English system, not the library contract plus the style rules.
+    expected = image_prompts.EDUCATIONAL_FREE if mode == "image" else image_prompts.SOURCE_FREE_SYSTEM
+    assert systems == [expected], "only the v5 image system reaches the model"
+    assert STYLE_INSTRUCTION not in sent
     assert "Return exactly one JSON object" not in sent, "the v3 JSON contract is never sent"
     [(_method, payload)] = run.persisted
     assert payload["content"].startswith(IMAGE_EDUCATIONAL_DECLARATIONS["en"] + "\n\n" + text)
     decision = payload["answer_decision"]
     assert decision.prompt_version == version and decision.response_kind is None
     assert decision.valid_citation_count == 0
+
+
+@pytest.mark.parametrize("mode", ("image", "sourced_image"))
+def test_an_image_question_never_carries_an_earlier_answer(monkeypatch, mode):
+    """v5 (2026-11-03): an earlier "normal" answer about another image was copied word for word."""
+    earlier = "The chest X-ray shows a normal heart size and clear lungs."
+    run = _run_m53_library_answer(monkeypatch, raw="Visible opacity.", mode=mode, earlier_answer=earlier)
+
+    [generation] = run.generated
+    assert all(earlier not in message.content for message in generation["messages"])
+    assert run.context_calls[0]["prior_messages"] == ()
+    # The image comes in the one user message, the last one.
+    assert [message.role for message in generation["messages"]] == ["system", "user"]
+
+
+def test_a_text_question_still_carries_its_history(monkeypatch):
+    earlier = "The retina converts light into signals."
+    run = _run_m53_library_answer(monkeypatch, raw="Retina [S1].", mode="sourced", earlier_answer=earlier)
+
+    assert any(content == earlier for _role, content in run.context_calls[0]["prior_messages"])
 
 
 def test_an_image_with_material_keeps_the_labels_it_shows_and_adds_the_sources_block(monkeypatch):

@@ -262,8 +262,10 @@ def test_a_question_with_an_image_is_answered_from_that_image_and_the_image_is_t
     assert [sha256(item).digest() for item in seen] == [sha256(prepare_question_image(png)).digest()], (
         "the model saw exactly the prepared JPEG of that image")
     turn = _turn(ctx, request_id)
-    # The answer reads the image and cites no book page, so its status is ``no_sources`` with the answer text.
-    assert turn["status"] == "no_sources" and "blue square" in (turn["answer"] or ""), turn
+    # No excerpt passes the relevance floor (2026-11-03), so the image alone is
+    # answered on the image-only path: ``answered``, with no citation.
+    assert turn["status"] == "answered" and "blue square" in (turn["answer"] or ""), turn
+    assert turn["citations"] == [], turn
     assert _MemoryImages.values == {}, "the image is deleted once the answer is stored"
 
     # Not an image: refused before any job, nothing stored.

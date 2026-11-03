@@ -4,7 +4,7 @@
  "additional.structured=True,has_image=True,legacy=False": "One or more verified medical images are attached to the student's question, in the order the student sent them. First describe what is visible in each image and what it may mean for medical education, with your uncertainty; with several images, say which image you mean and compare them when that helps. Never invent findings that are not visible and never claim certainty. Do not put [S#] labels on what you say about the images. Then, only where the excerpts above actually support it, add what the course material says, with the [S#] label after each sentence taken from an excerpt. If the excerpts do not help with this image, say so in one short sentence and use no label. Answer in the language of the student's question, keep medical terms in English, and keep the whole answer under 300 words. Plain text only, no JSON.",
  "cite_reminder": "end each sentence taken from a source with its label, e.g. [S1]",
  "contract.image": {
-  "contract_sha256": "8173bc09c942136eb119006a43e83f4ce1539ce042dfc7b559c77372317f1bd8"
+  "contract_sha256": "d292476bcc7a20973fb2b739c71adc0472b4f913df48bd8709ec3bbd028e865f"
  },
  "contract.source": {
   "prompt_contract_sha256": "4f971a8af2efda30e098ec43df089e121c20e0c3d88c4172e948add322eae7e6",

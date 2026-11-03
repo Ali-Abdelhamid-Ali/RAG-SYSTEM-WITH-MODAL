@@ -361,7 +361,7 @@ def test_an_image_is_read_inside_the_chosen_course_and_never_dropped_without_one
             "SELECT answer_decision_json FROM rag_chat_jobs WHERE id = :id"
         ), {"id": scoped["job_id"]}).scalar_one()
     decision = json.loads(raw_decision)
-    assert decision["prompt_version"] == "raven-native-image-interpretation-mixed-v4"
+    assert decision["prompt_version"] == "raven-native-image-interpretation-mixed-v5"
     assert "response_kind" not in decision
     assert decision["outcome"] == "outside_sources" and decision["source_count"] > 0
     assert decision["valid_citation_count"] == decision["unknown_citation_count"] == 0

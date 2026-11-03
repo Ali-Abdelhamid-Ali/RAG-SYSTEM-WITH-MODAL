@@ -344,9 +344,13 @@ def _normalize_runtime_policy(value: object, *, require_image_prompt: bool = Fal
     # the runtime would refuse.
     cycle = value.get("retrieval_cycle")
     cycle_fields = ("candidates", "keep", "neighbor_seeds", "neighbors_per_seed")
+    # ``min_relevance`` (the relevance floor, 2026-11-03) is a number or null;
+    # a receipt frozen before it has no floor.
+    if isinstance(cycle, dict) and set(cycle) == set(cycle_fields):
+        cycle = {**cycle, "min_relevance": None}
     if (
         not isinstance(cycle, dict)
-        or set(cycle) != set(cycle_fields)
+        or set(cycle) != {*cycle_fields, "min_relevance"}
         or any(not isinstance(cycle[field], int) or isinstance(cycle[field], bool) for field in cycle_fields)
     ):
         raise EvaluationContractError("paid evaluation runtime policy is invalid")
@@ -354,10 +358,11 @@ def _normalize_runtime_policy(value: object, *, require_image_prompt: bool = Fal
         RetrievalPostProcessingPolicy(
             rerank_candidates=cycle["candidates"], rerank_keep=cycle["keep"],
             neighbor_seeds=cycle["neighbor_seeds"], neighbors_per_seed=cycle["neighbors_per_seed"],
+            min_relevance=cycle["min_relevance"],
         )
     except LibraryConflict as error:
         raise EvaluationContractError("paid evaluation runtime policy is invalid") from error
-    retrieval_cycle = {field: cycle[field] for field in cycle_fields}
+    retrieval_cycle = {field: cycle[field] for field in (*cycle_fields, "min_relevance")}
     # Neighbour chunks are merged into each kept source (never separate
     # sources); a receipt from the retired evaluation-gated mode refuses.
     neighbors = _normalize_feature(value.get("neighbors"), enabled_fields={"timeout_seconds", "context"})

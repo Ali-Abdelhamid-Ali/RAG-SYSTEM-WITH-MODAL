@@ -228,6 +228,10 @@ def apply_runtime_environment(monkeypatch, runtime: Runtime, *, tmp_path: Path, 
             "RAVEN_LIBRARY_IDENTITY_CACHE_SECONDS": "0",
             "RAVEN_LIBRARY_QDRANT_URL": QDRANT_URL,
             "RAVEN_LIBRARY_RERANK_ENABLED": "true",
+            # The fake reranker scores word overlap (8 * overlap - 4), not BGE;
+            # its relevance floor sits at overlap ~0.13: a follow-up with an
+            # anchor still passes, a question sharing no word does not.
+            "RAVEN_LIBRARY_MIN_RERANK_RELEVANCE": "0.05",
             "RAVEN_LIBRARY_JOB_POLL_SECONDS": "0.05",
             "RAVEN_LIBRARY_JOB_LEASE_SECONDS": "120",
             "RAVEN_LIBRARY_EMBEDDING_TIMEOUT_SECONDS": "30",

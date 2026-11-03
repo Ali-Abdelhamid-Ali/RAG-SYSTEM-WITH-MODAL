@@ -899,8 +899,9 @@ def test_native_verified_image_reaches_gateway_but_never_model_run_prompt_snapsh
     }
     content = payload["messages"][1]["content"]
     assert isinstance(content, list)
-    assert content[0] == {"type": "text", "text": "صف الرسم"}
-    assert content[1]["image_url"]["url"] == "data:image/png;base64,AQIDBA=="
+    # The image comes first, then the text (MedMO's own example order).
+    assert content[0]["image_url"]["url"] == "data:image/png;base64,AQIDBA=="
+    assert content[1] == {"type": "text", "text": "صف الرسم"}
     invocation = ModelInvocation(
         run_id=uuid4(), chat_id=uuid4(), kind="answer", configured_model="medmo-test",
         owner=StudentAccessContext(user_id="student-a", role="student", course_offering_ids=()),

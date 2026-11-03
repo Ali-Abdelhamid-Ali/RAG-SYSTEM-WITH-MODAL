@@ -132,6 +132,7 @@ from scr.stores.library.retrieval_context import (
     AuthorizedLibraryRetrievalService,
     BoundedRetrievalPostProcessor,
     LibraryRetrievalUnavailable,
+    MIN_RERANK_RELEVANCE_VERSION,
     NEIGHBOR_CONTEXT_POLICY,
     NativeLibraryContextAssembler,
     RERANK_QUERY_CONSTRUCTION,
@@ -281,7 +282,9 @@ def native_image_prompt_contract_evidence() -> dict[str, str]:
         {
             # v4 (2026-11-03): free-text image answers, no response format.
             "source_prompt_instruction": image_prompts.SOURCE_FREE,
+            "source_system": image_prompts.SOURCE_FREE_SYSTEM,
             "educational_instruction": image_prompts.EDUCATIONAL_FREE,
+            "image_first": True,
             "educational_prompt_version": NATIVE_IMAGE_FREE_EDUCATIONAL_PROMPT_VERSION,
             "mixed_prompt_version": NATIVE_IMAGE_FREE_MIXED_PROMPT_VERSION,
             "response_format": None,
@@ -1323,16 +1326,26 @@ class NativeRavenJobGenerationHandler:
                 if ((available or image_reference is None) and self._preview_dispatcher is not None
                         and await self._preview_dispatcher._defer_for_cold_model(job)):
                     return
-                prior_messages = (native_memory_result.prior_messages if native_memory_result is not None
-                    else tuple((item.role, item.content) for item in history))
+                # v5 (2026-11-03): an image question is read on its own unless
+                # ``RAVEN_IMAGE_QUESTION_HISTORY_ENABLED``; an earlier answer
+                # about another image was otherwise copied word for word.
+                image_memory = native_memory_result if (
+                    image_reference is None or self._prompt_settings.image_history
+                ) else None
+                prior_messages = (
+                    () if image_reference is not None and image_memory is None
+                    else native_memory_result.prior_messages if native_memory_result is not None
+                    else tuple((item.role, item.content) for item in history)
+                )
                 additional_instruction = _native_library_additional_instruction(
                     has_image=image_reference is not None
                 )
-                if not self._prompt_settings.plans_questions or image_reference is not None:
-                    # v9 (and every image question) keeps the presentation
-                    # rules appended; the v10 system prompt already holds them.
+                if not self._prompt_settings.plans_questions and image_reference is None:
+                    # v9 keeps the presentation rules appended; the v10 system
+                    # prompt already holds them, and an image question's
+                    # system is replaced below (v5).
                     additional_instruction = (additional_instruction or "") + "\n" + STYLE_INSTRUCTION
-                if native_memory_result is not None:
+                if image_memory is not None:
                     additional_instruction = (additional_instruction or "") + "\n\n" + native_memory_result.additional_system_instruction
                 try:
                     remaining = await self._native_library_remaining_or_fail(job)
@@ -1426,10 +1439,10 @@ class NativeRavenJobGenerationHandler:
                     model_messages = [
                         ChatMessage(role="system", content=visual_only_instruction),
                     ]
-                    if native_memory_result is not None:
-                        model_messages.append(ChatMessage(role="system", content=native_memory_result.additional_system_instruction))
+                    if image_memory is not None:
+                        model_messages.append(ChatMessage(role="system", content=image_memory.additional_system_instruction))
                         model_messages.extend(ChatMessage(role=role, content=content)
-                            for role, content in native_memory_result.prior_messages)
+                            for role, content in image_memory.prior_messages)
                     prompt_version = NATIVE_IMAGE_FREE_EDUCATIONAL_PROMPT_VERSION
                 elif library_context.no_context_answer is not None:
                     # No excerpt matched (M5.3, decision ق-ت): one answer call
@@ -1462,6 +1475,12 @@ class NativeRavenJobGenerationHandler:
                         first = model_messages[0]
                         if first.role != "system":
                             raise LibraryRetrievalUnavailable("library prompt policy boundary is invalid")
+                        # v5: one short English system for the image and its
+                        # excerpts, not the library contract plus style rules.
+                        system = image_prompts.SOURCE_FREE_SYSTEM
+                        if image_memory is not None:
+                            system += "\n\n" + image_memory.additional_system_instruction
+                        model_messages[0] = ChatMessage(role="system", content=system)
                         final_user = model_messages[-1]
                         model_messages[-1] = ChatMessage(
                             role="user", content=final_user.content, images=selected_images
@@ -4941,6 +4960,23 @@ def _library_post_processing_policy() -> RetrievalPostProcessingPolicy:
     return RetrievalPostProcessingPolicy.from_environment()
 
 
+def _reranker_floor(
+    calibration: Any, post_processing: RetrievalPostProcessingPolicy, *, reranked: bool
+) -> dict[str, Any]:
+    """The relevance floor a retrieval policy applies: a pinned calibration wins over the setting.
+
+    Without a reranker there is no relevance to compare, so no floor.
+    """
+
+    if calibration is not None:
+        return {"min_reranker_relevance": calibration.min_relevance,
+                "reranker_calibration_version": calibration.version}
+    if reranked and post_processing.min_relevance is not None:
+        return {"min_reranker_relevance": post_processing.min_relevance,
+                "reranker_calibration_version": MIN_RERANK_RELEVANCE_VERSION}
+    return {}
+
+
 def _library_neighbor_merge_enabled(policy: RetrievalPostProcessingPolicy) -> bool:
     return policy.neighbor_seeds > 0 and policy.neighbors_per_seed > 0
 
@@ -5318,8 +5354,7 @@ def compose_native_library_context(
         diversity_enabled=diversity_enabled,
         search_deadline_seconds=vector_deadline_seconds,
         lease_seconds=lease_seconds,
-        min_reranker_relevance=reranker_calibration.min_relevance if reranker_calibration else None,
-        reranker_calibration_version=reranker_calibration.version if reranker_calibration else None,
+        **_reranker_floor(reranker_calibration, post_processing, reranked=bool(rerank_timeout)),
         **(
             {"min_score": dense_calibration.min_score, "calibration_version": dense_calibration.calibration_version}
             if dense_calibration is not None

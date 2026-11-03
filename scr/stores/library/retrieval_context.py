@@ -124,6 +124,17 @@ MAX_CONFIGURED_RERANK_CANDIDATES = 20
 RERANK_CANDIDATES_ENV = "RAVEN_LIBRARY_RERANK_CANDIDATES"
 RERANK_KEEP_ENV = "RAVEN_LIBRARY_RERANK_KEEP"
 NEIGHBOR_SEEDS_ENV = "RAVEN_LIBRARY_NEIGHBOR_SEEDS"
+#: The relevance floor (owner, 2026-11-03): a reranked hit whose sigmoid
+#: relevance is below it never reaches the prompt, so a question no excerpt
+#: answers (an image, a greeting, a topic outside the library) goes to the
+#: no-source path instead of carrying the five least-bad pages.  Measured on
+#: the 2026-11-02/03 traces: matching excerpts 0.13-0.997, unrelated
+#: 0.001-0.063.  ``0`` turns the floor off.
+MIN_RERANK_RELEVANCE_ENV = "RAVEN_LIBRARY_MIN_RERANK_RELEVANCE"
+DEFAULT_MIN_RERANK_RELEVANCE = 0.1
+#: The ``reranker_calibration_version`` a policy carries when the floor comes
+#: from the setting above, not from a hash-pinned calibration artifact.
+MIN_RERANK_RELEVANCE_VERSION = "setting-min-relevance-v1"
 #: A suffix of one chunk shorter than this that equals the next chunk's prefix
 #: is treated as coincidence, not as the chunker's overlap.
 _MIN_MERGE_OVERLAP_CHARS = 16
@@ -298,8 +309,17 @@ class RetrievalPostProcessingPolicy:
     rerank_keep: int = DEFAULT_RERANK_KEEP
     neighbor_seeds: int = DEFAULT_NEIGHBOR_SEEDS
     neighbors_per_seed: int = NEIGHBORS_PER_SEED
+    #: ``None`` keeps every reranked hit up to ``rerank_keep``.
+    min_relevance: float | None = DEFAULT_MIN_RERANK_RELEVANCE
 
     def __post_init__(self) -> None:
+        if self.min_relevance is not None and (
+            isinstance(self.min_relevance, bool)
+            or not isinstance(self.min_relevance, (int, float))
+            or not isfinite(float(self.min_relevance))
+            or not 0 < float(self.min_relevance) <= 1
+        ):
+            raise LibraryConflict("library rerank relevance floor is invalid")
         for value in (self.rerank_candidates, self.rerank_keep, self.neighbor_seeds, self.neighbors_per_seed):
             if not isinstance(value, int) or isinstance(value, bool):
                 raise LibraryConflict("library retrieval post-processing policy is invalid")
@@ -341,9 +361,12 @@ class RetrievalPostProcessingPolicy:
         candidates = _read(RERANK_CANDIDATES_ENV, DEFAULT_RERANK_CANDIDATES, 1, MAX_CONFIGURED_RERANK_CANDIDATES)
         keep = _read(RERANK_KEEP_ENV, min(DEFAULT_RERANK_KEEP, candidates), 1, candidates)
         seeds = _read(NEIGHBOR_SEEDS_ENV, keep, 0, keep)
-        return cls(rerank_candidates=candidates, rerank_keep=keep, neighbor_seeds=seeds)
+        return cls(
+            rerank_candidates=candidates, rerank_keep=keep, neighbor_seeds=seeds,
+            min_relevance=_read_relevance_floor(values.get(MIN_RERANK_RELEVANCE_ENV)),
+        )
 
-    def evidence(self) -> dict[str, int]:
+    def evidence(self) -> dict[str, int | float | None]:
         """The resolved numbers, for the runtime policy receipt."""
 
         return {
@@ -351,7 +374,19 @@ class RetrievalPostProcessingPolicy:
             "keep": self.rerank_keep,
             "neighbor_seeds": self.neighbor_seeds,
             "neighbors_per_seed": self.neighbors_per_seed,
+            "min_relevance": self.min_relevance,
         }
+
+
+def _read_relevance_floor(raw: str | None) -> float | None:
+    """``RAVEN_LIBRARY_MIN_RERANK_RELEVANCE``: a plain decimal 0..1; ``0`` is off, unset the default."""
+
+    if raw is None or not raw.strip():
+        return DEFAULT_MIN_RERANK_RELEVANCE
+    text = raw.strip()
+    if re.fullmatch(r"(0|1)(\.[0-9]+)?|\.[0-9]+", text) is None or float(text) > 1:
+        raise ValueError(f"{MIN_RERANK_RELEVANCE_ENV} must be a decimal from 0 to 1")
+    return float(text) or None
 
 
 @dataclass(frozen=True, slots=True)

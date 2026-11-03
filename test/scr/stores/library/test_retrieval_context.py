@@ -2438,6 +2438,20 @@ def test_post_processing_policy_reads_the_environment_strictly() -> None:
         assert value.strip() in {"0", "1", "4", "5", "6", "20"} or value.strip() not in str(failure.value)
 
 
+def test_the_relevance_floor_is_a_decimal_setting_and_zero_turns_it_off() -> None:
+    """2026-11-03 (owner): unrelated excerpts scored 0.04-0.06, matching ones 0.13-0.997."""
+    read = RetrievalPostProcessingPolicy.from_environment
+    assert read({}).min_relevance == 0.1
+    assert read({"RAVEN_LIBRARY_MIN_RERANK_RELEVANCE": " 0.25 "}).min_relevance == 0.25
+    assert read({"RAVEN_LIBRARY_MIN_RERANK_RELEVANCE": "1"}).min_relevance == 1.0
+    assert read({"RAVEN_LIBRARY_MIN_RERANK_RELEVANCE": "0"}).min_relevance is None
+    assert read({"RAVEN_LIBRARY_MIN_RERANK_RELEVANCE": "0.0"}).min_relevance is None
+    assert read({}).evidence()["min_relevance"] == 0.1
+    for raw in ("1.5", "-0.1", "+0.1", "1e-1", "nan", "low", "٠٫١"):
+        with pytest.raises(ValueError, match="RAVEN_LIBRARY_MIN_RERANK_RELEVANCE must be a decimal from 0 to 1"):
+            read({"RAVEN_LIBRARY_MIN_RERANK_RELEVANCE": raw})
+
+
 @pytest.mark.parametrize(
     "fields",
     [
@@ -2445,6 +2459,7 @@ def test_post_processing_policy_reads_the_environment_strictly() -> None:
         {"rerank_keep": 0}, {"rerank_candidates": 2, "rerank_keep": 3},
         {"neighbor_seeds": 6}, {"neighbor_seeds": -1}, {"neighbors_per_seed": 3},
         {"rerank_keep": 2.0},
+        {"min_relevance": 0}, {"min_relevance": 1.5}, {"min_relevance": True}, {"min_relevance": float("nan")},
     ],
 )
 def test_post_processing_policy_bounds_refuse(fields) -> None:

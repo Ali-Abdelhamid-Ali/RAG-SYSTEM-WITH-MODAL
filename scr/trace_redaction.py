@@ -174,6 +174,7 @@ _PROMPT_VERSIONS = frozenset({
     "raven-native-chat-v10", "raven-native-question-plan-v1",
     "raven-native-image-interpretation-v3", "raven-native-image-interpretation-mixed-v3",
     "raven-native-image-interpretation-v4", "raven-native-image-interpretation-mixed-v4",
+    "raven-native-image-interpretation-v5", "raven-native-image-interpretation-mixed-v5",
     # The rewrite and title versions stay for older rows (both retired 2026-11-02).
     "raven-native-image-observation-v1", "raven-native-image-educational-v1", "raven-native-image-educational-v2", "raven-native-image-educational-mixed-v1", "raven-library-query-rewrite-v1", "raven-native-summary-v1", "raven-native-title-v1",
 })

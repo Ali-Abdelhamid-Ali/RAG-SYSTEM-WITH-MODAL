@@ -46,3 +46,12 @@ def test_an_invalid_value_refuses_to_start(environ: dict[str, str]) -> None:
 def test_a_direct_construction_is_validated_too() -> None:
     with pytest.raises(ValueError):
         PromptSystemSettings(system="v10", plan_max_tokens=True)  # type: ignore[arg-type]
+
+
+def test_an_image_question_carries_no_history_unless_switched_on() -> None:
+    """2026-11-03 (owner): an earlier "normal" answer about another image was copied."""
+    assert PromptSystemSettings().image_history is False
+    assert PromptSystemSettings.from_environment({"RAVEN_IMAGE_QUESTION_HISTORY_ENABLED": "true"}).image_history is True
+    assert PromptSystemSettings.from_environment({"RAVEN_IMAGE_QUESTION_HISTORY_ENABLED": " FALSE "}).image_history is False
+    with pytest.raises(ValueError, match="RAVEN_IMAGE_QUESTION_HISTORY_ENABLED"):
+        PromptSystemSettings.from_environment({"RAVEN_IMAGE_QUESTION_HISTORY_ENABLED": "yes"})

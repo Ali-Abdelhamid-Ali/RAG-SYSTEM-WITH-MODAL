@@ -12,6 +12,7 @@ import os
 from typing import Literal, Mapping, get_args
 
 __all__ = [
+    "IMAGE_HISTORY_ENV",
     "PLAN_MAX_TOKENS_ENV",
     "PLAN_TIMEOUT_ENV",
     "PROMPT_SYSTEM_ENV",
@@ -25,6 +26,10 @@ PROMPT_SYSTEM_ENV = "RAVEN_PROMPT_SYSTEM"
 PLAN_MAX_TOKENS_ENV = "RAVEN_PROMPT_PLAN_MAX_TOKENS"
 #: How long the v10 plan call may take before the answer goes on without it.
 PLAN_TIMEOUT_ENV = "RAVEN_PROMPT_PLAN_TIMEOUT_SECONDS"
+#: Whether a question with images carries the conversation history and memory.
+#: Off by default (owner, 2026-11-03): an earlier answer about another image
+#: ("normal heart size and clear lungs") was copied word for word.
+IMAGE_HISTORY_ENV = "RAVEN_IMAGE_QUESTION_HISTORY_ENABLED"
 
 PromptSystem = Literal["v9", "v10"]
 _PROMPT_SYSTEMS: tuple[str, ...] = get_args(PromptSystem)
@@ -39,8 +44,11 @@ class PromptSystemSettings:
     system: PromptSystem = "v9"
     plan_max_tokens: int = 400
     plan_timeout_seconds: float = 45.0
+    image_history: bool = False
 
     def __post_init__(self) -> None:
+        if not isinstance(self.image_history, bool):
+            raise ValueError(f"{IMAGE_HISTORY_ENV} must be true or false")
         if self.system not in _PROMPT_SYSTEMS:
             raise ValueError(f"{PROMPT_SYSTEM_ENV} must be one of {', '.join(_PROMPT_SYSTEMS)}")
         if (
@@ -68,7 +76,7 @@ class PromptSystemSettings:
 
     @classmethod
     def from_environment(cls, environ: Mapping[str, str] | None = None) -> "PromptSystemSettings":
-        """Parse the three settings; an unset or blank value keeps its default."""
+        """Parse the four settings; an unset or blank value keeps its default."""
         env = os.environ if environ is None else environ
         defaults = cls()
         system = env.get(PROMPT_SYSTEM_ENV, "").strip().lower() or defaults.system
@@ -82,4 +90,10 @@ class PromptSystemSettings:
             timeout = float(raw_timeout) if raw_timeout else defaults.plan_timeout_seconds
         except ValueError as error:
             raise ValueError(f"{PLAN_TIMEOUT_ENV} must be a number of seconds") from error
-        return cls(system=system, plan_max_tokens=tokens, plan_timeout_seconds=timeout)  # type: ignore[arg-type]
+        raw_history = env.get(IMAGE_HISTORY_ENV, "").strip().lower()
+        if raw_history not in {"", "true", "false"}:
+            raise ValueError(f"{IMAGE_HISTORY_ENV} must be true or false")
+        return cls(
+            system=system, plan_max_tokens=tokens, plan_timeout_seconds=timeout,  # type: ignore[arg-type]
+            image_history=raw_history == "true" if raw_history else defaults.image_history,
+        )

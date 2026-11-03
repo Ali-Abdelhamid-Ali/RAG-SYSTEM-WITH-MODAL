@@ -1727,7 +1727,10 @@ def _summary_text_and_output_tokens(result: ModelAnswer | str) -> tuple[str, int
 
 
 def _gateway_chat_message(message: ChatMessage) -> dict[str, Any]:
-    """Render text plus the question's server-verified native images (send order) for Gateway."""
+    """Render the question's server-verified native images (send order), then its text, for Gateway.
+
+    The images come first, as in MedMO's own example (image, then prompt).
+    """
 
     if not message.images:
         return {"role": message.role, "content": message.content}
@@ -1736,8 +1739,8 @@ def _gateway_chat_message(message: ChatMessage) -> dict[str, Any]:
     return {
         "role": message.role,
         "content": [
-            {"type": "text", "text": message.content},
             *({"type": "image_url", "image_url": {"url": image.data_uri}} for image in message.images),
+            {"type": "text", "text": message.content},
         ],
     }
 

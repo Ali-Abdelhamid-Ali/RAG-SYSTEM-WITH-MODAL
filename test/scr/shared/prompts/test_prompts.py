@@ -21,7 +21,7 @@ GOLDEN = json.loads(Path(__file__).with_name("golden_prompts.json").read_text(en
 PROMPTS_ROOT = Path(__file__).resolve().parents[4] / "scr" / "shared" / "prompts"
 
 SOURCE_CONTRACT_SHA256 = "4f971a8af2efda30e098ec43df089e121c20e0c3d88c4172e948add322eae7e6"
-IMAGE_CONTRACT_SHA256 = "8173bc09c942136eb119006a43e83f4ce1539ce042dfc7b559c77372317f1bd8"
+IMAGE_CONTRACT_SHA256 = "d292476bcc7a20973fb2b739c71adc0472b4f913df48bd8709ec3bbd028e865f"
 
 #: Modules whose ``__all__`` holds prompt text and version strings only.
 TEXT_MODULES = ("answer", "image", "memory", "outside", "style", "summary")

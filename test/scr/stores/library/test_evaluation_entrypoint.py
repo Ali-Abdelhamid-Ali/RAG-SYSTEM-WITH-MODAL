@@ -46,7 +46,9 @@ def _runtime_policy(*, rerank: bool = False) -> dict[str, object]:
         # M13 T18: the default retrieval cycle, with neighbours merged into
         # each kept source under their default 15-second bound.
         "neighbors": {"enabled": True, "timeout_seconds": 15, "context": NEIGHBOR_CONTEXT_POLICY},
-        "retrieval_cycle": {"candidates": 20, "keep": 3, "neighbor_seeds": 3, "neighbors_per_seed": 2},
+        "retrieval_cycle": {
+            "candidates": 20, "keep": 3, "neighbor_seeds": 3, "neighbors_per_seed": 2, "min_relevance": 0.1,
+        },
         "diversity": {"enabled": False},
         "query_rewrite": {"enabled": False},
     }
@@ -880,11 +882,13 @@ def test_the_student_job_runner_never_names_a_search_profile() -> None:
 def test_runtime_policy_binds_the_retrieval_cycle():
     policy = _runtime_policy(rerank=True)
     assert entrypoint._normalize_runtime_policy(policy)["retrieval_cycle"] == {
-        "candidates": 20, "keep": 3, "neighbor_seeds": 3, "neighbors_per_seed": 2,
+        "candidates": 20, "keep": 3, "neighbor_seeds": 3, "neighbors_per_seed": 2, "min_relevance": 0.1,
     }
     policy["retrieval_cycle"] = {"candidates": 30, "keep": 5, "neighbor_seeds": 0, "neighbors_per_seed": 2}
     policy["neighbors"] = {"enabled": False}
-    assert entrypoint._normalize_runtime_policy(policy)["retrieval_cycle"]["candidates"] == 30
+    normalized = entrypoint._normalize_runtime_policy(policy)["retrieval_cycle"]
+    # A receipt frozen before the relevance floor (2026-11-03) states no floor.
+    assert normalized["candidates"] == 30 and normalized["min_relevance"] is None
 
 
 @pytest.mark.parametrize("cycle", [
@@ -896,6 +900,8 @@ def test_runtime_policy_binds_the_retrieval_cycle():
     {"candidates": 20, "keep": 3, "neighbor_seeds": 4, "neighbors_per_seed": 2},
     {"candidates": 20, "keep": True, "neighbor_seeds": 1, "neighbors_per_seed": 2},
     {"candidates": "20", "keep": 3, "neighbor_seeds": 3, "neighbors_per_seed": 2},
+    {"candidates": 20, "keep": 3, "neighbor_seeds": 3, "neighbors_per_seed": 2, "min_relevance": 1.5},
+    {"candidates": 20, "keep": 3, "neighbor_seeds": 3, "neighbors_per_seed": 2, "min_relevance": "0.1"},
 ])
 def test_runtime_policy_refuses_a_missing_or_impossible_retrieval_cycle(cycle):
     policy = _runtime_policy(rerank=True)
