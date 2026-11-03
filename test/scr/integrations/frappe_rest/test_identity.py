@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import httpx
 import pytest
 
 from scr.integrations.frappe_rest.identity import (
@@ -66,6 +67,22 @@ def test_a_denial_is_never_cached_and_maps_to_denied() -> None:
         with pytest.raises(StudentDirectoryDenied):
             directory.fetch(STUDENT)  # no User document: 404
     assert len(fake.requests) == 2
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_service_account_is_unavailable_not_a_student_denial(status: int, caplog) -> None:
+    """2026-11-03: a wrong or under-privileged service key must not tell a student "not enrolled"."""
+    fake = FakeFrappe()
+    _seed(fake)
+    client = fake.client()
+    client._http = httpx.Client(
+        transport=httpx.MockTransport(lambda _request: httpx.Response(status, json={"exc_type": "PermissionError"})),
+        follow_redirects=False,
+    )
+    directory = FrappeRestStudentDirectory(client, clock=lambda: 0.0)
+    with caplog.at_level("ERROR", logger="rag.raven.frappe_rest"), pytest.raises(StudentDirectoryUnavailable):
+        directory.fetch(STUDENT)
+    assert "frappe_rest_service_account_refused" in caplog.text and STUDENT not in caplog.text
 
 
 def test_an_outage_or_an_invalid_answer_is_unavailable() -> None:

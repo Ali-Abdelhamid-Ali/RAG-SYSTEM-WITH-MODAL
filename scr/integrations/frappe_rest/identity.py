@@ -124,7 +124,17 @@ class TtlCache(Generic[_K, _V]):
 def _as_directory_errors() -> Iterator[None]:
     try:
         yield
-    except (FrappeAuthError, FrappePermissionDenied, FrappeNotFound):
+    except (FrappeAuthError, FrappePermissionDenied) as error:
+        # Our service account's key was refused (401) or it lacks a read
+        # permission (403): a deployment problem, never this student's
+        # denial (2026-11-03: a placeholder key answered "not enrolled").
+        LOGGER.error(
+            "frappe_rest_service_account_refused status=%s (check FRAPPE_REST_SERVICE_KEY_FILE and the service "
+            "user's roles: LMS Enrollment, LMS Course, Course Lesson, User, Student)",
+            getattr(error, "status", None),
+        )
+        raise StudentDirectoryUnavailable("Frappe refused the service account") from None
+    except FrappeNotFound:
         raise StudentDirectoryDenied("Frappe refused the identity read") from None
     except FrappeUnavailable:
         raise StudentDirectoryUnavailable("Frappe is unavailable") from None
