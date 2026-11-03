@@ -100,7 +100,7 @@ class NativeJobInboxAcceptor:
             accepted = await accept_native_job(payload, _application_request(self._app))
         except HTTPException as error:
             if error.status_code in _SKIP_STATUSES:
-                return InboxAcceptance("skipped", reason=str(error.detail)[:64])
+                return InboxAcceptance("skipped", reason=str(error.detail)[:64], status=error.status_code)
             retry = (error.headers or {}).get("Retry-After", "1")
             return InboxAcceptance(
                 "retry", reason=str(error.detail)[:64], retry_after_seconds=int(retry) if retry.isdigit() else 1

@@ -91,7 +91,9 @@ _NUMBERS: dict[str, _Bound] = {
     "circuit_reset_seconds": _Bound("FRAPPE_REST_CIRCUIT_RESET_SECONDS", 30.0, 1.0, 600.0),
     "identity_cache_seconds": _Bound("FRAPPE_REST_IDENTITY_CACHE_SECONDS", 60.0, 0.0, 3600.0),
     "identity_cache_entries": _Bound("FRAPPE_REST_IDENTITY_CACHE_ENTRIES", 512, 1, 100_000, integer=True),
-    "max_file_bytes": _Bound("FRAPPE_REST_MAX_FILE_BYTES", 10 * 1024 * 1024, 1, 50 * 1024 * 1024, integer=True),
+    # A chat attachment: the raw question image Raven stores, up to the 25 MiB
+    # ``QUESTION_IMAGE_MAX_INPUT_BYTES`` (a DICOM file is far larger than its JPEG).
+    "max_file_bytes": _Bound("FRAPPE_REST_MAX_FILE_BYTES", 25 * 1024 * 1024, 1, 50 * 1024 * 1024, integer=True),
     "max_response_bytes": _Bound("FRAPPE_REST_MAX_RESPONSE_BYTES", 8 * 1024 * 1024, 64 * 1024, 32 * 1024 * 1024, integer=True),
 }
 
@@ -116,7 +118,7 @@ class FrappeRestSettings:
     circuit_reset_seconds: float = 30.0
     identity_cache_seconds: float = 60.0
     identity_cache_entries: int = 512
-    max_file_bytes: int = 10 * 1024 * 1024
+    max_file_bytes: int = 25 * 1024 * 1024
     max_response_bytes: int = 8 * 1024 * 1024
 
     def __post_init__(self) -> None:

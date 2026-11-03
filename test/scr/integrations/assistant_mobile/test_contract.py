@@ -94,8 +94,8 @@ def test_golden_success_envelope_for_every_status(status) -> None:
         "status": status,
         "answer": "The cornea is avascular. [S1]" if answered else None,
         "citations": [{
-            "type": "published_course_lesson", "course": "eye-anatomy", "lesson": "cornea", "title": "Cornea notes",
-            "chapter_number": None, "lesson_number": None, "excerpt": None,
+            "type": "published_course_lesson", "number": None, "course": "eye-anatomy", "lesson": "cornea",
+            "title": "Cornea notes", "page": None, "chapter_number": None, "lesson_number": None, "excerpt": None,
         }] if answered else [],
         "course": "eye-anatomy",
         "lesson": None,

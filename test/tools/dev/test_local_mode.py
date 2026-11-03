@@ -284,7 +284,7 @@ def test_runtime_trace_mount_metadata_is_checked_and_not_health(setup):
 
 def test_all_profiles_only_bind_config_evidence_not_backup_variables(setup):
     contract, uni, _ = setup
-    assert len(uni["services"]) == 12
+    assert len(uni["services"]) == 13  # raven-inbox joined (2026-11-03, rest mode)
     assert len(uni["volumes"]) == 10
     assert invocation_for(contract, uni)["argv"][11:14] == ["--profile", "*", "config"]
     assert not any("profile" in key.lower() for key in contract["backup_variables"])

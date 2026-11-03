@@ -29,11 +29,18 @@
 #     RAG_SECRETS_DIR (mode 0600, outside any checkout): env files for the
 #     values the code reads from the environment, Compose secrets for files.
 #
+# Raven and Frappe (2026-11-03, owner: no bridge of any kind): the stack talks
+# to the university's unmodified Frappe through its standard REST API only
+# (RAVEN_INTEGRATION_MODE=rest) -- the assistant account reads its DMs and
+# replies (the raven-inbox service polls), a read-only service account reads
+# LMS enrolments and content -- and serves the app API /v1/assistant/* to the
+# university's proxy.  No bridge URL, token or stream relay is set here.
+#
 # Library gate: the API and the dispatcher mount the library under
 # RAVEN_SERVICE_AUTH_ENVIRONMENT=production only with everything this file sets
 # below -- RAVEN_SERVICE_AUTH_MODE=signed, the authority, keyring and replay
-# Redis, RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP "false", and HTTPS
-# for both bridge URLs (scr/integrations/library_access.py
+# Redis, RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP "false", and the four
+# FRAPPE_REST_* settings with an HTTPS base URL (scr/integrations/library_access.py
 # `require_library_deployment_environment`, shared by
 # `initialize_isolated_library_runtime` and raven_job_service.py
 # `compose_native_library_context`; B5 closed the former blocker O1).  Never
@@ -78,14 +85,27 @@ x-app-environment: &app-environment
   DB_POOL_RECYCLE: "1800"
   RAVEN_NATIVE_PERSISTENCE_ENABLED: "true"
   RAVEN_CHAT_ENABLE_LOCAL_ANONYMOUS: "0"
-  RAVEN_CHAT_SITE: ${RAG_FRAPPE_SITE:?set the Frappe site name the bridge signs for}
+  RAVEN_CHAT_SITE: ${RAG_FRAPPE_SITE:?set the Frappe site name, e.g. motc.albasarcamp.org}
   RAVEN_CHAT_REDIS_URL: redis://redis:6379/2
-  # Streaming previews need the bridge's stream relay on the bench and the
-  # Raven UI patches; the MVP ships neither, so it is off unless set.
-  RAVEN_STREAM_ENABLED: ${RAG_STREAM_ENABLED:-false}
-  RAVEN_STREAM_REDIS_URL: redis://redis:6379/3
-  RAVEN_STREAM_SITE: ${RAG_FRAPPE_SITE:?set the Frappe site name the bridge signs for}
-  RAVEN_BRIDGE_CALLBACK_URL: ${RAG_BENCH_BASE_URL:?set the bench HTTPS base URL}/api/method/raven_chat_bridge.events.deliver_job_result
+  # The standard Frappe REST API, nothing on the bench (2026-11-03).
+  RAVEN_INTEGRATION_MODE: rest
+  LEGACY_BRIDGE_ROUTES_ENABLED: "false"
+  RAVEN_STREAM_ENABLED: "false"
+  # By name, so the site's certificate verifies; extra_hosts below can pin the
+  # name to the apps server's private address (RAG_FRAPPE_HOST_ENTRY).
+  FRAPPE_REST_BASE_URL: ${RAG_FRAPPE_BASE_URL:?set the Frappe site HTTPS URL, e.g. https://motc.albasarcamp.org}
+  FRAPPE_REST_ASSISTANT_USER: ${RAG_FRAPPE_ASSISTANT_USER:?set the assistant (bot) user email}
+  FRAPPE_REST_ASSISTANT_KEY_FILE: /run/rag-secrets/frappe-assistant.key
+  FRAPPE_REST_SERVICE_KEY_FILE: /run/rag-secrets/frappe-service.key
+  FRAPPE_REST_SITE_TIMEZONE: ${RAG_FRAPPE_TIMEZONE:?set the site time zone from System Settings, e.g. Africa/Khartoum}
+  FRAPPE_REST_IDENTITY_CACHE_SECONDS: "300"
+  # The app API (/v1/assistant/*), reached only through the university proxy.
+  ASSISTANT_MOBILE_API_ENABLED: ${RAG_ASSISTANT_API_ENABLED:-true}
+  ASSISTANT_MOBILE_ALLOWED_CLIENT_IDS: ${RAG_ASSISTANT_CLIENT_IDS:-eye_college_mobile}
+  # The proxy appends the student's address; without it every student would
+  # share the proxy's failed-token budget.
+  ASSISTANT_MOBILE_CLIENT_IP_HEADER: ${RAG_ASSISTANT_CLIENT_IP_HEADER:-x-forwarded-for}
+  ASSISTANT_MOBILE_TIME_ZONE: ${RAG_FRAPPE_TIMEZONE:?set the site time zone from System Settings, e.g. Africa/Khartoum}
   # Signed service auth, production.  No Host override and no plain HTTP.
   RAVEN_SERVICE_AUTH_MODE: signed
   RAVEN_SERVICE_AUTH_ENVIRONMENT: production
@@ -126,9 +146,6 @@ x-app-environment: &app-environment
   RAVEN_LIBRARY_QDRANT_URL: http://qdrant:6333
   RAVEN_LIBRARY_HYBRID_ENABLED: "true"
   RAVEN_LIBRARY_INGEST_INDEX_PROFILE: hybrid-v1
-  RAVEN_LIBRARY_IDENTITY_URL: ${RAG_BENCH_BASE_URL:?set the bench HTTPS base URL}/api/method/raven_chat_bridge.native_reader.library_identity
-  RAVEN_LIBRARY_IDENTITY_CACHE_SECONDS: "30"
-  RAVEN_LIBRARY_IDENTITY_TIMEOUT_SECONDS: "3.0"
   # Query policy (library.hybrid.policy.activate.compose.yml), literals.
   RAVEN_LIBRARY_RERANK_ENABLED: "true"
   RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS: "20"
@@ -139,27 +156,21 @@ x-app-environment: &app-environment
   # (raven_job_service.py), so it is not set, exactly as in the overlay.
   RAVEN_LIBRARY_RERANK_CANDIDATES: "20"
   RAVEN_LIBRARY_DIVERSITY_ENABLED: "false"
-  # LMS sync (M13 T12/T13).  One switch for the API and the library worker,
-  # set once here so the two can never disagree: the API installs the notice
-  # requester (POST /v1/admin/lms-sync/notify) only when it is "true", and the
-  # worker (scr.integrations.lms_sync_app) claims lms_sync jobs and queues the
-  # periodic reconciliation only when it is "true".  ON by default: the LMS
-  # sync is the library's primary source (the owner's decision, 2026-10-13,
-  # «خلي الأساسي هو المزامنة من الـLMS مش إن حد يرفع»); RAG_LMS_SYNC_ENABLED=false
-  # turns it off.  With it on and app.env RAVEN_LMS_SYNC_PRINCIPAL unset or malformed the
-  # worker refuses to start, naming the variable (fail-closed, never a sync
-  # that silently does nothing).  The principal is an identifier, not
-  # a secret: it must equal the bench's raven_chat_bridge_lms_sync_principal
-  # (<label>@service.invalid).  The API compares every notice's signed owner
-  # claim with it (503 lms_sync_not_configured without it); the worker signs
-  # every LMS read with it, through the same native-read keyring, bridge URL
-  # and RAVEN_BRIDGE_CALLBACK_TOKEN (app.env) as the other bridge calls, and
-  # refuses to start when the switch is on and the principal is missing or
-  # malformed.
+  # LMS sync (M13 T12/T13, rest mode since 2026-11-03): the library worker
+  # (scr.integrations.lms_sync_app) reads LMS Course/Chapter/Lesson and their
+  # files with the read-only service account, runs the periodic full sync and
+  # a `modified` change poller.  ON by default: the LMS is the library's
+  # primary source (owner, 2026-10-13); RAG_LMS_SYNC_ENABLED=false turns it off.
   RAVEN_LMS_SYNC_ENABLED: ${RAG_LMS_SYNC_ENABLED:-true}
   RAVEN_LMS_SYNC_INTERVAL_SECONDS: ${RAG_LMS_SYNC_INTERVAL_SECONDS:-3600}
-  # RAVEN_LMS_SYNC_PRINCIPAL and RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD come
-  # only from app.env; an environment override would shadow generated values.
+  # RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD comes only from app.env.
+
+# Every service that calls Frappe resolves the site name to the address
+# RAG_FRAPPE_HOST_ENTRY gives ("<site>:<ip>"); with the public address the
+# calls simply take the public route.
+x-frappe-hosts: &frappe-hosts
+  extra_hosts:
+    - ${RAG_FRAPPE_HOST_ENTRY:?set <site>:<address> of the Frappe site, e.g. motc.albasarcamp.org:100.114.37.110}
 
 # Secrets as environment (the code reads these names from the environment and
 # has no *_FILE form).  LangSmith is optional and off without its file.
@@ -178,7 +189,7 @@ services:
   # ---- long-running application services ---------------------------------
 
   api:
-    <<: [*app-image, *hardening]
+    <<: [*app-image, *hardening, *frappe-hosts]
     # The image CMD plus TLS: signed `production` accepts only https/wss.
     command:
       - uvicorn
@@ -203,6 +214,10 @@ services:
       # publication and deletion stay open; the LMS sync stages inside the
       # worker and is not affected.  RUNBOOK.md §11.6 opens it temporarily.
       RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED: ${RAG_LIBRARY_MANUAL_UPLOAD_ENABLED:-false}
+      # Multipart uploads (/v1/assistant/files: 5 x 50 MiB, ask: 4 images)
+      # spool to disk (a directory of the originals volume, made by
+      # originals-init), not to the memory-backed /tmp.
+      TMPDIR: /var/lib/raven-library/originals/.spool
     env_file: *app-env-files
     # The only published port: one explicit host address (never 0.0.0.0),
     # and the host firewall admits the bench server only (RUNBOOK.md §3).
@@ -239,7 +254,7 @@ services:
     networks: [backend, egress]
 
   dispatcher:
-    <<: [*app-image, *hardening]
+    <<: [*app-image, *hardening, *frappe-hosts]
     command: ["python", "-m", "scr.integrations.raven_job_dispatcher"]
     environment:
       <<: *app-environment
@@ -273,8 +288,46 @@ services:
       gateway: {condition: service_healthy}
     networks: [backend, egress]
 
+  # Reads the assistant's Raven DMs and hands each question on (rest mode).
+  # It runs the API's lifespan, so it gets the API's settings and volumes but
+  # publishes no port.  One holds the cursor lease at a time.
+  raven-inbox:
+    <<: [*app-image, *hardening, *frappe-hosts]
+    command: ["python", "-m", "scr.raven_inbox"]
+    environment:
+      <<: *app-environment
+      RAG_RUN_MODE: api
+      RAVEN_LIBRARY_ORIGINAL_ROOT: /var/lib/raven-library/originals
+    env_file: *app-env-files
+    volumes:
+      - rag-app-secrets:/run/rag-secrets:ro
+      - rag-library-originals:/var/lib/raven-library/originals
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 256
+    logging: *logging
+    restart: unless-stopped
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import pathlib, sys; sys.exit(0 if b'scr.raven_inbox' in pathlib.Path('/proc/1/cmdline').read_bytes() else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      mariadb-rag: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      auth-replay: {condition: service_healthy}
+      qdrant: {condition: service_healthy}
+      qdrant-init: {condition: service_completed_successfully}
+      gateway: {condition: service_healthy}
+    networks: [backend, egress]
+
   library-worker:
-    <<: [*app-image, *hardening]
+    <<: [*app-image, *hardening, *frappe-hosts]
     # M13 T12: the LMS-capable run mode of scr.stores.library.worker; it is
     # the same worker unless RAVEN_LMS_SYNC_ENABLED is "true" (x-app-environment
     # above, from RAG_LMS_SYNC_ENABLED; the API reads the same value for the
@@ -360,7 +413,7 @@ services:
     environment:
       GATEWAY_SERVICE_AUTH_MODE: signed
       GATEWAY_ENVIRONMENT: production
-      GATEWAY_SERVICE_AUTH_SITE: ${RAG_FRAPPE_SITE:?set the Frappe site name the bridge signs for}
+      GATEWAY_SERVICE_AUTH_SITE: ${RAG_FRAPPE_SITE:?set the Frappe site name, e.g. motc.albasarcamp.org}
       RAVEN_SERVICE_AUTH_MODE: signed
       RAVEN_SERVICE_AUTH_ENVIRONMENT: production
       RAVEN_SERVICE_AUTH_AUTHORITY: gateway:8443
@@ -558,6 +611,8 @@ services:
       - api_tls_key
       - gateway_tls_cert
       - gateway_tls_key
+      - frappe_assistant_key
+      - frappe_service_key
     volumes:
       - rag-app-secrets:/out/app
       - rag-api-tls:/out/api-tls
@@ -571,6 +626,8 @@ services:
         umask 077;
         for d in /out/app /out/api-tls /out/gateway; do chown 10001:10001 "$$d"; chmod 0700 "$$d"; done;
         install -m 0400 -o 10001 -g 10001 /run/secrets/api_keyring /out/app/api-runtime.json;
+        install -m 0600 -o 10001 -g 10001 /run/secrets/frappe_assistant_key /out/app/frappe-assistant.key;
+        install -m 0600 -o 10001 -g 10001 /run/secrets/frappe_service_key /out/app/frappe-service.key;
         cat /etc/ssl/certs/ca-certificates.crt /run/secrets/internal_ca > /out/app/ca-bundle.pem;
         chmod 0444 /out/app/ca-bundle.pem;
         if [ -f /source/optional/trace-pseudonym.key ]; then
@@ -605,6 +662,7 @@ services:
         install -d -o 10001 -g 10001 -m 0700
         /var/lib/raven-library/originals/private
         /var/lib/raven-library/originals/academic
+        /var/lib/raven-library/originals/.spool
         && chown 10001:10001 /var/lib/raven-library/originals
         && chmod 0700 /var/lib/raven-library/originals
     volumes:
@@ -727,3 +785,8 @@ secrets:
     file: ${RAG_SECRETS_DIR:?set the absolute secrets directory}/files/gateway-tls.crt
   gateway_tls_key:
     file: ${RAG_SECRETS_DIR:?set the absolute secrets directory}/files/gateway-tls.key
+  # The Frappe API key pairs (one ``key:secret`` line each), from the university.
+  frappe_assistant_key:
+    file: ${RAG_SECRETS_DIR:?set the absolute secrets directory}/files/frappe-assistant.key
+  frappe_service_key:
+    file: ${RAG_SECRETS_DIR:?set the absolute secrets directory}/files/frappe-service.key

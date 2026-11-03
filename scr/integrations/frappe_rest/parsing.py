@@ -13,6 +13,7 @@ __all__ = [
     "FrappeValueError",
     "frappe_bool",
     "frappe_datetime",
+    "is_question_image_message",
     "message_source_revision",
     "required_name",
     "sniff_image_media_type",
@@ -75,3 +76,25 @@ def message_source_revision(*, content: str, is_edited: bool) -> int:
         return 0
     value = int.from_bytes(sha256(content.encode("utf-8")).digest()[:4], "big") & _MAX_REVISION
     return value or 1
+
+
+#: A question image Raven stored as an ``Image`` message, or a DICOM file it
+#: stored as a ``File`` (Raven types an upload by its MIME type; ``.dcm`` is
+#: not an image to it).  ``scr.shared.image_input`` reads both.
+_DICOM_SUFFIXES = (".dcm", ".dicom")
+
+
+def is_question_image_message(row: Any) -> bool:
+    """Whether a ``Raven Message`` row is an image (or DICOM file) a question can carry."""
+
+    if not isinstance(row, dict):
+        return False
+    if row.get("message_type") == "Image":
+        return True
+    file_url = row.get("file")
+    return (
+        row.get("message_type") == "File"
+        and isinstance(file_url, str)
+        and file_url.lower().endswith(_DICOM_SUFFIXES)
+    )
+

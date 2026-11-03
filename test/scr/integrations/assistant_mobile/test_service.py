@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 import anyio
 import pytest
 
-from scr.DB.schemas.native_library import strip_cited_sources_block
+from scr.DB.schemas.native_library import cited_source_lines, strip_cited_sources_block
 from scr.integrations.assistant_mobile.composition import BearerTokenIdentity, MobileQuestionSources, mobile_bearer_verifier
 from scr.integrations.assistant_mobile.service import AssistantMobileService, MobileRefusal, MobileUnavailable
 from scr.integrations.assistant_mobile.settings import AssistantMobileSettings
@@ -170,6 +170,7 @@ def _service(store=None, acceptor=None, enrollments=None, *, wait=0.0, **setting
         source_factory=_source,
         citation_reader=store,
         answer_text=strip_cited_sources_block,
+        cited_lines=cited_source_lines,
         selection_factory=lambda request: Selections(),
         site=SITE,
         clock=clock.wall,
@@ -197,18 +198,44 @@ def test_an_answered_question_returns_the_stored_answer_and_cited_sources() -> N
     data = _data(_ask(service, _body(request_id)))
     assert data["status"] == "answered"
     assert data["answer"] == "The cornea is avascular. [S1]", "the server's sources block is left to citations[]"
-    assert data["citations"] == [{"type": "published_course_lesson", "course": COURSE, "lesson": "cornea",
-                                  "title": "Cornea notes", "chapter_number": None, "lesson_number": None, "excerpt": None}]
+    assert data["citations"] == [{"type": "published_course_lesson", "number": None, "course": COURSE,
+                                  "lesson": "cornea", "title": "Cornea notes", "page": None,
+                                  "chapter_number": None, "lesson_number": None, "excerpt": None}]
     channel = mobile_channel_id(SITE, USER, COURSE)
     assert data["turn_id"] == str(deterministic_job_id(SITE, channel, mobile_message_id(request_id), 0))
     assert data["request_id"] == str(request_id) and data["created_at"] == "2026-10-29T11:00:00+00:00"
+
+
+def test_citations_follow_the_numbers_the_answer_text_carries() -> None:
+    """2026-11-03: ``citations[n - 1]`` is ``{{n}}`` -- first-citation order, one number per book+page."""
+    answer = ("Light enters {{1}} and is focused {{2}}; again {{1}}.\n\nالمصادر:\n"
+              "• {{1}}Anatomy and Physiology 2e — ص 44\n• {{2}}World report on vision — ص 3–4")
+    service, store, _ = _service()
+    original = service.acceptor.accept
+
+    async def accept(source, *, library_selection):
+        job_id = await original(source, library_selection=library_selection)
+        store.jobs[job_id] = replace(store.jobs[job_id], answer_content=answer)
+        # The reader returns label order (S1 = the WHO report), not the text's numbers.
+        store.cited[UUID(source.message_id.split(":", 1)[1])] = [
+            TurnCitationRow(rank=1, title="World report on vision", course=COURSE, lesson="who"),
+            TurnCitationRow(rank=2, title="Anatomy and Physiology 2e", course=COURSE, lesson="anatomy"),
+        ]
+        return job_id
+
+    service.acceptor.accept = accept
+    citations = _data(_ask(service, _body()))["citations"]
+    assert [(c["number"], c["title"], c["page"], c["lesson"]) for c in citations] == [
+        (1, "Anatomy and Physiology 2e", "ص 44", "anatomy"),
+        (2, "World report on vision", "ص 3–4", "who"),
+    ]
 
 
 def test_the_answer_and_titles_leave_through_the_presentation_step_and_the_store_stays_unmarked() -> None:
     """Plan P3: bidi isolation runs on the way out, never on the stored answer."""
     from scr.shared.bidi import LRI, RLM, isolate_ltr_runs
 
-    arabic = "القلب يضخ الدم {{1}} عبر Aorta.\n\n📚 المصادر:\n• {{1}}Gray's Anatomy — ص 44"
+    arabic = "القلب يضخ الدم {{1}} عبر Aorta.\n\n📚 المصادر:\n• {{1}}تشريح Gray — ص 44"
     service, store, _ = _service()
     service.present_text = isolate_ltr_runs
     acceptor = service.acceptor

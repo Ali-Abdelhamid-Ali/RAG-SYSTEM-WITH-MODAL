@@ -1,18 +1,24 @@
 """Raven inbox: poll the assistant's messages and hand questions on (WS2).
 
 Raven's webhooks cannot filter direct messages, so the backend reads them.
-Every ``RAVEN_POLL_INTERVAL_SECONDS`` the poller lists ``Raven Message`` rows
-with the assistant account (Frappe's own permissions limit the answer to the
-channels the assistant belongs to), oldest ``modified`` first, from a cursor
-kept in our database, and hands each student question to the acceptance use
-case through the ``InboxQuestionAcceptor`` port.  After an acceptance it posts
-the "⏳" placeholder reply (``RavenReplyPublisher.post_placeholder``).
+Raven limits ``get_list`` of ``Raven Message`` to the caller's own rows
+(``raven/permissions.py``), so the assistant reads its students' messages
+through Raven's member API (2026-11-03): every ``RAVEN_POLL_INTERVAL_SECONDS``
+the poller lists its DM channels (``get_all_channels``), and for each channel
+whose ``last_message_timestamp`` is past the cursor it reads the channel's
+latest ``page_size`` messages (``get_messages``).  The student rows newer than
+the cursor are handled oldest ``modified`` first and each question goes to the
+acceptance use case through the ``InboxQuestionAcceptor`` port.  After an
+acceptance it posts the "⏳" placeholder reply
+(``RavenReplyPublisher.post_placeholder``).  An edit does not move
+``last_message_timestamp``, so an edited question in a quiet channel waits for
+the channel's next message.
 
 What it accepts
 ---------------
 * Only ``Text`` messages are questions.  ``Image`` and ``File`` messages pass
-  the type filter but are attachments: an image sent with a question shares
-  its ``message_batch_id`` and is attached to that question.  A lone image or
+  the type filter but are attachments: an image (or a DICOM ``File``) sent
+  with a question shares its ``message_batch_id`` and is attached to it.  A lone image or
   file is skipped (the backend has no image-only or file question).  Every
   other ``message_type`` is skipped.
 * Messages owned by the assistant are skipped (the list also excludes them).
@@ -62,7 +68,7 @@ from typing import Any, Literal, Protocol, runtime_checkable
 
 import anyio
 
-from scr.integrations.frappe_rest.client import MESSAGE_FIELDS, FrappeRestClient
+from scr.integrations.frappe_rest.client import FrappeRestClient
 from scr.integrations.frappe_rest.delivery import (
     RavenReplyError,
     RavenReplyPublisher,
@@ -74,6 +80,7 @@ from scr.integrations.frappe_rest.parsing import (
     FrappeValueError,
     frappe_bool,
     frappe_datetime,
+    is_question_image_message,
     message_source_revision,
     required_name,
 )
@@ -98,6 +105,7 @@ __all__ = [
     "RavenInboxReconciler",
     "RavenInboxService",
     "ReconcileReport",
+    "SKIP_NOTICES",
 ]
 
 LOGGER = logging.getLogger("rag.raven.inbox")
@@ -107,11 +115,19 @@ INBOX_CONSUMER = "raven-inbox-v1"
 #: ``message_type`` values that pass the filter; only ``Text`` is a question.
 ACCEPTED_MESSAGE_TYPES = frozenset({"Text", "Image", "File"})
 _QUESTION_TYPE = "Text"
-_IMAGE_TYPE = "Image"
 #: Job states after which no placeholder is posted any more.
 _TERMINAL_JOB_STATES = frozenset({"delivered", "failed"})
 #: A poll drains at most this many full pages before it yields.
 _MAX_PAGES_PER_POLL = 20
+#: The fixed reply a student gets when a message is refused (2026-11-03): a
+#: refusal without a word looks like a dead assistant.  Keyed by skip reason
+#: (or ``refused_<status>`` for an acceptance refusal); other skips get none.
+SKIP_NOTICES: dict[str, str] = {
+    "too_many_images": "يمكن إرسال 4 صور بحد أقصى مع السؤال. أعد إرسال السؤال بعدد أقل من الصور.",
+    "image_unreadable": "تعذّرت قراءة الصورة المرفقة. أرسلها مرة أخرى بصيغة PNG أو JPEG أو DICOM.",
+    "refused_403": "لا أستطيع الإجابة على هذا الحساب الآن. تأكد أنك مسجَّل في مقرر منشور ثم أعد المحاولة.",
+    "refused_422": "لم أتمكن من قراءة هذا السؤال. أعد صياغته وأرسله مرة أخرى.",
+}
 
 Outcome = Literal["accepted", "skipped", "retry"]
 
@@ -188,6 +204,8 @@ class InboxAcceptance:
     reply_key: str | None = None
     job_state: str | None = None
     retry_after_seconds: int = 1
+    #: The HTTP status of a ``skipped`` refusal (403 not allowed, 422 invalid), if any.
+    status: int | None = None
 
 
 @runtime_checkable
@@ -230,6 +248,8 @@ class PollReport:
     accepted: int = 0
     skipped: int = 0
     placeholders: int = 0
+    #: Fixed replies posted to refused messages (``SKIP_NOTICES``).
+    notices: int = 0
     reasons: dict[str, int] = field(default_factory=dict)
 
     def skip(self, reason: str) -> None:
@@ -302,6 +322,8 @@ class RavenInboxPoller:
             ttl_seconds=client.settings.identity_cache_seconds, max_entries=client.settings.identity_cache_entries
         )
         self._holds_lease = False
+        #: The channel windows read by the current poll (a batch's images are in them).
+        self._channel_rows: dict[str, list[dict[str, Any]]] = {}
 
     @property
     def holds_lease(self) -> bool:
@@ -393,19 +415,72 @@ class RavenInboxPoller:
         return keyed
 
     async def _list_after(self, after: InboxCursor, *, operator: str) -> list[dict[str, Any]]:
-        since = after.modified.astimezone(self._zone).replace(tzinfo=None).isoformat(sep=" ", timespec="microseconds")
+        """Student rows modified after ``after`` in the DMs that moved since then (see the module docstring)."""
+
+        newer = (lambda value: value > after.modified) if operator == ">" else (lambda value: value >= after.modified)
         try:
-            return await self._frappe(
-                lambda: self._client.list_messages(
-                    filters=(("modified", operator, since), ("owner", "!=", self._assistant)),
-                    fields=MESSAGE_FIELDS,
-                    order_by="modified asc, name asc",
-                    limit=self._settings.page_size,
-                )
-            )
+            channels = await self._frappe(self._client.list_direct_message_channels)
+            rows: list[dict[str, Any]] = []
+            self._channel_rows = {}
+            for channel in channels:
+                channel_id = channel.get("name")
+                if not isinstance(channel_id, str) or not channel_id or frappe_bool(channel.get("is_self_message", 0)):
+                    continue
+                if not self._moved_since(channel, newer):
+                    continue
+                messages = await self._channel_since(channel_id, newer)
+                self._channel_rows[channel_id] = messages
+                for message in messages:
+                    if message.get("owner") == self._assistant:
+                        continue
+                    try:
+                        modified = frappe_datetime(message.get("modified"), self._zone)
+                    except FrappeValueError:
+                        continue
+                    if newer(modified):
+                        rows.append({**message, "channel_id": message.get("channel_id") or channel_id})
+            return rows
         except RavenNativeSourceDenied:
             LOGGER.error("raven_inbox_query_rejected")
             raise InboxUnavailable("Frappe rejected the inbox query") from None
+
+    async def _channel_since(self, channel_id: str, newer: Callable[[datetime], bool]) -> list[dict[str, Any]]:
+        """A channel's messages back to the first one not newer than the cursor, newest first.
+
+        Pages of ``page_size`` (``get_messages``, then ``get_older_messages``)
+        until a page ends at a message created at or before the cursor, at
+        most ``_MAX_PAGES_PER_POLL`` pages.
+        """
+
+        limit = self._settings.page_size
+        page = await self._frappe(lambda: self._client.channel_messages(channel_id, limit=limit))
+        messages = list(page)
+        for _ in range(_MAX_PAGES_PER_POLL - 1):
+            if len(page) < limit:
+                break
+            oldest = page[-1]
+            try:
+                if not newer(frappe_datetime(oldest.get("creation"), self._zone)):
+                    break
+                name = required_name(oldest.get("name"))
+            except FrappeValueError:
+                break
+            page = await self._frappe(
+                lambda name=name: self._client.older_channel_messages(channel_id, from_message=name, limit=limit)
+            )
+            messages.extend(page)
+        return messages
+
+    def _moved_since(self, channel: dict[str, Any], newer: Callable[[datetime], bool]) -> bool:
+        """Whether a DM had a message since the cursor; an unreadable timestamp is read to be safe."""
+
+        last = channel.get("last_message_timestamp")
+        if not last:
+            return False
+        try:
+            return newer(frappe_datetime(last, self._zone))
+        except FrappeValueError:
+            return True
 
     def _keyed(self, rows: list[dict[str, Any]]) -> list[tuple[dict[str, Any], tuple[datetime, str]]]:
         keyed: list[tuple[dict[str, Any], tuple[datetime, str]]] = []
@@ -452,6 +527,11 @@ class RavenInboxPoller:
         self._seen.add(seen_key)
         if acceptance.outcome == "skipped":
             report.skip(acceptance.reason or "refused")
+            if acceptance.status is not None:
+                await self._skip_notice(
+                    f"refused_{acceptance.status}", channel_id=question.channel_id,
+                    message_id=question.message_id, revision=question.source_revision, report=report,
+                )
             return
         report.accepted += 1
         if acceptance.reply_key and acceptance.job_state not in _TERMINAL_JOB_STATES:
@@ -459,6 +539,25 @@ class RavenInboxPoller:
                 channel_id=question.channel_id, question_message_id=question.message_id, reply_key=acceptance.reply_key
             ):
                 report.placeholders += 1
+
+    async def _skip_notice(
+        self, reason: str, *, channel_id: str, message_id: str, revision: int, report: PollReport
+    ) -> None:
+        """Reply to a refused message with its fixed notice (idempotent by a reply key of its own)."""
+
+        text = SKIP_NOTICES.get(reason)
+        if text is None:
+            return
+        try:
+            reply = await self._publisher.post_placeholder(
+                channel_id=channel_id, question_message_id=message_id,
+                reply_key=f"notice-{message_id}-{revision}",
+            )
+            await self._publisher.publish_final(reply=reply, text_html=plain_text_to_raven_html(text))
+        except RavenReplyError as error:
+            LOGGER.warning("raven_inbox_notice_failed error_type=%s", type(error).__name__)
+            return
+        report.notices += 1
 
     async def post_placeholder(self, *, channel_id: str, question_message_id: str, reply_key: str) -> bool:
         """Post (or find) the "⏳" reply; a failure is logged, the reconciler retries it."""
@@ -507,10 +606,13 @@ class RavenInboxPoller:
         try:
             image = await self._batch_image(row, owner=owner, channel=channel)
         except RavenNativeSourceDenied:
-            report.skip("image_unreadable")
-            return None
-        if image is False:
-            report.skip("too_many_images")
+            image = None
+        if image is None or image is False:
+            reason = "image_unreadable" if image is None else "too_many_images"
+            report.skip(reason)
+            if (name, revision) not in self._seen:
+                self._seen.add((name, revision))
+                await self._skip_notice(reason, channel_id=channel, message_id=name, revision=revision, report=report)
             return None
         return InboxQuestion(
             owner_user_id=owner,
@@ -539,23 +641,28 @@ class RavenInboxPoller:
         if not isinstance(batch, str) or not batch:
             return ()
         limit = self._settings.max_images
-        rows = await self._frappe(
-            lambda: self._client.list_messages(
-                filters=(
-                    ("channel_id", "=", channel),
-                    ("owner", "=", owner),
-                    ("message_batch_id", "=", batch),
-                    ("message_type", "=", _IMAGE_TYPE),
-                ),
-                fields=("name",),
-                order_by="creation asc",
-                limit=limit + 1,
+        # Raven writes a batch's files before its text in one transaction, so
+        # the channel window read for this poll holds them; a rescan or a
+        # message read outside a poll reads the window around the question.
+        channel_rows = self._channel_rows.get(channel)
+        if channel_rows is None or not any(item.get("name") == row.get("name") for item in channel_rows):
+            channel_rows = await self._frappe(
+                lambda: self._client.channel_messages(
+                    channel, limit=self._settings.page_size, base_message=required_name(row.get("name"))
+                )
             )
+        images = sorted(
+            (
+                item for item in channel_rows
+                if item.get("owner") == owner and item.get("message_batch_id") == batch
+                and is_question_image_message(item)
+            ),
+            key=lambda item: (str(item.get("creation")), str(item.get("name"))),
         )
-        if len(rows) > limit:
+        if len(images) > limit:
             return False
         try:
-            return tuple(required_name(item.get("name")) for item in rows)
+            return tuple(required_name(item.get("name")) for item in images)
         except FrappeValueError:
             return False
 

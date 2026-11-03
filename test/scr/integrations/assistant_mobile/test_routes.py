@@ -316,3 +316,15 @@ def test_a_multipart_ask_carries_the_fields_and_one_image() -> None:
     assert status == 200, data
     [(_, owner, sent, images)] = [call for call in service.calls if call[0] == "ask"]
     assert json.loads(sent) == fields and images == (png,)
+
+
+def test_an_unknown_assistant_path_or_method_answers_in_frappe_shape() -> None:
+    """2026-11-03: the app parses one error shape on every /v1/assistant/ path."""
+    from scr.integrations.assistant_mobile.routes import assistant_error_response
+
+    for status, exc_type in ((404, "DoesNotExistError"), (405, "ValidationError"), (500, "ServerError")):
+        response = assistant_error_response("/v1/assistant/nope", status)
+        assert response is not None and response.status_code == status
+        assert json.loads(response.body)["exc_type"] == exc_type
+    assert assistant_error_response("/v1/health/ready", 404) is None
+    assert assistant_error_response("/v1/assistant/turns", 409) is None

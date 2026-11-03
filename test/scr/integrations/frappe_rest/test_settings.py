@@ -46,7 +46,7 @@ def test_every_default_is_applied_and_the_base_url_loses_its_slash() -> None:
     assert (settings.backoff_seconds, settings.backoff_max_seconds) == (0.5, 5.0)
     assert (settings.circuit_failure_threshold, settings.circuit_reset_seconds) == (5, 30.0)
     assert (settings.identity_cache_seconds, settings.identity_cache_entries) == (60.0, 512)
-    assert settings.max_file_bytes == 10 * 1024 * 1024
+    assert settings.max_file_bytes == 25 * 1024 * 1024
     assert settings.site_timezone == "UTC"
     assert settings.placeholder_text == DEFAULT_PLACEHOLDER_TEXT
 

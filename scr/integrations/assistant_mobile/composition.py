@@ -46,7 +46,7 @@ from uuid import UUID
 from fastapi import FastAPI, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
-from scr.DB.schemas.native_library import strip_cited_sources_block
+from scr.DB.schemas.native_library import cited_source_lines, strip_cited_sources_block
 from scr.integrations.assistant_mobile.auth import (
     BearerIdentityVerifier,
     BearerVerificationPolicy,
@@ -389,6 +389,7 @@ def build_assistant_mobile_service(
         source_factory=MobileQuestionSources(partial(mobile_question_source, adapter=adapter)),
         citation_reader=MobileTurnCitationReader(session_factory),
         answer_text=strip_cited_sources_block,
+        cited_lines=cited_source_lines,
         selection_factory=RequestSelectionResolver,
         site=chat_settings.site,
         present_text=integration.bidi_settings.present,

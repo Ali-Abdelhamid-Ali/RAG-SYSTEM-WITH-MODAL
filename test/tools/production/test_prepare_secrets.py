@@ -80,8 +80,12 @@ class Run:
         self.capsys = capsys
         self.output = ""
 
-    def __call__(self, *extra: str, site: str = SITE, api_host: str = API_HOST) -> int:
+    def __call__(self, *extra: str, site: str = SITE, api_host: str = API_HOST, bench: bool = True) -> int:
         argv = ["--site", site, "--api-host", api_host, "--out-dir", str(self.out), *extra]
+        # The bench bundle is the retired bridge's and needs --bench-url since
+        # 2026-11-03; these tests keep exercising it unless ``bench=False``.
+        if bench and "--bench-url" not in extra:
+            argv += ["--bench-url", "https://lms.university.test"]
         if _OPENSSL:
             argv += ["--openssl", _OPENSSL]
         code = tool.main(argv)
@@ -169,7 +173,9 @@ def test_the_files_it_writes_are_the_compose_secrets_exactly() -> None:
         "mariadb-root-password", "mariadb-app-password", "api-runtime.json", "gateway-inbound.json",
         "internal-ca.crt", "api-tls.crt", "api-tls.key", "gateway-tls.crt", "gateway-tls.key",
     }
-    assert named == final_files
+    # The two Frappe API key pairs are the university's (2026-11-03): the tool
+    # never writes them, and --final waits for them.
+    assert named == final_files | set(tool.FRAPPE_KEY_FILES)
     env_files = set(re.findall(r"\$\{RAG_SECRETS_DIR:\?[^}]*\}/([a-z]+\.env)", compose))
     assert env_files == {"app.env", "gateway.env", "qdrant.env", "langsmith.env"}
 
@@ -629,10 +635,20 @@ def test_final_passes_when_everything_is_supplied_and_compose_has_every_value(ru
     text = run.env_path.read_text(encoding="utf-8")
     assert "RAG_BGE_TOKENIZER_FILE=\n" in text
     run.env_path.write_text(text.replace("RAG_BGE_TOKENIZER_FILE=\n", "RAG_BGE_TOKENIZER_FILE=/srv/rag/public/tokenizer-5617.json\n"), encoding="utf-8")
-    code = run(
-        "--final", "--bench-url", "https://lms.university.test", "--bind-ip", "10.1.2.3",
-        "--release-tag", "2026.10.13-abc1234", "--import-env", str(_modal_file(tmp_path)),
+    final = (
+        "--final", "--frappe-url", "https://lms.university.test", "--assistant-user", "assistant@lms.university.test",
+        "--frappe-timezone", "Africa/Cairo", "--frappe-host-entry", "lms.university.test:10.1.2.4",
+        "--bind-ip", "10.1.2.3", "--release-tag", "2026.10.13-abc1234", "--import-env", str(_modal_file(tmp_path)),
     )
+    # Without the university's key files the stack is not ready...
+    assert run(*final, bench=False) == tool.EXIT_PENDING
+    assert "frappe-assistant.key" in run.last and "frappe-service.key" in run.last
+    for name in tool.FRAPPE_KEY_FILES:
+        key_file = run.out / "files" / name
+        key_file.write_text("synthetickey:syntheticsecret\n", encoding="utf-8")
+        key_file.chmod(0o600)
+    # ...with them it is, and rest mode needs no bench bundle.
+    code = run(*final, bench=False)
     assert code == tool.EXIT_OK, run.last
     assert "final: ok" in run.last
     values = _env(run.env_path)
@@ -856,12 +872,14 @@ def test_a_malformed_state_file_is_a_refusal(run: Run, content: str) -> None:
 
 
 @needs_openssl
-def test_a_bench_bundle_without_the_bridge_authority_is_pending(run: Run) -> None:
-    assert run() == tool.EXIT_OK
-    assert "pending bench/site-config.json:raven_service_auth_bridge_authority (pass --bench-url)" in run.last
-    assert "raven_service_auth_bridge_authority" not in json.loads((run.out / "bench" / "site-config.json").read_text())
+def test_rest_mode_writes_no_bench_bundle_and_a_bench_url_writes_it_with_its_authority(run: Run) -> None:
+    """2026-11-03: no bridge -- the bench bundle exists only for an explicit --bench-url."""
+    assert run(bench=False) == tool.EXIT_OK
+    assert not (run.out / "bench" / "site-config.json").exists()
+    assert not any(path.name.startswith("bridge-") for path in (run.out / "bench").glob("*"))
     assert run("--bench-url", "https://lms.university.test") == tool.EXIT_OK
-    assert "raven_service_auth_bridge_authority" not in run.last
+    config = json.loads((run.out / "bench" / "site-config.json").read_text())
+    assert config["raven_service_auth_bridge_authority"] == "lms.university.test"
 
 
 def _verify(ca: Path, cert: Path) -> bool:

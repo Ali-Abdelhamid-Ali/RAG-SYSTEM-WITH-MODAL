@@ -94,8 +94,10 @@ ERROR_TYPES: dict[int, str] = {
     401: "AuthenticationError",
     403: "PermissionError",
     404: "DoesNotExistError",
+    405: "ValidationError",
     417: "ValidationError",
     429: "TooManyRequestsError",
+    500: "ServerError",
     503: "ServiceUnavailableError",
 }
 
@@ -215,13 +217,19 @@ class MobileCitation:
     chapter_number: int | None = None
     lesson_number: int | None = None
     excerpt: str | None = None
+    #: The ``{{n}}`` the answer text carries for this source (2026-11-03).
+    number: int | None = None
+    #: Where in the book: ``ص 44`` / ``ص 44–45`` / ``شريحة 3``; ``None`` for an unpaginated text.
+    page: str | None = None
 
     def payload(self) -> dict[str, Any]:
         return {
             "type": CITATION_TYPE,
+            "number": self.number,
             "course": self.course,
             "lesson": self.lesson,
             "title": self.title,
+            "page": self.page,
             "chapter_number": self.chapter_number,
             "lesson_number": self.lesson_number,
             "excerpt": self.excerpt,

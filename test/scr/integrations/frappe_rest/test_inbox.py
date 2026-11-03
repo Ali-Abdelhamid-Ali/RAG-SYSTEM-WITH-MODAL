@@ -161,13 +161,31 @@ def test_a_poll_hands_each_student_text_question_on_once_and_posts_its_placehold
     assert again.read == 0 and len(world.acceptor.received) == 2
 
 
-def test_the_list_query_excludes_the_assistant_and_orders_by_modified() -> None:
+def test_discovery_reads_raven_member_api_and_never_writes_a_visit() -> None:
+    """2026-11-03: Raven scopes ``get_list`` of ``Raven Message`` to the caller's own rows,
+    so the inbox finds its students' messages through ``get_all_channels`` + ``get_messages``."""
     world = _world()
     _run(world.poller().poll_once)
-    first = next(r for r in world.fake.requests if "Raven%20Message" in str(r.url) or "Raven Message" in str(r.url))
-    filters = json.loads(first.url.params["filters"])
-    assert ["owner", "!=", ASSISTANT] in filters and filters[0][0:2] == ["modified", ">="]
-    assert first.url.params["order_by"] == "modified asc, name asc"
+    paths = [request.url.path for request in world.fake.requests]
+    assert "/api/method/raven.api.raven_channel.get_all_channels" in paths
+    reads = [json.loads(request.content) for request in world.fake.requests
+             if request.url.path == "/api/method/raven.api.chat_stream.get_messages"]
+    assert reads and all(body["update_last_visit"] is False and body["channel_id"] == CHANNEL for body in reads)
+    assert not any(request.method == "GET" and "Raven%20Message" in str(request.url) and "filters" in request.url.params
+                   and ["owner", "!=", ASSISTANT] in json.loads(request.url.params["filters"])
+                   for request in world.fake.requests), "a get_list Raven would scope to the assistant's own rows"
+
+
+def test_a_quiet_channel_is_not_read_again() -> None:
+    world = _world()
+    poller = world.poller()
+    _run(poller.poll_once)
+    before = len([r for r in world.fake.requests if r.url.path.endswith("chat_stream.get_messages")])
+    # Nothing new since the cursor: the DM's last message is not past it.
+    world.fake.documents["Raven Channel"][CHANNEL]["last_message_timestamp"] = "2026-10-29 08:00:00.000000"
+    _run(poller.poll_once)
+    after = len([r for r in world.fake.requests if r.url.path.endswith("chat_stream.get_messages")])
+    assert after == before
 
 
 def test_a_message_in_a_channel_that_is_not_the_students_dm_is_skipped() -> None:
@@ -177,7 +195,9 @@ def test_a_message_in_a_channel_that_is_not_the_students_dm_is_skipped() -> None
     message(world.fake, "o1", OTHER, "2026-10-29 09:05:00.000000", "شخص آخر")
     report = _run(world.poller().poll_once)
     assert [q.message_id for q in world.acceptor.received] == ["q1", "q2"]
-    assert report.reasons["not_a_student_dm"] == 2
+    # A group channel is never listed as a DM (``get_all_channels``), so only
+    # the stranger's message in the DM is read and refused.
+    assert report.reasons["not_a_student_dm"] == 1
 
 
 def test_an_unknown_message_type_is_skipped_and_a_command_is_handed_on_unchanged() -> None:
@@ -211,6 +231,26 @@ def test_the_images_in_the_questions_batch_are_attached_in_send_order_and_five_a
     five, report = with_images(5)
     assert [q.message_id for q in five.acceptor.received] == ["q1"]
     assert report.reasons["too_many_images"] == 1
+    # The student is told why, once, as a reply to the refused question.
+    notices = [row for row in five.fake.documents["Raven Message"].values()
+               if row.get("owner") == ASSISTANT and row.get("linked_message") == "q2"]
+    assert report.notices == 1 and len(notices) == 1
+    assert "4 صور" in notices[0]["content"]
+
+
+def test_an_acceptance_refusal_gets_its_fixed_notice_and_a_conflict_none() -> None:
+    from scr.integrations.frappe_rest.inbox import SKIP_NOTICES
+
+    world = _world()
+    world.acceptor.outcomes = [
+        InboxAcceptance("skipped", reason="not_enrolled", status=403),
+        InboxAcceptance("skipped", reason="stale_revision", status=409),
+    ]
+    report = _run(world.poller().poll_once)
+    replies = {row["linked_message"]: row["content"] for row in world.fake.documents["Raven Message"].values()
+               if row.get("owner") == ASSISTANT and row.get("linked_message")}
+    assert replies == {"q1": SKIP_NOTICES["refused_403"]}
+    assert report.notices == 1
 
 
 # -- revisions, duplicates, the cursor -------------------------------------------
@@ -459,3 +499,18 @@ def test_the_reconciler_replaces_a_placeholder_left_by_a_silent_failure_once() -
     q1_reply = next(row for row in _placeholders(world.fake) if row["linked_message"] == "q1")
     assert q1_reply["text"] == plain_text_to_raven_html(DEFAULT_SUPERSEDED_TEXT) and q2_reply["content"] == "answer"
     assert _run(reconciler.reconcile_once).superseded == 0, "an already replaced placeholder is left alone"
+
+
+def test_a_dicom_file_sent_with_the_question_is_attached_like_an_image() -> None:
+    """Raven types an upload by its MIME type, so a ``.dcm`` arrives as a ``File`` message."""
+    world = _world()
+    rows = world.fake.documents["Raven Message"]
+    rows["q2"]["message_batch_id"] = "batch-d"
+    world.fake.put("Raven Message", {**rows["img1"], "name": "dcm1", "message_type": "File",
+                                     "file": "/private/files/chest.DCM", "message_batch_id": "batch-d",
+                                     "creation": "2026-10-29 09:03:40.000000", "modified": "2026-10-29 09:03:40.000000"})
+    world.fake.put("Raven Message", {**rows["img1"], "name": "pdf1", "message_type": "File",
+                                     "file": "/private/files/notes.pdf", "message_batch_id": "batch-d",
+                                     "creation": "2026-10-29 09:03:41.000000", "modified": "2026-10-29 09:03:41.000000"})
+    _run(world.poller().poll_once)
+    assert {q.message_id: q.image_attachment_ids for q in world.acceptor.received}["q2"] == ("dcm1",)

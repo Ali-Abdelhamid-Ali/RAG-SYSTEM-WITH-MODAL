@@ -281,6 +281,68 @@ class FrappeRestClient:
             raise FrappeProtocolError("Frappe channel members are invalid")
         return members  # type: ignore[return-value]
 
+    def list_direct_message_channels(self) -> list[dict[str, Any]]:
+        """The assistant's DM channels (``raven.api.raven_channel.get_all_channels``), newest activity first.
+
+        Raven scopes ``get_list`` of ``Raven Message`` to the caller's own rows
+        and ``Raven Channel Member`` to the caller's own membership
+        (``raven/permissions.py``), so the assistant finds its students' DMs
+        through Raven's own member API, which returns each DM's
+        ``dm_user_1``/``dm_user_2`` and ``last_message_timestamp``.
+        """
+
+        body = self._request(
+            "POST", "/api/method/raven.api.raven_channel.get_all_channels", principal="assistant",
+            json_body={"hide_archived": True}, idempotent=True,
+        )
+        message = body.get("message")
+        channels = message.get("dm_channels") if isinstance(message, dict) else None
+        if not isinstance(channels, list) or not all(isinstance(row, dict) for row in channels):
+            raise FrappeProtocolError("Frappe get_all_channels response is invalid")
+        return channels
+
+    def channel_messages(
+        self, channel_id: str, *, limit: int, base_message: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Messages of one channel the assistant is a member of, newest first.
+
+        ``raven.api.chat_stream.get_messages``: the latest ``limit`` messages,
+        or, with ``base_message``, about ``limit / 2`` on each side of it (the
+        newer half includes it).  ``update_last_visit`` is off, so a read never
+        writes to Raven.  Every row carries ``owner``, ``content``,
+        ``message_type``, ``file`` and ``message_batch_id``.
+        """
+
+        if not 1 <= limit <= _MAX_LIST_LIMIT:
+            raise ValueError("channel message limit is out of range")
+        payload: dict[str, Any] = {"channel_id": channel_id, "limit": limit, "update_last_visit": False}
+        if base_message is not None:
+            payload["base_message"] = base_message
+        body = self._request(
+            "POST", "/api/method/raven.api.chat_stream.get_messages", principal="assistant",
+            json_body=payload, idempotent=True,
+        )
+        message = body.get("message")
+        rows = message.get("messages") if isinstance(message, dict) else None
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise FrappeProtocolError("Frappe get_messages response is invalid")
+        return rows
+
+    def older_channel_messages(self, channel_id: str, *, from_message: str, limit: int) -> list[dict[str, Any]]:
+        """``raven.api.chat_stream.get_older_messages``: up to ``limit`` messages before one, newest first."""
+
+        if not 1 <= limit <= _MAX_LIST_LIMIT:
+            raise ValueError("channel message limit is out of range")
+        body = self._request(
+            "POST", "/api/method/raven.api.chat_stream.get_older_messages", principal="assistant",
+            json_body={"channel_id": channel_id, "from_message": from_message, "limit": limit}, idempotent=True,
+        )
+        message = body.get("message")
+        rows = message.get("messages") if isinstance(message, dict) else None
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise FrappeProtocolError("Frappe get_older_messages response is invalid")
+        return rows
+
     def get_message(self, message_id: str) -> dict[str, Any]:
         return self.get_document("Raven Message", message_id, principal="assistant")
 

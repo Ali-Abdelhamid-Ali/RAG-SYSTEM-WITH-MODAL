@@ -206,6 +206,32 @@ def strip_cited_sources_block(text: str) -> str:
         remainder = remainder[:index]
 
 
+_NUMBERED_SOURCE_LINE = re.compile(r"• \{\{([1-9][0-9]*)\}\}(.+)")
+
+
+def cited_source_lines(text: str) -> tuple[tuple[int, str], ...]:
+    """The ``(number, "<book> — ص <page>")`` lines of the block closing ``text``, in block order.
+
+    The inverse of ``append_cited_sources_block`` for the ``• {{n}}...``
+    lines the service writes, so a client gets exactly the numbers the
+    answer text carries.  No block (or an older line shape): ``()``.
+    """
+
+    if not isinstance(text, str):
+        raise ValueError("cited-sources answer text is invalid")
+    opening = max((_CITED_SOURCES_OPENING, "\n\n📚 المصادر:\n"), key=text.rfind)
+    index = text.rfind(opening)
+    if index < 0 or strip_cited_sources_block(text) != text[:index]:
+        return ()
+    parsed = []
+    for line in text[index + len(opening):].split("\n"):
+        match = _NUMBERED_SOURCE_LINE.fullmatch(line)
+        if match is None:
+            return ()
+        parsed.append((int(match.group(1)), match.group(2)))
+    return tuple(parsed)
+
+
 def append_cited_sources_block(answer: str, lines: tuple[str, ...]) -> str:
     """``answer``, then the separator, the header and ``lines``; no lines: unchanged."""
 

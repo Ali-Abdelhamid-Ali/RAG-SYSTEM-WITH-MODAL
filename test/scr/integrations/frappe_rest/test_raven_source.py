@@ -76,7 +76,8 @@ def test_a_student_question_resolves_through_the_existing_adapter(fake: FakeFrap
     assert source.content == "وما وظيفته؟"
     assert source.role == "user" and source.source_revision == 0
     assert source.message_created_at == datetime(2026, 10, 29, 9, 3, tzinfo=UTC)
-    assert source.channel_last_activity_at == datetime(2026, 10, 29, 9, 3, tzinfo=UTC)
+    # Raven moves the DM's last activity with every message, the image (09:03:30) included.
+    assert source.channel_last_activity_at == datetime(2026, 10, 29, 9, 3, 30, tzinfo=UTC)
     assert source.source_title is None
 
 

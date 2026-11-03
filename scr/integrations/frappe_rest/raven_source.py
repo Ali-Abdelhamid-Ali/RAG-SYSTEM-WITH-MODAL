@@ -39,6 +39,7 @@ from scr.integrations.frappe_rest.parsing import (
     FrappeValueError,
     frappe_bool,
     frappe_datetime,
+    is_question_image_message,
     message_source_revision,
     required_name,
     sniff_image_media_type,
@@ -68,11 +69,21 @@ __all__ = [
 
 Role = Literal["user", "assistant"]
 _TEXT = "Text"
-_IMAGE = "Image"
 # Rows that share a creation timestamp with a cursor are dropped client-side,
 # so a page asks for a few more than it returns.
 _TIE_SLACK = 16
 _MAX_HISTORY_LIMIT = 100
+#: The most messages one ``get_messages`` window asks for.
+_MAX_CHANNEL_WINDOW = 2 * (_MAX_HISTORY_LIMIT + 1 + _TIE_SLACK)
+
+
+def _created_at(row: dict[str, Any], zone: Any) -> datetime | None:
+    """A row's ``creation`` as aware UTC; ``None`` when it is unreadable (the row is skipped)."""
+
+    try:
+        return frappe_datetime(row.get("creation"), zone)
+    except FrappeValueError:
+        return None
 
 
 @contextmanager
@@ -193,15 +204,26 @@ class FrappeRestRavenReader:
     # -- shared proofs (also used by the history provider) -----------------
 
     def prove_channel(self, *, access: StudentAccessContext, channel_id: str) -> _ProvenChannel:
-        """A DM whose members are exactly the student and the assistant."""
+        """A DM between exactly the student and the assistant.
+
+        Raven lists ``Raven Channel Member`` rows only for the caller itself
+        (``raven_channel_member_query``), so the two members are read from the
+        channel's own ``dm_user_1``/``dm_user_2`` (set on every DM since Raven
+        2.6); a self-message, a thread or a DM missing them is refused.
+        """
 
         student = required_name(access.user_id)
         if student == self._assistant:
             raise RavenNativeSourceDenied("the assistant cannot be the conversation owner")
         channel = self._client.get_channel(channel_id)
-        if required_name(channel.get("name")) != channel_id or not frappe_bool(channel.get("is_direct_message", 0)):
+        if (
+            required_name(channel.get("name")) != channel_id
+            or not frappe_bool(channel.get("is_direct_message", 0))
+            or frappe_bool(channel.get("is_self_message", 0))
+            or frappe_bool(channel.get("is_thread", 0))
+        ):
             raise RavenNativeSourceDenied("native channel is not a direct message")
-        if set(self._client.list_channel_members(channel_id)) != {student, self._assistant}:
+        if {channel.get("dm_user_1"), channel.get("dm_user_2")} != {student, self._assistant}:
             raise RavenNativeSourceDenied("native channel members are not the student and the assistant")
         last = channel.get("last_message_timestamp")
         return _ProvenChannel(
@@ -248,20 +270,26 @@ class FrappeRestRavenReader:
         )
 
     def list_text_messages(
-        self, *, channel_id: str, created_at_or_before: datetime, limit: int
+        self, *, channel_id: str, created_at_or_before: datetime, limit: int, around_message_id: str | None = None
     ) -> list[dict[str, Any]]:
-        """Newest-first ``Text`` messages of one channel at or before a UTC time."""
+        """Newest-first ``Text`` messages of one channel at or before a UTC time.
 
-        bound = created_at_or_before.astimezone(self._zone).replace(tzinfo=None).isoformat(sep=" ", timespec="microseconds")
-        return self._client.list_messages(
-            filters=(
-                ("channel_id", "=", channel_id),
-                ("message_type", "=", _TEXT),
-                ("creation", "<=", bound),
-            ),
-            order_by="creation desc, name desc",
-            limit=limit,
-        )
+        Read through Raven's member API (``FrappeRestClient.channel_messages``):
+        ``get_list`` of ``Raven Message`` returns only the assistant's own
+        rows.  With ``around_message_id`` the window is centred on that message,
+        so twice the limit is asked for to keep ``limit`` rows before it.
+        """
+
+        window = min(2 * limit if around_message_id is not None else limit, _MAX_CHANNEL_WINDOW)
+        rows = self._client.channel_messages(channel_id, limit=window, base_message=around_message_id)
+        bound = created_at_or_before.astimezone(UTC)
+        eligible = [
+            row for row in rows
+            if row.get("message_type") == _TEXT and _created_at(row, self._zone) is not None
+            and _created_at(row, self._zone) <= bound
+        ]
+        eligible.sort(key=lambda row: (_created_at(row, self._zone), str(row.get("name"))), reverse=True)
+        return eligible[:limit]
 
     def _role(self, message: dict[str, Any], *, access: StudentAccessContext) -> Role:
         owner = message.get("owner")
@@ -275,7 +303,7 @@ class FrappeRestRavenReader:
         attachment = self._client.get_message(attachment_id)
         if (
             required_name(attachment.get("channel_id")) != channel.channel_id
-            or attachment.get("message_type") != _IMAGE
+            or not is_question_image_message(attachment)
             or attachment.get("owner") != access.user_id
         ):
             raise RavenNativeSourceDenied("native image is not the student's image in this channel")
@@ -306,6 +334,7 @@ class FrappeRestRavenHistory:
                 channel_id=channel_id,
                 created_at_or_before=target.message_created_at,
                 limit=limit + 1 + _TIE_SLACK,
+                around_message_id=message_id,
             )
             target_key = (target.message_created_at, target.message_id)
             eligible = self._newest_first(rows, access=access, channel=channel, at_or_before=target_key)
@@ -337,7 +366,8 @@ class FrappeRestRavenHistory:
             channel = self._reader.prove_channel(access=access, channel_id=channel_id)
             upper = before.timestamp if before is not None else datetime.now(UTC)
             rows = self._reader.list_text_messages(
-                channel_id=channel_id, created_at_or_before=upper, limit=limit + 1 + _TIE_SLACK
+                channel_id=channel_id, created_at_or_before=upper, limit=limit + 1 + _TIE_SLACK,
+                around_message_id=before.message_id if before is not None and before.message_id else None,
             )
             eligible = self._newest_first(
                 rows,

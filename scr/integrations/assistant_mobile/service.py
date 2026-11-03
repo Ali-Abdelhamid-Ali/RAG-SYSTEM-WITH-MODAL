@@ -172,6 +172,8 @@ class AssistantMobileService:
     citation_reader: TurnCitationReader
     #: The stored answer without its «📚 المصادر» block (the app shows ``citations[]``).
     answer_text: Callable[[str], str]
+    #: The ``(number, "<book> — ص <page>")`` lines of that block (``cited_source_lines``).
+    cited_lines: Callable[[str], tuple[tuple[int, str], ...]]
     #: One ``SelectionResolver`` per HTTP request (it reads the request's runtime).
     selection_factory: Callable[[Any], SelectionResolver]
     site: str
@@ -392,19 +394,43 @@ class AssistantMobileService:
         citations: tuple[MobileCitation, ...] = ()
         if job is not None and job.state == "delivered":
             rows = await self._call(self.citation_reader.citations, job)
-            citations = tuple(
-                MobileCitation(
-                    course=row.course or record.course, lesson=row.lesson,
-                    title=self.present_text(row.title) if isinstance(row.title, str) else row.title,
-                )
-                for row in rows
-            )
+            citations = self._citations(job.answer_content, rows, course=record.course)
             if status in _ANSWER_STATUSES and record.mode == "answer" and job.answer_content:
                 answer = self.present_text(self.answer_text(job.answer_content))
         return TurnView(
             status=status, request_id=record.request_id, course=record.course, lesson=record.lesson,
             turn_id=str(record.job_id), created_at=record.created_at, answer=answer, citations=citations,
         )
+
+    def _citations(self, answer: str | None, rows: Any, *, course: str) -> tuple[MobileCitation, ...]:
+        """One citation per ``{{n}}`` of the delivered text, in number order (2026-11-03).
+
+        The numbers, books and pages are read back from the answer's own
+        «المصادر» block, so ``citations[n - 1]`` is always ``{{n}}``; the LMS
+        course and lesson come from the cited source with that book title.
+        An answer with no numbered block (an older one) keeps one row per
+        cited source, unnumbered.
+        """
+
+        lines = self.cited_lines(answer) if isinstance(answer, str) else ()
+        if not lines:
+            return tuple(
+                MobileCitation(
+                    course=row.course or course, lesson=row.lesson,
+                    title=self.present_text(row.title) if isinstance(row.title, str) else row.title,
+                )
+                for row in rows
+            )
+        citations = []
+        for number, line in sorted(lines):
+            title, _dash, page = line.partition(_SOURCE_LINE_DASH)
+            row = next((item for item in rows if _same_title(item.title, title)), None)
+            citations.append(MobileCitation(
+                course=(row.course if row is not None else None) or course,
+                lesson=row.lesson if row is not None else None,
+                title=self.present_text(title), number=number, page=page.strip() or None,
+            ))
+        return tuple(citations)
 
     def _envelope(self, turn: TurnView) -> dict[str, Any]:
         return envelope(turn_payload(turn, self.settings.zone), now=self.clock(), zone=self.settings.zone)
@@ -429,3 +455,18 @@ class AssistantMobileService:
     @staticmethod
     async def _call(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         return await anyio.to_thread.run_sync(lambda: function(*args, **kwargs))
+
+
+#: How a block line separates the book from its page (``numbered_source_line``).
+_SOURCE_LINE_DASH = " — "
+
+
+def _same_title(resource_title: Any, line_title: str) -> bool:
+    """Whether a cited resource is the book a block line names (the line may shorten it with ``…``)."""
+
+    if not isinstance(resource_title, str):
+        return False
+    whole = " ".join(resource_title.split())
+    shown = " ".join(line_title.split())
+    return whole == shown or (shown.endswith("…") and whole.startswith(shown[:-1].rstrip()))
+

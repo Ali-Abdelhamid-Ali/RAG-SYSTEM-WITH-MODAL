@@ -122,7 +122,15 @@ QDRANT_ENV_NAMES = ("QDRANT__SERVICE__API_KEY",)
 
 # .env.production: values this tool owns (derived from its arguments and the
 # keyrings) and values only the operator can supply (empty until supplied).
-OPERATOR_KEYS = ("RAG_BGE_TOKENIZER_FILE", "RAG_APP_IMAGE", "RAG_GATEWAY_IMAGE", "RAG_API_BIND_IP", "RAG_BENCH_BASE_URL")
+# The Frappe values (2026-11-03, rest mode, no bridge): the site's HTTPS URL,
+# the assistant (bot) user, the site time zone and the "<site>:<address>" the
+# containers resolve the site to.
+OPERATOR_KEYS = (
+    "RAG_BGE_TOKENIZER_FILE", "RAG_APP_IMAGE", "RAG_GATEWAY_IMAGE", "RAG_API_BIND_IP",
+    "RAG_FRAPPE_BASE_URL", "RAG_FRAPPE_ASSISTANT_USER", "RAG_FRAPPE_TIMEZONE", "RAG_FRAPPE_HOST_ENTRY",
+)
+#: The two Frappe API key pairs the university issues (one ``key:secret`` line each).
+FRAPPE_KEY_FILES = ("frappe-assistant.key", "frappe-service.key")
 
 ROTATABLE = (
     "service-auth",
@@ -1131,7 +1139,11 @@ def final_check(out_dir: Path, env: EnvFile, example: Path, report: Report) -> N
     for name in OPERATOR_KEYS:
         value = env.get(name)
         if not value or value == example_values.get(name):
-            report.pend(env.path, name, "set it with its option (--release-tag, --bind-ip, --bench-url)")
+            report.pend(
+                env.path, name,
+                "set it with its option (--release-tag, --bind-ip, --frappe-url, --assistant-user, "
+                "--frappe-timezone, --frappe-host-entry)",
+            )
     bind_ip = env.get("RAG_API_BIND_IP")
     if bind_ip and bind_ip in {"0.0.0.0", "::", "[::]"}:
         report.pend(env.path, "RAG_API_BIND_IP", "never every interface")
@@ -1149,6 +1161,9 @@ def final_check(out_dir: Path, env: EnvFile, example: Path, report: Report) -> N
     for name in required_files:
         if not _check_file(out_dir / "files" / name):
             report.pend(out_dir / "files" / name, "file", "missing")
+    for name in FRAPPE_KEY_FILES:
+        if not _check_file(out_dir / "files" / name):
+            report.pend(out_dir / "files" / name, "file", "missing: the university's key:secret, mode 0600")
 
 
 # ---------------------------------------------------------------------------
@@ -1187,6 +1202,39 @@ def _https_base(value: str) -> str:
     ):
         raise argparse.ArgumentTypeError("an https:// base URL with no path, query or trailing slash")
     return value
+
+
+def _writes_bench(args: argparse.Namespace) -> bool:
+    """The bench bundle is the retired bridge's (2026-11-03): written only for an explicit ``--bench-url``."""
+
+    return bool(args.bench_url) and not args.no_bench
+
+
+def _email(value: str) -> str:
+    if not re.fullmatch(r"[^@\s:]{1,64}@[A-Za-z0-9.-]{1,190}", value):
+        raise argparse.ArgumentTypeError("a user email")
+    return value
+
+
+def _time_zone(value: str) -> str:
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise argparse.ArgumentTypeError("an IANA time zone, e.g. Africa/Khartoum") from None
+    return value
+
+
+def _host_entry(value: str) -> str:
+    host, sep, address = value.rpartition(":")
+    if not sep:
+        raise argparse.ArgumentTypeError("<site>:<address>")
+    try:
+        ipaddress.ip_address(address)
+    except ValueError:
+        raise argparse.ArgumentTypeError("<site>:<address> with an IP address") from None
+    return f"{_hostname(host)}:{address}"
 
 
 def _release_tag(value: str) -> str:
@@ -1245,7 +1293,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--key-prefix", type=_prefix, default="prod", help="key ids are <prefix>-<purpose>-v<n> (default prod)")
     parser.add_argument("--api-cert", type=_absolute, help="a public certificate chain for --api-host (e.g. Let's Encrypt)")
     parser.add_argument("--api-key", type=_absolute, help="the private key of --api-cert")
-    parser.add_argument("--bench-url", type=_https_base, help="RAG_BENCH_BASE_URL, the bench's https base URL")
+    parser.add_argument("--frappe-url", type=_https_base, help="RAG_FRAPPE_BASE_URL, the Frappe site's https URL")
+    parser.add_argument("--assistant-user", type=_email, help="RAG_FRAPPE_ASSISTANT_USER, the assistant (bot) user")
+    parser.add_argument("--frappe-timezone", type=_time_zone, help="RAG_FRAPPE_TIMEZONE, the site's System Settings time zone")
+    parser.add_argument(
+        "--frappe-host-entry", type=_host_entry,
+        help="RAG_FRAPPE_HOST_ENTRY, <site>:<address> the containers resolve the site to",
+    )
+    parser.add_argument("--bench-url", type=_https_base, help="legacy bridge bundle only: the bench's https base URL")
     parser.add_argument("--bind-ip", type=_bind_ip, help="RAG_API_BIND_IP, the host address the bench reaches")
     parser.add_argument("--release-tag", type=_release_tag, help="sets RAG_APP_IMAGE and RAG_GATEWAY_IMAGE to rag-assistant-*:<tag>")
     parser.add_argument("--db-user", type=_identifier, help="RAG_DB_USER (default: the env file's, else rag_app)")
@@ -1331,7 +1386,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         gateway_key_id, native_feedback_key_id = ensure_keyrings(
             out_dir, site=args.site, prefix=args.key_prefix, rotate="service-auth" in rotate,
-            grace=args.retire_after_hours * 3600, stage=stage, report=report, write_bench=not args.no_bench,
+            grace=args.retire_after_hours * 3600, stage=stage, report=report, write_bench=_writes_bench(args),
         )
         ensure_password_files(out_dir, stage, report)
         tokens = ensure_secret_envs(
@@ -1340,7 +1395,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         authority = _authority(args.api_host, args.api_port)
         operator = {
-            "RAG_BENCH_BASE_URL": args.bench_url or "",
+            "RAG_FRAPPE_BASE_URL": args.frappe_url or "",
+            "RAG_FRAPPE_ASSISTANT_USER": args.assistant_user or "",
+            "RAG_FRAPPE_TIMEZONE": args.frappe_timezone or "",
+            "RAG_FRAPPE_HOST_ENTRY": args.frappe_host_entry or "",
             "RAG_API_BIND_IP": args.bind_ip or "",
             "RAG_APP_IMAGE": f"rag-assistant-app:{args.release_tag}" if args.release_tag else "",
             "RAG_GATEWAY_IMAGE": f"rag-assistant-gateway:{args.release_tag}" if args.release_tag else "",
@@ -1366,12 +1424,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             "raven_chat_bridge_lms_sync_principal": tokens["RAVEN_LMS_SYNC_PRINCIPAL"],
             "raven_chat_bridge_require_student_record": True,
         }
-        bench_url = env.get("RAG_BENCH_BASE_URL")
+        bench_url = args.bench_url
         if bench_url:
             site_config["raven_service_auth_bridge_authority"] = urlsplit(bench_url).netloc
         for filename, key in BENCH_KEYRING_CONFIG.items():
             site_config[key] = str(keyring_dir / filename)
-        if not args.no_bench:
+        if _writes_bench(args):
             ensure_bench_bundle(out_dir, site_config=site_config, api_tls=api_tls, stage=stage, report=report)
 
         new_state: dict[str, object] = {

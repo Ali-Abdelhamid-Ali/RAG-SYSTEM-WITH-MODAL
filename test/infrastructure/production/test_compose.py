@@ -45,7 +45,6 @@ from scr.DB.config import (
 )
 from scr.gpu_modal.gateway.config import GatewaySettings
 from scr.integrations import library_access, raven_job_service
-from scr.integrations.frappe_native_reader import RavenDeliverySettings
 from scr.integrations.lms_contract import validate_lms_sync_principal
 from scr.integrations.lms_reader import LmsReaderSettings
 from scr.integrations.lms_sync_app import build_lms_sync, install_lms_sync_requester
@@ -70,6 +69,7 @@ _SUBSTITUTION = re.compile(r"\$\{(?P<name>[A-Z0-9_]+)(?:(?P<op>:-|:\?|-|\?)(?P<a
 LONG_RUNNING = {
     "api": "2g",
     "dispatcher": "1g",
+    "raven-inbox": "1g",
     "library-worker": "3g",
     "gateway": "512m",
     "mariadb-rag": "2g",
@@ -84,10 +84,12 @@ ONE_SHOTS = {"keys-init": "init", "originals-init": "init", "migrate": "migrate"
 STARTUP_STEPS = {"qdrant-init"}
 _ISOLATED = _ROOT / "infrastructure" / "raven_isolated"
 DATA_STORES = {"mariadb-rag", "redis", "auth-replay", "qdrant"}
-APPLICATION = {"api", "dispatcher", "library-worker"}
-READ_ONLY = {"api", "dispatcher", "gateway"}
+APPLICATION = {"api", "dispatcher", "raven-inbox", "library-worker"}
+READ_ONLY = {"api", "dispatcher", "raven-inbox", "gateway"}
 RUN_MODES = {
     "api": API_MODE,
+    # The inbox runs the API's lifespan (scr/raven_inbox.py).
+    "raven-inbox": API_MODE,
     "dispatcher": JOB_DISPATCHER_MODE,
     "library-worker": LIBRARY_WORKER_MODE,
     "qdrant-init": LIBRARY_WORKER_MODE,
@@ -166,7 +168,7 @@ def test_backend_is_internal_and_only_egress_users_join_egress() -> None:
     assert networks["backend"]["internal"] is True
     assert not networks["egress"].get("internal", False)
     on_egress = {name for name, service in _SERVICES.items() if "egress" in (service.get("networks") or [])}
-    assert on_egress == {"api", "dispatcher", "library-worker", "gateway"}
+    assert on_egress == {"api", "dispatcher", "raven-inbox", "library-worker", "gateway"}
     for name in ("keys-init", "originals-init"):
         assert _SERVICES[name]["network_mode"] == "none"
 
@@ -248,6 +250,8 @@ def test_the_application_starts_only_after_qdrant_init_completed(service: str) -
     depends_on = _SERVICES[service]["depends_on"]
     assert depends_on["qdrant-init"] == {"condition": "service_completed_successfully"}
     assert depends_on["qdrant"] == {"condition": "service_healthy"}
+    if service == "raven-inbox":
+        return  # rest mode only (2026-11-03): no isolated library-overlay counterpart
     isolated = yaml.safe_load((_ISOLATED / "library.activate.compose.yml").read_text(encoding="utf-8"))
     counterpart = {
         "api": "raven-isolated-api",
@@ -371,9 +375,14 @@ def test_production_values_replace_the_isolated_ones(service: str) -> None:
     values = _example_values()
     assert environment["RAVEN_CHAT_ENABLE_LOCAL_ANONYMOUS"] == "0"
     assert environment["MODEL_GATEWAY_URL"] == "https://gateway:8443"
-    for name in ("RAVEN_BRIDGE_CALLBACK_URL", "RAVEN_LIBRARY_IDENTITY_URL"):
-        assert _render(environment[name], values).startswith("https://"), name
-    assert "RAVEN_BRIDGE_CALLBACK_HOST" not in environment
+    # 2026-11-03: the standard Frappe REST API only, never a bridge.
+    assert environment["RAVEN_INTEGRATION_MODE"] == "rest"
+    assert _render(environment["FRAPPE_REST_BASE_URL"], values).startswith("https://")
+    assert environment["FRAPPE_REST_ASSISTANT_KEY_FILE"].startswith("/run/rag-secrets/")
+    assert environment["FRAPPE_REST_SERVICE_KEY_FILE"].startswith("/run/rag-secrets/")
+    assert not [name for name in environment if name.startswith(("RAVEN_BRIDGE_", "RAVEN_STREAM_REDIS", "RAVEN_LIBRARY_IDENTITY_URL"))]
+    if service != "migrate":  # DDL only, it calls no Frappe
+        assert _SERVICES[service].get("extra_hosts"), "Frappe is reached by name, pinned to RAG_FRAPPE_HOST_ENTRY"
 
 
 def test_the_whole_file_names_no_isolated_host_or_insecure_switch() -> None:
@@ -451,7 +460,8 @@ def test_the_example_defines_every_required_variable_and_no_secret() -> None:
     assert set(values) <= referenced, sorted(set(values) - referenced)
     assert not [name for name in values if SECRET_NAME.search(name)]
     assert values["RAG_SECRETS_DIR"].startswith("/")
-    assert values["RAG_BENCH_BASE_URL"].startswith("https://")
+    assert values["RAG_FRAPPE_BASE_URL"].startswith("https://")
+    assert "RAG_BENCH_BASE_URL" not in values
     assert values["RAG_API_AUTHORITY"].endswith(":" + values["RAG_API_PORT"])
 
 
@@ -494,22 +504,24 @@ def test_both_networks_have_fixed_distinct_subnets_the_firewall_can_name() -> No
 def _apply_environment(service: str, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     values = _example_values()
     rendered = {name: _render(value, values) for name, value in _environment(service).items()}
-    rendered.update(RAVEN_LMS_SYNC_PRINCIPAL=_SYNTHETIC_PRINCIPAL, RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD="true")
+    rendered.update(RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD="true")
     for name, value in rendered.items():
         monkeypatch.setenv(name, value)
-    # A synthetic stand-in for the app.env name; not a real credential.
-    monkeypatch.setenv("RAVEN_BRIDGE_CALLBACK_TOKEN", "c" * 48)
     return rendered
 
 
-@pytest.mark.parametrize("service", ["api", "dispatcher"])
-def test_the_delivery_settings_accept_this_environment(service: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("RAVEN_BRIDGE_CALLBACK_HOST", raising=False)
+@pytest.mark.parametrize("service", ["api", "dispatcher", "raven-inbox", "library-worker"])
+def test_the_frappe_rest_settings_accept_this_environment(
+    service: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """2026-11-03: every Frappe caller parses the REST settings from this file (key files stubbed)."""
+    from scr.integrations.frappe_rest.settings import FrappeRestSettings
+
     rendered = _apply_environment(service, monkeypatch)
-    settings = RavenDeliverySettings.from_environment()
-    assert settings.callback_url == rendered["RAVEN_BRIDGE_CALLBACK_URL"]
-    assert settings.callback_url.startswith("https://")
-    assert settings.callback_host is None
+    settings = FrappeRestSettings.from_environment()
+    assert settings.base_url == rendered["FRAPPE_REST_BASE_URL"] and settings.base_url.startswith("https://")
+    assert str(settings.assistant_key_file) == "/run/rag-secrets/frappe-assistant.key"
+    assert settings.identity_cache_seconds == 300
 
 
 class _PastTheGate(Exception):
@@ -527,16 +539,19 @@ def _probe_the_library_gate(service: str, monkeypatch: pytest.MonkeyPatch, tmp_p
     if service == "api":
         # Past the gate: an existing root, a session factory, then the identity settings.
         monkeypatch.setenv("RAVEN_LIBRARY_ORIGINAL_ROOT", str(tmp_path))
-        monkeypatch.setattr(library_access.RavenLibraryIdentitySettings, "from_environment", _stop)
         app = SimpleNamespace(
             state=SimpleNamespace(raven_chat_session_factory=lambda: None, raven_chat_settings=SimpleNamespace(site=site))
         )
-        library_access.initialize_isolated_library_runtime(app)
+        # Production runs rest mode: the identity client is the composition root's.
+        library_access.initialize_isolated_library_runtime(
+            app, identity_client_factory=_stop, integration_mode=rendered["RAVEN_INTEGRATION_MODE"]
+        )
     else:
         # The first statement after the gate and its imports.
         monkeypatch.setattr(raven_job_service, "_local_query_model_settings", _stop)
         raven_job_service.compose_native_library_context(
-            session_factory=lambda: None, service_auth_settings=None, expected_site=site
+            session_factory=lambda: None, service_auth_settings=None, expected_site=site,
+            integration_mode=rendered["RAVEN_INTEGRATION_MODE"],
         )
 
 
@@ -826,47 +841,9 @@ def test_the_example_turns_the_lms_sync_on_and_app_env_supplies_the_principal() 
     assert validate_lms_sync_principal(_SYNTHETIC_PRINCIPAL) == _SYNTHETIC_PRINCIPAL
 
 
-def _production_reader_auth(rendered: dict[str, str]) -> ServiceAuthSettings:
-    # The production values of this file; a synthetic native-read key stands
-    # in for the keyring file (not a real credential).
-    return ServiceAuthSettings(
-        mode=rendered["RAVEN_SERVICE_AUTH_MODE"],
-        environment=rendered["RAVEN_SERVICE_AUTH_ENVIRONMENT"],
-        authority=rendered["RAVEN_SERVICE_AUTH_AUTHORITY"],
-        keys=(ServiceKey("production-native-read-test", ServicePurpose.NATIVE_READ, rendered["RAVEN_CHAT_SITE"], b"r" * 32),),
-        replay_redis_url=rendered["RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL"],
-        allow_insecure_same_host_http=rendered["RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP"] == "true",
-    )
-
-
-def test_the_worker_environment_builds_the_signed_lms_reader(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("RAVEN_BRIDGE_CALLBACK_HOST", raising=False)
-    rendered = _apply_environment("library-worker", monkeypatch)
-    settings = LmsReaderSettings.from_environment(service_auth_settings=_production_reader_auth(rendered))
-    bench = _example_values()["RAG_BENCH_BASE_URL"]
-    for url in (settings.catalog_url, settings.lesson_content_url, settings.file_url):
-        assert url.startswith(bench + "/api/method/raven_chat_bridge.lms_read.")
-    assert settings.principal == _SYNTHETIC_PRINCIPAL
-    assert settings.site == rendered["RAVEN_CHAT_SITE"]
-    assert settings.bridge_host is None
-
-
-@pytest.mark.parametrize(
-    ("name", "weaken", "refusal"),
-    [
-        ("RAVEN_LMS_SYNC_PRINCIPAL", lambda value: "", "RAVEN_LMS_SYNC_PRINCIPAL must be"),
-        ("RAVEN_LMS_SYNC_PRINCIPAL", lambda value: value.replace("@service.invalid", "@example.edu"), "RAVEN_LMS_SYNC_PRINCIPAL must be"),
-        ("RAVEN_BRIDGE_CALLBACK_URL", lambda value: value.replace("https://", "http://"), "RAVEN_BRIDGE_CALLBACK_URL must be HTTPS"),
-    ],
-)
-def test_the_lms_reader_probe_is_not_vacuous(name: str, weaken, refusal: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Controls for the test above: the same environment with one value
-    # weakened is refused, so that test passes because of what this file sets.
-    monkeypatch.delenv("RAVEN_BRIDGE_CALLBACK_HOST", raising=False)
-    rendered = _apply_environment("library-worker", monkeypatch)
-    monkeypatch.setenv(name, weaken(rendered[name]))
-    with pytest.raises(RuntimeError, match=re.escape(refusal)):
-        LmsReaderSettings.from_environment(service_auth_settings=_production_reader_auth(rendered))
+# The signed bridge LMS reader tests were removed with the bridge (2026-11-03):
+# rest mode reads the LMS with FrappeRestLmsReader and the service account,
+# whose settings test_the_frappe_rest_settings_accept_this_environment parses.
 
 
 def test_the_api_installs_the_notify_requester_from_this_environment(monkeypatch: pytest.MonkeyPatch) -> None:

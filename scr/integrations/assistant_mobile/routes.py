@@ -63,6 +63,19 @@ _MAX_BODY_BYTES = 32 * 1024
 # -- routes ---------------------------------------------------------------------
 
 
+#: Every path of this API; the app's own handlers answer an unknown one in Frappe's shape too.
+ASSISTANT_PATH_PREFIX = "/v1/assistant/"
+_GENERIC_MESSAGES = {404: "Not found.", 405: "Method not allowed.", 500: "Unexpected server error."}
+
+
+def assistant_error_response(path: str, status_code: int) -> JSONResponse | None:
+    """Frappe's error shape for a 404/405/500 under ``/v1/assistant/`` (the app expects one shape); else ``None``."""
+
+    if not path.startswith(ASSISTANT_PATH_PREFIX) or status_code not in _GENERIC_MESSAGES:
+        return None
+    return _error(status_code, _GENERIC_MESSAGES[status_code])
+
+
 def _error(status_code: int, message: str) -> JSONResponse:
     headers = {"Retry-After": "1"} if status_code == 503 else {"Retry-After": "60"} if status_code == 429 else None
     return JSONResponse(status_code=status_code, content=frappe_error_body(status_code, message), headers=headers)
@@ -163,11 +176,13 @@ async def assistant_ask(request: Request) -> JSONResponse:
 
 
 async def _ask_with_image(request: Request, service: AssistantMobileService, owner: str) -> JSONResponse:
-    """``ask`` as ``multipart/form-data``: the same fields plus at most one ``image`` (2026-11-03)."""
+    """``ask`` as ``multipart/form-data``: the same fields plus up to ``max_images`` ``image`` parts (2026-11-03)."""
 
     image_limit = getattr(service.image_stager, "max_input_bytes", MAX_IMAGE_BYTES)
     max_images = service.settings.max_images
     declared = request.headers.get("content-length")
+    # A chunked body (no Content-Length) is bounded by the proxy's
+    # ``client_max_body_size``; it is spooled to ``TMPDIR`` while parsed.
     if declared is not None and (
         not declared.isdigit() or int(declared) > max_images * image_limit + _MAX_BODY_BYTES
     ):

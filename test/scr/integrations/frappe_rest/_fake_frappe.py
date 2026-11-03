@@ -77,6 +77,11 @@ class FakeFrappe:
 
     def put(self, doctype: str, document: dict[str, Any]) -> dict[str, Any]:
         self.documents.setdefault(doctype, {})[document["name"]] = document
+        if doctype == "Raven Message":
+            # Raven moves the channel's ``last_message_timestamp`` on every new message.
+            channel = self.documents.get("Raven Channel", {}).get(document.get("channel_id"))
+            if channel is not None and str(document.get("creation")) > str(channel.get("last_message_timestamp") or ""):
+                channel["last_message_timestamp"] = document.get("creation")
         return document
 
     def delete(self, doctype: str, name: str) -> None:
@@ -115,6 +120,15 @@ class FakeFrappe:
         if path == "/api/method/raven.api.raven_message.send_message" and request.method == "POST":
             self._require(auth, ASSISTANT_KEY)
             return self._send(json.loads(request.content))
+        if path == "/api/method/raven.api.raven_channel.get_all_channels":
+            self._require(auth, ASSISTANT_KEY)
+            return httpx.Response(200, json={"message": {"channels": [], "dm_channels": self._assistant_dms()}})
+        if path == "/api/method/raven.api.chat_stream.get_messages":
+            self._require(auth, ASSISTANT_KEY)
+            return self._channel_messages(json.loads(request.content or b"{}"))
+        if path == "/api/method/raven.api.chat_stream.get_older_messages":
+            self._require(auth, ASSISTANT_KEY)
+            return self._older_messages(json.loads(request.content or b"{}"))
         if not path.startswith("/api/resource/"):
             return httpx.Response(404, json={"exc_type": "DoesNotExistError"})
         parts = path[len("/api/resource/"):].split("/", 1)
@@ -133,7 +147,73 @@ class FakeFrappe:
                     rows[name]["content"] = raven_plain_text(rows[name]["text"])
                     rows[name]["modified"] = self.edit_timestamp()
             return httpx.Response(200, json={"data": rows[name]})
-        return httpx.Response(200, json={"data": self._list(rows.values(), request)})
+        return httpx.Response(200, json={"data": self._list(self._raven_scoped(doctype, rows.values()), request)})
+
+    # -- Raven's own permission rules (raven/permissions.py) ------------------
+
+    def _raven_scoped(self, doctype: str, rows: Any) -> list[dict[str, Any]]:
+        """What Raven's permission query conditions leave of a ``get_list`` for the assistant.
+
+        ``Raven Message`` and ``Raven Channel`` lists keep only the caller's own
+        rows, ``Raven Channel Member`` only the caller's own membership.
+        """
+
+        if doctype in {"Raven Message", "Raven Channel"}:
+            return [row for row in rows if row.get("owner") == ASSISTANT]
+        if doctype == "Raven Channel Member":
+            return [row for row in rows if row.get("user_id") == ASSISTANT]
+        return list(rows)
+
+    def _is_member(self, channel_id: str) -> bool:
+        return any(
+            row.get("channel_id") == channel_id and row.get("user_id") == ASSISTANT
+            for row in self.documents.get("Raven Channel Member", {}).values()
+        )
+
+    def _assistant_dms(self) -> list[dict[str, Any]]:
+        """``get_all_channels``'s ``dm_channels``: the assistant's DMs, latest activity first."""
+
+        channels = [
+            dict(channel) for channel in self.documents.get("Raven Channel", {}).values()
+            if channel.get("is_direct_message") and self._is_member(channel["name"])
+        ]
+        channels.sort(key=lambda channel: str(channel.get("last_message_timestamp") or ""), reverse=True)
+        return channels
+
+    def _channel_messages(self, body: dict[str, Any]) -> httpx.Response:
+        """``chat_stream.get_messages``: newest first; with ``base_message`` half on each side of it."""
+
+        channel_id = body.get("channel_id")
+        if not self._is_member(channel_id):
+            return httpx.Response(403, json={"exc_type": "PermissionError"})
+        limit = int(body.get("limit", 20))
+        rows = sorted(
+            (row for row in self.documents.get("Raven Message", {}).values() if row.get("channel_id") == channel_id),
+            key=lambda row: (str(row.get("creation")), str(row.get("name"))),
+        )
+        base = body.get("base_message")
+        if base is not None and any(row["name"] == base for row in rows):
+            index = next(position for position, row in enumerate(rows) if row["name"] == base)
+            half = max(limit // 2, 1)
+            window = rows[max(0, index - half):index + half]
+        else:
+            window = rows[-limit:]
+        return httpx.Response(200, json={"message": {"messages": list(reversed(window)), "has_old_messages": False}})
+
+    def _older_messages(self, body: dict[str, Any]) -> httpx.Response:
+        """``chat_stream.get_older_messages``: up to ``limit`` before ``from_message``, newest first."""
+
+        channel_id = body.get("channel_id")
+        if not self._is_member(channel_id):
+            return httpx.Response(403, json={"exc_type": "PermissionError"})
+        rows = sorted(
+            (row for row in self.documents.get("Raven Message", {}).values() if row.get("channel_id") == channel_id),
+            key=lambda row: (str(row.get("creation")), str(row.get("name"))),
+        )
+        names = [row["name"] for row in rows]
+        index = names.index(body["from_message"]) if body.get("from_message") in names else 0
+        older = rows[max(0, index - int(body.get("limit", 20))):index]
+        return httpx.Response(200, json={"message": {"messages": list(reversed(older)), "has_old_messages": False}})
 
     def _authorized(self, auth: str, expected: FrappeApiCredential) -> bool:
         return auth == expected.authorization()
@@ -221,6 +301,10 @@ def raven_conversation(fake: FakeFrappe, *, members: tuple[str, ...] = (STUDENT,
         {
             "name": CHANNEL,
             "is_direct_message": 1,
+            "is_self_message": 0,
+            # Raven 2.6+: the DM's two members, whatever Raven Channel Member holds.
+            "dm_user_1": members[0],
+            "dm_user_2": members[-1],
             "creation": "2026-10-29 09:00:00.000000",
             "last_message_timestamp": "2026-10-29 09:03:00.000000",
         },

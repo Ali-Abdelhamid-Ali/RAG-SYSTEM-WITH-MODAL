@@ -40,7 +40,7 @@ from scr.integrations.assistant_mobile.composition import (
     install_assistant_mobile_routes,
     install_assistant_mobile_service,
 )
-from scr.integrations.assistant_mobile.routes import ASSISTANT_MOBILE_TAG
+from scr.integrations.assistant_mobile.routes import ASSISTANT_MOBILE_TAG, assistant_error_response
 from scr.integrations.assistant_mobile.settings import ASSISTANT_MOBILE_API_VARIABLE
 from scr.integrations.chat_access import ChatApiAuthSettings, ChatBearerGateMiddleware
 from scr.integrations.chat_api import install_chat_api_routes
@@ -1029,6 +1029,10 @@ def create_app() -> FastAPI:
         headers = getattr(error, "headers", None)
         if not is_body_allowed_for_status_code(error.status_code):
             return Response(status_code=error.status_code, headers=headers)
+        # The app speaks one error shape (Frappe's) on every /v1/assistant/ path.
+        assistant = assistant_error_response(request.url.path, error.status_code)
+        if assistant is not None:
+            return assistant
         code = error_code_for_status(error.status_code)
         detail = error.detail if isinstance(error.detail, str) and error.detail else code
         return JSONResponse(
@@ -1053,6 +1057,9 @@ def create_app() -> FastAPI:
             getattr(request.state, "request_id", None),
             type(error).__name__,
         )
+        assistant = assistant_error_response(request.url.path, 500)
+        if assistant is not None:
+            return assistant
         return JSONResponse(
             status_code=500,
             content=_error_payload(request, error="internal_error", detail="Unexpected server error"),

@@ -1062,8 +1062,9 @@ class FakeFrappeRest:
 
         channel = f"{student} _ {self.assistant}"
         if channel not in self.site.documents.get("Raven Channel", {}):
-            self.site.put("Raven Channel", {"name": channel, "is_direct_message": 1, "creation": self.stamp(),
-                                            "last_message_timestamp": None})
+            self.site.put("Raven Channel", {"name": channel, "is_direct_message": 1, "is_self_message": 0,
+                                            "dm_user_1": student, "dm_user_2": self.assistant,
+                                            "creation": self.stamp(), "last_message_timestamp": None})
             for index, member in enumerate((student, self.assistant)):
                 self.site.put("Raven Channel Member", {"name": f"{channel}-m{index}", "channel_id": channel,
                                                        "user_id": member})
