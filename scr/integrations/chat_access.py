@@ -56,6 +56,7 @@ from scr.integrations.service_auth import (
     require_service_request,
 )
 from scr.shared.bearer_token import BearerTokenMalformed, bearer_token
+from scr.shared.client_ip import client_ip
 from scr.shared.service_auth import ServicePurpose
 
 __all__ = [
@@ -66,6 +67,7 @@ __all__ = [
     "ChatBearerAuthenticator",
     "ChatBearerDenied",
     "ChatBearerGateMiddleware",
+    "ChatBearerThrottled",
     "ChatBearerUnavailable",
     "ResolvedChatAccess",
     "resolve_chat_access",
@@ -95,13 +97,16 @@ class ChatApiAuthSettings:
     """``CHAT_API_AUTH_MODE`` and the bearer mode's bounds; read once by ``create_app``.
 
     ``token_cache_seconds`` (``CHAT_API_BEARER_TOKEN_CACHE_SECONDS``, 0..3600,
-    default 60) caches a positive token check under the token's SHA-256;
+    default 300) caches a positive token check under the token's SHA-256,
+    never past the token's ``exp``; the rest of the check's bounds (allowed
+    OAuth clients, negative cache, failed-check budget, client-address
+    header) are the mobile API's (``assistant_mobile/settings.py``);
     ``max_channels`` (``CHAT_API_BEARER_MAX_CHANNELS``, 1..10000, default 200)
     bounds the ledger read that finds the channel of a ``chat_id``.
     """
 
     mode: ChatApiAuthMode = "service_signature"
-    token_cache_seconds: int = 60
+    token_cache_seconds: int = 300
     max_channels: int = 200
 
     def __post_init__(self) -> None:
@@ -123,7 +128,7 @@ class ChatApiAuthSettings:
         mode = (env.get(_ENV_MODE) or "").strip() or "service_signature"
         return cls(
             mode=mode,  # type: ignore[arg-type]
-            token_cache_seconds=_integer(env, _ENV_CACHE, 60),
+            token_cache_seconds=_integer(env, _ENV_CACHE, 300),
             max_channels=_integer(env, _ENV_CHANNELS, 200),
         )
 
@@ -145,12 +150,22 @@ class ChatBearerUnavailable(RuntimeError):
     """The identity source could not be asked now (503, retry later)."""
 
 
+class ChatBearerThrottled(RuntimeError):
+    """The client address failed too many token checks this minute (429)."""
+
+
 @runtime_checkable
 class ChatBearerAuthenticator(Protocol):
-    """The bearer mode's port; implemented by the composition root (``chat_bearer_composition.py``)."""
+    """The bearer mode's port; implemented by the composition root (``chat_bearer_composition.py``).
 
-    async def owner_for_token(self, token: str) -> str:
-        """The user the token belongs to; ``ChatBearerDenied`` / ``ChatBearerUnavailable``."""
+    ``client_ip_header`` is the trusted proxy header that names the client
+    address (empty: the socket peer), for the failed-check budget.
+    """
+
+    client_ip_header: str
+
+    async def owner_for_token(self, token: str, *, client_ip: str) -> str:
+        """The user the token belongs to; ``ChatBearerDenied`` / ``ChatBearerUnavailable`` / ``ChatBearerThrottled``."""
         ...
 
     async def channel_for_chat(
@@ -170,7 +185,7 @@ def _is_chat_path(path: str) -> bool:
 
 def _refusal(scope: Any, status_code: int, detail: str) -> JSONResponse:
     request_id = scope.get("state", {}).get("request_id") if isinstance(scope.get("state"), dict) else None
-    headers = {"Retry-After": "1"} if status_code == 503 else None
+    headers = {"Retry-After": "1"} if status_code == 503 else {"Retry-After": "60"} if status_code == 429 else None
     return JSONResponse(
         status_code=status_code,
         content=error_envelope(error=error_code_for_status(status_code), detail=detail, request_id=request_id),
@@ -206,10 +221,18 @@ class ChatBearerGateMiddleware:
         if refusal is None and not isinstance(authenticator, ChatBearerAuthenticator):
             refusal = (503, "chat_not_configured")
         if refusal is None:
+            peer = scope.get("client")
+            address = client_ip(
+                authenticator.client_ip_header,  # type: ignore[union-attr]
+                lambda name: (headers.get(name.lower()) or [None])[-1],
+                peer[0] if isinstance(peer, (tuple, list)) and peer else None,
+            )
             try:
-                owner = await authenticator.owner_for_token(token)  # type: ignore[union-attr]
+                owner = await authenticator.owner_for_token(token, client_ip=address)  # type: ignore[union-attr]
             except ChatBearerDenied:
                 refusal = (401, "unauthorized")
+            except ChatBearerThrottled:
+                refusal = (429, "too_many_failed_attempts")
             except ChatBearerUnavailable:
                 refusal = (503, "identity_unavailable")
         if refusal is not None:

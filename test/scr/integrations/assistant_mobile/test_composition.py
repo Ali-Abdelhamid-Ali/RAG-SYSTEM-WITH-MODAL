@@ -10,7 +10,9 @@ import pytest
 from fastapi import FastAPI, HTTPException
 
 import scr.integrations.assistant_mobile.composition as composition
-from scr.integrations.assistant_mobile.auth import BearerIdentityVerifier
+from scr.integrations.assistant_mobile.auth import BearerIdentityVerifier, BearerVerificationPolicy
+from scr.integrations.assistant_mobile.settings import AssistantMobileSettings
+from scr.shared.student_principal import StudentPrincipal
 from scr.integrations.assistant_mobile.composition import (
     BearerTokenIdentity,
     FrappeEnrollmentReader,
@@ -173,13 +175,35 @@ def test_the_built_service_runs_over_one_adapter_per_port(monkeypatch) -> None:
     assert service.present_text("القلب {{1}}") == isolate_ltr_runs("القلب {{1}}")
 
 
-def test_the_token_adapter_turns_a_refusal_into_401_and_an_outage_into_503() -> None:
+def test_the_token_adapter_turns_a_refusal_into_401_an_outage_into_503_and_throttling_into_429() -> None:
     for error, expected in ((FrappeAuthError("no", status=401), MobileRefusal), (FrappeUnavailable("down"), MobileUnavailable)):
         def refuse(self, token, error=error):
             raise error
-        identity = BearerTokenIdentity(BearerIdentityVerifier(type("R", (), {"get_logged_user": refuse})(), cache_seconds=0))
-        with pytest.raises(expected):
-            identity.verify("token")
+        verifier = composition.mobile_bearer_verifier(
+            type("R", (), {"introspect_token": refuse, "get_logged_user": refuse})(),
+            AssistantMobileSettings(token_cache_seconds=0, failed_auth_per_minute=1),
+        )
+        identity = BearerTokenIdentity(verifier)
+        with pytest.raises(expected) as raised:
+            identity.verify("token", client_ip="203.0.113.9")
+        if expected is MobileRefusal:
+            assert raised.value.status_code == 401
+            with pytest.raises(MobileRefusal) as throttled:
+                identity.verify("other", client_ip="203.0.113.9")
+            assert throttled.value.status_code == 429
+
+
+def test_the_mobile_verifier_is_built_from_the_typed_settings() -> None:
+    settings = AssistantMobileSettings(
+        token_cache_seconds=120, token_negative_cache_seconds=7, allowed_client_ids=("a_app", "b_app"),
+        failed_auth_per_minute=4,
+    )
+    verifier = composition.mobile_bearer_verifier(SimpleNamespace(), settings)
+    assert isinstance(verifier, BearerIdentityVerifier)
+    assert verifier._policy == BearerVerificationPolicy(
+        allowed_client_ids=frozenset({"a_app", "b_app"}), cache_seconds=120, negative_cache_seconds=7, channel="mobile"
+    )
+    assert verifier._limiter._limit == 4
 
 
 def test_a_refused_source_is_a_417() -> None:
@@ -204,10 +228,12 @@ def test_the_routes_are_mounted_by_the_composition_root() -> None:
 def test_the_dev_token_names_a_user_of_the_identity_file(tmp_path) -> None:
     identity = composition.DevStaticTokenIdentity(secret=_SECRET, identities=_dev_identities(tmp_path))
     assert isinstance(identity, TokenIdentity)
-    assert identity.verify(f"{_SECRET}:student01@example.com") == "student01@example.com"
+    assert identity.verify(f"{_SECRET}:student01@example.com", client_ip="127.0.0.1") == StudentPrincipal(
+        sub="student01@example.com", role="student", channel="mobile", client_id="dev_static", expires_at=None
+    )
     for token in ("student01@example.com", "wrong:student01@example.com", f"{_SECRET}:nobody@example.com", _SECRET):
         with pytest.raises(MobileRefusal) as refused:
-            identity.verify(token)
+            identity.verify(token, client_ip="127.0.0.1")
         assert refused.value.status_code == 401
 
 
@@ -238,4 +264,23 @@ def test_dev_static_builds_the_service_without_any_frappe_client(monkeypatch, tm
     app.state.rag_library_runtime = object()
     service = build_assistant_mobile_service(app)
     assert isinstance(service.verifier, composition.DevStaticTokenIdentity)
+    assert isinstance(service.enrollments, composition.DevStaticEnrollmentReader)
+
+
+def test_dev_static_with_a_token_site_checks_real_tokens_but_keeps_local_enrolments(monkeypatch, tmp_path) -> None:
+    app = FastAPI()
+    identities = _dev_identities(tmp_path)
+    integration = SimpleNamespace(
+        mode="rest", rest_client=lambda: (_ for _ in ()).throw(AssertionError("no service client")),
+        identity_source=SimpleNamespace(source="dev_static"), bidi_settings=BidiSettings(),
+        library_identity_client=lambda: identities,
+    )
+    monkeypatch.setattr(composition, "raven_integration_for", lambda _app: integration)
+    app.state.raven_chat_settings = SimpleNamespace(site="college.test", service_token=_SECRET)
+    app.state.raven_chat_session_factory = lambda: None
+    app.state.raven_job_service = object()
+    app.state.rag_library_runtime = object()
+    settings = AssistantMobileSettings(dev_token_site="https://site.example")
+    service = build_assistant_mobile_service(app, settings=settings)
+    assert isinstance(service.verifier, composition.BearerTokenIdentity)
     assert isinstance(service.enrollments, composition.DevStaticEnrollmentReader)

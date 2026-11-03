@@ -79,6 +79,10 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/integrations/assistant_mobile/": "assistant_mobile_api",
     "scr/DB/models/mobile_assistant_turn.py": "assistant_mobile_api",
     "scr/shared/mobile_channel.py": "assistant_mobile_api",
+    # 2026-11-02 mobile auth hardening: the token check's principal and the
+    # client address of the failed-check budget (platform vocabulary).
+    "scr/shared/student_principal.py": "assistant_mobile_api",
+    "scr/shared/client_ip.py": "assistant_mobile_api",
     "scr/integrations/streaming/": "stream_transport",
     "scr/observability.py": "observability",
     "scr/main.py": "application_lifecycle",
@@ -2765,6 +2769,9 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # only ``raven`` and platform; ``chat_access`` (bearer mode) and the
     # mobile service reach it only through their own ports.
     "scr/integrations/assistant_mobile/auth.py": "raven",
+    # 2026-11-02: the failed-check budget behind the ``FailedAuthLimiter``
+    # port that ``auth.py`` owns; imports nothing first-party.
+    "scr/integrations/assistant_mobile/failed_auth_limit.py": "raven",
     # M13: pure DTOs of the bridge's LMS reads; imports nothing first-party.
     "scr/integrations/lms_contract.py": "raven",
     # M13: the signed LMS bridge client; imports only raven and platform.

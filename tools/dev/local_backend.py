@@ -150,6 +150,9 @@ def app_environment(values: dict[str, str]) -> dict[str, str]:
         # /v1/assistant/* is how a question is asked without Raven; its bearer
         # is ``<token>:<user>`` (``token --user``).
         "ASSISTANT_MOBILE_API_ENABLED": "true",
+        # LOCAL_MOBILE_TOKEN_SITE=https://<site>: the bearer is a real mobile
+        # token checked against that site instead (enrolments stay in the file).
+        "ASSISTANT_MOBILE_DEV_TOKEN_SITE": os.environ.get("LOCAL_MOBILE_TOKEN_SITE", ""),
         "MODEL_GATEWAY_URL": f"http://127.0.0.1:{GATEWAY_PORT}",
         "MODEL_GATEWAY_API_KEY": values["LOCAL_GATEWAY_API_KEY"],
         "MEDMO_SERVED_MODEL_NAME": "medmo-8b-fp8",
@@ -159,6 +162,9 @@ def app_environment(values: dict[str, str]) -> dict[str, str]:
         "RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED": "true",
         "RAVEN_LIBRARY_JOB_POLL_SECONDS": "1",
         "RAVEN_LMS_SYNC_ENABLED": "false",
+        # Inherited RAVEN_* variables are stripped, so the prompt system is
+        # chosen with LOCAL_PROMPT_SYSTEM (v9 or v10; default v9).
+        "RAVEN_PROMPT_SYSTEM": os.environ.get("LOCAL_PROMPT_SYSTEM", "v9"),
         **LIBRARY_POLICY,
         **LOCAL_DOCUMENT_LIMITS,
     }

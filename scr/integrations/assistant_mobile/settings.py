@@ -7,10 +7,27 @@ Variable                                   Default   Meaning
 ``ASSISTANT_SYNC_WAIT_SECONDS``            20        how long ``ask`` waits for the answer
 ``ASSISTANT_SYNC_POLL_SECONDS``            0.5       how often that wait re-reads the job
 ``ASSISTANT_MOBILE_RATE_LIMIT_PER_WINDOW`` 10        new questions per student per window
-``ASSISTANT_MOBILE_RATE_WINDOW_SECONDS``   600       the window
-``ASSISTANT_MOBILE_TOKEN_CACHE_SECONDS``   60        bearer-token check cache (0 = off)
+``ASSISTANT_MOBILE_RATE_WINDOW_SECONDS``   300       the window
+``ASSISTANT_MOBILE_TOKEN_CACHE_SECONDS``   300       positive token-check cache, 0..3600 (0 = off);
+                                                     an entry never outlives the token's ``exp``
+``ASSISTANT_MOBILE_TOKEN_NEGATIVE_CACHE_SECONDS`` 30 a refused token is refused again without
+                                                     asking Frappe, 0..3600 (0 = off)
+``ASSISTANT_MOBILE_ALLOWED_CLIENT_IDS``    eye_college_mobile  comma list of OAuth clients whose
+                                                     tokens are accepted (never empty)
+``ASSISTANT_MOBILE_FAILED_AUTH_PER_MINUTE`` 20       failed token checks per client address per
+                                                     minute before HTTP 429, 1..10000
+``ASSISTANT_MOBILE_CLIENT_IP_HEADER``      (empty)   trusted proxy header naming the client
+                                                     address; empty = the socket peer
 ``ASSISTANT_MOBILE_TIME_ZONE``             UTC       zone of ``server_time``/``created_at``
+``ASSISTANT_MOBILE_DEV_TOKEN_SITE``        (empty)   local backend only (``LIBRARY_IDENTITY_SOURCE=
+                                                     dev_static``): check real mobile tokens against
+                                                     this https site; enrolments stay local
 =========================================  ========  ======================================
+
+The token-check settings (allowed clients, negative cache, failed-check
+budget, client-address header) are shared by the ``/v1/chats*``
+``frappe_bearer`` mode, which owns only its positive cache window
+(``CHAT_API_BEARER_TOKEN_CACHE_SECONDS``).
 
 The flag is strict (``true``/``false``; blank is the default; anything else
 refuses startup), every number is range-checked, and the zone must be an IANA
@@ -20,16 +37,29 @@ name.  Nothing is read after ``from_environment``.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, tzinfo
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from scr.shared.env_flags import strict_boolean
 
-__all__ = ["ASSISTANT_MOBILE_API_VARIABLE", "AssistantMobileSettings"]
+__all__ = ["ASSISTANT_MOBILE_API_VARIABLE", "AssistantMobileSettings", "DEFAULT_ALLOWED_CLIENT_IDS"]
 
 ASSISTANT_MOBILE_API_VARIABLE = "ASSISTANT_MOBILE_API_ENABLED"
+DEFAULT_ALLOWED_CLIENT_IDS: tuple[str, ...] = ("eye_college_mobile",)
+_CLIENT_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,140}$")
+_HEADER_NAME = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+
+
+def _https_origin(value: str) -> bool:
+    parts = urlsplit(value)
+    return (
+        parts.scheme == "https" and bool(parts.hostname) and parts.path in {"", "/"}
+        and not (parts.query or parts.fragment or parts.username or parts.password)
+    )
 
 
 def _number(env: Mapping[str, str], name: str, default: float, low: float, high: float, *, integer: bool) -> float:
@@ -45,15 +75,40 @@ def _number(env: Mapping[str, str], name: str, default: float, low: float, high:
     return value
 
 
+def _client_ids(raw: str | None) -> tuple[str, ...]:
+    if raw is None or not raw.strip():
+        return DEFAULT_ALLOWED_CLIENT_IDS
+    items = tuple(dict.fromkeys(item.strip() for item in raw.split(",") if item.strip()))
+    if not items:
+        raise RuntimeError("ASSISTANT_MOBILE_ALLOWED_CLIENT_IDS must name at least one client id")
+    return items
+
+
 @dataclass(frozen=True, slots=True)
 class AssistantMobileSettings:
     enabled: bool = False
     sync_wait_seconds: float = 20.0
     poll_interval_seconds: float = 0.5
     rate_limit_per_window: int = 10
-    rate_window_seconds: int = 600
-    token_cache_seconds: int = 60
+    rate_window_seconds: int = 300
+    token_cache_seconds: int = 300
+    token_negative_cache_seconds: int = 30
+    allowed_client_ids: tuple[str, ...] = DEFAULT_ALLOWED_CLIENT_IDS
+    failed_auth_per_minute: int = 20
+    client_ip_header: str = ""
     time_zone: str = "UTC"
+    #: ``""`` = the dev token (``token --user``); an https origin = real tokens (dev_static only).
+    dev_token_site: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.allowed_client_ids or not all(
+            isinstance(item, str) and _CLIENT_ID.fullmatch(item) for item in self.allowed_client_ids
+        ):
+            raise RuntimeError("ASSISTANT_MOBILE_ALLOWED_CLIENT_IDS must be a non-empty comma list of client ids")
+        if self.client_ip_header and not _HEADER_NAME.fullmatch(self.client_ip_header):
+            raise RuntimeError("ASSISTANT_MOBILE_CLIENT_IP_HEADER must be an HTTP header name")
+        if self.dev_token_site and not _https_origin(self.dev_token_site):
+            raise RuntimeError("ASSISTANT_MOBILE_DEV_TOKEN_SITE must be an https origin")
 
     @property
     def zone(self) -> tzinfo:
@@ -73,7 +128,16 @@ class AssistantMobileSettings:
             sync_wait_seconds=float(_number(env, "ASSISTANT_SYNC_WAIT_SECONDS", 20.0, 0.0, 60.0, integer=False)),
             poll_interval_seconds=float(_number(env, "ASSISTANT_SYNC_POLL_SECONDS", 0.5, 0.05, 5.0, integer=False)),
             rate_limit_per_window=int(_number(env, "ASSISTANT_MOBILE_RATE_LIMIT_PER_WINDOW", 10, 1, 1000, integer=True)),
-            rate_window_seconds=int(_number(env, "ASSISTANT_MOBILE_RATE_WINDOW_SECONDS", 600, 1, 86_400, integer=True)),
-            token_cache_seconds=int(_number(env, "ASSISTANT_MOBILE_TOKEN_CACHE_SECONDS", 60, 0, 3_600, integer=True)),
+            rate_window_seconds=int(_number(env, "ASSISTANT_MOBILE_RATE_WINDOW_SECONDS", 300, 1, 86_400, integer=True)),
+            token_cache_seconds=int(_number(env, "ASSISTANT_MOBILE_TOKEN_CACHE_SECONDS", 300, 0, 3_600, integer=True)),
+            token_negative_cache_seconds=int(
+                _number(env, "ASSISTANT_MOBILE_TOKEN_NEGATIVE_CACHE_SECONDS", 30, 0, 3_600, integer=True)
+            ),
+            allowed_client_ids=_client_ids(env.get("ASSISTANT_MOBILE_ALLOWED_CLIENT_IDS")),
+            failed_auth_per_minute=int(
+                _number(env, "ASSISTANT_MOBILE_FAILED_AUTH_PER_MINUTE", 20, 1, 10_000, integer=True)
+            ),
+            client_ip_header=(env.get("ASSISTANT_MOBILE_CLIENT_IP_HEADER") or "").strip().lower(),
             time_zone=zone,
+            dev_token_site=(env.get("ASSISTANT_MOBILE_DEV_TOKEN_SITE") or "").strip().rstrip("/"),
         )

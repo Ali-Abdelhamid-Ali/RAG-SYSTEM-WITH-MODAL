@@ -5,7 +5,8 @@ What it guarantees
 * **Two principals, one pool.**  ``assistant`` (the Raven assistant account:
   messages, channels, files) and ``service`` (a read-only service user: users,
   LMS enrolments, courses).  Both send ``Authorization: token key:secret``
-  from their key files; ``get_logged_user`` alone takes a caller's bearer.
+  from their key files; ``get_logged_user`` alone takes a caller's bearer,
+  and ``introspect_token`` (a guest method) sends no credential at all.
 * **Retries only what can be retried.**  A transport error or a 5xx is retried
   with exponential backoff, but only for an idempotent request (GET, PUT); a
   POST is retried only when the connection was never made, so a message is
@@ -25,10 +26,11 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from collections.abc import Callable, Mapping, Sequence
 from threading import Lock
 from typing import Any, Literal
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 
@@ -42,6 +44,7 @@ from scr.integrations.frappe_rest.errors import (
     FrappeRequestRejected,
     FrappeUnavailable,
 )
+from scr.integrations.frappe_rest.oauth import TokenIntrospection, parse_token_introspection
 from scr.integrations.frappe_rest.settings import FrappeRestSettings
 
 __all__ = [
@@ -162,6 +165,24 @@ class FrappeRestClient:
             http_client=http_client,
         )
 
+    @classmethod
+    def for_token_checks(cls, base_url: str, *, http_client: httpx.Client | None = None) -> "FrappeRestClient":
+        """A client for the two bearer-check calls only (``introspect_token``, ``get_logged_user``).
+
+        Both send no API key (a guest call and the student's own bearer), so no
+        key file is read: the placeholder credentials below are never sent.  Used
+        by the local backend's real-token mode and ``tools/dev/check_mobile_bearer.py``.
+        """
+
+        settings = FrappeRestSettings(
+            base_url=base_url,
+            assistant_key_file=Path("/unused/assistant.key"),
+            service_key_file=Path("/unused/service.key"),
+            assistant_user="unused",
+        )
+        unused = FrappeApiCredential(api_key="unused", api_secret="unused")
+        return cls(settings, assistant_credential=unused, service_credential=unused, http_client=http_client)
+
     def __repr__(self) -> str:
         return f"FrappeRestClient(base_url={self._settings.base_url!r})"
 
@@ -191,6 +212,25 @@ class FrappeRestClient:
         if not isinstance(user, str) or not user or user == "Guest":
             raise FrappeAuthError("bearer token names no user")
         return user
+
+    def introspect_token(self, token: str) -> TokenIntrospection:
+        """``frappe.integrations.oauth2.introspect_token`` for an access token (no credential sent).
+
+        Read-only, so it is retried like a GET.  The token travels only in the
+        form body; it never enters an error.  ``active`` means only "not
+        revoked" (see ``oauth.py``): the caller checks ``exp`` and the user.
+        """
+
+        if not isinstance(token, str) or not token or any(ord(c) < 33 for c in token):
+            raise FrappeAuthError("bearer token is malformed")
+        body = self._request(
+            "POST",
+            "/api/method/frappe.integrations.oauth2.introspect_token",
+            authorization="",
+            form_body={"token": token, "token_type_hint": "access_token"},
+            idempotent=True,
+        )
+        return parse_token_introspection(body)
 
     # -- generic documents ------------------------------------------------
 
@@ -352,16 +392,25 @@ class FrappeRestClient:
         authorization: str | None = None,
         params: Mapping[str, str] | None = None,
         json_body: Mapping[str, Any] | None = None,
+        form_body: Mapping[str, str] | None = None,
         raw: bool = False,
         limit: int | None = None,
+        idempotent: bool | None = None,
     ) -> Any:
+        """One bounded call; ``authorization=""`` sends no ``Authorization`` header (a guest method)."""
+
         header = authorization if authorization is not None else self._credentials[principal or ""].authorization()
-        headers = {"Authorization": header, "Accept": "application/json" if not raw else "*/*"}
+        headers = {"Accept": "application/json" if not raw else "*/*"}
+        if header:
+            headers["Authorization"] = header
         content: bytes | None = None
         if json_body is not None:
             content = json.dumps(dict(json_body), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             headers["Content-Type"] = "application/json"
-        idempotent = method in _IDEMPOTENT_METHODS
+        elif form_body is not None:
+            content = urlencode(dict(form_body)).encode("ascii")
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        idempotent = method in _IDEMPOTENT_METHODS if idempotent is None else idempotent
         url = self._settings.base_url + path
         byte_limit = limit if limit is not None else self._settings.max_response_bytes
         attempts = self._settings.max_retries + 1

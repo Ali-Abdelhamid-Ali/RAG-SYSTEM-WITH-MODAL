@@ -274,3 +274,83 @@ def test_send_and_edit_use_the_assistant_account_and_the_documented_bodies() -> 
     assert fake.requests[1].method == "PUT"
     assert json.loads(fake.requests[1].content) == {"text": "<p>new</p>"}
     assert all(r.headers["authorization"] == ASSISTANT_KEY.authorization() for r in fake.requests)
+
+
+# -- introspect_token (mobile auth hardening, 2026-11-02) ---------------------------
+
+_INTROSPECTED = {
+    "client_id": "eye_college_mobile", "trusted_client": 0, "active": True, "exp": 1_800_003_600,
+    "scope": "all openid", "sub": "abc", "email": STUDENT, "name": "A Student", "roles": ["Student"],
+}
+
+
+def test_introspect_token_posts_the_form_without_any_credential() -> None:
+    from urllib.parse import parse_qs
+
+    handler = _counting(httpx.Response(200, json=_INTROSPECTED))
+    result = _client(handler).introspect_token(BEARER)
+    request = handler.calls[0]
+    assert (request.method, request.url.path) == ("POST", "/api/method/frappe.integrations.oauth2.introspect_token")
+    assert "authorization" not in request.headers
+    assert request.headers["content-type"] == "application/x-www-form-urlencoded"
+    assert parse_qs(request.content.decode()) == {"token": [BEARER], "token_type_hint": ["access_token"]}
+    assert BEARER not in str(request.url)
+    assert (result.active, result.client_id, result.exp, result.email) == (True, "eye_college_mobile", 1_800_003_600, STUDENT)
+    # Only the fields the check needs are kept (no name, roles or picture).
+    assert set(type(result).model_fields) == {"active", "client_id", "exp", "scope", "email"}
+    with pytest.raises(Exception):
+        result.active = False  # frozen
+
+
+def test_an_unknown_token_introspects_inactive() -> None:
+    result = _client(_counting(httpx.Response(200, json={"active": False}))).introspect_token(BEARER)
+    assert result.active is False and result.client_id is None and result.exp is None
+
+
+def test_a_whole_float_exp_is_accepted_and_the_message_envelope_too() -> None:
+    body = {"message": {**_INTROSPECTED, "exp": 1_800_003_600.0}}
+    assert _client(_counting(httpx.Response(200, json=body))).introspect_token(BEARER).exp == 1_800_003_600
+
+
+@pytest.mark.parametrize("body", [
+    {"active": "true"}, {"active": 1}, {"active": True, "exp": "soon"}, {"active": True, "exp": True},
+    {"active": True, "exp": 1.5}, {"active": True, "client_id": 7}, {"active": True, "email": ""}, {},
+])
+def test_a_malformed_introspection_is_a_protocol_error_without_its_values(body) -> None:
+    with pytest.raises(FrappeProtocolError) as caught:
+        _client(_counting(httpx.Response(200, json=body))).introspect_token(BEARER)
+    assert str(caught.value) == "Frappe introspection response is invalid"
+
+
+def test_introspection_is_retried_on_5xx_and_trips_the_breaker_like_a_read() -> None:
+    sleeps: list[float] = []
+    handler = _counting(httpx.Response(502), httpx.Response(200, json=_INTROSPECTED))
+    assert _client(handler, sleeps=sleeps, max_retries=1).introspect_token(BEARER).active is True
+    assert len(handler.calls) == 2
+    with pytest.raises(FrappeUnavailable):
+        _client(_counting(httpx.ReadTimeout("slow")), max_retries=0).introspect_token(BEARER)
+
+
+@pytest.mark.parametrize("token", ["", "a b", "tab\tbed"])
+def test_a_malformed_token_is_never_sent(token) -> None:
+    handler = _counting(httpx.Response(200, json=_INTROSPECTED))
+    with pytest.raises(FrappeAuthError):
+        _client(handler).introspect_token(token)
+    assert handler.calls == []
+
+
+def test_a_token_check_client_reads_no_key_file_and_sends_no_api_key() -> None:
+    seen: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("authorization"))
+        if request.url.path.endswith("introspect_token"):
+            return httpx.Response(200, json={"active": False})
+        return httpx.Response(200, json={"message": "student01@example.com"})
+
+    client = FrappeRestClient.for_token_checks(
+        "https://site.example", http_client=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    assert client.introspect_token("t0k3n").active is False
+    assert client.get_logged_user("t0k3n") == "student01@example.com"
+    assert seen == [None, "Bearer t0k3n"]

@@ -2,51 +2,113 @@
 
 The mobile app holds an OAuth access token issued by the university site to
 the ``eye_college_mobile`` client (Frappe OAuth2 + PKCE).  The only identity
-this API accepts is the user that token belongs to, asked of Frappe with
-``GET /api/method/frappe.auth.get_logged_user`` (``FrappeRestClient.
-get_logged_user``).  No body field names a student.
+this API accepts is the user that token belongs to.  No body field names a
+student.
 
-A positive answer is cached for ``ASSISTANT_MOBILE_TOKEN_CACHE_SECONDS``
-(default 60) under the SHA-256 of the token; the token itself is never
-stored, logged or put in an error.  A refusal and an outage are never cached.
+**The check of a token not in the cache (hardened 2026-11-02), in order:**
+
+1. the client address is not over its failed-check budget
+   (``FailedAuthLimiter``), else ``MobileAuthThrottled`` (HTTP 429);
+2. the token was not refused in the last ``negative_cache_seconds``
+   (negative cache), else ``MobileAuthDenied`` with no call to Frappe;
+3. ``introspect_token``: ``active`` is ``True``, ``client_id`` is one of
+   ``allowed_client_ids`` and ``exp`` is later than now -- checked here,
+   because Frappe's ``active`` only means "not revoked";
+4. ``get_logged_user`` with the token (Frappe checks expiry, revocation and
+   that the user is enabled) names the user; when the introspection carried
+   an ``email`` it must equal that user (case-insensitive).
+
+Any mismatch is ``MobileAuthDenied`` (and counts against the address); an
+outage (``FrappeUnavailable``, a rate-limited or malformed Frappe answer) is
+``MobileAuthUnavailable`` and is never cached.
+
+**Caches**, both keyed by the token's SHA-256, bounded and thread-safe: a
+positive answer lives ``min(exp - now, cache_seconds)``; a refusal lives
+``negative_cache_seconds``.  The token itself is never stored, logged or put
+in an error; log lines carry only a fixed reason code.
 """
 
 from __future__ import annotations
 
+import logging
 import time
+from collections import OrderedDict
 from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from hashlib import sha256
-from typing import Protocol
+from threading import Lock
+from typing import Generic, NoReturn, Protocol, TypeVar
 
-from scr.integrations.frappe_rest.errors import FrappeAuthError, FrappeRestError, FrappeUnavailable
-from scr.integrations.frappe_rest.identity import TtlCache
+from scr.integrations.assistant_mobile.failed_auth_limit import FailedAuthLimiter
+from scr.integrations.frappe_rest.errors import (
+    FrappeProtocolError,
+    FrappeRateLimited,
+    FrappeRestError,
+    FrappeUnavailable,
+)
+from scr.integrations.frappe_rest.oauth import TokenIntrospection
 from scr.integrations.frappe_rest.parsing import FrappeValueError, required_name
 from scr.shared.bearer_token import MAX_BEARER_TOKEN_LENGTH, BearerTokenMalformed
 from scr.shared.bearer_token import bearer_token as _parse_bearer_token
+from scr.shared.student_principal import PRINCIPAL_CHANNELS, PrincipalChannel, StudentPrincipal
 
 __all__ = [
     "BearerIdentityVerifier",
-    "LoggedUserReader",
+    "BearerVerificationPolicy",
     "MAX_TOKEN_LENGTH",
     "MobileAuthDenied",
+    "MobileAuthThrottled",
     "MobileAuthUnavailable",
+    "TokenAuthority",
     "bearer_token",
 ]
 
 MAX_TOKEN_LENGTH = MAX_BEARER_TOKEN_LENGTH
 _CACHE_ENTRIES = 4_096
+LOGGER = logging.getLogger("rag.assistant.mobile")
+
+_V = TypeVar("_V")
 
 
 class MobileAuthDenied(RuntimeError):
-    """No usable token, or Frappe refused it (401)."""
+    """No usable token, or the token failed a check (401)."""
 
 
 class MobileAuthUnavailable(RuntimeError):
-    """Frappe could not be asked now (retry later)."""
+    """Frappe could not be asked now (retry later, 503)."""
 
 
-class LoggedUserReader(Protocol):
+class MobileAuthThrottled(RuntimeError):
+    """The client address used its failed-check budget for this minute (429)."""
+
+
+class TokenAuthority(Protocol):
+    """The two Frappe calls of the check (``FrappeRestClient`` implements both)."""
+
+    def introspect_token(self, token: str) -> TokenIntrospection: ...
+
     def get_logged_user(self, bearer_token: str) -> str: ...
+
+
+@dataclass(frozen=True, slots=True)
+class BearerVerificationPolicy:
+    """The check's bounds, built once by the composition root from typed settings."""
+
+    allowed_client_ids: frozenset[str]
+    cache_seconds: int
+    negative_cache_seconds: int
+    channel: PrincipalChannel = "mobile"
+
+    def __post_init__(self) -> None:
+        if not self.allowed_client_ids or not all(isinstance(item, str) and item for item in self.allowed_client_ids):
+            raise ValueError("allowed_client_ids must name at least one client")
+        for name in ("cache_seconds", "negative_cache_seconds"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 3_600:
+                raise ValueError(f"{name} must be an integer between 0 and 3600")
+        if self.channel not in PRINCIPAL_CHANNELS:
+            raise ValueError("channel is invalid")
 
 
 def bearer_token(authorization: str | None) -> str:
@@ -61,28 +123,126 @@ def bearer_token(authorization: str | None) -> str:
         raise MobileAuthDenied(str(error)) from None
 
 
+class _DeadlineCache(Generic[_V]):
+    """Bounded LRU whose entries each carry their own monotonic deadline (thread-safe)."""
+
+    def __init__(self, *, max_entries: int, clock: Callable[[], float]) -> None:
+        self._max = max(int(max_entries), 1)
+        self._clock = clock
+        self._lock = Lock()
+        self._entries: OrderedDict[str, tuple[float, _V]] = OrderedDict()
+
+    def get(self, key: str) -> _V | None:
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                return None
+            if entry[0] <= self._clock():
+                del self._entries[key]
+                return None
+            self._entries.move_to_end(key)
+            return entry[1]
+
+    def put(self, key: str, value: _V, *, ttl_seconds: float) -> None:
+        if ttl_seconds <= 0:
+            return
+        with self._lock:
+            self._entries[key] = (self._clock() + ttl_seconds, value)
+            self._entries.move_to_end(key)
+            while len(self._entries) > self._max:
+                self._entries.popitem(last=False)
+
+
 class BearerIdentityVerifier:
-    """``verify(token) -> user``; sha256-keyed positive cache (see the module docstring)."""
+    """``verify(token, client_ip=...) -> StudentPrincipal`` (see the module docstring)."""
 
     def __init__(
-        self, reader: LoggedUserReader, *, cache_seconds: float, clock: Callable[[], float] = time.monotonic
+        self,
+        authority: TokenAuthority,
+        *,
+        policy: BearerVerificationPolicy,
+        limiter: FailedAuthLimiter,
+        clock: Callable[[], float] = time.monotonic,
+        wall_clock: Callable[[], float] = time.time,
     ) -> None:
-        self._reader = reader
-        self._cache: TtlCache[str, str] = TtlCache(ttl_seconds=cache_seconds, max_entries=_CACHE_ENTRIES, clock=clock)
+        self._authority = authority
+        self._policy = policy
+        self._limiter = limiter
+        self._wall_clock = wall_clock
+        self._positive: _DeadlineCache[StudentPrincipal] = _DeadlineCache(max_entries=_CACHE_ENTRIES, clock=clock)
+        self._negative: _DeadlineCache[bool] = _DeadlineCache(max_entries=_CACHE_ENTRIES, clock=clock)
 
-    def verify(self, token: str) -> str:
+    def verify(self, token: str, *, client_ip: str) -> StudentPrincipal:
         key = sha256(token.encode("utf-8")).hexdigest()
-        cached = self._cache.get(key)
+        cached = self._positive.get(key)
         if cached is not None:
             return cached
+        if self._limiter.throttled(client_ip):
+            LOGGER.warning("mobile_auth_refused reason=throttled")
+            raise MobileAuthThrottled("too many failed bearer checks")
+        if self._negative.get(key):
+            self._deny(key, client_ip, "negative_cache", remember=False)
         try:
-            user = required_name(self._reader.get_logged_user(token))
-        except FrappeAuthError:
-            raise MobileAuthDenied("the bearer token was refused") from None
-        except FrappeUnavailable:
+            principal, lifetime = self._check(token)
+        except _Refused as refused:
+            self._deny(key, client_ip, refused.reason, remember=True)
+        self._positive.put(key, principal, ttl_seconds=min(lifetime, float(self._policy.cache_seconds)))
+        return principal
+
+    def _deny(self, key: str, client_ip: str, reason: str, *, remember: bool) -> NoReturn:
+        if remember:
+            self._negative.put(key, True, ttl_seconds=float(self._policy.negative_cache_seconds))
+        self._limiter.record_failure(client_ip)
+        LOGGER.info("mobile_auth_refused reason=%s", reason)
+        raise MobileAuthDenied("the bearer token was refused")
+
+    def _check(self, token: str) -> tuple[StudentPrincipal, float]:
+        """The principal and how long (seconds) the token stays valid; ``_Refused`` or ``MobileAuthUnavailable``."""
+
+        with _frappe_errors("introspect"):
+            facts = self._authority.introspect_token(token)
+        now = self._wall_clock()
+        if facts.active is not True:
+            raise _Refused("inactive")
+        if facts.client_id is None or facts.client_id not in self._policy.allowed_client_ids:
+            raise _Refused("client_id")
+        if facts.exp is None or facts.exp <= now:
+            raise _Refused("expired")
+        with _frappe_errors("logged_user"):
+            user = required_name(self._authority.get_logged_user(token))
+        if facts.email is not None and facts.email.casefold() != user.casefold():
+            raise _Refused("email_mismatch")
+        principal = StudentPrincipal(
+            sub=user,
+            role="student",
+            channel=self._policy.channel,
+            client_id=facts.client_id,
+            expires_at=datetime.fromtimestamp(facts.exp, UTC),
+        )
+        return principal, facts.exp - now
+
+
+class _Refused(Exception):
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class _frappe_errors:
+    """Frappe's errors as the check's: an outage is ``MobileAuthUnavailable``, a refusal ``_Refused``."""
+
+    def __init__(self, step: str) -> None:
+        self._step = step
+
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, kind: type[BaseException] | None, error: BaseException | None, _traceback: object) -> bool:
+        if error is None:
+            return False
+        if isinstance(error, (FrappeUnavailable, FrappeRateLimited, FrappeProtocolError)):
             raise MobileAuthUnavailable("the identity source is unavailable") from None
-        except (FrappeRestError, FrappeValueError, ValueError, TypeError):
-            # Any other answer (403, 404, a malformed body) proves no identity.
-            raise MobileAuthDenied("the bearer token names no user") from None
-        self._cache.put(key, user)
-        return user
+        if isinstance(error, (FrappeRestError, FrappeValueError, ValueError, TypeError)):
+            # 401/403/404/417 or a malformed user: proves no identity.
+            raise _Refused(f"{self._step}_refused") from None
+        return False

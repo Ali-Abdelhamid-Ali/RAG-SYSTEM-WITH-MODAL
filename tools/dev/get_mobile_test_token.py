@@ -1,0 +1,131 @@
+"""Get a real mobile access token on staging the way the app does (OAuth code + PKCE).
+
+The owner runs this on his own machine (2026-11-02); no agent runs it.  It
+prints the university's own authorize URL for the public ``eye_college_mobile``
+client; the owner opens it in a browser where he is already signed in.  The
+site redirects to ``eyecollege://callback?code=...`` (the browser cannot open
+it -- that is expected); the owner pastes that address back here, and the code
+is exchanged at ``get_token`` with the PKCE verifier, exactly as the app does.
+
+The token response is written to ``--out`` (default
+``.cache/local-backend/staging-mobile-token.json``, mode 0600, git-ignored) and
+is never printed: only the response field names and ``expires_in`` are shown.
+
+USAGE::
+
+    .venv/bin/python tools/dev/get_mobile_test_token.py --site https://motc-staging.albasarcamp.org
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import secrets
+import sys
+from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+import httpx
+
+CLIENT_ID = "eye_college_mobile"
+REDIRECT_URI = "eyecollege://callback"
+SCOPES = "all openid"
+AUTHORIZE_PATH = "/api/method/frappe.integrations.oauth2.authorize"
+TOKEN_PATH = "/api/method/frappe.integrations.oauth2.get_token"
+DEFAULT_OUT = Path(__file__).resolve().parents[2] / ".cache" / "local-backend" / "staging-mobile-token.json"
+TIMEOUT_SECONDS = 20.0
+
+
+def pkce_pair() -> tuple[str, str]:
+    """An RFC 7636 ``(code_verifier, S256 code_challenge)`` pair."""
+
+    verifier = secrets.token_urlsafe(64)[:96]
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
+    return verifier, challenge
+
+
+def authorize_url(site: str, *, challenge: str, state: str) -> str:
+    query = urlencode({
+        "client_id": CLIENT_ID,
+        "response_type": "code",
+        "redirect_uri": REDIRECT_URI,
+        "scope": SCOPES,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "state": state,
+    })
+    return f"{site}{AUTHORIZE_PATH}?{query}"
+
+
+def code_from_callback(callback: str, *, state: str) -> str:
+    """The ``code`` of a pasted ``eyecollege://callback?...`` address; the ``state`` must match."""
+
+    parts = urlsplit(callback.strip())
+    if f"{parts.scheme}://{parts.netloc}{parts.path}" != REDIRECT_URI:
+        raise ValueError("this is not the eyecollege://callback address")
+    query = parse_qs(parts.query)
+    if "error" in query:
+        raise ValueError(f"the site refused: {query['error'][0]}")
+    if query.get("state") != [state]:
+        raise ValueError("state does not match: start again")
+    codes = query.get("code") or []
+    if len(codes) != 1 or not codes[0]:
+        raise ValueError("no code in the address")
+    return codes[0]
+
+
+def _site(url: str) -> str:
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not parts.netloc or parts.path not in {"", "/"} or parts.query:
+        raise SystemExit("--site must be an https origin")
+    return url.rstrip("/")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--site", required=True, help="e.g. https://motc-staging.albasarcamp.org")
+    parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="where the token response is saved (0600)")
+    args = parser.parse_args(argv)
+    site = _site(args.site)
+    verifier, challenge = pkce_pair()
+    state = secrets.token_urlsafe(24)
+    print("1) Open this address in the browser where you are signed in:\n")
+    print(authorize_url(site, challenge=challenge, state=state))
+    print("\n2) The browser cannot open eyecollege://callback?... -- copy that address from the address bar.")
+    try:
+        code = code_from_callback(input("3) Paste it here: "), state=state)
+    except ValueError as error:
+        print(f"stopped: {error}", file=sys.stderr)
+        return 2
+    response = httpx.post(
+        site + TOKEN_PATH,
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": REDIRECT_URI,
+            "client_id": CLIENT_ID,
+            "code_verifier": verifier,
+        },
+        timeout=TIMEOUT_SECONDS,
+    )
+    try:
+        body = response.json()
+    except ValueError:
+        body = {}
+    if response.status_code != 200 or not isinstance(body, dict) or not body.get("access_token"):
+        print(f"get_token failed: HTTP {response.status_code}; fields: {sorted(body) if isinstance(body, dict) else []}", file=sys.stderr)
+        return 2
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        json.dump(body, handle)
+    print(f"get_token: HTTP 200; fields: {', '.join(sorted(body))}; expires_in = {body.get('expires_in')!r}")
+    print(f"saved (not printed) to {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -7,8 +7,11 @@ module implements it from two other slices, so it sits in the composition
 root:
 
 * the token -> ``BearerIdentityVerifier`` (``assistant_mobile/auth.py``,
-  ``raven``): ``frappe.auth.get_logged_user`` with the SHA-256-keyed cache,
-  exactly the mobile API's check;
+  ``raven``): introspection + ``frappe.auth.get_logged_user`` with the
+  SHA-256-keyed caches and the failed-check budget, exactly the mobile API's
+  check (its bounds from ``AssistantMobileSettings``; only the positive
+  cache window is ``CHAT_API_BEARER_TOKEN_CACHE_SECONDS``).  Its principal
+  carries ``channel="web"``;
 * ``chat_id`` -> channel: the channels this student already asked a question
   in, read from ``rag_chat_jobs`` (``answering``), each mapped by the
   conversation adapter's own ``chat_id_for_channel``.  A channel enters the
@@ -30,34 +33,54 @@ import anyio
 from sqlalchemy import select
 
 from scr.DB.models.rag_chat_job import RagChatJob
-from scr.integrations.assistant_mobile.auth import BearerIdentityVerifier, MobileAuthDenied, MobileAuthUnavailable
+from scr.integrations.assistant_mobile.auth import (
+    BearerIdentityVerifier,
+    BearerVerificationPolicy,
+    MobileAuthDenied,
+    MobileAuthThrottled,
+    MobileAuthUnavailable,
+)
+from scr.integrations.assistant_mobile.failed_auth_limit import InProcessFailedAuthLimiter
+from scr.integrations.assistant_mobile.settings import AssistantMobileSettings
 from scr.integrations.chat_access import (
     CHAT_BEARER_AUTHENTICATOR_STATE,
     ChatApiAuthSettings,
     ChatBearerDenied,
+    ChatBearerThrottled,
     ChatBearerUnavailable,
 )
 from scr.integrations.frappe_rest.composition import raven_integration_for
 from scr.shared.mobile_channel import is_mobile_channel
 
-__all__ = ["FrappeBearerChatAuthenticator", "install_chat_bearer_authenticator"]
+__all__ = ["FrappeBearerChatAuthenticator", "chat_bearer_verifier", "install_chat_bearer_authenticator"]
 
 
 class FrappeBearerChatAuthenticator:
     """``ChatBearerAuthenticator`` over the Frappe token check and our job ledger."""
 
-    def __init__(self, verifier: BearerIdentityVerifier, session_factory: Callable[[], Any], *, max_channels: int) -> None:
+    def __init__(
+        self,
+        verifier: BearerIdentityVerifier,
+        session_factory: Callable[[], Any],
+        *,
+        max_channels: int,
+        client_ip_header: str = "",
+    ) -> None:
         self._verifier = verifier
         self._session_factory = session_factory
         self._max_channels = max_channels
+        self.client_ip_header = client_ip_header
 
-    async def owner_for_token(self, token: str) -> str:
+    async def owner_for_token(self, token: str, *, client_ip: str) -> str:
         try:
-            return await anyio.to_thread.run_sync(self._verifier.verify, token)
+            principal = await anyio.to_thread.run_sync(lambda: self._verifier.verify(token, client_ip=client_ip))
         except MobileAuthDenied:
             raise ChatBearerDenied("the bearer token was refused") from None
+        except MobileAuthThrottled:
+            raise ChatBearerThrottled("too many failed bearer checks") from None
         except MobileAuthUnavailable:
             raise ChatBearerUnavailable("the identity source is unavailable") from None
+        return principal.sub
 
     async def channel_for_chat(
         self, *, owner_user_id: str, site: str, chat_id: UUID, chat_id_for_channel: Callable[[str], UUID]
@@ -84,7 +107,26 @@ class FrappeBearerChatAuthenticator:
         return sorted({row.channel_id for row in rows if row.owner_user_id == owner_user_id})
 
 
-def install_chat_bearer_authenticator(app: Any, settings: ChatApiAuthSettings) -> None:
+def chat_bearer_verifier(
+    client: Any, settings: ChatApiAuthSettings, mobile: AssistantMobileSettings
+) -> BearerIdentityVerifier:
+    """The chat routes' token check: the mobile bounds with the chat cache window."""
+
+    return BearerIdentityVerifier(
+        client,
+        policy=BearerVerificationPolicy(
+            allowed_client_ids=frozenset(mobile.allowed_client_ids),
+            cache_seconds=settings.token_cache_seconds,
+            negative_cache_seconds=mobile.token_negative_cache_seconds,
+            channel="web",
+        ),
+        limiter=InProcessFailedAuthLimiter(per_minute=mobile.failed_auth_per_minute),
+    )
+
+
+def install_chat_bearer_authenticator(
+    app: Any, settings: ChatApiAuthSettings, *, mobile: AssistantMobileSettings | None = None
+) -> None:
     """Lifespan step: the authenticator on ``app.state`` in bearer mode, else ``None``."""
 
     if not settings.bearer:
@@ -96,8 +138,10 @@ def install_chat_bearer_authenticator(app: Any, settings: ChatApiAuthSettings) -
     session_factory = getattr(app.state, "raven_chat_session_factory", None)
     if not callable(session_factory):
         raise RuntimeError("CHAT_API_AUTH_MODE=frappe_bearer requires the native chat runtime")
+    mobile = mobile if mobile is not None else AssistantMobileSettings.from_environment()
     setattr(app.state, CHAT_BEARER_AUTHENTICATOR_STATE, FrappeBearerChatAuthenticator(
-        BearerIdentityVerifier(integration.rest_client(), cache_seconds=settings.token_cache_seconds),
+        chat_bearer_verifier(integration.rest_client(), settings, mobile),
         session_factory,
         max_channels=settings.max_channels,
+        client_ip_header=mobile.client_ip_header,
     ))

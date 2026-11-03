@@ -716,7 +716,7 @@ def test_nonstream_generate_signs_exact_bytes_and_preserves_provider_usage_and_l
     assert len(sent) == 1
     assert sent[0].content == (
         # No fixed gateway system line any more (removed 2026-11-02).
-        b'{"model":"medmo-8b-fp8","messages":[{"role":"user","content":"\xd8\xb3\xd8\xa4\xd8\xa7\xd9\x84 \xd8\xb7\xd8\xa8\xd9\x8a \xd8\xaa\xd8\xb9\xd9\x84\xd9\x8a\xd9\x85\xd9\x8a"}],"max_tokens":' + str(MAX_ANSWER_TOKENS).encode() + b'}'
+        b'{"model":"medmo-8b-fp8","messages":[{"role":"user","content":"\xd8\xb3\xd8\xa4\xd8\xa7\xd9\x84 \xd8\xb7\xd8\xa8\xd9\x8a \xd8\xaa\xd8\xb9\xd9\x84\xd9\x8a\xd9\x85\xd9\x8a"}],"max_tokens":' + str(MAX_ANSWER_TOKENS).encode() + b',"temperature":0.0}'
     )
     assert "signature" in {name.lower() for name in sent[0].headers}
     assert "content-digest" in {name.lower() for name in sent[0].headers}
@@ -1544,3 +1544,18 @@ def test_a_model_4xx_is_a_final_refusal_and_a_5xx_stays_unavailable(streaming, s
         assert isinstance(raised.value, raven_chat_service.ModelRequestRejectedError) is rejected
 
     asyncio.run(scenario())
+
+
+def test_answer_temperature_setting_defaults_to_greedy_and_accepts_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scr.integrations.raven_chat_service import ServiceConfigurationError, _optional_temperature
+
+    monkeypatch.delenv("RAVEN_CHAT_ANSWER_TEMPERATURE", raising=False)
+    assert _optional_temperature("RAVEN_CHAT_ANSWER_TEMPERATURE", "0") == 0.0
+    monkeypatch.setenv("RAVEN_CHAT_ANSWER_TEMPERATURE", "none")
+    assert _optional_temperature("RAVEN_CHAT_ANSWER_TEMPERATURE", "0") is None
+    monkeypatch.setenv("RAVEN_CHAT_ANSWER_TEMPERATURE", "0.3")
+    assert _optional_temperature("RAVEN_CHAT_ANSWER_TEMPERATURE", "0") == 0.3
+    for bad in ("2.5", "-1", "nan", "hot"):
+        monkeypatch.setenv("RAVEN_CHAT_ANSWER_TEMPERATURE", bad)
+        with pytest.raises(ServiceConfigurationError, match="RAVEN_CHAT_ANSWER_TEMPERATURE"):
+            _optional_temperature("RAVEN_CHAT_ANSWER_TEMPERATURE", "0")

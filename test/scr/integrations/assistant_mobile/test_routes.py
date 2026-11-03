@@ -15,6 +15,8 @@ from fastapi import FastAPI
 
 from scr.integrations.assistant_mobile.routes import ASSISTANT_MOBILE_SERVICE_STATE, router
 from scr.integrations.assistant_mobile.service import AssistantMobileService, MobileRefusal, MobileUnavailable
+from scr.integrations.assistant_mobile.settings import AssistantMobileSettings
+from scr.shared.student_principal import StudentPrincipal
 
 
 def _call(app, method: str, path: str, *, body: bytes = b"", headers: dict[str, str] | None = None, query: str = ""):
@@ -44,15 +46,21 @@ def _call(app, method: str, path: str, *, body: bytes = b"", headers: dict[str, 
 class StubService(AssistantMobileService):
     """The real class (the route checks it), every method stubbed."""
 
-    def __init__(self, *, identify=None, ask=None) -> None:
+    def __init__(self, *, identify=None, ask=None, client_ip_header: str = "") -> None:
         self._identify, self._ask, self.calls = identify, ask, []
         self.selection_factory = lambda request: None
+        self.settings = AssistantMobileSettings(client_ip_header=client_ip_header)
+        self.addresses: list[str] = []
 
-    async def identify(self, token):
+    async def identify(self, token, *, client_ip):
         self.calls.append(("identify", token))
+        self.addresses.append(client_ip)
         if isinstance(self._identify, Exception):
             raise self._identify
-        return "student@example.invalid"
+        return StudentPrincipal(
+            sub="student@example.invalid", role="student", channel="mobile", client_id="eye_college_mobile",
+            expires_at=None,
+        )
 
     async def ask(self, owner, body, *, selections):
         self.calls.append(("ask", owner, body))
@@ -144,3 +152,43 @@ def test_the_routes_document_the_bearer_tag_and_the_417_body() -> None:
     ask = schema["paths"]["/v1/assistant/ask"]["post"]
     assert ask["tags"] == ["assistant-mobile"] and "417" in ask["responses"] and "422" not in ask["responses"]
     assert ask["requestBody"]["content"]["application/json"]["schema"]["additionalProperties"] is False
+
+
+def test_a_throttled_address_is_429_in_the_frappe_shape_before_the_body() -> None:
+    service = StubService(identify=MobileRefusal(429, "Too many failed attempts. Please wait and try again."))
+    status, headers, body, reads = _call(_app(service), "POST", "/v1/assistant/ask", body=b"{}", headers=AUTH)
+    assert (status, set(body), body["exc_type"], reads) == (429, {"exc_type", "_server_messages"}, "TooManyRequestsError", 0)
+    assert headers[b"retry-after"] == b"60"
+
+
+def _client(app, headers, client):
+    """``_call`` with a chosen socket peer."""
+
+    sent: list[dict] = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET",
+        "path": "/v1/assistant/turns", "raw_path": b"/v1/assistant/turns", "query_string": b"",
+        "headers": [(name.lower().encode(), value.encode()) for name, value in headers.items()],
+        "scheme": "http", "server": ("testserver", 80), "client": client, "root_path": "", "app": app,
+    }
+    anyio.run(app, scope, receive, send)
+
+
+@pytest.mark.parametrize(("setting", "extra", "expected"), [
+    ("", {"x-real-ip": "198.51.100.4"}, "10.0.0.5"),                       # header ignored when not configured
+    ("x-real-ip", {"x-real-ip": "198.51.100.4"}, "198.51.100.4"),          # the trusted header
+    ("x-forwarded-for", {"x-forwarded-for": "1.2.3.4, 198.51.100.9"}, "198.51.100.9"),  # right-most entry
+    ("x-real-ip", {"x-real-ip": "not-an-ip"}, "10.0.0.5"),                 # unparsable -> the peer
+    ("x-real-ip", {}, "10.0.0.5"),                                         # missing -> the peer
+])
+def test_the_client_address_comes_from_the_trusted_header_else_the_peer(setting, extra, expected) -> None:
+    service = StubService(client_ip_header=setting)
+    _client(_app(service), {**AUTH, **extra}, ("10.0.0.5", 4321))
+    assert service.addresses == [expected]

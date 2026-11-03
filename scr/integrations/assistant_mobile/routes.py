@@ -33,6 +33,7 @@ from scr.integrations.assistant_mobile.service import (
     MobileUnavailable,
 )
 from scr.shared.bearer_token import BearerTokenMalformed, bearer_token
+from scr.shared.client_ip import client_ip
 
 __all__ = [
     "ASSISTANT_MOBILE_SERVICE_STATE",
@@ -49,12 +50,16 @@ _MAX_BODY_BYTES = 32 * 1024
 
 
 def _error(status_code: int, message: str) -> JSONResponse:
-    headers = {"Retry-After": "1"} if status_code == 503 else None
+    headers = {"Retry-After": "1"} if status_code == 503 else {"Retry-After": "60"} if status_code == 429 else None
     return JSONResponse(status_code=status_code, content=frappe_error_body(status_code, message), headers=headers)
 
 
 async def _authenticated(request: Request) -> tuple[AssistantMobileService, str] | JSONResponse:
-    """The header-only gate: token present, service mounted, token valid -- before any body byte."""
+    """The header-only gate: token present, service mounted, token valid -- before any body byte.
+
+    The client address (the failed-check budget's key) is the trusted header
+    ``ASSISTANT_MOBILE_CLIENT_IP_HEADER`` when set, else the socket peer.
+    """
 
     try:
         token = bearer_token(request.headers.get("authorization"))
@@ -63,12 +68,16 @@ async def _authenticated(request: Request) -> tuple[AssistantMobileService, str]
     service = getattr(request.app.state, ASSISTANT_MOBILE_SERVICE_STATE, None)
     if not isinstance(service, AssistantMobileService):
         return _error(503, "The assistant is not available.")
+    address = client_ip(
+        service.settings.client_ip_header, request.headers.get, request.client.host if request.client else None
+    )
     try:
-        return service, await service.identify(token)
+        principal = await service.identify(token, client_ip=address)
     except MobileRefusal as refusal:
         return _error(refusal.status_code, refusal.message)
     except MobileUnavailable:
         return _error(503, "The assistant is not available.")
+    return service, principal.sub
 
 
 async def _run(call: Any) -> JSONResponse:
@@ -92,7 +101,7 @@ _ERRORS = {
         (403, "PermissionError: not enrolled in the course."),
         (404, "DoesNotExistError: no such turn for this student."),
         (417, "ValidationError: invalid body or parameter (never 422)."),
-        (429, "TooManyRequestsError: too many new questions in the window."),
+        (429, "TooManyRequestsError: too many new questions in the window, or too many failed token checks."),
         (503, "ServiceUnavailableError: retry after the Retry-After seconds."),
     )
 }
@@ -130,7 +139,7 @@ async def assistant_ask(request: Request) -> JSONResponse:
     "/v1/assistant/turns/{request_id}",
     operation_id="assistant_mobile_get_turn",
     summary="Read one of my turns by request_id",
-    responses={200: _ENVELOPE, **{status: _ERRORS[status] for status in (401, 404, 503)}},
+    responses={200: _ENVELOPE, **{status: _ERRORS[status] for status in (401, 404, 429, 503)}},
 )
 async def assistant_turn(request_id: str, request: Request) -> JSONResponse:
     gate = await _authenticated(request)
@@ -144,7 +153,7 @@ async def assistant_turn(request_id: str, request: Request) -> JSONResponse:
     "/v1/assistant/turns",
     operation_id="assistant_mobile_list_turns",
     summary="List my turns, newest first (cursor: before / next_before)",
-    responses={200: _ENVELOPE, **{status: _ERRORS[status] for status in (401, 417, 503)}},
+    responses={200: _ENVELOPE, **{status: _ERRORS[status] for status in (401, 417, 429, 503)}},
 )
 async def assistant_turns(request: Request, limit: str | None = None, before: str | None = None) -> JSONResponse:
     gate = await _authenticated(request)

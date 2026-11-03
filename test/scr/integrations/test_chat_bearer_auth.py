@@ -21,17 +21,23 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from scr.DB.models.rag_chat_job import RagChatJob
-from scr.integrations.assistant_mobile.auth import BearerIdentityVerifier
+from scr.integrations.assistant_mobile.settings import AssistantMobileSettings
 from scr.integrations.chat_access import (
     CHAT_BEARER_AUTHENTICATOR_STATE,
     ChatApiAuthSettings,
     ChatBearerAuthenticator,
     ChatBearerDenied,
     ChatBearerGateMiddleware,
+    ChatBearerThrottled,
     ChatBearerUnavailable,
     resolve_chat_access,
 )
-from scr.integrations.chat_bearer_composition import FrappeBearerChatAuthenticator, install_chat_bearer_authenticator
+from scr.integrations.chat_bearer_composition import (
+    FrappeBearerChatAuthenticator,
+    chat_bearer_verifier,
+    install_chat_bearer_authenticator,
+)
+from scr.integrations.frappe_rest.oauth import TokenIntrospection
 from scr.integrations.service_auth import CHAT_BEARER_AUTH_STATE, SignedServiceAuthMiddleware
 from scr.shared.mobile_channel import mobile_channel_id
 
@@ -46,12 +52,33 @@ def _chat_id(channel: str) -> UUID:
     return uuid5(NAMESPACE, channel)
 
 
-class _Authenticator:
-    def __init__(self, *, owner: str | Exception = USER, channel: str | None = CHANNEL) -> None:
-        self.owner, self.channel, self.tokens = owner, channel, []
+def _verifier(logged_user, *, cache_seconds: int = 0, per_minute: int = 20):
+    """The real check over a fake Frappe: a valid introspection, then ``logged_user``."""
 
-    async def owner_for_token(self, token: str) -> str:
+    import time as _time
+
+    class Authority:
+        def introspect_token(self, token):
+            return TokenIntrospection(active=True, client_id="eye_college_mobile", exp=int(_time.time()) + 3600)
+
+        def get_logged_user(self, token):
+            return logged_user(token)
+
+    return chat_bearer_verifier(
+        Authority(), ChatApiAuthSettings(token_cache_seconds=cache_seconds),
+        AssistantMobileSettings(failed_auth_per_minute=per_minute),
+    )
+
+
+class _Authenticator:
+    def __init__(self, *, owner: str | Exception = USER, channel: str | None = CHANNEL, client_ip_header: str = "") -> None:
+        self.owner, self.channel, self.tokens = owner, channel, []
+        self.client_ip_header = client_ip_header
+        self.addresses: list[str] = []
+
+    async def owner_for_token(self, token: str, *, client_ip: str) -> str:
         self.tokens.append(token)
+        self.addresses.append(client_ip)
         if isinstance(self.owner, Exception):
             raise self.owner
         return self.owner
@@ -73,7 +100,7 @@ def _app_state(*, bearer: bool, authenticator=None) -> SimpleNamespace:
     })
 
 
-def _call(middleware_class, state, *, path="/v1/chats/x", headers=None, **kwargs):
+def _call(middleware_class, state, *, path="/v1/chats/x", headers=None, client=None, **kwargs):
     reached: list[dict] = []
     reads = 0
 
@@ -97,6 +124,8 @@ def _call(middleware_class, state, *, path="/v1/chats/x", headers=None, **kwargs
         "type": "http", "method": "GET", "path": path, "query_string": b"", "app": app,
         "headers": [(name.encode(), value.encode()) for name, value in (headers or {}).items()],
     }
+    if client is not None:
+        scope["client"] = client
     anyio.run(middleware_class(inner, **kwargs), scope, receive, send)
     start = next(message for message in sent if message["type"] == "http.response.start")
     body = b"".join(message.get("body", b"") for message in sent if message["type"] == "http.response.body")
@@ -128,7 +157,7 @@ def test_no_usable_token_or_any_claim_header_is_401_before_the_body(headers) -> 
 
 
 def test_a_refused_token_is_401_an_outage_503_and_no_authenticator_503() -> None:
-    for owner, expected in ((ChatBearerDenied("no"), 401), (ChatBearerUnavailable("down"), 503)):
+    for owner, expected in ((ChatBearerDenied("no"), 401), (ChatBearerUnavailable("down"), 503), (ChatBearerThrottled("x"), 429)):
         status, _, reached, _ = _call(
             ChatBearerGateMiddleware, _app_state(bearer=True, authenticator=_Authenticator(owner=owner)),
             headers={"authorization": "Bearer token-1"},
@@ -199,10 +228,9 @@ def test_the_authenticator_finds_only_the_owners_raven_channels() -> None:
     _job(sessions, owner=USER, channel=mobile_channel_id(SITE, USER, "eye-anatomy"))
     _job(sessions, owner="other@example.invalid", channel="other _ assistant")
     _job(sessions, owner=USER, channel="elsewhere", site="other.site")
-    verifier = BearerIdentityVerifier(type("R", (), {"get_logged_user": lambda self, token: USER})(), cache_seconds=0)
-    authenticator = FrappeBearerChatAuthenticator(verifier, sessions, max_channels=10)
+    authenticator = FrappeBearerChatAuthenticator(_verifier(lambda token: USER), sessions, max_channels=10)
     assert isinstance(authenticator, ChatBearerAuthenticator)
-    assert anyio.run(authenticator.owner_for_token, "token") == USER
+    assert anyio.run(lambda: authenticator.owner_for_token("token", client_ip="203.0.113.2")) == USER
 
     def find(chat_id):
         return anyio.run(lambda: authenticator.channel_for_chat(
@@ -217,11 +245,39 @@ def test_the_authenticator_maps_the_token_errors() -> None:
     from scr.integrations.frappe_rest.errors import FrappeAuthError, FrappeUnavailable
 
     for error, expected in ((FrappeAuthError("no", status=401), ChatBearerDenied), (FrappeUnavailable("x"), ChatBearerUnavailable)):
-        def refuse(self, token, error=error):
+        def refuse(token, error=error):
             raise error
-        verifier = BearerIdentityVerifier(type("R", (), {"get_logged_user": refuse})(), cache_seconds=0)
+        authenticator = FrappeBearerChatAuthenticator(_verifier(refuse, per_minute=1), _sessions(), max_channels=1)
         with pytest.raises(expected):
-            anyio.run(FrappeBearerChatAuthenticator(verifier, _sessions(), max_channels=1).owner_for_token, "t")
+            anyio.run(lambda: authenticator.owner_for_token("t", client_ip="203.0.113.3"))
+        if expected is ChatBearerDenied:
+            with pytest.raises(ChatBearerThrottled):
+                anyio.run(lambda: authenticator.owner_for_token("u", client_ip="203.0.113.3"))
+
+
+def test_the_chat_verifier_uses_the_chat_cache_window_and_the_mobile_bounds() -> None:
+    verifier = chat_bearer_verifier(
+        SimpleNamespace(), ChatApiAuthSettings(token_cache_seconds=45),
+        AssistantMobileSettings(token_negative_cache_seconds=9, allowed_client_ids=("x_app",), failed_auth_per_minute=3),
+    )
+    assert (verifier._policy.cache_seconds, verifier._policy.negative_cache_seconds) == (45, 9)
+    assert (verifier._policy.allowed_client_ids, verifier._policy.channel, verifier._limiter._limit) == (
+        frozenset({"x_app"}), "web", 3,
+    )
+    assert ChatApiAuthSettings().token_cache_seconds == 300
+
+
+@pytest.mark.parametrize(("setting", "headers", "client", "expected"), [
+    ("", {"x-real-ip": "198.51.100.4"}, ("10.0.0.5", 1), "10.0.0.5"),
+    ("x-real-ip", {"x-real-ip": "198.51.100.4"}, ("10.0.0.5", 1), "198.51.100.4"),
+    ("x-forwarded-for", {"x-forwarded-for": "1.2.3.4, 198.51.100.9"}, ("10.0.0.5", 1), "198.51.100.9"),
+    ("x-real-ip", {}, None, "unknown"),
+])
+def test_the_gate_passes_the_client_address(setting, headers, client, expected) -> None:
+    authenticator = _Authenticator(client_ip_header=setting)
+    state = _app_state(bearer=True, authenticator=authenticator)
+    _call(ChatBearerGateMiddleware, state, headers={"authorization": "Bearer token-1", **headers}, client=client)
+    assert authenticator.addresses == [expected]
 
 
 def test_bearer_mode_refuses_to_start_outside_the_rest_integration(monkeypatch) -> None:

@@ -1025,6 +1025,8 @@ class FakeFrappeRest:
         self.oauth_tokens: dict[str, str] = {}
         #: Every ``frappe.auth.get_logged_user`` call, by token (the cache test).
         self.logged_user_calls: list[str] = []
+        #: Every ``introspect_token`` call, by token (2026-11-02).
+        self.introspect_calls: list[str] = []
 
     # -- clock --------------------------------------------------------------
     def stamp(self) -> str:
@@ -1104,6 +1106,20 @@ class FakeFrappeRest:
 
     # -- transport -------------------------------------------------------------
     def __call__(self, request: httpx.Request, body: bytes) -> FakeResponse:
+        if request.url.path == "/api/method/frappe.integrations.oauth2.introspect_token":
+            # 2026-11-02: Frappe 16's guest introspection; unknown token -> ``active: false`` (HTTP 200).
+            from urllib.parse import parse_qs
+
+            token = (parse_qs(body.decode("ascii", "replace")).get("token") or [""])[0]
+            with self._lock:
+                self.introspect_calls.append(token)
+                user = self.oauth_tokens.get(token)
+            facts: dict = {"active": False}
+            if user is not None:
+                facts = {"active": True, "client_id": "eye_college_mobile", "trusted_client": 0,
+                         "exp": int(datetime.now(UTC).timestamp()) + 3600, "scope": "all openid", "email": user}
+            return FakeResponse(status=200, body=json.dumps(facts).encode(),
+                                headers={"content-type": "application/json"})
         if request.url.path == "/api/method/frappe.auth.get_logged_user":
             # WS3: ``{"message": "<user>"}`` for a live token, Frappe's 401 otherwise.
             authorization = request.headers.get("authorization", "")

@@ -421,6 +421,10 @@ class RavenChatServiceSettings:
     history_limit: int = 20
     history_char_budget: int = 24_000
     max_new_tokens: int = MAX_ANSWER_TOKENS
+    #: Sampling temperature of an answer call. 0 (greedy) by default: with the
+    #: model's own sampling defaults the served MedMO checkpoint ends answers
+    #: early, often mid-sentence (measured 2026-11-02). ``None`` sends none.
+    answer_temperature: float | None = 0.0
     lock_lease_seconds: float = 460.0
     memory_token_budget: int = 6_000
     summary_source_limit: int = 12
@@ -449,6 +453,7 @@ class RavenChatServiceSettings:
             history_limit=_positive_int("RAVEN_CHAT_HISTORY_LIMIT", "20"),
             history_char_budget=_positive_int("RAVEN_CHAT_HISTORY_CHAR_BUDGET", "24000"),
             max_new_tokens=_positive_int("RAVEN_CHAT_MAX_NEW_TOKENS", str(MAX_ANSWER_TOKENS)),
+            answer_temperature=_optional_temperature("RAVEN_CHAT_ANSWER_TEMPERATURE", "0"),
             lock_lease_seconds=_positive_float("RAVEN_CHAT_LOCK_LEASE_SECONDS", "460"),
             memory_token_budget=_positive_int("RAVEN_CHAT_MEMORY_TOKEN_BUDGET", "6000"),
             summary_source_limit=_positive_int("RAVEN_CHAT_SUMMARY_SOURCE_LIMIT", "12"),
@@ -876,6 +881,8 @@ class MedMoHttpChatClient:
             "messages": [_gateway_chat_message(item) for item in messages],
             "max_tokens": self._settings.max_new_tokens,
         }
+        if self._settings.answer_temperature is not None:
+            payload["temperature"] = self._settings.answer_temperature
         if invocation is not None:
             # The durable run UUID is server-generated before the signed POST.
             # The co-resident Gateway maps this opaque field to SGLang's
@@ -1616,6 +1623,7 @@ def _with_actual_request_snapshot(
     messages = payload.get("messages")
     model = payload.get("model")
     max_tokens = payload.get("max_tokens")
+    temperature = payload.get("temperature")
     if not isinstance(messages, list) or not isinstance(model, str) or type(max_tokens) is not int:
         return invocation
     snapshots: list[PromptMessageSnapshot] = []
@@ -1653,7 +1661,10 @@ def _with_actual_request_snapshot(
         invocation,
         prompt_messages=tuple(snapshots),
         prompt_snapshot_complete=bool(snapshots),
-        request_parameters=RequestParametersSnapshot(model=model, max_tokens=max_tokens),
+        request_parameters=RequestParametersSnapshot(
+            model=model, max_tokens=max_tokens,
+            temperature=float(temperature) if isinstance(temperature, (int, float)) and not isinstance(temperature, bool) else None,
+        ),
     )
 
 
@@ -2534,6 +2545,20 @@ def install_library_selection_routes(app: Any) -> None:
 
     app.include_router(library_selection_router)
 
+
+
+def _optional_temperature(name: str, default: str) -> float | None:
+    """A sampling temperature 0..2, or ``None`` when the variable is set to ``none``."""
+    raw = os.getenv(name, default).strip().lower()
+    if raw == "none":
+        return None
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ServiceConfigurationError(f"{name} must be a number from 0 to 2 or none") from exc
+    if not math.isfinite(value) or not 0.0 <= value <= 2.0:
+        raise ServiceConfigurationError(f"{name} must be a number from 0 to 2 or none")
+    return value
 
 def _positive_float(name: str, default: str) -> float:
     try:

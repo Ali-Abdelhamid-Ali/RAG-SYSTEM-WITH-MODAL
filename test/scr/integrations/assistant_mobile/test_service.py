@@ -12,8 +12,7 @@ import anyio
 import pytest
 
 from scr.DB.schemas.native_library import strip_cited_sources_block
-from scr.integrations.assistant_mobile.auth import BearerIdentityVerifier
-from scr.integrations.assistant_mobile.composition import BearerTokenIdentity, MobileQuestionSources
+from scr.integrations.assistant_mobile.composition import BearerTokenIdentity, MobileQuestionSources, mobile_bearer_verifier
 from scr.integrations.assistant_mobile.service import AssistantMobileService, MobileRefusal, MobileUnavailable
 from scr.integrations.assistant_mobile.settings import AssistantMobileSettings
 from scr.integrations.assistant_mobile.store import TurnCitationRow, TurnExists, TurnJob, TurnRecord
@@ -132,6 +131,23 @@ class Clock:
         return self.mono
 
 
+def _token_identity(logged_user) -> BearerTokenIdentity:
+    """The real check over a fake Frappe: a valid introspection, then ``logged_user``."""
+
+    import time as _time
+
+    from scr.integrations.frappe_rest.oauth import TokenIntrospection
+
+    class Authority:
+        def introspect_token(self, token):
+            return TokenIntrospection(active=True, client_id="eye_college_mobile", exp=int(_time.time()) + 3600)
+
+        def get_logged_user(self, token):
+            return logged_user(token)
+
+    return BearerTokenIdentity(mobile_bearer_verifier(Authority(), AssistantMobileSettings(token_cache_seconds=0)))
+
+
 def _source(*, owner_user_id, channel_id, message_id, question, asked_at):
     from types import SimpleNamespace
     from scr.integrations.raven_job_contract import canonical_question_digest
@@ -145,9 +161,7 @@ def _service(store=None, acceptor=None, enrollments=None, *, wait=0.0, **setting
     clock = Clock()
     service = AssistantMobileService(
         settings=AssistantMobileSettings(enabled=True, sync_wait_seconds=wait, poll_interval_seconds=0.05, **settings),
-        verifier=BearerTokenIdentity(
-            BearerIdentityVerifier(type("R", (), {"get_logged_user": lambda self, token: USER})(), cache_seconds=0)
-        ),
+        verifier=_token_identity(lambda token: USER),
         enrollments=enrollments or Enrollments(),
         store=store,
         acceptor=acceptor if acceptor is not None else Acceptor(store),
@@ -464,13 +478,17 @@ def test_a_refused_token_is_401_and_an_outage_503() -> None:
 
     service, _, _ = _service()
     for error, expected in ((FrappeAuthError("no", status=401), MobileRefusal), (FrappeUnavailable("down"), MobileUnavailable)):
-        def refuse(self, token, error=error):
+        def refuse(token, error=error):
             raise error
-        service.verifier = BearerTokenIdentity(
-            BearerIdentityVerifier(type("R", (), {"get_logged_user": refuse})(), cache_seconds=0)
-        )
+        service.verifier = _token_identity(refuse)
         with pytest.raises(expected):
-            anyio.run(service.identify, "token")
+            anyio.run(lambda: service.identify("token", client_ip="203.0.113.1"))
+
+
+def test_identify_returns_the_principal_of_the_token() -> None:
+    service, _, _ = _service()
+    principal = anyio.run(lambda: service.identify("token", client_ip="203.0.113.1"))
+    assert (principal.sub, principal.channel, principal.client_id) == (USER, "mobile", "eye_college_mobile")
 
 
 def test_a_source_the_adapter_refuses_releases_the_turn_and_is_417() -> None:

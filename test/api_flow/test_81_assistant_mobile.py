@@ -87,7 +87,8 @@ def test_token_ask_poll_answered_with_citations_and_raven_untouched(db, start_ap
     # Raven was never written to: no placeholder, no reply.
     assert len(frappe.requests("POST", "send_message")) == sends_before
     assert not frappe.requests("PUT", "/Raven Message/")
-    # The token was asked about once and then served from the 60 s cache.
+    # The token was introspected and named once, then served from the cache.
+    assert frappe.introspect_calls.count(ctx.ids["mobile_token"]) == 1
     assert frappe.logged_user_calls.count(ctx.ids["mobile_token"]) == 1
     # The Raven reconciler does not see the mobile job.
     report = ctx.api.reconcile_inbox()

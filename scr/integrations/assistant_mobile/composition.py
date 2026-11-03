@@ -9,7 +9,8 @@ below adapts one existing piece to one port of ``service.py`` and turns its
 errors into ``MobileRefusal`` / ``MobileUnavailable``.
 
 * ``BearerTokenIdentity`` -- ``TokenIdentity`` over ``auth.BearerIdentityVerifier``
-  (``frappe.auth.get_logged_user`` with the cache);
+  (introspection + ``frappe.auth.get_logged_user``, the caches and the
+  failed-check budget; ``mobile_bearer_verifier`` builds it from settings);
 * ``FrappeEnrollmentReader`` -- ``EnrollmentReader``: one live ``LMS
   Enrollment`` row with the service account;
 * ``RequestSelectionResolver`` -- ``SelectionResolver`` over the library's own
@@ -44,7 +45,14 @@ from uuid import UUID
 from fastapi import FastAPI, HTTPException, Request
 
 from scr.DB.schemas.native_library import strip_cited_sources_block
-from scr.integrations.assistant_mobile.auth import BearerIdentityVerifier, MobileAuthDenied, MobileAuthUnavailable
+from scr.integrations.assistant_mobile.auth import (
+    BearerIdentityVerifier,
+    BearerVerificationPolicy,
+    MobileAuthDenied,
+    MobileAuthThrottled,
+    MobileAuthUnavailable,
+)
+from scr.integrations.assistant_mobile.failed_auth_limit import InProcessFailedAuthLimiter
 from scr.integrations.assistant_mobile.channel import mobile_question_source
 from scr.integrations.assistant_mobile.citations import MobileTurnCitationReader
 from scr.integrations.assistant_mobile.routes import ASSISTANT_MOBILE_SERVICE_STATE, router
@@ -52,6 +60,7 @@ from scr.integrations.assistant_mobile.service import AssistantMobileService, Mo
 from scr.integrations.assistant_mobile.settings import AssistantMobileSettings
 from scr.integrations.assistant_mobile.store import MobileTurnStore
 from scr.integrations.dev_identity import StaticStudentIdentity
+from scr.shared.student_principal import StudentPrincipal
 from scr.integrations.frappe_rest.client import FrappeRestClient
 from scr.integrations.frappe_rest.composition import raven_integration_for
 from scr.integrations.frappe_rest.errors import FrappeRestError
@@ -78,7 +87,11 @@ __all__ = [
     "build_assistant_mobile_service",
     "install_assistant_mobile_routes",
     "install_assistant_mobile_service",
+    "mobile_bearer_verifier",
 ]
+
+#: ``client_id`` of a local development principal (no OAuth client issued it).
+DEV_STATIC_CLIENT_ID = "dev_static"
 
 LOGGER = logging.getLogger("rag.assistant.mobile")
 
@@ -89,11 +102,13 @@ class BearerTokenIdentity:
     def __init__(self, verifier: BearerIdentityVerifier) -> None:
         self._verifier = verifier
 
-    def verify(self, token: str) -> str:
+    def verify(self, token: str, *, client_ip: str) -> StudentPrincipal:
         try:
-            return self._verifier.verify(token)
+            return self._verifier.verify(token, client_ip=client_ip)
         except MobileAuthDenied:
             raise MobileRefusal(401, "Not permitted") from None
+        except MobileAuthThrottled:
+            raise MobileRefusal(429, "Too many failed attempts. Please wait and try again.") from None
         except MobileAuthUnavailable:
             raise MobileUnavailable("identity unavailable") from None
 
@@ -111,7 +126,8 @@ class DevStaticTokenIdentity:
         self._secret = secret.encode("utf-8")
         self._identities = identities
 
-    def verify(self, token: str) -> str:
+    def verify(self, token: str, *, client_ip: str) -> StudentPrincipal:
+        del client_ip  # the local backend has no failed-check budget
         secret, separator, user = token.partition(":")
         if not separator or not hmac.compare_digest(secret.encode("utf-8"), self._secret):
             raise MobileRefusal(401, "Not permitted")
@@ -119,7 +135,9 @@ class DevStaticTokenIdentity:
             self._identities.fetch(user)
         except LibraryIdentityDenied:
             raise MobileRefusal(401, "Not permitted") from None
-        return user
+        return StudentPrincipal(
+            sub=user, role="student", channel="mobile", client_id=DEV_STATIC_CLIENT_ID, expires_at=None
+        )
 
 
 class DevStaticEnrollmentReader:
@@ -211,6 +229,21 @@ class MobileQuestionSources:
             raise MobileRefusal(417, "The question could not be accepted.") from None
 
 
+def mobile_bearer_verifier(client: Any, settings: AssistantMobileSettings) -> BearerIdentityVerifier:
+    """The mobile API's token check, its bounds from the typed settings."""
+
+    return BearerIdentityVerifier(
+        client,
+        policy=BearerVerificationPolicy(
+            allowed_client_ids=frozenset(settings.allowed_client_ids),
+            cache_seconds=settings.token_cache_seconds,
+            negative_cache_seconds=settings.token_negative_cache_seconds,
+            channel="mobile",
+        ),
+        limiter=InProcessFailedAuthLimiter(per_minute=settings.failed_auth_per_minute),
+    )
+
+
 def build_assistant_mobile_service(
     app: FastAPI, *, settings: AssistantMobileSettings | None = None
 ) -> AssistantMobileService | None:
@@ -234,10 +267,16 @@ def build_assistant_mobile_service(
     if integration.identity_source.source == "dev_static":
         identities = integration.library_identity_client()
         verifier: Any = DevStaticTokenIdentity(secret=chat_settings.service_token, identities=identities)
+        if settings.dev_token_site:
+            # A real mobile token, checked against the real site; enrolments stay local.
+            verifier = BearerTokenIdentity(
+                mobile_bearer_verifier(FrappeRestClient.for_token_checks(settings.dev_token_site), settings)
+            )
+            LOGGER.warning("assistant_mobile_dev_real_tokens site=%s", settings.dev_token_site)
         enrollments: Any = DevStaticEnrollmentReader(identities)
     else:
         client = integration.rest_client()
-        verifier = BearerTokenIdentity(BearerIdentityVerifier(client, cache_seconds=settings.token_cache_seconds))
+        verifier = BearerTokenIdentity(mobile_bearer_verifier(client, settings))
         enrollments = FrappeEnrollmentReader(client)
     return AssistantMobileService(
         settings=settings,

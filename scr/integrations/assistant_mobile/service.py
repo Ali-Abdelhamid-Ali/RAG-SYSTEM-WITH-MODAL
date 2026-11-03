@@ -7,7 +7,9 @@ case and queue (``JobAcceptor`` over ``RavenNativeJobLifecycle.
 accept_verified_source``), and the dispatcher answers it like any other.  This
 module only adds what the ``eye_college`` contract needs around that:
 
-* **Identity** from the bearer token only (``BearerIdentityVerifier``, P7).
+* **Identity** from the bearer token only (``BearerIdentityVerifier``, P7):
+  a ``StudentPrincipal`` whose ``sub`` is the student; too many failed
+  checks from one client address is 429.
 * **Enrolment**: the course must be one of the student's ``LMS Enrollment``
   rows (``EnrollmentReader``), else 403.
 * **Idempotency**: one turn per ``(student, request_id)``
@@ -62,6 +64,7 @@ from scr.integrations.assistant_mobile.settings import AssistantMobileSettings
 from scr.integrations.assistant_mobile.store import MobileTurnStore, TurnCitationRow, TurnExists, TurnJob, TurnRecord
 from scr.integrations.raven_job_contract import canonical_question_digest, deterministic_job_id
 from scr.shared.mobile_channel import mobile_channel_id, mobile_message_id
+from scr.shared.student_principal import StudentPrincipal
 
 __all__ = [
     "AssistantMobileService",
@@ -100,8 +103,8 @@ class MobileUnavailable(Exception):
 
 @runtime_checkable
 class TokenIdentity(Protocol):
-    def verify(self, token: str) -> str:
-        """The user the bearer token belongs to; ``MobileRefusal(401)`` or ``MobileUnavailable``."""
+    def verify(self, token: str, *, client_ip: str) -> StudentPrincipal:
+        """The student the bearer token belongs to; ``MobileRefusal(401/429)`` or ``MobileUnavailable``."""
         ...
 
 
@@ -164,8 +167,8 @@ class AssistantMobileService:
 
     # -- identity ----------------------------------------------------------
 
-    async def identify(self, token: str) -> str:
-        return await anyio.to_thread.run_sync(self.verifier.verify, token)
+    async def identify(self, token: str, *, client_ip: str) -> StudentPrincipal:
+        return await anyio.to_thread.run_sync(lambda: self.verifier.verify(token, client_ip=client_ip))
 
     def selections(self, request: Any) -> SelectionResolver:
         """The selection resolver of one HTTP request."""
