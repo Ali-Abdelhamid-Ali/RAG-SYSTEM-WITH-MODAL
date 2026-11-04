@@ -147,10 +147,9 @@ class Mobile:
         body.setdefault("mode", "answer")
         if images is None:
             return self.client.post(self.api + "/v1/assistant/ask", json=body), request_id
-        form: list[tuple[str, str]] = []
-        for key, value in body.items():
-            for item in value if isinstance(value, list) else [value]:
-                form.append((key, str(item)))
+        # One form field per value; a list (``lessons``, ``files``) repeats its field.
+        form = {key: [str(item) for item in value] if isinstance(value, list) else str(value)
+                for key, value in body.items()}
         files = [("image", (name, content, "application/octet-stream")) for name, content in images]
         return self.client.post(self.api + "/v1/assistant/ask", data=form, files=files), request_id
 
