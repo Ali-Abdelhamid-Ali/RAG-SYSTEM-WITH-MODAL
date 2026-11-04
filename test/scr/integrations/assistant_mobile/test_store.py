@@ -14,7 +14,7 @@ from sqlalchemy.pool import StaticPool
 
 from scr.DB.models.mobile_assistant_turn import MobileAssistantTurn
 from scr.DB.models.rag_chat_job import RagChatJob
-from scr.DB.models.rag_library import RagLibraryNode, RagLibraryResource
+from scr.DB.models.rag_library import RagLibraryNode, RagLibraryResource, RagLibraryVersion
 from scr.DB.models.retrieval_result import RetrievalResult
 from scr.integrations.assistant_mobile.store import MobileTurnStore, TurnExists, TurnRecord
 from scr.shared.mobile_channel import mobile_channel_id, mobile_message_id
@@ -28,7 +28,7 @@ T0 = datetime(2026, 10, 29, 9, 0, 0, tzinfo=UTC)
 @pytest.fixture
 def sessions():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    for model in (MobileAssistantTurn, RagChatJob, RagLibraryNode, RagLibraryResource, RetrievalResult):
+    for model in (MobileAssistantTurn, RagChatJob, RagLibraryNode, RagLibraryResource, RagLibraryVersion, RetrievalResult):
         model.__table__.create(engine)
     yield sessionmaker(bind=engine, expire_on_commit=False)
     engine.dispose()

@@ -362,6 +362,21 @@ def test_the_chats_selection_reaches_the_dispatcher_end_to_end(db, start_api, ap
     assert data["status"] == "answered", data
     assert {citation["lesson"] for citation in data["citations"]} == {LMS_LESSON}
 
+    # Production 2026-11-04: ``none`` AFTER a question on material.  The
+    # conversation is bound to that material, and the model alone is still
+    # accepted (the binding is released, as Raven's ``/الغاء`` does).
+    request, data = _ask(ctx, material="none", question="And now without the book: say goodbye.")
+    if data["status"] == "request_in_progress":
+        ctx.api.settle()
+        data = _turn(ctx, request["request_id"])
+    assert data["status"] in {"answered", "no_sources"} and data["citations"] == [], data
+    # ... and the course again afterwards: a new binding, answered from the book.
+    request, data = _ask(ctx, material="selection", lessons=[LMS_LESSON], question="What do loop diuretics do?")
+    if data["status"] == "request_in_progress":
+        ctx.api.settle()
+        data = _turn(ctx, request["request_id"])
+    assert data["status"] == "answered" and data["citations"], data
+
     # A file id that is not the student's is refused, never "not enrolled".
     response = j.mobile_call(ctx, "POST", "/v1/assistant/ask", token=ctx.ids["mobile_token"],
                              json_body=j.mobile_body(ctx, files=[str(uuid4())]))

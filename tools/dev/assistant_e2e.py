@@ -191,7 +191,7 @@ def _dicom() -> bytes:
     return buffer.getvalue()
 
 
-def run_mobile(report: Report, mobile: Mobile, *, course: str, gpu: bool, images: bool) -> None:
+def run_mobile(report: Report, mobile: Mobile, *, course: str, gpu: bool, images: bool, question: str) -> None:
     anonymous = httpx.get(mobile.api + "/v1/assistant/status", timeout=TIMEOUT_SECONDS)
     report.check("status without a token -> 401", anonymous.status_code == 401
                  and _json(anonymous).get("exc_type") == "AuthenticationError", f"HTTP {anonymous.status_code}")
@@ -236,7 +236,7 @@ def run_mobile(report: Report, mobile: Mobile, *, course: str, gpu: bool, images
     if not gpu:
         return
 
-    body = {"course": course, "question": "Summarize the course lesson and cite the source."}
+    body = {"course": course, "question": question}
     first, rid = mobile.ask(dict(body))
     data = mobile.final(rid, first)
     citations = data.get("citations") or []
@@ -256,7 +256,7 @@ def run_mobile(report: Report, mobile: Mobile, *, course: str, gpu: bool, images
     report.check("the same request_id with another selection -> 417", changed.status_code == 417,
                  f"HTTP {changed.status_code}")
 
-    first, rid = mobile.ask({"course": course, "question": "What does this lesson cover?", "material": "selection",
+    first, rid = mobile.ask({"course": course, "question": question, "material": "selection",
                              "lessons": [with_material[0]]})
     data = mobile.final(rid, first)
     cited = {c.get("lesson") for c in data.get("citations") or []}
@@ -265,7 +265,8 @@ def run_mobile(report: Report, mobile: Mobile, *, course: str, gpu: bool, images
     first, rid = mobile.ask({"course": course, "question": "What is the cornea?", "material": "none"})
     data = mobile.final(rid, first)
     report.check("material none -> the model alone, no citations", data.get("status") in {"answered", "no_sources"}
-                 and data.get("citations") == [], f"{data.get('status')} {rid}")
+                 and data.get("citations") == [],
+                 f"HTTP {first.status_code} {_json(first).get('exc_type') or ''} {data.get('status')} {rid}")
 
     code = f"E2E-{secrets.token_hex(4).upper()}"
     note = f"Assistant end-to-end test note. The test code of this file is {code}.\n".encode()
@@ -315,7 +316,7 @@ def run_mobile(report: Report, mobile: Mobile, *, course: str, gpu: bool, images
 # -- Raven, as the student -----------------------------------------------------------
 
 
-def run_raven(report: Report, session: httpx.Client, site: str, *, bot: str, course_title: str) -> None:
+def run_raven(report: Report, session: httpx.Client, site: str, *, bot: str, course_title: str, question: str) -> None:
     def call(method: str, name: str, **payload: Any) -> Any:
         url = f"{site}/api/method/{name}"
         response = session.post(url, json=payload) if method == "POST" else session.get(url, params=payload)
@@ -354,7 +355,7 @@ def run_raven(report: Report, session: httpx.Client, site: str, *, bot: str, cou
     sent = send(f"/مادة {number}") if number else None
     chosen = bot_reply_to(sent, final=True) if sent else None
     report.check("/مادة picks the course", bool(chosen), f"number {number}")
-    sent = send("Summarize the course lesson and cite the source.")
+    sent = send(question)
     placeholder = bot_reply_to(sent, final=False) if sent else None
     report.check("a question gets the ⏳ placeholder", bool(placeholder), "")
     answer = bot_reply_to(sent, final=True) if sent else None
@@ -368,6 +369,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--api", required=True, help="the assistant API base (production: <site>/assistant-api)")
     parser.add_argument("--credentials", type=Path, required=True, help="0600 file with the test student's email:password")
     parser.add_argument("--course", required=True, help="an LMS course the test student is enrolled in")
+    parser.add_argument("--question", default="What is the code written in the Assistant Canary lesson?",
+                        help="a question the course's material answers (the default fits assistant-canary)")
     parser.add_argument("--no-gpu", action="store_true", help="only checks that never reach the model")
     parser.add_argument("--images", action="store_true", help="also ask with one PNG, four images and a DICOM")
     parser.add_argument("--raven", action="store_true", help="also DM the bot in Raven as the student")
@@ -381,11 +384,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         session = student_session(site, user, password)
         mobile = Mobile(api, mobile_token(session, site))
-        run_mobile(report, mobile, course=args.course, gpu=not args.no_gpu, images=args.images)
+        run_mobile(report, mobile, course=args.course, gpu=not args.no_gpu, images=args.images, question=args.question)
         if args.raven:
             courses = _data(mobile.get("/v1/assistant/courses")).get("courses") or []
             title = next((c["title"] for c in courses if c.get("course") == args.course), args.course)
-            run_raven(report, session, site, bot=args.bot, course_title=title)
+            run_raven(report, session, site, bot=args.bot, course_title=title, question=args.question)
     except httpx.HTTPError as error:
         report.check("transport", False, type(error).__name__)
     passed = sum(ok for _, ok, _ in report.rows)

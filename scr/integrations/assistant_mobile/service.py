@@ -191,6 +191,9 @@ class AssistantMobileService:
     image_stager: QuestionImageStager | None = None
     #: One ``CourseCatalog`` per HTTP request (``None``: the course menu answers 503).
     course_catalog_factory: Callable[[Any], CourseCatalog] | None = None
+    #: Releases the conversation's material binding before a ``material: none``
+    #: question (``owner_user_id``, ``site``, ``channel_id``); ``None`` keeps it.
+    release_material: Callable[..., Any] | None = None
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     monotonic: Callable[[], float] = time.monotonic
 
@@ -337,6 +340,11 @@ class AssistantMobileService:
             await self._call(self.store.delete_unaccepted, record)
             raise MobileRefusal(417, "The question could not be accepted.") from None
         try:
+            if selection is None and self.release_material is not None:
+                # The model alone: a conversation bound to course material
+                # refuses a selection-less question until it is released.
+                await self._call(self.release_material, owner_user_id=record.owner_user_id, site=record.site,
+                                 channel_id=record.channel_id)
             job_id = await self.acceptor.accept(source, library_selection=selection)
         except (MobileUnavailable, MobileRefusal):
             await self._forget_image(record.channel_id, message, images)
@@ -476,7 +484,8 @@ class AssistantMobileService:
         citations = []
         for number, line in sorted(lines):
             title, _dash, page = line.partition(_SOURCE_LINE_DASH)
-            row = next((item for item in rows if _same_title(item.title, title)), None)
+            row = next((item for item in rows if _same_title(item.title, title)
+                        or _same_title(getattr(item, "source_name", None), title)), None)
             citations.append(MobileCitation(
                 course=(row.course if row is not None else None) or course,
                 lesson=row.lesson if row is not None else None,

@@ -19,7 +19,7 @@ from typing import Any
 
 from sqlalchemy import and_, or_, select
 
-from scr.DB.models.rag_library import RagLibraryNode, RagLibraryResource
+from scr.DB.models.rag_library import RagLibraryNode, RagLibraryResource, RagLibraryVersion
 from scr.DB.models.retrieval_result import RetrievalResult
 from scr.integrations.assistant_mobile.store import TurnCitationRow, TurnJob
 from scr.stores.library.contracts import LMS_SOURCE_SYSTEM
@@ -42,8 +42,10 @@ class MobileTurnCitationReader:
         with self._session_factory() as session:
             rows = session.execute(
                 select(RetrievalResult.selected_rank, RagLibraryResource.id, RagLibraryResource.scope,
-                       RagLibraryResource.title, RagLibraryResource.course_ref, RagLibraryResource.lesson_ref)
+                       RagLibraryResource.title, RagLibraryResource.course_ref, RagLibraryResource.lesson_ref,
+                       RagLibraryVersion.source_name)
                 .join(RagLibraryResource, RagLibraryResource.id == RetrievalResult.rag_library_resource_id)
+                .outerjoin(RagLibraryVersion, RagLibraryVersion.id == RetrievalResult.rag_library_version_id)
                 .where(
                     RetrievalResult.chat_id.is_(None),
                     RetrievalResult.raven_owner_user_id == job.owner_user_id,
@@ -95,7 +97,7 @@ def _citation_row(row: Any, *, courses: dict, lessons: dict, chapters: dict) -> 
     if row.scope == "private":
         return TurnCitationRow(
             rank=row.selected_rank, title=row.title, course=courses.get(row.course_ref), lesson=None,
-            file_id=str(row.id),
+            file_id=str(row.id), source_name=getattr(row, "source_name", None),
         )
     lesson = lessons.get(row.lesson_ref) if row.lesson_ref is not None else None
     return TurnCitationRow(

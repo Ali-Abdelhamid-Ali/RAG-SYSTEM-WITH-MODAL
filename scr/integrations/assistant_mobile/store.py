@@ -83,6 +83,9 @@ class TurnCitationRow:
     lesson: str | None
     #: The student's own file (its ``file_id``); ``None`` for a course source.
     file_id: str | None = None
+    #: The cited version's file name: the «المصادر» line names a student's
+    #: file by it (``e2e-note.txt``), while ``title`` drops the extension.
+    source_name: str | None = None
     #: The LMS positions ``get_lesson`` opens (``idx`` of the chapter and lesson rows).
     chapter_number: int | None = None
     lesson_number: int | None = None

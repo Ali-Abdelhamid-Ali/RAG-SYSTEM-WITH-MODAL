@@ -727,3 +727,27 @@ def test_the_lesson_list_is_the_catalogs_chapters_in_the_envelope() -> None:
     with pytest.raises(MobileRefusal) as refused:
         anyio.run(service.lessons, "student@example.invalid", "bad\nname", object())
     assert refused.value.status_code == 417
+
+
+def test_a_student_file_named_by_its_file_name_in_the_block_is_still_a_student_file() -> None:
+    """Production 2026-11-04: the block named ``e2e-note.txt`` while the resource title was ``e2e-note``."""
+
+    from scr.integrations.assistant_mobile.store import TurnCitationRow
+
+    service = _service()[0]
+    rows = [TurnCitationRow(rank=1, title="e2e-note", course=COURSE, lesson=None, file_id="f-1",
+                            source_name="e2e-note.txt")]
+    answer = "The code is X {{1}}.\n\nالمصادر:\n• {{1}}e2e-note.txt"
+    [citation] = service._citations(answer, rows, course=COURSE)
+    assert citation.payload()["type"] == "student_file" and citation.payload()["file_id"] == "f-1"
+
+
+def test_a_model_only_question_releases_the_material_binding_first() -> None:
+    released: list[dict] = []
+    service, store, _clock = _service()
+    service = replace(service, release_material=lambda **kwargs: released.append(kwargs))
+    _ask(service, _body(material="none", question="Hello?"))
+    assert released and released[0]["owner_user_id"] == USER and released[0]["site"] == SITE
+    released.clear()
+    _ask(service, _body(question="What is the cornea?"))
+    assert released == [], "a question on material keeps its binding"

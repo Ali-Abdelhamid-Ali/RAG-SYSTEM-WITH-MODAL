@@ -379,16 +379,30 @@ class ChatMemoryRepository:
             access=access, state_id=state_id, site=site, channel_id=channel_id,
         )
         state.rag_library_course_selection = selection.canonical_json
-        if clear_library_binding and (
-            state.rag_library_course_ref is not None or state.rag_library_selection_scope_digest is not None
-        ):
-            state.rag_library_course_ref = None
-            state.rag_library_selection_scope_digest = None
-            state.summary = None
-            state.summary_version = 0
-            state.summary_token_count = None
-            state.summary_watermark_message_id = None
+        if clear_library_binding:
+            _release_library_binding(state)
         state.state_updated_at = utc_now()
+
+    def release_native_library_binding(
+        self, *, access: StudentAccessContext, state_id: UUID, site: str, channel_id: str,
+    ) -> bool:
+        """Release the conversation's material binding without touching its chosen courses.
+
+        The mobile ``material: none`` question (2026-11-04): the student chose
+        the model alone, which ``bind_native_library_selection`` refuses on a
+        bound conversation.  The release is exactly ``/الغاء``'s
+        (``set_course_selection(clear_library_binding=True)``): the old
+        material's summary goes with it, and the next binding opens a new
+        epoch.  Returns whether a binding was released.
+        """
+
+        state = self.ensure_native_conversation_state_locked(
+            access=access, state_id=state_id, site=site, channel_id=channel_id,
+        )
+        released = _release_library_binding(state)
+        if released:
+            state.state_updated_at = utc_now()
+        return released
 
     def get_native_conversation_state(
         self, *, access: StudentAccessContext, site: str, channel_id: str
@@ -733,3 +747,17 @@ class ChatMemoryRepository:
         if normalized <= utc_now():
             raise ValueError("expires_at must be in the future or None")
         return normalized
+
+
+def _release_library_binding(state: UserMemoryFact) -> bool:
+    """Drop a conversation's material binding and the summary built on it; ``False`` when unbound."""
+
+    if state.rag_library_course_ref is None and state.rag_library_selection_scope_digest is None:
+        return False
+    state.rag_library_course_ref = None
+    state.rag_library_selection_scope_digest = None
+    state.summary = None
+    state.summary_version = 0
+    state.summary_token_count = None
+    state.summary_watermark_message_id = None
+    return True

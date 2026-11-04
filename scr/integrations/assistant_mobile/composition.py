@@ -83,11 +83,14 @@ from scr.integrations.assistant_mobile.courses import MobileChapter, MobileCours
 from scr.integrations.assistant_mobile.files import MobileFile, MobileFiles
 from scr.integrations.assistant_mobile.question_images import MobileImageStager
 from scr.shared.image_input import ImageInputSettings
+from scr.DB.crud.memory import ChatMemoryRepository
 from scr.integrations.raven_job_service import RavenJobQueueFull, RavenJobServiceError
+from scr.stores.access import StudentAccessContext
 from scr.integrations.raven_native_source import (
     RavenNativeJobLifecycle,
     RavenNativeSourceAdapter,
     RavenNativeSourceError,
+    deterministic_native_conversation_state_id,
     VerifiedRavenSource,
 )
 from scr.stores.library.contracts import canonical_lms_course_ref
@@ -380,6 +383,21 @@ class RequestCourseCatalog:
         )
 
 
+class NativeMaterialRelease:
+    """``release_material`` over the conversation memory (``release_native_library_binding``)."""
+
+    def __init__(self, session_factory: Callable[[], Any]) -> None:
+        self._session_factory = session_factory
+
+    def __call__(self, *, owner_user_id: str, site: str, channel_id: str) -> None:
+        with self._session_factory() as session, session.begin():
+            ChatMemoryRepository(session).release_native_library_binding(
+                access=StudentAccessContext(user_id=owner_user_id, role="student", course_offering_ids=()),
+                state_id=deterministic_native_conversation_state_id(site, channel_id),
+                site=site, channel_id=channel_id,
+            )
+
+
 class LifecycleJobAcceptor:
     """``JobAcceptor``: the native acceptance use case and its queue limits."""
 
@@ -474,6 +492,7 @@ def build_assistant_mobile_service(
         present_text=integration.bidi_settings.present,
         image_stager=_image_stager(integration, chat_settings, settings),
         course_catalog_factory=RequestCourseCatalog,
+        release_material=NativeMaterialRelease(session_factory),
     )
 
 
