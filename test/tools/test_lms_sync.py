@@ -645,3 +645,34 @@ def test_run_retry_needs_review_restages_a_refused_file_once(stack) -> None:
     assert "extraction_retry_requested" not in scan and "skipped_pages" not in scan
     readable = next(item for item in report["resources"] if item["title"] == "Optic nerve")
     assert readable["manifest"] is True and readable["extraction_policy_version"] == LMS_EXTRACTION_POLICY_VERSION
+
+
+def test_the_default_reader_is_the_rest_reader_and_never_the_bridge(monkeypatch) -> None:
+    """2026-11-04 (owner, strict): the tool reads the LMS over REST only."""
+
+    from types import SimpleNamespace
+
+    from tools.lms_sync import __main__ as tool
+
+    rest_reader = object()
+    monkeypatch.setattr(tool, "raven_integration_from_environment",
+                        lambda: SimpleNamespace(mode="rest", lms_content_reader=lambda: rest_reader))
+    assert tool._default_reader() is rest_reader
+
+    monkeypatch.setattr(tool, "raven_integration_from_environment",
+                        lambda: SimpleNamespace(mode="legacy_bridge", lms_content_reader=lambda: object()))
+    with pytest.raises(RuntimeError, match="must be rest"):
+        tool._default_reader()
+    assert "FrappeLmsReader" not in vars(tool), "the bridge reader is not even imported"
+
+
+def test_plan_refuses_a_non_rest_mode_without_reading_anything(monkeypatch, tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from tools.lms_sync import __main__ as tool
+
+    monkeypatch.setattr(tool, "raven_integration_from_environment",
+                        lambda: SimpleNamespace(mode="legacy_bridge", lms_content_reader=lambda: object()))
+    out, err = io.StringIO(), io.StringIO()
+    code = tool.main(["plan", "--report-dir", str(tmp_path / "r")], environ={}, stdout=out, stderr=err)
+    assert code == tool.EXIT_REFUSED and "must be rest" in err.getvalue()

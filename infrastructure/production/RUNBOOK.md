@@ -1221,7 +1221,9 @@ dc logs --since 5m library-worker   # لو الـprincipal غلط أو ناقص 
 
 أول ما الـworker يقوم والمفتاح `true`، بيحط مزامنة كاملة في الطابور لوحده (مفيش مزامنة قبل كده)، وبعدين كل
 `RAG_LMS_SYNC_INTERVAL_SECONDS`. عشان تشغّل التحميل الأول بإيدك وتتابعه، استخدم `tools/lms_sync` (جوه الـimage
-من M13)، من جوه الـcontainer عشان تاخد نفس الإعدادات:
+من M13)، من جوه الـcontainer عشان تاخد نفس الإعدادات. وده نفسه «المزامنة الفورية» لما الـLMS يتغير ومش عايز تستنى
+المزامنة اليومية. الأداة بتقرا الـLMS بحساب الخدمة عن طريق REST بس، وبترفض أي وضع غير `RAVEN_INTEGRATION_MODE=rest`.
+مفيش أي bridge، وده قرار المالك في 2026-11-04.
 
 ```bash
 dc exec library-worker python -m tools.lms_sync plan          # قراءة بس من الـLMS: أعداد وتقدير (من غير DB ولا GPU)

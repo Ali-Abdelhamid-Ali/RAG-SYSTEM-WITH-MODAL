@@ -1,7 +1,9 @@
 """``python -m tools.lms_sync {plan,run,status,report}`` -- the LMS sync operator tool (M13, T14).
 
 * ``plan``    read-only: the LMS catalogue and every placed lesson's listing
-  through the signed bridge reader (``FrappeLmsReader``).  No database, no
+  through the REST reader (``FrappeRestLmsReader``, the service account).
+  Since 2026-11-04 the tool runs in ``RAVEN_INTEGRATION_MODE=rest`` only and
+  refuses any other mode: nothing here may depend on the old bridge (owner).  No database, no
   GPU, no attachment download.  Prints an Arabic summary and the JSON plan
   (counts, bytes, an estimate of chunks and embedding time) and saves it.
 * ``run``     queues one full ``lms_sync`` job, due now (a pending one is
@@ -28,8 +30,8 @@ written, no job queued; 3 a read or the database failed, no job queued;
 4 ``run`` queued the job (its id is on stdout) but could not write the
 receipt -- the worker will still run it and spend GPU.  Run it where the
 worker's environment is (``dc exec library-worker python -m tools.lms_sync``:
-the reader needs the bridge signing settings, the other commands the
-database settings).
+the reader needs the ``FRAPPE_REST_*`` service account, the other commands
+the database settings).
 """
 from __future__ import annotations
 
@@ -46,7 +48,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from scr.DB.config import DatabaseSettings
 from scr.DB.database import create_session_factory
-from scr.integrations.lms_reader import FrappeLmsReader, LmsReaderError, LmsReaderSettings
+from scr.integrations.frappe_rest.composition import raven_integration_from_environment
+from scr.integrations.lms_reader import LmsReaderError
 from scr.stores.library.lms_sync import LmsSyncSettings
 from tools.lms_sync.operations import (
     DEFAULT_SECONDS_PER_CHUNK,
@@ -136,7 +139,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _default_reader() -> Any:
-    return FrappeLmsReader(LmsReaderSettings.from_environment())
+    """The REST LMS reader of the worker's environment; any other mode is refused.
+
+    Never the bridge reader, not even as a fallback (owner, 2026-11-04).
+    """
+
+    integration = raven_integration_from_environment()
+    if integration.mode != "rest":
+        raise RuntimeError("RAVEN_INTEGRATION_MODE must be rest; the bridge reader is not used")
+    return integration.lms_content_reader()
 
 
 def _default_session_factory() -> Callable[[], Any]:

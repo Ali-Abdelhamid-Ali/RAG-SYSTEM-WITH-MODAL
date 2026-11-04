@@ -899,3 +899,24 @@ def test_the_runbook_documents_strict_policy_and_explicit_migration() -> None:
                  "Website Settings", "M1", "M3", "L3", "L4", "L6", "migration صريح لاحق"):
         assert text in _RUNBOOK
     assert "MYSQL_PWD" not in _RUNBOOK
+
+
+def test_no_production_service_can_run_any_bridge_path() -> None:
+    """2026-11-04 (owner, strict): nothing in production depends on the old bridge.
+
+    Every app service is pinned to ``rest`` with both legacy surfaces off, and
+    no service carries a bridge URL, token, keyring or stream setting.  The
+    on-demand LMS tool (``tools.lms_sync``) refuses any other mode, and the
+    legacy routes mount only behind ``LEGACY_BRIDGE_ROUTES_ENABLED``
+    (``test/scr/test_main.py``).
+    """
+
+    for name, service in _SERVICES.items():
+        environment = _environment(name)
+        assert not [key for key in environment if "BRIDGE" in key and key != "LEGACY_BRIDGE_ROUTES_ENABLED"], name
+        assert not [key for key, value in environment.items() if "bridge" in str(value).lower()
+                    and key != "LEGACY_BRIDGE_ROUTES_ENABLED"], name
+        if "RAVEN_INTEGRATION_MODE" in environment:
+            assert environment["RAVEN_INTEGRATION_MODE"] == "rest", name
+            assert environment.get("LEGACY_BRIDGE_ROUTES_ENABLED") == "false", name
+            assert environment.get("RAVEN_STREAM_ENABLED") == "false", name
