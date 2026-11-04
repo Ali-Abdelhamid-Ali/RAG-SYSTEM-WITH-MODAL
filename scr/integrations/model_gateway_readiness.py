@@ -145,6 +145,20 @@ def is_verified_ready(status_code: int, payload: object) -> bool:
     return payload.get("verified") is False and upstreams == {"unverified"}
 
 
+def _state_of(response: httpx.Response, *, require_verified: bool) -> GatewayModelState:
+    """One ``/readyz`` answer as a state (shared by the async and the sync client)."""
+
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = None
+    state = classify_readiness_response(response.status_code, payload)
+    if require_verified and state == "ready" and not is_verified_ready(response.status_code, payload):
+        state = "starting"
+    LOGGER.info("model_gateway_readiness outcome=%s status=%s", state, response.status_code)
+    return state
+
+
 class ModelGatewayReadiness:
     """Ask the gateway, without credentials or a body, whether the model is up."""
 
@@ -188,19 +202,42 @@ class ModelGatewayReadiness:
             # class is logged.
             LOGGER.info("model_gateway_readiness outcome=error error_type=%s", type(error).__name__)
             return "unknown"
-        try:
-            payload = response.json()
-        except ValueError:
-            payload = None
-        state = classify_readiness_response(response.status_code, payload)
-        if require_verified and state == "ready" and not is_verified_ready(response.status_code, payload):
-            state = "starting"
-        LOGGER.info("model_gateway_readiness outcome=%s status=%s", state, response.status_code)
-        return state
+        return _state_of(response, require_verified=require_verified)
 
     async def close(self) -> None:
         if self._owns_client:
             await self._client.aclose()
+
+
+class SyncModelGatewayReadiness:
+    """The same probe for a synchronous caller: the library worker (2026-11-04).
+
+    Called with no argument it is a ``model_wait.ModelReadinessProbe``: only a
+    verified ``ready`` counts, because the worker calls it after it has seen
+    the model cold.  It never raises; a failed request is ``unknown``.
+    """
+
+    def __init__(
+        self, *, gateway_url: str, http_client: httpx.Client | None = None,
+        timeout_seconds: float = DEFAULT_READINESS_TIMEOUT_SECONDS,
+    ) -> None:
+        if not 0 < timeout_seconds <= 30:
+            raise ValueError("readiness timeout must be within 30 seconds")
+        self._url = readiness_url(gateway_url)
+        self._timeout = timeout_seconds
+        self._client = http_client or httpx.Client(follow_redirects=False)
+
+    def __call__(self) -> GatewayModelState:
+        try:
+            response = self._client.get(
+                self._url,
+                headers={"accept": "application/json"},
+                timeout=httpx.Timeout(self._timeout, connect=min(5.0, self._timeout)),
+            )
+        except Exception as error:  # noqa: BLE001 - a failed probe is "unknown", never a worker failure
+            LOGGER.info("model_gateway_readiness outcome=error error_type=%s", type(error).__name__)
+            return "unknown"
+        return _state_of(response, require_verified=True)
 
 
 @dataclass(frozen=True)

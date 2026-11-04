@@ -524,3 +524,37 @@ def test_own_files_share_the_selection_bound_and_the_newest_are_kept(factory) ->
     assert len(entry.chapter_refs) == chapters
     assert set(entry.private_resource_ids) == {str(files[3]), str(files[2])}
     service.validate_native_raven_multi_selection(actor=owner, course_selections=plan.course_selections)
+
+
+def test_the_lesson_list_is_the_courses_lms_chapters_and_lessons_in_lms_order(factory) -> None:
+    """2026-11-04: the names the app selects by come from here, with their LMS positions."""
+
+    with factory.begin() as session:
+        _course(session, ANATOMY, "Anatomy (LMS)", lms=ANATOMY)
+        first = RagLibraryNode(source_system="lms", source_id="ch-1 Eye", source_context=ANATOMY,
+                               local_alias="chapter:ch-1", kind="chapter", title="Eye", course_ref=ANATOMY, sort_order=1)
+        second = RagLibraryNode(source_system="lms", source_id="ch-2 Lens", source_context=ANATOMY,
+                                local_alias="chapter:ch-2", kind="chapter", title="Lens", display_title="العدسة",
+                                course_ref=ANATOMY, sort_order=2)
+        session.add_all([second, first])
+        session.flush()
+        session.add_all([
+            RagLibraryNode(source_system="lms", source_id="l-2 Retina", source_context=ANATOMY, local_alias="lesson:l-2",
+                           kind="lesson", title="Retina", course_ref=ANATOMY, parent_id=first.id, sort_order=2),
+            RagLibraryNode(source_system="lms", source_id="l-1 Cornea", source_context=ANATOMY, local_alias="lesson:l-1",
+                           kind="lesson", title="Cornea", course_ref=ANATOMY, parent_id=first.id, sort_order=1),
+        ])
+        _resource(session, ANATOMY, "chapter:ch-1")
+        session.flush()
+        session.query(RagLibraryResource).filter_by(chapter_ref="chapter:ch-1").update({"lesson_ref": "lesson:l-1"})
+    service = LibraryManagementService(factory)
+    student = LibraryActor("student", frozenset(), frozenset({ANATOMY}))
+
+    chapters = service.list_course_lessons(actor=student, course_key=ANATOMY)
+    assert [(c.chapter, c.title, c.chapter_number) for c in chapters] == [("ch-1 Eye", "Eye", 1), ("ch-2 Lens", "العدسة", 2)]
+    assert [(lesson.lesson, lesson.lesson_number, lesson.has_material) for lesson in chapters[0].lessons] == [
+        ("l-1 Cornea", 1, True), ("l-2 Retina", 2, False),
+    ]
+    assert chapters[1].lessons == ()
+    outsider = LibraryActor("student", frozenset(), frozenset({PHYSIOLOGY}))
+    assert service.list_course_lessons(actor=outsider, course_key=ANATOMY) is None

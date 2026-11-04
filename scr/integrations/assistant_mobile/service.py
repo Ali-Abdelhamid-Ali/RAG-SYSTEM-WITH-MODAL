@@ -383,6 +383,21 @@ class AssistantMobileService:
             {"courses": [course.payload() for course in offered]}, now=self.clock(), zone=self.settings.zone
         )
 
+    async def lessons(self, owner_user_id: str, course: str, request: Any) -> dict[str, Any]:
+        """One selectable course's chapters and lessons, the names ``lessons`` in ``ask`` takes."""
+
+        try:
+            course = native_lms_name(course)
+        except ValueError:
+            raise MobileRefusal(417, "course is invalid.") from None
+        if self.course_catalog_factory is None:
+            raise MobileUnavailable("the course menu is not composed")
+        chapters = await self.course_catalog_factory(request).lessons(owner_user_id=owner_user_id, course=course)
+        return envelope(
+            {"course": course, "chapters": [chapter.payload() for chapter in chapters]},
+            now=self.clock(), zone=self.settings.zone,
+        )
+
     # -- GET /v1/assistant/turns -----------------------------------------
 
     async def turns(

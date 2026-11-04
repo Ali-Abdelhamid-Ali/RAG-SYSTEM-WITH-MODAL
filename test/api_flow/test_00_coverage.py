@@ -39,6 +39,7 @@ MOBILE_OPERATIONS = frozenset({
     ("GET", "/v1/assistant/turns"),
     ("GET", "/v1/assistant/status"),
     ("GET", "/v1/assistant/courses"),
+    ("GET", "/v1/assistant/courses/{course}/lessons"),
     ("POST", "/v1/assistant/files"),
     ("GET", "/v1/assistant/files"),
     ("DELETE", "/v1/assistant/files/{file_id}"),

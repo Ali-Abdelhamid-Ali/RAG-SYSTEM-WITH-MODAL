@@ -221,6 +221,7 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/stores/library/source_spans.py": "library_provenance",
     "scr/stores/library/storage.py": "library_core",
     "scr/stores/library/worker.py": "library_ingestion",
+    "scr/stores/library/model_wait.py": "library_ingestion",
     "tools/": "operational_tooling",
 }
 # These are path-level runtime exclusions. Shared files remain inventoried;
@@ -2835,6 +2836,7 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/stores/library/lms_sync_ports.py": "library",
     "scr/stores/library/storage.py": "library",
     "scr/stores/library/worker.py": "library",
+    "scr/stores/library/model_wait.py": "library",
 
     # --- retrieval: authorized search, RRF, rerank, evidence assembly ---
     "scr/stores/library/evaluation_calibration.py": "retrieval",

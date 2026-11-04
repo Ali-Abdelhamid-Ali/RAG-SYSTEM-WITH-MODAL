@@ -256,6 +256,7 @@ def test_the_routes_are_mounted_by_the_composition_root() -> None:
     assert set(app.openapi()["paths"]) == {
         "/v1/assistant/ask", "/v1/assistant/turns", "/v1/assistant/turns/{request_id}", "/v1/assistant/status",
         "/v1/assistant/files", "/v1/assistant/files/{file_id}", "/v1/assistant/courses",
+        "/v1/assistant/courses/{course}/lessons",
     }
 
 

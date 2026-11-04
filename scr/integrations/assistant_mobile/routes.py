@@ -281,6 +281,20 @@ async def assistant_courses(request: Request) -> JSONResponse:
     return await _run(service.courses(owner, request))
 
 
+@router.get(
+    "/v1/assistant/courses/{course}/lessons",
+    operation_id="assistant_mobile_course_lessons",
+    summary="One course's chapters and lessons: the LMS names `lessons` in ask takes, titles, order",
+    responses={200: _ENVELOPE, **{status: _ERRORS[status] for status in (401, 404, 417, 429, 503)}},
+)
+async def assistant_course_lessons(course: str, request: Request) -> JSONResponse:
+    gate = await _authenticated(request)
+    if isinstance(gate, JSONResponse):
+        return gate
+    service, owner = gate
+    return await _run(service.lessons(owner, course, request))
+
+
 # -- student files (files.py) ------------------------------------------------------
 
 

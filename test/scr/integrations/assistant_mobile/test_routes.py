@@ -161,7 +161,8 @@ def test_the_routes_document_the_bearer_tag_and_the_417_body() -> None:
     assert operations == {("/v1/assistant/ask", "post"), ("/v1/assistant/turns/{request_id}", "get"),
                           ("/v1/assistant/turns", "get"), ("/v1/assistant/status", "get"),
                           ("/v1/assistant/files", "post"), ("/v1/assistant/files", "get"),
-                          ("/v1/assistant/files/{file_id}", "delete"), ("/v1/assistant/courses", "get")}
+                          ("/v1/assistant/files/{file_id}", "delete"), ("/v1/assistant/courses", "get"),
+                          ("/v1/assistant/courses/{course}/lessons", "get")}
     ask = schema["paths"]["/v1/assistant/ask"]["post"]
     assert ask["tags"] == ["assistant-mobile"] and "417" in ask["responses"] and "422" not in ask["responses"]
     assert ask["requestBody"]["content"]["application/json"]["schema"]["additionalProperties"] is False

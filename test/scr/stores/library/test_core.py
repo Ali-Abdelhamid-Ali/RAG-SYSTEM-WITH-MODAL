@@ -1307,3 +1307,24 @@ def test_a_hybrid_cleanup_on_a_dense_only_worker_fails_and_resource_deletion_rec
     assert not (env.root / old_path).exists() and not (env.root / new_path).exists()
     with env.factory.begin() as session:
         assert session.get(RagLibraryResource, resource_id).publication_state == "deleted"
+
+
+def test_a_cold_model_failure_gives_the_attempt_back_and_requeues_at_once(library_session) -> None:
+    """2026-11-04: an attempt spent on a booting GPU is refunded; any other failure still counts."""
+
+    session = library_session
+    actor = LibraryActor("student", frozenset(), frozenset({"course/a"}))
+    repository = LibraryRepository(session)
+    resource = repository.create_resource(actor=actor, draft=ResourceDraft("private", "course/a", None, "Notes", _digest("cold"), "private"))
+    version = repository.stage_source_version(actor=actor, resource_id=resource.id, draft=SourceVersionDraft("private/x/y/c.txt", _digest("cold"), "c.txt", "text/plain"))
+    job = repository.accept_index_job(actor=actor, resource_id=resource.id, version_id=version.id, max_attempts=1)
+    first = repository.claim_next_job(lease_seconds=30)
+    assert first is not None and first.attempts == 1
+    repository.fail_job(job_id=job.id, lease_fence=first.lease_fence, failure_code="embedding_unavailable",
+                        retryable=True, refund_attempt=True)
+    row = session.get(RagLibraryJob, job.id)
+    assert (row.state, row.attempts) == ("pending", 0) and row.available_at <= utc_now()
+    second = repository.claim_next_job(lease_seconds=30)
+    assert second is not None and second.attempts == 1, "a one-attempt job is still claimable"
+    repository.fail_job(job_id=job.id, lease_fence=second.lease_fence, failure_code="embedding_unavailable", retryable=True)
+    assert session.get(RagLibraryJob, job.id).state == "failed", "without the refund the budget is spent"

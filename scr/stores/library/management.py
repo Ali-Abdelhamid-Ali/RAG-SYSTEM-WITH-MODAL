@@ -64,6 +64,29 @@ WHOLE_COURSE_MAX_CHAPTERS = 50
 
 
 @dataclass(frozen=True, slots=True)
+class SelectableLesson:
+    """One LMS lesson of a selectable course (the mobile lesson list, 2026-11-04).
+
+    ``lesson`` is the LMS ``Course Lesson`` name -- the value a selection
+    names; ``lesson_number`` its LMS ``idx``; ``has_material`` whether a
+    search can return anything from it yet.
+    """
+
+    lesson: str
+    title: str
+    lesson_number: int | None
+    has_material: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SelectableChapter:
+    chapter: str
+    title: str
+    chapter_number: int | None
+    lessons: tuple[SelectableLesson, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class SelectableCourse:
     """One line of the course menu a student picks from (M13 T15).
 
@@ -466,6 +489,21 @@ class LibraryManagementService:
 
         def read(repository: LibraryRepository, session: Session) -> tuple[SelectableCourse, ...]:
             return _selectable_courses(session, actor=actor)
+
+        return self._read(read)
+
+    def list_course_lessons(
+        self, *, actor: LibraryActor, course_key: str,
+    ) -> tuple[SelectableChapter, ...] | None:
+        """The LMS chapters and lessons of one course this student may pick, in LMS order.
+
+        ``None`` when ``course_key`` is not one of the actor's selectable
+        courses (``list_selectable_courses``): an unenrolled or empty course
+        lists nothing, the same rule as the course menu.
+        """
+
+        def read(repository: LibraryRepository, session: Session) -> tuple[SelectableChapter, ...] | None:
+            return _course_lessons(session, actor=actor, course_key=course_key)
 
         return self._read(read)
 
@@ -918,6 +956,58 @@ def _selectable_courses(session: Session, *, actor: LibraryActor) -> tuple[Selec
             lms_course=named.source_id if named.source_system == LMS_SOURCE_SYSTEM else None,
         ))
     return tuple(sorted(courses, key=lambda course: (course.title.casefold(), course.ref)))
+
+
+def _position(node: RagLibraryNode) -> tuple:
+    return (node.sort_order is None, node.sort_order or 0, (node.display_title or node.title).casefold(), node.source_id)
+
+
+def _course_lessons(session: Session, *, actor: LibraryActor, course_key: str) -> tuple[SelectableChapter, ...] | None:
+    offered = next((course for course in _selectable_courses(session, actor=actor) if course.ref == course_key), None)
+    if offered is None:
+        return None
+    chapters = list(session.scalars(
+        select(RagLibraryNode).where(
+            RagLibraryNode.source_system == LMS_SOURCE_SYSTEM, RagLibraryNode.kind == "chapter",
+            RagLibraryNode.course_ref.in_(offered.course_refs),
+        )
+    ))
+    if not chapters:
+        return ()
+    lessons = list(session.scalars(
+        select(RagLibraryNode).where(
+            RagLibraryNode.source_system == LMS_SOURCE_SYSTEM, RagLibraryNode.kind == "lesson",
+            RagLibraryNode.parent_id.in_([chapter.id for chapter in chapters]),
+        )
+    ))
+    with_material = set(session.scalars(
+        select(RagLibraryResource.lesson_ref)
+        .join(RagLibraryVersion, RagLibraryVersion.id == RagLibraryResource.active_version_id)
+        .where(
+            RagLibraryResource.course_ref.in_(offered.course_refs),
+            RagLibraryResource.lesson_ref.in_([lesson.local_alias for lesson in lessons] or [""]),
+            *_retrievable_public_resource_filters(),
+        )
+        .distinct()
+    )) if lessons else set()
+    by_chapter: dict[UUID, list[RagLibraryNode]] = {}
+    for lesson in lessons:
+        by_chapter.setdefault(lesson.parent_id, []).append(lesson)
+    return tuple(
+        SelectableChapter(
+            chapter=chapter.source_id,
+            title=chapter.display_title or chapter.title,
+            chapter_number=chapter.sort_order,
+            lessons=tuple(
+                SelectableLesson(
+                    lesson=lesson.source_id, title=lesson.display_title or lesson.title,
+                    lesson_number=lesson.sort_order, has_material=lesson.local_alias in with_material,
+                )
+                for lesson in sorted(by_chapter.get(chapter.id, ()), key=_position)
+            ),
+        )
+        for chapter in sorted(chapters, key=_position)
+    )
 
 
 def _selectable_books(

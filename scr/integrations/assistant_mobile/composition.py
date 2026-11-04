@@ -79,7 +79,7 @@ from scr.integrations.library_api import (
     resolve_saved_course_selection,
     student_file_status,
 )
-from scr.integrations.assistant_mobile.courses import MobileCourse
+from scr.integrations.assistant_mobile.courses import MobileChapter, MobileCourse, MobileLesson
 from scr.integrations.assistant_mobile.files import MobileFile, MobileFiles
 from scr.integrations.assistant_mobile.question_images import MobileImageStager
 from scr.shared.image_input import ImageInputSettings
@@ -346,6 +346,37 @@ class RequestCourseCatalog:
             MobileCourse(course=line.lms_course, title=line.title, chapter_count=line.chapter_count)
             for line in offered
             if line.lms_course
+        )
+
+    async def lessons(self, *, owner_user_id: str, course: str) -> tuple[MobileChapter, ...]:
+        try:
+            resolved = await resolve_library_actor_for_owner(self._request, owner_user_id=owner_user_id)
+        except HTTPException as error:
+            if error.status_code == 403:
+                raise MobileRefusal(404, "Course not found.") from None
+            raise MobileUnavailable("library identity unavailable") from None
+        try:
+            chapters = await run_in_threadpool(
+                LibraryApiService(resolved.runtime).management.list_course_lessons,
+                actor=resolved.actor, course_key=canonical_lms_course_ref(course),
+            )
+        except Exception:  # noqa: BLE001 - a list that cannot be read is unavailable, never empty
+            raise MobileUnavailable("library lesson list unavailable") from None
+        if chapters is None:
+            # Not one of this student's selectable courses: the same answer for
+            # "not enrolled" and "no such course", so nothing about another
+            # course is revealed.
+            raise MobileRefusal(404, "Course not found.")
+        return tuple(
+            MobileChapter(
+                chapter=chapter.chapter, title=chapter.title, chapter_number=chapter.chapter_number,
+                lessons=tuple(
+                    MobileLesson(lesson=lesson.lesson, title=lesson.title, lesson_number=lesson.lesson_number,
+                                 has_material=lesson.has_material)
+                    for lesson in chapter.lessons
+                ),
+            )
+            for chapter in chapters
         )
 
 

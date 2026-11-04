@@ -1000,3 +1000,49 @@ def test_local_cold_start_leaves_index_unclaimed_but_reconciles_deletions(monkey
     assert seen[0]['include_index'] is False
     assert 'reconcile' in repo.calls
     assert not pipeline.calls
+
+
+class _ColdProbe:
+    def __init__(self, *states: str) -> None:
+        self.states = list(states)
+
+    def __call__(self) -> str:
+        return self.states.pop(0) if self.states else "starting"
+
+
+def test_a_cold_model_refunds_the_attempt_and_the_worker_waits_until_it_is_ready(monkeypatch) -> None:
+    """2026-11-04: while the GPU starts the worker claims nothing; then it takes the queue."""
+
+    from scr.stores.library.model_wait import LibraryModelWaitSettings, ModelWaitGate
+
+    context = _index_context()
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "index", 1, 1)
+    worker, repo, pipeline, _, _ = _worker(monkeypatch, job=job, context=context)
+    probe = _ColdProbe("starting", "ready")
+    now = [0.0]
+    worker._model_gate = ModelWaitGate(
+        probe=probe, settings=LibraryModelWaitSettings(max_wait_seconds=300, poll_seconds=10), clock=lambda: now[0],
+    )
+    pipeline.index = lambda **_: (_ for _ in ()).throw(BGEProviderUnavailable("BGE gateway request failed with status 503"))
+
+    assert worker.run_once().outcome == "failed"
+    assert repo.failure_calls == [{"job_id": job.id, "lease_fence": 1, "failure_code": "embedding_unavailable",
+                                   "retryable": True, "refund_attempt": True}]
+    claims = repo.calls.count("claim")
+    assert worker.run_once().outcome == "waiting_for_model" and repo.calls.count("claim") == claims
+    now[0] = 10.0
+    assert worker.run_once().outcome != "waiting_for_model", "a ready model opens the gate"
+
+
+def test_a_model_response_error_is_not_refunded(monkeypatch) -> None:
+    from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import BGEProviderResponseError
+    from scr.stores.library.model_wait import ModelWaitGate
+
+    context = _index_context()
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "index", 1, 1)
+    worker, repo, pipeline, _, _ = _worker(monkeypatch, job=job, context=context)
+    worker._model_gate = ModelWaitGate(probe=_ColdProbe())
+    pipeline.index = lambda **_: (_ for _ in ()).throw(BGEProviderResponseError("bad shape"))
+
+    assert worker.run_once().outcome == "failed"
+    assert repo.failure_calls[-1].get("refund_attempt") is None and not worker._model_gate.waiting

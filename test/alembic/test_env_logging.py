@@ -78,6 +78,8 @@ PROJECT_LOGGERS = (
     "rag.assistant.mobile",
     # review-fix-a (2026-11-01): the REST LMS change poller and its worker wiring.
     "rag.raven.lms_changes",
+    # 2026-11-04: the library worker waiting for a cold GPU.
+    "raven.library.model_wait",
     "rag.library.lms_sync",
     "modal_gateway",
     "uvicorn.access",

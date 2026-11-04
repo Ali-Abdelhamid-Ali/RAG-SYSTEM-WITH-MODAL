@@ -410,3 +410,27 @@ def test_a_plain_readyz_through_the_same_gateway_contacts_no_upstream() -> None:
         assert (await client.get("http://gateway.internal:8000/healthz")).status_code == 200
 
     assert asyncio.run(_through_the_gateway(poll)) == []
+
+
+def test_the_sync_probe_needs_a_verified_ready_and_never_raises() -> None:
+    import httpx
+
+    from scr.integrations.model_gateway_readiness import SyncModelGatewayReadiness
+
+    def client(status, payload=None, error=None):
+        def handler(request):
+            assert request.url.path == "/readyz" and request.url.query == b"probe=upstream"
+            if error is not None:
+                raise error
+            return httpx.Response(status, json=payload)
+        return httpx.Client(transport=httpx.MockTransport(handler))
+
+    verified = {"verified": True, "pools": {"query": {"upstream": "ready"}}}
+    unverified = {"verified": False, "pools": {"query": {"upstream": "ready"}}}
+    booting = {"pools": {"query": {"upstream": "not_ready", "circuit": "closed"}}}
+    url = "https://gateway:8443"
+    assert SyncModelGatewayReadiness(gateway_url=url, http_client=client(200, verified))() == "ready"
+    assert SyncModelGatewayReadiness(gateway_url=url, http_client=client(200, unverified))() == "starting"
+    assert SyncModelGatewayReadiness(gateway_url=url, http_client=client(503, booting))() == "starting"
+    failing = client(0, error=httpx.ConnectError("down"))
+    assert SyncModelGatewayReadiness(gateway_url=url, http_client=failing)() == "unknown"

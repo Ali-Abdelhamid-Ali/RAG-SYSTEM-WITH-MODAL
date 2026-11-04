@@ -703,3 +703,27 @@ def test_the_course_menu_without_a_catalog_is_unavailable() -> None:
 
     with pytest.raises(MobileUnavailable):
         anyio.run(replace(_service()[0], course_catalog_factory=None).courses, "student@example.invalid", object())
+
+
+def test_the_lesson_list_is_the_catalogs_chapters_in_the_envelope() -> None:
+    import anyio
+    import pytest
+
+    from scr.integrations.assistant_mobile.courses import MobileChapter, MobileLesson
+    from scr.integrations.assistant_mobile.service import MobileRefusal
+
+    class Catalog:
+        async def lessons(self, *, owner_user_id: str, course: str):
+            assert (owner_user_id, course) == ("student@example.invalid", "OPH-101")
+            return (MobileChapter(chapter="ch-1", title="Cornea", chapter_number=1, lessons=(
+                MobileLesson(lesson="l-1", title="Anatomy", lesson_number=1, has_material=True),)),)
+
+    service = replace(_service()[0], course_catalog_factory=lambda request: Catalog())
+    body = anyio.run(service.lessons, "student@example.invalid", "OPH-101", object())
+    assert body["message"]["data"] == {"course": "OPH-101", "chapters": [{
+        "chapter": "ch-1", "title": "Cornea", "chapter_number": 1,
+        "lessons": [{"lesson": "l-1", "title": "Anatomy", "lesson_number": 1, "has_material": True}],
+    }]}
+    with pytest.raises(MobileRefusal) as refused:
+        anyio.run(service.lessons, "student@example.invalid", "bad\nname", object())
+    assert refused.value.status_code == 417

@@ -68,6 +68,7 @@ from scr.integrations.frappe_rest.lms_changes import LmsChangePollRunner
 from scr.integrations.frappe_rest.settings import RavenIntegrationSettings
 from scr.integrations.lms_contract import validate_lms_sync_principal
 from scr.integrations.lms_reader import LmsReaderUnavailable
+from scr.integrations.model_gateway_readiness import SyncModelGatewayReadiness
 from scr.stores.library import worker as library_worker
 from scr.stores.library.lms_sync import LmsSyncJobRequester, LmsSyncService, LmsSyncSettings
 from scr.stores.library.storage import LibraryOriginalStore
@@ -170,7 +171,16 @@ def main(argv: list[str] | None = None) -> None:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments:
         raise SystemExit("usage: python -m scr.integrations.lms_sync_app")
-    library_worker.run_library_worker_from_environment(lms_sync_factory=build_worker_lms_sync)
+    library_worker.run_library_worker_from_environment(
+        lms_sync_factory=build_worker_lms_sync, model_probe=_model_probe_from_environment(),
+    )
+
+
+def _model_probe_from_environment() -> SyncModelGatewayReadiness | None:
+    """The gateway readiness probe the worker waits on while the GPU starts (2026-11-04)."""
+
+    url = (os.environ.get("MODEL_GATEWAY_URL") or "").strip()
+    return SyncModelGatewayReadiness(gateway_url=url) if url else None
 
 
 if __name__ == "__main__":  # pragma: no cover - supervisor entrypoint

@@ -1153,9 +1153,20 @@ class LibraryRepository:
         self._require_claimed_index_profile(version, index_profile)
         return self.mark_index_verified(version_id=job.version_id, indexed_text_digest=indexed_text_digest)
 
-    def fail_job(self, *, job_id: UUID, lease_fence: int, failure_code: str, retryable: bool) -> RagLibraryJob:
+    def fail_job(
+        self, *, job_id: UUID, lease_fence: int, failure_code: str, retryable: bool, refund_attempt: bool = False,
+    ) -> RagLibraryJob:
+        """End one attempt.  ``refund_attempt`` (2026-11-04): the model was only
+        cold, so the attempt is given back and the job waits at the queue's head."""
+
         job = self._job_fenced(job_id, lease_fence)
         self._require_text(failure_code, "failure code", 64)
+        if refund_attempt and retryable and job.kind != LMS_SYNC_JOB_KIND:
+            job.attempts = max(0, job.attempts - 1)
+            job.state, job.available_at, job.lease_expires_at = "pending", utc_now(), None
+            job.failure_code = failure_code
+            self._session.flush()
+            return job
         if job.kind == LMS_SYNC_JOB_KIND:
             retry = retryable and job.attempts < job.max_attempts
             delay = min(_RETRY_MAX_SECONDS, _RETRY_BASE_SECONDS * (2 ** max(0, job.attempts - 1)))

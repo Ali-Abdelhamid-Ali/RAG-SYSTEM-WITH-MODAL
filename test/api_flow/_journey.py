@@ -1515,6 +1515,26 @@ def mobile_courses(ctx: JourneyContext) -> None:
     assert line["title"] and line["chapter_count"] >= 1, line
 
 
+@step("GET", "/v1/assistant/courses/{course}/lessons")
+def mobile_course_lessons(ctx: JourneyContext) -> None:
+    token, course = ctx.ids["mobile_token"], ctx.ids["mobile_course"]
+    path = f"/v1/assistant/courses/{course}/lessons"
+    frappe_refused(ctx, mobile_call(ctx, "GET", path), 401, "AuthenticationError")
+    data = mobile_data(mobile_call(ctx, "GET", path, token=token))
+    exact_keys(data, {"course", "chapters"})
+    assert data["course"] == course and data["chapters"], data
+    chapter = data["chapters"][0]
+    exact_keys(chapter, {"chapter", "title", "chapter_number", "lessons"})
+    lessons = [lesson for chapter in data["chapters"] for lesson in chapter["lessons"]]
+    for lesson in lessons:
+        exact_keys(lesson, {"lesson", "title", "lesson_number", "has_material"})
+    # The names are what ask's ``lessons`` takes: one with material is a valid selection.
+    ctx.ids["mobile_lesson_names"] = [lesson["lesson"] for lesson in lessons if lesson["has_material"]]
+    assert ctx.ids["mobile_lesson_names"], lessons
+    frappe_refused(ctx, mobile_call(ctx, "GET", "/v1/assistant/courses/NO-SUCH-COURSE/lessons", token=token),
+                   404, "DoesNotExistError")
+
+
 @step("POST", "/v1/assistant/files")
 def mobile_upload_files(ctx: JourneyContext) -> None:
     token, course = ctx.ids["mobile_token"], ctx.ids["mobile_course"]

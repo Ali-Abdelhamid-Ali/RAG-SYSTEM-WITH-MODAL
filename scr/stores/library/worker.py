@@ -88,6 +88,7 @@ from .hybrid_qdrant import (
     LibraryHybridQdrantStore,
 )
 from .lms_sync import LmsSyncError, LmsSyncReport, LmsSyncService
+from .model_wait import LibraryModelWaitSettings, ModelReadinessProbe, ModelWaitGate
 from .pipeline import LibraryIndexPipeline, manifest_skipped_pages
 from .qdrant import LibraryQdrantError, LibraryQdrantStore, STUDENT_COLLECTION, UNIVERSITY_COLLECTION
 from .storage import LibraryOriginalStore
@@ -96,7 +97,7 @@ from .storage import LibraryOriginalStore
 @dataclass(frozen=True, slots=True)
 class LibraryWorkerResult:
     job_id: str | None
-    outcome: Literal["idle", "completed", "failed", "stale"]
+    outcome: Literal["idle", "completed", "failed", "stale", "waiting_for_model"]
     kind: str | None = None
 
 
@@ -486,6 +487,7 @@ class LibraryWorker:
         trace_sink=None,
         lms_sync: LmsSyncService | None = None,
         lms_sync_interval_seconds: int | None = None,
+        model_gate: ModelWaitGate | None = None,
     ) -> None:
         if not 1 <= lease_seconds <= 3_600:
             raise ValueError("RAVEN_LIBRARY_JOB_LEASE_SECONDS must be 1..3600")
@@ -511,6 +513,8 @@ class LibraryWorker:
         # Check cadence is independent of whether the worker claims business work;
         # the repository is asked at most once per ``_LMS_SYNC_CHECK_SECONDS``.
         self._next_lms_sync_check: float | None = None
+        # 2026-11-04: while the GPU starts, claim nothing (``model_wait``).
+        self._model_gate = model_gate if model_gate is not None else ModelWaitGate(probe=None)
 
     def _begin_ingestion_trace(self, job: ClaimedLibraryJob, context: object) -> None:
         self._active_trace = None
@@ -556,6 +560,12 @@ class LibraryWorker:
         ))
 
     def run_once(self) -> LibraryWorkerResult:
+        try:
+            if not self._model_gate.may_claim():
+                return LibraryWorkerResult(job_id=None, outcome="waiting_for_model")
+        except Exception as error:  # noqa: BLE001 - a failed probe never stops the worker
+            SafeStageTimer.begin("model_readiness").fail(error)
+            return LibraryWorkerResult(job_id=None, outcome="waiting_for_model")
         try:
             self._ensure_periodic_lms_sync_due()
             claimed = self._claim()
@@ -631,8 +641,19 @@ class LibraryWorker:
                 # Every refusal was a gateway-owned ``not-dispatched`` one, so
                 # nothing reached the GPU for the batch that gave up.  Requeue
                 # under core's backoff rather than fail ingestion.
-                return self._failure_result(job, failure_code="gateway_backpressure", retryable=True)
-            except (BGEProviderUnavailable, BGEProviderResponseError, HybridEmbeddingUnavailable, HybridEmbeddingResponseError):
+                return self._failure_result(
+                    job, failure_code="gateway_backpressure", retryable=True,
+                    refund_attempt=self._model_gate.cold_start_seen(),
+                )
+            except (BGEProviderUnavailable, HybridEmbeddingUnavailable):
+                # The model was cold or unreachable (502/503/504, a refused or
+                # timed-out connection): the document is fine.  Give the
+                # attempt back and wait for the GPU (owner, 2026-11-04).
+                return self._failure_result(
+                    job, failure_code="embedding_unavailable", retryable=True,
+                    refund_attempt=self._model_gate.cold_start_seen(),
+                )
+            except (BGEProviderResponseError, HybridEmbeddingResponseError):
                 return self._failure_result(job, failure_code="embedding_unavailable", retryable=True)
             except Exception:
                 # A programming or third-party client exception must not kill the
@@ -640,6 +661,8 @@ class LibraryWorker:
                 return self._failure_result(job, failure_code="worker_failure", retryable=False)
         self._finish_ingestion_trace(outcome="completed")
         self._finish_lms_sync_trace(job, outcome="completed")
+        if job.kind in {"index", "reindex"}:
+            self._model_gate.model_proven_ready()
         return LibraryWorkerResult(job_id=str(job.id), outcome="completed", kind=job.kind)
 
     def _run_lms_sync(self, job: ClaimedLibraryJob) -> None:
@@ -833,17 +856,21 @@ class LibraryWorker:
             )
         )
 
-    def _failure_result(self, job: ClaimedLibraryJob, *, failure_code: str, retryable: bool) -> LibraryWorkerResult:
+    def _failure_result(
+        self, job: ClaimedLibraryJob, *, failure_code: str, retryable: bool, refund_attempt: bool = False,
+    ) -> LibraryWorkerResult:
         self._finish_ingestion_trace(outcome="failed", failure_code=failure_code)
         self._finish_lms_sync_trace(job, outcome="failed", failure_code=failure_code)
-        transition = self._fail(job, failure_code=failure_code, retryable=retryable)
+        transition = self._fail(job, failure_code=failure_code, retryable=retryable, refund_attempt=refund_attempt)
         # A durable-store outage must not stop the supervisor. The current
         # fenced processing lease will expire and be reclaimed by core later;
         # classify only an explicit fence conflict as stale.
         outcome: Literal["failed", "stale"] = "stale" if transition is False else "failed"
         return LibraryWorkerResult(job_id=str(job.id), outcome=outcome, kind=job.kind)
 
-    def _fail(self, job: ClaimedLibraryJob, *, failure_code: str, retryable: bool) -> bool | None:
+    def _fail(
+        self, job: ClaimedLibraryJob, *, failure_code: str, retryable: bool, refund_attempt: bool = False,
+    ) -> bool | None:
         try:
             self._transaction(
                 lambda repository: repository.fail_job(
@@ -851,6 +878,8 @@ class LibraryWorker:
                     lease_fence=job.lease_fence,
                     failure_code=failure_code,
                     retryable=retryable,
+                    # Named only when given back, so the plain call keeps its shape.
+                    **({"refund_attempt": True} if refund_attempt else {}),
                 )
             )
         except LibraryConflict:
@@ -883,6 +912,7 @@ def _configure_worker_observability() -> None:
 
 def run_library_worker_from_environment(
     *, lms_sync_factory: Callable[..., tuple[LmsSyncService, int] | None] | None = None,
+    model_probe: ModelReadinessProbe | None = None,
 ) -> None:
     """Run the isolated worker forever; no HTTP route starts this process.
 
@@ -954,6 +984,7 @@ def run_library_worker_from_environment(
             trace_sink=trace_sink,
             lms_sync=None if lms_sync is None else lms_sync[0],
             lms_sync_interval_seconds=None if lms_sync is None else lms_sync[1],
+            model_gate=ModelWaitGate(probe=model_probe, settings=LibraryModelWaitSettings.from_environment()),
         )
         qdrant.provision()
         if hybrid_qdrant is not None:
@@ -965,7 +996,7 @@ def run_library_worker_from_environment(
                 # small bounded jitter prevents a set of restarted workers from
                 # repeatedly colliding on the same unavailable dependency.
                 delay = runtime.poll_seconds
-                if result.outcome != "idle":
+                if result.outcome not in {"idle", "waiting_for_model"}:
                     delay = min(5.0, delay * 2)
                 sleep(delay + uniform(0, min(0.25, delay * 0.1)))
     finally:

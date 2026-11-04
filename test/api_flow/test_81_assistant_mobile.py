@@ -67,6 +67,8 @@ def test_token_ask_poll_answered_with_citations_and_raven_untouched(db, start_ap
     j.mobile_turn(ctx)
     j.mobile_turns(ctx)
     j.mobile_courses(ctx)
+    j.mobile_course_lessons(ctx)
+    assert LMS_LESSON in ctx.ids["mobile_lesson_names"], "the listed name is the LMS lesson ask selects by"
 
     answered = ctx.ids["mobile_answered"]
     assert answered["status"] == "answered" and answered["course"] == LMS_COURSE and answered["lesson"] is None
