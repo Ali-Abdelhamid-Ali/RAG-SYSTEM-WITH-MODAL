@@ -37,6 +37,7 @@ from scr.shared.lms_access import native_lms_name
 __all__ = [
     "AssistantAskRequest",
     "CITATION_TYPE",
+    "STUDENT_FILE_CITATION_TYPE",
     "ERROR_TYPES",
     "MAX_QUESTION_CHARS",
     "MobileCitation",
@@ -58,6 +59,8 @@ __all__ = [
 
 MAX_QUESTION_CHARS = 4_000
 CITATION_TYPE = "published_course_lesson"
+#: A citation of the student's own uploaded file (2026-11-04, the developer's question).
+STUDENT_FILE_CITATION_TYPE = "student_file"
 
 MobileMode = Literal["answer", "sources"]
 #: What a question searches (2026-11-04): ``course`` the whole course (its books
@@ -275,10 +278,13 @@ class MobileCitation:
     number: int | None = None
     #: Where in the book: ``ص 44`` / ``ص 44–45`` / ``شريحة 3``; ``None`` for an unpaginated text.
     page: str | None = None
+    #: The student's own file (``GET /v1/assistant/files``); ``None`` for a course source.
+    file_id: str | None = None
 
     def payload(self) -> dict[str, Any]:
         return {
-            "type": CITATION_TYPE,
+            "type": STUDENT_FILE_CITATION_TYPE if self.file_id else CITATION_TYPE,
+            "file_id": self.file_id,
             "number": self.number,
             "course": self.course,
             "lesson": self.lesson,

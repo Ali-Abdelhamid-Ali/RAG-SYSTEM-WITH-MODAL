@@ -267,6 +267,20 @@ async def assistant_status(request: Request) -> JSONResponse:
     return JSONResponse(status_code=200, content=service.status())
 
 
+@router.get(
+    "/v1/assistant/courses",
+    operation_id="assistant_mobile_courses",
+    summary="The courses I may pick: course (the LMS Course name), title, chapter_count",
+    responses={200: _ENVELOPE, **{status: _ERRORS[status] for status in (401, 429, 503)}},
+)
+async def assistant_courses(request: Request) -> JSONResponse:
+    gate = await _authenticated(request)
+    if isinstance(gate, JSONResponse):
+        return gate
+    service, owner = gate
+    return await _run(service.courses(owner, request))
+
+
 # -- student files (files.py) ------------------------------------------------------
 
 

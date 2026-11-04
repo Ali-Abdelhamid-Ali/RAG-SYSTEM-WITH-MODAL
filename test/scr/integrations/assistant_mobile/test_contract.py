@@ -94,7 +94,7 @@ def test_golden_success_envelope_for_every_status(status) -> None:
         "status": status,
         "answer": "The cornea is avascular. [S1]" if answered else None,
         "citations": [{
-            "type": "published_course_lesson", "number": None, "course": "eye-anatomy", "lesson": "cornea",
+            "type": "published_course_lesson", "file_id": None, "number": None, "course": "eye-anatomy", "lesson": "cornea",
             "title": "Cornea notes", "page": None, "chapter_number": None, "lesson_number": None, "excerpt": None,
         }] if answered else [],
         "course": "eye-anatomy",
@@ -165,3 +165,13 @@ def test_the_question_limit_is_inclusive() -> None:
 
 def test_a_citation_payload_always_names_the_contract_type() -> None:
     assert MobileCitation(course=None, lesson=None, title="Book").payload()["type"] == CITATION_TYPE
+
+
+def test_a_students_own_file_is_cited_as_a_student_file_with_its_id() -> None:
+    from scr.integrations.assistant_mobile.contract import MobileCitation
+
+    own = MobileCitation(course="eye-anatomy", lesson=None, title="My notes", number=2, page="ص 3", file_id="f-1")
+    assert own.payload()["type"] == "student_file" and own.payload()["file_id"] == "f-1"
+    book = MobileCitation(course="eye-anatomy", lesson="cornea", title="Book", chapter_number=2, lesson_number=3)
+    assert book.payload()["type"] == "published_course_lesson" and book.payload()["file_id"] is None
+    assert (book.payload()["chapter_number"], book.payload()["lesson_number"]) == (2, 3)

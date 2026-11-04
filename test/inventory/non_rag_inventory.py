@@ -2888,6 +2888,7 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/integrations/assistant_mobile/store.py": "answering",
     "scr/integrations/assistant_mobile/service.py": "answering",
     "scr/integrations/assistant_mobile/files.py": "answering",
+    "scr/integrations/assistant_mobile/courses.py": "answering",
     "scr/integrations/assistant_mobile/routes.py": "answering",
     "scr/integrations/assistant_mobile/delivery.py": "answering",
     "scr/integrations/raven_job_contract.py": "answering",

@@ -85,3 +85,26 @@ def test_a_cited_private_file_shows_to_its_owner_only(sessions) -> None:
     assert [(row.rank, row.title, row.course, row.lesson) for row in rows] == [
         (1, "WHO World report on vision", COURSE, None),
     ]
+
+
+def test_a_private_row_carries_its_file_id_and_no_lesson() -> None:
+    from types import SimpleNamespace
+
+    from scr.integrations.assistant_mobile.citations import _citation_row
+
+    file_id = uuid4()
+    row = SimpleNamespace(selected_rank=1, id=file_id, scope="private", title="Mine", course_ref="c1", lesson_ref=None)
+    cited = _citation_row(row, courses={"c1": "eye-anatomy"}, lessons={}, chapters={})
+    assert (cited.file_id, cited.course, cited.lesson, cited.chapter_number) == (str(file_id), "eye-anatomy", None, None)
+
+
+def test_an_lms_lesson_row_carries_its_name_and_positions() -> None:
+    from types import SimpleNamespace
+
+    from scr.integrations.assistant_mobile.citations import _citation_row
+
+    chapter = uuid4()
+    lesson = SimpleNamespace(local_alias="l1", source_id="cornea", sort_order=3, parent_id=chapter)
+    row = SimpleNamespace(selected_rank=1, id=uuid4(), scope="public", title="Book", course_ref="c1", lesson_ref="l1")
+    cited = _citation_row(row, courses={"c1": "eye-anatomy"}, lessons={"l1": lesson}, chapters={chapter: 2})
+    assert (cited.file_id, cited.lesson, cited.chapter_number, cited.lesson_number) == (None, "cornea", 2, 3)

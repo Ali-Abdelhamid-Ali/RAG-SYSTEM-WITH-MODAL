@@ -743,7 +743,8 @@ def test_the_library_worker_runs_the_lms_capable_mode_and_its_healthcheck_follow
 
 _LMS_SYNC_WIRING = {
     "RAVEN_LMS_SYNC_ENABLED": "${RAG_LMS_SYNC_ENABLED:-true}",
-    "RAVEN_LMS_SYNC_INTERVAL_SECONDS": "${RAG_LMS_SYNC_INTERVAL_SECONDS:-3600}",
+    "RAVEN_LMS_SYNC_INTERVAL_SECONDS": "${RAG_LMS_SYNC_INTERVAL_SECONDS:-86400}",
+    "RAVEN_LMS_CHANGE_POLL_ENABLED": "${RAG_LMS_CHANGE_POLL_ENABLED:-false}",
 }
 
 
@@ -762,7 +763,7 @@ def test_the_lms_sync_is_on_unless_the_operator_turns_it_off() -> None:
 
     values = {name: value for name, value in _example_values().items() if not name.startswith("RAG_LMS_SYNC_")}
     rendered = {name: _render(_environment("library-worker")[name], values) for name in _LMS_SYNC_WIRING}
-    assert LmsSyncSettings.from_environment(rendered) == LmsSyncSettings(enabled=True, interval_seconds=3600)
+    assert LmsSyncSettings.from_environment(rendered) == LmsSyncSettings(enabled=True, interval_seconds=86400)
     assert "RAVEN_LMS_SYNC_PRINCIPAL" not in rendered
     off = {**rendered, "RAVEN_LMS_SYNC_ENABLED": _render(_LMS_SYNC_WIRING["RAVEN_LMS_SYNC_ENABLED"], {"RAG_LMS_SYNC_ENABLED": "false"})}
     assert LmsSyncSettings.from_environment(off).enabled is False
@@ -790,7 +791,7 @@ def test_the_default_on_sync_without_a_principal_refuses_to_start_the_worker() -
         environ={**rendered, "RAVEN_LMS_SYNC_PRINCIPAL": _SYNTHETIC_PRINCIPAL},
         reader_factory=lambda: SimpleNamespace(),
     )
-    assert started is not None and started[1] == 3600
+    assert started is not None and started[1] == 86400
 
 
 # --- M13 (2026-10-13): manual uploads are a closed fallback in production ---

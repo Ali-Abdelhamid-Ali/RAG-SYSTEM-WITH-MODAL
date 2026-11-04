@@ -127,7 +127,7 @@ def test_the_runner_backs_off_after_a_failure_and_recovers() -> None:
 
 
 def test_the_settings_are_checked() -> None:
-    assert LmsChangePollSettings.from_environment({}).enabled is True
+    assert LmsChangePollSettings.from_environment({}).enabled is False
     assert LmsChangePollSettings.from_environment({"RAVEN_LMS_CHANGE_POLL_ENABLED": "false"}).enabled is False
     with pytest.raises(FrappeRestSettingsError):
         LmsChangePollSettings.from_environment({"RAVEN_LMS_CHANGE_POLL_ENABLED": "yes"})

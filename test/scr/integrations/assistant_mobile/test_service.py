@@ -199,7 +199,7 @@ def test_an_answered_question_returns_the_stored_answer_and_cited_sources() -> N
     data = _data(_ask(service, _body(request_id)))
     assert data["status"] == "answered"
     assert data["answer"] == "The cornea is avascular. [S1]", "the server's sources block is left to citations[]"
-    assert data["citations"] == [{"type": "published_course_lesson", "number": None, "course": COURSE,
+    assert data["citations"] == [{"type": "published_course_lesson", "file_id": None, "number": None, "course": COURSE,
                                   "lesson": "cornea", "title": "Cornea notes", "page": None,
                                   "chapter_number": None, "lesson_number": None, "excerpt": None}]
     channel = mobile_channel_id(SITE, USER, COURSE)
@@ -678,3 +678,28 @@ def test_a_request_without_the_new_fields_keeps_its_old_digest() -> None:
 
     request = AssistantAskRequest.model_validate_json(_body(lesson="cornea"))
     assert _turn_digest(request) == canonical_question_digest(request.question)
+
+
+def test_the_course_menu_is_the_catalogs_lines_in_the_envelope() -> None:
+    import anyio
+
+    from scr.integrations.assistant_mobile.courses import MobileCourse
+
+    class Catalog:
+        async def courses(self, *, owner_user_id: str):
+            assert owner_user_id == "student@example.invalid"
+            return (MobileCourse(course="OPH-101", title="طب العيون 1", chapter_count=4),)
+
+    service = replace(_service()[0], course_catalog_factory=lambda request: Catalog())
+    body = anyio.run(service.courses, "student@example.invalid", object())
+    assert body["message"]["data"] == {"courses": [{"course": "OPH-101", "title": "طب العيون 1", "chapter_count": 4}]}
+
+
+def test_the_course_menu_without_a_catalog_is_unavailable() -> None:
+    import anyio
+    import pytest
+
+    from scr.integrations.assistant_mobile.service import MobileUnavailable
+
+    with pytest.raises(MobileUnavailable):
+        anyio.run(replace(_service()[0], course_catalog_factory=None).courses, "student@example.invalid", object())

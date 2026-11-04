@@ -244,8 +244,8 @@ def test_targets_merge_and_round_trip_and_widen_past_the_cap() -> None:
 
 
 @pytest.mark.parametrize("environ, expected", [
-    ({}, LmsSyncSettings(enabled=False, interval_seconds=3600)),
-    ({"RAVEN_LMS_SYNC_ENABLED": "true"}, LmsSyncSettings(enabled=True, interval_seconds=3600)),
+    ({}, LmsSyncSettings(enabled=False, interval_seconds=86400)),
+    ({"RAVEN_LMS_SYNC_ENABLED": "true"}, LmsSyncSettings(enabled=True, interval_seconds=86400)),
     ({"RAVEN_LMS_SYNC_ENABLED": "false", "RAVEN_LMS_SYNC_INTERVAL_SECONDS": "900"}, LmsSyncSettings(False, 900)),
 ])
 def test_settings_parse_strictly(environ, expected) -> None:

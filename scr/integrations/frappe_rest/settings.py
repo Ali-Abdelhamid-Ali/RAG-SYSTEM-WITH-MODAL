@@ -390,7 +390,7 @@ class LmsChangePollSettings:
     covers them.
     """
 
-    enabled: bool = True
+    enabled: bool = False
     interval_seconds: float = 60.0
     lease_seconds: float = 180.0
     settle_seconds: float = 5.0
@@ -416,7 +416,7 @@ class LmsChangePollSettings:
     @classmethod
     def from_environment(cls, environ: Mapping[str, str] | None = None) -> "LmsChangePollSettings":
         env = os.environ if environ is None else environ
-        raw_enabled = (env.get("RAVEN_LMS_CHANGE_POLL_ENABLED") or "true").strip().lower()
+        raw_enabled = (env.get("RAVEN_LMS_CHANGE_POLL_ENABLED") or "false").strip().lower()
         if raw_enabled not in {"true", "false"}:
             raise FrappeRestSettingsError("RAVEN_LMS_CHANGE_POLL_ENABLED must be true or false")
         numbers = {name: _parse_number(env.get(bound.env), bound) for name, bound in _LMS_CHANGE_NUMBERS.items()}

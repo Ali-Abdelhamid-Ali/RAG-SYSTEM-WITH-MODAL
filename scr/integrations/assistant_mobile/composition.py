@@ -68,6 +68,7 @@ from scr.integrations.frappe_rest.composition import raven_integration_for
 from scr.integrations.frappe_rest.errors import FrappeRestError
 from scr.integrations.library_access import LibraryIdentityDenied
 from scr.integrations.library_api import (
+    LibraryApiService,
     StudentFileCursorInvalid,
     StudentFiles,
     decode_file_cursor,
@@ -78,6 +79,7 @@ from scr.integrations.library_api import (
     resolve_saved_course_selection,
     student_file_status,
 )
+from scr.integrations.assistant_mobile.courses import MobileCourse
 from scr.integrations.assistant_mobile.files import MobileFile, MobileFiles
 from scr.integrations.assistant_mobile.question_images import MobileImageStager
 from scr.shared.image_input import ImageInputSettings
@@ -316,6 +318,37 @@ def _mobile_error(error: HTTPException) -> Exception:
     return MobileUnavailable("library unavailable")
 
 
+class RequestCourseCatalog:
+    """``CourseCatalog`` over the library's own course menu (``list_selectable_courses``).
+
+    The same menu a Raven student picks from: enrolled courses with ready
+    material.  A line the LMS does not hold has no LMS name, so the app (which
+    names courses by it) is not offered it.
+    """
+
+    def __init__(self, request: Request) -> None:
+        self._request = request
+
+    async def courses(self, *, owner_user_id: str) -> tuple[MobileCourse, ...]:
+        try:
+            resolved = await resolve_library_actor_for_owner(self._request, owner_user_id=owner_user_id)
+        except HTTPException as error:
+            if error.status_code == 403:
+                return ()  # not a student, or enrolled nowhere: an empty menu
+            raise MobileUnavailable("library identity unavailable") from None
+        try:
+            offered = await run_in_threadpool(
+                LibraryApiService(resolved.runtime).management.list_selectable_courses, actor=resolved.actor
+            )
+        except Exception:  # noqa: BLE001 - a menu that cannot be read is unavailable, never empty
+            raise MobileUnavailable("library course menu unavailable") from None
+        return tuple(
+            MobileCourse(course=line.lms_course, title=line.title, chapter_count=line.chapter_count)
+            for line in offered
+            if line.lms_course
+        )
+
+
 class LifecycleJobAcceptor:
     """``JobAcceptor``: the native acceptance use case and its queue limits."""
 
@@ -409,6 +442,7 @@ def build_assistant_mobile_service(
         site=chat_settings.site,
         present_text=integration.bidi_settings.present,
         image_stager=_image_stager(integration, chat_settings, settings),
+        course_catalog_factory=RequestCourseCatalog,
     )
 
 

@@ -53,6 +53,7 @@ import anyio
 from pydantic import ValidationError
 
 from scr.integrations.assistant_commands import parse_assistant_command
+from scr.integrations.assistant_mobile.courses import CourseCatalog
 from scr.integrations.assistant_mobile.contract import (
     AssistantAskRequest,
     MobileCitation,
@@ -188,6 +189,8 @@ class AssistantMobileService:
     present_text: Callable[[str], str] = lambda text: text
     #: Where a question's image waits for the dispatcher (``None``: images are refused with 503).
     image_stager: QuestionImageStager | None = None
+    #: One ``CourseCatalog`` per HTTP request (``None``: the course menu answers 503).
+    course_catalog_factory: Callable[[Any], CourseCatalog] | None = None
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     monotonic: Callable[[], float] = time.monotonic
 
@@ -368,6 +371,18 @@ class AssistantMobileService:
             {"assistant_grounded": self.settings.grounded_enabled}, now=self.clock(), zone=self.settings.zone
         )
 
+    # -- GET /v1/assistant/courses ---------------------------------------
+
+    async def courses(self, owner_user_id: str, request: Any) -> dict[str, Any]:
+        """The courses the student may pick, with the LMS name and the shown title (2026-11-04)."""
+
+        if self.course_catalog_factory is None:
+            raise MobileUnavailable("the course menu is not composed")
+        offered = await self.course_catalog_factory(request).courses(owner_user_id=owner_user_id)
+        return envelope(
+            {"courses": [course.payload() for course in offered]}, now=self.clock(), zone=self.settings.zone
+        )
+
     # -- GET /v1/assistant/turns -----------------------------------------
 
     async def turns(
@@ -439,6 +454,7 @@ class AssistantMobileService:
                 MobileCitation(
                     course=row.course or course, lesson=row.lesson,
                     title=self.present_text(row.title) if isinstance(row.title, str) else row.title,
+                    **_source_fields(row),
                 )
                 for row in rows
             )
@@ -450,6 +466,7 @@ class AssistantMobileService:
                 course=(row.course if row is not None else None) or course,
                 lesson=row.lesson if row is not None else None,
                 title=self.present_text(title), number=number, page=page.strip() or None,
+                **(_source_fields(row) if row is not None else {}),
             ))
         return tuple(citations)
 
@@ -480,6 +497,16 @@ class AssistantMobileService:
 
 #: How a block line separates the book from its page (``numbered_source_line``).
 _SOURCE_LINE_DASH = " — "
+
+
+def _source_fields(row: Any) -> dict[str, Any]:
+    """What opens a cited source: a student file's id, or an LMS lesson's positions."""
+
+    return {
+        "file_id": getattr(row, "file_id", None),
+        "chapter_number": getattr(row, "chapter_number", None),
+        "lesson_number": getattr(row, "lesson_number", None),
+    }
 
 
 def _same_title(resource_title: Any, line_title: str) -> bool:

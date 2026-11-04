@@ -1504,6 +1504,17 @@ def mobile_status(ctx: JourneyContext) -> None:
 
 
 
+@step("GET", "/v1/assistant/courses")
+def mobile_courses(ctx: JourneyContext) -> None:
+    frappe_refused(ctx, mobile_call(ctx, "GET", "/v1/assistant/courses"), 401, "AuthenticationError")
+    data = mobile_data(mobile_call(ctx, "GET", "/v1/assistant/courses", token=ctx.ids["mobile_token"]))
+    exact_keys(data, {"courses"})
+    # ``course`` is exactly the LMS Course name ``ask`` takes; the title is the menu's.
+    line = next(item for item in data["courses"] if item["course"] == ctx.ids["mobile_course"])
+    exact_keys(line, {"course", "title", "chapter_count"})
+    assert line["title"] and line["chapter_count"] >= 1, line
+
+
 @step("POST", "/v1/assistant/files")
 def mobile_upload_files(ctx: JourneyContext) -> None:
     token, course = ctx.ids["mobile_token"], ctx.ids["mobile_course"]

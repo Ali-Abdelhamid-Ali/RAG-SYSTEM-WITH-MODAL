@@ -8,7 +8,7 @@ concerns: source staging/indexing belongs to the API adapter and worker.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import UUID, uuid4
 
 from scr.shared.lms_access import native_lms_name
@@ -78,6 +78,9 @@ class SelectableCourse:
     title: str
     course_refs: tuple[str, ...]
     chapter_count: int
+    #: The LMS Course ``name`` the line stands for (the mobile ``course``);
+    #: ``None`` for a course the LMS does not hold.  Not part of equality.
+    lms_course: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -912,6 +915,7 @@ def _selectable_courses(session: Session, *, actor: LibraryActor) -> tuple[Selec
             title=(named.display_title or named.title),
             course_refs=refs,
             chapter_count=chapter_count,
+            lms_course=named.source_id if named.source_system == LMS_SOURCE_SYSTEM else None,
         ))
     return tuple(sorted(courses, key=lambda course: (course.title.casefold(), course.ref)))
 

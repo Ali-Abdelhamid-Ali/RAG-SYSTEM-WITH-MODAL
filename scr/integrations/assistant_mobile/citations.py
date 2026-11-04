@@ -41,8 +41,8 @@ class MobileTurnCitationReader:
 
         with self._session_factory() as session:
             rows = session.execute(
-                select(RetrievalResult.selected_rank, RagLibraryResource.title, RagLibraryResource.course_ref,
-                       RagLibraryResource.lesson_ref)
+                select(RetrievalResult.selected_rank, RagLibraryResource.id, RagLibraryResource.scope,
+                       RagLibraryResource.title, RagLibraryResource.course_ref, RagLibraryResource.lesson_ref)
                 .join(RagLibraryResource, RagLibraryResource.id == RetrievalResult.rag_library_resource_id)
                 .where(
                     RetrievalResult.chat_id.is_(None),
@@ -70,14 +70,37 @@ class MobileTurnCitationReader:
                 RagLibraryNode.source_system == LMS_SOURCE_SYSTEM, RagLibraryNode.kind == "course",
                 RagLibraryNode.course_ref.in_(course_refs),
             )).all()) if course_refs else {}
-            lessons = dict(session.execute(select(RagLibraryNode.local_alias, RagLibraryNode.source_id).where(
-                RagLibraryNode.source_system == LMS_SOURCE_SYSTEM, RagLibraryNode.kind == "lesson",
-                RagLibraryNode.local_alias.in_(lesson_refs),
-            )).all()) if lesson_refs else {}
-        return [
-            TurnCitationRow(
-                rank=row.selected_rank, title=row.title, course=courses.get(row.course_ref),
-                lesson=lessons.get(row.lesson_ref) if row.lesson_ref is not None else None,
-            )
-            for row in rows
-        ]
+            lessons = {
+                lesson.local_alias: lesson
+                for lesson in session.execute(select(
+                    RagLibraryNode.local_alias, RagLibraryNode.source_id, RagLibraryNode.sort_order,
+                    RagLibraryNode.parent_id,
+                ).where(
+                    RagLibraryNode.source_system == LMS_SOURCE_SYSTEM, RagLibraryNode.kind == "lesson",
+                    RagLibraryNode.local_alias.in_(lesson_refs),
+                )).all()
+            } if lesson_refs else {}
+            chapter_ids = {lesson.parent_id for lesson in lessons.values() if lesson.parent_id is not None}
+            chapters = dict(session.execute(select(RagLibraryNode.id, RagLibraryNode.sort_order).where(
+                RagLibraryNode.source_system == LMS_SOURCE_SYSTEM, RagLibraryNode.kind == "chapter",
+                RagLibraryNode.id.in_(chapter_ids),
+            )).all()) if chapter_ids else {}
+        return [_citation_row(row, courses=courses, lessons=lessons, chapters=chapters) for row in rows]
+
+
+def _citation_row(row: Any, *, courses: dict, lessons: dict, chapters: dict) -> TurnCitationRow:
+    """One cited source: a student's own file carries its ``file_id``; an LMS
+    lesson carries the names and positions the app opens it by."""
+
+    if row.scope == "private":
+        return TurnCitationRow(
+            rank=row.selected_rank, title=row.title, course=courses.get(row.course_ref), lesson=None,
+            file_id=str(row.id),
+        )
+    lesson = lessons.get(row.lesson_ref) if row.lesson_ref is not None else None
+    return TurnCitationRow(
+        rank=row.selected_rank, title=row.title, course=courses.get(row.course_ref),
+        lesson=lesson.source_id if lesson is not None else None,
+        chapter_number=chapters.get(lesson.parent_id) if lesson is not None else None,
+        lesson_number=lesson.sort_order if lesson is not None else None,
+    )

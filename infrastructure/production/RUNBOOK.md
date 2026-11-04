@@ -1203,7 +1203,7 @@ grep -c '^RAG_LMS_SYNC_INTERVAL_SECONDS=' /opt/rag-assistant/config/.env.product
 
 - `RAVEN_LMS_SYNC_PRINCIPAL` و`RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD` مصدرهما `secrets/app.env` فقط؛
   Compose لا يضع override عليهما. الـAPI والـworker يستخدمان principal نفسه، وغيابه يرفض المزامنة.
-- `RAG_LMS_SYNC_INTERVAL_SECONDS` (افتراضي `3600`، من 300 لـ604800): كل قد إيه مزامنة كاملة، عشان التغييرات اللي
+- `RAG_LMS_SYNC_INTERVAL_SECONDS` (افتراضي `86400` = فحص واحد يوميًا، قرار المالك 2026-11-04، من 300 لـ604800؛ والـpoller كل 60 ثانية مقفول، `RAG_LMS_CHANGE_POLL_ENABLED=false`): كل قد إيه مزامنة كاملة، عشان التغييرات اللي
   ما بتطلعش إشعار (ترتيب الدروس، مسح chapter).
   المزامنة الكاملة اللي ما لقتش تغيير **ما بتعملش ولا نداء GPU** (اتقاس في بروفة P5: `paid_call` = 0)، فالـinterval ده مش بيصحّي Modal لوحده؛ الـGPU بيتصرف بس على الموارد اللي اتغيرت.
 - `RAG_LMS_SYNC_ENABLED=true` (ده الافتراضي لو السطر مش موجود)، وبعدين:

@@ -66,13 +66,14 @@ def test_token_ask_poll_answered_with_citations_and_raven_untouched(db, start_ap
     j.mobile_ask(ctx)
     j.mobile_turn(ctx)
     j.mobile_turns(ctx)
+    j.mobile_courses(ctx)
 
     answered = ctx.ids["mobile_answered"]
     assert answered["status"] == "answered" and answered["course"] == LMS_COURSE and answered["lesson"] is None
     assert "المصادر" not in answered["answer"], "the server's sources block is carried by citations[], not the text"
     [citation] = answered["citations"]
     # ``number`` is the answer text's ``{{1}}`` (2026-11-03); the guideline has no pages.
-    assert citation == {"type": "published_course_lesson", "number": 1, "course": LMS_COURSE, "lesson": LMS_LESSON,
+    assert citation == {"type": "published_course_lesson", "file_id": None, "number": 1, "course": LMS_COURSE, "lesson": LMS_LESSON,
                         "title": "Heart failure guideline", "page": None, "chapter_number": None,
                         "lesson_number": None, "excerpt": None}
     assert "{{1}}" in answered["answer"]

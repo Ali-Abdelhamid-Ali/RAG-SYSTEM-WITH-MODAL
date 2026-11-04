@@ -162,7 +162,10 @@ x-app-environment: &app-environment
   # a `modified` change poller.  ON by default: the LMS is the library's
   # primary source (owner, 2026-10-13); RAG_LMS_SYNC_ENABLED=false turns it off.
   RAVEN_LMS_SYNC_ENABLED: ${RAG_LMS_SYNC_ENABLED:-true}
-  RAVEN_LMS_SYNC_INTERVAL_SECONDS: ${RAG_LMS_SYNC_INTERVAL_SECONDS:-3600}
+  RAVEN_LMS_SYNC_INTERVAL_SECONDS: ${RAG_LMS_SYNC_INTERVAL_SECONDS:-86400}
+  # One check a day (owner, 2026-11-04): the full sync re-embeds only a file
+  # whose listing changed; the 60 s `modified` poller stays off.
+  RAVEN_LMS_CHANGE_POLL_ENABLED: ${RAG_LMS_CHANGE_POLL_ENABLED:-false}
   # RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD comes only from app.env.
 
 # Every service that calls Frappe resolves the site name to the address

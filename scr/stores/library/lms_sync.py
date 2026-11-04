@@ -172,7 +172,7 @@ _NOTICE_FIELDS: dict[str, str] = {
 
 #: ``RAVEN_LMS_SYNC_INTERVAL_SECONDS``: how often the worker queues a full
 #: reconciliation (reordering and chapter deletion write no LMS event, R1).
-DEFAULT_LMS_SYNC_INTERVAL_SECONDS = 3_600
+DEFAULT_LMS_SYNC_INTERVAL_SECONDS = 86_400
 MIN_LMS_SYNC_INTERVAL_SECONDS = 300
 MAX_LMS_SYNC_INTERVAL_SECONDS = 7 * 86_400
 

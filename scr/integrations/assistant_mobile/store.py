@@ -81,6 +81,11 @@ class TurnCitationRow:
     title: str
     course: str | None
     lesson: str | None
+    #: The student's own file (its ``file_id``); ``None`` for a course source.
+    file_id: str | None = None
+    #: The LMS positions ``get_lesson`` opens (``idx`` of the chapter and lesson rows).
+    chapter_number: int | None = None
+    lesson_number: int | None = None
 
 
 def _aware(value: datetime) -> datetime:

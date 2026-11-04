@@ -1869,6 +1869,7 @@ _WS3_MOBILE_OPERATIONS = frozenset(
         ("GET", "/v1/assistant/turns/{request_id}"),
         ("GET", "/v1/assistant/turns"),
         ("GET", "/v1/assistant/status"),
+        ("GET", "/v1/assistant/courses"),
         ("POST", "/v1/assistant/files"),
         ("GET", "/v1/assistant/files"),
         ("DELETE", "/v1/assistant/files/{file_id}"),
