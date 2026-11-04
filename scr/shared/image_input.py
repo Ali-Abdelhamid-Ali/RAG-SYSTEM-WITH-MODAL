@@ -14,12 +14,20 @@ stored or sent, ``prepare_question_image``:
 * resizes exactly as the processor would (``smart_resize``: both sides whole
   multiples of 32, the area within ``[min_pixels, max_pixels]``, the aspect
   kept), so no pixel the model would discard is sent;
-* writes one baseline RGB JPEG with no metadata at ``jpeg_quality``.
+* writes it **lossless** (2026-11-04, owner): one PNG with no metadata --
+  grayscale (``L``) when the image has no colour, which the processor turns
+  back into the very same RGB pixels -- so the model reads exactly what its
+  own processor makes of the original (the official MedMO example reads the
+  file as it is).  Only a PNG larger than ``max_lossless_bytes`` (a colour
+  photo) falls back to one baseline RGB JPEG at ``jpeg_quality``, so four
+  images still fit the GPU server's request (measured 2026-11-04 on a chest
+  X-ray: JPEG q90 differed from the processor's own resize by 2.1/255 on
+  average and 45/255 at most; the PNG differs by 0).
 
 The same input always gives the same bytes (one Pillow build), so a stored
-reference's sha256 still proves the image the dispatcher reads again.  This
-also keeps a phone photo small: the GPU server waits only seconds for a
-request body (the 2026-11-03 chest X-ray failed with 408 as a 762 KB PNG).
+reference's sha256 still proves the image the dispatcher reads again.  The
+resize also keeps a phone photo small: the GPU server waits only seconds for
+a request body (the 2026-11-03 chest X-ray failed with 408 as a 762 KB PNG).
 """
 
 from __future__ import annotations
@@ -50,8 +58,14 @@ __all__ = [
 
 ImageSourceFormat = Literal["png", "jpeg", "webp", "bmp", "tiff", "gif", "dicom"]
 IMAGE_SOURCE_FORMATS: frozenset[str] = frozenset({"png", "jpeg", "webp", "bmp", "tiff", "gif", "dicom"})
-#: Every prepared image is one JPEG.
+#: The fallback type of a prepared image; a prepared image is a PNG unless it
+#: exceeds ``max_lossless_bytes``.  Read the real type with
+#: ``scr.shared.image_type.sniff_image_media_type``.  (The retired bridge
+#: reader still names this constant; it is switched off and left as it is.)
 PREPARED_IMAGE_MEDIA_TYPE = "image/jpeg"
+#: Four lossless images of this size still fit the GPU server's 14 MiB chat
+#: body once base64-encoded (``MAX_CHAT_REQUEST_BYTES``).
+_DEFAULT_MAX_LOSSLESS_BYTES = 2_621_440
 #: The processor's resize unit: one merged visual token covers 32x32 pixels.
 _RESIZE_FACTOR = MEDMO_QWEN_PATCH_SIZE * MEDMO_QWEN_MERGE_SIZE
 #: Qwen's own guard against a degenerate strip.
@@ -70,9 +84,12 @@ class ImageInputSettings:
 
     max_pixels: int = MEDMO_QWEN_MAX_PIXELS
     min_pixels: int = MEDMO_QWEN_MIN_PIXELS
-    jpeg_quality: int = 90
+    #: The JPEG fallback's quality (a colour photo too large to send lossless).
+    jpeg_quality: int = 95
     #: The raw upload a student may send (a DICOM file is far larger than its JPEG).
     max_input_bytes: int = 25 * 1024 * 1024
+    #: The largest lossless PNG sent; ``0`` always sends the JPEG.
+    max_lossless_bytes: int = _DEFAULT_MAX_LOSSLESS_BYTES
 
     def __post_init__(self) -> None:
         if not MEDMO_QWEN_MIN_PIXELS <= self.min_pixels <= self.max_pixels <= MEDMO_QWEN_MAX_PIXELS:
@@ -81,6 +98,8 @@ class ImageInputSettings:
             raise ValueError("QUESTION_IMAGE_JPEG_QUALITY must be 50..95")
         if not 1 <= self.max_input_bytes <= 100 * 1024 * 1024:
             raise ValueError("QUESTION_IMAGE_MAX_INPUT_BYTES must be 1 byte..100 MiB")
+        if not 0 <= self.max_lossless_bytes <= 10 * 1024 * 1024:
+            raise ValueError("QUESTION_IMAGE_MAX_LOSSLESS_BYTES must be 0..10 MiB")
 
     @classmethod
     def from_environment(cls, environ: Mapping[str, str] | None = None) -> "ImageInputSettings":
@@ -97,8 +116,9 @@ class ImageInputSettings:
         return cls(
             max_pixels=number("QUESTION_IMAGE_MAX_PIXELS", MEDMO_QWEN_MAX_PIXELS),
             min_pixels=MEDMO_QWEN_MIN_PIXELS,
-            jpeg_quality=number("QUESTION_IMAGE_JPEG_QUALITY", 90),
+            jpeg_quality=number("QUESTION_IMAGE_JPEG_QUALITY", 95),
             max_input_bytes=number("QUESTION_IMAGE_MAX_INPUT_BYTES", 25 * 1024 * 1024),
+            max_lossless_bytes=number("QUESTION_IMAGE_MAX_LOSSLESS_BYTES", _DEFAULT_MAX_LOSSLESS_BYTES),
         )
 
 
@@ -144,7 +164,7 @@ def smart_resize(height: int, width: int, *, min_pixels: int, max_pixels: int,
 
 
 def prepare_question_image(content: bytes, settings: ImageInputSettings | None = None) -> bytes:
-    """The model-ready JPEG of one question image; ``ImageInputRefused`` otherwise."""
+    """The model-ready PNG (or JPEG fallback) of one question image; ``ImageInputRefused`` otherwise."""
 
     from PIL import Image, ImageOps
 
@@ -173,8 +193,24 @@ def prepare_question_image(content: bytes, settings: ImageInputSettings | None =
     height, width = smart_resize(image.height, image.width, min_pixels=active.min_pixels, max_pixels=active.max_pixels)
     if (width, height) != image.size:
         image = image.resize((width, height), Image.Resampling.BICUBIC)
+    if active.max_lossless_bytes:
+        lossless = _lossless_png(image)
+        if len(lossless) <= active.max_lossless_bytes:
+            return lossless
     out = BytesIO()
     image.save(out, format="JPEG", quality=active.jpeg_quality, optimize=False, progressive=False)
+    return out.getvalue()
+
+
+def _lossless_png(image) -> bytes:
+    """The resized pixels as one PNG: ``L`` when R, G and B are equal everywhere, RGB otherwise."""
+
+    import numpy
+
+    pixels = numpy.asarray(image)
+    gray = bool((pixels[..., 0] == pixels[..., 1]).all() and (pixels[..., 1] == pixels[..., 2]).all())
+    out = BytesIO()
+    (image.convert("L") if gray else image).save(out, format="PNG", optimize=False, compress_level=9)
     return out.getvalue()
 
 

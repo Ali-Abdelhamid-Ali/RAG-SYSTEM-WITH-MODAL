@@ -54,8 +54,8 @@ def test_a_staged_image_is_read_back_verified_by_the_dispatcher() -> None:
         mobile_image_attachment_id(MESSAGE), MESSAGE, 0)
     from scr.shared.image_input import prepare_question_image
     prepared = prepare_question_image(PNG)
-    assert reference.media_type == "image/jpeg" and reference.sha256 == sha256(prepared).hexdigest()
-    assert list(store.values.values()) == [prepared], "the stored bytes are the model-ready JPEG"
+    assert reference.media_type == "image/png" and reference.sha256 == sha256(prepared).hexdigest()
+    assert list(store.values.values()) == [prepared], "the stored bytes are the model-ready lossless PNG"
     assert set(store.ttls.values()) == {3600}
     resolver = MobileQuestionImageResolver(store)
     again = resolver.resolve_image_reference(access=None, channel_id=CHANNEL, question_message_id=MESSAGE,

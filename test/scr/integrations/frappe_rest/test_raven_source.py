@@ -201,7 +201,7 @@ def test_an_image_reference_is_built_from_the_bytes_and_read_back_verified(fake:
     from scr.shared.image_input import prepare_question_image
     prepared = prepare_question_image(PNG)
     assert (reference.media_type, reference.byte_size, reference.server_handle) == (
-        "image/jpeg", len(prepared), "/private/files/heart.png"), "the reference is the model-ready JPEG"
+        "image/png", len(prepared), "/private/files/heart.png"), "the reference is the model-ready lossless PNG"
     assert (reference.source_message_id, reference.source_revision) == ("q2", 0)
     image = reader.read_verified_image(access=_ACCESS, channel_id=CHANNEL, reference=reference)
     assert image.content == prepared

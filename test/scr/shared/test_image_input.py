@@ -1,4 +1,4 @@
-"""Every image a student may send becomes the one JPEG MedMO reads, the same bytes every time."""
+"""Every image a student may send becomes the one image MedMO reads (lossless PNG, else JPEG), the same bytes every time."""
 
 from __future__ import annotations
 
@@ -33,12 +33,39 @@ def _decoded(content: bytes) -> Image.Image:
 @pytest.mark.parametrize(("fmt", "name"), [
     ("PNG", "png"), ("JPEG", "jpeg"), ("WEBP", "webp"), ("BMP", "bmp"), ("TIFF", "tiff"), ("GIF", "gif"),
 ])
-def test_every_accepted_format_becomes_an_rgb_jpeg(fmt, name) -> None:
+def test_every_accepted_format_becomes_a_lossless_png(fmt, name) -> None:
     source = _encoded(Image.new("RGB", (100, 60), (120, 30, 200)), fmt)
     assert detect_image_source_format(source) == name
     prepared = _decoded(prepare_question_image(source))
-    assert prepared.format == "JPEG" and prepared.mode == "RGB"
+    assert prepared.format == "PNG" and prepared.mode == "RGB"
     assert prepared.width % 32 == 0 and prepared.height % 32 == 0
+
+
+def test_the_png_holds_exactly_the_pixels_the_models_processor_makes() -> None:
+    """2026-11-04: no lossy step between the processor's own resize and the model."""
+    rng = numpy.random.default_rng(7)
+    source_image = Image.fromarray(rng.integers(0, 256, (556, 756, 3), dtype=numpy.uint8))
+    expected = numpy.asarray(source_image.resize((768, 544), Image.Resampling.BICUBIC))
+    prepared = _decoded(prepare_question_image(_encoded(source_image, "PNG")))
+    assert prepared.format == "PNG" and prepared.size == (768, 544)
+    assert numpy.array_equal(numpy.asarray(prepared.convert("RGB")), expected)
+
+
+def test_a_grayscale_image_is_one_l_png_with_the_same_rgb_pixels() -> None:
+    gray = Image.fromarray(numpy.arange(64 * 96, dtype=numpy.uint32).reshape(64, 96).astype(numpy.uint8)).convert("RGB")
+    prepared = _decoded(prepare_question_image(_encoded(gray, "PNG")))
+    assert prepared.format == "PNG" and prepared.mode == "L"
+    assert numpy.array_equal(numpy.asarray(prepared.convert("RGB")), numpy.asarray(gray))
+
+
+def test_a_png_over_the_lossless_budget_falls_back_to_one_jpeg() -> None:
+    from scr.shared.image_input import ImageInputSettings
+
+    rng = numpy.random.default_rng(3)
+    noisy = _encoded(Image.fromarray(rng.integers(0, 256, (600, 800, 3), dtype=numpy.uint8)), "PNG")
+    prepared = _decoded(prepare_question_image(noisy, ImageInputSettings(max_lossless_bytes=200_000)))
+    assert prepared.format == "JPEG" and prepared.mode == "RGB"
+    assert _decoded(prepare_question_image(noisy, ImageInputSettings(max_lossless_bytes=0))).format == "JPEG"
 
 
 def test_a_large_photo_is_scaled_to_the_models_own_pixel_limit_and_keeps_its_shape() -> None:
@@ -64,7 +91,7 @@ def test_the_same_image_always_gives_the_same_bytes() -> None:
 
 def test_transparency_is_flattened_onto_white() -> None:
     prepared = _decoded(prepare_question_image(_encoded(Image.new("RGBA", (64, 64), (0, 0, 0, 0)), "PNG")))
-    assert prepared.getpixel((10, 10)) >= (250, 250, 250)
+    assert prepared.convert("RGB").getpixel((10, 10)) >= (250, 250, 250)
 
 
 def test_the_photo_orientation_is_applied() -> None:
@@ -78,7 +105,8 @@ def test_the_photo_orientation_is_applied() -> None:
 def test_a_16_bit_tiff_is_stretched_to_its_range() -> None:
     array = numpy.array([[0, 4000], [8000, 65535]], dtype=numpy.uint16).repeat(32, 0).repeat(32, 1)
     prepared = _decoded(prepare_question_image(_encoded(Image.fromarray(array), "TIFF")))
-    assert prepared.mode == "RGB" and prepared.getpixel((5, 5))[0] < 10
+    # Gray stays gray: one ``L`` PNG whose RGB form is the processor's input.
+    assert prepared.mode == "L" and prepared.convert("RGB").getpixel((5, 5))[0] < 10
 
 
 def _dicom(pixels: numpy.ndarray, *, photometric: str = "MONOCHROME2", window: tuple[int, int] | None = None,
@@ -108,21 +136,21 @@ def _dicom(pixels: numpy.ndarray, *, photometric: str = "MONOCHROME2", window: t
     return out.getvalue()
 
 
-def test_a_dicom_slice_becomes_a_jpeg_with_its_window_and_monochrome1_inverted() -> None:
+def test_a_dicom_slice_becomes_a_png_with_its_window_and_monochrome1_inverted() -> None:
     pixels = numpy.tile(numpy.linspace(0, 4000, 64, dtype=numpy.uint16), (64, 1))
     plain = _dicom(pixels)
     assert detect_image_source_format(plain) == "dicom"
-    normal = _decoded(prepare_question_image(plain))
-    inverted = _decoded(prepare_question_image(_dicom(pixels, photometric="MONOCHROME1")))
+    normal = _decoded(prepare_question_image(plain)).convert("RGB")
+    inverted = _decoded(prepare_question_image(_dicom(pixels, photometric="MONOCHROME1"))).convert("RGB")
     assert normal.getpixel((2, 30))[0] < 40 and inverted.getpixel((2, 30))[0] > 215
-    windowed = _decoded(prepare_question_image(_dicom(pixels, window=(1000, 200))))
+    windowed = _decoded(prepare_question_image(_dicom(pixels, window=(1000, 200)))).convert("RGB")
     assert windowed.getpixel((60, 30))[0] > 240, "values above the window are white"
 
 
 def test_a_multi_frame_dicom_sends_its_middle_frame() -> None:
     frames = numpy.stack([numpy.full((64, 64), value, dtype=numpy.uint16) for value in (0, 4000, 0)])
     frames[1, 0, 0] = 0  # a range inside the middle frame
-    prepared = _decoded(prepare_question_image(_dicom(frames, frames=3)))
+    prepared = _decoded(prepare_question_image(_dicom(frames, frames=3))).convert("RGB")
     assert prepared.getpixel((40, 40))[0] > 200
 
 
@@ -142,6 +170,10 @@ def test_the_settings_never_exceed_the_models_limits() -> None:
     with pytest.raises(ValueError):
         ImageInputSettings(max_pixels=MEDMO_QWEN_MAX_PIXELS + 1)
     assert ImageInputSettings.from_environment({"QUESTION_IMAGE_JPEG_QUALITY": "85"}).jpeg_quality == 85
+    assert ImageInputSettings().jpeg_quality == 95 and ImageInputSettings().max_lossless_bytes == 2_621_440
+    assert ImageInputSettings.from_environment({"QUESTION_IMAGE_MAX_LOSSLESS_BYTES": "0"}).max_lossless_bytes == 0
+    with pytest.raises(ValueError, match="QUESTION_IMAGE_MAX_LOSSLESS_BYTES"):
+        ImageInputSettings(max_lossless_bytes=11 * 1024 * 1024)
 
 
 def test_every_copy_of_the_image_ceiling_is_the_same_number() -> None:
