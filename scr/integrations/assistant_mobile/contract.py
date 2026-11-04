@@ -29,7 +29,7 @@ from datetime import UTC, datetime, tzinfo
 from typing import Any, Literal, get_args
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
 from scr.DB.validation import AnswerOutcome, RagChatJobState
 from scr.shared.lms_access import native_lms_name
@@ -40,6 +40,9 @@ __all__ = [
     "ERROR_TYPES",
     "MAX_QUESTION_CHARS",
     "MobileCitation",
+    "MAX_SELECTED_FILES",
+    "MAX_SELECTED_LESSONS",
+    "MobileMaterial",
     "MobileMode",
     "MobileStatus",
     "MOBILE_STATUSES",
@@ -57,6 +60,14 @@ MAX_QUESTION_CHARS = 4_000
 CITATION_TYPE = "published_course_lesson"
 
 MobileMode = Literal["answer", "sources"]
+#: What a question searches (2026-11-04): ``course`` the whole course (its books
+#: and the student's own files, the default), ``selection`` only the named
+#: ``lessons`` and ``files``, ``none`` no material at all (the model alone, no
+#: citations).  The app's selection tab sends it with every question.
+MobileMaterial = Literal["course", "selection", "none"]
+#: The most lessons and own files one question may name.
+MAX_SELECTED_LESSONS = 50
+MAX_SELECTED_FILES = 20
 #: ``eye_college``'s status vocabulary, exactly.
 MobileStatus = Literal[
     "answered",
@@ -183,11 +194,54 @@ class AssistantAskRequest(BaseModel):
     lesson: StrictStr | None = Field(default=None, min_length=1, max_length=140)
     mode: MobileMode = "answer"
     request_id: UUID
+    #: Optional (2026-11-04); omitted, it is ``selection`` when a lesson or a
+    #: file is named and ``course`` otherwise, so older requests mean the same.
+    material: MobileMaterial | None = None
+    #: LMS ``Course Lesson`` names, exactly as the LMS has them.
+    lessons: list[StrictStr] = Field(default_factory=list, max_length=MAX_SELECTED_LESSONS)
+    #: The student's own ``file_id`` values (``GET /v1/assistant/files``).
+    files: list[UUID] = Field(default_factory=list, max_length=MAX_SELECTED_FILES)
 
     @field_validator("course", "lesson")
     @classmethod
     def _lms_name(cls, value: str | None) -> str | None:
         return None if value is None else native_lms_name(value)
+
+    @field_validator("lessons")
+    @classmethod
+    def _lms_names(cls, values: list[str]) -> list[str]:
+        return [native_lms_name(value) for value in values]
+
+    @model_validator(mode="after")
+    def _selection_matches_material(self) -> "AssistantAskRequest":
+        named = bool(self.selected_lessons or self.files)
+        if self.material == "selection" and not named:
+            raise ValueError("material selection names no lesson or file")
+        if self.material in {"course", "none"} and named:
+            raise ValueError("lessons and files need material selection")
+        return self
+
+    @property
+    def selected_lessons(self) -> tuple[str, ...]:
+        """``lesson`` and ``lessons`` together, each once, sorted."""
+
+        return tuple(sorted({*self.lessons, *((self.lesson,) if self.lesson else ())}))
+
+    @property
+    def selected_files(self) -> tuple[UUID, ...]:
+        return tuple(sorted(set(self.files), key=str))
+
+    @property
+    def effective_material(self) -> MobileMaterial:
+        if self.material is not None:
+            return self.material
+        return "selection" if self.selected_lessons or self.files else "course"
+
+    @property
+    def extends_the_first_contract(self) -> bool:
+        """Whether the request uses the 2026-11-04 fields (its turn digest then binds them)."""
+
+        return self.material is not None or bool(self.lessons or self.files)
 
     @field_validator("question")
     @classmethod

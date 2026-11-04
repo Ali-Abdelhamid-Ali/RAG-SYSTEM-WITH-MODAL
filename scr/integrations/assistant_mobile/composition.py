@@ -195,23 +195,38 @@ class RequestSelectionResolver:
         self._request = request
 
     async def resolve(
-        self, *, owner_user_id: str, course: str, lesson: str | None, images: tuple[Any, ...] = ()
+        self, *, owner_user_id: str, course: str, lesson: str | None, images: tuple[Any, ...] = (),
+        lessons: tuple[str, ...] = (), files: tuple[UUID, ...] = (),
     ) -> Any | None:
+        """The whole course, or exactly the named lessons and the student's own files.
+
+        Everything is already indexed: a selection only narrows which chunks
+        are searched (no re-embedding).  ``lesson`` is the older single-lesson
+        field; ``lessons`` (2026-11-04) already includes it.
+        """
+
+        lesson_names = lessons or ((lesson,) if lesson is not None else ())
         try:
             course_ref = canonical_lms_course_ref(course)
-            if lesson is None:
+            if not lesson_names and not files:
                 return await resolve_saved_course_selection(
                     self._request, owner_user_id=owner_user_id, course_keys=(course_ref,), images=images
                 )
             return await resolve_native_library_selection(
                 self._request, owner_user_id=owner_user_id, course_ref=course_ref,
-                lesson_refs=(lms_node_alias("lesson", lesson),), images=images,
+                lesson_refs=tuple(lms_node_alias("lesson", name) for name in lesson_names),
+                private_resource_ids=tuple(files), images=images,
             )
         except HTTPException as error:
+            # A named file that is not this student's (or not in this course)
+            # is refused like an unavailable one: never "not enrolled", which
+            # would tell the asker another student's file exists.
+            if error.status_code == 403 and files:
+                raise MobileRefusal(417, "A chosen lesson or file is not available.") from None
             if error.status_code == 403:
                 raise MobileRefusal(403, "You are not enrolled in this course.") from None
             if error.status_code in {400, 404, 409, 422}:
-                raise MobileRefusal(417, "This lesson is not available.") from None
+                raise MobileRefusal(417, "A chosen lesson or file is not available.") from None
             raise MobileUnavailable("library unavailable") from None
         except ValueError:
             raise MobileRefusal(417, "Invalid course or lesson.") from None

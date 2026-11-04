@@ -337,3 +337,29 @@ def test_a_question_with_two_images_sends_both_in_order_and_deletes_both(
                              content_type=five.headers["content-type"])
     j.frappe_refused(ctx, response, 417, "ValidationError")
     assert _MemoryImages.values == {}
+
+
+def test_the_chats_selection_reaches_the_dispatcher_end_to_end(db, start_api, api_flow_world, tmp_path) -> None:
+    """2026-11-04: ``material: none`` asks the model alone; a lesson selection searches only that lesson."""
+    ctx = _mobile(start_api, api_flow_world, tmp_path)
+
+    embeddings_before = len(ctx.gateway.embedding_inputs)
+    request, data = _ask(ctx, material="none", question="Say hello in one sentence.")
+    if data["status"] == "request_in_progress":
+        ctx.api.settle()
+        data = _turn(ctx, request["request_id"])
+    assert data["status"] in {"answered", "no_sources"} and data["answer"], data
+    assert data["citations"] == [], "the model alone cites nothing"
+    assert len(ctx.gateway.embedding_inputs) == embeddings_before, "no library search for material none"
+
+    request, data = _ask(ctx, material="selection", lessons=[LMS_LESSON])
+    if data["status"] == "request_in_progress":
+        ctx.api.settle()
+        data = _turn(ctx, request["request_id"])
+    assert data["status"] == "answered", data
+    assert {citation["lesson"] for citation in data["citations"]} == {LMS_LESSON}
+
+    # A file id that is not the student's is refused, never "not enrolled".
+    response = j.mobile_call(ctx, "POST", "/v1/assistant/ask", token=ctx.ids["mobile_token"],
+                             json_body=j.mobile_body(ctx, files=[str(uuid4())]))
+    j.frappe_refused(ctx, response, 417, "ValidationError")

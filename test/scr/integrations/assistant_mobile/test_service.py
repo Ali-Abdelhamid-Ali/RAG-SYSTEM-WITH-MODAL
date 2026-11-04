@@ -113,9 +113,10 @@ class Selections:
     def __init__(self, result: Any = "selection", error: Exception | None = None) -> None:
         self.result, self.error, self.calls = result, error, []
 
-    async def resolve(self, *, owner_user_id, course, lesson, images=()):
+    async def resolve(self, *, owner_user_id, course, lesson, images=(), lessons=(), files=()):
         self.calls.append((owner_user_id, course, lesson))
         self.images = images
+        self.selected = (lessons, files)
         if self.error is not None:
             raise self.error
         return self.result
@@ -630,3 +631,50 @@ def test_up_to_the_limit_images_are_staged_in_send_order_and_more_are_refused() 
     with pytest.raises(MobileRefusal) as refused:
         anyio.run(lambda: service.ask(USER, _body(), selections=Selections(), images=(PNG,) * 5))
     assert refused.value.status_code == 417
+
+
+# -- the chat's selection (2026-11-04): material, lessons, files ------------------
+
+
+def test_the_model_alone_is_asked_with_no_material_and_no_search() -> None:
+    service, store, _ = _service()
+    selections = Selections()
+    data = _data(_ask(service, _body(material="none"), selections=selections))
+    assert data["status"] == "answered"
+    assert selections.calls == [], "no library is searched"
+    [(_source, library_selection)] = service.acceptor.accepted
+    assert library_selection is None, "the dispatcher answers as a plain chat"
+
+
+def test_images_with_no_material_are_refused_before_anything_is_stored() -> None:
+    service, store, _ = _service()
+    with pytest.raises(MobileRefusal) as refused:
+        anyio.run(lambda: service.ask(USER, _body(material="none"), selections=Selections(), images=(b"png",)))
+    assert refused.value.status_code == 417 and not service.acceptor.accepted
+
+
+def test_chosen_lessons_and_own_files_reach_the_resolver_and_nothing_else() -> None:
+    service, _store, _ = _service()
+    own = uuid4()
+    selections = Selections()
+    _ask(service, _body(lessons=["lens", "cornea"], lesson="cornea", files=[str(own)]), selections=selections)
+    assert selections.selected == (("cornea", "lens"), (own,))
+
+
+def test_a_replayed_request_id_must_repeat_its_selection() -> None:
+    service, _store, _ = _service()
+    request_id = uuid4()
+    _ask(service, _body(request_id, lessons=["cornea"]))
+    _ask(service, _body(request_id, lessons=["cornea"]))  # the same: replayed
+    with pytest.raises(MobileRefusal) as refused:
+        _ask(service, _body(request_id, lessons=["lens"]))
+    assert refused.value.status_code == 417
+
+
+def test_a_request_without_the_new_fields_keeps_its_old_digest() -> None:
+    from scr.integrations.assistant_mobile.contract import AssistantAskRequest
+    from scr.integrations.assistant_mobile.service import _turn_digest
+    from scr.integrations.raven_job_contract import canonical_question_digest
+
+    request = AssistantAskRequest.model_validate_json(_body(lesson="cornea"))
+    assert _turn_digest(request) == canonical_question_digest(request.question)

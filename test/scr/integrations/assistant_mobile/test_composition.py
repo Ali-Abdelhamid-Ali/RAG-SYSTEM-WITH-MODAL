@@ -85,7 +85,7 @@ def test_a_whole_course_and_a_lesson_resolve_through_the_existing_validators(mon
         seen.append(("course", owner_user_id, course_keys, images))
         return "whole-course"
 
-    async def native(request, *, owner_user_id, course_ref, lesson_refs, images):
+    async def native(request, *, owner_user_id, course_ref, lesson_refs, images, private_resource_ids=()):
         seen.append(("lesson", owner_user_id, course_ref, lesson_refs, images))
         return "lesson"
 
@@ -97,6 +97,38 @@ def test_a_whole_course_and_a_lesson_resolve_through_the_existing_validators(mon
                                               images=("img",))) == "lesson"
     ref = canonical_lms_course_ref("eye-anatomy")
     assert seen == [("course", "s", (ref,), ()), ("lesson", "s", ref, (lms_node_alias("lesson", "cornea"),), ("img",))]
+
+
+def test_a_selection_of_lessons_and_own_files_narrows_the_search_to_them(monkeypatch) -> None:
+    """2026-11-04: exactly the chosen lessons and the student's own files, nothing else of the course."""
+    from uuid import uuid4
+
+    seen = {}
+
+    async def native(request, **kwargs):
+        seen.update(kwargs)
+        return "selection"
+
+    monkeypatch.setattr(composition, "resolve_native_library_selection", native)
+    own = uuid4()
+    result = anyio.run(lambda: RequestSelectionResolver(object()).resolve(
+        owner_user_id="s", course="eye-anatomy", lesson=None, lessons=("cornea", "lens"), files=(own,)))
+    assert result == "selection"
+    assert seen["lesson_refs"] == (lms_node_alias("lesson", "cornea"), lms_node_alias("lesson", "lens"))
+    assert seen["private_resource_ids"] == (own,)
+
+
+def test_a_foreign_file_is_unavailable_never_not_enrolled(monkeypatch) -> None:
+    from uuid import uuid4
+
+    async def refuse(request, **kwargs):
+        raise HTTPException(status_code=403, detail="x")
+
+    monkeypatch.setattr(composition, "resolve_native_library_selection", refuse)
+    with pytest.raises(MobileRefusal) as refused:
+        anyio.run(lambda: RequestSelectionResolver(object()).resolve(
+            owner_user_id="s", course="c", lesson=None, files=(uuid4(),)))
+    assert refused.value.status_code == 417
 
 
 @pytest.mark.parametrize(("status", "expected"), [(403, 403), (404, 417), (422, 417), (409, 417)])

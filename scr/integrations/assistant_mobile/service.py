@@ -41,6 +41,7 @@ raises only ``MobileRefusal`` / ``MobileUnavailable``.
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -120,10 +121,15 @@ class EnrollmentReader(Protocol):
 @runtime_checkable
 class SelectionResolver(Protocol):
     async def resolve(
-        self, *, owner_user_id: str, course: str, lesson: str | None, images: tuple[Any, ...] = ()
+        self, *, owner_user_id: str, course: str, lesson: str | None, images: tuple[Any, ...] = (),
+        lessons: tuple[str, ...] = (), files: tuple[UUID, ...] = (),
     ) -> Any | None:
         """The authorized ``NativeLibrarySelection`` (with the question's image references), or ``None``
-        when the course has nothing to search."""
+        when the course has nothing to search.
+
+        No ``lessons`` and no ``files``: the whole course.  Otherwise exactly
+        those lessons and the student's own files, nothing else of the course.
+        """
         ...
 
 
@@ -201,7 +207,7 @@ class AssistantMobileService:
         self, owner_user_id: str, body: bytes, *, selections: SelectionResolver, images: tuple[bytes, ...] = ()
     ) -> dict[str, Any]:
         request = self._parse(body)
-        digest = canonical_question_digest(request.question)
+        digest = _turn_digest(request)
         existing = await self._call(self.store.find, owner_user_id=owner_user_id, request_id=request.request_id)
         if existing is not None:
             return await self._replay(existing, request, digest, selections=selections, image=images)
@@ -218,11 +224,11 @@ class AssistantMobileService:
             raise MobileRefusal(403, "You are not enrolled in this course.")
         channel = mobile_channel_id(self.site, owner_user_id, request.course)
         message = mobile_message_id(request.request_id)
+        if request.effective_material == "none" and images:
+            raise MobileRefusal(417, "Images need course material; choose the course or a lesson.")
         staged = await self._stage_image(channel, message, images)
-        selection = await selections.resolve(
-            owner_user_id=owner_user_id, course=request.course, lesson=request.lesson, images=staged
-        )
-        if selection is None:
+        selection = await self._selection(request, owner_user_id=owner_user_id, selections=selections, images=staged)
+        if selection is None and request.effective_material != "none":
             # Enrolled, but the course has no indexed source yet: nothing to
             # search and no question worth a model call.  No turn is stored.
             await self._forget_image(channel, message, staged)
@@ -255,15 +261,30 @@ class AssistantMobileService:
             # Recorded, but the process stopped before the job was written.
             message = mobile_message_id(record.request_id)
             images = await self._stage_image(record.channel_id, message, image)
-            selection = await selections.resolve(
-                owner_user_id=record.owner_user_id, course=record.course, lesson=record.lesson, images=images
+            # The digest binds the selection, so this request names the same one.
+            selection = await self._selection(
+                request, owner_user_id=record.owner_user_id, selections=selections, images=images
             )
-            if selection is None:
+            if selection is None and request.effective_material != "none":
                 await self._forget_image(record.channel_id, message, images)
                 await self._call(self.store.delete_unaccepted, record)
                 return self._envelope(TurnView("no_sources", record.request_id, record.course, record.lesson, None, None))
             await self._accept(record, request.question, selection, images=images)
         return self._envelope(await self._wait(record))
+
+    async def _selection(
+        self, request: AssistantAskRequest, *, owner_user_id: str, selections: SelectionResolver,
+        images: tuple[Any, ...],
+    ) -> Any | None:
+        """What the question searches; ``None`` for ``material: none`` (the model alone)."""
+
+        if request.effective_material == "none":
+            return None
+        return await selections.resolve(
+            owner_user_id=owner_user_id, course=request.course, lesson=request.lesson, images=images,
+            lessons=request.selected_lessons if request.effective_material == "selection" else (),
+            files=request.selected_files,
+        )
 
     async def _stage_image(self, channel: str, message: str, images: tuple[bytes, ...]) -> tuple[Any, ...]:
         """The question's image references, one stored reference per image in send order."""
@@ -469,4 +490,21 @@ def _same_title(resource_title: Any, line_title: str) -> bool:
     whole = " ".join(resource_title.split())
     shown = " ".join(line_title.split())
     return whole == shown or (shown.endswith("…") and whole.startswith(shown[:-1].rstrip()))
+
+
+def _turn_digest(request: AssistantAskRequest) -> str:
+    """What a replayed ``request_id`` must repeat: the question, and since 2026-11-04 its selection.
+
+    A request without the new fields keeps the question's own digest, so a
+    turn stored before them still replays.
+    """
+
+    if not request.extends_the_first_contract:
+        return canonical_question_digest(request.question)
+    bound = json.dumps(
+        [request.question, request.effective_material, list(request.selected_lessons),
+         [str(item) for item in request.selected_files]],
+        ensure_ascii=False, separators=(",", ":"),
+    )
+    return canonical_question_digest(bound)
 

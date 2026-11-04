@@ -30,7 +30,12 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from scr.integrations.assistant_mobile.contract import AssistantAskRequest, frappe_error_body
+from scr.integrations.assistant_mobile.contract import (
+    MAX_SELECTED_FILES,
+    MAX_SELECTED_LESSONS,
+    AssistantAskRequest,
+    frappe_error_body,
+)
 from scr.integrations.assistant_mobile.files import MobileFiles
 from scr.integrations.assistant_mobile.service import (
     AssistantMobileService,
@@ -55,7 +60,9 @@ _UPLOAD_FORM_FIELDS = 4
 _UPLOAD_FORM_OVERHEAD_BYTES = 64 * 1024
 _READ_CHUNK_BYTES = 1024 * 1024
 #: The text fields of a multipart ``ask`` (the same names as the JSON body).
-_ASK_FIELDS = ("course", "question", "lesson", "mode", "request_id")
+_ASK_FIELDS = ("course", "question", "lesson", "mode", "request_id", "material")
+#: Repeatable form fields (one value per lesson or own file), 2026-11-04.
+_ASK_LIST_FIELDS = ("lessons", "files")
 ASSISTANT_MOBILE_TAG = "assistant-mobile"
 _MAX_BODY_BYTES = 32 * 1024
 
@@ -151,6 +158,10 @@ router = APIRouter(tags=[ASSISTANT_MOBILE_TAG])
             "type": "object", "required": ["course", "question", "request_id"],
             "properties": {
                 **{name: {"type": "string"} for name in _ASK_FIELDS},
+                "lessons": {"type": "array", "items": {"type": "string"},
+                            "description": "LMS lesson names; repeat the field (material=selection)"},
+                "files": {"type": "array", "items": {"type": "string", "format": "uuid"},
+                          "description": "The student's own file_id values; repeat the field (material=selection)"},
                 "image": {"type": "array", "maxItems": 4, "items": {"type": "string", "format": "binary"},
                           "description": "Up to 4 images (repeat the field), each a PNG, JPEG, WebP, BMP, TIFF, GIF or "
                                          "DICOM (.dcm) file of at most 25 MiB; the server resizes each to what the "
@@ -188,11 +199,20 @@ async def _ask_with_image(request: Request, service: AssistantMobileService, own
     ):
         return _error(417, "Invalid request.")
     try:
-        form = await request.form(max_files=max_images, max_fields=len(_ASK_FIELDS), max_part_size=_MAX_BODY_BYTES)
+        form = await request.form(
+            max_files=max_images, max_fields=len(_ASK_FIELDS) + MAX_SELECTED_LESSONS + MAX_SELECTED_FILES,
+            max_part_size=_MAX_BODY_BYTES,
+        )
     except Exception:  # noqa: BLE001 - any multipart refusal is the contract's 417
         return _error(417, "Invalid request.")
     try:
-        fields = {name: form.get(name) for name in _ASK_FIELDS if isinstance(form.get(name), str) and form.get(name)}
+        fields: dict[str, Any] = {
+            name: form.get(name) for name in _ASK_FIELDS if isinstance(form.get(name), str) and form.get(name)
+        }
+        for name in _ASK_LIST_FIELDS:
+            values = [value for value in form.getlist(name) if isinstance(value, str) and value]
+            if values:
+                fields[name] = values
         uploads = [item for item in form.getlist("image") if hasattr(item, "read")]
         images = tuple([await _read_file(upload, image_limit) for upload in uploads])
         body = json.dumps(fields, ensure_ascii=False).encode("utf-8")
