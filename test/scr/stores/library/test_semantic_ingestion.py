@@ -138,3 +138,35 @@ def test_semantic_adapter_splits_large_utf8_envelopes_before_signing():
     assert [v for batch, _ in provider.calls for v in batch] == texts
     assert all(ModalBGEHybridEmbeddingProvider.request_body_size(batch) <= MAX_SIGNED_BODY_BYTES for batch, _ in provider.calls)
     assert len(guards) == len(provider.calls)
+
+
+def test_minimum_mode_setting_defaults_to_merge_and_is_fingerprinted(tmp_path, monkeypatch):
+    """F9: ``RAVEN_LIBRARY_SEMANTIC_MIN_TOKENS_MODE`` (merge|advisory), read once at the edge."""
+
+    _configure(tmp_path, monkeypatch)
+    monkeypatch.delenv('RAVEN_LIBRARY_SEMANTIC_MIN_TOKENS_MODE', raising=False)
+    monkeypatch.setattr('scr.stores.library.semantic_ingestion.build_document_ingestion_graph',
+                        lambda *, chunker, processing_timeout_seconds: chunker)
+    merged = build_library_ingestion_graph(hybrid_embedder=Embedder())
+    assert merged.policy.min_tokens_mode == 'merge'
+    monkeypatch.setenv('RAVEN_LIBRARY_SEMANTIC_MIN_TOKENS_MODE', ' Advisory ')
+    advisory = build_library_ingestion_graph(hybrid_embedder=Embedder())
+    assert advisory.policy.min_tokens_mode == 'advisory'
+    assert advisory.fingerprint != merged.fingerprint
+    monkeypatch.setenv('RAVEN_LIBRARY_SEMANTIC_MIN_TOKENS_MODE', 'strict')
+    with pytest.raises(ValueError, match='advisory or merge'):
+        build_library_ingestion_graph(hybrid_embedder=Embedder())
+
+
+def test_short_text_is_one_chunk_without_a_model_call(tmp_path, monkeypatch):
+    _configure(tmp_path, monkeypatch)
+    monkeypatch.delenv('RAVEN_LIBRARY_SEMANTIC_MIN_TOKENS_MODE', raising=False)
+    source = tmp_path / 'notes.txt'
+    original = 'Path line.\n\nIntro. The code is X1.'  # 10 tokens: within the fixture's 12
+    source.write_text(original)
+    provider = Embedder()
+    chunks = build_library_ingestion_graph(hybrid_embedder=provider).invoke(
+        {'source': str(source), 'content_type': 'text/plain'})['chunks']
+    assert [chunk.page_content for chunk in chunks] == [original]
+    assert chunks[0].metadata['boundary_reason'] == 'whole_document'
+    assert provider.calls == []

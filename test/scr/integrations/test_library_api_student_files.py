@@ -63,3 +63,15 @@ def test_the_cursor_round_trips_and_a_foreign_one_is_refused() -> None:
     for bad in ("", "not-base64!", encode_file_cursor(cursor)[:-4]):
         with pytest.raises(StudentFileCursorInvalid):
             decode_file_cursor(bad)
+
+
+def test_a_raven_file_gets_the_media_type_the_library_takes_for_its_suffix() -> None:
+    """W6 (2026-11-05): a Raven file message has no upload type; its suffix names it."""
+
+    from scr.integrations.library_api import student_file_media_type
+
+    assert student_file_media_type("Notes.PDF") == "application/pdf"
+    assert student_file_media_type("a.txt") == "text/plain"
+    assert student_file_media_type("deck.pptx").endswith("presentationml.presentation")
+    assert student_file_media_type("doc.docx").endswith("wordprocessingml.document")
+    assert student_file_media_type("song.mp3") is None and student_file_media_type("noext") is None

@@ -53,3 +53,28 @@ def test_image_types_come_from_magic_bytes_only() -> None:
     assert sniff_image_media_type(b"\xff\xd8\xff\xe0....") == "image/jpeg"
     assert sniff_image_media_type(b"RIFF\x00\x00\x00\x00WEBPVP8 ") == "image/webp"
     assert sniff_image_media_type(b"<svg></svg>") is None
+
+
+# -- W6 (2026-11-05): a student's file message ---------------------------------------
+
+
+def test_a_file_message_is_a_student_file_unless_it_is_a_dicom_image() -> None:
+    from scr.integrations.frappe_rest.parsing import is_question_image_message, is_student_file_message
+
+    pdf = {"message_type": "File", "file": "/private/files/notes.pdf"}
+    dicom = {"message_type": "File", "file": "/private/files/scan.DCM"}
+    assert is_student_file_message(pdf) and not is_question_image_message(pdf)
+    assert not is_student_file_message(dicom) and is_question_image_message(dicom)
+    for other in ({"message_type": "Image", "file": "/files/a.png"}, {"message_type": "File", "file": ""},
+                  {"message_type": "Text", "file": None}, None):
+        assert not is_student_file_message(other)
+
+
+def test_the_file_name_comes_from_the_url_decoded_and_bounded() -> None:
+    from scr.integrations.frappe_rest.parsing import file_message_filename
+
+    assert file_message_filename("/private/files/Cardio%20Notes.pdf?fid=1") == "Cardio Notes.pdf"
+    assert file_message_filename("/files/a.txt") == "a.txt"
+    for bad in ("/private/files/", "/private/files/a\x00.pdf", "/files/" + "a" * 300):
+        with pytest.raises(FrappeValueError):
+            file_message_filename(bad)

@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 __all__ = [
     "DEFAULT_PLACEHOLDER_TEXT",
+    "DEFAULT_COLD_START_TEXT",
     "DEFAULT_SUPERSEDED_TEXT",
     "RAVEN_INTEGRATION_MODES",
     "FrappeRestSettings",
@@ -43,7 +44,14 @@ DEFAULT_RAVEN_INTEGRATION_MODE: RavenIntegrationMode = "rest"
 DEFAULT_PLACEHOLDER_TEXT = "⏳ بجهّز الإجابة…"
 #: What a placeholder becomes when its question was edited or deleted before
 #: the answer was delivered (WS2): the answer goes to the new revision.
-DEFAULT_SUPERSEDED_TEXT = "تم تعديل السؤال أو حذفه، لذلك لن تُرسل إجابة على هذه النسخة."
+#: The reply to an answer that ended with no notice (2026-11-05: the old text,
+#: "the question was edited or deleted", reached a student who had edited
+#: nothing; the job had failed with ``native_source_stale``).  It no longer
+#: claims a cause the service cannot know.
+DEFAULT_SUPERSEDED_TEXT = "مقدرتش أجهز إجابة على الرسالة دي. لو كنت عدّلتها أو مسحتها فده طبيعي؛ غير كده ابعت سؤالك تاني."
+#: B3 (2026-11-05): what the "⏳" becomes while the answer waits for the
+#: GPU to wake (scale to zero: a cold start of up to about five minutes).
+DEFAULT_COLD_START_TEXT = "⏳ الموديل بيصحى، ممكن ياخد لحد 5 دقايق…"
 
 _ENV_MODE = "RAVEN_INTEGRATION_MODE"
 
@@ -243,6 +251,15 @@ _INBOX_NUMBERS: dict[str, _Bound] = {
     # ``scr.shared.image_type.MAX_QUESTION_IMAGES``, repeated as a literal so
     # this module stays free of first-party imports (a test pins the two).
     "max_images": _Bound("QUESTION_MAX_IMAGES", 4, 1, 4, integer=True),
+    # W6 (2026-11-05): a PDF/DOCX/PPTX/TXT the student sends in the DM goes
+    # into their private library.  50 MiB is the library's own upload cap
+    # (``MAX_UPLOAD_BYTES``), repeated as a literal for the same reason.
+    "file_max_bytes": _Bound("RAVEN_INBOX_FILE_MAX_BYTES", 50 * 1024 * 1024, 1, 50 * 1024 * 1024, integer=True),
+    "file_status_poll_seconds": _Bound("RAVEN_INBOX_FILE_STATUS_POLL_SECONDS", 15.0, 1.0, 3600.0),
+    "file_max_age_seconds": _Bound("RAVEN_INBOX_FILE_MAX_AGE_SECONDS", 6 * 3600.0, 60.0, 7 * 86_400.0),
+    # B3 (2026-11-05): how often answers waiting for a cold model are looked
+    # for, so their "⏳" says the model is waking; 0 turns the notice off.
+    "cold_start_check_seconds": _Bound("RAVEN_INBOX_COLD_START_CHECK_SECONDS", 15.0, 0.0, 600.0),
 }
 
 
@@ -274,6 +291,18 @@ class RavenInboxSettings:
         every open answer job older than ``reconcile_grace_seconds`` and cancels
         the ones whose question was deleted, at most ``reconcile_batch_size``
         jobs per pass.
+    ``cold_start_check_seconds`` / ``cold_start_text`` (B3, 2026-11-05)
+        Every ``cold_start_check_seconds`` (0 = never) the reconciler looks
+        for answers waiting for a cold model (``failure_kind=model_cold_start``)
+        and edits their "⏳" to ``cold_start_text``
+        (``RAVEN_INBOX_COLD_START_CHECK_SECONDS``, ``RAVEN_INBOX_COLD_START_TEXT``).
+    ``file_intake_enabled`` / ``file_*`` (W6, 2026-11-05)
+        A PDF/DOCX/PPTX/TXT file message goes into the student's private
+        library in the conversation's chosen course
+        (``RAVEN_INBOX_FILE_INTAKE_ENABLED``).  ``file_max_bytes`` bounds the
+        download; the "📄" reply is checked at most every
+        ``file_status_poll_seconds`` until the file is ready or refused, and
+        not at all once the file message is older than ``file_max_age_seconds``.
     """
 
     enabled: bool = True
@@ -290,10 +319,18 @@ class RavenInboxSettings:
     reconcile_batch_size: int = 100
     max_images: int = 4
     superseded_text: str = DEFAULT_SUPERSEDED_TEXT
+    file_intake_enabled: bool = True
+    file_max_bytes: int = 50 * 1024 * 1024
+    file_status_poll_seconds: float = 15.0
+    file_max_age_seconds: float = 6 * 3600.0
+    cold_start_check_seconds: float = 15.0
+    cold_start_text: str = DEFAULT_COLD_START_TEXT
 
     def __post_init__(self) -> None:
         if not isinstance(self.enabled, bool):
             raise FrappeRestSettingsError("RAVEN_INBOX_ENABLED must be true or false")
+        if not isinstance(self.file_intake_enabled, bool):
+            raise FrappeRestSettingsError("RAVEN_INBOX_FILE_INTAKE_ENABLED must be true or false")
         for field_name, bound in _INBOX_NUMBERS.items():
             _check_number(getattr(self, field_name), bound)
         if self.backoff_max_seconds < self.poll_interval_seconds:
@@ -302,6 +339,8 @@ class RavenInboxSettings:
             raise FrappeRestSettingsError("RAVEN_POLL_LEASE_SECONDS must exceed RAVEN_POLL_INTERVAL_SECONDS")
         if not isinstance(self.superseded_text, str) or not self.superseded_text.strip() or len(self.superseded_text) > 500:
             raise FrappeRestSettingsError("RAVEN_INBOX_SUPERSEDED_TEXT must be 1..500 characters")
+        if not isinstance(self.cold_start_text, str) or not self.cold_start_text.strip() or len(self.cold_start_text) > 500:
+            raise FrappeRestSettingsError("RAVEN_INBOX_COLD_START_TEXT must be 1..500 characters")
 
     @classmethod
     def from_environment(cls, environ: Mapping[str, str] | None = None) -> "RavenInboxSettings":
@@ -309,13 +348,18 @@ class RavenInboxSettings:
         raw_enabled = (env.get("RAVEN_INBOX_ENABLED") or "true").strip().lower()
         if raw_enabled not in {"true", "false"}:
             raise FrappeRestSettingsError("RAVEN_INBOX_ENABLED must be true or false")
+        raw_files = (env.get("RAVEN_INBOX_FILE_INTAKE_ENABLED") or "true").strip().lower()
+        if raw_files not in {"true", "false"}:
+            raise FrappeRestSettingsError("RAVEN_INBOX_FILE_INTAKE_ENABLED must be true or false")
         numbers = {
             field_name: _parse_number(env.get(bound.env), bound)
             for field_name, bound in _INBOX_NUMBERS.items()
         }
         return cls(
             enabled=raw_enabled == "true",
+            file_intake_enabled=raw_files == "true",
             superseded_text=env.get("RAVEN_INBOX_SUPERSEDED_TEXT") or DEFAULT_SUPERSEDED_TEXT,
+            cold_start_text=env.get("RAVEN_INBOX_COLD_START_TEXT") or DEFAULT_COLD_START_TEXT,
             **numbers,
         )
 

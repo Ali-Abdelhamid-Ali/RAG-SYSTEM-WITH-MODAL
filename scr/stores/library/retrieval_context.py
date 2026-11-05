@@ -46,14 +46,17 @@ from .contracts import LMS_RESOURCE_COMPONENTS, LibraryAccessDenied, LibraryConf
 from scr.DB.schemas.native_library import (
     CITED_SOURCES_HEADER,
     OUTSIDE_SOURCES_DECLARATIONS,
+    GENERAL_KNOWLEDGE_FOOTERS,
     OUTSIDE_SOURCES_FOOTERS,
     OUTSIDE_SOURCES_SEPARATOR,
     NativeLibrarySelection,
     append_cited_sources_block,
     strip_cited_sources_block,
     strip_outside_sources_declarations,
+    strip_trailing_sources_lines,
 )
 from .management import LibrarySearchCandidate
+from scr.shared.answer_quality import remove_presentation_marks
 from .hybrid_qdrant import (
     HYBRID_INDEX_PROFILE,
     HYBRID_STUDENT_COLLECTION,
@@ -630,33 +633,6 @@ class PreparedNativeLibraryContext:
     general_prompt: SourceGroundedPrompt | None = None
 
 
-_CLARIFICATION_ROUTING_VERSION = "unresolved-reference-v1"
-_CLARIFICATION_PATTERNS = {
-    "en": r"what (?:are|is) (?:its|their) (?:steps|treatment|symptoms|causes)",
-    "ar": r"(?:ما (?:هي )?|ايه )(?:خطواته|خطواتها|علاجه|علاجها|أعراضه|أعراضها)",
-}
-_CLARIFICATION_RESPONSES = {
-    "en": "Which condition or procedure are you referring to?",
-    "ar": "تقصد أي حالة أو إجراء؟",
-}
-
-
-def unresolved_reference_clarification(*, question: str, prior_messages: Sequence[tuple[str, str]], has_image: bool) -> str | None:
-    """Narrow reference-only safety route, not a general ambiguity classifier.
-
-    Only the enumerated complete phrase families with no authorized context
-    qualify. Named subjects and any nonempty verified history continue through
-    the existing retrieval path. Images can supply the missing referent.
-    """
-    if has_image or any(content.strip() for _, content in _normalize_prior_messages(prior_messages)):
-        return None
-    normalized = " ".join(question.strip().casefold().split()).rstrip("?؟.! ")
-    for language, pattern in _CLARIFICATION_PATTERNS.items():
-        if re.fullmatch(pattern, normalized):
-            return _CLARIFICATION_RESPONSES[language]
-    return None
-
-
 class NativeLibraryContextAssembler:
     """Revalidate authority and assemble a revision-bound native context.
 
@@ -764,6 +740,7 @@ class NativeLibraryContextAssembler:
         search_deadline_seconds: float | None = None,
         capture_retrieval: bool = False,
         search_profile: str | None = None,
+        follow_up: bool = False,
     ) -> PreparedNativeLibraryContext:
         """Assemble one native context; ``search_profile`` widens the sweep.
 
@@ -801,14 +778,13 @@ class NativeLibraryContextAssembler:
                 actor = resolved
         if actor is None:
             raise LibraryAccessDenied("native library actor is invalid")
-        clarification = unresolved_reference_clarification(
-            question=question, prior_messages=prior_messages, has_image=bool(selection.images),
-        )
-        availability = (True,) if clarification is not None else tuple(
+        # 2026-11-05 (plan A): the fixed "ما خطواته" pattern route is gone; an
+        # unclear message is routed by the turn analysis before retrieval.
+        availability = tuple(
             self._retrieval.has_search_candidates(actor=actor, entry=entry) for entry in selection.course_entries)
         available = any(availability) or bool(selection.images)
-        if clarification is not None or not available:
-            query = build_native_retrieval_query(question=question, prior_messages=prior_messages)
+        if not available:
+            query = build_native_retrieval_query(question=question, prior_messages=prior_messages, follow_up=follow_up)
             return PreparedNativeLibraryContext(
                 decision=RetrievalDecision(
                     selection=LibrarySelection(
@@ -824,8 +800,8 @@ class NativeLibraryContextAssembler:
                     ),
                     sources=(), threshold_status="not_applicable", no_context=True,
                     post_processing_status="not_applicable",
-                ), prompt=None, no_context_answer=clarification if available else no_context_response(language="ar" if _ARABIC.search(question) else "en"), query=query,
-                terminal_outcome="clarification" if available else "no_context",
+                ), prompt=None, no_context_answer=no_context_response(language="ar" if _ARABIC.search(question) else "en"), query=query,
+                terminal_outcome="no_context",
                 general_prompt=(build_outside_sources_prompt(
                     question=question, prior_messages=prior_messages,
                     max_answer_tokens=self._max_answer_tokens,
@@ -833,15 +809,15 @@ class NativeLibraryContextAssembler:
                     token_counter=self._token_counter,
                     additional_system_instruction=additional_system_instruction,
                     prompt_system=self._prompt_settings.system,
-                ) if not available and not selection.images and clarification is None else None),
+                ) if not selection.images else None),
             )
         # The model query rewrite was removed (owner, 2026-11-02): the search
         # always uses the deterministic query, recorded as such.
-        query = build_native_retrieval_query(question=question, prior_messages=prior_messages)
+        query = build_native_retrieval_query(question=question, prior_messages=prior_messages, follow_up=follow_up)
         query_rewrite_status = "deterministic_baseline"
         # The search keeps its labelled query; the reranker reads the
         # student's own words.
-        rerank_query = build_native_rerank_query(question=question, prior_messages=prior_messages)
+        rerank_query = build_native_rerank_query(question=question, prior_messages=prior_messages, follow_up=follow_up)
         effective_policy = self._policy
         if search_deadline_seconds is not None:
             if (
@@ -2177,54 +2153,28 @@ def _validate_prompt_system(prompt_system: object) -> None:
         raise LibraryConflict("prompt system is invalid")
 
 
-def _native_reference_text(value: str) -> str:
-    return re.sub(r"[\u064b-\u065f\u0670]", "", " ".join(value.casefold().split())).translate(
-        str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا"})
-    ).strip(" ؟?!.،")
+def _native_followup_anchor(question: str, history: Sequence[tuple[str, str]], follow_up: bool) -> str | None:
+    """The nearest earlier student message, for a turn the turn analysis called a follow-up.
 
-
-def _is_native_referential_followup(question: str) -> bool:
-    """Conservatively recognize explicit references, not every short question.
-
-    A named new topic (including a why/how question) stays authoritative. This
-    deterministic fallback resolves only clear references; it is not a model
-    rewrite or a claim to classify every possible conversational dependency.
+    2026-11-05 (plan A): whether a message continues the previous exchange is
+    decided by the turn analysis (``turn_type=follow_up``), never by a list of
+    phrases.  Assistant answers (which may themselves be wrong) never anchor.
     """
-    text = _native_reference_text(question)
-    if text in {
-        "why", "why not", "how so", "tell me more", "explain more", "explain further",
-        "لماذا", "ليه", "طيب ليه", "وضح اكثر", "اشرح اكثر", "وضح", "اشرح",
-    }:
-        return True
-    return bool(
-        re.match(r"^(?:what (?:causes?|is|are)|(?:how|why|when|where) (?:does|do|is|are|can|could|would)) (?:it|its|they|them|their)\b", text)
-        or re.search(r"\b(?:this|that)$", text)
-        or re.match(r"^(?:what|how) about\b", text)
-        or re.match(r"^(?:(?:و|طيب )?ماذا عن|وماذا عن)\s", text)
-        or re.search(r"(?:^|\s)(?:ذلك|هذا|هذه|ده|دي)$", text)
-        or re.match(r"^(?:اشرح|وضح|فسر|بسط)(?: لي)? (?:ذلك|هذا|هذه|ده|دي)(?:\s|$)", text)
-    )
 
-
-def _native_followup_anchor(question: str, history: Sequence[tuple[str, str]]) -> str | None:
-    if not _is_native_referential_followup(question):
+    if not follow_up:
         return None
-    current = _native_reference_text(question)
-    # Skip repeated references and acknowledgements to find the nearest
-    # named user topic. Standalone retries never reach this reference branch.
-    # Never use assistant answers (which may themselves be wrong).
-    acknowledgements = {"thanks", "thank you", "ok", "okay", "شكرا", "تمام", "حسنا"}
+    current = " ".join(question.split())
     for role, content in reversed(history):
-        if role != "user" or not content.strip():
-            continue
-        if _native_reference_text(content) == current or _native_reference_text(content) in acknowledgements or _is_native_referential_followup(content):
+        if role != "user" or not content.strip() or " ".join(content.split()) == current:
             continue
         return content.strip()[:256]
     return None
 
 
-def build_native_retrieval_query(*, question: str, prior_messages: Sequence[tuple[str, str]]) -> str:
-    """Search the current topic, resolving only explicit references to a user turn."""
+def build_native_retrieval_query(
+    *, question: str, prior_messages: Sequence[tuple[str, str]], follow_up: bool = False,
+) -> str:
+    """Search the current topic; a follow-up also names the student's previous message."""
     if not isinstance(question, str) or not question.strip():
         raise LibraryConflict("native retrieval question is invalid")
     history = _normalize_prior_messages(prior_messages)
@@ -2234,7 +2184,7 @@ def build_native_retrieval_query(*, question: str, prior_messages: Sequence[tupl
     current = f"user: {question_text}"
     if len(current) > _MAX_QUERY_CHARS:
         current = question_text
-    anchor = _native_followup_anchor(question_text, history)
+    anchor = _native_followup_anchor(question_text, history, follow_up)
     if anchor is None:
         return current
     available = _MAX_QUERY_CHARS - len(current) - len("prior_user_topic: ") - 1
@@ -2248,6 +2198,7 @@ def build_native_rerank_query(
     question: str,
     prior_messages: Sequence[tuple[str, str]],
     rewritten_query: str | None = None,
+    follow_up: bool = False,
 ) -> str:
     """The cross-encoder reads the student's own words, never a role label.
 
@@ -2277,7 +2228,7 @@ def build_native_rerank_query(
     question_text = question.strip()
     if len(question_text) > _MAX_QUERY_CHARS:
         raise LibraryConflict("native retrieval question is too long")
-    anchor = _native_followup_anchor(question_text, history)
+    anchor = _native_followup_anchor(question_text, history, follow_up)
     if anchor is None:
         return question_text
     available = _MAX_QUERY_CHARS - len(question_text) - 1
@@ -2302,7 +2253,7 @@ def outside_sources_declaration(*, language: str) -> str:
     return OUTSIDE_SOURCES_DECLARATIONS[language]
 
 
-def apply_outside_sources_declaration(answer: str, *, language: str) -> str:
+def apply_outside_sources_declaration(answer: str, *, language: str, kind: str = "no_match") -> str:
     """Append a concise no-sources footer exactly once, removing legacy notices.
 
     Any declaration already opening ``answer``, in either language, is removed
@@ -2314,10 +2265,14 @@ def apply_outside_sources_declaration(answer: str, *, language: str) -> str:
     outside_sources_declaration(language=language)  # Validate the supported language.
     if not isinstance(answer, str):
         raise LibraryConflict("outside-sources answer is invalid")
-    body = strip_outside_sources_declarations(answer)
+    # 2026-11-05: a copy of the footer the model wrote itself (seen inline,
+    # after an RLM) is removed first, so the answer ends with exactly one.
+    body = strip_outside_sources_declarations(strip_trailing_sources_lines(remove_presentation_marks(answer)))
     if not body.strip():
         raise LibraryConflict("outside-sources answer is empty")
-    return body.rstrip() + OUTSIDE_SOURCES_SEPARATOR + OUTSIDE_SOURCES_FOOTERS[language]
+    if kind not in GENERAL_KNOWLEDGE_FOOTERS:
+        raise LibraryConflict("outside-sources footer kind is invalid")
+    return body.rstrip() + OUTSIDE_SOURCES_SEPARATOR + GENERAL_KNOWLEDGE_FOOTERS[kind][language]
 
 
 def no_context_response(*, language: str) -> str:
@@ -3106,7 +3061,9 @@ def _instructions(language: str, *, has_image: bool = False) -> str:
 
 def _outside_sources_instructions(language: str) -> str:
     """The general-knowledge contract (``scr/shared/prompts/outside.py``)."""
-    return outside_prompts.STUDY_INTENT + (outside_prompts.AR if language == "ar" else outside_prompts.EN)
+    if language not in {"ar", "en"}:
+        raise LibraryConflict("outside-sources language is invalid")
+    return outside_prompts.STUDY_INTENT + outside_prompts.GENERAL
 
 
 def _shared_prompt_contract_members() -> dict[str, object]:
@@ -3125,11 +3082,6 @@ def _shared_prompt_contract_members() -> dict[str, object]:
             "declarations": dict(OUTSIDE_SOURCES_DECLARATIONS),
             "rule": OUTSIDE_SOURCES_RULE,
             "separator": OUTSIDE_SOURCES_SEPARATOR,
-        },
-        "clarification_routing": {
-            "version": _CLARIFICATION_ROUTING_VERSION,
-            "patterns": _CLARIFICATION_PATTERNS,
-            "responses": _CLARIFICATION_RESPONSES,
         },
     }
 
@@ -3211,15 +3163,6 @@ def source_grounded_prompt_contract_evidence() -> Mapping[str, str]:
                 "declarations": dict(OUTSIDE_SOURCES_DECLARATIONS),
                 "rule": OUTSIDE_SOURCES_RULE,
                 "separator": OUTSIDE_SOURCES_SEPARATOR,
-            },
-
-            "clarification_routing": {
-                "version": _CLARIFICATION_ROUTING_VERSION,
-                "patterns": _CLARIFICATION_PATTERNS,
-                "responses": _CLARIFICATION_RESPONSES,
-                "bypass": "image-or-nonempty-authorized-epoch-history",
-                "normalization": "whitespace-casefold-trailing-question-period-exclamation",
-                "terminal_outcome": "clarification",
             },
         },
         ensure_ascii=False,

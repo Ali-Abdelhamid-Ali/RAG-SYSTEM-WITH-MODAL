@@ -13,6 +13,7 @@ import re
 from scr.gpu_modal.bge_m3_hybrid_inference.model_provenance import MODEL_REVISION
 from scr.stores.documents.ingestion_graph import build_document_ingestion_graph
 from scr.stores.documents.semantic_chunker import (
+    DEFAULT_MIN_TOKENS_MODE,
     MAX_SEMANTIC_EMBEDDING_BATCH_TEXTS,
     MAX_SEMANTIC_EMBEDDING_TOKENS_PER_TEXT,
     SemanticChunkPolicy,
@@ -99,6 +100,10 @@ class LibrarySemanticIngestionSettings:
     max_units: str = "10000"
     max_characters: str = "4000000"
     checkpoint_root: str | None = None
+    #: ``RAVEN_LIBRARY_SEMANTIC_MIN_TOKENS_MODE``: ``merge`` (default since F9,
+    #: 2026-11-05: a short document is one chunk and a group under
+    #: ``min_tokens`` joins its neighbour) or ``advisory`` (the old split).
+    min_tokens_mode: str = DEFAULT_MIN_TOKENS_MODE
 
     @classmethod
     def from_environment(cls) -> "LibrarySemanticIngestionSettings":
@@ -117,6 +122,7 @@ class LibrarySemanticIngestionSettings:
             max_units=os.getenv("RAVEN_LIBRARY_SEMANTIC_MAX_UNITS", "10000"),
             max_characters=os.getenv("RAVEN_LIBRARY_SEMANTIC_MAX_CHARACTERS", "4000000"),
             checkpoint_root=os.getenv("RAVEN_LIBRARY_SEMANTIC_CHECKPOINT_ROOT"),
+            min_tokens_mode=os.getenv("RAVEN_LIBRARY_SEMANTIC_MIN_TOKENS_MODE", DEFAULT_MIN_TOKENS_MODE).strip().lower(),
         )
 
 
@@ -168,6 +174,7 @@ def build_library_ingestion_graph(*, hybrid_embedder, embedding_timeout_seconds=
         raise ValueError('semantic document timeout must be positive and at most 7200 seconds')
     policy = SemanticChunkPolicy(
         min_tokens=int(settings.min_tokens),
+        min_tokens_mode=settings.min_tokens_mode,
         max_tokens=int(settings.max_tokens),
         breakpoint_threshold_type=settings.breakpoint_threshold_type,
         breakpoint_threshold_amount=float(settings.breakpoint_threshold_amount),

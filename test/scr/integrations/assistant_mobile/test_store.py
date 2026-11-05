@@ -1,4 +1,4 @@
-"""``MobileTurnStore``: turns, rate counting, paging and the job (WS3); citations are ``test_citations.py``."""
+"""``MobileTurnStore``: turns, rate counting (R5), conversations (M1), paging and the job; citations are ``test_citations.py``."""
 
 from __future__ import annotations
 
@@ -73,13 +73,61 @@ def test_a_turn_without_a_job_can_be_released_and_one_with_a_job_cannot(sessions
     assert store.find(owner_user_id=USER, request_id=bound.request_id) is not None
 
 
-def test_recent_turns_are_counted_per_student(sessions) -> None:
+def test_recent_questions_are_counted_per_student_on_both_channels(sessions) -> None:
+    """R5: the count is the student's answer jobs -- mobile and Raven -- never a course command."""
+
     store = MobileTurnStore(sessions)
-    for minutes in (0, 5, 9):
-        store.insert(_record(minutes=minutes))
-    store.insert(_record("other@example.invalid", minutes=9))
-    assert store.count_since(owner_user_id=USER, since=T0 + timedelta(minutes=5)) == 2
-    assert store.count_since(owner_user_id=USER, since=T0) == 3
+    with sessions() as session, session.begin():
+        for minutes in (0, 5, 9):
+            record = _record(minutes=minutes)
+            store.insert(record)
+            session.add(_job(record, accepted=record.created_at))
+        other = _record("other@example.invalid", minutes=9)
+        session.add(_job(other, accepted=other.created_at))
+        raven = replace(_record(minutes=7), channel_id="student@example.invalid _ assistant@example.invalid")
+        session.add(_job(raven, accepted=raven.created_at))
+        command = _record(minutes=8)
+        session.add(_job(command, accepted=command.created_at, answer_reason="assistant_command"))
+        image_turn = _record(minutes=8)
+        session.add(_job(image_turn, accepted=image_turn.created_at, answer_reason="assistant_command_image"))
+        title = _record(minutes=8)
+        session.add(_job(title, accepted=title.created_at, kind="summary"))
+    assert store.count_since(owner_user_id=USER, since=T0 + timedelta(minutes=5)) == 3
+    assert store.count_since(owner_user_id=USER, since=T0) == 4
+    assert store.count_since(owner_user_id=USER, since=T0 + timedelta(minutes=10)) == 0
+
+
+def test_a_turn_keeps_its_conversation_id(sessions) -> None:
+    store = MobileTurnStore(sessions)
+    conversation = str(uuid4())
+    record = replace(_record(), channel_id=mobile_channel_id(SITE, USER, COURSE, conversation),
+                     conversation_id=conversation)
+    store.insert(record)
+    assert store.find(owner_user_id=USER, request_id=record.request_id).conversation_id == conversation
+
+
+def test_conversations_are_grouped_by_channel_newest_activity_first(sessions) -> None:
+    store = MobileTurnStore(sessions)
+    conversation = str(uuid4())
+    default_first, default_last = _record(minutes=0), _record(minutes=2)
+    side_first = replace(_record(minutes=1), channel_id=mobile_channel_id(SITE, USER, COURSE, conversation),
+                         conversation_id=conversation)
+    side_last = replace(side_first, job_id=uuid4(), request_id=uuid4(), created_at=T0 + timedelta(minutes=5))
+    other_course = replace(_record(minutes=9), course="eye-physiology",
+                           channel_id=mobile_channel_id(SITE, USER, "eye-physiology"))
+    other_student = _record("other@example.invalid", minutes=9)
+    for record in (default_first, default_last, side_first, side_last, other_course, other_student):
+        store.insert(record)
+    with sessions() as session, session.begin():
+        session.add(_job(side_first, question="Why is the cornea clear?"))
+        session.add(_job(default_last, question="later"))  # the default's first turn has no job yet
+    rows = store.conversations(owner_user_id=USER, course=COURSE)
+    assert [(row.conversation_id, row.turn_count, row.first_question, row.last_activity_at) for row in rows] == [
+        (conversation, 2, "Why is the cornea clear?", T0 + timedelta(minutes=5)),
+        (None, 2, None, T0 + timedelta(minutes=2)),
+    ]
+    assert [row.channel_id for row in rows] == [side_first.channel_id, mobile_channel_id(SITE, USER, COURSE)]
+    assert store.conversations(owner_user_id="nobody@example.invalid", course=COURSE) == []
 
 
 def test_turns_page_newest_first_and_after_a_cursor(sessions) -> None:
@@ -94,13 +142,16 @@ def test_turns_page_newest_first_and_after_a_cursor(sessions) -> None:
     assert store.page(owner_user_id="other@example.invalid", limit=10) == []
 
 
-def _job(record: TurnRecord, *, state: str = "delivered", decision: dict | None = None) -> RagChatJob:
+def _job(
+    record: TurnRecord, *, state: str = "delivered", decision: dict | None = None, accepted: datetime = T0,
+    answer_reason: str | None = None, kind: str = "answer", question: str = "What is the cornea?",
+) -> RagChatJob:
     return RagChatJob(
-        id=record.job_id, job_key=uuid4().hex, kind="answer", owner_user_id=record.owner_user_id, site=SITE,
+        id=record.job_id, job_key=uuid4().hex, kind=kind, owner_user_id=record.owner_user_id, site=SITE,
         channel_id=record.channel_id, question_message_id=mobile_message_id(record.request_id), source_revision=0,
-        question="What is the cornea?", question_digest="a" * 64, state=state, answer_content="An answer. [S1]",
+        question=question, question_digest="a" * 64, state=state, answer_content="An answer. [S1]",
         answer_decision_json=json.dumps(decision) if decision is not None else None, failure_kind=None,
-        accepted_at=T0.replace(tzinfo=None),
+        accepted_at=accepted.replace(tzinfo=None), answer_reason=answer_reason,
     )
 
 

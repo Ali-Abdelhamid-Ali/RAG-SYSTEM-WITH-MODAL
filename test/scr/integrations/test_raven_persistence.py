@@ -85,7 +85,7 @@ def test_readiness_checks_the_native_contract_whatever_the_flag_says(monkeypatch
     """``verify_schema`` no longer reads the environment at all."""
 
     monkeypatch.delenv("RAVEN_NATIVE_PERSISTENCE_ENABLED", raising=False)
-    session = _SchemaSession(columns=_native_columns(), revision="20261023_mobile_assistant_turns")
+    session = _SchemaSession(columns=_native_columns(), revision="20261024_mobile_conversations")
     persistence.SQLAlchemyRavenChatCrud(lambda: session).verify_schema()
     assert (session.column_queries, session.revision_queries) == (1, 1)
 
@@ -135,8 +135,8 @@ def test_native_readiness_uses_one_mariadb_metadata_query_and_current_head(monke
     assert session.revision_queries == 1
     assert "chats" not in persistence._REQUIRED_NATIVE_SCHEMA
     assert "messages" not in persistence._REQUIRED_NATIVE_SCHEMA
-    assert persistence._REQUIRED_NATIVE_SCHEMA_REVISION == "20261023_mobile_assistant_turns"
-    assert persistence._COMPATIBLE_NATIVE_SCHEMA_REVISIONS == frozenset({"20261023_mobile_assistant_turns"})
+    assert persistence._REQUIRED_NATIVE_SCHEMA_REVISION == "20261024_mobile_conversations"
+    assert persistence._COMPATIBLE_NATIVE_SCHEMA_REVISIONS == frozenset({"20261024_mobile_conversations"})
     assert "cited" in persistence._REQUIRED_NATIVE_SCHEMA["retrieval_results"]
 
 
@@ -212,5 +212,5 @@ def test_native_readiness_requires_span_columns_even_with_current_revision(monke
 @pytest.mark.parametrize('table',['rag_student_feedback_events','rag_student_feedback_gate'])
 def test_current_head_without_feedback_operational_table_is_not_ready(table):
     columns=_native_columns();columns.pop(table)
-    session=_SchemaSession(columns=columns,revision='20261023_mobile_assistant_turns')
+    session=_SchemaSession(columns=columns,revision='20261024_mobile_conversations')
     with pytest.raises(RuntimeError):persistence.SQLAlchemyRavenChatCrud(lambda:session).verify_schema()

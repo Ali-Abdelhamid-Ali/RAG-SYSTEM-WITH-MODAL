@@ -31,6 +31,7 @@ class Store:
     """``MobileTurnStore``'s interface over dicts."""
 
     def __init__(self) -> None:
+        self.raven_questions = []
         self.turns: dict[tuple[str, UUID], TurnRecord] = {}
         self.jobs: dict[UUID, TurnJob] = {}
         self.cited: dict[UUID, list[TurnCitationRow]] = {}
@@ -54,12 +55,31 @@ class Store:
             return False
         return self.turns.pop((record.owner_user_id, record.request_id), None) is not None
 
-    def count_since(self, *, owner_user_id, since):
-        return sum(1 for (owner, _), turn in self.turns.items() if owner == owner_user_id and turn.created_at >= since)
+    #: R5: questions the same student asked in Raven (the real count reads both channels' jobs).
+    raven_questions: list[datetime] = []
 
-    def page(self, *, owner_user_id, limit, before=None, course=None):
+    def count_since(self, *, owner_user_id, since):
+        mobile = sum(1 for (owner, _), turn in self.turns.items() if owner == owner_user_id and turn.created_at >= since)
+        return mobile + sum(1 for asked in self.raven_questions if asked >= since)
+
+    def conversations(self, *, owner_user_id, course):
+        from scr.integrations.assistant_mobile.store import ConversationRow
+
+        groups: dict[str, list[TurnRecord]] = {}
+        for (owner, _), turn in sorted(self.turns.items(), key=lambda item: item[1].created_at):
+            if owner == owner_user_id and turn.course == course:
+                groups.setdefault(turn.channel_id, []).append(turn)
+        rows = [ConversationRow(
+            channel_id=channel, conversation_id=next((t.conversation_id for t in turns if t.conversation_id), None),
+            last_activity_at=turns[-1].created_at, turn_count=len(turns),
+            first_question=getattr(self.jobs.get(turns[0].job_id), "question", None),
+        ) for channel, turns in groups.items()]
+        return sorted(rows, key=lambda row: (row.last_activity_at, row.channel_id), reverse=True)
+
+    def page(self, *, owner_user_id, limit, before=None, course=None, channel_id=None):
         mine = sorted((turn for (owner, _), turn in self.turns.items()
-                       if owner == owner_user_id and course in (None, turn.course)),
+                       if owner == owner_user_id and course in (None, turn.course)
+                       and channel_id in (None, turn.channel_id)),
                       key=lambda turn: (turn.created_at, turn.job_id), reverse=True)
         if before is not None:
             mine = [turn for turn in mine if (turn.created_at, turn.job_id) < (before.created_at, before.job_id)]
@@ -92,6 +112,7 @@ class Acceptor:
             outcome=self.outcome if delivered else None, failure_kind=self.failure_kind,
             owner_user_id=source.owner_user_id, site=source.site, channel_id=source.conversation_channel_id,
             question_message_id=source.message_id, source_revision=0, question_digest=source.question_digest,
+            question=source.content,
         )
         request_id = UUID(source.message_id.split(":", 1)[1])
         self.store.cited[request_id] = [TurnCitationRow(rank=1, title="Cornea notes", course=COURSE, lesson="cornea")]
@@ -426,6 +447,109 @@ def test_the_rate_limit_counts_new_turns_in_the_window() -> None:
     assert _data(_ask(service, _body()))["status"] == "answered"
 
 
+def test_the_rate_limit_counts_the_students_raven_questions_too() -> None:
+    """R5: one limit across both channels -- questions asked in Raven fill the mobile window."""
+
+    service, store, clock = _service(rate_limit_per_window=3, rate_window_seconds=300)
+    store.raven_questions = [clock.now - timedelta(seconds=60), clock.now - timedelta(seconds=30)]
+    _ask(service, _body())
+    with pytest.raises(MobileRefusal) as refused:
+        _ask(service, _body())
+    assert refused.value.status_code == 429
+    clock.now += timedelta(seconds=271)  # the first Raven question leaves the window
+    assert _data(_ask(service, _body()))["status"] == "answered"
+
+
+def test_the_rate_limit_settings_are_the_shared_ones() -> None:
+    settings = AssistantMobileSettings.from_environment({"RAVEN_STUDENT_RATE_LIMIT_PER_WINDOW": "4",
+                                                         "RAVEN_STUDENT_RATE_WINDOW_SECONDS": "120"})
+    assert (settings.rate_limit_per_window, settings.rate_window_seconds) == (4, 120)
+    assert (AssistantMobileSettings.from_environment({}).rate_limit_per_window,
+            AssistantMobileSettings.from_environment({}).rate_window_seconds) == (10, 300)
+
+
+def test_a_waiting_answer_says_the_model_is_waking_while_it_waits() -> None:
+    """B3: ``request_in_progress`` with ``failure_kind=model_cold_start`` carries the waking message."""
+    from scr.integrations.assistant_mobile.contract import MODEL_WAKING_MESSAGE, STATUS_MESSAGES
+
+    store = Store()
+    service, _, _ = _service(store, Acceptor(store, finish=None, failure_kind="model_cold_start"))
+    data = _data(_ask(service, _body()))
+    assert (data["status"], data["message"]) == ("request_in_progress", MODEL_WAKING_MESSAGE)
+    assert MODEL_WAKING_MESSAGE == "النموذج يستيقظ الآن، وقد يستغرق ذلك حتى 5 دقائق…"
+    store2 = Store()
+    service, _, _ = _service(store2, Acceptor(store2, finish=None, failure_kind="model_capacity"))
+    assert _data(_ask(service, _body()))["message"] == STATUS_MESSAGES["request_in_progress"]
+    store3 = Store()
+    service, _, _ = _service(store3, Acceptor(store3, finish="failed", failure_kind="model_cold_start"))
+    data = _data(_ask(service, _body()))
+    assert data["status"] == "provider_unavailable" and data["message"] == STATUS_MESSAGES["provider_unavailable"]
+
+
+# -- M1: GET /v1/assistant/conversations ------------------------------------------
+
+
+def _conversations(service, owner=USER, **query):
+    return _data(anyio.run(lambda: service.conversations(owner, **{"course": COURSE, "limit": None, "before": None,
+                                                                  **query})))
+
+
+def test_conversations_list_the_default_and_each_new_one_newest_activity_first() -> None:
+    service, store, clock = _service()
+    first, second = str(uuid4()), str(uuid4())
+    _ask(service, _body(question="Default question"))
+    clock.now += timedelta(minutes=1)
+    _ask(service, _body(question="First side question", conversation_id=first))
+    clock.now += timedelta(minutes=1)
+    _ask(service, _body(question="Second side question", conversation_id=second))
+    clock.now += timedelta(minutes=1)
+    _ask(service, _body(question="Back to the first", conversation_id=first))
+    assert {turn.conversation_id for turn in store.turns.values()} == {None, first, second}
+    data = _conversations(service)
+    assert [(item["conversation_id"], item["first_question"], item["turn_count"]) for item in data["conversations"]] == [
+        (first, "First side question", 2), (second, "Second side question", 1), (None, "Default question", 1),
+    ]
+    assert data["conversations"][0]["last_activity_at"] == "2026-10-29T11:03:00+00:00"
+    assert (data["course"], data["limit"], data["before"], data["next_before"]) == (COURSE, 20, None, None)
+    assert _conversations(service, owner=OTHER)["conversations"] == []
+
+
+def test_conversations_page_with_before_and_next_before() -> None:
+    service, _, clock = _service()
+    ids = []
+    _ask(service, _body())
+    for _ in range(3):
+        clock.now += timedelta(minutes=1)
+        ids.append(str(uuid4()))
+        _ask(service, _body(conversation_id=ids[-1]))
+    page = _conversations(service, limit="2")
+    assert [item["conversation_id"] for item in page["conversations"]] == [ids[2], ids[1]]
+    assert page["next_before"] == ids[1]
+    rest = _conversations(service, limit="2", before=page["next_before"])
+    assert [item["conversation_id"] for item in rest["conversations"]] == [ids[0], None]
+    assert rest["next_before"] is None
+    tail = _conversations(service, limit="1", before=ids[0])
+    assert [item["conversation_id"] for item in tail["conversations"]] == [None] and tail["next_before"] is None
+    assert _conversations(service, before="default")["conversations"] == []
+
+
+@pytest.mark.parametrize(("query", "message"), [
+    ({"course": None}, "course is required."),
+    ({"course": "x" * 141}, "course is invalid."),
+    ({"limit": "0"}, "limit must be between 1 and 50."),
+    ({"limit": "51"}, "limit must be between 1 and 50."),
+    ({"limit": "x"}, "limit must be between 1 and 50."),
+    ({"before": "not-a-uuid"}, "Invalid conversation_id."),
+    ({"before": str(uuid4())}, "before is not one of your conversations."),
+])
+def test_a_bad_conversation_query_is_417(query, message) -> None:
+    service, _, _ = _service()
+    _ask(service, _body())
+    with pytest.raises(MobileRefusal) as refused:
+        _conversations(service, **query)
+    assert (refused.value.status_code, refused.value.message) == (417, message)
+
+
 def test_a_replay_is_never_rate_limited() -> None:
     service, _, _ = _service(rate_limit_per_window=1)
     request_id = uuid4()
@@ -751,3 +875,95 @@ def test_a_model_only_question_releases_the_material_binding_first() -> None:
     released.clear()
     _ask(service, _body(question="What is the cornea?"))
     assert released == [], "a question on material keeps its binding"
+
+
+# -- W6 (2026-11-05): conversations within a course -------------------------------
+
+
+def test_a_conversation_id_is_its_own_channel_and_omitting_it_keeps_the_old_one() -> None:
+    service, store, _ = _service()
+    default, first, second = uuid4(), uuid4(), uuid4()
+    conversation, other = uuid4(), uuid4()
+    _ask(service, _body(default))
+    _ask(service, _body(first, conversation_id=str(conversation)))
+    _ask(service, _body(second, conversation_id=str(other)))
+    channels = {request_id: store.turns[(USER, request_id)].channel_id for request_id in (default, first, second)}
+    assert channels[default] == mobile_channel_id(SITE, USER, COURSE), "no conversation_id: the earlier channel"
+    assert channels[first] == mobile_channel_id(SITE, USER, COURSE, str(conversation))
+    assert len(set(channels.values())) == 3, "each conversation is its own history"
+    [accepted_first] = [item for item in service.acceptor.accepted if item[0].conversation_channel_id == channels[first]]
+    assert accepted_first is not None
+
+
+def test_a_replay_in_another_conversation_is_417_and_a_bad_conversation_id_is_refused() -> None:
+    service, _, _ = _service()
+    request_id, conversation = uuid4(), uuid4()
+    _ask(service, _body(request_id, conversation_id=str(conversation)))
+    assert _data(_ask(service, _body(request_id, conversation_id=str(conversation))))["status"]
+    for change in ({}, {"conversation_id": str(uuid4())}):
+        with pytest.raises(MobileRefusal) as refused:
+            _ask(service, _body(request_id, **change))
+        assert refused.value.status_code == 417
+    for bad in ("not-a-uuid", "00000000-0000-1000-8000-000000000000"):
+        with pytest.raises(MobileRefusal) as refused:
+            _ask(service, _body(uuid4(), conversation_id=bad))
+        assert refused.value.status_code == 417
+
+
+def test_turns_can_be_read_per_conversation() -> None:
+    service, _, clock = _service()
+    conversation = uuid4()
+    default, inside = uuid4(), uuid4()
+    _ask(service, _body(default))
+    clock.now += timedelta(seconds=1)
+    _ask(service, _body(inside, conversation_id=str(conversation)))
+
+    def page(**arguments):
+        return _data(anyio.run(lambda: service.turns(USER, limit=None, before=None, **arguments)))
+
+    listed = page(course=COURSE, conversation_id=str(conversation))
+    assert [turn["request_id"] for turn in listed["turns"]] == [str(inside)]
+    assert listed["conversation_id"] == str(conversation)
+    assert len(page(course=COURSE)["turns"]) == 2, "without conversation_id: every turn of the course, as before"
+    for arguments in ({"conversation_id": str(conversation)}, {"course": COURSE, "conversation_id": "nope"}):
+        with pytest.raises(MobileRefusal) as refused:
+            anyio.run(lambda arguments=arguments: service.turns(USER, limit=None, before=None, **arguments))
+        assert refused.value.status_code == 417
+    with pytest.raises(MobileRefusal) as refused:
+        anyio.run(lambda: service.turns(USER, limit=None, before=str(default), course=COURSE,
+                                        conversation_id=str(conversation)))
+    assert refused.value.status_code == 417, "a cursor from another conversation is refused"
+    # One turn read inside its conversation; read as another conversation's it does not exist.
+    assert _data(anyio.run(lambda: service.turn(USER, str(inside), conversation_id=str(conversation))))
+    for wrong in (str(uuid4()), "bad"):
+        with pytest.raises(MobileRefusal) as refused:
+            anyio.run(lambda wrong=wrong: service.turn(USER, str(inside), conversation_id=wrong))
+        assert refused.value.status_code == 404
+
+
+# -- 2026-11-05: every turn carries the student's question ------------------------
+
+
+def test_ask_turn_and_turns_carry_the_question_as_asked() -> None:
+    service, store, _ = _service()
+    request_id = uuid4()
+    asked = _data(_ask(service, _body(request_id, question="ما وظيفة القرنية؟")))
+    assert asked["question"] == "ما وظيفة القرنية؟" and list(asked)[:2] == ["status", "question"]
+    assert _data(anyio.run(lambda: service.turn(USER, str(request_id))))["question"] == "ما وظيفة القرنية؟"
+    listed = _data(anyio.run(lambda: service.turns(USER, limit=None, before=None)))
+    assert [turn["question"] for turn in listed["turns"]] == ["ما وظيفة القرنية؟"]
+
+
+def test_a_turn_whose_job_is_unavailable_has_a_null_question() -> None:
+    service, store, _ = _service()
+    request_id = uuid4()
+    _ask(service, _body(request_id))
+    store.jobs.clear()  # e.g. a turn recorded before its job was written
+    assert _data(anyio.run(lambda: service.turn(USER, str(request_id))))["question"] is None
+
+
+def test_a_refused_or_sourceless_ask_echoes_its_question() -> None:
+    service, _, _ = _service()
+    assert _data(_ask(service, _body(question="/مواد")))["question"] == "/مواد"
+    empty = _data(_ask(service, _body(question="What?"), selections=Selections(result=None)))
+    assert (empty["status"], empty["question"]) == ("no_sources", "What?")

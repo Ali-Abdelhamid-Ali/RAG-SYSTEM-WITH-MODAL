@@ -9,8 +9,13 @@ Variable                                   Default   Meaning
                                                      assistant screen only when true
 ``ASSISTANT_SYNC_WAIT_SECONDS``            20        how long ``ask`` waits for the answer
 ``ASSISTANT_SYNC_POLL_SECONDS``            0.5       how often that wait re-reads the job
-``ASSISTANT_MOBILE_RATE_LIMIT_PER_WINDOW`` 10        new questions per student per window
-``ASSISTANT_MOBILE_RATE_WINDOW_SECONDS``   300       the window
+``RAVEN_STUDENT_RATE_LIMIT_PER_WINDOW``    10        new questions per student per window, Raven
+                                                     and mobile together (R5, 2026-11-05;
+                                                     ``scr/shared/question_rate_limit.py``; the
+                                                     old ``ASSISTANT_MOBILE_RATE_LIMIT_PER_WINDOW``
+                                                     is read when it is unset)
+``RAVEN_STUDENT_RATE_WINDOW_SECONDS``      300       the window (fallback
+                                                     ``ASSISTANT_MOBILE_RATE_WINDOW_SECONDS``)
 ``ASSISTANT_MOBILE_TOKEN_CACHE_SECONDS``   300       positive token-check cache, 0..3600 (0 = off);
                                                      an entry never outlives the token's ``exp``
 ``ASSISTANT_MOBILE_TOKEN_NEGATIVE_CACHE_SECONDS`` 30 a refused token is refused again without
@@ -58,6 +63,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from scr.shared.env_flags import strict_boolean
+from scr.shared.question_rate_limit import QuestionRateLimitSettings
 from scr.shared.image_type import MAX_QUESTION_IMAGES
 
 __all__ = ["ASSISTANT_MOBILE_API_VARIABLE", "AssistantMobileSettings", "DEFAULT_ALLOWED_CLIENT_IDS"]
@@ -143,6 +149,7 @@ class AssistantMobileSettings:
                 ZoneInfo(zone)
             except (ZoneInfoNotFoundError, ValueError):
                 raise RuntimeError("ASSISTANT_MOBILE_TIME_ZONE must be an IANA time zone") from None
+        rate_limit = QuestionRateLimitSettings.from_environment(env)
         return cls(
             enabled=strict_boolean(ASSISTANT_MOBILE_API_VARIABLE, env.get(ASSISTANT_MOBILE_API_VARIABLE), default=False),
             grounded_enabled=strict_boolean(
@@ -150,8 +157,8 @@ class AssistantMobileSettings:
             ),
             sync_wait_seconds=float(_number(env, "ASSISTANT_SYNC_WAIT_SECONDS", 20.0, 0.0, 60.0, integer=False)),
             poll_interval_seconds=float(_number(env, "ASSISTANT_SYNC_POLL_SECONDS", 0.5, 0.05, 5.0, integer=False)),
-            rate_limit_per_window=int(_number(env, "ASSISTANT_MOBILE_RATE_LIMIT_PER_WINDOW", 10, 1, 1000, integer=True)),
-            rate_window_seconds=int(_number(env, "ASSISTANT_MOBILE_RATE_WINDOW_SECONDS", 300, 1, 86_400, integer=True)),
+            rate_limit_per_window=rate_limit.limit_per_window,
+            rate_window_seconds=rate_limit.window_seconds,
             token_cache_seconds=int(_number(env, "ASSISTANT_MOBILE_TOKEN_CACHE_SECONDS", 300, 0, 3_600, integer=True)),
             token_negative_cache_seconds=int(
                 _number(env, "ASSISTANT_MOBILE_TOKEN_NEGATIVE_CACHE_SECONDS", 30, 0, 3_600, integer=True)

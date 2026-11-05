@@ -354,3 +354,29 @@ def test_a_token_check_client_reads_no_key_file_and_sends_no_api_key() -> None:
     assert client.introspect_token("t0k3n").active is False
     assert client.get_logged_user("t0k3n") == "student01@example.com"
     assert seen == [None, "Bearer t0k3n"]
+
+
+# -- W6 (2026-11-05): the assistant's DM threads -------------------------------------
+
+
+def test_dm_threads_are_listed_with_raven_get_all_threads_and_members_read_per_thread() -> None:
+    handler = _counting(httpx.Response(200, json={"message": [{"name": "t1", "is_dm_thread": 1}]}))
+    rows = _client(handler).list_dm_threads(limit=50, start_after=100)
+    [request] = handler.calls  # type: ignore[attr-defined]
+    assert rows == [{"name": "t1", "is_dm_thread": 1}] and request.method == "GET"
+    assert request.url.path == "/api/method/raven.api.threads.get_all_threads"
+    assert dict(request.url.params) == {"is_ai_thread": "0", "start_after": "100", "limit": "50",
+                                        "fetch_members": "false"}
+    assert request.headers["authorization"] == ASSISTANT_KEY.authorization()
+    members = _counting(httpx.Response(200, json={"message": {"members": {STUDENT: {}, "bot@x": {}},
+                                                              "message_count": 2}}))
+    assert _client(members).thread_members("t1") == frozenset({STUDENT, "bot@x"})
+
+
+@pytest.mark.parametrize("body", [{"message": {"not": "a list"}}, {"message": [{"name": "t"}] * 3},
+                                  {"message": [1]}])
+def test_a_thread_listing_outside_the_documented_shape_is_a_protocol_error(body) -> None:
+    with pytest.raises(FrappeProtocolError):
+        _client(_counting(httpx.Response(200, json=body))).list_dm_threads(limit=2)
+    with pytest.raises(FrappeProtocolError):
+        _client(_counting(httpx.Response(200, json={"message": {"members": ["a"]}}))).thread_members("t1")

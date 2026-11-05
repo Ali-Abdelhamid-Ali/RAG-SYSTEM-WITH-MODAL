@@ -49,7 +49,7 @@ RAVEN_PERSISTENCE_NAMESPACE = UUID("6e0b4d40-0dfd-5a56-9760-1df29b4e380b")
 _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
     "rag_mobile_assistant_turns": {
         "job_id", "owner_user_id", "request_id", "site", "channel_id", "course", "lesson", "mode",
-        "question_digest", "created_at",
+        "question_digest", "created_at", "conversation_id",
     },
     "rag_raven_inbox_cursors": {
         "consumer", "site", "cursor_modified", "cursor_message_id", "lease_owner", "lease_expires_at", "updated_at",
@@ -114,7 +114,9 @@ _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
 # cursor in ``rag_raven_inbox_cursors``; the head moves with it.
 # WS3 (``20261023_mobile_assistant_turns``): the mobile API keeps its turns
 # (``request_id`` -> answer job) in ``rag_mobile_assistant_turns``.
-_REQUIRED_NATIVE_SCHEMA_REVISION = "20261023_mobile_assistant_turns"
+# M1 (``20261024_mobile_conversations``, 2026-11-05): each turn keeps its
+# ``conversation_id`` for ``GET /v1/assistant/conversations``.
+_REQUIRED_NATIVE_SCHEMA_REVISION = "20261024_mobile_conversations"
 _COMPATIBLE_NATIVE_SCHEMA_REVISIONS = frozenset({
     _REQUIRED_NATIVE_SCHEMA_REVISION,
 })

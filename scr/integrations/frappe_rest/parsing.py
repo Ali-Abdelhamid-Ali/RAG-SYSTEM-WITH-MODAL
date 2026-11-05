@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any
+from urllib.parse import unquote
 from zoneinfo import ZoneInfo
 
 from scr.shared.image_type import sniff_image_media_type
@@ -13,7 +14,10 @@ __all__ = [
     "FrappeValueError",
     "frappe_bool",
     "frappe_datetime",
+    "STUDENT_FILE_SUFFIXES",
+    "file_message_filename",
     "is_question_image_message",
+    "is_student_file_message",
     "message_source_revision",
     "required_name",
     "sniff_image_media_type",
@@ -98,3 +102,29 @@ def is_question_image_message(row: Any) -> bool:
         and file_url.lower().endswith(_DICOM_SUFFIXES)
     )
 
+
+
+#: The file types a student may send to their private library (W6,
+#: 2026-11-05): the same four the mobile upload takes (``/v1/assistant/files``).
+STUDENT_FILE_SUFFIXES = (".pdf", ".docx", ".pptx", ".txt")
+
+
+def is_student_file_message(row: Any) -> bool:
+    """Whether a ``Raven Message`` row is a ``File`` that is not a question image (DICOM)."""
+
+    return (
+        isinstance(row, dict)
+        and row.get("message_type") == "File"
+        and isinstance(row.get("file"), str)
+        and bool(row["file"])
+        and not is_question_image_message(row)
+    )
+
+
+def file_message_filename(file_url: str) -> str:
+    """The file name of a Raven file URL (``/private/files/<name>``), without its query."""
+
+    name = unquote(file_url.split("?", 1)[0].rsplit("/", 1)[-1]).strip()
+    if not name or len(name) > 255 or any(ord(c) < 32 or ord(c) == 127 for c in name):
+        raise FrappeValueError("Frappe file name is invalid")
+    return name

@@ -1085,6 +1085,35 @@ class FakeFrappeRest:
         self.site.documents["Raven Channel"][channel]["last_message_timestamp"] = stamp
         return name
 
+    def post_file(self, channel: str, owner: str, file_url: str, content: bytes) -> str:
+        """W6: a file a person sends in Raven's UI (a ``File`` message; the bytes behind its URL)."""
+
+        name = self.post(channel, owner, "", message_type="File")
+        row = self.site.documents["Raven Message"][name]
+        row.update(text=None, content=None, file=file_url)
+        self.site.files[file_url] = content
+        return name
+
+    def thread(self, root: str, *, members: tuple[str, ...] | None = None) -> str:
+        """W6: ``raven.api.threads.create_thread`` on message ``root`` of a DM (Raven 3).
+
+        The thread channel is named after the root message, private,
+        ``is_thread`` with ``is_dm_thread`` copied from the DM, and its members
+        are the student and the DM peer.
+        """
+
+        message = self.site.documents["Raven Message"][root]
+        parent = self.site.documents["Raven Channel"][message["channel_id"]]
+        users = members or (parent["dm_user_1"], parent["dm_user_2"])
+        self.site.put("Raven Channel", {"name": root, "channel_name": root, "type": "Private", "is_thread": 1,
+                                        "is_dm_thread": parent.get("is_direct_message", 0), "is_ai_thread": 0,
+                                        "is_direct_message": 0, "is_self_message": 0, "creation": self.stamp(),
+                                        "last_message_timestamp": None})
+        for index, member in enumerate(users):
+            self.site.put("Raven Channel Member", {"name": f"{root}-m{index}", "channel_id": root, "user_id": member})
+        message["is_thread"] = 1
+        return root
+
     def edit(self, name: str, content: str) -> None:
         row = self.site.documents["Raven Message"][name]
         row.update(text=f"<p>{content}</p>", content=content, is_edited=1, modified=self.stamp())

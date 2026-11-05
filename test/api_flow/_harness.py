@@ -195,6 +195,10 @@ def apply_runtime_environment(monkeypatch, runtime: Runtime, *, tmp_path: Path, 
         "RAVEN_BRIDGE_CALLBACK_TOKEN": "b" * 40,
         "RAVEN_BRIDGE_CALLBACK_HOST": BRIDGE_AUTHORITY,
         "RAVEN_LIBRARY_EXACT_MEDMO_TOKENIZER_ENABLED": "false",
+        # Plan C1 (2026-11-05): these journeys count one model call per
+        # answer; the turn analysis is driven by its own unit tests
+        # (test/scr/integrations/test_turn_routing.py).
+        "RAVEN_TURN_ANALYSIS_ENABLED": "false",
         # Both runtimes: the notice route is mounted (and gated) in both.
         "RAVEN_LMS_SYNC_PRINCIPAL": LMS_SYNC_PRINCIPAL,
         # WS4: the retired bridge's operations are off by default; this

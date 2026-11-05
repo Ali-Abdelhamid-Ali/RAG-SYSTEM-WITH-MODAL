@@ -39,7 +39,14 @@ _RETAINED_LEGACY_MAX_BATCH_SIZE = 16
 _LEGACY_POLICY_FIELDS = frozenset({"min_tokens", "max_tokens", "distance_threshold", "window_sentences", "batch_size", "max_units", "max_characters", "semantic", "timeout_seconds"})
 _LANGCHAIN_POLICY_FIELDS = frozenset({"min_tokens", "min_tokens_mode", "max_tokens", "breakpoint_threshold_type", "breakpoint_threshold_amount", "buffer_size", "batch_size", "max_units", "embedding_max_tokens", "max_characters", "timeout_seconds"})
 _LEGACY_REASON = frozenset({"token_cap", "heading", "semantic_distance", "document_end"})
-_LANGCHAIN_REASON = frozenset({"token_cap", "langchain_semantic"})
+# A MIRROR of ``scr.stores.documents.semantic_chunker`` ``SEMANTIC_BOUNDARY_REASONS``
+# and ``MIN_TOKENS_MODES`` (that module imports ``batching``, so the cycle above
+# applies); ``test_chunk_provenance`` asserts both mirrors are exact.  Since F9
+# (2026-11-05) a short document is one ``whole_document`` chunk and a group
+# under ``min_tokens`` is joined to its neighbour (``min_tokens_merge``).
+# ``advisory`` stays valid for every manifest written before.
+_LANGCHAIN_REASON = frozenset({"token_cap", "langchain_semantic", "whole_document", "min_tokens_merge"})
+_LANGCHAIN_MIN_TOKENS_MODES = frozenset({"advisory", "merge"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,7 +130,7 @@ def _validate_langchain(chunking: Mapping[str, object], fingerprint: str, token_
     package = normalized["langchain_experimental_version"]
     if not isinstance(package, str) or package != "0.4.2":
         raise LibraryConflict("library chunking provenance is invalid")
-    if policy["min_tokens_mode"] != "advisory":
+    if policy["min_tokens_mode"] not in _LANGCHAIN_MIN_TOKENS_MODES:
         raise LibraryConflict("library chunking provenance is invalid")
     integers = ("min_tokens", "max_tokens", "batch_size", "max_units", "embedding_max_tokens", "max_characters")
     if any(isinstance(policy[key], bool) or not isinstance(policy[key], int) or policy[key] < 1 for key in integers) or isinstance(policy["buffer_size"], bool) or not isinstance(policy["buffer_size"], int):

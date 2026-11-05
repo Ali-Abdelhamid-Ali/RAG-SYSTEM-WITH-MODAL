@@ -119,7 +119,10 @@ def evaluation_query(question, *, mode: str) -> str:
         if not isinstance(message, dict) or message.get("role") not in {"user", "assistant"} or not isinstance(message.get("content"), str):
             raise ValueError("frozen evaluation context is invalid")
         prior_messages.append((message["role"], message["content"]))
-    return build_native_retrieval_query(question=prompt, prior_messages=tuple(prior_messages))
+    # A frozen question with an earlier student turn is a follow-up by
+    # construction (in production the turn analysis decides, plan C1).
+    follow_up = any(role == "user" for role, _content in prior_messages)
+    return build_native_retrieval_query(question=prompt, prior_messages=tuple(prior_messages), follow_up=follow_up)
 
 
 def evaluation_rerank_query(question, *, mode: str) -> str:
@@ -143,7 +146,8 @@ def evaluation_rerank_query(question, *, mode: str) -> str:
         if not isinstance(message, dict) or message.get("role") not in {"user", "assistant"} or not isinstance(message.get("content"), str):
             raise ValueError("frozen evaluation context is invalid")
         prior_messages.append((message["role"], message["content"]))
-    return build_native_rerank_query(question=prompt, prior_messages=tuple(prior_messages))
+    follow_up = any(role == "user" for role, _content in prior_messages)
+    return build_native_rerank_query(question=prompt, prior_messages=tuple(prior_messages), follow_up=follow_up)
 
 
 _SIGNED_CAPTURE_FORMAT = "signed-retrieval-rerank-capture-v2"

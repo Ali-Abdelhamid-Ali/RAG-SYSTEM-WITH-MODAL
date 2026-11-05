@@ -400,3 +400,44 @@ def test_a_choice_the_api_cannot_scope_gets_a_fixed_reply_not_a_plain_answer(db,
     assert _selected_course_refs(_job(ctx, asked["job_id"])) == {h.COURSE_REF}
     prompt = json.dumps(ctx.gateway.chat_requests[before[0]:], ensure_ascii=False)
     assert commands.SELECTION_UNRESOLVED not in prompt
+
+
+def test_a_student_lists_chooses_and_deletes_own_files_by_chat_command(db, start_api) -> None:
+    """2026-11-05 parity: ``/ملفاتي``, ``/ملف``, ``/امسح`` -- the Raven form of the mobile ``files``."""
+
+    ctx = _world(start_api)
+    uploaded = j.ok(j.upload(
+        ctx, path="/v1/data/documents", purpose=j.LIB, owner=h.STUDENT_A,
+        fields={"course_ref": h.COURSE_REF, "title": "My cardiology notes", "idempotency_key": j.key("own-file")},
+        filename="my-notes.txt", content=j.PRIVATE_A_TEXT.encode(),
+    ), 202)
+    ctx.api.settle()
+
+    # A course comes first.
+    assert "/مواد" in _command(ctx, "/ملفاتي")["reply"]
+    _command(ctx, "/مواد")
+    _command(ctx, "/مادة 1")
+    listed = _command(ctx, "/ملفاتي")["reply"]
+    assert "1. my-notes.txt" in listed and "✅" in listed
+    chosen = _command(ctx, "/ملف 1")["reply"]
+    assert "• my-notes.txt" in chosen
+
+    # A question now searches that file only -- no course chapter.
+    asked = _send(ctx, "What do my notes say?")
+    row = _job(ctx, asked["job_id"])
+    assert row["answer_reason"] != "assistant_command"
+    courses = json.loads(row["rag_library_selection_json"])["courses"]
+    assert [entry["course_ref"] for entry in courses] == [h.COURSE_REF]
+    assert courses[0]["chapter_refs"] == [] and courses[0]["private_resource_ids"] == [uploaded["resource_id"]]
+    assert {resource for resource, _ in j._retrieved_resources(ctx, asked["message_id"])} <= {uploaded["resource_id"]}
+
+    # /امسح deletes it through the library and drops it from the choice.
+    deleted = _command(ctx, "/امسح 1")["reply"]
+    assert "my-notes.txt" in deleted and commands._FILE_DELETED.split("«")[0] in deleted
+    ctx.api.settle()
+    with ctx.api.app.state.raven_chat_session_factory() as session:
+        state = session.execute(text(
+            "SELECT publication_state FROM rag_library_resources WHERE id = :id"
+        ), {"id": uploaded["resource_id"]}).scalar_one()
+    assert state in {"deletion_pending", "deleted"}
+    assert "مفيش ملفات" in _command(ctx, "/ملفاتي")["reply"] or "my-notes.txt" not in _command(ctx, "/مادتي")["reply"]

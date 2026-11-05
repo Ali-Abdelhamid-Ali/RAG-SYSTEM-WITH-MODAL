@@ -6,8 +6,12 @@ token.  Its questions still go through the one acceptance use case and the
 one durable job ledger (``rag_chat_jobs``), so each mobile conversation needs
 a channel id and each question a message id, both deterministic:
 
-* ``mobile_channel_id(site, owner, course)`` -- one conversation per student
-  and LMS course.  ``mobile:`` plus a SHA-256 of a canonical JSON array.
+* ``mobile_channel_id(site, owner, course)`` -- the student's default
+  conversation in one LMS course.  ``mobile:`` plus a SHA-256 of a canonical
+  JSON array.  With a ``conversation_id`` (W6, 2026-11-05: the app's UUID of
+  a new conversation, like a Raven thread) the array also carries it, so each
+  conversation of the course is a channel of its own with its own history;
+  without one the id is exactly the earlier one.
 * ``mobile_message_id(request_id)`` -- the client's UUIDv4 ``request_id``, so
   one student's same ``request_id`` is the same job id (the channel binds the
   student).
@@ -45,13 +49,18 @@ def is_mobile_channel(channel_id: object) -> bool:
     return isinstance(channel_id, str) and channel_id.startswith(MOBILE_CHANNEL_PREFIX)
 
 
-def mobile_channel_id(site: str, owner_user_id: str, course: str) -> str:
-    """The deterministic conversation of one student and one LMS course."""
+def mobile_channel_id(site: str, owner_user_id: str, course: str, conversation_id: str | None = None) -> str:
+    """The deterministic conversation of one student and one LMS course (and one ``conversation_id``)."""
 
     for name, value in (("site", site), ("owner_user_id", owner_user_id), ("course", course)):
         if not isinstance(value, str) or not value:
             raise ValueError(f"mobile channel {name} is invalid")
-    raw = json.dumps(["mobile-conversation-v1", site, owner_user_id, course], ensure_ascii=False, separators=(",", ":"))
+    parts = ["mobile-conversation-v1", site, owner_user_id, course]
+    if conversation_id is not None:
+        if not isinstance(conversation_id, str) or not conversation_id:
+            raise ValueError("mobile channel conversation_id is invalid")
+        parts.append(conversation_id)
+    raw = json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
     return MOBILE_CHANNEL_PREFIX + sha256(raw.encode("utf-8")).hexdigest()
 
 

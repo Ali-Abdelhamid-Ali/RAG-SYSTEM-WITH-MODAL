@@ -168,7 +168,8 @@ def test_semantic_chunker_provenance_survives_staging_and_retained_snapshot(tmp_
     manifest = json.loads(draft.extraction_manifest or "")
     record = manifest["chunks"][0]
     assert record["token_count"] == chunks[0].token_count
-    assert record["boundary_reason"] == "langchain_semantic"
+    # F9: a text within ``max_tokens`` is one ``whole_document`` chunk; the new reason survives too.
+    assert record["boundary_reason"] == "whole_document"
     assert record["chunking"]["algorithm"] == "langchain-experimental-semantic-v1"
     assert record["chunking_fingerprint"] == chunks[0].chunking_fingerprint
 
@@ -176,7 +177,7 @@ def test_semantic_chunker_provenance_survives_staging_and_retained_snapshot(tmp_
         context, extracted_text=draft.extracted_text, text_digest=draft.text_digest, extraction_manifest=draft.extraction_manifest,
     ))
     assert retained[0].chunking == chunks[0].chunking
-    assert retained[0].boundary_reason == "langchain_semantic"
+    assert retained[0].boundary_reason == "whole_document"
 
 
 @pytest.mark.parametrize("kwargs", ({"token_count": 8_191}, {"boundary_reason": "unreviewed"}))

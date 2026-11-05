@@ -9,8 +9,9 @@ from __future__ import annotations
 
 from scr.shared import local_gpu_gate
 from scr.shared.image_type import MAX_QUESTION_IMAGES
+from scr.shared.answer_quality import AnswerQualitySettings, condense_to_words, remove_presentation_marks, truncate_loop
 from scr.shared.answer_check import AnswerCheck, check_answer, record_answer_check
-from scr.shared.answer_style import STYLE_INSTRUCTION, is_social_turn, without_emoji
+from scr.shared.answer_style import STYLE_INSTRUCTION, without_emoji
 
 
 from scr.stores.documents.pdf_quality_policy import pdf_extraction_quality_policy_evidence
@@ -19,10 +20,12 @@ from scr.shared.prompts import (
     answer as answer_prompts,
     image as image_prompts,
     plan as plan_prompts,
+    social as social_prompts,
     style as style_prompts,
     summary as summary_prompts,
+    turn as turn_prompts,
 )
-from scr.shared.prompts.settings import PromptSystemSettings
+from scr.shared.prompts.settings import PromptSystemSettings, TurnAnalysisSettings
 
 import asyncio
 from contextlib import contextmanager, suppress, AsyncExitStack
@@ -38,7 +41,7 @@ import random
 import re
 import time
 from functools import partial
-from typing import Any, Awaitable, Callable, Iterator, Mapping, Sequence
+from typing import Any, Awaitable, Callable, Iterator, Literal, Mapping, Sequence
 from uuid import UUID, uuid4
 
 import anyio
@@ -75,6 +78,13 @@ from scr.shared.env_flags import (
 # Same slice (``answering``): the student's course commands (M13 T15).
 from scr.integrations.assistant_commands import (
     IMAGE_NEEDS_COURSE,
+    IMAGE_NOT_ATTACHED,
+    MATERIAL_NOT_FOUND,
+    MATERIAL_UNRESOLVED,
+    LessonLine,
+    OwnFileLine,
+    execute_material_command,
+    needs_material,
     LIBRARY_UNAVAILABLE,
     SELECTION_UNRESOLVED,
     AssistantTurn,
@@ -93,6 +103,7 @@ from scr.integrations.model_telemetry import (
 )
 # Same slice (``answering``): v10 call 1, the question plan (2026-11-02).
 from scr.integrations.raven_question_plan import run_question_plan
+from scr.integrations.raven_turn_analysis import TurnAnalysisOutcome, run_turn_analysis
 from scr.integrations.chat_graph import V10AnswerSteps, run_v10_answer_graph
 from scr.integrations.raven_native_source import (
     RavenNativeSourceDenied,
@@ -127,7 +138,7 @@ from scr.trace_export import (
     running_job_trace_sink,
 )
 from scr.trace_redaction import FULL as TRACE_FULL_TEXT_MODE, TraceExportSettings, capture_prompt_context
-from scr.stores.library.contracts import LibraryAccessDenied, LibraryActor, LibraryConflict
+from scr.stores.library.contracts import LibraryAccessDenied, LibraryActor, LibraryConflict, canonical_lms_course_ref
 from scr.stores.library.retrieval_context import (
     AuthorizedLibraryRetrievalService,
     BoundedRetrievalPostProcessor,
@@ -158,7 +169,12 @@ from scr.stores.library.answer_contract import (
     canonicalize_validated_citation_markers,
     structured_answer_json_schema,
 )
-from scr.DB.schemas.native_library import IMAGE_EDUCATIONAL_DECLARATIONS, NativeAnswerDecision, NativeLibrarySelection
+from scr.DB.schemas.native_library import (
+    IMAGE_EDUCATIONAL_DECLARATIONS,
+    NativeAnswerDecision,
+    NativeLibrarySelection,
+    clean_history_answer,
+)
 from scr.stores.library.literal_grounding import (
     validate_cited_literals, insufficient_literal_response,
 )
@@ -524,6 +540,10 @@ class RavenJobRuntimeSettings:
     #: The prompt system (``RAVEN_PROMPT_SYSTEM``, v9 by default) and the
     #: bounds of the v10 plan call (2026-11-02).
     prompt: PromptSystemSettings = PromptSystemSettings()
+    #: Loop limits for history, summaries and answers (plan W1/W3, 2026-11-05).
+    answer_quality: AnswerQualitySettings = AnswerQualitySettings()
+    #: The turn analysis before retrieval (``RAVEN_TURN_ANALYSIS_*``, plan C1).
+    turn_analysis: TurnAnalysisSettings = TurnAnalysisSettings()
 
     @classmethod
     def from_environment(cls) -> "RavenJobRuntimeSettings":
@@ -542,6 +562,8 @@ class RavenJobRuntimeSettings:
             owner_queue_limit=_positive_int("RAVEN_JOB_OWNER_QUEUE_LIMIT", "8"),
             queue_wait=AnswerQueueWaitSettings.from_environment(),
             prompt=PromptSystemSettings.from_environment(),
+            answer_quality=AnswerQualitySettings.from_environment(),
+            turn_analysis=TurnAnalysisSettings.from_environment(),
         )
         for retired in RETIRED_QUEUE_WAIT_ENVS:
             if os.getenv(retired, "").strip():
@@ -782,7 +804,77 @@ def load_native_course_selection(
     )
 
 
-def _without_cited_sources_blocks(items: Sequence[Any]) -> Any:
+#: ``job_phase`` values the metric policy accepts (``scr.observability``).
+_METRIC_JOB_PHASES = frozenset({"native_history", "native_memory_load", "native_memory_assemble", "native_model_call", "native_persist"})
+
+
+def _stale_reason_code(error: BaseException) -> str:
+    """A log-safe code of a stale/denied source error (plan W5, 2026-11-05).
+
+    These exceptions carry fixed sentences written in this module and its
+    providers ("native image source changed"), never student data, so their
+    slug is a stable, searchable code the production log keeps.
+    """
+
+    slug = re.sub(r"[^a-z0-9]+", "_", str(error).lower()).strip("_")[:96]
+    return "stale_" + (slug or "unspecified")
+
+
+#: Where a turn goes after its analysis (2026-11-05, plan C1).  ``answer``
+#: is the path every turn took before the analysis existed.
+TurnRoute = Literal["answer", "social", "clarify", "attachment_missing"]
+
+
+def _reply_language(text: str) -> Literal["ar", "en"]:
+    """The language of a fixed reply: Arabic when the message is written in Arabic script."""
+
+    return "ar" if re.search(r"[\u0600-\u06ff]", text) else "en"
+
+
+def _turn_facts(selection_json: Any) -> turn_prompts.TurnFacts:
+    """The structural facts of a turn, read from its durable selection (never from its words)."""
+
+    if not selection_json:
+        return turn_prompts.TurnFacts(images_attached=0, files_attached=0, material="none")
+    try:
+        selection = NativeLibrarySelection.from_canonical_json(selection_json)
+    except ValueError:
+        # The dispatcher fails this snapshot closed below; the analysis only
+        # needs a neutral fact here.
+        return turn_prompts.TurnFacts(images_attached=0, files_attached=0, material="none")
+    entries = selection.course_entries
+    if not any(entry.course_ref for entry in entries):
+        material: turn_prompts.Material = "none"
+    elif any(getattr(entry, "lesson_refs", ()) for entry in entries):
+        material = "lessons"
+    elif any(entry.private_resource_ids or getattr(entry, "public_resource_ids", ()) for entry in entries):
+        material = "files"
+    else:
+        material = "course"
+    # Files a student sends are taken in by the inbox as library uploads,
+    # never as part of a question, so a question carries images only.
+    return turn_prompts.TurnFacts(images_attached=len(selection.images), files_attached=0, material=material)
+
+
+def _turn_route(analysis: turn_prompts.TurnAnalysis | None, facts: turn_prompts.TurnFacts) -> TurnRoute:
+    """The one routing table of the turn analysis.
+
+    A turn with an image is always answered: the image is the question.  No
+    analysis (off, failed, slow or invalid) is ``answer``.
+    """
+
+    if analysis is None or facts.images_attached:
+        return "answer"
+    if analysis.refers_to_attachment and facts.files_attached == 0:
+        return "attachment_missing"
+    if analysis.turn_type == "social":
+        return "social"
+    if analysis.turn_type == "unclear":
+        return "clarify"
+    return "answer"
+
+
+def _without_cited_sources_blocks(items: Sequence[Any], quality: AnswerQualitySettings | None = None) -> Any:
     """History with the server's «📚 المصادر» block and outside-sources declaration removed from each reply.
 
     M13 T20: the block is part of the delivered text, but it is the service's
@@ -795,11 +887,27 @@ def _without_cited_sources_blocks(items: Sequence[Any]) -> Any:
     as the same objects.
     """
 
+    limits = quality if quality is not None else AnswerQualitySettings()
     stripped = []
     for item in items:
         content = getattr(item, "content", None)
-        if getattr(item, "role", None) == "assistant" and isinstance(content, str):
-            body = strip_outside_sources_declarations(strip_cited_sources_block(content))
+        if isinstance(content, str):
+            if getattr(item, "role", None) == "assistant":
+                # 2026-11-05: Raven's plain ``content`` collapses line breaks
+                # and keeps the bidi marks, so the strict strips missed the
+                # sources line and the model copied it; a looping answer is
+                # cut so the next answer does not continue the loop.
+                body = condense_to_words(
+                    clean_history_answer(
+                        content, loop_ngram_words=limits.loop_ngram_words, loop_min_repeats=limits.loop_min_repeats,
+                    ),
+                    # 2026-11-05: a small model copies a long earlier answer
+                    # verbatim ("المياه البيضاء" answered with the lens text);
+                    # the student's turns stay whole.
+                    max_words=limits.history_assistant_max_words,
+                )
+            else:
+                body = remove_presentation_marks(content)
             if body != content and body.strip():
                 item = _dataclass_replace(item, content=body)
         stripped.append(item)
@@ -958,9 +1066,15 @@ class NativeRavenJobGenerationHandler:
         trace_sink: JobTraceSink | None = None,
         course_catalog: Any | None = None,
         prompt_settings: PromptSystemSettings | None = None,
+        answer_quality: AnswerQualitySettings | None = None,
+        turn_analysis: TurnAnalysisSettings | None = None,
     ) -> None:
         self._session_factory = session_factory
+        # ``RAVEN_TURN_ANALYSIS_*`` (2026-11-05, plan C1), read once at the edge.
+        self._turn_analysis = turn_analysis if turn_analysis is not None else TurnAnalysisSettings()
         self._chat = chat_service
+        # ``RAVEN_ANSWER_LOOP_*`` (2026-11-05), read once at the edge.
+        self._answer_quality = answer_quality if answer_quality is not None else AnswerQualitySettings()
         # ``RAVEN_PROMPT_SYSTEM`` (2026-11-02), read once at the edge.
         self._prompt_settings = prompt_settings if prompt_settings is not None else PromptSystemSettings()
         # M13 T15: the student's selectable courses, for the course commands.
@@ -1119,7 +1233,9 @@ class NativeRavenJobGenerationHandler:
             key=f"raven-chat:{job.site}:{job.channel_id}",
             lease_seconds=self._chat._settings.request_timeout_seconds + 10
             # v10 runs the bounded plan call first under the same channel lease.
-            + (self._prompt_settings.plan_timeout_seconds if self._prompt_settings.plans_questions else 0),
+            + (self._prompt_settings.plan_timeout_seconds if self._prompt_settings.plans_questions else 0)
+            # Plan C1: the bounded turn analysis runs under the same lease.
+            + (self._turn_analysis.timeout_seconds if self._turn_analysis.enabled else 0),
         )
         if lease is None:
             await self._reschedule_pre_dispatch(
@@ -1235,7 +1351,7 @@ class NativeRavenJobGenerationHandler:
                 else:
                     raise NativeRavenSourceStale("native summary watermark is not in verified history")
             # M13 T20: a reply's «📚 المصادر» block never returns to the model.
-            history = _without_cited_sources_blocks(history)
+            history = _without_cited_sources_blocks(history, self._answer_quality)
             persistent = PersistentChatMemory(
                 summary=summary,
                 # The final trusted user source becomes ``question`` below;
@@ -1260,6 +1376,35 @@ class NativeRavenJobGenerationHandler:
             else:
                 assembled = self._chat._memory.assemble_with_metadata(access=access, persistent=persistent)
             _stage_timing(job.id, stage, stage_started)
+            # Plan C1 (2026-11-05): what kind of message this is decides the
+            # route, read by the model from the message and the last turns
+            # with the structural facts the code knows -- never a word list.
+            turn_facts = _turn_facts(getattr(job, "rag_library_selection_json", None))
+            # A cold model would only time the analysis out: the turn waits in
+            # the durable queue first, as it would before its answer call.
+            defer_for_cold_model = getattr(self._preview_dispatcher, "_defer_for_cold_model", None)
+            if (
+                self._turn_analysis.enabled and turn_facts.images_attached == 0
+                and callable(getattr(self._chat._llm, "complete_turn_analysis", None))
+                and defer_for_cold_model is not None
+                and await defer_for_cold_model(job)
+            ):
+                return
+            turn_outcome = await self._analyze_turn(
+                job=job, access=access, source=source, history=history, facts=turn_facts,
+            )
+            turn_route = _turn_route(turn_outcome.analysis, turn_facts)
+            if turn_route == "attachment_missing":
+                await self._persist_assistant_turn(
+                    job=job, access=access, lease=lease,
+                    turn=AssistantTurn(IMAGE_NOT_ATTACHED[_reply_language(source.content)]), trace_token=trace_token,
+                )
+                return
+            asks_selected_material = (
+                turn_outcome.analysis is not None
+                and turn_outcome.analysis.refers_to_selected_material
+                and turn_facts.material != "none"
+            )
             library_context = None
             model_messages = assembled.messages
             prompt_version = ASSISTANT_TURN_PROMPT_VERSION
@@ -1274,10 +1419,9 @@ class NativeRavenJobGenerationHandler:
             selection_json = getattr(job, "rag_library_selection_json", None)
             selected_image = None
             selected_images: tuple[Any, ...] = ()
-            if selection_json is not None:
-                conversational_selection = NativeLibrarySelection.from_canonical_json(selection_json)
-                if not conversational_selection.images and is_social_turn(source.content):
-                    selection_json = None
+            if turn_route in ("social", "clarify"):
+                # Nothing to search: a remark, or a message to ask back about.
+                selection_json = None
             if selection_json is not None:
                 try:
                     selection = NativeLibrarySelection.from_canonical_json(selection_json)
@@ -1363,6 +1507,9 @@ class NativeRavenJobGenerationHandler:
                                 question=source.content,
                                 prior_messages=prior_messages,
                                 additional_system_instruction=additional_instruction,
+                                # Plan C1: the analysis, not a phrase list, says
+                                # whether the search also names the last topic.
+                                follow_up=turn_outcome.turn_type == "follow_up",
                                 search_deadline_seconds=(
                                     min(remaining, self._library_context_assembler.search_deadline_seconds)
                                     if remaining is not None else None
@@ -1391,11 +1538,20 @@ class NativeRavenJobGenerationHandler:
                         for reference in image_references
                     ])
                     selected_image = selected_images[0]
+                material_not_found = (
+                    asks_selected_material
+                    and library_context.no_context_answer is not None
+                    and getattr(library_context, "terminal_outcome", "no_context") != "clarification"
+                )
                 if (
                     library_context.no_context_answer is not None
                     and selected_image is None
                     and (getattr(library_context, "terminal_outcome", "no_context") == "clarification"
-                         or (not available and library_context.general_prompt is None))
+                         or (not available and library_context.general_prompt is None)
+                         # Plan C1: a question about the chosen material that
+                         # none of it answers is never answered from general
+                         # knowledge (that invented a lesson's content).
+                         or material_not_found)
                 ):
                     # The deterministic unresolved-reference route stays
                     # model-free: general knowledge cannot resolve a missing
@@ -1405,8 +1561,13 @@ class NativeRavenJobGenerationHandler:
                     await lease.assert_held()
                     stage = "native_persist"
                     stage_started = time.monotonic()
+                    no_context_text = (
+                        MATERIAL_NOT_FOUND[_reply_language(source.content)]
+                        if material_not_found else library_context.no_context_answer
+                    )
                     answer_decision = _native_answer_decision(
-                        outcome=getattr(library_context, "terminal_outcome", "no_context"), prompt_version=SOURCE_GROUNDED_PROMPT_VERSION,
+                        outcome="no_context" if material_not_found else getattr(library_context, "terminal_outcome", "no_context"),
+                        prompt_version=SOURCE_GROUNDED_PROMPT_VERSION,
                         library_context=library_context, citation_valid_count=0, citation_unknown_count=0,
                         finish_reason=None,
                     )
@@ -1418,14 +1579,14 @@ class NativeRavenJobGenerationHandler:
                         job_id=job.id,
                         lease_fence=job.lease_fence,
                         access=access,
-                        content=library_context.no_context_answer,
+                        content=no_context_text,
                         answer_decision=answer_decision,
                     )
                     _stage_timing(job.id, stage, stage_started, outcome=answer_decision.outcome)
                     self._preview(
                         job,
                         "generation_finished",
-                        text=library_context.no_context_answer,
+                        text=no_context_text,
                         state="answered",
                         answer_outcome=answer_decision.outcome,
                         finish_reason=answer_decision.finish_reason,
@@ -1504,14 +1665,22 @@ class NativeRavenJobGenerationHandler:
                             self._library_context_assembler, "prompt_token_counter", None
                         ),
                     )
-            if library_context is None:
+            if library_context is None and turn_route in ("social", "clarify"):
+                # Plan C1: a short reply to a remark, or one question back.
+                route_system, prompt_version = (
+                    (social_prompts.SOCIAL, social_prompts.SOCIAL_VERSION) if turn_route == "social"
+                    else (social_prompts.CLARIFY, social_prompts.CLARIFY_VERSION)
+                )
+                model_messages = [ChatMessage(role="system", content=route_system), *model_messages]
+            elif library_context is None:
                 if self._prompt_settings.plans_questions:
                     # v10: one English chat system prompt for a social or
                     # plain-chat turn (no "ignore the excerpts" rule to clash).
                     model_messages = [ChatMessage(role="system", content=answer_prompts.CHAT_V10), *model_messages]
                     prompt_version = answer_prompts.CHAT_V10_VERSION
                 else:
-                    model_messages = [ChatMessage(role="system", content=STYLE_INSTRUCTION), *model_messages]
+                    # 2026-11-05: a full plain-chat system prompt, not the style rules alone.
+                    model_messages = [ChatMessage(role="system", content=style_prompts.PLAIN_SYSTEM), *model_messages]
             elif (
                 selected_image is None
                 and library_context.prompt is not None
@@ -1619,6 +1788,22 @@ class NativeRavenJobGenerationHandler:
                 )
             _stage_timing(job.id, stage, stage_started, run_id=run_id)
             answer, _ = _answer_fields(outcome)
+            if not structured_answer_enabled:
+                # Plan W3 (2026-11-05): a looping answer ("الجسم النقطي" twenty
+                # times, finish_reason=length) is cut before its first
+                # repeated sentence, before any footer or declaration is added.
+                cut, looped = truncate_loop(
+                    answer,
+                    ngram_words=self._answer_quality.loop_ngram_words,
+                    min_repeats=self._answer_quality.loop_min_repeats,
+                )
+                if looped and cut.strip():
+                    answer = cut
+                    log_metric(
+                        "stage_end", stage="generation", job_id=str(job.id), outcome="success",
+                        error_code="answer_loop_truncated",
+                        finish_reason=getattr(outcome, "finish_reason", None) or "unknown",
+                    )
             observation_kind: str | None = None
             response_kind: str | None = None
             literal_grounding_rejected = False
@@ -1843,7 +2028,7 @@ class NativeRavenJobGenerationHandler:
                     answer = IMAGE_EDUCATIONAL_DECLARATIONS[image_language] + "\n\n" + answer
                 else:
                     declared_prompt = library_context.prompt if library_context.prompt is not None else library_context.general_prompt
-                    answer = apply_outside_sources_declaration(answer, language=declared_prompt.language)
+                    answer = apply_outside_sources_declaration(answer, language=declared_prompt.language, kind="no_match")
                 if len(answer.encode("utf-8")) > 60_000:
                     if delta_buffer is not None:
                         await delta_buffer.close()
@@ -1853,11 +2038,17 @@ class NativeRavenJobGenerationHandler:
                     )
                     self._preview(job, "uncertain", state="uncertain")
                     return
-            answer = without_emoji(answer)
+            answer = without_emoji(answer).rstrip()
             if library_context is None:
                 answer = strip_unknown_citations(answer, validate_answer_citations(answer, ()))
-            if citation_valid_count == 0 and selected_image is None:
-                answer = apply_outside_sources_declaration(answer, language="ar" if re.search(r"[\u0600-\u06ff]", source.content) else "en")
+            if citation_valid_count == 0 and selected_image is None and turn_route == "answer":
+                # 2026-11-05: a greeting or thanks gets no footer about its source.
+                answer = apply_outside_sources_declaration(
+                    answer, language="ar" if re.search(r"[\u0600-\u06ff]", source.content) else "en",
+                    # 2026-11-05 (owner): no material chosen reads as general
+                    # knowledge, not as a missing source.
+                    kind="general" if library_context is None else "no_match",
+                )
             if delta_buffer is not None:
                 # No late unvalidated delta may arrive after the corrected
                 # terminal answer snapshot below.
@@ -2038,7 +2229,15 @@ class NativeRavenJobGenerationHandler:
                 )
                 if not exhausted:
                     self._preview(job, "snapshot", state="pending")
-        except (NativeRavenSourceStale, RavenNativeSourceDenied):
+        except (NativeRavenSourceStale, RavenNativeSourceDenied) as error:
+            # Plan W5 (2026-11-05): the reason was recorded nowhere, so a
+            # stale image question on production could not be explained.  The
+            # message is a fixed, data-free sentence from this module.
+            log_metric(
+                "stage_failure", stage="job_generation", job_phase=stage if stage in _METRIC_JOB_PHASES else None,
+                job_id=str(job.id), outcome="failure", error_class=type(error).__name__,
+                error_code=_stale_reason_code(error),
+            )
             _stage_timing(job.id, stage, stage_started, run_id=run_id, outcome="failed")
             await self._purge_native_checkpoint(job=job, access=access, lease=lease)
             if delta_buffer is not None:
@@ -2271,6 +2470,61 @@ class NativeRavenJobGenerationHandler:
         LOGGER.info("raven_question_plan job_id=%s status=%s", job.id, outcome.status)
         return outcome
 
+    async def _analyze_turn(
+        self, *, job: Any, access: StudentAccessContext, source: Any, history: Sequence[Any],
+        facts: turn_prompts.TurnFacts,
+    ) -> TurnAnalysisOutcome:
+        """The turn analysis (plan C1): never fails the turn, ``study_question`` on any problem."""
+
+        settings = self._turn_analysis
+        if not settings.enabled or facts.images_attached:
+            # An image question is answered as one; nothing to classify.
+            return TurnAnalysisOutcome(status="disabled")
+        remaining = await self._native_library_remaining_or_fail(job)
+        timeout_seconds = settings.timeout_seconds if remaining is None else min(settings.timeout_seconds, remaining)
+        recent = [
+            (item.role, item.content) for item in history if item.role in ("user", "assistant")
+        ][-settings.recent_turns:] if settings.recent_turns else []
+        invocation = ModelInvocation(
+            run_id=uuid4(),
+            chat_id=None,
+            native_ref=RavenMessageRef(
+                owner_user_id=source.owner_user_id,
+                site=source.site,
+                channel_id=source.conversation_channel_id,
+                message_id=source.message_id,
+            ),
+            native_source_revision=source.source_revision,
+            kind="answer_plan",
+            configured_model=self._chat._settings.medmo_model,
+            owner=access,
+            logical_request_id=str(job.id),
+            prompt_version=turn_prompts.VERSION,
+        )
+        started = time.monotonic()
+        outcome = await run_turn_analysis(
+            self._chat._llm,
+            messages=[
+                ChatMessage(role="system", content=turn_prompts.INSTRUCTION),
+                ChatMessage(role="user", content=turn_prompts.user_message(
+                    question=source.content, recent_turns=recent, facts=facts,
+                )),
+            ],
+            max_tokens=settings.max_tokens,
+            timeout_seconds=timeout_seconds,
+            invocation=invocation,
+        )
+        _stage_timing(
+            job.id, "native_turn_analysis", started, run_id=invocation.run_id,
+            outcome="completed" if outcome.analysis is not None else "fallback",
+        )
+        log_metric(
+            "stage_end", stage="turn_analysis", job_id=str(job.id),
+            # The status and routed kind are closed enum values, never student text.
+            outcome="success", error_code=f"turn_{outcome.status}_{outcome.turn_type}",
+        )
+        return outcome
+
     async def _native_library_remaining_or_fail(self, job: Any) -> float | None:
         """Return this attempt's remaining durable window or fence it terminal.
 
@@ -2460,6 +2714,18 @@ class NativeRavenJobGenerationHandler:
         state = await anyio.to_thread.run_sync(
             partial(load, access=access, site=job.site, channel_id=job.channel_id)
         )
+        material = needs_material(command, state) if command is not None else None
+        if material is not None:
+            # 2026-11-05: ``/دروس``, ``/درس``, ``/ملفاتي``, ``/ملف``, ``/امسح``.
+            read = getattr(self._course_catalog, "course_lessons" if material == "lessons" else "own_files", None)
+            if not callable(read):
+                return AssistantTurn(LIBRARY_UNAVAILABLE)
+            lines = await anyio.to_thread.run_sync(
+                partial(read, owner_user_id=job.owner_user_id, course_keys=tuple(state.selected))
+            ) if state.selected else ()
+            return execute_material_command(
+                command, state, **({"lessons": lines} if material == "lessons" else {"files": lines}),
+            )
         if command is not None and (marked or not command.bare or state.has_menu):
             if self._course_catalog is None:
                 return AssistantTurn(LIBRARY_UNAVAILABLE)
@@ -2497,6 +2763,9 @@ class NativeRavenJobGenerationHandler:
             )
         if not marked:
             return None
+        if state.lessons or state.files:
+            # 2026-11-05: chosen lessons or own files acceptance could not scope.
+            return AssistantTurn(MATERIAL_UNRESOLVED)
         if state.books:
             # M13 T20: a question for chosen books acceptance could not scope.
             plan_books = getattr(self._course_catalog, "plan_book_selection", None)
@@ -2552,6 +2821,15 @@ class NativeRavenJobGenerationHandler:
     ) -> None:
         """Store the fixed reply and its course choice; no model, no retrieval."""
 
+        if turn.delete_file is not None:
+            # ``/امسح`` (2026-11-05): delete first; a refused delete keeps the
+            # file and says so instead of claiming it is gone.
+            delete = getattr(self._course_catalog, "delete_own_file", None)
+            deleted = callable(delete) and await anyio.to_thread.run_sync(
+                partial(delete, owner_user_id=job.owner_user_id, file_id=turn.delete_file)
+            )
+            if not deleted:
+                turn = AssistantTurn(LIBRARY_UNAVAILABLE)
         await lease.assert_held()
         stage_started = time.monotonic()
         answer_decision = _native_answer_decision(
@@ -2703,6 +2981,7 @@ class NativeRavenJobGenerationHandler:
         projection Chat or Message row.
         """
         from scr.integrations.raven_chat_service import (
+            DEFAULT_SUMMARY_MIN_WORDS,
             select_summary_records,
             summarize_records_with_telemetry,
         )
@@ -2829,7 +3108,7 @@ class NativeRavenJobGenerationHandler:
                 # deferred rather than claiming complete coverage.
                 raise NativeRavenSummaryCoverageDeferred("native summary range may omit the conversation prefix")
             # M13 T20: a reply's «📚 المصادر» block is not summarized either.
-            records = _without_cited_sources_blocks(records)
+            records = _without_cited_sources_blocks(records, self._answer_quality)
             if not native_summary_compaction_needed(
                 records,
                 memory_token_budget=self._chat._settings.memory_token_budget,
@@ -2860,6 +3139,7 @@ class NativeRavenJobGenerationHandler:
                 prior_summary=None if rebuild_from_raw_history else memory.summary,
                 max_tokens=self._chat._settings.summary_max_tokens,
                 source_byte_budget=self._chat._settings.summary_char_budget,
+                min_words=getattr(self._chat._settings, "summary_min_words", DEFAULT_SUMMARY_MIN_WORDS),
                 invocation_for_chunk=lambda index: ModelInvocation(
                     run_id=uuid4(), chat_id=None,
                     native_ref=RavenMessageRef(owner_user_id=terminal.owner_user_id, site=terminal.site, channel_id=terminal.conversation_channel_id, message_id=terminal.message_id),
@@ -2908,7 +3188,11 @@ class NativeRavenJobGenerationHandler:
                     delay_seconds=error.retry_after_seconds,
                     failure_kind="native_history_unavailable",
                 )
-        except (NativeRavenSourceStale, RavenNativeSourceDenied):
+        except (NativeRavenSourceStale, RavenNativeSourceDenied) as error:
+            log_metric(
+                "stage_failure", stage="job_generation", job_id=str(job.id), outcome="failure",
+                kind="summary", error_class=type(error).__name__, error_code=_stale_reason_code(error),
+            )
             await self._repo_call("fail_pre_dispatch" if not started else "mark_ambiguous_failure", job_id=job.id, lease_fence=job.lease_fence, failure_kind="native_source_stale")
         except NativeRavenSummaryCoverageDeferred:
             # This is deterministic for the currently exposed bounded range;
@@ -3907,6 +4191,8 @@ def create_native_raven_dispatcher(
         trace_sink=trace_sink,
         course_catalog=course_catalog,
         prompt_settings=getattr(settings, "prompt", None),
+        answer_quality=getattr(settings, "answer_quality", None),
+        turn_analysis=getattr(settings, "turn_analysis", None),
     )
     dispatcher = RavenJobDispatcher(
         session_factory=session_factory,
@@ -4374,6 +4660,7 @@ _SAFE_JOB_PHASES = frozenset(
         "native_memory_assemble",
         "native_model_call",
         "native_question_plan",
+        "native_turn_analysis",
         "native_persist",
         "native_first_delta",
         "delivery_claim",
@@ -4828,6 +5115,77 @@ class _NativeLibraryActorResolver:
         if self._management is None:
             raise LibraryRetrievalUnavailable("library course catalog is not composed")
         return dict(self._management.course_menu_titles(course_keys=tuple(course_keys)))
+
+    def _course_refs_by_key(self, actor: Any, course_keys: tuple[str, ...]) -> dict[str, str]:
+        """The library course_ref of each chosen menu key, as the mobile menu names it.
+
+        An LMS-linked line is its LMS course (``canonical_lms_course_ref``),
+        else its single ``course_ref`` (the same rule as Raven file intake).
+        """
+
+        refs: dict[str, str] = {}
+        for line in self._management.list_selectable_courses(actor=actor):
+            if line.ref not in course_keys:
+                continue
+            if getattr(line, "lms_course", None):
+                refs[line.ref] = canonical_lms_course_ref(line.lms_course)
+            elif len(line.course_refs) == 1:
+                refs[line.ref] = line.course_refs[0]
+        return refs
+
+    def course_lessons(self, *, owner_user_id: str, course_keys: tuple[str, ...]) -> tuple[LessonLine, ...]:
+        """``/دروس`` (2026-11-05): the lessons with material of the chosen courses, in LMS order."""
+
+        if self._management is None:
+            raise LibraryRetrievalUnavailable("library course catalog is not composed")
+        actor = self._course_actor(owner_user_id=owner_user_id)
+        if actor is None:
+            return ()
+        refs = self._course_refs_by_key(actor, tuple(course_keys))
+        lines: list[LessonLine] = []
+        for key in course_keys:
+            chapters = self._management.list_course_lessons(actor=actor, course_key=key) if key in refs else None
+            for chapter in chapters or ():
+                for lesson in chapter.lessons:
+                    if lesson.has_material and lesson.ref:
+                        lines.append(LessonLine(
+                            ref=lesson.ref,
+                            title=f"{chapter.title} — {lesson.title}",
+                            course=refs[key],
+                        ))
+        return tuple(lines)
+
+    def own_files(self, *, owner_user_id: str, course_keys: tuple[str, ...]) -> tuple[OwnFileLine, ...]:
+        """``/ملفاتي`` (2026-11-05): the student's own files in the chosen courses, newest first."""
+
+        if self._management is None:
+            raise LibraryRetrievalUnavailable("library course catalog is not composed")
+        actor = self._course_actor(owner_user_id=owner_user_id)
+        if actor is None:
+            return ()
+        lines: list[OwnFileLine] = []
+        for course_ref in dict.fromkeys(self._course_refs_by_key(actor, tuple(course_keys)).values()):
+            page = self._management.list_private_resources_page(actor=actor, course_ref=course_ref, cursor=None, limit=50)
+            for item in page.items:
+                lines.append(OwnFileLine(
+                    ref=str(item.resource_id), title=item.source_name or item.title,
+                    course=course_ref, state=item.state,
+                ))
+        return tuple(lines)
+
+    def delete_own_file(self, *, owner_user_id: str, file_id: str) -> bool:
+        """``/امسح`` (2026-11-05): request the deletion of one own file; ``False`` when refused."""
+
+        if self._management is None:
+            raise LibraryRetrievalUnavailable("library course catalog is not composed")
+        actor = self._course_actor(owner_user_id=owner_user_id)
+        if actor is None:
+            return False
+        try:
+            self._management.request_resource_deletion(actor=actor, resource_id=UUID(file_id))
+        except (LibraryAccessDenied, LibraryConflict, ValueError):
+            return False
+        return True
 
     def plan_course_selection(self, *, owner_user_id: str, course_keys: tuple[str, ...]) -> Any:
         """Which chosen courses still resolve (``plan_whole_course_selection``)."""

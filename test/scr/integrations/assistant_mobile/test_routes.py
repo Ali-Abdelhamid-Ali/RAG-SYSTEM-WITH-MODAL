@@ -70,14 +70,23 @@ class StubService(AssistantMobileService):
             raise self._ask
         return {"message": {"data": {"status": "answered"}, "meta": {"server_time": "x"}}}
 
-    async def turn(self, owner, request_id):
+    async def turn(self, owner, request_id, *, conversation_id=None):
+        if conversation_id is not None:
+            return {"message": {"data": {"request_id": request_id, "conversation_id": conversation_id}, "meta": {}}}
         raise MobileRefusal(404, "Turn not found.")
 
-    async def turns(self, owner, *, limit, before, course=None):
-        return {"message": {"data": {"turns": [], "limit": limit, "before": before, "course": course}, "meta": {}}}
+    async def turns(self, owner, *, limit, before, course=None, conversation_id=None):
+        return {"message": {"data": {"turns": [], "limit": limit, "before": before, "course": course,
+                                     "conversation_id": conversation_id}, "meta": {}}}
 
     def status(self):
         return {"message": {"data": {"assistant_grounded": True}, "meta": {}}}
+
+    async def conversations(self, owner, *, course, limit, before):
+        if course is None:
+            raise MobileRefusal(417, "course is required.")
+        return {"message": {"data": {"conversations": [], "course": course, "limit": limit, "before": before,
+                                     "owner": owner}, "meta": {}}}
 
 
 def _app(service=None) -> FastAPI:
@@ -141,6 +150,22 @@ def test_service_errors_leave_frappe_shaped(error, status, exc_type) -> None:
     assert (got, set(body), body["exc_type"]) == (status, {"exc_type", "_server_messages"}, exc_type)
 
 
+def test_the_conversation_list_reaches_the_service_on_the_students_bearer() -> None:
+    """M1: query values reach the service unparsed; a refusal is Frappe-shaped; no bearer, no call."""
+
+    service = StubService()
+    app = _app(service)
+    status, _, body, _ = _call(app, "GET", "/v1/assistant/conversations", headers=AUTH,
+                               query="course=C1&limit=5&before=default")
+    assert status == 200 and body["message"]["data"] == {
+        "conversations": [], "course": "C1", "limit": "5", "before": "default", "owner": "student@example.invalid"}
+    status, _, body, _ = _call(app, "GET", "/v1/assistant/conversations", headers=AUTH)
+    assert (status, body["exc_type"]) == (417, "ValidationError")
+    assert json.loads(json.loads(body["_server_messages"])[0])["message"] == "course is required."
+    status, _, body, _ = _call(app, "GET", "/v1/assistant/conversations", query="course=C1")
+    assert (status, body["exc_type"]) == (401, "AuthenticationError")
+
+
 def test_turn_and_list_routes_reach_the_service() -> None:
     app = _app(StubService())
     status, _, body, _ = _call(app, "GET", f"/v1/assistant/turns/{uuid4()}", headers=AUTH)
@@ -149,6 +174,11 @@ def test_turn_and_list_routes_reach_the_service() -> None:
     assert status == 200 and body["message"]["data"]["limit"] == "abc", "query values reach the service unparsed"
     status, _, body, _ = _call(app, "GET", "/v1/assistant/turns", headers=AUTH, query="course=C1")
     assert status == 200 and body["message"]["data"]["course"] == "C1"
+    # W6: the conversation filter reaches the service on both reads.
+    status, _, body, _ = _call(app, "GET", "/v1/assistant/turns", headers=AUTH, query="course=C1&conversation_id=c-1")
+    assert status == 200 and body["message"]["data"]["conversation_id"] == "c-1"
+    status, _, body, _ = _call(app, "GET", f"/v1/assistant/turns/{uuid4()}", headers=AUTH, query="conversation_id=c-2")
+    assert status == 200 and body["message"]["data"]["conversation_id"] == "c-2"
     status, _, body, _ = _call(app, "GET", "/v1/assistant/status", headers=AUTH)
     assert status == 200 and body["message"]["data"] == {"assistant_grounded": True}
     status, _, body, _ = _call(app, "GET", "/v1/assistant/status")
@@ -162,7 +192,8 @@ def test_the_routes_document_the_bearer_tag_and_the_417_body() -> None:
                           ("/v1/assistant/turns", "get"), ("/v1/assistant/status", "get"),
                           ("/v1/assistant/files", "post"), ("/v1/assistant/files", "get"),
                           ("/v1/assistant/files/{file_id}", "delete"), ("/v1/assistant/courses", "get"),
-                          ("/v1/assistant/courses/{course}/lessons", "get")}
+                          ("/v1/assistant/courses/{course}/lessons", "get"),
+                          ("/v1/assistant/conversations", "get")}
     ask = schema["paths"]["/v1/assistant/ask"]["post"]
     assert ask["tags"] == ["assistant-mobile"] and "417" in ask["responses"] and "422" not in ask["responses"]
     assert ask["requestBody"]["content"]["application/json"]["schema"]["additionalProperties"] is False
@@ -306,7 +337,8 @@ def test_a_multipart_ask_carries_the_fields_and_one_image() -> None:
     app = _app(service)
     png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
     boundary = "askboundary"
-    fields = {"course": "C1", "question": "What is this?", "request_id": str(uuid4())}
+    # W6: ``conversation_id`` is one more plain form field.
+    fields = {"course": "C1", "question": "What is this?", "request_id": str(uuid4()), "conversation_id": str(uuid4())}
     parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
              for k, v in fields.items()]
     parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="image"; filename="x.png"\r\n'

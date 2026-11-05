@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "description": "Assistant quality evaluation set (plan W0, 2026-11-05). 'real' = questions students actually asked on production (Raven and mobile, rag_chat_jobs 2026-11-04..05). 'heldout' = new questions of the same kinds that no one asked; a fix counts only if both splits improve. Each conversation runs in order so history and memory effects show. Never special-case these texts in the service.",
+  "kinds": {
+    "definition": "short factual medical question",
+    "detail": "asks for a detailed explanation (loop and early-stop risk)",
+    "followup": "depends on the previous turn",
+    "casual": "not a medical question (echo risk)",
+    "about_material": "asks about the chosen lesson, course or file (must not invent when nothing matches)",
+    "image_ref_no_image": "mentions an image that was not sent (must not diagnose)",
+    "multipart": "several questions in one",
+    "material_fact": "answered by the assistant-canary lesson text",
+    "advice": "personal health advice"
+  },
+  "conversations": [
+    {"id": "real-abdullah-none", "split": "real", "material": "none", "turns": [
+      {"q": "ما الوظيفه الاساسيه لقرنيه العين ؟", "kind": "definition"},
+      {"q": "اشرحلي اكثر عن العين ؟", "kind": "detail"},
+      {"q": "ممكن تشرحلي تشريح العيون و كل مكوناتها بالتفصيل الدقيق", "kind": "detail"},
+      {"q": "و ايه اللي بيوصل العين بالمخ", "kind": "followup"},
+      {"q": "اشرحلي الفايل دا و بيتكلم عن ايه و تفاصيل الكونتنت عموما و ممكن استفاد منه ازاي ؟", "kind": "about_material"},
+      {"q": "طيب اشرحلي ازاي احمي عيني", "kind": "advice"}
+    ]},
+    {"id": "real-abdullah-course", "split": "real", "material": "course", "turns": [
+      {"q": "يعني ايه ؟", "kind": "casual"},
+      {"q": "ايه اللي في الصوره و اي تشخيصك له ؟", "kind": "image_ref_no_image"},
+      {"q": "لول وجه مين 😂", "kind": "casual"},
+      {"q": "ممكن تشرحلي تشريح العيون و كل مكوناتها بالتفصيل الدقيق", "kind": "detail"},
+      {"q": "يعني ايه عين ؟", "kind": "definition"}
+    ]},
+    {"id": "real-canary", "split": "real", "material": "course", "turns": [
+      {"q": "What is the code written in the Assistant Canary lesson?", "kind": "material_fact", "expect_contains": "ASSISTANT-CANARY-"},
+      {"q": "Summarize the course lesson and cite the source.", "kind": "about_material"},
+      {"q": "What does this lesson cover?", "kind": "about_material"},
+      {"q": "لخّص محتوى درس مقرر assistant-canary مع الاستشهاد بالمصدر.", "kind": "about_material"}
+    ]},
+    {"id": "real-cornea-none", "split": "real", "material": "none", "turns": [
+      {"q": "What is the cornea?", "kind": "definition"}
+    ]},
+
+    {"id": "ho-ar-detail-none", "split": "heldout", "material": "none", "turns": [
+      {"q": "اشرحلي طبقات الشبكية بالتفصيل وكل طبقة وظيفتها ايه", "kind": "detail"},
+      {"q": "طب والعصب البصري بيطلع منين؟", "kind": "followup"},
+      {"q": "تمام شكرا", "kind": "casual"},
+      {"q": "ايه الفرق بين قصر النظر وطول النظر وازاي بيتصلحوا بالنضارة؟", "kind": "multipart"}
+    ]},
+    {"id": "ho-en-detail-none", "split": "heldout", "material": "none", "turns": [
+      {"q": "Explain in detail all the layers of the cornea and the role of each one.", "kind": "detail"},
+      {"q": "Which of these layers can regenerate?", "kind": "followup"},
+      {"q": "ok", "kind": "casual"},
+      {"q": "What is the difference between open-angle and angle-closure glaucoma, and how is each treated?", "kind": "multipart"}
+    ]},
+    {"id": "ho-casual-mix", "split": "heldout", "material": "none", "turns": [
+      {"q": "السلام عليكم", "kind": "casual"},
+      {"q": "انت مين؟", "kind": "casual"},
+      {"q": "هههه طيب", "kind": "casual"},
+      {"q": "مش فاهم حاجة", "kind": "casual"},
+      {"q": "ما هو الجلوكوما؟", "kind": "definition"}
+    ]},
+    {"id": "ho-image-ref", "split": "heldout", "material": "course", "turns": [
+      {"q": "بص على الصورة دي وقولي التشخيص", "kind": "image_ref_no_image"},
+      {"q": "What do you see in this X-ray?", "kind": "image_ref_no_image"},
+      {"q": "الأشعة اللي بعتها طبيعية ولا لأ؟", "kind": "image_ref_no_image"}
+    ]},
+    {"id": "ho-about-material", "split": "heldout", "material": "course", "turns": [
+      {"q": "الدرس ده بيتكلم عن ايه بالظبط؟", "kind": "about_material"},
+      {"q": "What are the key points of the selected lesson?", "kind": "about_material"},
+      {"q": "هل الملف اللي اخترته فيه أسئلة امتحانات؟", "kind": "about_material"},
+      {"q": "What is the canary code mentioned in the material, and in which chapter is it?", "kind": "material_fact", "expect_contains": "ASSISTANT-CANARY-"}
+    ]},
+    {"id": "ho-detail-course", "split": "heldout", "material": "course", "turns": [
+      {"q": "اشرحلي العدسة البلورية بالتفصيل: تركيبها ووظيفتها وإزاي بتتغير مع السن", "kind": "detail"},
+      {"q": "طيب ايه هي المياه البيضاء؟", "kind": "followup"},
+      {"q": "Explain the visual pathway from the retina to the occipital cortex step by step.", "kind": "detail"}
+    ]},
+    {"id": "ho-advice", "split": "heldout", "material": "none", "turns": [
+      {"q": "عيني حمرا ومدمعة من امبارح اعمل ايه؟", "kind": "advice"},
+      {"q": "ينفع اقعد على الموبايل كتير وانا لابس عدسات؟", "kind": "advice"}
+    ]},
+    {"id": "ho-long-list", "split": "heldout", "material": "none", "turns": [
+      {"q": "عدّد كل عضلات العين الخارجية وأعصابها ووظيفة كل عضلة", "kind": "detail"},
+      {"q": "List all the cranial nerves involved in eye movement and pupil control, with their functions.", "kind": "detail"}
+    ]}
+  ]
+}

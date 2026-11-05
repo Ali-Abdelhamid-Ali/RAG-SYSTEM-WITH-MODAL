@@ -22,6 +22,11 @@ from scr.stores.Orchestration.memory_store import PersistentChatMemory, SQLChatM
 from scr.stores.access.backend_client import ChatMessage, StudentAccessContext
 from scr.shared.service_auth import ServiceAuthSettings, ServiceKey, ServicePurpose
 
+from scr.DB.schemas.native_library import ALL_OUTSIDE_SOURCES_FOOTERS, GENERAL_KNOWLEDGE_FOOTERS
+
+#: 2026-11-05 (owner): an uncited answer closes with where it comes from.
+_GENERAL_EN = GENERAL_KNOWLEDGE_FOOTERS["general"]["en"]
+
 
 
 def _split_cited_sources(content: str) -> tuple[str, tuple[str, ...]]:
@@ -426,7 +431,7 @@ def test_native_worker_sends_prior_turn_after_a_summary_watermark(monkeypatch) -
         ("assistant", prior_answer.content),
         ("user", followup.content),
     ]
-    assert persisted == ["A durable answer\n\nSources: None"]
+    assert persisted == ["A durable answer\n\n" + _GENERAL_EN]
 
 
 
@@ -709,7 +714,7 @@ def test_native_worker_rebuilds_an_edited_source_without_old_derived_summary(mon
             "expected_watermark_message_id": old_reply.message_id,
         }
     ]
-    assert persisted == ["A durable answer for the revised question.\n\nSources: None"]
+    assert persisted == ["A durable answer for the revised question.\n\n" + _GENERAL_EN]
 
 
 def test_native_summary_rebuilds_edited_context_without_superseded_reply(monkeypatch) -> None:
@@ -1056,7 +1061,7 @@ def test_native_worker_persists_answer_when_preview_publisher_is_unavailable(mon
         source_revision=1, lease_fence=1,
     )
     asyncio.run(handler._generate_answer(job))
-    assert persisted == ["The durable answer\n\nSources: None"]
+    assert persisted == ["The durable answer\n\n" + _GENERAL_EN]
     assert preview_dispatcher.publish_calls == 1
 
 
@@ -1901,8 +1906,12 @@ def _run_m53_library_answer(
     source_text: str = "Retina fact.",
     generate_error: Exception | None = None,
     earlier_answer: str | None = None,
+    turn: str | None = None,
 ):
     """Drive one native answer for M5.3 without a database.
+
+    ``turn`` is the raw output of the turn-analysis call (plan C1); ``None``
+    gives a model client without that call, so every turn is a study question.
 
     ``mode`` is ``sourced`` (one source ``S1`` in the prompt), ``general`` (no
     excerpt matched: the real v5 general-knowledge prompt), ``no_prompt`` (a
@@ -2038,11 +2047,18 @@ def _run_m53_library_answer(
         return ModelAnswer(text=raw, finish_reason="stop")
 
     monkeypatch.setattr(jobs, "_generate_with_telemetry", fake_generate)
+    analyses: list[dict] = []
+
+    async def complete_turn_analysis(**kwargs):
+        analyses.append(kwargs)
+        return ModelAnswer(text=turn, finish_reason="stop")
+
+    llm = object() if turn is None else SimpleNamespace(complete_turn_analysis=complete_turn_analysis)
     context = Context()
     handler = jobs.NativeRavenJobGenerationHandler(
         session_factory=lambda: None,
         chat_service=SimpleNamespace(
-            _leases=Leases(), _memory=SQLChatMemoryOrchestrator(token_budget=6_000), _llm=object(),
+            _leases=Leases(), _memory=SQLChatMemoryOrchestrator(token_budget=6_000), _llm=llm,
             _settings=SimpleNamespace(
                 history_limit=20, request_timeout_seconds=60, medmo_model="medmo-test", max_new_tokens=512,
             ),
@@ -2062,7 +2078,10 @@ def _run_m53_library_answer(
     async def native_call(method, **kwargs):
         if method == "reconcile_native_persisted_answer":
             return False
-        if method in {"persist_native_answer_if_fenced", "persist_native_no_context_answer_if_fenced"}:
+        if method in {
+            "persist_native_answer_if_fenced", "persist_native_no_context_answer_if_fenced",
+            "persist_native_assistant_answer_if_fenced",
+        }:
             persisted.append((method, kwargs))
             return None
         raise AssertionError(method)
@@ -2087,7 +2106,7 @@ def _run_m53_library_answer(
     asyncio.run(handler._generate_answer(job))
     return SimpleNamespace(
         generated=generated, persisted=persisted, recorded=recorded, previews=previews, calls=calls,
-        context_calls=context.calls,
+        context_calls=context.calls, analyses=analyses,
     )
 
 
@@ -2253,9 +2272,9 @@ def test_plain_chat_without_a_library_selection_is_never_declared(monkeypatch) -
 
     assert run.context_calls == []
     [(_method, payload)] = run.persisted
-    assert payload["content"] == "A plain answer with no marker.\n\nSources: None"
+    assert payload["content"] == "A plain answer with no marker.\n\n" + _GENERAL_EN
     assert payload["answer_decision"].outcome == "model"
-    assert payload["answer_decision"].prompt_version == "raven-native-answer-v1"
+    assert payload["answer_decision"].prompt_version == "raven-native-answer-v2"
 
 
 def test_a_declared_answer_over_the_byte_limit_fails_closed(monkeypatch) -> None:
@@ -2356,7 +2375,7 @@ def test_a_copied_declaration_behind_invisible_characters_is_declared_once(monke
     [(_method, payload)] = run.persisted
     assert payload["content"] == _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + model_text)
     assert sum(payload["content"].count(text) for text in OUTSIDE_SOURCES_DECLARATIONS.values()) == 0
-    assert payload["content"].count("Sources: None") + payload["content"].count("المصادر: لا توجد") == 1
+    assert sum(payload["content"].count(text) for text in ALL_OUTSIDE_SOURCES_FOOTERS) == 1
 
 
 def test_a_general_answer_that_is_only_markers_fails_closed(monkeypatch) -> None:
@@ -2385,7 +2404,7 @@ def test_a_model_copied_declaration_in_any_language_is_replaced_by_one_in_the_qu
     [(_method, payload)] = run.persisted
     assert payload["content"] == _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + model_text)
     assert sum(payload["content"].count(text) for text in OUTSIDE_SOURCES_DECLARATIONS.values()) == 0
-    assert payload["content"].count("Sources: None") + payload["content"].count("المصادر: لا توجد") == 1
+    assert sum(payload["content"].count(text) for text in ALL_OUTSIDE_SOURCES_FOOTERS) == 1
     assert payload["answer_decision"].outcome == "outside_sources"
     finished = [kwargs for event, kwargs in run.previews if event == "generation_finished"]
     assert finished[0]["text"] == payload["content"]
@@ -4150,119 +4169,6 @@ def test_native_library_local_hybrid_rejects_nonidentical_dense_receipt(monkeypa
         jobs._require_local_query_hybrid_parity_receipt()
 
 
-@pytest.mark.parametrize("old_scope_history", [False, True])
-def test_native_unresolved_reference_uses_real_assembler_without_search_or_model(monkeypatch, old_scope_history) -> None:
-    """Unresolved reference is clarified before retrieval, including a fresh A epoch."""
-    import asyncio
-    from datetime import UTC, datetime, timedelta
-    from types import SimpleNamespace
-    from uuid import uuid4
-
-    import scr.integrations.raven_job_service as jobs
-    from scr.integrations.raven_native_source import VerifiedRavenSource
-    from scr.stores.library.retrieval_context import PreparedNativeLibraryContext, RetrievalDecision
-    from scr.stores.library.retrieval_context import LibrarySelection
-
-    now = datetime(2026, 10, 1, tzinfo=UTC)
-    source = VerifiedRavenSource(
-        owner_user_id="student-a", assigned_bot_id="bot-a", site="raven.localhost",
-        conversation_channel_id="thread-a", message_channel_id="thread-a", source_title=None,
-        channel_created_at=now, channel_last_activity_at=now, last_activity_is_creation_fallback=False,
-        message_id="library-question", content="What are its steps?", message_created_at=now,
-        role="user", source_key="b" * 64, source_revision=1,
-    )
-
-    from dataclasses import replace
-    old_a = replace(source, message_id="old-a", content="What is myopia?", message_created_at=now - timedelta(seconds=2), source_key="c" * 64)
-    old_b = replace(source, message_id="old-b", content="Explain cataract surgery.", message_created_at=now - timedelta(seconds=1), source_key="d" * 64)
-
-    class History:
-        def history_through_source(self, **_kwargs):
-            return (old_a, old_b, source) if old_scope_history else (source,)
-
-    class Lease:
-        async def assert_held(self): return None
-        async def release(self): return None
-
-    class Leases:
-        async def acquire(self, **_kwargs): return Lease()
-
-    from scr.stores.library.retrieval_context import NativeLibraryContextAssembler
-    from scr.stores.library.management import LibraryActor
-
-    class Context(NativeLibraryContextAssembler):
-        calls = []
-        def prepare(self, **kwargs):
-            self.calls.append(kwargs)
-            return super().prepare(**kwargs)
-
-    def forbidden_search(**kwargs):
-        raise AssertionError("clarification must occur before embedding/search")
-
-    async def forbidden_model(*_args, **_kwargs):
-        raise AssertionError("no-context selection must not call the model")
-
-    monkeypatch.setattr(jobs, "_generate_with_telemetry", forbidden_model)
-    context = Context(
-        actor_resolver=SimpleNamespace(resolve_native_actor=lambda **kwargs: LibraryActor("student-a", frozenset(), frozenset({"course/" + "a" * 64}))),
-        retrieval=SimpleNamespace(retrieve=forbidden_search),
-    )
-    handler = jobs.NativeRavenJobGenerationHandler(
-        session_factory=lambda: None,
-        chat_service=SimpleNamespace(
-            _leases=Leases(), _memory=SQLChatMemoryOrchestrator(token_budget=6_000), _llm=object(),
-            _settings=SimpleNamespace(history_limit=20, request_timeout_seconds=60, medmo_model="medmo-test"),
-        ),
-        history_provider=History(), native_store_factory=lambda: SimpleNamespace(native_selection_epoch_message_ids=lambda **kwargs: frozenset({source.message_id})),
-        library_context_assembler=context,
-    )
-    handler._load_native_memory = lambda **_kwargs: SimpleNamespace(summary=None, summary_watermark_message_id=None, facts=())
-    calls: list[tuple[str, dict[str, object]]] = []
-
-    async def repo_call(method: str, **kwargs):
-        calls.append((method, kwargs))
-
-    async def native_call(method: str, **kwargs):
-        if method == "reconcile_native_persisted_answer": return False
-        if method == "persist_native_no_context_answer_if_fenced":
-            calls.append((method, kwargs)); return None
-        raise AssertionError(method)
-
-    handler._repo_call = repo_call
-    handler._native_call = native_call
-    job = SimpleNamespace(
-        id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest,
-        question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site,
-        channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1,
-        rag_library_selection_json='{"chapter_refs":[],"course_ref":"course/' + "a" * 64 + '","private_resource_ids":[]}',
-        rag_library_selection_digest=None, rag_library_selection_version=1,
-    )
-    # Use the schema digest rather than accepting an unchecked literal.
-    from scr.DB.schemas.native_library import NativeLibrarySelection, NativeLibraryCourseSelection
-    selection = NativeLibrarySelection.from_course_selections(course_selections=[NativeLibraryCourseSelection.from_values(course_ref="course/" + "a" * 64)])
-    job.rag_library_selection_json = selection.canonical_json
-    job.rag_library_selection_digest = selection.digest
-
-    asyncio.run(handler._generate_answer(job))
-
-    assert context.calls and context.calls[0]["prior_messages"] == ()
-    assert len(calls) == 1
-    method, payload = calls[0]
-    assert method == "persist_native_no_context_answer_if_fenced"
-    assert payload | {"answer_decision": None} == {
-        "job_id": job.id,
-        "lease_fence": 1,
-        "access": StudentAccessContext(user_id="student-a", role="student", course_offering_ids=()),
-        "content": "Which condition or procedure are you referring to?",
-        "answer_decision": None,
-    }
-    decision = payload["answer_decision"]
-    assert decision is not None
-    assert (decision.outcome, decision.finish_reason, decision.citation_status, decision.source_count, decision.fallback_status) == (
-        "clarification", None, "not_applicable", 0, "clarification",
-    )
-
-
 def _native_acceptance_fixture(monkeypatch, store_factory):
     """A native acceptance service with every port injected and no backoff wait."""
 
@@ -5430,10 +5336,10 @@ def test_educational_versions_and_historical_observation_survive_trace_redaction
 
 
 def _expected_no_source(legacy):
-    from scr.DB.schemas.native_library import OUTSIDE_SOURCES_DECLARATIONS
+    from scr.DB.schemas.native_library import GENERAL_KNOWLEDGE_FOOTERS, OUTSIDE_SOURCES_DECLARATIONS
     for language, notice in OUTSIDE_SOURCES_DECLARATIONS.items():
         if legacy.startswith(notice + "\n\n"):
-            return legacy[len(notice)+2:].rstrip() + "\n\n" + ("المصادر: لا توجد" if language == "ar" else "Sources: None")
+            return legacy[len(notice)+2:].rstrip() + "\n\n" + GENERAL_KNOWLEDGE_FOOTERS["no_match"][language]
     return legacy
 
 
@@ -5561,3 +5467,19 @@ def test_text_only_memory_keeps_its_historical_allowance_and_an_image_reserves_i
     assert jobs._native_memory_policy_byte_budget(None) == 4000 - 2 - 1037 == 2961
     reserve = max(len(image.SOURCE_FREE.encode("utf-8")), len(image.EDUCATIONAL_FREE.encode("utf-8")))
     assert jobs._native_memory_policy_byte_budget('{"images":[{}]}') == 4000 - 2 - reserve
+
+
+def test_a_looping_plain_answer_is_cut_before_its_first_repeat(monkeypatch) -> None:
+    """Plan W3 (2026-11-05): the production loop never reaches the student or history."""
+    loop = "تشريح العين يشمل عدة أجزاء، منها:\n1. القرنية: طبقة شفافة.\n" + "\n".join(
+        f"{n}. الجسم النقطي: وهو الجزء الداخلي للعين، ويحتوي على العدسة والجسم النقطي." for n in range(2, 21)
+    )
+    run = _run_m53_library_answer(monkeypatch, raw=loop, mode="plain")
+
+    [(_method, payload)] = run.persisted
+    content = payload["content"]
+    assert content.count("الجسم النقطي:") == 1
+    # One service footer (its language follows the question), after the cut.
+    assert content.endswith(tuple("\n\n" + text for text in ALL_OUTSIDE_SOURCES_FOOTERS))
+    assert sum(content.count(text) for text in ALL_OUTSIDE_SOURCES_FOOTERS) == 1
+    assert "1. القرنية" in content

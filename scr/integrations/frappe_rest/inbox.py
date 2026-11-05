@@ -23,7 +23,32 @@ What it accepts
   other ``message_type`` is skipped.
 * Messages owned by the assistant are skipped (the list also excludes them).
 * The channel must be a direct message whose members are exactly the student
-  and the assistant (``FrappeRestRavenReader.prove_channel``, WS1).
+  and the assistant (``FrappeRestRavenReader.prove_channel``, WS1), or a
+  thread the student opened on a message of that DM (W6, 2026-11-05).
+* A ``File`` that is a PDF, DOCX, PPTX or TXT (W6) goes into the student's
+  private library in the conversation's chosen course through the
+  ``InboxFileIntake`` port (see "Student files" below).
+
+Threads (W6, 2026-11-05)
+------------------------
+A Raven thread is a conversation of its own.  Besides its DMs the poller lists
+the assistant's human threads (``get_all_threads``); a thread of a DM is read
+like a DM and proven by ``prove_channel`` (``is_dm_thread``, the root message
+in the student's proven DM, members exactly the two).  Its questions carry the
+parent DM (``InboxQuestion.parent_channel_id``) so the composition root seeds
+the thread with the DM's chosen course on its first acceptance; answers go
+into the thread.
+
+Student files (W6, 2026-11-05)
+------------------------------
+Every reply about one file is a reply to the file message with the reply key
+``file-<message id>``, posted and edited through the same idempotent publisher
+as answers: "📄" when the file is taken, then "✅" or "❌".  The library stages
+it under ``raven-<message id>``; before downloading anything the poller looks
+for that reply, and a pending reply is only re-checked (``InboxFileIntake.state``),
+never downloaded again unless the library has no file under the key.  A
+pending file is checked at most every ``file_status_poll_seconds`` and not at
+all once older than ``file_max_age_seconds``.
 
 Revisions and idempotency
 -------------------------
@@ -61,6 +86,7 @@ import logging
 import time
 import uuid
 from collections import OrderedDict
+from hashlib import sha256
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -70,28 +96,45 @@ import anyio
 
 from scr.integrations.frappe_rest.client import FrappeRestClient
 from scr.integrations.frappe_rest.delivery import (
+    PublishedReply,
     RavenReplyError,
     RavenReplyPublisher,
+    RavenReplyUnavailable,
     plain_text_to_raven_html,
 )
-from scr.integrations.frappe_rest.errors import FrappeNotFound, FrappeRestError, FrappeUnavailable
+from scr.integrations.frappe_rest.errors import (
+    FrappeNotFound,
+    FrappeProtocolError,
+    FrappeRestError,
+    FrappeUnavailable,
+)
 from scr.integrations.frappe_rest.identity import TtlCache
 from scr.integrations.frappe_rest.parsing import (
+    STUDENT_FILE_SUFFIXES,
     FrappeValueError,
+    file_message_filename,
     frappe_bool,
     frappe_datetime,
     is_question_image_message,
+    is_student_file_message,
     message_source_revision,
     required_name,
 )
 from scr.integrations.frappe_rest.raven_source import FrappeRestRavenReader
 from scr.integrations.frappe_rest.settings import RavenInboxSettings
 from scr.integrations.raven_native_source import RavenNativeSourceDenied, RavenNativeSourceUnavailable
+from scr.observability import log_metric
 from scr.stores.access import StudentAccessContext
 
 __all__ = [
     "ACCEPTED_MESSAGE_TYPES",
+    "ColdStartReport",
+    "FILE_NOTICES",
+    "FileCourse",
+    "FileStaging",
+    "FileState",
     "INBOX_CONSUMER",
+    "InboxFileIntake",
     "InboxAcceptance",
     "InboxCursor",
     "InboxCursorStore",
@@ -106,6 +149,8 @@ __all__ = [
     "RavenInboxService",
     "ReconcileReport",
     "SKIP_NOTICES",
+    "file_idempotency_key",
+    "file_reply_key",
 ]
 
 LOGGER = logging.getLogger("rag.raven.inbox")
@@ -127,6 +172,29 @@ SKIP_NOTICES: dict[str, str] = {
     "image_unreadable": "تعذّرت قراءة الصورة المرفقة. أرسلها مرة أخرى بصيغة PNG أو JPEG أو DICOM.",
     "refused_403": "لا أستطيع الإجابة على هذا الحساب الآن. تأكد أنك مسجَّل في مقرر منشور ثم أعد المحاولة.",
     "refused_422": "لم أتمكن من قراءة هذا السؤال. أعد صياغته وأرسله مرة أخرى.",
+    # R5 (2026-11-05): the shared question limit; the acceptor sends the text
+    # with its configured numbers (``InboxAcceptance.notice``), this is the default's.
+    "refused_429": "وصلت لحد الأسئلة: 10 أسئلة كل 5 دقايق. استنى شوية وابعت تاني.",
+}
+
+#: W6 (2026-11-05): the fixed replies about a student's file.  ``received``
+#: is the pending text; ``refused`` takes one of ``FILE_REFUSAL_REASONS``.
+FILE_NOTICES: dict[str, str] = {
+    "received": "📄 استلمت الملف وبجهّزه…",
+    "ready": "✅ جاهز، اسأل عنه",
+    "refused": "❌ اترفض ({reason})",
+    "no_course": "📄 اختر المادة أولًا بالأمر /مواد، ثم أرسل الملف مرة أخرى.",
+    "many_courses": "📄 اخترت أكثر من مادة. اختر مادة واحدة بالأمر /مواد، ثم أرسل الملف مرة أخرى.",
+    "unsupported_file": "📄 أستطيع حفظ ملفات PDF وDOCX وPPTX وTXT فقط.",
+}
+#: Why a file was refused, in the student's words (keyed by ``FileStaging.reason`` / ``FileState.reason``).
+FILE_REFUSAL_REASONS: dict[str, str] = {
+    "too_large": "الملف أكبر من الحد المسموح 50 ميجابايت",
+    "unsupported": "نوع الملف أو محتواه غير مدعوم",
+    "not_enrolled": "لست مسجَّلًا في هذه المادة",
+    "no_text": "لم أجد في الملف نصًا قابلًا للقراءة",
+    "file_gone": "تعذّر تنزيل الملف من المحادثة",
+    "failed": "تعذّرت معالجة الملف",
 }
 
 Outcome = Literal["accepted", "skipped", "retry"]
@@ -188,6 +256,8 @@ class InboxQuestion:
     question: str
     #: The question's images in send order (2026-11-03: up to ``max_images``).
     image_attachment_ids: tuple[str, ...] = ()
+    #: W6: the DM a thread question's thread hangs off; ``None`` in the DM itself.
+    parent_channel_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,13 +274,96 @@ class InboxAcceptance:
     reply_key: str | None = None
     job_state: str | None = None
     retry_after_seconds: int = 1
-    #: The HTTP status of a ``skipped`` refusal (403 not allowed, 422 invalid), if any.
+    #: The HTTP status of a ``skipped`` refusal (403 not allowed, 422 invalid,
+    #: 429 over the question limit), if any.
     status: int | None = None
+    #: The fixed reply's text when the acceptor words it (R5: the limit's own
+    #: numbers); ``None`` uses ``SKIP_NOTICES["refused_<status>"]``.
+    notice: str | None = None
 
 
 @runtime_checkable
 class InboxQuestionAcceptor(Protocol):
     async def accept(self, question: InboxQuestion) -> InboxAcceptance: ...
+
+
+@dataclass(frozen=True, slots=True)
+class FileCourse:
+    """The one course a student's file goes to (W6).
+
+    ``chosen`` carries the library ``course_ref``; ``none``/``many`` ask the
+    student to pick one course; ``denied`` refuses (not a student of it);
+    ``retry`` means the library could not be read now.
+    """
+
+    outcome: Literal["chosen", "none", "many", "denied", "retry"]
+    course_ref: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class FileStaging:
+    """What the library did with one file: ``reason`` is a ``FILE_REFUSAL_REASONS`` key when refused."""
+
+    outcome: Literal["accepted", "refused", "retry"]
+    reason: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class FileState:
+    """A staged file's state; ``missing`` means the library holds nothing under the key."""
+
+    status: Literal["missing", "processing", "ready", "failed", "retry"]
+    reason: str = ""
+
+
+@runtime_checkable
+class InboxFileIntake(Protocol):
+    """The student's private library, as the inbox needs it (W6, 2026-11-05)."""
+
+    async def course(self, *, owner_user_id: str, channel_id: str, parent_channel_id: str | None) -> FileCourse: ...
+
+    async def stage(
+        self, *, owner_user_id: str, course_ref: str, filename: str, content: bytes, idempotency_key: str,
+    ) -> FileStaging: ...
+
+    async def state(self, *, owner_user_id: str, idempotency_key: str) -> FileState: ...
+
+
+def file_reply_key(message_id: str) -> str:
+    """The reply key of every reply about one file message."""
+
+    return f"file-{message_id}"
+
+
+_KEY_CHARACTERS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+
+
+def file_idempotency_key(message_id: str) -> str:
+    """The library idempotency key of one file message: ``raven-<message id>``.
+
+    The library takes 16..128 characters of ``[A-Za-z0-9-._~]``; a message id
+    that does not fit is hashed, so the key stays deterministic.
+    """
+
+    key = f"raven-{message_id}"
+    if 16 <= len(key) <= 128 and set(key) <= _KEY_CHARACTERS:
+        return key
+    return "raven-" + sha256(message_id.encode("utf-8")).hexdigest()
+
+
+@dataclass(slots=True)
+class _PendingFile:
+    """A file whose "📄" reply waits for the library (in process; a rescan rebuilds it)."""
+
+    message_id: str
+    owner: str
+    channel_id: str
+    parent_channel_id: str | None
+    file_url: str
+    created_at: datetime
+    reply: PublishedReply
+    staged: bool = False
+    next_check: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,6 +377,8 @@ class OpenAnswerJob:
     source_revision: int
     reply_key: str
     state: str
+    #: B3: ``model_cold_start`` while the answer waits for a sleeping model.
+    failure_kind: str | None = None
 
 
 class OpenAnswerJobs(Protocol):
@@ -236,6 +391,14 @@ class OpenAnswerJobs(Protocol):
         ...
 
     def cancel_for_deleted_question(self, *, job_id: str) -> bool: ...
+
+    def list_waiting_for_model(self, *, limit: int) -> Sequence[OpenAnswerJob]:
+        """Answers waiting for a cold model now (B3): requeued, not generating yet."""
+        ...
+
+    def is_waiting_for_model(self, *, job_id: str) -> bool:
+        """Whether one answer still waits for the cold model (re-read just before an edit)."""
+        ...
 
 
 # -- reports -------------------------------------------------------------------
@@ -250,6 +413,9 @@ class PollReport:
     placeholders: int = 0
     #: Fixed replies posted to refused messages (``SKIP_NOTICES``).
     notices: int = 0
+    #: W6: files taken into the library, and file replies that reached "✅"/"❌".
+    files_staged: int = 0
+    files_finished: int = 0
     reasons: dict[str, int] = field(default_factory=dict)
 
     def skip(self, reason: str) -> None:
@@ -264,6 +430,16 @@ class ReconcileReport:
     placeholders: int = 0
     cancelled: int = 0
     superseded: int = 0
+    unavailable: bool = False
+
+
+@dataclass(slots=True)
+class ColdStartReport:
+    """One look for answers waiting for a cold model (B3)."""
+
+    waiting: int = 0
+    #: "⏳" replies edited to the cold-start text in this pass.
+    notices: int = 0
     unavailable: bool = False
 
 
@@ -305,6 +481,7 @@ class RavenInboxPoller:
         site: str,
         owner: str | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        file_intake: InboxFileIntake | None = None,
     ) -> None:
         self._client = client
         self._reader = reader
@@ -318,12 +495,17 @@ class RavenInboxPoller:
         self._assistant = client.settings.assistant_user
         self._zone = client.settings.zone
         self._seen = _SeenSet(settings.seen_entries)
-        self._channels: TtlCache[tuple[str, str], bool] = TtlCache(
+        #: ``(channel, owner)`` -> the proven parent DM of a thread, ``""`` for a DM.
+        self._channels: TtlCache[tuple[str, str], str] = TtlCache(
             ttl_seconds=client.settings.identity_cache_seconds, max_entries=client.settings.identity_cache_entries
         )
         self._holds_lease = False
         #: The channel windows read by the current poll (a batch's images are in them).
         self._channel_rows: dict[str, list[dict[str, Any]]] = {}
+        self._file_intake = file_intake if settings.file_intake_enabled else None
+        #: W6: files waiting for the library, by message id; and files whose reply is final.
+        self._pending_files: OrderedDict[str, _PendingFile] = OrderedDict()
+        self._finished_files = _SeenSet(settings.seen_entries)
 
     @property
     def holds_lease(self) -> bool:
@@ -370,6 +552,7 @@ class RavenInboxPoller:
             cursor = moved
             if len(rows) < self._settings.page_size or not reached_end:
                 break
+        await self.check_pending_files(report)
         return report
 
     async def rescan(self, *, since: datetime) -> PollReport:
@@ -419,7 +602,8 @@ class RavenInboxPoller:
 
         newer = (lambda value: value > after.modified) if operator == ">" else (lambda value: value >= after.modified)
         try:
-            channels = await self._frappe(self._client.list_direct_message_channels)
+            channels = list(await self._frappe(self._client.list_direct_message_channels))
+            channels.extend(await self._dm_threads(newer))
             rows: list[dict[str, Any]] = []
             self._channel_rows = {}
             for channel in channels:
@@ -470,6 +654,31 @@ class RavenInboxPoller:
             )
             messages.extend(page)
         return messages
+
+    async def _dm_threads(self, newer: Callable[[datetime], bool]) -> list[dict[str, Any]]:
+        """The assistant's threads of a DM that moved since the cursor (W6), latest activity first.
+
+        ``get_all_threads`` pages by offset in ``last_message_timestamp``
+        order, so paging stops at the first page that ends at a thread that
+        has not moved.  Each one is proven before any of its messages is used.
+        """
+
+        limit = self._settings.page_size
+        threads: list[dict[str, Any]] = []
+        for page_number in range(_MAX_PAGES_PER_POLL):
+            page = await self._frappe(
+                lambda start=page_number * limit: self._client.list_dm_threads(limit=limit, start_after=start)
+            )
+            for row in page:
+                try:
+                    is_dm_thread = frappe_bool(row.get("is_dm_thread", 0))
+                except FrappeValueError:
+                    continue
+                if is_dm_thread and isinstance(row.get("name"), str) and row["name"]:
+                    threads.append({"name": row["name"], "last_message_timestamp": row.get("last_message_timestamp")})
+            if len(page) < limit or not self._moved_since(page[-1], newer):
+                break
+        return threads
 
     def _moved_since(self, channel: dict[str, Any], newer: Callable[[datetime], bool]) -> bool:
         """Whether a DM had a message since the cursor; an unreadable timestamp is read to be safe."""
@@ -531,6 +740,7 @@ class RavenInboxPoller:
                 await self._skip_notice(
                     f"refused_{acceptance.status}", channel_id=question.channel_id,
                     message_id=question.message_id, revision=question.source_revision, report=report,
+                    text=acceptance.notice,
                 )
             return
         report.accepted += 1
@@ -541,11 +751,12 @@ class RavenInboxPoller:
                 report.placeholders += 1
 
     async def _skip_notice(
-        self, reason: str, *, channel_id: str, message_id: str, revision: int, report: PollReport
+        self, reason: str, *, channel_id: str, message_id: str, revision: int, report: PollReport,
+        text: str | None = None,
     ) -> None:
         """Reply to a refused message with its fixed notice (idempotent by a reply key of its own)."""
 
-        text = SKIP_NOTICES.get(reason)
+        text = SKIP_NOTICES.get(reason) if text is None else text
         if text is None:
             return
         try:
@@ -587,6 +798,9 @@ class RavenInboxPoller:
             report.skip("message_type")
             return None
         if message_type != _QUESTION_TYPE:
+            if self._file_intake is not None and is_student_file_message(row):
+                await self._file(row, name=name, owner=owner, channel=channel, report=report)
+                return None
             # An attachment: an image sent with a question shares its batch
             # and is attached to that question when the question is read.
             report.skip("attachment")
@@ -600,7 +814,8 @@ class RavenInboxPoller:
         except FrappeValueError:
             report.skip("invalid")
             return None
-        if not await self._is_student_dm(owner=owner, channel=channel):
+        parent = await self._proven_parent(owner=owner, channel=channel)
+        if parent is None:
             report.skip("not_a_student_dm")
             return None
         try:
@@ -621,18 +836,212 @@ class RavenInboxPoller:
             source_revision=revision,
             question=content,
             image_attachment_ids=image,
+            parent_channel_id=parent or None,
         )
 
-    async def _is_student_dm(self, *, owner: str, channel: str) -> bool:
-        if self._channels.get((channel, owner)):
-            return True
+    async def _proven_parent(self, *, owner: str, channel: str) -> str | None:
+        """``""`` for the student's DM, the parent DM for a thread of it, ``None`` when neither."""
+
+        cached = self._channels.get((channel, owner))
+        if cached is not None:
+            return cached
         access = StudentAccessContext(user_id=owner, role="student", course_offering_ids=())
         try:
-            await self._frappe(lambda: self._reader.prove_channel(access=access, channel_id=channel))
+            proven = await self._frappe(lambda: self._reader.prove_channel(access=access, channel_id=channel))
         except (RavenNativeSourceDenied, FrappeValueError, ValueError):
+            return None
+        parent = proven.parent_channel_id or ""
+        self._channels.put((channel, owner), parent)
+        return parent
+
+    # -- student files (W6) ------------------------------------------------------
+
+    async def _file(self, row: dict[str, Any], *, name: str, owner: str, channel: str, report: PollReport) -> None:
+        """Take one file message into the student's library, or find where it stands (module docstring)."""
+
+        if (name, 0) in self._finished_files or name in self._pending_files:
+            report.skip("file_seen")
+            return
+        parent = await self._proven_parent(owner=owner, channel=channel)
+        if parent is None:
+            report.skip("not_a_student_dm")
+            return
+        try:
+            created = frappe_datetime(row.get("creation"), self._zone)
+            file_url = required_name(row.get("file"))
+        except FrappeValueError:
+            report.skip("invalid")
+            return
+        if self._clock() - created > timedelta(seconds=self._settings.file_max_age_seconds):
+            report.skip("file_too_old")
+            return
+        pending = _PendingFile(
+            message_id=name, owner=owner, channel_id=channel, parent_channel_id=parent or None,
+            file_url=file_url, created_at=created, reply=PublishedReply(message_id=name, channel_id=channel),
+        )
+        try:
+            existing = await self._publisher.find_reply(
+                channel_id=channel, question_message_id=name, reply_key=file_reply_key(name)
+            )
+        except RavenReplyError as error:
+            LOGGER.warning("raven_inbox_file_reply_unreadable error_type=%s", type(error).__name__)
+            report.skip("file_retry")
+            return
+        if existing is not None:
+            # Taken before (this process or another): never download it again
+            # while the library holds it; only a pending reply is followed.
+            report.skip("file_seen")
+            try:
+                current = await self._frappe(lambda: self._client.get_message(existing.message_id))
+            except RavenNativeSourceDenied:
+                current = {}  # the reply is gone: nothing more is said about this file
+            if self._is_pending_file_text(current.get("content")):
+                pending.reply = existing
+                self._track(pending)
+            else:
+                self._finished_files.add((name, 0))
+            return
+        try:
+            filename = file_message_filename(file_url)
+        except FrappeValueError:
+            filename = ""
+        if not filename.lower().endswith(STUDENT_FILE_SUFFIXES):
+            await self._file_reply(pending, FILE_NOTICES["unsupported_file"], report=report, first=True)
+            report.skip("unsupported_file")
+            return
+        course = await self._file_intake.course(  # type: ignore[union-attr]
+            owner_user_id=owner, channel_id=channel, parent_channel_id=pending.parent_channel_id
+        )
+        if course.outcome == "retry" or (course.outcome == "chosen" and not course.course_ref):
+            report.skip("file_retry")
+            return
+        if course.outcome != "chosen":
+            await self._file_reply(pending, self._course_notice(course), report=report, first=True)
+            report.skip(f"file_{course.outcome}")
+            return
+        if not await self._file_reply(pending, FILE_NOTICES["received"], report=report, first=True, final=False):
+            report.skip("file_retry")
+            return
+        self._track(pending)
+        await self._stage(pending, course.course_ref, report)  # type: ignore[arg-type]
+
+    async def check_pending_files(self, report: PollReport) -> None:
+        """Follow every pending "📄" reply whose next check is due (throttled per file)."""
+
+        if self._file_intake is None:
+            return
+        now = self._clock()
+        for pending in list(self._pending_files.values()):
+            if now - pending.created_at > timedelta(seconds=self._settings.file_max_age_seconds):
+                self._pending_files.pop(pending.message_id, None)
+                LOGGER.warning("raven_inbox_file_status_expired")
+                continue
+            if pending.next_check is not None and now < pending.next_check:
+                continue
+            pending.next_check = now + timedelta(seconds=self._settings.file_status_poll_seconds)
+            try:
+                await self._follow_file(pending, report)
+            except InboxUnavailable:
+                raise
+            except Exception as error:  # noqa: BLE001 - one file must not stop the inbox; the next check retries
+                LOGGER.warning("raven_inbox_file_status_failed error_type=%s", type(error).__name__)
+
+    async def _follow_file(self, pending: _PendingFile, report: PollReport) -> None:
+        """One due check of a pending file: finish it, or stage it when the library has nothing yet."""
+
+        state = await self._file_intake.state(  # type: ignore[union-attr]
+            owner_user_id=pending.owner, idempotency_key=file_idempotency_key(pending.message_id)
+        )
+        if state.status == "ready":
+            await self._finish_file(pending, FILE_NOTICES["ready"], report)
+        elif state.status == "failed":
+            await self._finish_file(pending, self._refused(state.reason or "failed"), report)
+        elif state.status == "missing" and not pending.staged:
+            course = await self._file_intake.course(  # type: ignore[union-attr]
+                owner_user_id=pending.owner, channel_id=pending.channel_id,
+                parent_channel_id=pending.parent_channel_id,
+            )
+            if course.outcome == "chosen" and course.course_ref:
+                await self._stage(pending, course.course_ref, report)
+            elif course.outcome in {"none", "many", "denied"}:
+                await self._finish_file(pending, self._course_notice(course), report)
+
+    async def _stage(self, pending: _PendingFile, course_ref: str, report: PollReport) -> None:
+        """Download the file once and hand it to the library under its deterministic key."""
+
+        try:
+            filename = file_message_filename(pending.file_url)
+            content = await anyio.to_thread.run_sync(
+                lambda: self._client.download_file(pending.file_url, limit=self._settings.file_max_bytes)
+            )
+        except FrappeProtocolError:
+            await self._finish_file(pending, self._refused("too_large"), report)
+            return
+        except (FrappeNotFound, FrappeValueError):
+            await self._finish_file(pending, self._refused("file_gone"), report)
+            return
+        except FrappeRestError as error:
+            LOGGER.warning("raven_inbox_file_download_failed status=%s", error.status)
+            return
+        staging = await self._file_intake.stage(  # type: ignore[union-attr]
+            owner_user_id=pending.owner, course_ref=course_ref, filename=filename, content=content,
+            idempotency_key=file_idempotency_key(pending.message_id),
+        )
+        if staging.outcome == "accepted":
+            pending.staged = True
+            report.files_staged += 1
+        elif staging.outcome == "refused":
+            await self._finish_file(pending, self._refused(staging.reason or "failed"), report)
+
+    async def _finish_file(self, pending: _PendingFile, text: str, report: PollReport) -> None:
+        if await self._file_reply(pending, text, report=report, first=False):
+            self._pending_files.pop(pending.message_id, None)
+            self._finished_files.add((pending.message_id, 0))
+            report.files_finished += 1
+
+    async def _file_reply(
+        self, pending: _PendingFile, text: str, *, report: PollReport, first: bool, final: bool = True
+    ) -> bool:
+        """Post (``first``) or edit the one reply about a file; a final text ends it."""
+
+        try:
+            if first:
+                pending.reply = await self._publisher.post_placeholder(
+                    channel_id=pending.channel_id, question_message_id=pending.message_id,
+                    reply_key=file_reply_key(pending.message_id),
+                )
+            await self._publisher.publish_final(reply=pending.reply, text_html=plain_text_to_raven_html(text))
+        except RavenReplyError as error:
+            LOGGER.warning("raven_inbox_file_reply_failed error_type=%s", type(error).__name__)
             return False
-        self._channels.put((channel, owner), True)
+        if first and final:
+            self._finished_files.add((pending.message_id, 0))
+            report.notices += 1
         return True
+
+    def _track(self, pending: _PendingFile) -> None:
+        self._pending_files[pending.message_id] = pending
+        while len(self._pending_files) > self._settings.seen_entries:
+            self._pending_files.popitem(last=False)
+
+    def _is_pending_file_text(self, content: Any) -> bool:
+        """Whether a file reply still waits: the "📄" text, or the "⏳" a crash left before it."""
+
+        if not isinstance(content, str):
+            return False
+        text = content.strip()
+        return text in {FILE_NOTICES["received"], self._client.settings.placeholder_text.strip()}
+
+    @staticmethod
+    def _refused(reason: str) -> str:
+        return FILE_NOTICES["refused"].format(reason=FILE_REFUSAL_REASONS.get(reason, FILE_REFUSAL_REASONS["failed"]))
+
+    def _course_notice(self, course: FileCourse) -> str:
+        if course.outcome == "many":
+            return FILE_NOTICES["many_courses"]
+        if course.outcome == "denied":
+            return self._refused("not_enrolled")
+        return FILE_NOTICES["no_course"]
 
     async def _batch_image(self, row: dict[str, Any], *, owner: str, channel: str) -> tuple[str, ...] | Literal[False]:
         """The images sent with the question (its batch), in send order; ``False`` when too many."""
@@ -709,6 +1118,59 @@ class RavenInboxReconciler:
         self._client = client
         self._settings = settings
         self._clock = clock
+        #: Jobs whose "⏳" already says the model is waking (in process; the
+        #: content check keeps the edit idempotent across restarts too).
+        self._announced: set[str] = set()
+
+    async def announce_model_waits(self) -> ColdStartReport:
+        """Edit the "⏳" of every answer waiting for a cold model to the cold-start text (B3).
+
+        Only a reply that still reads exactly the placeholder is edited, and
+        only while the job still waits (re-read just before the edit), so a
+        final answer or a failure notice is never overwritten; the dispatcher
+        later replaces the cold-start text with the answer the usual way.
+        """
+
+        report = ColdStartReport()
+        try:
+            jobs = await anyio.to_thread.run_sync(
+                lambda: list(self._jobs.list_waiting_for_model(limit=self._settings.reconcile_batch_size))
+            )
+        except Exception as error:  # noqa: BLE001 - the job store is unavailable: the next check retries
+            LOGGER.warning("raven_cold_start_jobs_unreadable error_type=%s", type(error).__name__)
+            report.unavailable = True
+            return report
+        report.waiting = len(jobs)
+        self._announced &= {job.job_id for job in jobs}
+        placeholder = self._client.settings.placeholder_text.strip()
+        notice_html = plain_text_to_raven_html(self._settings.cold_start_text)
+        publisher = self._poller.publisher
+        for job in jobs:
+            if job.job_id in self._announced:
+                continue
+            try:
+                reply = await publisher.find_reply(
+                    channel_id=job.channel_id, question_message_id=job.question_message_id, reply_key=job.reply_key
+                )
+                if reply is None:
+                    continue  # the poller has not posted the "⏳" yet: the next check edits it
+                current = await anyio.to_thread.run_sync(lambda reply=reply: self._client.get_message(reply.message_id))
+                content = current.get("content")
+                if not isinstance(content, str) or content.strip() != placeholder:
+                    self._announced.add(job.job_id)  # already the notice, or past the "⏳"
+                    continue
+                if not await anyio.to_thread.run_sync(lambda job=job: self._jobs.is_waiting_for_model(job_id=job.job_id)):
+                    continue
+                await publisher.publish_final(reply=reply, text_html=notice_html)
+            except (RavenReplyError, FrappeRestError) as error:
+                LOGGER.warning("raven_cold_start_notice_failed error_type=%s", type(error).__name__)
+                if isinstance(error, (RavenReplyUnavailable, FrappeUnavailable)):
+                    report.unavailable = True
+                    break
+                continue
+            self._announced.add(job.job_id)
+            report.notices += 1
+        return report
 
     async def reconcile_once(self) -> ReconcileReport:
         report = ReconcileReport()
@@ -752,7 +1214,7 @@ class RavenInboxReconciler:
             lambda: list(self._jobs.list_silent_failures(completed_after=completed_after,
                                                          limit=self._settings.reconcile_batch_size))
         )
-        placeholder = self._client.settings.placeholder_text.strip()
+        waiting_texts = {self._client.settings.placeholder_text.strip(), self._settings.cold_start_text.strip()}
         superseded_html = plain_text_to_raven_html(self._settings.superseded_text)
         publisher = self._poller.publisher
         for job in jobs:
@@ -763,7 +1225,8 @@ class RavenInboxReconciler:
                 if reply is None:
                     continue
                 current = await anyio.to_thread.run_sync(lambda reply=reply: self._client.get_message(reply.message_id))
-                if not isinstance(current.get("content"), str) or current["content"].strip() != placeholder:
+                # B3: a "⏳" the cold-start check edited is still a placeholder.
+                if not isinstance(current.get("content"), str) or current["content"].strip() not in waiting_texts:
                     continue
                 await publisher.publish_final(reply=reply, text_html=superseded_html)
                 report.superseded += 1
@@ -791,6 +1254,7 @@ class RavenInboxService:
         self._monotonic = monotonic
         self._failures = 0
         self._next_reconcile = 0.0
+        self._next_cold_start_check = 0.0
 
     def next_delay(self, *, failed: bool, retry_after_seconds: int = 1) -> float:
         """The pause before the next poll: the interval, or an exponential backoff."""
@@ -813,16 +1277,20 @@ class RavenInboxService:
         except Exception as error:  # noqa: BLE001 - one bad poll must not stop the inbox
             LOGGER.error("raven_inbox_poll_failed error_type=%s", type(error).__name__)
             return self.next_delay(failed=True)
+        _log_poll(report)
         if report.leased and self._monotonic() >= self._next_reconcile:
             self._next_reconcile = self._monotonic() + self._settings.reconcile_interval_seconds
             try:
-                outcome = await self._reconciler.reconcile_once()
-                LOGGER.info(
-                    "raven_inbox_reconciled open=%s placeholders=%s cancelled=%s unavailable=%s",
-                    outcome.open_jobs, outcome.placeholders, outcome.cancelled, outcome.unavailable,
-                )
+                _log_reconcile(await self._reconciler.reconcile_once())
             except Exception as error:  # noqa: BLE001 - the next interval retries
                 LOGGER.error("raven_inbox_reconcile_failed error_type=%s", type(error).__name__)
+        check_every = self._settings.cold_start_check_seconds
+        if report.leased and check_every > 0 and self._monotonic() >= self._next_cold_start_check:
+            self._next_cold_start_check = self._monotonic() + check_every
+            try:
+                _log_cold_start(await self._reconciler.announce_model_waits())
+            except Exception as error:  # noqa: BLE001 - the next check retries
+                LOGGER.error("raven_inbox_cold_start_failed error_type=%s", type(error).__name__)
         return self.next_delay(failed=False)
 
     async def run(self, stop: anyio.Event) -> None:
@@ -837,3 +1305,42 @@ class RavenInboxService:
                     await self._poller.release()
                 except Exception as error:  # noqa: BLE001 - the lease expires on its own
                     LOGGER.warning("raven_inbox_release_failed error_type=%s", type(error).__name__)
+
+
+# -- metrics (W5-c, 2026-11-05) -------------------------------------------------
+#
+# The production JSON formatter (``scr/observability.py``) drops any plain
+# ``LOGGER.info`` text; a summary reaches the logs only as a ``log_metric``
+# event with allowlisted integer and boolean fields (``inbox_*``).
+
+
+def _log_poll(report: PollReport) -> None:
+    """One ``raven_inbox_poll`` event for a poll that did something (an idle poll stays silent)."""
+
+    if not (report.read or report.notices or report.files_finished):
+        return
+    log_metric(
+        "raven_inbox_poll", inbox_leased=report.leased, inbox_read=report.read, inbox_accepted=report.accepted,
+        inbox_skipped=report.skipped, inbox_placeholders=report.placeholders, inbox_notices=report.notices,
+        inbox_files_staged=report.files_staged, inbox_files_finished=report.files_finished,
+    )
+
+
+def _log_reconcile(report: ReconcileReport) -> None:
+    log_metric(
+        "raven_inbox_reconcile", inbox_open_jobs=report.open_jobs, inbox_placeholders=report.placeholders,
+        inbox_cancelled=report.cancelled, inbox_superseded=report.superseded, inbox_unavailable=report.unavailable,
+        inbox_read=report.rescan.read if report.rescan is not None else 0,
+        inbox_accepted=report.rescan.accepted if report.rescan is not None else 0,
+    )
+
+
+def _log_cold_start(report: ColdStartReport) -> None:
+    """One ``raven_inbox_cold_start`` event when answers wait for a cold model."""
+
+    if not (report.waiting or report.unavailable):
+        return
+    log_metric(
+        "raven_inbox_cold_start", inbox_waiting_jobs=report.waiting, inbox_cold_start_notices=report.notices,
+        inbox_unavailable=report.unavailable,
+    )

@@ -5,6 +5,7 @@ import pytest
 from scr.stores.library.literal_grounding import insufficient_literal_response
 from scr.stores.library.retrieval_context import apply_outside_sources_declaration
 from test.scr.integrations.test_raven_job_service import _run_m53_library_answer
+from scr.DB.schemas.native_library import GENERAL_KNOWLEDGE_FOOTERS
 
 NOTES='SYNTHETIC VALIDATION ONLY. Read the attached numeric-control PDF.'
 DELIVERED_CLAIM='The revision shown on page 1 of the synthetic topics PDF is revision 1, and the fictional ledger symbol that appears in ORBITAL GARDEN section 00 is "A"'
@@ -22,7 +23,7 @@ def test_recorded_notes_cannot_become_a_citation_for_invented_document_values(mo
     [(_,payload)]=run.persisted
     # The uncited answer is outside_sources, so it carries the no-sources footer once.
     assert payload['content']==apply_outside_sources_declaration(insufficient_literal_response('en'),language='en')
-    assert payload['content'].endswith('\n\nSources: None')
+    assert payload['content'].endswith('\n\n' + GENERAL_KNOWLEDGE_FOOTERS['no_match']['en'])
     assert 'revision 1'not in payload['content'] and '"A"'not in payload['content']
     decision=payload['answer_decision']
     assert decision.outcome=='outside_sources' and decision.source_count==1 and decision.valid_citation_count==0

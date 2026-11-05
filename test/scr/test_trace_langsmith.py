@@ -152,7 +152,10 @@ def test_identifiers_only_runs_carry_scores_and_shape_but_no_text() -> None:
 def test_evidence_without_an_observed_retrieval_stage_lands_on_an_untimed_retrieval_run() -> None:
     runs = build_langsmith_runs(redacted(FULL, record()), project_name="p")
     retrieval = [run for run in runs if run["name"] == "retrieval"]
-    assert len(retrieval) == 1 and retrieval[0]["extra"]["metadata"] == {"timing": "not_observed"}
+    # Besides its timing it carries only the conversation's ``thread_id`` (2026-11-05).
+    metadata = dict(retrieval[0]["extra"]["metadata"])
+    metadata.pop("thread_id", None)
+    assert len(retrieval) == 1 and metadata == {"timing": "not_observed"}
     assert len(retrieval[0]["outputs"]["documents"]) == 2
 
 
@@ -394,3 +397,20 @@ def test_an_ingestion_queue_wait_and_ocr_render_as_runs() -> None:
     assert by_name["ocr"]["run_type"] == "tool" and by_name["ocr"]["parent_run_id"] == by_name["extraction"]["id"]
     assert by_name["ocr"]["extra"]["metadata"]["ocr_page_count"] == 2
     assert root["inputs"]["resource_title"] == FILE_NAME
+
+
+def test_every_run_of_a_conversation_carries_its_thread_id_and_no_raw_channel() -> None:
+    """2026-11-05: LangSmith threads group a conversation's turns; the id is the pseudonym, on every run."""
+
+    runs = build_langsmith_runs(redacted(), project_name="p")
+    root = next(run for run in runs if run["parent_run_id"] is None)
+    pseudonym = root["extra"]["metadata"].get("conversation_pseudonym")
+    assert isinstance(pseudonym, str) and len(pseudonym) >= 16
+    assert {run["extra"]["metadata"].get("thread_id") for run in runs} == {pseudonym}
+    assert all("channel" not in str(run["extra"]["metadata"].get("thread_id")) for run in runs)
+
+
+def test_a_trace_without_a_conversation_gets_no_thread_id() -> None:
+    trace = TraceRedactor(mode=FULL, pseudonym_key=KEY).redact_trace(build_ingestion_trace(ingestion_record()))
+    assert trace is not None
+    assert all("thread_id" not in run["extra"]["metadata"] for run in build_langsmith_runs(trace, project_name="p"))

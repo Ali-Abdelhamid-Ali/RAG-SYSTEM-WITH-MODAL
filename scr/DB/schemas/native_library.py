@@ -19,6 +19,7 @@ from scr.DB.validation import VALID_ANSWER_FALLBACK_STATUSES, VALID_ANSWER_FINIS
 from scr.integrations.raven_multimodal import NativeImageAttachmentReference
 from scr.shared.lms_access import LMS_ACCESS_CONTRACT, LmsSourceLessons, lms_groups_payload, parse_lms_groups
 from scr.shared.image_type import MAX_QUESTION_IMAGES
+from scr.shared.answer_quality import remove_presentation_marks, truncate_loop
 
 
 # A programme course key (``canonical_course_ref``) or, since M13 T15, an LMS
@@ -45,10 +46,12 @@ _QUERY_STATUSES = frozenset({"deterministic_baseline", "rewrite_used", "rewrite_
 _FALLBACK_STATUSES = VALID_ANSWER_FALLBACK_STATUSES
 _IMAGE_V3_PROMPT_VERSIONS = frozenset({"raven-native-image-interpretation-v3", "raven-native-image-interpretation-mixed-v3"})
 _PROMPT_VERSIONS = frozenset({
-    "raven-native-answer-v1", "raven-native-library-answer-v1", "raven-native-library-answer-v2",
+    "raven-native-answer-v1", "raven-native-answer-v2", "raven-native-library-answer-v1", "raven-native-library-answer-v2",
     "raven-native-library-answer-v3", "raven-native-library-answer-v4", "raven-native-library-answer-v5",
     "raven-native-library-answer-v6", "raven-native-library-answer-v7", "raven-native-library-answer-v8",
     "raven-native-library-answer-v9", "raven-native-library-answer-v10", "raven-native-chat-v10",
+    # The turn-analysis routes (2026-11-05, plan C1).
+    "raven-native-social-v1", "raven-native-clarify-v1",
     "raven-native-image-interpretation-v3", "raven-native-image-interpretation-mixed-v3",
     "raven-native-image-interpretation-v4", "raven-native-image-interpretation-mixed-v4",
     "raven-native-image-interpretation-v5", "raven-native-image-interpretation-mixed-v5",
@@ -101,6 +104,27 @@ OUTSIDE_SOURCES_FOOTERS: Mapping[str, str] = MappingProxyType({
     "ar": "المصادر: لا توجد",
     "en": "Sources: None",
 })
+# 2026-11-05 (owner): "Sources: None" read as if something had gone wrong.  An
+# answer with no cited source now closes with a calm line that says where it
+# comes from: the assistant's general medical knowledge.  ``general``: no
+# material was chosen (plain chat, mobile ``material: none``); ``no_match``: a
+# material was chosen but nothing in it matched.  The old footer above stays
+# accepted for rows written before.
+GENERAL_KNOWLEDGE_FOOTERS: Mapping[str, Mapping[str, str]] = MappingProxyType({
+    "general": MappingProxyType({
+        "ar": "الإجابة دي من المعرفة الطبية العامة للمساعد.",
+        "en": "This answer comes from the assistant's general medical knowledge.",
+    }),
+    "no_match": MappingProxyType({
+        "ar": "مالقيتش الجزء ده في المادة المختارة، فالإجابة دي من المعرفة الطبية العامة للمساعد.",
+        "en": "This was not found in the selected material, so this answer comes from the assistant's general medical knowledge.",
+    }),
+})
+#: Every footer an uncited answer may close with, old and current.
+ALL_OUTSIDE_SOURCES_FOOTERS: tuple[str, ...] = (
+    *OUTSIDE_SOURCES_FOOTERS.values(),
+    *(text for kind in GENERAL_KNOWLEDGE_FOOTERS.values() for text in kind.values()),
+)
 # Invisible format characters a copied declaration may carry in front of it:
 # zero-width space, non-joiner and joiner, word joiner and the BOM.  None is
 # whitespace to ``str.strip``, so each would hide a leading copy.
@@ -129,7 +153,7 @@ def strip_outside_sources_declarations(text: str) -> str:
     if not isinstance(text, str):
         raise ValueError("outside-sources answer text is invalid")
     remainder = text
-    for footer in OUTSIDE_SOURCES_FOOTERS.values():
+    for footer in ALL_OUTSIDE_SOURCES_FOOTERS:
         while remainder.rstrip().endswith("\n\n" + footer):
             remainder = remainder.rstrip()[:-len("\n\n" + footer)]
     while True:
@@ -142,6 +166,58 @@ def strip_outside_sources_declarations(text: str) -> str:
             return remainder
 
 
+#: A sources line or block at the end of an assistant message in any shape it
+#: reaches history in: the stored "\n\n" form, or Raven's plain ``content``
+#: where every line break is collapsed to a space ("... العين. المصادر: لا
+#: توجد"), and a copy the model wrote itself.  History only (2026-11-05).
+_TRAILING_SOURCES = re.compile(
+    r"\s*(?:📚\s*)?(?:المصادر|Sources)\s*:\s*"
+    r"(?:لا توجد|None|(?:(?:•|\[S[1-9][0-9]?\]|[📕📑📝])\s*[^\n•]*\s*)+)\s*$",
+    re.IGNORECASE,
+)
+
+
+def strip_trailing_sources_lines(text: str) -> str:
+    """``text`` without every sources line or block closing it, in any shape (``_TRAILING_SOURCES``).
+
+    Used for history and for a model answer that copied the line before the
+    service appends its own (2026-11-05: "... المصادر: لا توجد\n\nالمصادر: لا توجد").
+    """
+
+    cleaned = text
+    while True:
+        shorter = _TRAILING_SOURCES.sub("", cleaned).rstrip()
+        # Longest first: the Arabic "no match" line ends with the whole
+        # Arabic "general" line, which must never be cut out of it.
+        for footer in sorted(ALL_OUTSIDE_SOURCES_FOOTERS[2:], key=len, reverse=True):
+            if shorter.endswith(footer) and (len(shorter) == len(footer) or shorter[-len(footer) - 1].isspace()):
+                shorter = shorter[: -len(footer)].rstrip()
+                break
+        if shorter == cleaned.rstrip():
+            return cleaned
+        cleaned = shorter
+
+
+def clean_history_answer(text: str, *, loop_ngram_words: int, loop_min_repeats: int) -> str:
+    """An assistant message as the next prompt and summary may see it (plan W1, 2026-11-05).
+
+    Production showed the service's own presentation reaching the model again
+    and being copied: the bidi marks, the sources line (Raven's plain text has
+    no line breaks, so the strict strips above did not match) and a looping
+    answer.  This removes, in order: every invisible direction mark, every
+    trailing sources line or block (repeated copies too), every leading fixed
+    declaration, and a loop (cut before its first repeated sentence).  The
+    stored and delivered answers are not changed.
+    """
+
+    if not isinstance(text, str):
+        raise ValueError("history answer text is invalid")
+    cleaned = strip_trailing_sources_lines(remove_presentation_marks(text))
+    cleaned = strip_outside_sources_declarations(strip_cited_sources_block(cleaned)).strip()
+    cleaned, _ = truncate_loop(cleaned, ngram_words=loop_ngram_words, min_repeats=loop_min_repeats)
+    return cleaned
+
+
 def outside_sources_declared(content: str) -> bool:
     """True when ``content`` is one fixed declaration, the separator and an answer.
 
@@ -152,7 +228,7 @@ def outside_sources_declared(content: str) -> bool:
     if not isinstance(content, str):
         return False
     stripped = strip_outside_sources_declarations(content)
-    if stripped != content and any(content.endswith("\n\n" + footer) for footer in OUTSIDE_SOURCES_FOOTERS.values()):
+    if stripped != content and any(content.endswith("\n\n" + footer) for footer in ALL_OUTSIDE_SOURCES_FOOTERS):
         return bool(stripped.strip()) and strip_cited_sources_block(stripped) == stripped
     for declaration in (*OUTSIDE_SOURCES_DECLARATIONS.values(), *IMAGE_EDUCATIONAL_DECLARATIONS.values()):
         prefix = declaration + OUTSIDE_SOURCES_SEPARATOR

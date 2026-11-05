@@ -17,7 +17,15 @@ import pytest
 
 from scr.integrations.frappe_rest.delivery import REPLY_KEY_FIELD, FrappeRestReplyPublisher
 from scr.integrations.frappe_rest.inbox import (
+    FILE_NOTICES,
+    PollReport,
+    FILE_REFUSAL_REASONS,
     INBOX_CONSUMER,
+    FileCourse,
+    FileStaging,
+    FileState,
+    InboxFileIntake,
+    file_idempotency_key,
     InboxAcceptance,
     InboxCursor,
     InboxQuestion,
@@ -38,6 +46,7 @@ from test.scr.integrations.frappe_rest._fake_frappe import (
     FakeFrappe,
     message,
     raven_conversation,
+    raven_thread,
 )
 
 NOW = datetime(2026, 10, 29, 9, 10, tzinfo=UTC)
@@ -103,9 +112,11 @@ class World:
     acceptor: RecordingAcceptor
     settings: RavenInboxSettings
 
-    def poller(self, *, owner: str | None = None, clock=lambda: NOW, **client_overrides) -> RavenInboxPoller:
+    def poller(self, *, owner: str | None = None, clock=lambda: NOW, file_intake=None,
+               **client_overrides) -> RavenInboxPoller:
         client = self.fake.client(**client_overrides)
         return RavenInboxPoller(
+            file_intake=file_intake,
             client=client,
             reader=FrappeRestRavenReader(client),
             acceptor=self.acceptor,
@@ -253,6 +264,24 @@ def test_an_acceptance_refusal_gets_its_fixed_notice_and_a_conflict_none() -> No
     assert report.notices == 1
 
 
+def test_a_question_over_the_limit_gets_the_acceptors_worded_notice() -> None:
+    """R5: the 429 refusal is a ``SKIP_NOTICES`` key; the acceptor's text carries the configured numbers."""
+    from scr.integrations.frappe_rest.inbox import SKIP_NOTICES
+
+    world = _world()
+    worded = "وصلت لحد الأسئلة: 3 أسئلة كل دقيقة. استنى شوية وابعت تاني."
+    world.acceptor.outcomes = [
+        InboxAcceptance("skipped", reason="rate_limited", status=429, notice=worded),
+        InboxAcceptance("skipped", reason="rate_limited", status=429),
+    ]
+    report = _run(world.poller().poll_once)
+    replies = {row["linked_message"]: row["content"] for row in world.fake.documents["Raven Message"].values()
+               if row.get("owner") == ASSISTANT and row.get("linked_message")}
+    assert replies == {"q1": worded, "q2": SKIP_NOTICES["refused_429"]}
+    assert report.notices == 2 and report.reasons["rate_limited"] == 2 and report.accepted == 0
+    assert SKIP_NOTICES["refused_429"] == "وصلت لحد الأسئلة: 10 أسئلة كل 5 دقايق. استنى شوية وابعت تاني."
+
+
 # -- revisions, duplicates, the cursor -------------------------------------------
 
 
@@ -385,6 +414,18 @@ class MemoryJobs:
         self.cancelled.append(job_id)
         return True
 
+    #: B3: the answers waiting for a cold model, and the ones that stopped waiting since.
+    waiting: list[OpenAnswerJob] = field(default_factory=list)
+    stopped_waiting: set[str] = field(default_factory=set)
+    waiting_checks: list[str] = field(default_factory=list)
+
+    def list_waiting_for_model(self, *, limit):
+        return self.waiting[:limit]
+
+    def is_waiting_for_model(self, *, job_id):
+        self.waiting_checks.append(job_id)
+        return job_id not in self.stopped_waiting
+
 
 def _job(question: str, key: str) -> OpenAnswerJob:
     return OpenAnswerJob(job_id=f"job-{question}", owner_user_id=STUDENT, channel_id=CHANNEL,
@@ -425,7 +466,7 @@ def test_the_reconciler_stops_while_frappe_is_down() -> None:
 
 
 def test_the_service_reconciles_on_its_own_interval_only_while_leased() -> None:
-    world = _world(reconcile_interval_seconds=100.0)
+    world = _world(reconcile_interval_seconds=100.0, cold_start_check_seconds=0.0)
     poller = world.poller()
     calls: list[int] = []
 
@@ -501,6 +542,177 @@ def test_the_reconciler_replaces_a_placeholder_left_by_a_silent_failure_once() -
     assert _run(reconciler.reconcile_once).superseded == 0, "an already replaced placeholder is left alone"
 
 
+# -- B3 (2026-11-05): the "⏳" says the model is waking -----------------------------
+
+
+def _cold(question: str, key: str) -> OpenAnswerJob:
+    return OpenAnswerJob(job_id=f"job-{question}", owner_user_id=STUDENT, channel_id=CHANNEL,
+                         question_message_id=question, source_revision=0, reply_key=key, state="pending",
+                         failure_kind="model_cold_start")
+
+
+def _reply(world: World, question: str) -> dict:
+    return next(row for row in _placeholders(world.fake) if row["linked_message"] == question)
+
+
+def test_a_waiting_answers_placeholder_becomes_the_cold_start_notice_once() -> None:
+    from scr.integrations.frappe_rest.settings import DEFAULT_COLD_START_TEXT, DEFAULT_PLACEHOLDER_TEXT
+
+    world = _world()
+    poller = world.poller()
+    _run(poller.poll_once)  # placeholders for q1 and q2
+    jobs = MemoryJobs([], waiting=[_cold("q1", "key-q1-0"), _cold("q2", "key-q2-0"), _cold("q7", "key-none")])
+    reconciler = RavenInboxReconciler(poller=poller, jobs=jobs, client=world.fake.client(), settings=world.settings,
+                                      clock=lambda: NOW)
+    report = _run(reconciler.announce_model_waits)
+    assert (report.waiting, report.notices, report.unavailable) == (3, 2, False)
+    assert _reply(world, "q1")["content"] == DEFAULT_COLD_START_TEXT == "⏳ الموديل بيصحى، ممكن ياخد لحد 5 دقايق…"
+    assert _reply(world, "q2")["content"] == DEFAULT_COLD_START_TEXT
+    edits = [row for row in _placeholders(world.fake) if row.get("is_edited")]
+    assert len(edits) == 2
+    # Idempotent: a second pass edits nothing and does not even re-read the replies it already changed.
+    assert _run(reconciler.announce_model_waits).notices == 0
+    assert jobs.waiting_checks == ["job-q1", "job-q2"]
+    # A fresh process (no memory) still sees the notice and leaves it alone.
+    fresh = RavenInboxReconciler(poller=poller, jobs=jobs, client=world.fake.client(), settings=world.settings)
+    assert _run(fresh.announce_model_waits).notices == 0
+    assert DEFAULT_PLACEHOLDER_TEXT != DEFAULT_COLD_START_TEXT
+
+
+def test_the_notice_never_replaces_a_final_answer_or_an_answer_that_stopped_waiting() -> None:
+    world = _world()
+    poller = world.poller()
+    _run(poller.poll_once)
+    _reply(world, "q1").update(content="the answer", text="<p>the answer</p>")
+    jobs = MemoryJobs([], waiting=[_cold("q1", "key-q1-0"), _cold("q2", "key-q2-0")], stopped_waiting={"job-q2"})
+    reconciler = RavenInboxReconciler(poller=poller, jobs=jobs, client=world.fake.client(), settings=world.settings)
+    assert _run(reconciler.announce_model_waits).notices == 0
+    assert _reply(world, "q1")["content"] == "the answer"
+    assert _reply(world, "q2")["content"] == world.fake.client().settings.placeholder_text
+    assert jobs.waiting_checks == ["job-q2"], "the answered reply is never re-checked, the other just before the edit"
+
+
+def test_the_cold_start_check_stops_while_frappe_is_down() -> None:
+    world = _world()
+    poller = world.poller()
+    _run(poller.poll_once)
+    jobs = MemoryJobs([], waiting=[_cold("q1", "key-q1-0"), _cold("q2", "key-q2-0")])
+    reconciler = RavenInboxReconciler(poller=poller, jobs=jobs, client=world.fake.client(), settings=world.settings)
+    world.fake.failures = [503] * 6
+    report = _run(reconciler.announce_model_waits)
+    assert report.unavailable and report.notices == 0
+
+
+def test_a_silent_failure_after_the_cold_start_notice_is_still_superseded() -> None:
+    from scr.integrations.frappe_rest.settings import DEFAULT_SUPERSEDED_TEXT
+
+    world = _world()
+    poller = world.poller()
+    _run(poller.poll_once)
+    jobs = MemoryJobs([], waiting=[_cold("q1", "key-q1-0")])
+    reconciler = RavenInboxReconciler(poller=poller, jobs=jobs, client=world.fake.client(), settings=world.settings,
+                                      clock=lambda: NOW)
+    assert _run(reconciler.announce_model_waits).notices == 1
+    jobs.waiting, jobs.silent = [], [_job("q1", "key-q1-0")]
+    assert _run(reconciler.reconcile_once).superseded == 1
+    assert _reply(world, "q1")["content"] == DEFAULT_SUPERSEDED_TEXT
+
+
+def test_the_service_checks_for_cold_answers_on_its_own_short_interval() -> None:
+    from scr.integrations.frappe_rest.inbox import ColdStartReport, ReconcileReport
+
+    world = _world(reconcile_interval_seconds=1000.0, cold_start_check_seconds=15.0)
+    poller = world.poller()
+    calls: list[str] = []
+
+    class Reconciler:
+        async def reconcile_once(self):
+            calls.append("reconcile")
+            return ReconcileReport()
+
+        async def announce_model_waits(self):
+            calls.append("cold")
+            return ColdStartReport()
+
+    clock = iter([0.0, 0.0, 0.0, 0.0, 10.0, 10.0, 20.0, 20.0, 20.0])
+    service = RavenInboxService(poller=poller, reconciler=Reconciler(), settings=world.settings,  # type: ignore[arg-type]
+                                monotonic=lambda: next(clock))
+    for _ in range(3):
+        _run(service.run_once)
+    assert calls == ["reconcile", "cold", "cold"]
+    off = _world(cold_start_check_seconds=0.0)
+    calls.clear()
+    service = RavenInboxService(poller=off.poller(), reconciler=Reconciler(), settings=off.settings)  # type: ignore[arg-type]
+    _run(service.run_once)
+    assert calls == ["reconcile"]
+
+
+def test_the_cold_start_settings_are_read_once_and_checked() -> None:
+    from scr.integrations.frappe_rest.settings import DEFAULT_COLD_START_TEXT, FrappeRestSettingsError
+
+    settings = RavenInboxSettings.from_environment({})
+    assert (settings.cold_start_check_seconds, settings.cold_start_text) == (15.0, DEFAULT_COLD_START_TEXT)
+    settings = RavenInboxSettings.from_environment({"RAVEN_INBOX_COLD_START_CHECK_SECONDS": "0",
+                                                    "RAVEN_INBOX_COLD_START_TEXT": "⏳ wait"})
+    assert (settings.cold_start_check_seconds, settings.cold_start_text) == (0.0, "⏳ wait")
+    for bad in ({"RAVEN_INBOX_COLD_START_CHECK_SECONDS": "-1"}, {"RAVEN_INBOX_COLD_START_CHECK_SECONDS": "601"}):
+        with pytest.raises(FrappeRestSettingsError):
+            RavenInboxSettings.from_environment(bad)
+    with pytest.raises(FrappeRestSettingsError, match="RAVEN_INBOX_COLD_START_TEXT"):
+        RavenInboxSettings(cold_start_text=" ")
+
+
+# -- W5-c (2026-11-05): the summaries are log_metric events -------------------------
+
+
+def test_the_poll_reconcile_and_cold_start_summaries_are_metric_events(monkeypatch) -> None:
+    import scr.integrations.frappe_rest.inbox as inbox
+    from scr.integrations.frappe_rest.inbox import ColdStartReport, ReconcileReport
+
+    events: list[tuple[str, dict]] = []
+    monkeypatch.setattr(inbox, "log_metric", lambda event, **fields: events.append((event, fields)) or True)
+    world = _world(reconcile_interval_seconds=1000.0, cold_start_check_seconds=15.0)
+
+    class Reconciler:
+        async def reconcile_once(self):
+            return ReconcileReport(rescan=PollReport(read=4, accepted=1), open_jobs=2, placeholders=1, cancelled=1)
+
+        async def announce_model_waits(self):
+            return ColdStartReport(waiting=1, notices=1)
+
+    service = RavenInboxService(poller=world.poller(), reconciler=Reconciler(), settings=world.settings)  # type: ignore[arg-type]
+    _run(service.run_once)
+    assert events == [
+        ("raven_inbox_poll", {"inbox_leased": True, "inbox_read": 3, "inbox_accepted": 2, "inbox_skipped": 1,
+                              "inbox_placeholders": 2, "inbox_notices": 0, "inbox_files_staged": 0,
+                              "inbox_files_finished": 0}),
+        ("raven_inbox_reconcile", {"inbox_open_jobs": 2, "inbox_placeholders": 1, "inbox_cancelled": 1,
+                                   "inbox_superseded": 0, "inbox_unavailable": False, "inbox_read": 4,
+                                   "inbox_accepted": 1}),
+        ("raven_inbox_cold_start", {"inbox_waiting_jobs": 1, "inbox_cold_start_notices": 1,
+                                    "inbox_unavailable": False}),
+    ]
+    events.clear()
+    _run(service.run_once)  # nothing new, nothing due: an idle poll is silent
+    assert events == []
+
+
+def test_the_inbox_events_survive_the_production_json_formatter() -> None:
+    import logging
+
+    from scr.observability import _JsonMetricFormatter, _safe_payload
+
+    payload = _safe_payload("raven_inbox_poll", {"inbox_read": 3, "inbox_leased": True, "inbox_skipped": -1,
+                                                 "inbox_accepted": True, "channel_id": "secret"})
+    assert payload == {"event": "raven_inbox_poll", "inbox_read": 3, "inbox_leased": True}
+    record = logging.LogRecord("rag.metrics", logging.INFO, __file__, 1, "rag_metric %s",
+                               (json.dumps({"event": "raven_inbox_cold_start", "inbox_waiting_jobs": 2,
+                                            "inbox_cold_start_notices": 1, "inbox_unavailable": False}),), None)
+    rendered = json.loads(_JsonMetricFormatter().format(record))
+    assert (rendered["event"], rendered["inbox_waiting_jobs"], rendered["inbox_cold_start_notices"],
+            rendered["inbox_unavailable"]) == ("raven_inbox_cold_start", 2, 1, False)
+
+
 def test_a_dicom_file_sent_with_the_question_is_attached_like_an_image() -> None:
     """Raven types an upload by its MIME type, so a ``.dcm`` arrives as a ``File`` message."""
     world = _world()
@@ -514,3 +726,254 @@ def test_a_dicom_file_sent_with_the_question_is_attached_like_an_image() -> None
                                      "creation": "2026-10-29 09:03:41.000000", "modified": "2026-10-29 09:03:41.000000"})
     _run(world.poller().poll_once)
     assert {q.message_id: q.image_attachment_ids for q in world.acceptor.received}["q2"] == ("dcm1",)
+
+
+# -- W6 (2026-11-05): threads of the DM are conversations of their own ------------
+
+
+def _thread(world: World, *, root: str = "a1", **options) -> str:
+    thread = raven_thread(world.fake, root, **options)
+    message(world.fake, "t1", STUDENT, "2026-10-29 09:06:00.000000", "سؤال في الخيط", channel_id=thread)
+    return thread
+
+
+def test_a_question_in_a_thread_of_the_dm_is_accepted_with_its_parent_and_answered_in_the_thread() -> None:
+    world = _world()
+    thread = _thread(world)
+    report = _run(world.poller().poll_once)
+    by_id = {question.message_id: question for question in world.acceptor.received}
+    assert set(by_id) == {"q1", "q2", "t1"} and report.accepted == 3
+    assert (by_id["t1"].channel_id, by_id["t1"].parent_channel_id) == (thread, CHANNEL)
+    assert by_id["q1"].parent_channel_id is None, "a DM question has no parent"
+    [placeholder] = [row for row in _placeholders(world.fake) if row["linked_message"] == "t1"]
+    assert placeholder["channel_id"] == thread, "the reply goes inside the thread"
+    paths = [request.url.path for request in world.fake.requests]
+    assert "/api/method/raven.api.threads.get_all_threads" in paths
+    assert "/api/method/raven.api.threads.get_thread_details" in paths
+
+
+@pytest.mark.parametrize("options", [
+    {"members": (STUDENT, ASSISTANT, OTHER)},  # someone else joined the thread
+    {"is_dm_thread": 0},                       # a thread of a channel, not of the DM
+])
+def test_a_thread_that_is_not_the_students_dm_thread_is_refused(options) -> None:
+    world = _world()
+    _thread(world, **options)
+    report = _run(world.poller().poll_once)
+    assert "t1" not in {question.message_id for question in world.acceptor.received}
+    assert report.reasons.get("not_a_student_dm", 0) == (1 if "members" in options else 0)
+
+
+def test_an_ai_thread_is_never_listed() -> None:
+    world = _world()
+    _thread(world, is_ai_thread=1)
+    _run(world.poller().poll_once)
+    assert "t1" not in {question.message_id for question in world.acceptor.received}
+    reads = [json.loads(request.content)["channel_id"] for request in world.fake.requests
+             if request.url.path.endswith("chat_stream.get_messages")]
+    assert "a1" not in reads
+
+
+# -- W6 (2026-11-05): a student's file goes into their private library -----------
+
+PDF = b"%PDF-1.4 tiny"
+
+
+@dataclass
+class RecordingIntake:
+    """The ``InboxFileIntake`` port: one course outcome, recorded stagings, scripted states."""
+
+    course_outcome: FileCourse = field(default_factory=lambda: FileCourse("chosen", "lms-course/abc"))
+    staging: FileStaging = field(default_factory=lambda: FileStaging("accepted"))
+    states: list[FileState] = field(default_factory=list)
+    staged: list[dict] = field(default_factory=list)
+    courses: list[dict] = field(default_factory=list)
+    state_calls: int = 0
+
+    async def course(self, *, owner_user_id, channel_id, parent_channel_id):
+        self.courses.append({"owner": owner_user_id, "channel": channel_id, "parent": parent_channel_id})
+        return self.course_outcome
+
+    async def stage(self, *, owner_user_id, course_ref, filename, content, idempotency_key):
+        self.staged.append({"owner": owner_user_id, "course_ref": course_ref, "filename": filename,
+                            "content": content, "key": idempotency_key})
+        return self.staging
+
+    async def state(self, *, owner_user_id, idempotency_key):
+        self.state_calls += 1
+        if self.states:
+            return self.states.pop(0)
+        return FileState("processing" if self.staged else "missing")
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = NOW
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+def _file(world: World, name: str = "f1", url: str = "/private/files/Cardio Notes.pdf", *,
+          content: bytes = PDF, channel_id: str = CHANNEL, creation: str = "2026-10-29 09:04:00.000000") -> None:
+    world.fake.put("Raven Message", {
+        "name": name, "owner": STUDENT, "creation": creation, "modified": creation, "channel_id": channel_id,
+        "text": None, "content": None, "message_type": "File", "file": url, "is_edited": 0,
+    })
+    world.fake.files[url] = content
+
+
+def _file_replies(world: World, name: str = "f1") -> list[dict]:
+    return [row for row in world.fake.documents["Raven Message"].values()
+            if row["owner"] == ASSISTANT and row.get("linked_message") == name]
+
+
+def _downloads(world: World, url: str = "/private/files/Cardio Notes.pdf") -> int:
+    from urllib.parse import unquote
+
+    return sum(1 for request in world.fake.requests if unquote(request.url.path) == url)
+
+
+def test_a_pdf_is_staged_once_under_its_message_key_and_its_reply_moves_to_ready() -> None:
+    world, intake, clock = _world(file_status_poll_seconds=30.0), RecordingIntake(), Clock()
+    assert isinstance(intake, InboxFileIntake)
+    _file(world)
+    poller = world.poller(file_intake=intake, clock=clock)
+    report = _run(poller.poll_once)
+    assert report.files_staged == 1 and _downloads(world) == 1
+    [staged] = intake.staged
+    assert staged == {"owner": STUDENT, "course_ref": "lms-course/abc", "filename": "Cardio Notes.pdf",
+                      "content": PDF, "key": file_idempotency_key("f1")}
+    [reply] = _file_replies(world)
+    assert reply["content"] == FILE_NOTICES["received"] and reply["channel_id"] == CHANNEL
+    assert json.loads(reply["json"])[REPLY_KEY_FIELD] == "file-f1"
+    # The poll checked it once (still processing); polls within the throttle read nothing.
+    assert intake.state_calls == 1
+    intake.states = [FileState("ready")]
+    for seconds in (5, 10, 29):
+        clock.now = NOW + timedelta(seconds=seconds)
+        _run(poller.poll_once)
+    assert intake.state_calls == 1, "the status check is throttled"
+    clock.now = NOW + timedelta(seconds=40)
+    report = _run(poller.poll_once)
+    [reply] = _file_replies(world)
+    assert reply["content"] == FILE_NOTICES["ready"] and report.files_finished == 1
+    # A rescan after that neither downloads nor stages again.
+    _run(poller.rescan, since=NOW - timedelta(hours=1))
+    assert _downloads(world) == 1 and len(intake.staged) == 1 and len(_file_replies(world)) == 1
+
+
+def test_a_restarted_poller_follows_a_pending_reply_without_downloading_again() -> None:
+    world, intake = _world(), RecordingIntake()
+    _file(world)
+    _run(world.poller(file_intake=intake).poll_once)
+    fresh = RecordingIntake(states=[FileState("failed", "no_text")])
+    restarted = world.poller(file_intake=fresh)
+    _run(restarted.rescan, since=NOW - timedelta(hours=1))
+    _run(restarted.check_pending_files, PollReport())
+    assert _downloads(world) == 1 and fresh.staged == []
+    [reply] = _file_replies(world)
+    assert reply["content"] == FILE_NOTICES["refused"].format(reason=FILE_REFUSAL_REASONS["no_text"])
+
+
+def test_a_pending_reply_with_nothing_in_the_library_is_downloaded_and_staged_again() -> None:
+    world, intake = _world(), RecordingIntake(staging=FileStaging("retry"))
+    _file(world)
+    _run(world.poller(file_intake=intake).poll_once)
+    restarted_intake = RecordingIntake(states=[FileState("missing")])
+    restarted = world.poller(file_intake=restarted_intake)
+    _run(restarted.rescan, since=NOW - timedelta(hours=1))
+    _run(restarted.check_pending_files, PollReport())
+    assert _downloads(world) == 2 and restarted_intake.staged[0]["key"] == file_idempotency_key("f1")
+
+
+@pytest.mark.parametrize(("course", "notice"), [
+    (FileCourse("none"), FILE_NOTICES["no_course"]),
+    (FileCourse("many"), FILE_NOTICES["many_courses"]),
+    (FileCourse("denied"), FILE_NOTICES["refused"].format(reason=FILE_REFUSAL_REASONS["not_enrolled"])),
+])
+def test_without_exactly_one_chosen_course_the_student_is_told_and_nothing_is_downloaded(course, notice) -> None:
+    world, intake = _world(), RecordingIntake(course_outcome=course)
+    _file(world)
+    poller = world.poller(file_intake=intake)
+    report = _run(poller.poll_once)
+    [reply] = _file_replies(world)
+    assert reply["content"] == notice and report.notices == 1
+    assert _downloads(world) == 0 and intake.staged == []
+    _run(poller.rescan, since=NOW - timedelta(hours=1))
+    assert len(_file_replies(world)) == 1, "the notice is posted once"
+
+
+def test_an_unsupported_file_gets_a_fixed_notice_and_a_dicom_file_stays_an_image() -> None:
+    world, intake = _world(), RecordingIntake()
+    _file(world, "f1", "/private/files/slides.key")
+    _file(world, "f2", "/private/files/scan.dcm")
+    report = _run(world.poller(file_intake=intake).poll_once)
+    [reply] = _file_replies(world, "f1")
+    assert reply["content"] == FILE_NOTICES["unsupported_file"]
+    assert _file_replies(world, "f2") == [] and report.reasons["attachment"] == 2  # img1 and the DICOM
+    assert intake.staged == [] and intake.courses == []
+
+
+def test_a_file_above_the_byte_limit_is_refused_without_staging() -> None:
+    world, intake = _world(file_max_bytes=4), RecordingIntake()
+    _file(world)
+    _run(world.poller(file_intake=intake).poll_once)
+    [reply] = _file_replies(world)
+    assert reply["content"] == FILE_NOTICES["refused"].format(reason=FILE_REFUSAL_REASONS["too_large"])
+    assert intake.staged == []
+
+
+def test_a_library_refusal_is_shown_with_its_reason() -> None:
+    world, intake = _world(), RecordingIntake(staging=FileStaging("refused", "unsupported"))
+    _file(world)
+    _run(world.poller(file_intake=intake).poll_once)
+    [reply] = _file_replies(world)
+    assert reply["content"] == FILE_NOTICES["refused"].format(reason=FILE_REFUSAL_REASONS["unsupported"])
+
+
+def test_a_file_in_a_thread_goes_to_the_threads_course_and_its_reply_stays_in_the_thread() -> None:
+    world, intake = _world(), RecordingIntake()
+    thread = _thread(world)
+    _file(world, "f1", channel_id=thread, creation="2026-10-29 09:07:00.000000")
+    _run(world.poller(file_intake=intake).poll_once)
+    assert intake.courses == [{"owner": STUDENT, "channel": thread, "parent": CHANNEL}]
+    [reply] = _file_replies(world)
+    assert reply["channel_id"] == thread
+
+
+def test_an_old_file_is_left_alone_and_the_intake_can_be_switched_off() -> None:
+    world, intake = _world(file_max_age_seconds=60.0), RecordingIntake()
+    _file(world)  # 6 minutes before NOW
+    report = _run(world.poller(file_intake=intake).poll_once)
+    assert report.reasons["file_too_old"] == 1 and _file_replies(world) == []
+    off = _world(file_intake_enabled=False)
+    _file(off)
+    report = _run(off.poller(file_intake=intake).poll_once)
+    assert report.reasons["attachment"] == 2 and _file_replies(off) == []
+
+
+def test_the_file_settings_are_bounded_and_read_from_the_environment() -> None:
+    settings = RavenInboxSettings.from_environment({
+        "RAVEN_INBOX_FILE_INTAKE_ENABLED": "false", "RAVEN_INBOX_FILE_MAX_BYTES": "1048576",
+        "RAVEN_INBOX_FILE_STATUS_POLL_SECONDS": "20", "RAVEN_INBOX_FILE_MAX_AGE_SECONDS": "7200",
+    })
+    assert (settings.file_intake_enabled, settings.file_max_bytes, settings.file_status_poll_seconds,
+            settings.file_max_age_seconds) == (False, 1_048_576, 20.0, 7200.0)
+    defaults = RavenInboxSettings()
+    assert (defaults.file_intake_enabled, defaults.file_max_bytes) == (True, 50 * 1024 * 1024)
+    from scr.integrations.frappe_rest.settings import FrappeRestSettingsError
+
+    for environ in ({"RAVEN_INBOX_FILE_MAX_BYTES": str(50 * 1024 * 1024 + 1)},
+                    {"RAVEN_INBOX_FILE_STATUS_POLL_SECONDS": "0"}, {"RAVEN_INBOX_FILE_INTAKE_ENABLED": "yes"}):
+        with pytest.raises(FrappeRestSettingsError):
+            RavenInboxSettings.from_environment(environ)
+
+
+def test_the_file_keys_are_deterministic_and_fit_the_library() -> None:
+    from scr.integrations.frappe_rest.inbox import file_reply_key
+
+    assert file_reply_key("abc123") == "file-abc123"
+    assert file_idempotency_key("0123456789") == "raven-0123456789"
+    short = file_idempotency_key("ab")
+    assert short.startswith("raven-") and 16 <= len(short) <= 128 and short == file_idempotency_key("ab")

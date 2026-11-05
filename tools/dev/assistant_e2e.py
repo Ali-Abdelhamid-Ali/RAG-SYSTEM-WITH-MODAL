@@ -303,6 +303,25 @@ def run_mobile(report: Report, mobile: Mobile, *, course: str, gpu: bool, images
     report.check("history pages by course with next_before", history.status_code == 200
                  and len(page.get("turns") or []) == 2 and page.get("next_before"), f"HTTP {history.status_code}")
 
+    # 2026-11-05: separate conversations, and the turn-analysis routes.
+    conversation = str(uuid.uuid4())
+    first, rid = mobile.ask({"course": course, "question": "شكرا جدا", "conversation_id": conversation})
+    data = mobile.final(rid, first)
+    report.check("a thanks in a new conversation -> a short reply, no citations, no source footer",
+                 data.get("status") in {"answered", "no_sources"} and data.get("citations") == []
+                 and "علم" not in (data.get("answer") or "")[-120:] and len(data.get("answer") or "") < 400,
+                 f"{data.get('status')} {rid}")
+    listed = mobile.get("/v1/assistant/conversations", course=course, limit="20")
+    rows = _data(listed).get("conversations") or []
+    report.check("the conversations list shows the new conversation", listed.status_code == 200
+                 and any(row.get("conversation_id") == conversation for row in rows), f"HTTP {listed.status_code}")
+    first, rid = mobile.ask({"course": course, "question": "ايه التشخيص من الصورة اللي بعتها؟",
+                             "conversation_id": conversation})
+    data = mobile.final(rid, first)
+    report.check("a question about an image that was not sent -> the fixed reply, no diagnosis",
+                 data.get("status") in {"answered", "no_sources"} and "مفيش صورة" in (data.get("answer") or ""),
+                 f"{data.get('status')} {rid}")
+
     if images:
         for label, payload in (("one PNG image", [("xray.png", _png(120))]),
                                ("four images", [(f"{i}.png", _png(60 + 30 * i)) for i in range(4)]),
@@ -326,10 +345,10 @@ def run_raven(report: Report, session: httpx.Client, site: str, *, bot: str, cou
     if not report.check("the student opens a DM with the bot", status == 200 and isinstance(channel, str), f"HTTP {status}"):
         return
 
-    def bot_reply_to(message_id: str, *, final: bool) -> str | None:
+    def bot_reply_to(message_id: str, *, final: bool, in_channel: str | None = None) -> str | None:
         deadline = time.monotonic() + (ANSWER_WAIT_SECONDS if final else 120.0)
         while time.monotonic() < deadline:
-            _, page = call("GET", "raven.api.chat_stream.get_messages", channel_id=channel, limit=20,
+            _, page = call("GET", "raven.api.chat_stream.get_messages", channel_id=in_channel or channel, limit=20,
                            update_last_visit="false")
             rows = page.get("messages") if isinstance(page, dict) else page
             for row in rows or []:
@@ -340,8 +359,8 @@ def run_raven(report: Report, session: httpx.Client, site: str, *, bot: str, cou
             time.sleep(POLL_SECONDS)
         return None
 
-    def send(text: str) -> str | None:
-        status, message = call("POST", "raven.api.raven_message.send_message", channel_id=channel, text=text)
+    def send(text: str, in_channel: str | None = None) -> str | None:
+        status, message = call("POST", "raven.api.raven_message.send_message", channel_id=in_channel or channel, text=text)
         return message.get("name") if status == 200 and isinstance(message, dict) else None
 
     sent = send("/مواد")
@@ -361,6 +380,22 @@ def run_raven(report: Report, session: httpx.Client, site: str, *, bot: str, cou
     answer = bot_reply_to(sent, final=True) if sent else None
     report.check("the placeholder becomes the final answer with sources", bool(answer)
                  and "المصادر" in (answer or ""), "")
+
+    # 2026-11-05: the material commands, answered before memory and the model.
+    for command, expect in (("/دروس", ("/درس", "مفيش دروس")), ("/ملفاتي", ("ملف",))):
+        sent = send(command)
+        reply = bot_reply_to(sent, final=True) if sent else None
+        report.check(f"{command} answers with a list or how to use it",
+                     bool(reply) and any(text in (reply or "") for text in expect),
+                     (reply or "")[:60].replace("\n", " "))
+    # A thread of the DM is its own conversation, answered inside the thread.
+    root = send("سؤال جديد في thread")
+    status, made = call("POST", "raven.api.threads.create_thread", message_id=root) if root else (0, None)
+    thread = made.get("thread_id") if isinstance(made, dict) else made if isinstance(made, str) else None
+    if report.check("the student opens a thread in the DM", status == 200 and isinstance(thread, str), f"HTTP {status}"):
+        sent = send(question, in_channel=thread)
+        reply = bot_reply_to(sent, final=True, in_channel=thread) if sent else None
+        report.check("a question inside the thread is answered inside it", bool(reply), "")
 
 
 def main(argv: list[str] | None = None) -> int:

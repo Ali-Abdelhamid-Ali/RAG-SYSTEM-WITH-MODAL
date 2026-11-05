@@ -1874,6 +1874,7 @@ _WS3_MOBILE_OPERATIONS = frozenset(
         ("POST", "/v1/assistant/files"),
         ("GET", "/v1/assistant/files"),
         ("DELETE", "/v1/assistant/files/{file_id}"),
+        ("GET", "/v1/assistant/conversations"),
     }
 )
 

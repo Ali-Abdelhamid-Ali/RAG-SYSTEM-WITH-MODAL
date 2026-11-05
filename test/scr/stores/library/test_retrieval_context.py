@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 from hashlib import sha256
 from uuid import uuid4
+from scr.DB.schemas.native_library import GENERAL_KNOWLEDGE_FOOTERS
 
 import pytest
 
@@ -1339,31 +1340,6 @@ def test_reranker_gate_rejects_missing_calibration_or_invalid_threshold(options)
         RetrievalPolicy(**options)
 
 
-@pytest.mark.parametrize('question', ['What are its steps?', 'What is its treatment?', 'What are their symptoms?', 'ما هي خطواتها؟', 'ايه علاجه؟'])
-def test_reference_only_without_authorized_history_requires_clarification(question):
-    from scr.stores.library.retrieval_context import unresolved_reference_clarification
-    assert unresolved_reference_clarification(question=question, prior_messages=(), has_image=False)
-
-
-@pytest.mark.parametrize('question,history,image', [
-    ('What are the steps of cataract surgery?', (), False),
-    ('What are its steps?', (('user', 'Explain cataract surgery.'),), False),
-    ('What are its steps?', (), True),
-    ('ما خطوات عملية المياه البيضاء؟', (), False),
-])
-def test_reference_route_leaves_explicit_questions_followups_and_images_unchanged(question, history, image):
-    from scr.stores.library.retrieval_context import unresolved_reference_clarification
-    assert unresolved_reference_clarification(question=question, prior_messages=history, has_image=image) is None
-
-
-def test_clarification_grammar_changes_policy_fingerprint(monkeypatch):
-    import scr.stores.library.retrieval_context as module
-    before = module.source_grounded_prompt_contract_evidence()
-    monkeypatch.setattr(module, "_CLARIFICATION_PATTERNS", {**module._CLARIFICATION_PATTERNS, "en": "different"})
-    after = module.source_grounded_prompt_contract_evidence()
-    assert before["prompt_contract_sha256"] != after["prompt_contract_sha256"]
-
-
 # ---------------------------------------------------------------------------
 # Search-profile threading (P13).  The property under test is one-directional:
 # the evaluation path may widen the Qdrant sweep, and the student-facing path
@@ -1564,7 +1540,7 @@ def test_apply_outside_sources_declaration_prefixes_once() -> None:
     # Idempotent on the exact prefix (a model that wrote it is not repeated).
     assert apply_outside_sources_declaration(declared, language="en") == declared
     arabic = apply_outside_sources_declaration("إجابة عامة.", language="ar")
-    assert arabic.endswith("\n\nالمصادر: لا توجد")
+    assert arabic.endswith("\n\n" + GENERAL_KNOWLEDGE_FOOTERS["no_match"]["ar"])
     # A declaration in the other language is replaced, never stacked: the
     # result holds exactly one declaration, in the requested language.
     rewritten = apply_outside_sources_declaration(declared, language="ar")
@@ -1599,7 +1575,7 @@ def test_outside_sources_prompt_carries_no_source_and_keeps_the_question_last(qu
     (system_role, system), (user_role, user) = prompt.messages
     assert (system_role, user_role) == ("system", "user")
     assert "source_data_json" not in system + user
-    assert ("general medical knowledge" if language == "en" else "المعرفة الطبية العامة") in system
+    assert "general medical knowledge" in system
     assert system.endswith("\n\nReturn JSON.")
     assert "override the policy" not in user
     assert '"content":"earlier answer"' in user
@@ -1673,8 +1649,10 @@ def test_prepare_builds_a_general_prompt_only_for_no_context() -> None:
     assert no_context.general_prompt.max_answer_tokens == 512
     assert no_context.general_prompt.messages[0][1].endswith("\n\nReturn JSON.")
 
-    clarification = prepare(empty, "What are its symptoms?")
-    assert clarification.terminal_outcome == "clarification" and clarification.general_prompt is None
+    # 2026-11-05 (plan A): no phrase route; an unclear message is routed by
+    # the turn analysis before retrieval, so this is an ordinary no-context.
+    reference = prepare(empty, "What are its symptoms?")
+    assert reference.terminal_outcome == "no_context" and reference.general_prompt is not None
 
     # A verified image with no matching excerpt keeps the limited
     # visual-observation path: no general-knowledge prompt is built for it.
@@ -1950,11 +1928,11 @@ def _native_rerank_fixture():
         ),
     )
 
-    def prepare(question, prior_messages):
+    def prepare(question, prior_messages, follow_up=False):
         return assembler.prepare(
             owner_user_id="student", site="raven.localhost", channel_id="channel-a",
             selection_json=native_selection.canonical_json, selection_digest=native_selection.digest,
-            selection_version=1, question=question, prior_messages=prior_messages,
+            selection_version=1, question=question, prior_messages=prior_messages, follow_up=follow_up,
         )
 
     return prepare, search, reranker
@@ -1976,20 +1954,20 @@ def test_reranker_receives_the_bare_question_while_search_keeps_the_labelled_que
 def test_reranker_receives_the_unlabelled_anchor_for_an_explicit_follow_up() -> None:
     prepare, search, reranker = _native_rerank_fixture()
 
-    prepared = prepare("What causes this?", (("user", "Tell me about myopia."),))
+    # The turn analysis (plan C1) says it is a follow-up; no phrase list does.
+    prepared = prepare("What causes this?", (("user", "Tell me about myopia."),), follow_up=True)
 
     assert search.queries == ["prior_user_topic: Tell me about myopia.\nuser: What causes this?"]
     assert reranker.queries == ["Tell me about myopia.\nWhat causes this?"]
     assert prepared.query_rewrite_status == "deterministic_baseline"
 
 
-def test_a_clarification_reaches_neither_search_nor_the_reranker() -> None:
+def test_without_a_follow_up_the_search_names_only_the_question() -> None:
     prepare, search, reranker = _native_rerank_fixture()
 
-    prepared = prepare("What are its causes?", ())
+    prepare("What causes this?", (("user", "Tell me about myopia."),))
 
-    assert prepared.terminal_outcome == "clarification"
-    assert search.queries == [] and reranker.queries == []
+    assert search.queries == ["user: What causes this?"] and reranker.queries == ["What causes this?"]
 
 
 def test_build_native_rerank_query_bounds_and_validation() -> None:
@@ -2025,7 +2003,7 @@ def test_build_native_rerank_query_keeps_the_question_once_at_the_bound(length: 
 
     question = "q" * (length - len(" this")) + " this"
     assert len(question) == length
-    result = build_native_rerank_query(question=question, prior_messages=(("user", "سياق " * 300),))
+    result = build_native_rerank_query(question=question, prior_messages=(("user", "سياق " * 300),), follow_up=True)
     assert len(result) <= 2_000
     assert result.count(question) == 1
     assert result.endswith(question)
@@ -3163,8 +3141,15 @@ def test_v9_sourced_instructions_ask_for_a_complete_detailed_answer() -> None:
         # The citation rule is unchanged.
         assert "end every sentence that uses a source with its label" in english
         assert "اختم كل جملة تعتمد على مصدر بعلامته" in arabic
-    assert "briefly and accurately" in _outside_sources_instructions("en")
-    assert "بإيجاز ودقة" in _outside_sources_instructions("ar")
+    # 2026-11-05 (plan W2): one English outside-sources contract for both
+    # languages; it answers as completely as asked and never invents the
+    # content of a lesson or file it cannot see.
+    for language in ("en", "ar"):
+        outside = _outside_sources_instructions(language)
+        assert "as completely as the student asks" in outside
+        assert "do not describe or guess its content" in outside
+        assert not re.search(r"[\u0600-\u06ff]", outside)
+    assert _outside_sources_instructions("ar") == _outside_sources_instructions("en")
 
 
 @pytest.mark.parametrize(("name", "value"), [
@@ -3184,7 +3169,7 @@ def _expected_no_source(legacy):
     from scr.DB.schemas.native_library import OUTSIDE_SOURCES_DECLARATIONS
     for language, notice in OUTSIDE_SOURCES_DECLARATIONS.items():
         if legacy.startswith(notice + "\n\n"):
-            return legacy[len(notice)+2:].rstrip() + "\n\n" + ("المصادر: لا توجد" if language == "ar" else "Sources: None")
+            return legacy[len(notice)+2:].rstrip() + "\n\n" + GENERAL_KNOWLEDGE_FOOTERS["no_match"][language]
     return legacy
 
 

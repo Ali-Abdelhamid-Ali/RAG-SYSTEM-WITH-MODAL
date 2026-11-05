@@ -45,6 +45,10 @@ class MobileAssistantTurn(Base):
     mode: Mapped[str] = mapped_column(String(16), nullable=False)
     question_digest: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(UTC_DATETIME, nullable=False, default=utc_now)
+    #: M1 (``20261024_mobile_conversations``): the app's UUIDv4 of the
+    #: conversation; NULL is the course's default one.  ``channel_id`` is a
+    #: hash over it and cannot be read back.
+    conversation_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("owner_user_id", "request_id", name="uq_rag_mobile_turn_request"),

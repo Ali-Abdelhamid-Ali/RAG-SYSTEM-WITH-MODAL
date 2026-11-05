@@ -995,6 +995,8 @@ def _validate_structured_response_format(value: object, *, image_count: int) -> 
     expected = {
         # The v10 question plan (2026-11-02); a text call, never with an image.
         "raven_question_plan_v1": (_question_plan_schema(),),
+        # The turn analysis before retrieval (2026-11-05); a text call, never with an image.
+        "raven_turn_analysis_v1": (_turn_analysis_schema(),),
         "raven_library_answer_v1": (_structured_answer_schema(), _structured_answer_schema(image_only=True)),
         "raven_library_answer_v2": (_structured_answer_schema(allow_visual_observation=True),),
         "raven_library_image_educational_v3": tuple(_structured_answer_schema(educational_image_v3=True, image_only=only) for only in (False, True)),
@@ -1005,7 +1007,28 @@ def _validate_structured_response_format(value: object, *, image_count: int) -> 
         raise HTTPException(status_code=400, detail="visual structured response format requires one verified image")
     if name == "raven_question_plan_v1" and image_count != 0:
         raise HTTPException(status_code=400, detail="question plan response format takes no image")
+    if name == "raven_turn_analysis_v1" and image_count != 0:
+        raise HTTPException(status_code=400, detail="turn analysis response format takes no image")
     return value
+
+
+def _turn_analysis_schema() -> dict[str, object]:
+    """Local copy of the turn-analysis schema (``scr/shared/prompts/turn.py``).
+
+    This image does not import the application package; a test pins this copy
+    to the Pydantic-generated schema, so the two cannot drift.
+    """
+
+    return {'additionalProperties': False,
+     'description': 'The kind of one student message.',
+     'properties': {'turn_type': {'enum': ['study_question', 'follow_up', 'social', 'unclear'],
+                                  'title': 'Turn Type',
+                                  'type': 'string'},
+                    'refers_to_attachment': {'title': 'Refers To Attachment', 'type': 'boolean'},
+                    'refers_to_selected_material': {'title': 'Refers To Selected Material', 'type': 'boolean'}},
+     'required': ['turn_type', 'refers_to_attachment', 'refers_to_selected_material'],
+     'title': 'TurnAnalysis',
+     'type': 'object'}
 
 
 def _question_plan_schema() -> dict[str, object]:

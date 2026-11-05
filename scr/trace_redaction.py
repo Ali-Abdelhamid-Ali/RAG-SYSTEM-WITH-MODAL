@@ -167,16 +167,17 @@ _MAX_INTEGER_TUPLE = 256
 _ANSWER_OUTCOMES = frozenset({"model", "no_context", "clarification", "outside_sources"})
 _CITATION_STATUSES = frozenset({"valid", "missing", "unknown_stripped", "unknown_stripped_overflow", "not_applicable"})
 _PROMPT_VERSIONS = frozenset({
-    "raven-native-answer-v1", "raven-native-library-answer-v1", "raven-native-library-answer-v2",
+    "raven-native-answer-v1", "raven-native-answer-v2", "raven-native-library-answer-v1", "raven-native-library-answer-v2",
     "raven-native-library-answer-v3", "raven-native-library-answer-v4", "raven-native-library-answer-v5",
     "raven-native-library-answer-v6", "raven-native-library-answer-v7", "raven-native-library-answer-v8",
     "raven-native-library-answer-v9", "raven-native-library-answer-v10",
     "raven-native-chat-v10", "raven-native-question-plan-v1",
+    "raven-native-social-v1", "raven-native-clarify-v1", "raven-native-turn-analysis-v1",
     "raven-native-image-interpretation-v3", "raven-native-image-interpretation-mixed-v3",
     "raven-native-image-interpretation-v4", "raven-native-image-interpretation-mixed-v4",
     "raven-native-image-interpretation-v5", "raven-native-image-interpretation-mixed-v5",
     # The rewrite and title versions stay for older rows (both retired 2026-11-02).
-    "raven-native-image-observation-v1", "raven-native-image-educational-v1", "raven-native-image-educational-v2", "raven-native-image-educational-mixed-v1", "raven-library-query-rewrite-v1", "raven-native-summary-v1", "raven-native-title-v1",
+    "raven-native-image-observation-v1", "raven-native-image-educational-v1", "raven-native-image-educational-v2", "raven-native-image-educational-mixed-v1", "raven-library-query-rewrite-v1", "raven-native-summary-v1", "raven-native-summary-v2", "raven-native-title-v1",
 })
 _MODEL_NAMES = frozenset({"bge-m3", "bge-reranker-v2-m3", "medmo", "medmo-8b", "medmo-8b-fp8", "rag-query-medmo"})
 _LIBRARY_SCOPES = frozenset({"public", "private"})

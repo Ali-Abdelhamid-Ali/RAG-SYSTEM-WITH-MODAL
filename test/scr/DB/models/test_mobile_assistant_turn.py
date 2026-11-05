@@ -23,7 +23,7 @@ def test_the_owner_is_the_only_identity_and_nothing_stores_student_text() -> Non
             identities.add(column.name)
         assert not compiled.startswith(("TEXT", "LONGTEXT", "MEDIUMTEXT", "JSON")), column.name
     assert identities == {"owner_user_id"}
-    assert {column.name for column in MobileAssistantTurn.__table__.columns if column.nullable} == {"lesson"}
+    assert {column.name for column in MobileAssistantTurn.__table__.columns if column.nullable} == {"lesson", "conversation_id"}
 
 
 def test_a_request_id_is_unique_per_student_and_turns_list_by_time() -> None:

@@ -36,6 +36,7 @@ from test.scr.integrations.frappe_rest._fake_frappe import (
     FakeFrappe,
     message,
     raven_conversation,
+    raven_thread,
 )
 
 _SITE = "motc.example.invalid"
@@ -238,3 +239,45 @@ def test_every_read_uses_the_assistant_account_only(fake: FakeFrappe) -> None:
     _ports(fake).history_provider.history_through_source(access=_ACCESS, channel_id=CHANNEL, message_id="q2", limit=3)
     assert fake.requests
     assert {request.headers["authorization"] for request in fake.requests} == {ASSISTANT_KEY.authorization()}
+
+
+# -- W6 (2026-11-05): a thread of the DM is its own conversation ----------------
+
+
+def _thread_messages(fake: FakeFrappe) -> str:
+    thread = raven_thread(fake, "a1")
+    message(fake, "t1", STUDENT, "2026-10-29 09:06:00.000000", "سؤال في الخيط", channel_id=thread)
+    message(fake, "t2", ASSISTANT, "2026-10-29 09:07:00.000000", "جواب في الخيط", channel_id=thread)
+    message(fake, "t3", STUDENT, "2026-10-29 09:08:00.000000", "سؤال ثانٍ", channel_id=thread)
+    return thread
+
+
+def test_a_thread_of_the_students_dm_is_proven_and_its_history_is_its_own(fake: FakeFrappe) -> None:
+    thread = _thread_messages(fake)
+    ports = _ports(fake)
+    proven = ports.client.prove_channel(access=_ACCESS, channel_id=thread)
+    assert (proven.channel_id, proven.parent_channel_id) == (thread, CHANNEL)
+    assert ports.client.prove_channel(access=_ACCESS, channel_id=CHANNEL).parent_channel_id is None
+    source = ports.source_adapter.resolve(access=_ACCESS, channel_id=thread, message_id="t3", expected_role="user")
+    assert (source.conversation_channel_id, source.message_channel_id) == (thread, thread)
+    window = ports.history_provider.history_through_source(access=_ACCESS, channel_id=thread, message_id="t3", limit=10)
+    # Only the thread's messages: the DM's q1/a1/q2 are another conversation.
+    assert [item.message_id for item in window] == ["t1", "t2", "t3"]
+    with pytest.raises(RavenNativeSourceDenied):
+        ports.source_adapter.resolve(access=_ACCESS, channel_id=thread, message_id="q2", expected_role="user")
+
+
+@pytest.mark.parametrize("change", ["third_member", "ai_thread", "not_dm_thread", "foreign_root", "other_student"])
+def test_a_thread_that_is_not_exactly_the_students_dm_thread_is_denied(change: str) -> None:
+    fake = FakeFrappe()
+    raven_conversation(fake)
+    members = (STUDENT, ASSISTANT, OTHER) if change == "third_member" else (STUDENT, ASSISTANT)
+    thread = raven_thread(fake, "a1", members=members, is_ai_thread=int(change == "ai_thread"),
+                          is_dm_thread=int(change != "not_dm_thread"))
+    if change == "foreign_root":
+        fake.put("Raven Channel", {"name": "group", "is_direct_message": 0, "creation": "2026-10-29 09:00:00.000000"})
+        fake.documents["Raven Message"]["a1"]["channel_id"] = "group"
+    access = (StudentAccessContext(user_id=OTHER, role="student", course_offering_ids=())
+              if change == "other_student" else _ACCESS)
+    with pytest.raises(RavenNativeSourceDenied):
+        _ports(fake).client.prove_channel(access=access, channel_id=thread)

@@ -59,7 +59,8 @@ def test_repeating_current_arabic_request_does_not_amplify_previous_wrong_answer
 def test_real_referential_followup_retains_nearest_user_topic_without_assistant_claims(question):
     topic = "What is myopia?"
     history = (*OLD_TURN, ("user", topic), ("assistant", "FALSE_CLAIM: WHO says every eye disease is incurable."))
-    query = build_native_retrieval_query(question=question, prior_messages=history)
+    # The turn analysis (plan C1) marks the follow-up; no phrase list does.
+    query = build_native_retrieval_query(question=question, prior_messages=history, follow_up=True)
     assert topic in query
     assert query.endswith(f"user: {question}")
     assert query.count(question) == 1
@@ -67,22 +68,24 @@ def test_real_referential_followup_retains_nearest_user_topic_without_assistant_
     assert "FALSE_CLAIM" not in query
     assert "incurable" not in query
     # M9.7: the reranker reads the same user anchor, unlabelled, then the question.
-    rerank = build_native_rerank_query(question=question, prior_messages=history)
+    rerank = build_native_rerank_query(question=question, prior_messages=history, follow_up=True)
     assert rerank == f"{topic}\n{question}"
     assert "user:" not in rerank and "prior_user_topic:" not in rerank
     assert WHO_QUESTION not in rerank and "FALSE_CLAIM" not in rerank
 
 
-def test_referential_chain_skips_prior_reference_only_questions_and_repeated_current_turn():
+def test_a_follow_up_anchors_on_the_nearest_earlier_student_message_never_an_answer():
     question = "اشرح النقطة دي"
-    topic = "إزاي نفهم وظيفة الشبكية؟"
-    history = ((*OLD_TURN, ("user", topic), ("assistant", "Untrusted answer"),
+    history = ((*OLD_TURN, ("user", "إزاي نفهم وظيفة الشبكية؟"), ("assistant", "Untrusted answer"),
                 ("user", "وضح أكثر"), ("assistant", "Untrusted elaboration"), ("user", question)))
-    query = build_native_retrieval_query(question=question, prior_messages=history)
-    assert topic in query
-    assert query.count(question) == 1
-    assert "وضح أكثر" not in query
+    query = build_native_retrieval_query(question=question, prior_messages=history, follow_up=True)
+    assert query == f"prior_user_topic: وضح أكثر\nuser: {question}"
     assert "Untrusted" not in query
+
+
+def test_the_same_words_are_not_a_follow_up_unless_the_analysis_says_so():
+    history = (("user", "What is myopia?"),)
+    assert build_native_retrieval_query(question="What causes it?", prior_messages=history) == "user: What causes it?"
 
 
 def test_orphan_reference_never_promotes_an_assistant_answer_to_authoritative_search_context():
@@ -95,11 +98,11 @@ def test_orphan_reference_never_promotes_an_assistant_answer_to_authoritative_se
 def test_followup_anchor_is_bounded_without_clipping_the_current_question():
     question = "What causes it?"
     topic = "Explain myopia and its risk factors. " + "long prior context " * 500
-    query = build_native_retrieval_query(question=question, prior_messages=(("user", topic),))
+    query = build_native_retrieval_query(question=question, prior_messages=(("user", topic),), follow_up=True)
     assert query.endswith(f"user: {question}")
     assert "Explain myopia" in query
     assert len(query) <= 320
-    rerank = build_native_rerank_query(question=question, prior_messages=(("user", topic),))
+    rerank = build_native_rerank_query(question=question, prior_messages=(("user", topic),), follow_up=True)
     assert rerank.endswith(f"\n{question}") and rerank.startswith("Explain myopia")
     assert len(rerank) <= 256 + 1 + len(question)
 
@@ -113,7 +116,7 @@ def test_standalone_topic_switch_searches_the_bare_question():
 
 
 def test_a_follow_up_keeps_the_bounded_user_anchor_and_the_current_question():
-    query = build_native_retrieval_query(question="What causes it?", prior_messages=OLD_TURN)
+    query = build_native_retrieval_query(question="What causes it?", prior_messages=OLD_TURN, follow_up=True)
     assert WHO_QUESTION in query
     assert WHO_ANSWER not in query
     assert query.endswith("user: What causes it?")

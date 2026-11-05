@@ -46,3 +46,17 @@ def test_only_the_mobile_prefix_is_a_mobile_channel(value, expected) -> None:
 def test_an_empty_component_is_refused(bad) -> None:
     with pytest.raises(ValueError):
         mobile_channel_id(*bad)
+
+
+def test_a_conversation_id_makes_its_own_channel_and_none_keeps_the_earlier_one() -> None:
+    """W6 (2026-11-05): conversations within one course; omitted, the id is unchanged."""
+
+    default = mobile_channel_id("site", "student@x", "C1")
+    assert mobile_channel_id("site", "student@x", "C1", None) == default
+    first = mobile_channel_id("site", "student@x", "C1", "conv-1")
+    assert first != default and first == mobile_channel_id("site", "student@x", "C1", "conv-1")
+    assert first != mobile_channel_id("site", "student@x", "C1", "conv-2")
+    assert first != mobile_channel_id("site", "student@x", "C2", "conv-1")
+    assert is_mobile_channel(first)
+    with pytest.raises(ValueError):
+        mobile_channel_id("site", "student@x", "C1", "")

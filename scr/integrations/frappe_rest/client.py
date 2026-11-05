@@ -301,6 +301,43 @@ class FrappeRestClient:
             raise FrappeProtocolError("Frappe get_all_channels response is invalid")
         return channels
 
+    def list_dm_threads(self, *, limit: int, start_after: int = 0) -> list[dict[str, Any]]:
+        """The assistant's human (non-AI) threads, latest activity first (W6, 2026-11-05).
+
+        ``raven.api.threads.get_all_threads`` (Raven 3 ``fac2b92``): threads
+        the caller is a member of.  ``create_thread`` on a message of a DM
+        adds the DM peer, so a thread a student opens in the assistant's DM
+        lists here.  Each row carries the thread channel's ``name``,
+        ``is_dm_thread``, ``last_message_timestamp`` and its root message's
+        ``channel_id`` (the parent DM).  ``fetch_members`` is off: members are
+        read per thread only when it is proven (``thread_members``).
+        """
+
+        if not 1 <= limit <= _MAX_LIST_LIMIT or start_after < 0:
+            raise ValueError("thread page is out of range")
+        body = self._request(
+            "GET", "/api/method/raven.api.threads.get_all_threads", principal="assistant",
+            params={"is_ai_thread": "0", "start_after": str(start_after), "limit": str(limit),
+                    "fetch_members": "false"},
+        )
+        rows = body.get("message")
+        if not isinstance(rows, list) or len(rows) > limit or not all(isinstance(row, dict) for row in rows):
+            raise FrappeProtocolError("Frappe get_all_threads response is invalid")
+        return rows
+
+    def thread_members(self, thread_id: str) -> frozenset[str]:
+        """Every member of one thread (``raven.api.threads.get_thread_details``)."""
+
+        body = self._request(
+            "GET", "/api/method/raven.api.threads.get_thread_details", principal="assistant",
+            params={"thread_id": thread_id},
+        )
+        message = body.get("message")
+        members = message.get("members") if isinstance(message, dict) else None
+        if not isinstance(members, dict) or not all(isinstance(user, str) and user for user in members):
+            raise FrappeProtocolError("Frappe get_thread_details response is invalid")
+        return frozenset(members)
+
     def channel_messages(
         self, channel_id: str, *, limit: int, base_message: str | None = None
     ) -> list[dict[str, Any]]:

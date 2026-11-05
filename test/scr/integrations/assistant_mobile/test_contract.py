@@ -92,6 +92,7 @@ def test_golden_success_envelope_for_every_status(status) -> None:
     body = envelope(turn_payload(turn, PLUS_THREE), now=NOW, zone=PLUS_THREE)
     expected = {"message": {"data": {
         "status": status,
+        "question": None,
         "answer": "The cornea is avascular. [S1]" if answered else None,
         "citations": [{
             "type": "published_course_lesson", "file_id": None, "number": None, "course": "eye-anatomy", "lesson": "cornea",
@@ -109,7 +110,7 @@ def test_golden_success_envelope_for_every_status(status) -> None:
     assert json.dumps(body, ensure_ascii=False) == json.dumps(expected, ensure_ascii=False)
     # The exact key order of the contract's example.
     assert list(body["message"]["data"]) == [
-        "status", "answer", "citations", "course", "lesson", "search_truncated", "message", "turn_id",
+        "status", "question", "answer", "citations", "course", "lesson", "search_truncated", "message", "turn_id",
         "request_id", "created_at", "expires_on",
     ]
 
@@ -175,3 +176,31 @@ def test_a_students_own_file_is_cited_as_a_student_file_with_its_id() -> None:
     book = MobileCitation(course="eye-anatomy", lesson="cornea", title="Book", chapter_number=2, lesson_number=3)
     assert book.payload()["type"] == "published_course_lesson" and book.payload()["file_id"] is None
     assert (book.payload()["chapter_number"], book.payload()["lesson_number"]) == (2, 3)
+
+
+def test_the_question_follows_the_status_and_is_null_when_unknown() -> None:
+    """2026-11-05: the app redraws its history from each turn's ``question``."""
+
+    turn = TurnView(status="answered", request_id=REQUEST_ID, course="eye-anatomy", lesson=None, turn_id=TURN_ID,
+                    created_at=CREATED, answer="x", question="ما هو القرنية؟")
+    data = turn_payload(turn, PLUS_THREE)
+    assert list(data)[:3] == ["status", "question", "answer"] and data["question"] == "ما هو القرنية؟"
+    assert turn_payload(TurnView("request_in_progress", REQUEST_ID, "c", None, None, None), PLUS_THREE)["question"] is None
+
+
+def test_a_turn_may_carry_its_own_message_and_otherwise_shows_the_status_line() -> None:
+    """B3: the waking-model line replaces ``request_in_progress``'s fixed line only when given."""
+    from datetime import UTC
+    from uuid import uuid4
+
+    from scr.integrations.assistant_mobile.contract import (
+        MODEL_WAKING_MESSAGE,
+        STATUS_MESSAGES,
+        TurnView,
+        turn_payload,
+    )
+
+    plain = TurnView("request_in_progress", uuid4(), "C1", None, None, None)
+    assert turn_payload(plain, UTC)["message"] == STATUS_MESSAGES["request_in_progress"]
+    waking = TurnView("request_in_progress", uuid4(), "C1", None, None, None, message=MODEL_WAKING_MESSAGE)
+    assert turn_payload(waking, UTC)["message"] == MODEL_WAKING_MESSAGE

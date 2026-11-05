@@ -43,6 +43,9 @@ class Native:
 
 
 def make(monkeypatch, **options):
+    # These tests pin the native-proposal path (alignment, caps, budgets), so
+    # they run the pre-F9 ``advisory`` minimum; ``merge`` has its own tests below.
+    options.setdefault("min_tokens_mode", "advisory")
     monkeypatch.setattr(module, "_native_semantic_chunker_class", lambda: Native)
     monkeypatch.setattr(module, "package_version", lambda _: "0.4.2")
     calls = []
@@ -208,3 +211,146 @@ def test_oversized_sentence_windows_split_at_words_without_losing_source():
     assert ' '.join(' '.join(sentences).split()) == ' '.join(text.split())
     for i in range(len(sentences)):
         assert len(' '.join(sentences[max(0,i-1):i+2]).split()) <= 8
+
+
+# -- F9 (2026-11-05): ``min_tokens_mode="merge"`` ---------------------------------
+
+
+def test_default_minimum_mode_is_merge():
+    assert SemanticChunkPolicy().min_tokens_mode == "merge"
+    assert module.MIN_TOKENS_MODES == ("advisory", "merge")
+
+
+def test_unknown_minimum_mode_is_refused():
+    with pytest.raises(ValueError, match="advisory or merge"):
+        SemanticChunkPolicy(min_tokens_mode="strict")
+
+
+def test_short_document_is_one_chunk_without_any_embedding_call(monkeypatch):
+    text = "Heading line.\n\nFirst idea here. Second idea. The code is X-1."
+    Native.emitted = ["Heading line.", "First idea here. Second idea.", "The code is X-1."]
+    Native.embedding_inputs = ("would", "embed")
+    chunker, calls = make(monkeypatch, min_tokens_mode="merge", min_tokens=4, max_tokens=50)
+    if hasattr(Native, "created"):
+        monkeypatch.delattr(Native, "created")
+    chunks = chunker.split([Document(page_content=text, metadata={"source": "notes.txt"})])
+
+    assert [chunk.page_content for chunk in chunks] == [text]
+    assert chunks[0].metadata["boundary_reason"] == "whole_document"
+    assert chunks[0].metadata["start"] == 0 and chunks[0].metadata["end"] == len(text)
+    assert chunks[0].metadata["chunking"]["policy"]["min_tokens_mode"] == "merge"
+    assert calls == []
+    assert not hasattr(Native, "created")
+
+
+def test_undersized_group_joins_its_neighbour_within_the_cap(monkeypatch):
+    heading = "Course / Chapter / Lesson."
+    body = " ".join(f"w{i}" for i in range(30)) + "."
+    tail = " ".join(f"t{i}" for i in range(30)) + "."
+    text = f"{heading} {body} {tail} Bye."
+    Native.emitted = [heading, body, f"{tail} Bye."]
+    Native.embedding_inputs = ()
+    chunker, _ = make(monkeypatch, min_tokens_mode="merge", min_tokens=10, max_tokens=40)
+    chunks = chunker.split([Document(page_content=text)])
+
+    assert [chunk.page_content.strip() for chunk in chunks] == [f"{heading} {body}", f"{tail} Bye."]
+    assert [chunk.metadata["boundary_reason"] for chunk in chunks] == ["min_tokens_merge", "langchain_semantic"]
+    assert all(chunk.metadata["token_count"] <= 40 for chunk in chunks)
+    assert "".join(chunk.page_content for chunk in chunks) == text
+    assert [chunk.metadata["chunk_index"] for chunk in chunks] == [0, 1]
+
+
+def test_trailing_undersized_group_joins_the_previous_one(monkeypatch):
+    body = " ".join(f"w{i}" for i in range(30)) + "."
+    text = f"{body} Short end."
+    Native.emitted = [body, "Short end."]
+    Native.embedding_inputs = ()
+    chunker, _ = make(monkeypatch, min_tokens_mode="merge", min_tokens=5, max_tokens=31)
+    chunks = chunker.split([Document(page_content=text)])
+
+    # 32 words do not fit 31 tokens, so the whole-document rule does not apply
+    # and the join is refused too: the cap always wins over the minimum.
+    assert [chunk.page_content.strip() for chunk in chunks] == [body, "Short end."]
+
+    chunker, _ = make(monkeypatch, min_tokens_mode="merge", min_tokens=5, max_tokens=33)
+    Native.emitted = [body, "Short end.", " ".join(f"z{i}" for i in range(30)) + "."]
+    text = f"{body} Short end. {Native.emitted[2]}"
+    chunks = chunker.split([Document(page_content=text)])
+    assert [chunk.page_content.strip() for chunk in chunks] == [f"{body} Short end.", Native.emitted[2]]
+    assert chunks[0].metadata["boundary_reason"] == "min_tokens_merge"
+
+
+def test_advisory_mode_keeps_the_old_split(monkeypatch):
+    text = "Heading line. First idea here. The code is X-1."
+    Native.emitted = ["Heading line.", "First idea here. The code is X-1."]
+    Native.embedding_inputs = ()
+    chunker, _ = make(monkeypatch, min_tokens_mode="advisory", min_tokens=4, max_tokens=50)
+    chunks = chunker.split([Document(page_content=text)])
+    assert [chunk.page_content.strip() for chunk in chunks] == ["Heading line.", "First idea here. The code is X-1."]
+
+
+def test_merge_never_moves_a_page_span(monkeypatch):
+    docs = [
+        Document(page_content="Title page.", metadata={"source": "a", "page": 0}),
+        Document(page_content="Body text on the second page.", metadata={"source": "a", "page": 1}),
+    ]
+    Native.emitted = ["Title page.", "Body text on the second page."]
+    Native.embedding_inputs = ()
+    chunker, _ = make(monkeypatch, min_tokens_mode="merge", min_tokens=4, max_tokens=50)
+    chunks = chunker.split(docs)
+    assert len(chunks) == 1
+    assert chunks[0].metadata["pages"] == [0, 1]
+    assert chunks[0].metadata["source_spans"] == [
+        {"page": 0, "start": 0, "end": 11},
+        {"page": 1, "start": 13, "end": 42},
+    ]
+
+
+def _bag_of_words(texts):
+    import hashlib
+
+    vectors = []
+    for text in texts:
+        vector = [0.0] * 64
+        for word in text.lower().split():
+            vector[int(hashlib.md5(word.encode()).hexdigest(), 16) % 64] += 1.0
+        vectors.append(vector)
+    return vectors
+
+
+@pytest.mark.parametrize("mode, expected_chunks", [("advisory", 2), ("merge", 1)])
+def test_canary_lesson_note_with_the_real_langchain_splitter(monkeypatch, mode, expected_chunks):
+    """F9: the production canary question cited the path line, not the code.
+
+    The upstream percentile breakpoint always cuts a text of three or more
+    sentences at its largest distance, so under ``advisory`` a 37-word note
+    becomes a path-and-intro chunk and a code chunk.  ``merge`` keeps it whole.
+    """
+
+    import warnings
+
+    from scr.stores.documents.html_text import build_lesson_notes_file
+
+    monkeypatch.setattr(module, "package_version", lambda _: "0.4.2")
+    notes = build_lesson_notes_file(
+        "Assistant Canary / Assistant Canary Chapter / Assistant Canary Lesson.\n\n"
+        "This lesson exists only to test the study assistant.\n\n"
+        "The code written in this lesson is ASSISTANT-CANARY-7Q2K.\n\n"
+        "Students can ignore it.",
+        "editorjs_text",
+    )
+    text = notes.content.decode("utf-8")
+    chunker = SemanticDocumentChunker(
+        embed=_bag_of_words, token_count=lambda value: len(value.split()),
+        embedding_revision="test-only", tokenizer_revision="test-only",
+        policy=SemanticChunkPolicy(min_tokens_mode=mode),
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        chunks = chunker.split([Document(page_content=text, metadata={"source": "notes.txt"})])
+
+    assert len(chunks) == expected_chunks
+    assert "".join(chunk.page_content for chunk in chunks) == text
+    with_code = [chunk.page_content for chunk in chunks if "ASSISTANT-CANARY-7Q2K" in chunk.page_content]
+    with_path = [chunk.page_content for chunk in chunks if "Assistant Canary Lesson" in chunk.page_content]
+    assert (with_code == with_path) is (mode == "merge")

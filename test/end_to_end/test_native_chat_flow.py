@@ -33,6 +33,7 @@ from scr.integrations.raven_chat_service import (
     RavenChatServiceSettings,
 )
 from scr.integrations.raven_job_contract import RavenDeliveryReceipt
+from scr.shared.prompts.settings import TurnAnalysisSettings
 from scr.integrations.raven_job_service import (
     NativeRavenConversationStateStore,
     NativeRavenJobGenerationHandler,
@@ -262,7 +263,7 @@ def _app_and_runtime(migrated_native_schema):
         session_factory=sessions,
         chat_service=chat,
         delivery_client=delivery,
-        settings=RavenJobRuntimeSettings(concurrency=1),
+        settings=RavenJobRuntimeSettings(concurrency=1, turn_analysis=TurnAnalysisSettings(enabled=False)),
         native_worker_store_factory=lambda: native_store,
         native_generation_handler=handler,
         native_only=True,
@@ -326,7 +327,8 @@ def test_signed_native_answer_flow_crosses_route_mariadb_worker_telemetry_and_re
             assert (job.state, job.site, job.channel_id, job.source_revision) == ("delivered", _SITE, _CHANNEL, 1)
             assert job.raven_reply_message_id == accepted_payload["reply_message_id"]
             # Uncited, so outside_sources: the stored answer carries the footer once.
-            assert job.answer_content == apply_outside_sources_declaration(_ANSWER, language="en")
+            # No material chosen: the general-knowledge closing line (2026-11-05).
+            assert job.answer_content == apply_outside_sources_declaration(_ANSWER, language="en", kind="general")
             assert job.accepted_at is not None and job.completed_at is not None and job.completed_at >= job.accepted_at
             # ``model_runs`` was dropped in M8.2: the one model call is
             # captured in process, filed under the job id, for the trace.

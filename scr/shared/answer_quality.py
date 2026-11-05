@@ -1,0 +1,193 @@
+"""Deterministic answer-quality helpers shared by every channel (plan W1/W3, 2026-11-05).
+
+Seen on production (Raven and mobile share the dispatcher):
+
+* a greedy 8B model fell into a loop ("الجسم النقطي: ..." twenty times) until
+  the token limit, and the looping answer, fed back as history, was copied by
+  the next answer;
+* the presentation marks of ``scr.shared.bidi`` (RLM, LRI/PDI) and the
+  service's sources line came back through Raven's plain ``content`` and
+  reached the next prompt.
+
+These helpers are pure (stdlib only); ``AnswerQualitySettings`` is read once
+at a composition edge and its limits are passed in.  They never rewrite an answer's meaning; they only
+remove presentation marks and cut a detected loop at the last sentence before
+it repeats.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from collections import Counter
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+__all__ = [
+    "AnswerQualitySettings",
+    "DEFAULT_LOOP_MIN_REPEATS",
+    "DEFAULT_LOOP_NGRAM_WORDS",
+    "LOOP_MIN_REPEATS_ENV",
+    "LOOP_NGRAM_WORDS_ENV",
+    "LoopCheck",
+    "check_loop",
+    "condense_to_words",
+    "remove_presentation_marks",
+    "truncate_loop",
+]
+
+#: A word n-gram of this many words, seen this many times, is a loop.
+DEFAULT_LOOP_NGRAM_WORDS = 8
+DEFAULT_LOOP_MIN_REPEATS = 3
+
+#: Every invisible direction or joiner mark a stored, shown or copied answer
+#: can carry: LRM/RLM, the embeddings/overrides, the isolates, zero-width
+#: space/joiners, word joiner and BOM.
+_PRESENTATION_MARKS = re.compile("[​-‏‪-‮⁠⁦-⁩﻿]")
+_WORD = re.compile(r"[^\W_]+", re.UNICODE)
+#: Sentence ends: Latin and Arabic punctuation, a line break, or the start of
+#: a numbered item ("2." / "٢." / "2-").
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?؟؛])(?<![0-9٠-٩][.])\s+|\n+|\s+(?=(?:[0-9٠-٩]{1,3}[.)\-]\s))")
+_ITEM_NUMBER = re.compile(r"^\s*(?:[0-9٠-٩]{1,3}[.)\-]|[-*•])\s*")
+
+
+LOOP_NGRAM_WORDS_ENV = "RAVEN_ANSWER_LOOP_NGRAM_WORDS"
+LOOP_MIN_REPEATS_ENV = "RAVEN_ANSWER_LOOP_MIN_REPEATS"
+HISTORY_ASSISTANT_MAX_WORDS_ENV = "RAVEN_HISTORY_ASSISTANT_MAX_WORDS"
+#: How much of an earlier assistant answer the next prompt sees (2026-11-05):
+#: a small model copies long context verbatim, so a prior answer is kept to
+#: its first sentences.  0 keeps answers whole.
+DEFAULT_HISTORY_ASSISTANT_MAX_WORDS = 80
+
+
+@dataclass(frozen=True, slots=True)
+class AnswerQualitySettings:
+    """The loop limits (``RAVEN_ANSWER_LOOP_*``); read once at a composition edge."""
+
+    loop_ngram_words: int = DEFAULT_LOOP_NGRAM_WORDS
+    loop_min_repeats: int = DEFAULT_LOOP_MIN_REPEATS
+    history_assistant_max_words: int = DEFAULT_HISTORY_ASSISTANT_MAX_WORDS
+
+    def __post_init__(self) -> None:
+        if type(self.history_assistant_max_words) is not int or not 0 <= self.history_assistant_max_words <= 2000:
+            raise ValueError(f"{HISTORY_ASSISTANT_MAX_WORDS_ENV} must be an integer from 0 through 2000")
+        if type(self.loop_ngram_words) is not int or not 2 <= self.loop_ngram_words <= 50:
+            raise ValueError(f"{LOOP_NGRAM_WORDS_ENV} must be an integer from 2 through 50")
+        if type(self.loop_min_repeats) is not int or not 2 <= self.loop_min_repeats <= 20:
+            raise ValueError(f"{LOOP_MIN_REPEATS_ENV} must be an integer from 2 through 20")
+
+    @classmethod
+    def from_environment(cls, environ: Mapping[str, str] | None = None) -> "AnswerQualitySettings":
+        env = os.environ if environ is None else environ
+
+        def number(name: str, default: int) -> int:
+            raw = (env.get(name) or "").strip()
+            if not raw:
+                return default
+            try:
+                return int(raw)
+            except ValueError:
+                raise ValueError(f"{name} must be an integer") from None
+
+        return cls(
+            loop_ngram_words=number(LOOP_NGRAM_WORDS_ENV, DEFAULT_LOOP_NGRAM_WORDS),
+            loop_min_repeats=number(LOOP_MIN_REPEATS_ENV, DEFAULT_LOOP_MIN_REPEATS),
+            history_assistant_max_words=number(HISTORY_ASSISTANT_MAX_WORDS_ENV, DEFAULT_HISTORY_ASSISTANT_MAX_WORDS),
+        )
+
+
+def remove_presentation_marks(text: str) -> str:
+    """``text`` without invisible direction and joiner marks."""
+
+    return _PRESENTATION_MARKS.sub("", text)
+
+
+def _words(text: str) -> list[str]:
+    return _WORD.findall(text.lower())
+
+
+@dataclass(frozen=True, slots=True)
+class LoopCheck:
+    """The most repeated word n-gram and how many times it occurs."""
+
+    repeats: int
+    looping: bool
+
+
+def check_loop(
+    text: str, *, ngram_words: int = DEFAULT_LOOP_NGRAM_WORDS, min_repeats: int = DEFAULT_LOOP_MIN_REPEATS
+) -> LoopCheck:
+    """Whether ``text`` repeats one ``ngram_words``-word sequence ``min_repeats`` times or more."""
+
+    if ngram_words < 2 or min_repeats < 2:
+        raise ValueError("loop limits are invalid")
+    words = _words(text)
+    if len(words) < ngram_words:
+        return LoopCheck(0, False)
+    counts = Counter(tuple(words[index:index + ngram_words]) for index in range(len(words) - ngram_words + 1))
+    repeats = max(counts.values())
+    return LoopCheck(repeats, repeats >= min_repeats)
+
+
+def _sentence_key(sentence: str) -> str:
+    return " ".join(_words(_ITEM_NUMBER.sub("", sentence)))
+
+
+def truncate_loop(
+    text: str, *, ngram_words: int = DEFAULT_LOOP_NGRAM_WORDS, min_repeats: int = DEFAULT_LOOP_MIN_REPEATS
+) -> tuple[str, bool]:
+    """``text`` cut before its first repeated sentence when it loops; ``(text, False)`` otherwise.
+
+    A loop is a repeated word n-gram (``check_loop``).  The cut keeps every
+    sentence up to the first one whose words already appeared as an earlier
+    sentence, so "1. A. 2. B. 3. B. 4. B." keeps "1. A. 2. B.".  When no whole
+    sentence repeats (a loop inside one long sentence), the text is cut where
+    the repeated n-gram first occurs a second time.
+    """
+
+    if not check_loop(text, ngram_words=ngram_words, min_repeats=min_repeats).looping:
+        return text, False
+    # Sentence spans over the original text, so the cut keeps its line
+    # breaks and list layout.
+    starts = [0, *(match.end() for match in _SENTENCE_SPLIT.finditer(text))]
+    ends = [match.start() for match in _SENTENCE_SPLIT.finditer(text)] + [len(text)]
+    seen: set[str] = set()
+    for start, end in zip(starts, ends):
+        key = _sentence_key(text[start:end])
+        if not key:
+            continue
+        if key in seen:
+            return text[:start].rstrip(), True
+        seen.add(key)
+    words = list(_WORD.finditer(text))
+    keys = [match.group(0).lower() for match in words]
+    first_seen: dict[tuple[str, ...], int] = {}
+    for index in range(len(keys) - ngram_words + 1):
+        gram = tuple(keys[index:index + ngram_words])
+        if gram in first_seen:
+            return text[: words[index].start()].rstrip(" ,،;؛"), True
+        first_seen[gram] = index
+    return text, False
+
+
+def condense_to_words(text: str, *, max_words: int) -> str:
+    """``text`` cut to whole sentences within ``max_words`` words (0: unchanged).
+
+    A sentence is never cut in the middle; when even the first sentence is
+    longer, its first ``max_words`` words are kept.  An ellipsis marks a cut,
+    so the model reads it as a shortened earlier answer, not a complete one.
+    """
+
+    if max_words <= 0 or len(_WORD.findall(text)) <= max_words:
+        return text
+    kept_end = 0
+    starts = [0, *(match.end() for match in _SENTENCE_SPLIT.finditer(text))]
+    ends = [match.start() for match in _SENTENCE_SPLIT.finditer(text)] + [len(text)]
+    for start, end in zip(starts, ends):
+        if len(_WORD.findall(text[:end])) > max_words:
+            break
+        kept_end = end
+    if kept_end == 0:
+        words = list(_WORD.finditer(text))
+        kept_end = words[max_words - 1].end()
+    return text[:kept_end].rstrip() + " …"

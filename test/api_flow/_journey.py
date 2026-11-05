@@ -30,6 +30,7 @@ from scr.shared.service_auth import ServicePurpose
 from scr.DB.schemas.native_library import (
     CITED_SOURCES_HEADER,
     CITED_SOURCES_SEPARATOR,
+    GENERAL_KNOWLEDGE_FOOTERS,
     OUTSIDE_SOURCES_FOOTERS,
     OUTSIDE_SOURCES_SEPARATOR,
     outside_sources_declared,
@@ -808,7 +809,7 @@ def job_status(ctx: JourneyContext) -> None:
         # (it stays ``model``); since 3c2b076 every uncited reply still closes
         # with the no-sources footer.
         assert terminal["outcome"] == "model", terminal
-        assert ctx.ids["reply_text_a"].endswith(outside_sources_footer("en")), ctx.ids["reply_text_a"][-120:]
+        assert ctx.ids["reply_text_a"].endswith(outside_sources_footer("en", "general")), ctx.ids["reply_text_a"][-120:]
     # Student B cannot read A's job, even naming A's channel under B's claims.
     other = jobs(ctx, "/v1/raven/jobs/status", status_body(h.STUDENT_B, CHANNEL_A, ctx.ids["q_a"]),
                  owner=h.STUDENT_B, channel=CHANNEL_A)
@@ -993,10 +994,10 @@ def reply_relevance(ctx: JourneyContext) -> None:
         assert set(source) & {"title", "text"} == set(), "relevance must stay label-only"
 
 
-def outside_sources_footer(language: str) -> str:
-    """The closing no-sources footer of an outside_sources reply (3c2b076)."""
+def outside_sources_footer(language: str, kind: str = "no_match") -> str:
+    """The closing line of an uncited reply (2026-11-05): ``general`` with no material, ``no_match`` with one."""
 
-    return OUTSIDE_SOURCES_SEPARATOR + OUTSIDE_SOURCES_FOOTERS[language]
+    return OUTSIDE_SOURCES_SEPARATOR + GENERAL_KNOWLEDGE_FOOTERS[kind][language]
 
 
 def _declared(reply_text: str) -> bool:
@@ -1459,9 +1460,10 @@ def mobile_ask(ctx: JourneyContext) -> None:
                                     json_body=mobile_body(ctx, course="api-flow-not-enrolled")), 403, "PermissionError")
     request = mobile_body(ctx)
     data = mobile_data(mobile_call(ctx, "POST", "/v1/assistant/ask", token=token, json_body=request))
-    exact_keys(data, {"status", "answer", "citations", "course", "lesson", "search_truncated", "message", "turn_id",
-                      "request_id", "created_at", "expires_on"})
+    exact_keys(data, {"status", "question", "answer", "citations", "course", "lesson", "search_truncated", "message",
+                      "turn_id", "request_id", "created_at", "expires_on"})
     assert data["request_id"] == request["request_id"] and data["course"] == request["course"]
+    assert data["question"] == request["question"], "the turn carries the question as asked"
     assert data["status"] in {"request_in_progress", "answered"}, data["status"]
     ctx.ids["mobile_request"] = request
     ctx.ids["mobile_turn_id"] = data["turn_id"]
@@ -1487,13 +1489,33 @@ def mobile_turns(ctx: JourneyContext) -> None:
     frappe_refused(ctx, mobile_call(ctx, "GET", "/v1/assistant/turns", token=token, params={"limit": "0"}),
                    417, "ValidationError")
     data = mobile_data(mobile_call(ctx, "GET", "/v1/assistant/turns", token=token, params={"limit": "10"}))
-    exact_keys(data, {"turns", "course", "limit", "before", "next_before"})
+    exact_keys(data, {"turns", "course", "conversation_id", "limit", "before", "next_before"})
     assert ctx.ids["mobile_request"]["request_id"] in [turn["request_id"] for turn in data["turns"]]
     course = ctx.ids["mobile_request"]["course"]
     mine = mobile_data(mobile_call(ctx, "GET", "/v1/assistant/turns", token=token, params={"course": course}))
     assert mine["course"] == course and all(turn["course"] == course for turn in mine["turns"]) and mine["turns"]
     other = mobile_data(mobile_call(ctx, "GET", "/v1/assistant/turns", token=token, params={"course": "NO-SUCH-COURSE"}))
     assert other["turns"] == [], "the course filter keeps another course's turns out"
+
+
+@step("GET", "/v1/assistant/conversations")
+def mobile_conversations(ctx: JourneyContext) -> None:
+    """M1 (2026-11-05): the student's conversations of one course, newest activity first."""
+
+    token = ctx.ids["mobile_token"]
+    course = ctx.ids["mobile_request"]["course"]
+    path = "/v1/assistant/conversations"
+    frappe_refused(ctx, mobile_call(ctx, "GET", path, params={"course": course}), 401, "AuthenticationError")
+    frappe_refused(ctx, mobile_call(ctx, "GET", path, token=token), 417, "ValidationError")
+    frappe_refused(ctx, mobile_call(ctx, "GET", path, token=token, params={"course": course, "limit": "0"}),
+                   417, "ValidationError")
+    data = mobile_data(mobile_call(ctx, "GET", path, token=token, params={"course": course}))
+    exact_keys(data, {"conversations", "course", "limit", "before", "next_before"})
+    [default] = [item for item in data["conversations"] if item["conversation_id"] is None]
+    exact_keys(default, {"conversation_id", "first_question", "last_activity_at", "turn_count"})
+    assert default["turn_count"] >= 1 and default["first_question"], default
+    other = mobile_data(mobile_call(ctx, "GET", path, token=token, params={"course": "NO-SUCH-COURSE"}))
+    assert other["conversations"] == [], "another course's conversations stay out"
 
 
 @step("GET", "/v1/assistant/status")

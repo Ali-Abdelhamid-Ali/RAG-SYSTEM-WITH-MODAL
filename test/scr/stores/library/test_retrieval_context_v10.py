@@ -145,7 +145,7 @@ def test_an_unknown_prompt_system_is_refused() -> None:
 def test_the_v10_contract_digest_is_separate_and_the_active_one_is_chosen() -> None:
     v9 = source_grounded_prompt_contract_evidence()
     v10 = source_grounded_v10_prompt_contract_evidence()
-    assert v9["prompt_contract_sha256"] == "4f971a8af2efda30e098ec43df089e121c20e0c3d88c4172e948add322eae7e6"
+    assert v9["prompt_contract_sha256"] == "8d719e271a20c9063a9c94d4367e16619c6a7fa6df89045e802bf8d3e3ebbf33"
     assert v10["prompt_version"] == answer.V10_VERSION
     assert v10["prompt_contract_sha256"] != v9["prompt_contract_sha256"]
     assert v10 == source_grounded_v10_prompt_contract_evidence()

@@ -33,7 +33,7 @@ _SERVICE_NAME = "raven"
 _ENVIRONMENT = "unknown"
 _REDACTED = "[redacted]"
 _EVENTS = frozenset({"answer_check", "ingestion_stage", "ingestion_completed", "ingestion_failed", "library_audit", "medmo_gateway", "medmo_generation", "qdrant_search", "reranker", "stage_begin", "stage_end", "stage_failure"})
-_STAGES = frozenset({"accepted", "admission", "analytics_bind", "analytics_finish", "analytics_reconcile", "analytics_start", "callback", "claimed", "cleanup", "chunking", "delivery", "dispatch", "embedding", "extraction", "first_content_received", "first_transport_byte", "generation", "http_request", "indexing", "job_accept", "job_delivery", "job_generation", "library_retrieval", "memory_write", "metadata_event", "metadata_feedback", "neighbor_lookup", "pending", "preparing", "qdrant_query", "query_embedding", "query_rewrite", "queued", "readiness", "rerank", "response_headers", "retry", "sql_connection_acquire", "sql_pool_wait", "sql_query", "sql_transaction", "sql_transaction_scope", "stream", "stream_closed", "unknown", "upstream_headers", "upstream_response", "body_received"})
+_STAGES = frozenset({"accepted", "admission", "analytics_bind", "analytics_finish", "analytics_reconcile", "analytics_start", "callback", "claimed", "cleanup", "chunking", "delivery", "dispatch", "embedding", "extraction", "first_content_received", "first_transport_byte", "generation", "http_request", "indexing", "job_accept", "job_delivery", "job_generation", "library_retrieval", "memory_write", "metadata_event", "metadata_feedback", "neighbor_lookup", "pending", "preparing", "qdrant_query", "query_embedding", "query_rewrite", "queued", "readiness", "rerank", "response_headers", "retry", "sql_connection_acquire", "sql_pool_wait", "sql_query", "sql_transaction", "sql_transaction_scope", "stream", "stream_closed", "turn_analysis", "unknown", "upstream_headers", "upstream_response", "body_received"})
 _OUTCOMES = frozenset({"success", "failure", "cancelled"})
 _STATUSES = frozenset({"accepted", "answered", "cancelled", "claimed", "deduplicated", "delivered", "failed", "generating", "pending", "ready", "recorded", "uncertain"})
 _SAFE_OPAQUE_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
@@ -78,6 +78,20 @@ _BOOLEAN_FIELDS = frozenset({"has_image", "cache_hit"}) | _ANSWER_CHECK_BOOLEAN_
 _INTEGER_FIELDS = _INTEGER_FIELDS | _ANSWER_CHECK_INTEGER_FIELDS
 _FINITE_VALUES["question_script"] = _FINITE_VALUES["answer_script"] = frozenset({"arabic", "latin", "none"})
 _SAFE_FIELDS = _SAFE_FIELDS | _ANSWER_CHECK_INTEGER_FIELDS | _ANSWER_CHECK_BOOLEAN_FIELDS | {"question_script", "answer_script"}
+# W5-c (2026-11-05): the Raven inbox's poll, reconcile and cold-start
+# summaries (``scr/integrations/frappe_rest/inbox.py``): counts and two flags,
+# never a message, a channel or a student.
+_INBOX_EVENTS = frozenset({"raven_inbox_poll", "raven_inbox_reconcile", "raven_inbox_cold_start"})
+_INBOX_INTEGER_FIELDS = frozenset({
+    "inbox_read", "inbox_accepted", "inbox_skipped", "inbox_placeholders", "inbox_notices",
+    "inbox_files_staged", "inbox_files_finished", "inbox_open_jobs", "inbox_cancelled", "inbox_superseded",
+    "inbox_waiting_jobs", "inbox_cold_start_notices",
+})
+_INBOX_BOOLEAN_FIELDS = frozenset({"inbox_leased", "inbox_unavailable"})
+_EVENTS = _EVENTS | _INBOX_EVENTS
+_INTEGER_FIELDS = _INTEGER_FIELDS | _INBOX_INTEGER_FIELDS
+_BOOLEAN_FIELDS = _BOOLEAN_FIELDS | _INBOX_BOOLEAN_FIELDS
+_SAFE_FIELDS = _SAFE_FIELDS | _INBOX_INTEGER_FIELDS | _INBOX_BOOLEAN_FIELDS
 _MAX_ERROR_FRAMES = 64
 
 

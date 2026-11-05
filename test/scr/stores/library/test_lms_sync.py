@@ -1532,3 +1532,45 @@ def test_local_scope_still_indexes_explicitly_allowed_course(env, monkeypatch):
     _queue(env)
     _drain(env)
     assert set(_resources(env)) == {'Course Lesson:l1:body', 'Course Lesson:l2:body', 'File:F-1'}
+
+
+# -- F9 (2026-11-05): a new notes index revision restages every lesson note -------
+
+
+def test_the_notes_digest_binds_text_version_index_revision_and_text() -> None:
+    from scr.stores.documents.html_text import LESSON_TEXT_VERSION
+    from scr.stores.library import lms_sync
+
+    text_digest = sha256(b"notes").hexdigest()
+    pre_f9 = sha256(f"{LESSON_TEXT_VERSION}\x1f{text_digest}".encode("utf-8")).hexdigest()
+    current = lms_sync._lesson_notes_digest(text_digest)
+    assert lms_sync.LESSON_NOTES_INDEX_REVISION == "notes-index-v2"
+    assert current != pre_f9  # every note synced before F9 is staged (and chunked) again once
+    assert current == sha256(
+        f"{LESSON_TEXT_VERSION}\x1fnotes-index-v2\x1f{text_digest}".encode("utf-8")
+    ).hexdigest()
+    assert lms_sync._lesson_notes_digest(sha256(b"other").hexdigest()) != current
+
+
+def test_a_new_notes_index_revision_restages_only_the_notes_once(env, monkeypatch) -> None:
+    from scr.stores.library import lms_sync
+
+    _queue(env)
+    _drain(env)
+    notes_before = {key: row.active_version_id for key, row in _resources(env).items() if row.component == "notes"}
+    monkeypatch.setattr(lms_sync, "LESSON_NOTES_INDEX_REVISION", "notes-index-test-next")
+    env.lms.reads.clear()
+
+    report = env.service.run_full_sync()
+    _queue(env)
+    _drain(env)
+
+    assert (report.staged, report.unchanged, report.failed) == (len(notes_before), 3 - len(notes_before), 0)
+    assert not [read for read in env.lms.reads if read[0] == "file"]  # attachments are not fetched again
+    for key, old_version in notes_before.items():
+        resource = _resources(env)[key]
+        assert resource.active_version_id != old_version
+        assert _points(env, old_version) == []
+        assert _points(env, resource.active_version_id)
+    again = env.service.run_full_sync()
+    assert (again.staged, again.unchanged, again.failed) == (0, 3, 0)

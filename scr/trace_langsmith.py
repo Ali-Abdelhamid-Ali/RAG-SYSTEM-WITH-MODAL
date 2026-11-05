@@ -328,6 +328,15 @@ def build_langsmith_runs(trace: RedactedTrace, *, project_name: str) -> list[dic
         _fill(run, root_attributes, mode=trace.mode)
     root.metadata["redaction_mode"] = trace.mode
     root.metadata["w3c_trace_id"] = trace.trace_id
+    # 2026-11-05 (owner): LangSmith threads.  Every run of a trace -- the
+    # root and each child -- carries ``thread_id`` so LangSmith groups one
+    # conversation's turns (a Raven DM or thread, a mobile conversation) and
+    # counts its tokens and cost together.  The value is the conversation
+    # pseudonym the root already carries, never the channel id itself.
+    thread_id = root.metadata.get("conversation_pseudonym")
+    if isinstance(thread_id, str) and thread_id:
+        for run in runs.values():
+            run.metadata["thread_id"] = thread_id
     result: list[dict[str, Any]] = []
     for run in runs.values():
         payload: dict[str, Any] = {

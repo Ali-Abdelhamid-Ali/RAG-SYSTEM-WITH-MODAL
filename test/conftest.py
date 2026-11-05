@@ -24,6 +24,16 @@ from urllib.parse import urlparse
 
 import pytest
 
+# 2026-11-05: a test run must never send traces to the production LangSmith
+# project.  ``scr/main.py`` calls ``load_dotenv()`` at import, and a local
+# ``.env`` may switch ambient LangChain/LangGraph tracing on (59 ingestion
+# traces from a local run reached the production project).  Set before any
+# test module imports the app; ``load_dotenv`` never overrides a set variable.
+# Module level, not a fixture (no autouse fixture in this file, see above).
+environ["PYTHON_DOTENV_DISABLED"] = "1"
+environ["LANGSMITH_TRACING"] = "false"
+environ["LANGCHAIN_TRACING_V2"] = "false"
+
 
 SYNTHETIC_SCHEMA_PREFIX = "rag_nonrag_test_"
 SYNTHETIC_CONFIRMATION = "synthetic-only"

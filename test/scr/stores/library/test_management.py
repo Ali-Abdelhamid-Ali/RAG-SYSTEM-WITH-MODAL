@@ -387,7 +387,7 @@ def test_authorized_preview_exposes_real_semantic_chunker_provenance(session_fac
         actor=actors["student"], resource_id=resource_id, version_id=version_id,
     )
     assert preview.chunks[0].token_count == 4
-    assert preview.chunks[0].boundary_reason == "langchain_semantic"
+    assert preview.chunks[0].boundary_reason == "whole_document"  # F9: a text within max_tokens is one chunk
     assert preview.chunking is not None and preview.chunking["algorithm"] == "langchain-experimental-semantic-v1"
     assert preview.chunking_fingerprint == chunker.fingerprint
 

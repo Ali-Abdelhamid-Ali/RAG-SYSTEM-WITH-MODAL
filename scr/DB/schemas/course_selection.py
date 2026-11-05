@@ -32,6 +32,21 @@ A state with no book data is still written in the version-1 shape, byte for
 byte, so every document stored before T20 keeps reading and re-serialising
 identically.
 
+Since 2026-11-05 (owner: every feature on Raven and mobile) a student may
+also pick single LMS lessons (``/دروس``, ``/درس 3 5``) and their own uploaded
+files (``/ملفاتي``, ``/ملف 2``), as the mobile app does with ``lessons`` and
+``files``.  The document then takes its version-3 shape, which adds:
+
+* ``lesson_menu`` / ``file_menu`` -- the numbered lists last shown, as
+  ``[{"ref", "title", "course"}]`` (lesson alias or file id, title, and the
+  library ``course_ref`` it belongs to);
+* ``lessons`` / ``files`` -- the chosen entries in the same shape, so a
+  question resolves them without the (trimmable) menus;
+* ``numbers_for`` may also be ``"lessons"`` or ``"files"``.
+
+Lessons and files narrow a choice like books do; books and lessons/files
+exclude each other.  A state with none of them keeps its v1 or v2 shape.
+
 Only opaque keys and display titles are stored -- never a question, an answer,
 or anything the student typed.
 """
@@ -44,6 +59,8 @@ from dataclasses import dataclass, replace
 COURSE_SELECTION_FORMAT = "assistant-course-selection-v1"
 #: M13 T20: the same document with chosen books.
 COURSE_SELECTION_FORMAT_V2 = "assistant-course-selection-v2"
+#: 2026-11-05: the same document with chosen lessons and own files.
+COURSE_SELECTION_FORMAT_V3 = "assistant-course-selection-v3"
 #: The longest menu a student is shown; a longer catalogue is cut, not paged.
 MAX_MENU_COURSES = 40
 #: Matches ``NativeLibrarySelection``'s eight-course bound: a key expands to
@@ -64,7 +81,13 @@ MAX_SELECTED_BOOKS = 50
 #: this limit: it trims the menu snapshots, never a choice.  The choices alone
 #: (8 + 50 refs of at most 258 bytes each, about 15 KB) always fit.
 MAX_DOCUMENT_BYTES = 60_000
-NUMBERS_FOR = ("courses", "books")
+#: 2026-11-05: the longest lesson and file menus, and the most of each one
+#: choice may hold (the mobile bounds: fifty lessons, twenty files).
+MAX_MENU_LESSONS = 50
+MAX_SELECTED_LESSONS = 50
+MAX_MENU_FILES = 50
+MAX_SELECTED_FILES = 20
+NUMBERS_FOR = ("courses", "books", "lessons", "files")
 
 
 def _ref(value: object) -> str:
@@ -117,6 +140,33 @@ class BookMenuEntry:
 
 
 @dataclass(frozen=True, slots=True)
+class ScopedEntry:
+    """A lesson or own file, with the library ``course_ref`` it belongs to (2026-11-05)."""
+
+    ref: str
+    title: str
+    course: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "ref", _ref(self.ref))
+        object.__setattr__(self, "title", display_title(self.title))
+        object.__setattr__(self, "course", _ref(self.course))
+
+    def as_json(self) -> dict[str, str]:
+        return {"course": self.course, "ref": self.ref, "title": self.title}
+
+
+def _scoped(items: object, *, limit: int, name: str) -> tuple[ScopedEntry, ...]:
+    if not isinstance(items, tuple) or not all(isinstance(item, ScopedEntry) for item in items):
+        raise ValueError(f"{name} is invalid")
+    if len(items) > limit:
+        raise ValueError(f"{name} is too long")
+    if len({item.ref for item in items}) != len(items):
+        raise ValueError(f"{name} repeats an entry")
+    return items
+
+
+@dataclass(frozen=True, slots=True)
 class CourseSelectionState:
     """The menu snapshots and the chosen course keys and books of one conversation."""
 
@@ -125,6 +175,10 @@ class CourseSelectionState:
     book_menu: tuple[BookMenuEntry, ...] = ()
     books: tuple[str, ...] = ()
     numbers_for: str = "courses"
+    lesson_menu: tuple[ScopedEntry, ...] = ()
+    lessons: tuple[ScopedEntry, ...] = ()
+    file_menu: tuple[ScopedEntry, ...] = ()
+    files: tuple[ScopedEntry, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.menu, tuple) or not all(isinstance(item, CourseMenuEntry) for item in self.menu):
@@ -157,22 +211,39 @@ class CourseSelectionState:
         object.__setattr__(self, "books", books)
         if self.numbers_for not in NUMBERS_FOR:
             raise ValueError("course selection numbers target is invalid")
+        _scoped(self.lesson_menu, limit=MAX_MENU_LESSONS, name="lesson menu")
+        _scoped(self.lessons, limit=MAX_SELECTED_LESSONS, name="selected lessons")
+        _scoped(self.file_menu, limit=MAX_MENU_FILES, name="file menu")
+        _scoped(self.files, limit=MAX_SELECTED_FILES, name="selected files")
+        if self.books and (self.lessons or self.files):
+            raise ValueError("books and lessons or files cannot be chosen together")
 
     @property
     def empty(self) -> bool:
-        return not self.menu and not self.selected and not self.has_book_data
+        return not self.menu and not self.selected and not self.has_book_data and not self.has_lesson_or_file_data
+
+    @property
+    def has_lesson_or_file_data(self) -> bool:
+        """Anything only the version-3 shape can hold (2026-11-05)."""
+
+        return bool(
+            self.lesson_menu or self.lessons or self.file_menu or self.files
+            or self.numbers_for in {"lessons", "files"}
+        )
 
     @property
     def has_book_data(self) -> bool:
         """Anything only the version-2 shape can hold."""
 
-        return bool(self.book_menu or self.books or self.numbers_for != "courses")
+        return bool(self.book_menu or self.books or self.numbers_for == "books")
 
     @property
     def has_menu(self) -> bool:
         """Some numbered list was shown, so a bare number may be a choice."""
 
-        return bool(self.book_menu) if self.numbers_for == "books" else bool(self.menu)
+        return bool({
+            "books": self.book_menu, "lessons": self.lesson_menu, "files": self.file_menu,
+        }.get(self.numbers_for, self.menu))
 
     def title_for(self, ref: str) -> str | None:
         return next((item.title for item in self.menu if item.ref == ref), None)
@@ -204,7 +275,7 @@ class CourseSelectionState:
             "menu": [{"ref": item.ref, "title": item.title} for item in self.menu],
             "selected": list(self.selected),
         }
-        if self.has_book_data:
+        if self.has_book_data or self.has_lesson_or_file_data:
             payload.update({
                 "format": COURSE_SELECTION_FORMAT_V2,
                 "book_menu": [
@@ -212,6 +283,14 @@ class CourseSelectionState:
                 ],
                 "books": list(self.books),
                 "numbers_for": self.numbers_for,
+            })
+        if self.has_lesson_or_file_data:
+            payload.update({
+                "format": COURSE_SELECTION_FORMAT_V3,
+                "lesson_menu": [item.as_json() for item in self.lesson_menu],
+                "lessons": [item.as_json() for item in self.lessons],
+                "file_menu": [item.as_json() for item in self.file_menu],
+                "files": [item.as_json() for item in self.files],
             })
         return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
@@ -229,10 +308,18 @@ class CourseSelectionState:
             raise ValueError("course selection document is invalid") from None
         v1_keys = {"format", "menu", "selected"}
         v2_keys = v1_keys | {"book_menu", "books", "numbers_for"}
+        v3_keys = v2_keys | {"lesson_menu", "lessons", "file_menu", "files"}
+        scoped = ("lesson_menu", "lessons", "file_menu", "files")
         if (
             not isinstance(payload, dict)
             or (payload.get("format"), set(payload)) not in (
                 (COURSE_SELECTION_FORMAT, v1_keys), (COURSE_SELECTION_FORMAT_V2, v2_keys),
+                (COURSE_SELECTION_FORMAT_V3, v3_keys),
+            )
+            or not all(
+                isinstance(payload.get(name, []), list)
+                and all(isinstance(item, dict) and set(item) == {"course", "ref", "title"} for item in payload.get(name, []))
+                for name in scoped
             )
             or not isinstance(payload["menu"], list)
             or not isinstance(payload["selected"], list)
@@ -253,6 +340,10 @@ class CourseSelectionState:
             ),
             books=tuple(payload.get("books", [])),
             numbers_for=payload.get("numbers_for", "courses"),
+            **{
+                name: tuple(ScopedEntry(item["ref"], item["title"], item["course"]) for item in payload.get(name, []))
+                for name in scoped
+            },
         )
         if state.canonical_json != value:
             raise ValueError("course selection document is not canonical")
@@ -273,11 +364,10 @@ def fit_document(state: CourseSelectionState) -> CourseSelectionState:
 
     if state.fits:
         return state
-    if state.numbers_for == "books":
-        state = replace(state, menu=())
-    else:
-        state = replace(state, book_menu=())
-    field = "book_menu" if state.numbers_for == "books" else "menu"
+    menus = {"courses": "menu", "books": "book_menu", "lessons": "lesson_menu", "files": "file_menu"}
+    field = menus[state.numbers_for]
+    # Every stale snapshot goes first, whole; then the current list's tail.
+    state = replace(state, **{name: () for name in menus.values() if name != field})
     while not state.fits and getattr(state, field):
         state = replace(state, **{field: getattr(state, field)[:-1]})
     if not state.fits:

@@ -102,7 +102,9 @@ _REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
     # one question.  Nothing here counts or summarises turns.
     "rag_mobile_assistant_turns": {
         "key": ("job_id", "request_id"),
-        "locator": ("owner_user_id", "site", "channel_id", "course", "lesson"),
+        # M1 (2026-11-05): ``conversation_id`` is the app's id of the conversation
+        # the turn went to, a locator like the channel it hashes into.
+        "locator": ("owner_user_id", "site", "channel_id", "course", "lesson", "conversation_id"),
         "configuration": ("mode",),
         "digest": ("question_digest",),
         "time": ("created_at",),

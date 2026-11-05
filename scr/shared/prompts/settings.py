@@ -18,6 +18,11 @@ __all__ = [
     "PROMPT_SYSTEM_ENV",
     "PromptSystem",
     "PromptSystemSettings",
+    "TURN_ANALYSIS_ENABLED_ENV",
+    "TURN_ANALYSIS_MAX_TOKENS_ENV",
+    "TURN_ANALYSIS_RECENT_TURNS_ENV",
+    "TURN_ANALYSIS_TIMEOUT_ENV",
+    "TurnAnalysisSettings",
 ]
 
 #: Which prompt system builds a library answer: ``v9`` or ``v10``.
@@ -97,3 +102,59 @@ class PromptSystemSettings:
             system=system, plan_max_tokens=tokens, plan_timeout_seconds=timeout,  # type: ignore[arg-type]
             image_history=raw_history == "true" if raw_history else defaults.image_history,
         )
+
+
+#: The turn-analysis call before retrieval (2026-11-05, plan C1).
+TURN_ANALYSIS_ENABLED_ENV = "RAVEN_TURN_ANALYSIS_ENABLED"
+TURN_ANALYSIS_MAX_TOKENS_ENV = "RAVEN_TURN_ANALYSIS_MAX_TOKENS"
+TURN_ANALYSIS_TIMEOUT_ENV = "RAVEN_TURN_ANALYSIS_TIMEOUT_SECONDS"
+#: How many earlier messages (oldest first) the analysis reads with the new one.
+TURN_ANALYSIS_RECENT_TURNS_ENV = "RAVEN_TURN_ANALYSIS_RECENT_TURNS"
+
+
+@dataclass(frozen=True, slots=True)
+class TurnAnalysisSettings:
+    """Whether every turn is classified before retrieval, and the call's bounds.
+
+    Off, every message is a ``study_question`` (the behaviour before the call).
+    """
+
+    enabled: bool = True
+    max_tokens: int = 64
+    timeout_seconds: float = 20.0
+    recent_turns: int = 2
+
+    def __post_init__(self) -> None:
+        if isinstance(self.recent_turns, bool) or not isinstance(self.recent_turns, int) or not 0 <= self.recent_turns <= 10:
+            raise ValueError(f"{TURN_ANALYSIS_RECENT_TURNS_ENV} must be an integer from 0 to 10")
+        if not isinstance(self.enabled, bool):
+            raise ValueError(f"{TURN_ANALYSIS_ENABLED_ENV} must be true or false")
+        if isinstance(self.max_tokens, bool) or not isinstance(self.max_tokens, int) or not 16 <= self.max_tokens <= 256:
+            raise ValueError(f"{TURN_ANALYSIS_MAX_TOKENS_ENV} must be an integer from 16 to 256")
+        if (
+            isinstance(self.timeout_seconds, bool)
+            or not isinstance(self.timeout_seconds, (int, float))
+            or not math.isfinite(float(self.timeout_seconds))
+            or not 1.0 <= float(self.timeout_seconds) <= 120.0
+        ):
+            raise ValueError(f"{TURN_ANALYSIS_TIMEOUT_ENV} must be from 1 to 120 seconds")
+
+    @classmethod
+    def from_environment(cls, environ: Mapping[str, str] | None = None) -> "TurnAnalysisSettings":
+        env = os.environ if environ is None else environ
+        defaults = cls()
+        raw_enabled = (env.get(TURN_ANALYSIS_ENABLED_ENV) or "").strip().lower()
+        if raw_enabled not in {"", "true", "false"}:
+            raise ValueError(f"{TURN_ANALYSIS_ENABLED_ENV} must be true or false")
+        raw_tokens = (env.get(TURN_ANALYSIS_MAX_TOKENS_ENV) or "").strip()
+        raw_timeout = (env.get(TURN_ANALYSIS_TIMEOUT_ENV) or "").strip()
+        raw_turns = (env.get(TURN_ANALYSIS_RECENT_TURNS_ENV) or "").strip()
+        try:
+            tokens = int(raw_tokens) if raw_tokens else defaults.max_tokens
+            timeout = float(raw_timeout) if raw_timeout else defaults.timeout_seconds
+            turns = int(raw_turns) if raw_turns else defaults.recent_turns
+        except ValueError as error:
+            raise ValueError(
+                f"{TURN_ANALYSIS_MAX_TOKENS_ENV}/{TURN_ANALYSIS_TIMEOUT_ENV}/{TURN_ANALYSIS_RECENT_TURNS_ENV} must be numbers"
+            ) from error
+        return cls(enabled=raw_enabled != "false", max_tokens=tokens, timeout_seconds=timeout, recent_turns=turns)

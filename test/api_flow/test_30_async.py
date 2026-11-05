@@ -118,7 +118,10 @@ async def test_a_streamed_answer_arrives_in_order_and_the_relay_closes_cleanly(d
     assert len(streamed) == 1, "the answer was not generated over the SSE path"
     # An uncited answer is outside_sources: the delivered text carries the
     # no-sources footer once (restored RAG behaviour, 3c2b076).
-    assert reply == apply_outside_sources_declaration(api.world.gateway._answer_text(streamed[0]), language="en")
+    # No selection: plain chat closes with the general-knowledge line (2026-11-05).
+    assert reply == apply_outside_sources_declaration(
+        api.world.gateway._answer_text(streamed[0]), language="en", kind="general",
+    )
 
     session = WebSocketSession(api.asgi_app, _stream_headers())
     async with anyio.create_task_group() as group:
@@ -166,7 +169,7 @@ async def test_a_streamed_answer_arrives_in_order_and_the_relay_closes_cleanly(d
     fragments = "".join(frame.get("text") or "" for frame in frames if frame["type"] == "delta")
     # The no-sources footer is appended once after generation, so the deltas
     # carry the model text and the delivered reply adds only that footer.
-    assert apply_outside_sources_declaration(fragments, language="en") == reply, "the delta fragments do not concatenate to the delivered answer"
+    assert apply_outside_sources_declaration(fragments, language="en", kind="general") == reply, "the delta fragments do not concatenate to the delivered answer"
     assert previews[-1] == reply, "the streamed preview does not converge on the delivered answer"
     # The client-visible preview only ever grows by appending.
     assert all(later.startswith(earlier) for earlier, later in zip(previews, previews[1:], strict=False))

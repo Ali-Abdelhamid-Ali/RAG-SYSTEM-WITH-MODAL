@@ -76,6 +76,9 @@ class SelectableLesson:
     title: str
     lesson_number: int | None
     has_material: bool
+    #: The library alias of the lesson (``lms:lesson:...``), what a native
+    #: selection names (2026-11-05, Raven ``/درس``).  Not part of equality.
+    ref: str = field(default="", compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1002,6 +1005,7 @@ def _course_lessons(session: Session, *, actor: LibraryActor, course_key: str) -
                 SelectableLesson(
                     lesson=lesson.source_id, title=lesson.display_title or lesson.title,
                     lesson_number=lesson.sort_order, has_material=lesson.local_alias in with_material,
+                    ref=lesson.local_alias,
                 )
                 for lesson in sorted(by_chapter.get(chapter.id, ()), key=_position)
             ),

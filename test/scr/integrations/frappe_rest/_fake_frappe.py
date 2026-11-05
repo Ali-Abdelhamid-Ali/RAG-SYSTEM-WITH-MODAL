@@ -123,6 +123,12 @@ class FakeFrappe:
         if path == "/api/method/raven.api.raven_channel.get_all_channels":
             self._require(auth, ASSISTANT_KEY)
             return httpx.Response(200, json={"message": {"channels": [], "dm_channels": self._assistant_dms()}})
+        if path == "/api/method/raven.api.threads.get_all_threads" and request.method == "GET":
+            self._require(auth, ASSISTANT_KEY)
+            return self._all_threads(request.url.params)
+        if path == "/api/method/raven.api.threads.get_thread_details" and request.method == "GET":
+            self._require(auth, ASSISTANT_KEY)
+            return self._thread_details(request.url.params.get("thread_id", ""))
         if path == "/api/method/raven.api.chat_stream.get_messages":
             self._require(auth, ASSISTANT_KEY)
             return self._channel_messages(json.loads(request.content or b"{}"))
@@ -179,6 +185,40 @@ class FakeFrappe:
         ]
         channels.sort(key=lambda channel: str(channel.get("last_message_timestamp") or ""), reverse=True)
         return channels
+
+    def _all_threads(self, params: Any) -> httpx.Response:
+        """``threads.get_all_threads``: threads the assistant is a member of, latest activity first.
+
+        Like Raven: filtered by ``is_ai_thread``, paged by ``start_after``/``limit``;
+        each row carries its root message's ``channel_id`` (the parent channel).
+        """
+
+        is_ai = int(params.get("is_ai_thread", "0"))
+        messages = self.documents.get("Raven Message", {})
+        rows = [
+            {
+                "name": channel["name"], "is_dm_thread": channel.get("is_dm_thread", 0),
+                "is_ai_thread": channel.get("is_ai_thread", 0),
+                "last_message_timestamp": channel.get("last_message_timestamp"),
+                "thread_message_id": channel["name"],
+                "channel_id": (messages.get(channel["name"]) or {}).get("channel_id"),
+            }
+            for channel in self.documents.get("Raven Channel", {}).values()
+            if channel.get("is_thread") and int(channel.get("is_ai_thread", 0)) == is_ai
+            and self._is_member(channel["name"])
+        ]
+        rows.sort(key=lambda row: str(row.get("last_message_timestamp") or ""), reverse=True)
+        start, limit = int(params.get("start_after", "0")), int(params.get("limit", "10"))
+        return httpx.Response(200, json={"message": rows[start:start + limit]})
+
+    def _thread_details(self, thread_id: str) -> httpx.Response:
+        if thread_id not in self.documents.get("Raven Message", {}):
+            return httpx.Response(403, json={"exc_type": "PermissionError"})
+        members = {
+            row["user_id"]: {"name": row["name"], "user_id": row["user_id"]}
+            for row in self.documents.get("Raven Channel Member", {}).values() if row.get("channel_id") == thread_id
+        }
+        return httpx.Response(200, json={"message": {"members": members, "message_count": 0}})
 
     def _channel_messages(self, body: dict[str, Any]) -> httpx.Response:
         """``chat_stream.get_messages``: newest first; with ``base_message`` half on each side of it."""
@@ -350,3 +390,25 @@ def message(fake: FakeFrappe, name: str, owner: str, creation: str, content: str
             **extra,
         },
     )
+
+
+def raven_thread(
+    fake: FakeFrappe, root: str, *, members: tuple[str, ...] = (STUDENT, ASSISTANT), is_ai_thread: int = 0,
+    is_dm_thread: int = 1,
+) -> str:
+    """A thread the student opened on message ``root`` of the DM (Raven 3 ``create_thread``).
+
+    The thread channel is named after the root message, is a private
+    ``is_thread`` channel with ``is_dm_thread`` set, and holds the student and
+    the DM peer as members; the root message gets ``is_thread=1``.
+    """
+
+    fake.put("Raven Channel", {
+        "name": root, "channel_name": root, "type": "Private", "is_thread": 1, "is_dm_thread": is_dm_thread,
+        "is_ai_thread": is_ai_thread, "is_direct_message": 0, "is_self_message": 0,
+        "creation": "2026-10-29 09:05:00.000000", "last_message_timestamp": None,
+    })
+    for index, member in enumerate(members):
+        fake.put("Raven Channel Member", {"name": f"{root}-member-{index}", "channel_id": root, "user_id": member})
+    fake.documents["Raven Message"][root]["is_thread"] = 1
+    return root

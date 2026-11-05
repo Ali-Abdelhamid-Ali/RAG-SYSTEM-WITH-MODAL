@@ -60,7 +60,7 @@ _UPLOAD_FORM_FIELDS = 4
 _UPLOAD_FORM_OVERHEAD_BYTES = 64 * 1024
 _READ_CHUNK_BYTES = 1024 * 1024
 #: The text fields of a multipart ``ask`` (the same names as the JSON body).
-_ASK_FIELDS = ("course", "question", "lesson", "mode", "request_id", "material")
+_ASK_FIELDS = ("course", "question", "lesson", "mode", "request_id", "material", "conversation_id")
 #: Repeatable form fields (one value per lesson or own file), 2026-11-04.
 _ASK_LIST_FIELDS = ("lessons", "files")
 ASSISTANT_MOBILE_TAG = "assistant-mobile"
@@ -229,28 +229,46 @@ async def _ask_with_image(request: Request, service: AssistantMobileService, own
     summary="Read one of my turns by request_id",
     responses={200: _ENVELOPE, **{status: _ERRORS[status] for status in (401, 404, 429, 503)}},
 )
-async def assistant_turn(request_id: str, request: Request) -> JSONResponse:
+async def assistant_turn(request_id: str, request: Request, conversation_id: str | None = None) -> JSONResponse:
     gate = await _authenticated(request)
     if isinstance(gate, JSONResponse):
         return gate
     service, owner = gate
-    return await _run(service.turn(owner, request_id))
+    return await _run(service.turn(owner, request_id, conversation_id=conversation_id))
 
 
 @router.get(
     "/v1/assistant/turns",
     operation_id="assistant_mobile_list_turns",
-    summary="List my turns, newest first, optionally of one course (cursor: before / next_before)",
+    summary="List my turns, newest first, optionally of one course or one conversation (cursor: before / next_before)",
     responses={200: _ENVELOPE, **{status: _ERRORS[status] for status in (401, 417, 429, 503)}},
 )
 async def assistant_turns(
-    request: Request, limit: str | None = None, before: str | None = None, course: str | None = None
+    request: Request, limit: str | None = None, before: str | None = None, course: str | None = None,
+    conversation_id: str | None = None,
 ) -> JSONResponse:
     gate = await _authenticated(request)
     if isinstance(gate, JSONResponse):
         return gate
     service, owner = gate
-    return await _run(service.turns(owner, limit=limit, before=before, course=course))
+    return await _run(service.turns(owner, limit=limit, before=before, course=course,
+                                    conversation_id=conversation_id))
+
+
+@router.get(
+    "/v1/assistant/conversations",
+    operation_id="assistant_mobile_list_conversations",
+    summary="List my conversations in one course, newest activity first (cursor: before / next_before)",
+    responses={200: _ENVELOPE, **{status: _ERRORS[status] for status in (401, 417, 429, 503)}},
+)
+async def assistant_conversations(
+    request: Request, course: str | None = None, limit: str | None = None, before: str | None = None,
+) -> JSONResponse:
+    gate = await _authenticated(request)
+    if isinstance(gate, JSONResponse):
+        return gate
+    service, owner = gate
+    return await _run(service.conversations(owner, course=course, limit=limit, before=before))
 
 
 @router.get(

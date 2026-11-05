@@ -10,7 +10,8 @@ with :func:`render`, which fails on a missing or an extra value.
 * ``image``: the image instructions and their v3 educational JSON contract;
 * ``style``: the v9 presentation rules and plain-chat version;
 * ``memory`` and ``summary``: conversation memory and its summary call;
-* ``settings``: ``RAVEN_PROMPT_SYSTEM`` and the plan-call bounds.
+* ``settings``: ``RAVEN_PROMPT_SYSTEM``, the plan-call and turn-analysis bounds;
+* ``turn``: the turn analysis (``TurnAnalysis``) and ``social``: the social and clarify replies.
 """
 from scr.shared.prompts import (
     answer,
@@ -19,8 +20,10 @@ from scr.shared.prompts import (
     outside,
     plan,
     settings,
+    social,
     style,
     summary,
+    turn,
 )
 from scr.shared.prompts._render import PromptRenderError, chat_prompt, join_sections, render, template_fields
 
@@ -35,7 +38,9 @@ __all__ = [
     "plan",
     "render",
     "settings",
+    "social",
     "style",
     "summary",
+    "turn",
     "template_fields",
 ]

@@ -83,6 +83,8 @@ CLASSIFICATION_BY_PREFIX = {
     # client address of the failed-check budget (platform vocabulary).
     "scr/shared/student_principal.py": "assistant_mobile_api",
     "scr/shared/client_ip.py": "assistant_mobile_api",
+    # R5 (2026-11-05): the one question limit both channels (mobile and Raven) read.
+    "scr/shared/question_rate_limit.py": "assistant_mobile_api",
     "scr/shared/student_file.py": "library_api",
     "scr/shared/image_type.py": "answer_presentation_policy",
     "scr/shared/image_input.py": "answer_presentation_policy",
@@ -124,6 +126,7 @@ CLASSIFICATION_BY_PREFIX = {
     # isolation of an Arabic answer at the presentation edges (platform).
     "scr/shared/answer_check.py": "answer_presentation_policy",
     "scr/shared/bidi.py": "answer_presentation_policy",
+    "scr/shared/answer_quality.py": "answer_presentation_policy",
     "scr/shared/env_flags.py": "environment_settings",
     "scr/shared/lms_access.py": "lms_access_contract",
     "scr/shared/local_gpu_gate.py": "local_gpu_readiness_gate",
@@ -1643,14 +1646,13 @@ AUTHORED_BEHAVIOR_TESTS.update({
     ),
     "scr/stores/library/retrieval_context.py:source_grounded_prompt_contract_evidence": (
         "test/scr/stores/library/test_retrieval_context.py::test_prompt_contract_digest_covers_the_declarations_and_the_general_instructions",
-        "test/scr/stores/library/test_retrieval_context.py::test_clarification_grammar_changes_policy_fingerprint",
     ),
     "scr/stores/library/retrieval_context.py:NativeLibraryContextAssembler.prepare": (
         "test/scr/stores/library/test_retrieval_context.py::test_prepare_builds_a_general_prompt_only_for_no_context",
         "test/scr/stores/library/test_retrieval_context.py::test_reranker_receives_the_bare_question_while_search_keeps_the_labelled_query",
         "test/scr/stores/library/test_retrieval_context.py::test_reranker_receives_the_unlabelled_anchor_for_an_explicit_follow_up",
         "test/scr/stores/library/test_retrieval_context_v10.py::test_the_assembler_takes_its_prompt_system_from_the_composition_root",
-        "test/scr/stores/library/test_retrieval_context.py::test_a_clarification_reaches_neither_search_nor_the_reranker",
+        "test/scr/stores/library/test_retrieval_context.py::test_without_a_follow_up_the_search_names_only_the_question",
     ),
     # M9.7 (MVP-2.3): the reranker reads the student's bare question.
     "scr/stores/library/retrieval_context.py:build_native_rerank_query": (
@@ -1861,6 +1863,104 @@ AUTHORED_BEHAVIOR_TESTS.update({
     ),
     "tools/dev_console/__main__.py:require_private_socket_path": (
         _DEV_CONSOLE_MAIN + "test_a_socket_directory_others_can_enter_is_refused",
+    ),
+})
+
+# Channel parity (2026-11-05): R5 one question limit on both channels, M1 the
+# mobile conversation list, B3 the waking-model notice, W5-c inbox metrics.
+_RATE = "test/scr/shared/test_question_rate_limit.py::"
+_JOBS_RATE = "test/scr/DB/crud/test_jobs_question_rate_and_model_wait.py::"
+_INBOX = "test/scr/integrations/frappe_rest/test_inbox.py::"
+_INBOX_RUNTIME = "test/scr/integrations/frappe_rest/test_inbox_runtime.py::"
+_MOBILE_SERVICE = "test/scr/integrations/assistant_mobile/test_service.py::"
+_MOBILE_STORE = "test/scr/integrations/assistant_mobile/test_store.py::"
+_PARITY_FLOW = "test/api_flow/test_83_channel_parity.py::"
+AUTHORED_BEHAVIOR_TESTS.update({
+    "scr/shared/question_rate_limit.py:QuestionRateLimitSettings": (
+        _RATE + "test_the_defaults_are_ten_questions_per_five_minutes",
+        _RATE + "test_the_dataclass_checks_its_own_ranges",
+    ),
+    "scr/shared/question_rate_limit.py:QuestionRateLimitSettings.__post_init__": (
+        _RATE + "test_the_dataclass_checks_its_own_ranges",
+    ),
+    "scr/shared/question_rate_limit.py:QuestionRateLimitSettings.from_environment": (
+        _RATE + "test_the_new_names_win_over_the_old_mobile_ones",
+        _RATE + "test_an_existing_mobile_environment_keeps_its_numbers_for_both_channels",
+        _RATE + "test_a_bad_value_refuses_startup_naming_the_variable",
+    ),
+    "scr/shared/question_rate_limit.py:QuestionRateLimitSettings.notice": (
+        _RATE + "test_the_defaults_are_ten_questions_per_five_minutes",
+        _RATE + "test_the_new_names_win_over_the_old_mobile_ones",
+    ),
+    "scr/shared/question_rate_limit.py:_whole": (_RATE + "test_a_bad_value_refuses_startup_naming_the_variable",),
+    "scr/shared/question_rate_limit.py:_window_words": (
+        _RATE + "test_an_existing_mobile_environment_keeps_its_numbers_for_both_channels",
+    ),
+    "scr/DB/crud/jobs.py:RagChatJobRepository.count_student_questions_since": (
+        _JOBS_RATE + "test_the_question_count_is_both_channels_and_never_a_command",
+        _PARITY_FLOW + "test_one_question_limit_counts_raven_and_mobile_together",
+    ),
+    "scr/DB/crud/jobs.py:RagChatJobRepository.answer_job_exists": (
+        _JOBS_RATE + "test_the_question_count_is_both_channels_and_never_a_command",
+    ),
+    "scr/DB/crud/jobs.py:RagChatJobRepository.list_native_answers_waiting_for_model": (
+        _JOBS_RATE + "test_only_raven_answers_waiting_for_a_cold_model_are_listed",
+    ),
+    "scr/DB/crud/jobs.py:RagChatJobRepository.is_waiting_for_model": (
+        _JOBS_RATE + "test_only_raven_answers_waiting_for_a_cold_model_are_listed",
+    ),
+    "scr/DB/crud/jobs.py:_open_native_answer": (
+        _JOBS_RATE + "test_only_raven_answers_waiting_for_a_cold_model_are_listed",
+    ),
+    "scr/integrations/frappe_rest/inbox.py:ColdStartReport": (
+        _INBOX + "test_a_waiting_answers_placeholder_becomes_the_cold_start_notice_once",
+    ),
+    "scr/integrations/frappe_rest/inbox.py:RavenInboxReconciler.announce_model_waits": (
+        _INBOX + "test_a_waiting_answers_placeholder_becomes_the_cold_start_notice_once",
+        _INBOX + "test_the_notice_never_replaces_a_final_answer_or_an_answer_that_stopped_waiting",
+        _INBOX + "test_the_cold_start_check_stops_while_frappe_is_down",
+        _PARITY_FLOW + "test_while_the_gpu_wakes_both_channels_say_so_then_get_the_answer",
+    ),
+    "scr/integrations/frappe_rest/inbox.py:_log_poll": (
+        _INBOX + "test_the_poll_reconcile_and_cold_start_summaries_are_metric_events",
+    ),
+    "scr/integrations/frappe_rest/inbox.py:_log_reconcile": (
+        _INBOX + "test_the_poll_reconcile_and_cold_start_summaries_are_metric_events",
+    ),
+    "scr/integrations/frappe_rest/inbox.py:_log_cold_start": (
+        _INBOX + "test_the_poll_reconcile_and_cold_start_summaries_are_metric_events",
+    ),
+    "scr/integrations/frappe_rest/inbox_runtime.py:NativeJobInboxAcceptor._over_limit": (
+        _INBOX_RUNTIME + "test_a_question_at_the_limit_is_skipped_with_the_limit_notice_and_never_accepted",
+        _INBOX_RUNTIME + "test_a_re_read_question_whose_job_exists_is_never_refused",
+    ),
+    "scr/integrations/frappe_rest/inbox_runtime.py:NativeAnswerJobsAdapter.list_waiting_for_model": (
+        _INBOX_RUNTIME + "test_the_jobs_adapter_lists_answers_waiting_for_a_cold_model",
+    ),
+    "scr/integrations/frappe_rest/inbox_runtime.py:NativeAnswerJobsAdapter.is_waiting_for_model": (
+        _INBOX_RUNTIME + "test_the_jobs_adapter_lists_answers_waiting_for_a_cold_model",
+    ),
+    "scr/integrations/assistant_mobile/service.py:AssistantMobileService.conversations": (
+        _MOBILE_SERVICE + "test_conversations_list_the_default_and_each_new_one_newest_activity_first",
+        _MOBILE_SERVICE + "test_conversations_page_with_before_and_next_before",
+        _MOBILE_SERVICE + "test_a_bad_conversation_query_is_417",
+        _PARITY_FLOW + "test_the_conversation_list_shows_each_conversation_of_the_course",
+    ),
+    "scr/integrations/assistant_mobile/service.py:AssistantMobileService._limit": (
+        _MOBILE_SERVICE + "test_a_bad_conversation_query_is_417",
+    ),
+    "scr/integrations/assistant_mobile/service.py:_conversation_cursor": (
+        _MOBILE_SERVICE + "test_conversations_page_with_before_and_next_before",
+    ),
+    "scr/integrations/assistant_mobile/store.py:ConversationRow": (
+        _MOBILE_STORE + "test_conversations_are_grouped_by_channel_newest_activity_first",
+    ),
+    "scr/integrations/assistant_mobile/store.py:MobileTurnStore.conversations": (
+        _MOBILE_STORE + "test_conversations_are_grouped_by_channel_newest_activity_first",
+    ),
+    "scr/integrations/assistant_mobile/routes.py:assistant_conversations": (
+        "test/scr/integrations/assistant_mobile/test_routes.py::"
+        "test_the_conversation_list_reaches_the_service_on_the_students_bearer",
     ),
 })
 
@@ -2904,6 +3004,8 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/integrations/answer_queue_wait.py": "answering",
     # v10 call 1, the question plan (2026-11-02): the answer path.
     "scr/integrations/raven_question_plan.py": "answering",
+    # Plan C1 (2026-11-05): the turn analysis before retrieval.
+    "scr/integrations/raven_turn_analysis.py": "answering",
     # M13 T15: course commands the dispatcher answers before retrieval; it
     # reads the conversation's stored choice type (``conversation``) only.
     "scr/integrations/assistant_commands.py": "answering",

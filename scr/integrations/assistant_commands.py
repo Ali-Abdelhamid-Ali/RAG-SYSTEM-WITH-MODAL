@@ -12,7 +12,15 @@ sends no library selection, so a student chooses material in the DM itself:
 ``/كتب`` · ``/books``       numbered list of the books of the chosen courses
                            (of every offered course when none is chosen)
 ``/كتب 1 3 4``             answer from exactly those books (at most 50)
+``/دروس`` · ``/lessons``     numbered lessons (with material) of the chosen courses
+``/درس 3 5`` · ``/lesson``   answer from exactly those lessons (at most 50)
+``/ملفاتي`` · ``/myfiles``   numbered list of the student's own files, with status
+``/ملف 2`` · ``/file 2``     answer from exactly those own files (ready only)
+``/امسح 2`` · ``/deletefile`` delete own file 2 of that list
 ========================  =================================================
+Lessons and own files (2026-11-05, owner: every feature on Raven and on
+mobile) are the Raven form of the mobile ``lessons`` and ``files``; they come
+from the same library reads (``list_course_lessons``, the private-file page).
 
 Books (M13 T20) narrow a choice: once books are chosen a question answers
 from those books only, not from the courses' chapters.  Choosing courses
@@ -46,6 +54,11 @@ from scr.DB.schemas.course_selection import (
     BookMenuEntry,
     CourseMenuEntry,
     CourseSelectionState,
+    MAX_MENU_FILES,
+    MAX_MENU_LESSONS,
+    MAX_SELECTED_FILES,
+    MAX_SELECTED_LESSONS,
+    ScopedEntry,
     display_title,
     fit_document,
 )
@@ -58,7 +71,12 @@ MAX_SELECTED_CHAPTERS = 50
 #: A course number is at most two digits; a list is at most eight numbers.
 _MAX_NUMBER = 99
 
-CommandKind = Literal["list", "select", "show", "clear", "books", "book_select"]
+CommandKind = Literal[
+    "list", "select", "show", "clear", "books", "book_select",
+    "lessons", "lesson_select", "files", "file_select", "file_delete",
+]
+#: The 2026-11-05 commands that read lessons or own files.
+MATERIAL_COMMAND_KINDS = frozenset({"lessons", "lesson_select", "files", "file_select", "file_delete"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +113,28 @@ class AssistantTurn:
     text: str
     state: CourseSelectionState | None = None
     clear_library_binding: bool = False
+    #: ``/امسح`` (2026-11-05): the own file the dispatcher deletes before it
+    #: stores this reply; ``None`` for every other command.
+    delete_file: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LessonLine:
+    """One lesson with material of a chosen course, as ``/دروس`` lists it."""
+
+    ref: str       # the library lesson alias (``lms:lesson:...``)
+    title: str     # "<chapter> — <lesson>"
+    course: str    # the library course_ref it belongs to
+
+
+@dataclass(frozen=True, slots=True)
+class OwnFileLine:
+    """One of the student's own files in a chosen course, as ``/ملفاتي`` lists it."""
+
+    ref: str       # the private resource id
+    title: str     # the file name
+    course: str    # the library course_ref it belongs to
+    state: str     # ``core._private_resource_state``
 
 
 # ---------------------------------------------------------------------------
@@ -116,6 +156,11 @@ _WORDS: dict[str, CommandKind] = {
     "مادتي": "show", "موادي": "show", "mycourses": "show",
     "الغاء": "clear", "clear": "clear",
     "كتب": "books", "الكتب": "books", "books": "books",
+    "دروس": "lessons", "الدروس": "lessons", "lessons": "lessons",
+    "درس": "lesson_select", "الدرس": "lesson_select", "lesson": "lesson_select",
+    "ملفاتي": "files", "myfiles": "files", "files": "files",
+    "ملف": "file_select", "file": "file_select",
+    "امسح": "file_delete", "امسح_ملف": "file_delete", "مسح": "file_delete", "deletefile": "file_delete",
 }
 
 
@@ -168,6 +213,11 @@ def parse_assistant_command(text: str) -> AssistantCommand | None:
         if not rest:
             return AssistantCommand("books")
         return AssistantCommand("book_select", _numbers(rest, limit=MAX_SELECTED_BOOKS) or ())
+    if kind in {"lessons", "files"}:
+        return AssistantCommand(kind) if not rest else None
+    if kind in {"lesson_select", "file_select", "file_delete"}:
+        limit = MAX_SELECTED_FILES if kind == "file_select" else 1 if kind == "file_delete" else MAX_SELECTED_LESSONS
+        return AssistantCommand(kind, (_numbers(rest, limit=limit) or ()) if rest else ())
     if kind != "select":
         return AssistantCommand(kind) if not rest else None
     return AssistantCommand("select", (_numbers(rest) or ()) if rest else ())
@@ -211,9 +261,63 @@ _BOOKS_TOO_MANY = "الكتب دي من مواد كتير على سؤال واح
 _BOOKS_CHOSEN = "تمام، هجاوبك من الكتب دي بس:"
 _SHOW_BOOKS = "الكتب المختارة دلوقتي:"
 _BOOK_DROPPED = "الكتاب «{title}» مبقاش متاح، فشلته من اختيارك."
+# 2026-11-05: lessons and own files.
+_NEED_COURSE_FOR_LESSONS = "اختار مادة الأول بـ /مواد، وبعدين ابعت /دروس عشان تشوف دروسها."
+_NEED_COURSE_FOR_FILES = "اختار مادة الأول بـ /مواد، وبعدين ابعت /ملفاتي عشان تشوف ملفاتك فيها."
+_NO_LESSONS = "مفيش دروس فيها محتوى في المادة المختارة لسه."
+_LESSONS_HEADER = "دروس المادة:"
+_LESSONS_FOOTER = "ابعت /درس ورقم الدرس (مثلًا /درس 3) أو أكتر من رقم (مثلًا /درس 1 4) عشان أجاوبك من الدروس دي بس."
+_NEED_LESSON_MENU = "ابعت /دروس الأول عشان تشوف الدروس وأرقامها."
+_LESSON_USAGE = "اكتب /درس وأرقام الدروس من القايمة، مثلًا: /درس 3 أو /درس 1 4"
+_LESSON_OUT_OF_RANGE = "مفيش درس برقم {numbers} في القايمة. ابعت /دروس عشان تشوف الأرقام."
+_LESSONS_CHOSEN = "تمام، هجاوبك من الدروس دي بس:"
+_NO_FILES = (
+    "مفيش ملفات ليك في المادة المختارة. ابعتلي هنا أي ملف PDF أو Word أو PowerPoint أو نص "
+    "وأنا أضيفه لمكتبتك الخاصة."
+)
+_FILES_HEADER = "ملفاتك في المادة:"
+_FILES_FOOTER = "ابعت /ملف ورقم الملف عشان أجاوبك منه بس، أو /امسح ورقم الملف عشان تمسحه."
+_NEED_FILE_MENU = "ابعت /ملفاتي الأول عشان تشوف ملفاتك وأرقامها."
+_FILE_USAGE = "اكتب /ملف وأرقام الملفات من القايمة، مثلًا: /ملف 2 أو /ملف 1 3"
+_FILE_OUT_OF_RANGE = "مفيش ملف برقم {numbers} في القايمة. ابعت /ملفاتي عشان تشوف الأرقام."
+_FILE_NOT_READY = "الملف «{title}» مش جاهز ({status})، فمش هقدر أجاوب منه دلوقتي."
+_FILE_GONE = "الملف «{title}» مبقاش موجود. ابعت /ملفاتي عشان تشوف القايمة الجديدة."
+_FILES_CHOSEN = "تمام، هجاوبك من الملفات دي بس:"
+_DELETE_USAGE = "اكتب /امسح ورقم ملف واحد من /ملفاتي، مثلًا: /امسح 2"
+_FILE_DELETED = "اتمسح الملف «{title}» من مكتبتك."
+_SHOW_LESSONS = "الدروس المختارة دلوقتي:"
+_SHOW_FILES = "ملفاتك المختارة دلوقتي:"
+#: A question whose chosen lessons or files no longer resolve (withdrawn
+#: lesson, deleted or failed file): never answered from more than was chosen.
+MATERIAL_UNRESOLVED = (
+    "الدروس أو الملفات اللي اخترتها مبقتش متاحة كلها. ابعت /دروس أو /ملفاتي واختار من جديد، "
+    "أو /مادة عشان أجاوبك من المادة كلها."
+)
+#: The student-facing status of an own file (``core._private_resource_state``).
+_FILE_STATUS = {
+    "active": "✅ جاهز", "pending": "⏳ بيتجهز", "processing": "⏳ بيتجهز",
+    "failed": "❌ اترفض", "deletion_pending": "🗑️ بيتمسح", "deleted": "🗑️ بيتمسح",
+}
+
 #: An image sent before any course was chosen: images are read only inside a
 #: chosen course, so the student is told instead of the image being dropped.
 IMAGE_NEEDS_COURSE = "عشان أقرا الصورة لازم تختار مادة الأول: ابعت /مواد واختار رقم المادة، وبعدين ابعت الصورة تاني."
+#: A question that points at an image when none came with it (2026-11-05):
+#: answered here, never by the model, which invented a finding.
+IMAGE_NOT_ATTACHED = {
+    "ar": "مفيش صورة وصلتني مع السؤال ده. ابعت الصورة مع السؤال في نفس الرسالة وأنا أقراها.",
+    "en": "No image reached me with this question. Send the image together with the question in the same message.",
+}
+#: A question about the chosen material itself (a lesson, a file, the course)
+#: that no excerpt of that material answers (2026-11-05, plan C1): said
+#: plainly instead of answering from general knowledge, which invented the
+#: content of a lesson or a file.
+MATERIAL_NOT_FOUND = {
+    "ar": "مالقيتش إجابة للسؤال ده في المادة اللي اخترتها. جرّب تسأل بكلمات من الدرس أو الملف نفسه، "
+          "أو اختار مادة تانية بـ /مواد.",
+    "en": "I could not find this in the material you chose. Try asking with words from the lesson or file "
+          "itself, or choose other material with /مواد.",
+}
 #: A question whose chosen courses were not withdrawn and are within bounds,
 #: but which acceptance still could not scope (for example the library was
 #: briefly unavailable to the API).  Never answered from no course instead.
@@ -286,7 +390,7 @@ def _dropped_lines(
 
 
 def _has_material(state: CourseSelectionState) -> bool:
-    return bool(state.selected or state.books)
+    return bool(state.selected or state.books or state.lessons or state.files)
 
 
 def _transition(state: CourseSelectionState, *, menu=None, selected: tuple[str, ...], **changes) -> tuple[CourseSelectionState, bool]:
@@ -365,7 +469,9 @@ def _select_books(
         return AssistantTurn(_BOOK_GONE.format(title=gone[0].title))
     if len({entry.course for entry in chosen}) > MAX_SELECTED_COURSE_REFS or len(chosen) > MAX_SELECTED_BOOKS:
         return AssistantTurn(_BOOKS_TOO_MANY.format(courses=MAX_SELECTED_COURSE_REFS, books=MAX_SELECTED_BOOKS))
-    new, clear = _transition(state, selected=kept_courses, books=tuple(entry.ref for entry in chosen))
+    new, clear = _transition(
+        state, selected=kept_courses, books=tuple(entry.ref for entry in chosen), lessons=(), files=(),
+    )
     return AssistantTurn(_join(notice, _BOOKS_CHOSEN + "\n" + _bullets([entry.title for entry in chosen]), _ASK), new, clear)
 
 
@@ -444,16 +550,18 @@ def execute_assistant_command(
         return AssistantTurn(_join(notice, _LIST_HEADER + "\n" + lines, _LIST_FOOTER), new, clear)
     if command.kind == "show":
         new, clear = _transition(state, selected=kept, books=state_kept_books)
-        if not kept and not state_kept_books:
+        if not kept and not state_kept_books and not state.lessons and not state.files:
             return AssistantTurn(_join(notice, _SHOW_NONE), new, clear)
         titles = [_title(state, ref, available, known_titles) for ref in kept]
         courses = (_SHOW + "\n" + _bullets(titles)) if kept else ""
         chosen_books = (
             _SHOW_BOOKS + "\n" + _book_lines(state, state_kept_books, available_books)
         ) if state_kept_books else ""
-        return AssistantTurn(_join(notice, courses, chosen_books), new, clear)
+        lessons = (_SHOW_LESSONS + "\n" + _bullets([entry.title for entry in state.lessons])) if state.lessons else ""
+        files = (_SHOW_FILES + "\n" + _bullets([entry.title for entry in state.files])) if state.files else ""
+        return AssistantTurn(_join(notice, courses, chosen_books, lessons, files), new, clear)
     if command.kind == "clear":
-        new = fit_document(replace(state, selected=(), books=()))
+        new = fit_document(replace(state, selected=(), books=(), lessons=(), files=()))
         return AssistantTurn(_CLEARED if _has_material(state) else _CLEARED_NOTHING, new, True)
     # select
     if not state.menu:
@@ -476,6 +584,7 @@ def execute_assistant_command(
         return AssistantTurn(_TOO_MANY.format(courses=MAX_SELECTED_COURSE_REFS, chapters=MAX_SELECTED_CHAPTERS))
     new, clear = _transition(
         state, selected=tuple(entry.ref for entry in chosen), books=(), numbers_for="courses",
+        lessons=(), files=(),
     )
     return AssistantTurn(_join(_CHOSEN + "\n" + _bullets([entry.title for entry in chosen]), _ASK), new, clear)
 
@@ -518,3 +627,120 @@ def unavailable_selection_turn(
     if over_limit:
         return AssistantTurn(_SELECTION_TOO_LARGE)
     return AssistantTurn(_RESEND)
+
+
+# ---------------------------------------------------------------------------
+# Lessons and own files (2026-11-05)
+# ---------------------------------------------------------------------------
+
+
+def needs_material(command: AssistantCommand, state: CourseSelectionState) -> str | None:
+    """Which list a command reads: ``"lessons"``, ``"files"`` or ``None``.
+
+    A bare number refers to whichever list was shown last; ``/امسح`` and
+    ``/ملف`` read the file list fresh, so a deleted or failed file is never
+    chosen from a stale snapshot.
+    """
+
+    if command.kind in {"lessons", "lesson_select"} or (
+        command.kind == "select" and command.bare and state.numbers_for == "lessons"
+    ):
+        return "lessons"
+    if command.kind in {"files", "file_select", "file_delete"} or (
+        command.kind == "select" and command.bare and state.numbers_for == "files"
+    ):
+        return "files"
+    return None
+
+
+def execute_material_command(
+    command: AssistantCommand,
+    state: CourseSelectionState,
+    *,
+    lessons: Sequence[LessonLine] | None = None,
+    files: Sequence[OwnFileLine] | None = None,
+) -> AssistantTurn:
+    """Answer ``/دروس``, ``/درس``, ``/ملفاتي``, ``/ملف``, ``/امسح`` (or a bare number for them).
+
+    ``lessons``/``files`` are what the library offers now for the chosen
+    courses (read by the dispatcher).  Pure, like :func:`execute_assistant_command`.
+    """
+
+    kind = command.kind
+    if kind == "select":
+        kind = "lesson_select" if state.numbers_for == "lessons" else "file_select"
+    if kind in {"lessons", "lesson_select"}:
+        if not state.selected:
+            return AssistantTurn(_NEED_COURSE_FOR_LESSONS)
+        offered = {line.ref: line for line in (lessons or ())}
+        if kind == "lessons":
+            shown = tuple(lessons or ())[:MAX_MENU_LESSONS]
+            if not shown:
+                return AssistantTurn(_NO_LESSONS, *_transition(state, selected=state.selected, lesson_menu=()))
+            menu = tuple(ScopedEntry(line.ref, line.title, line.course) for line in shown)
+            new, clear = _transition(state, selected=state.selected, lesson_menu=menu, numbers_for="lessons")
+            chosen = {entry.ref for entry in state.lessons}
+            lines = "\n".join(
+                f"{index}. {entry.title}{_LIST_CHOSEN_MARK if entry.ref in chosen else ''}"
+                for index, entry in enumerate(new.lesson_menu, start=1)
+            )
+            return AssistantTurn(_join(_LESSONS_HEADER + "\n" + lines, _LESSONS_FOOTER), new, clear)
+        if not state.lesson_menu:
+            return AssistantTurn(_NEED_LESSON_MENU)
+        if not command.numbers:
+            return AssistantTurn(_LESSON_USAGE)
+        missing = [n for n in command.numbers if not 1 <= n <= len(state.lesson_menu)]
+        if missing:
+            return AssistantTurn(_LESSON_OUT_OF_RANGE.format(numbers=_numbers_text(missing)))
+        picked = tuple(state.lesson_menu[n - 1] for n in command.numbers)
+        gone = [entry for entry in picked if entry.ref not in offered]
+        if gone:
+            return AssistantTurn(_LESSON_OUT_OF_RANGE.format(numbers=_numbers_text(
+                [n for n in command.numbers if state.lesson_menu[n - 1] in gone])))
+        new, clear = _transition(state, selected=state.selected, books=(), lessons=picked[:MAX_SELECTED_LESSONS])
+        return AssistantTurn(_join(_LESSONS_CHOSEN + "\n" + _bullets([e.title for e in picked]), _ASK), new, clear)
+    # own files
+    if not state.selected:
+        return AssistantTurn(_NEED_COURSE_FOR_FILES)
+    current = {line.ref: line for line in (files or ())}
+    if kind == "files":
+        shown = tuple(files or ())[:MAX_MENU_FILES]
+        if not shown:
+            new, clear = _transition(state, selected=state.selected, file_menu=(), files=(), numbers_for="courses")
+            return AssistantTurn(_NO_FILES, new, clear)
+        menu = tuple(ScopedEntry(line.ref, line.title, line.course) for line in shown)
+        kept = tuple(entry for entry in state.files if entry.ref in current and current[entry.ref].state == "active")
+        new, clear = _transition(state, selected=state.selected, file_menu=menu, files=kept, numbers_for="files")
+        chosen = {entry.ref for entry in kept}
+        lines = "\n".join(
+            f"{index}. {entry.title} — {_FILE_STATUS.get(current[entry.ref].state, '⏳ بيتجهز')}"
+            f"{_LIST_CHOSEN_MARK if entry.ref in chosen else ''}"
+            for index, entry in enumerate(new.file_menu, start=1)
+        )
+        return AssistantTurn(_join(_FILES_HEADER + "\n" + lines, _FILES_FOOTER), new, clear)
+    if not state.file_menu:
+        return AssistantTurn(_NEED_FILE_MENU)
+    if not command.numbers:
+        return AssistantTurn(_DELETE_USAGE if kind == "file_delete" else _FILE_USAGE)
+    missing = [n for n in command.numbers if not 1 <= n <= len(state.file_menu)]
+    if missing:
+        return AssistantTurn(_FILE_OUT_OF_RANGE.format(numbers=_numbers_text(missing)))
+    picked = tuple(state.file_menu[n - 1] for n in command.numbers)
+    gone = [entry for entry in picked if entry.ref not in current]
+    if gone:
+        return AssistantTurn(_FILE_GONE.format(title=gone[0].title))
+    if kind == "file_delete":
+        entry = picked[0]
+        new, clear = _transition(
+            state, selected=state.selected,
+            file_menu=tuple(item for item in state.file_menu if item.ref != entry.ref),
+            files=tuple(item for item in state.files if item.ref != entry.ref),
+        )
+        return AssistantTurn(_FILE_DELETED.format(title=entry.title), new, clear, delete_file=entry.ref)
+    not_ready = [entry for entry in picked if current[entry.ref].state != "active"]
+    if not_ready:
+        entry = not_ready[0]
+        return AssistantTurn(_FILE_NOT_READY.format(
+            title=entry.title, status=_FILE_STATUS.get(current[entry.ref].state, "⏳ بيتجهز")))
+    new, clear = _transition(state, selected=state.selected, books=(), files=picked[:MAX_SELECTED_FILES])
+    return AssistantTurn(_join(_FILES_CHOSEN + "\n" + _bullets([e.title for e in picked]), _ASK), new, clear)

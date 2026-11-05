@@ -2,8 +2,10 @@
 
 * ``rag_mobile_assistant_turns`` (``MobileAssistantTurn``): find a turn by
   ``(owner, request_id)``, record a new one, delete one whose job was never
-  accepted, count a student's recent turns (the rate limit) and page through
-  them newest first.
+  accepted and page through them newest first; list a student's
+  conversations in one course (M1).
+* the rate limit (R5) counts the student's answer jobs on both channels
+  through ``RagChatJobRepository.count_student_questions_since``.
 * ``rag_chat_jobs``: the state, outcome and answer of a turn's job.
 
 Both tables are ``answering``'s, so this module reads no other slice.  The
@@ -23,14 +25,16 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.exc import IntegrityError
 
+from scr.DB.crud.jobs import RagChatJobRepository
 from scr.DB.models.base import normalize_utc
 from scr.DB.models.mobile_assistant_turn import MobileAssistantTurn
 from scr.DB.models.rag_chat_job import RagChatJob
 
 __all__ = [
+    "ConversationRow",
     "MobileTurnStore",
     "TurnCitationRow",
     "TurnExists",
@@ -55,6 +59,21 @@ class TurnRecord:
     mode: str
     question_digest: str
     created_at: datetime
+    #: M1: the app's conversation (canonical UUIDv4); ``None`` is the default one.
+    conversation_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationRow:
+    """One conversation of a student in one course, as the list shows it (M1, 2026-11-05)."""
+
+    channel_id: str
+    #: The app's id; ``None`` when no turn of the channel recorded one.
+    conversation_id: str | None
+    last_activity_at: datetime
+    turn_count: int
+    #: The first question asked in it (``rag_chat_jobs.question``), if its job exists.
+    first_question: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +90,8 @@ class TurnJob:
     question_message_id: str
     source_revision: int
     question_digest: str | None
+    #: The question text the job answers (``rag_chat_jobs.question``).
+    question: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +121,7 @@ def _record(row: MobileAssistantTurn) -> TurnRecord:
         job_id=row.job_id, owner_user_id=row.owner_user_id, request_id=UUID(row.request_id), site=row.site,
         channel_id=row.channel_id, course=row.course, lesson=row.lesson, mode=row.mode,
         question_digest=row.question_digest, created_at=_aware(row.created_at),
+        conversation_id=row.conversation_id,
     )
 
 
@@ -140,6 +162,7 @@ class MobileTurnStore:
                     site=record.site, channel_id=record.channel_id, course=record.course, lesson=record.lesson,
                     mode=record.mode, question_digest=record.question_digest,
                     created_at=normalize_utc(record.created_at).replace(tzinfo=None),
+                    conversation_id=record.conversation_id,
                 ))
         except IntegrityError:
             raise TurnExists("request_id already recorded") from None
@@ -157,20 +180,31 @@ class MobileTurnStore:
             return bool(result.rowcount)
 
     def count_since(self, *, owner_user_id: str, since: datetime) -> int:
+        """The student's questions since ``since`` on every channel (R5): Raven's count too.
+
+        The one count both channels share (``RagChatJobRepository.
+        count_student_questions_since``): accepted answer jobs, course
+        commands excluded.
+        """
+
         with self._session_factory() as session:
-            return int(session.scalar(select(func.count()).select_from(MobileAssistantTurn).where(
-                MobileAssistantTurn.owner_user_id == owner_user_id,
-                MobileAssistantTurn.created_at >= normalize_utc(since).replace(tzinfo=None),
-            )) or 0)
+            return RagChatJobRepository(session).count_student_questions_since(
+                owner_user_id=owner_user_id, since=since)
 
     def page(
-        self, *, owner_user_id: str, limit: int, before: TurnRecord | None = None, course: str | None = None
+        self, *, owner_user_id: str, limit: int, before: TurnRecord | None = None, course: str | None = None,
+        channel_id: str | None = None,
     ) -> list[TurnRecord]:
-        """Newest first; ``before`` is the last turn of the previous page (exclusive); ``course`` filters."""
+        """Newest first; ``before`` is the last turn of the previous page (exclusive).
+
+        ``course`` filters; ``channel_id`` (W6) keeps one conversation of it.
+        """
 
         conditions = [MobileAssistantTurn.owner_user_id == owner_user_id]
         if course is not None:
             conditions.append(MobileAssistantTurn.course == course)
+        if channel_id is not None:
+            conditions.append(MobileAssistantTurn.channel_id == channel_id)
         if before is not None:
             created = normalize_utc(before.created_at).replace(tzinfo=None)
             conditions.append(or_(
@@ -186,7 +220,47 @@ class MobileTurnStore:
             return [
                 _record(row) for row in rows
                 if row.owner_user_id == owner_user_id and (course is None or row.course == course)
+                and (channel_id is None or row.channel_id == channel_id)
             ]
+
+    def conversations(self, *, owner_user_id: str, course: str) -> list[ConversationRow]:
+        """Every conversation of the student in one course, newest activity first (M1).
+
+        One read of the student's turns of the course (``ix_rag_mobile_turn_
+        owner_created``) grouped by channel, then one read of the first
+        question of each.  Unpaged: the service pages the result.
+        """
+
+        with self._session_factory() as session:
+            rows = session.execute(
+                select(MobileAssistantTurn.owner_user_id, MobileAssistantTurn.course, MobileAssistantTurn.channel_id,
+                       MobileAssistantTurn.conversation_id, MobileAssistantTurn.job_id, MobileAssistantTurn.created_at)
+                .where(MobileAssistantTurn.owner_user_id == owner_user_id, MobileAssistantTurn.course == course)
+                .order_by(MobileAssistantTurn.created_at.asc(), MobileAssistantTurn.job_id.asc())
+            ).all()
+            groups: dict[str, dict[str, Any]] = {}
+            for row in rows:
+                # PAD SPACE collation (CLAUDE.md §5.6): the owner and course must match in Python too.
+                if row.owner_user_id != owner_user_id or row.course != course:
+                    continue
+                group = groups.setdefault(row.channel_id, {
+                    "conversation_id": None, "first_job": row.job_id, "count": 0, "last": row.created_at})
+                group["count"] += 1
+                group["last"] = row.created_at
+                group["conversation_id"] = group["conversation_id"] or row.conversation_id
+            first_jobs = [group["first_job"] for group in groups.values()]
+            questions = dict(session.execute(
+                select(RagChatJob.id, RagChatJob.question).where(RagChatJob.id.in_(first_jobs))
+            ).all()) if first_jobs else {}
+        listed = [
+            ConversationRow(
+                channel_id=channel, conversation_id=group["conversation_id"], last_activity_at=_aware(group["last"]),
+                turn_count=group["count"], first_question=questions.get(group["first_job"]),
+            )
+            for channel, group in groups.items()
+        ]
+        listed.sort(key=lambda item: (item.last_activity_at, item.channel_id), reverse=True)
+        return listed
 
     # -- the job -----------------------------------------------------------
 
@@ -200,4 +274,5 @@ class MobileTurnStore:
                 failure_kind=row.failure_kind, owner_user_id=row.owner_user_id, site=row.site,
                 channel_id=row.channel_id, question_message_id=row.question_message_id,
                 source_revision=row.source_revision, question_digest=row.question_digest,
+                question=row.question,
             )

@@ -15,7 +15,7 @@ import json
 import math
 import re
 from time import monotonic
-from typing import Callable, Sequence
+from typing import Callable, Literal, Sequence, get_args
 
 from langchain_core.documents import Document
 
@@ -24,6 +24,25 @@ from scr.stores.embeddings.batching import hybrid_gateway_ceilings
 
 _SENTENCE_SPLIT_REGEX = r"(?<=[.?!])\s+"
 _VALID_BREAKPOINT_TYPES = frozenset({"percentile", "standard_deviation", "interquartile", "gradient"})
+
+#: How ``SemanticChunkPolicy.min_tokens`` is applied (F9, 2026-11-05).
+#:
+#: * ``merge`` (default): a document whose whole text fits ``max_tokens`` is one
+#:   chunk, and a semantic group under ``min_tokens`` is joined to its
+#:   neighbour while the joined text still fits ``max_tokens``.  The upstream
+#:   percentile breakpoint always cuts a text of three or more sentences at its
+#:   largest distance, however short the text, so a 40-word lesson note was
+#:   split into a heading/path line and its content, and the heading chunk then
+#:   won the rerank for any question that names the lesson.
+#: * ``advisory``: the old behaviour, kept for retained manifests and as an
+#:   escape hatch; ``min_tokens`` is recorded but never enforced.
+MinTokensMode = Literal["advisory", "merge"]
+MIN_TOKENS_MODES: tuple[str, ...] = get_args(MinTokensMode)
+DEFAULT_MIN_TOKENS_MODE: MinTokensMode = "merge"
+#: ``boundary_reason`` of a chunk this module produced; one vocabulary, read
+#: back by ``scr.stores.library.chunk_provenance``.
+SemanticBoundaryReason = Literal["langchain_semantic", "token_cap", "whole_document", "min_tokens_merge"]
+SEMANTIC_BOUNDARY_REASONS: frozenset[str] = frozenset(get_args(SemanticBoundaryReason))
 
 # This splitter embeds its sentence windows through the signed hybrid gateway,
 # so its batch width and per-text token bound are that transport's declared
@@ -43,7 +62,7 @@ class SemanticChunkPolicy:
     """Pinned policy for the LangChain semantic proposal plus final token cap."""
 
     min_tokens: int = 64
-    min_tokens_mode: str = "advisory"
+    min_tokens_mode: str = DEFAULT_MIN_TOKENS_MODE
     max_tokens: int = 256
     breakpoint_threshold_type: str = "percentile"
     breakpoint_threshold_amount: float = 95.0
@@ -55,8 +74,8 @@ class SemanticChunkPolicy:
     timeout_seconds: float = 600.0
 
     def __post_init__(self) -> None:
-        if self.min_tokens_mode != "advisory":
-            raise ValueError("semantic minimum mode must be advisory")
+        if self.min_tokens_mode not in MIN_TOKENS_MODES:
+            raise ValueError("semantic minimum mode must be advisory or merge")
         if not 0 < self.min_tokens <= self.max_tokens <= 8190:
             raise ValueError("invalid semantic token bounds")
         if self.breakpoint_threshold_type not in _VALID_BREAKPOINT_TYPES:
@@ -127,6 +146,11 @@ class SemanticDocumentChunker:
         text, page_boundaries = _join_documents(documents)
         if not text.strip():
             return []
+        merge = self.policy.min_tokens_mode == "merge"
+        if merge and _checked_token_count(self.token_count, text) <= self.policy.max_tokens:
+            # A short document (a lesson note) is one chunk: no semantic
+            # proposal, so no embedding call and no heading-only chunk.
+            return self._documents(documents, text, page_boundaries, [(0, len(text), "whole_document", False)], deadline)
         if len(re.split(_SENTENCE_SPLIT_REGEX, text)) > self.policy.max_units:
             raise ValueError("semantic unit budget exceeded")
         sentences = _bounded_semantic_sentences(text, self.token_count, self.policy, deadline)
@@ -155,8 +179,26 @@ class SemanticDocumentChunker:
             raise ValueError("langchain semantic chunks cannot preserve retained text")
         intervals = _align_native_chunks(text, proposed)
         capped = _apply_exact_token_cap(text, intervals, self.token_count, self.policy.max_tokens, deadline)
+        pieces = [
+            (start, end, "token_cap" if token_capped else "langchain_semantic", forced)
+            for start, end, token_capped, forced in capped
+        ]
+        if merge:
+            pieces = _merge_undersized(
+                text, pieces, self.token_count, self.policy.min_tokens, self.policy.max_tokens, deadline,
+            )
+        return self._documents(documents, text, page_boundaries, pieces, deadline)
+
+    def _documents(
+        self,
+        documents: Sequence[Document],
+        text: str,
+        page_boundaries: Sequence[tuple[int, int, int | None]],
+        pieces: Sequence[tuple[int, int, str, bool]],
+        deadline: float,
+    ) -> list[Document]:
         result: list[Document] = []
-        for index, (start, end, token_capped, forced_sentence_split) in enumerate(capped):
+        for index, (start, end, reason, forced_sentence_split) in enumerate(pieces):
             self._check_deadline(deadline)
             content = text[start:end]
             if not content:
@@ -172,7 +214,7 @@ class SemanticDocumentChunker:
                 "end": end,
                 "chunk_index": index,
                 "token_count": self._token_count(content),
-                "boundary_reason": "token_cap" if token_capped else "langchain_semantic",
+                "boundary_reason": reason,
                 "forced_sentence_split": forced_sentence_split,
                 "chunking": self.provenance,
                 "chunking_fingerprint": self.fingerprint,
@@ -383,6 +425,42 @@ def _apply_exact_token_cap(
             result.append((current, best, True, True))
             current = best
     return result
+
+
+def _merge_undersized(
+    text: str,
+    pieces: Sequence[tuple[int, int, str, bool]],
+    token_count: Callable[[str], int],
+    minimum: int,
+    maximum: int,
+    deadline: float,
+) -> list[tuple[int, int, str, bool]]:
+    """Join a piece under ``minimum`` tokens to its neighbour while the join fits ``maximum``.
+
+    One left-to-right pass over contiguous pieces: a short piece joins the one
+    before it, or the one after it when it is first, so a heading or a path
+    line never stands alone.  A join that would pass ``maximum`` is skipped,
+    so the hard cap still holds and no text is moved or lost.
+    """
+
+    merged: list[tuple[int, int, str, bool]] = []
+    counts: list[int] = []
+    for start, end, reason, forced in pieces:
+        if monotonic() >= deadline:
+            raise TimeoutError("semantic chunking deadline exceeded")
+        tokens = _checked_token_count(token_count, text[start:end])
+        if merged and (counts[-1] < minimum or tokens < minimum):
+            previous_start, previous_end, _previous_reason, previous_forced = merged[-1]
+            if previous_end != start:
+                raise ValueError("semantic pieces are not contiguous")
+            joined = _checked_token_count(token_count, text[previous_start:end])
+            if joined <= maximum:
+                merged[-1] = (previous_start, end, "min_tokens_merge", previous_forced or forced)
+                counts[-1] = joined
+                continue
+        merged.append((start, end, reason, forced))
+        counts.append(tokens)
+    return merged
 
 
 def _checked_token_count(token_count: Callable[[str], int], text: str) -> int:

@@ -50,7 +50,7 @@ from scr.stores.library.management import LibraryManagementService
 from scr.DB.schemas.native_library import NativeLibraryCourseSelection
 from scr.shared.service_auth import ServicePurpose
 from scr.shared.student_file import STUDENT_FILE_STATUSES, StudentFileStatus
-from scr.DB.models.rag_library import RagLibraryNode, RagLibraryResource, RagLibraryVersion
+from scr.DB.models.rag_library import RagLibraryJob, RagLibraryNode, RagLibraryResource, RagLibraryVersion
 from scr.helper import MAX_UPLOAD_BYTES
 from scr.observability import current_correlation_context
 
@@ -1107,11 +1107,71 @@ def student_file_status(state: str) -> StudentFileStatus:
     return _STATUS_BY_STATE.get(state, "processing")
 
 
+def student_file_media_type(filename: str) -> str | None:
+    """The media type the library takes for a file name's suffix (W6: a Raven file has no upload type)."""
+
+    accepted = _SUPPORTED_FILES.get(Path(filename).suffix.lower())
+    return accepted[0] if accepted else None
+
+
+@dataclass(frozen=True, slots=True)
+class StudentFileState:
+    """Where one staged private file stands (W6): its status and, when failed, the job's code."""
+
+    status: StudentFileStatus
+    failure_code: str | None = None
+
+
+#: Library job states as the student's file status (``rag_library_jobs.state``).
+_STATUS_BY_JOB_STATE: dict[str, StudentFileStatus] = {
+    "pending": "processing",
+    "processing": "processing",
+    "completed": "ready",
+    "failed": "failed",
+    "cancelled": "failed",
+}
+
+
 class StudentFiles:
     """Stage, page and delete one student's private files over the library runtime."""
 
     def __init__(self, runtime: IsolatedLibraryRuntime) -> None:
+        self._runtime = runtime
         self._library = LibraryApiService(runtime)
+
+    def state_by_key(self, *, actor: LibraryActor, idempotency_key: str) -> StudentFileState | None:
+        """The state of the private file this student staged under ``idempotency_key``; ``None`` when none.
+
+        W6 (2026-11-05): a channel that staged a file under a deterministic
+        key (Raven: ``raven-<message id>``) learns from it whether the file is
+        already in the library, so it never downloads the same file twice, and
+        whether its newest index job finished.  Only the actor's own private
+        resource is read (owner and creator are the actor), so no one learns of
+        another student's file.
+        """
+
+        key = _idempotency_key(idempotency_key)
+        with self._runtime.session_factory() as session:
+            resource_id = session.scalar(
+                select(RagLibraryResource.id).where(
+                    RagLibraryResource.scope == "private",
+                    RagLibraryResource.owner_user_id == actor.owner_user_id,
+                    RagLibraryResource.created_by_user_id == actor.owner_user_id,
+                    RagLibraryResource.idempotency_key == key,
+                )
+            )
+            if resource_id is None:
+                return None
+            job = session.execute(
+                select(RagLibraryJob.state, RagLibraryJob.failure_code)
+                .where(RagLibraryJob.resource_id == resource_id, RagLibraryJob.kind.in_(("index", "reindex")))
+                .order_by(RagLibraryJob.created_at.desc(), RagLibraryJob.id.desc())
+                .limit(1)
+            ).first()
+        if job is None:
+            return StudentFileState("processing")
+        status = _STATUS_BY_JOB_STATE.get(job.state, "processing")
+        return StudentFileState(status, job.failure_code if status == "failed" else None)
 
     def stage(
         self,

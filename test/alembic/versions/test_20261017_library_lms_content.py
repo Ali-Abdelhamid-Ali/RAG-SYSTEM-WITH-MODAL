@@ -31,7 +31,7 @@ PREVIOUS = "20261016_drop_trace_tables"
 HEAD = "20261017_library_lms_content"
 # ``20261018_course_selection`` (M13 T15) and ``20261019_library_lms_sync_job``
 # (M13 T12) follow it; the migrated fixture is there.
-SCHEMA_HEAD = "20261023_mobile_assistant_turns"
+SCHEMA_HEAD = "20261024_mobile_conversations"
 
 NODE_COLUMNS = {
     "sort_order": "INTEGER",

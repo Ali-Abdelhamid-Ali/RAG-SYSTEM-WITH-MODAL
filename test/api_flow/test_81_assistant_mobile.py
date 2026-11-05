@@ -381,3 +381,45 @@ def test_the_chats_selection_reaches_the_dispatcher_end_to_end(db, start_api, ap
     response = j.mobile_call(ctx, "POST", "/v1/assistant/ask", token=ctx.ids["mobile_token"],
                              json_body=j.mobile_body(ctx, files=[str(uuid4())]))
     j.frappe_refused(ctx, response, 417, "ValidationError")
+
+
+def test_each_conversation_id_is_its_own_history_and_omitting_it_is_the_old_conversation(
+    db, start_api, api_flow_world, tmp_path
+) -> None:
+    """W6 (2026-11-05): conversations within one course, like Raven threads; backwards compatible."""
+
+    ctx = _mobile(start_api, api_flow_world, tmp_path)
+    token = ctx.ids["mobile_token"]
+    conversation = str(uuid4())
+    default, _ = _ask(ctx)
+    inside, _ = _ask(ctx, conversation_id=conversation)
+    ctx.api.settle()
+    second, _ = _ask(ctx, conversation_id=conversation, question="And what about diuretic resistance?")
+    ctx.api.settle()
+    answers = {row["question_message_id"]: row for row in _jobs(ctx) if row["kind"] == "answer"}
+    channel_of = {request["request_id"]: answers[f"mobile:{request['request_id']}"]["channel_id"]
+                  for request in (default, inside, second)}
+    assert channel_of[inside["request_id"]] == channel_of[second["request_id"]] != channel_of[default["request_id"]]
+    assert all(row["state"] == "delivered" for row in answers.values())
+
+    def listed(**params) -> dict:
+        return j.mobile_data(j.mobile_call(ctx, "GET", "/v1/assistant/turns", token=token, params=params))
+
+    only = listed(course=LMS_COURSE, conversation_id=conversation)
+    assert [turn["request_id"] for turn in only["turns"]] == [second["request_id"], inside["request_id"]]
+    # 2026-11-05: the history carries each question as asked, so the app can redraw it.
+    assert [turn["question"] for turn in only["turns"]] == [second["question"], inside["question"]]
+    assert only["conversation_id"] == conversation
+    everything = listed(course=LMS_COURSE)
+    assert len(everything["turns"]) == 3 and everything["conversation_id"] is None, "unchanged without the filter"
+    j.frappe_refused(ctx, j.mobile_call(ctx, "GET", "/v1/assistant/turns", token=token,
+                                        params={"conversation_id": conversation}), 417, "ValidationError")
+    # One turn, read inside its conversation; as another conversation's it does not exist.
+    path = f"/v1/assistant/turns/{inside['request_id']}"
+    assert j.mobile_data(j.mobile_call(ctx, "GET", path, token=token,
+                                       params={"conversation_id": conversation}))["status"] == "answered"
+    j.frappe_refused(ctx, j.mobile_call(ctx, "GET", path, token=token, params={"conversation_id": str(uuid4())}),
+                     404, "DoesNotExistError")
+    # The same request_id in another conversation is another question: refused.
+    j.frappe_refused(ctx, j.mobile_call(ctx, "POST", "/v1/assistant/ask", token=token,
+                                        json_body={**inside, "conversation_id": str(uuid4())}), 417, "ValidationError")

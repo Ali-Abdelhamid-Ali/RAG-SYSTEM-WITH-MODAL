@@ -66,7 +66,7 @@ from scr.integrations.assistant_commands import parse_assistant_command
 from scr.integrations.raven_native_source import RavenNativeSourceDenied, RavenNativeSourceUnavailable
 from scr.prompt_budget import MAX_ANSWER_TOKENS
 from scr.shared.image_type import MAX_QUESTION_IMAGES
-from scr.shared.prompts import plan as plan_prompts, render, summary as summary_prompts
+from scr.shared.prompts import plan as plan_prompts, render, summary as summary_prompts, turn as turn_prompts
 from scr.integrations.raven_metadata_service import RavenMetadataService
 from scr.integrations.library_api import (
     resolve_lms_course_preselection,
@@ -269,10 +269,11 @@ class _SSEEventDecoder:
 
 
 _SUMMARY_SYSTEM_INSTRUCTION = summary_prompts.SYSTEM
-_SUMMARY_ACKNOWLEDGEMENTS = {
-    "ok", "okay", "sure", "yes", "no", "correct", "thats correct", "i understand", "understood",
-    "صحيح", "نعم", "لا", "حسنا", "حسنًا", "تمام", "تم",
-}
+#: The fewest words a usable summary has (``RAVEN_CHAT_SUMMARY_MIN_WORDS``).
+#: A structural floor, not a word list (2026-11-05): an acknowledgement
+#: ("تمام", "That's correct.") is shorter; what a summary says is set by its
+#: prompt (summary v2 records only what the student said).
+DEFAULT_SUMMARY_MIN_WORDS = 3
 
 
 SUMMARY_CHUNK_SOURCE_BYTES = 7_000
@@ -390,16 +391,13 @@ def _utf8_chunks(value: str, *, byte_budget: int) -> list[str]:
     return chunks if len(chunks) <= SUMMARY_MAX_CHUNKS else []
 
 
-def is_usable_summary(value: str) -> bool:
-    """Reject empty and acknowledgement-only outputs without moving coverage."""
+def is_usable_summary(value: str, *, min_words: int = DEFAULT_SUMMARY_MIN_WORDS) -> bool:
+    """Whether a summary output has content: letters or digits, and at least ``min_words`` words."""
 
     if not isinstance(value, str):
         return False
-    normalized = " ".join(value.split()).strip(" \"'`“”‘’.,:;!?؟،؛")
-    if not normalized or not any(character.isalnum() for character in normalized):
-        return False
-    folded = normalized.casefold().replace("’", "'").replace("'", "")
-    return folded not in _SUMMARY_ACKNOWLEDGEMENTS
+    words = [word for word in value.split() if any(character.isalnum() for character in word)]
+    return len(words) >= max(1, min_words)
 
 
 @dataclass(frozen=True)
@@ -429,6 +427,15 @@ class RavenChatServiceSettings:
     #: model's own sampling defaults the served MedMO checkpoint ends answers
     #: early, often mid-sentence (measured 2026-11-02). ``None`` sends none.
     answer_temperature: float | None = 0.0
+    #: Anti-repetition sampling of an answer call (plan W3, 2026-11-05): greedy
+    #: decoding of the 8B model looped ("الجسم النقطي" twenty times) until the
+    #: token limit.  Each is sent only when set (``None``: not sent, the
+    #: server's default); the values are chosen by the evaluation set.
+    answer_presence_penalty: float | None = None
+    answer_frequency_penalty: float | None = None
+    answer_repetition_penalty: float | None = None
+    answer_top_p: float | None = None
+    answer_top_k: int | None = None
     lock_lease_seconds: float = 460.0
     memory_token_budget: int = 6_000
     summary_source_limit: int = 12
@@ -436,6 +443,19 @@ class RavenChatServiceSettings:
     summary_timeout_seconds: float = 12.0
     summary_total_timeout_seconds: float = 150.0
     summary_char_budget: int = 9_000
+    summary_min_words: int = DEFAULT_SUMMARY_MIN_WORDS
+
+    def sampling_extras(self) -> dict[str, float | int]:
+        """The anti-repetition fields that are set (SGLang's OpenAI-compatible names)."""
+
+        values = {
+            "presence_penalty": self.answer_presence_penalty,
+            "frequency_penalty": self.answer_frequency_penalty,
+            "repetition_penalty": self.answer_repetition_penalty,
+            "top_p": self.answer_top_p,
+            "top_k": self.answer_top_k,
+        }
+        return {name: value for name, value in values.items() if value is not None}
 
     @classmethod
     def from_environment(cls) -> "RavenChatServiceSettings":
@@ -459,6 +479,11 @@ class RavenChatServiceSettings:
             max_new_tokens=_positive_int("RAVEN_CHAT_MAX_NEW_TOKENS", str(MAX_ANSWER_TOKENS)),
             image_max_new_tokens=_positive_int("RAVEN_CHAT_IMAGE_MAX_NEW_TOKENS", "1024"),
             answer_temperature=_optional_temperature("RAVEN_CHAT_ANSWER_TEMPERATURE", "0"),
+            answer_presence_penalty=_optional_number("RAVEN_CHAT_ANSWER_PRESENCE_PENALTY", -2.0, 2.0),
+            answer_frequency_penalty=_optional_number("RAVEN_CHAT_ANSWER_FREQUENCY_PENALTY", -2.0, 2.0),
+            answer_repetition_penalty=_optional_number("RAVEN_CHAT_ANSWER_REPETITION_PENALTY", 0.5, 2.0),
+            answer_top_p=_optional_number("RAVEN_CHAT_ANSWER_TOP_P", 0.01, 1.0),
+            answer_top_k=_optional_integer("RAVEN_CHAT_ANSWER_TOP_K", 1, 1000),
             lock_lease_seconds=_positive_float("RAVEN_CHAT_LOCK_LEASE_SECONDS", "460"),
             memory_token_budget=_positive_int("RAVEN_CHAT_MEMORY_TOKEN_BUDGET", "6000"),
             summary_source_limit=_positive_int("RAVEN_CHAT_SUMMARY_SOURCE_LIMIT", "12"),
@@ -466,6 +491,7 @@ class RavenChatServiceSettings:
             summary_timeout_seconds=_positive_float("RAVEN_CHAT_SUMMARY_TIMEOUT_SECONDS", "12"),
             summary_total_timeout_seconds=_positive_float("RAVEN_CHAT_SUMMARY_TOTAL_TIMEOUT_SECONDS", "150"),
             summary_char_budget=_positive_int("RAVEN_CHAT_SUMMARY_CHAR_BUDGET", "9000"),
+            summary_min_words=_positive_int("RAVEN_CHAT_SUMMARY_MIN_WORDS", str(DEFAULT_SUMMARY_MIN_WORDS)),
         )
         settings.validate()
         return settings
@@ -473,6 +499,8 @@ class RavenChatServiceSettings:
     def validate(self) -> None:
         if not self.site:
             raise ServiceConfigurationError("RAVEN_CHAT_SITE is required")
+        if not 1 <= self.summary_min_words <= 50:
+            raise ServiceConfigurationError("RAVEN_CHAT_SUMMARY_MIN_WORDS must be from 1 to 50")
         if len(self.service_token) < 32 or any(c in self.service_token for c in "\r\n"):
             raise ServiceConfigurationError("RAVEN_CHAT_SERVICE_TOKEN must contain at least 32 characters")
         if not self.database_url.startswith("mysql+pymysql://"):
@@ -894,6 +922,7 @@ class MedMoHttpChatClient:
         }
         if self._settings.answer_temperature is not None:
             payload["temperature"] = self._settings.answer_temperature
+        payload.update(self._settings.sampling_extras())
         if invocation is not None:
             # The durable run UUID is server-generated before the signed POST.
             # The co-resident Gateway maps this opaque field to SGLang's
@@ -1489,6 +1518,31 @@ class MedMoHttpChatClient:
             maximum_bytes=QUESTION_PLAN_MAX_BYTES,
         )
 
+    async def complete_turn_analysis(
+        self,
+        *,
+        messages: list[ChatMessage],
+        max_tokens: int,
+        response_format: dict[str, Any],
+        timeout_seconds: float,
+        invocation: ModelInvocation | None = None,
+    ) -> ModelAnswer:
+        """The turn analysis before retrieval (2026-11-05): one bounded ``json_schema`` completion."""
+        payload: dict[str, Any] = {
+            "model": self._settings.medmo_model,
+            "messages": [_gateway_chat_message(item) for item in messages],
+            "max_tokens": max_tokens,
+            "response_format": _validated_structured_answer_response_format(response_format, image_count=0),
+        }
+        if invocation is not None:
+            payload["request_id"] = str(invocation.run_id)
+        return await self._completion(
+            payload=payload,
+            timeout_seconds=min(timeout_seconds, self._settings.request_timeout_seconds),
+            invocation=invocation,
+            maximum_bytes=QUESTION_PLAN_MAX_BYTES,
+        )
+
     async def complete_metadata_with_telemetry(
         self, *, messages: list[ChatMessage], max_tokens: int, invocation: ModelInvocation
     ) -> ModelAnswer:
@@ -1688,6 +1742,7 @@ async def summarize_records_with_telemetry(
     max_tokens: int,
     invocation_for_chunk: Callable[[int], ModelInvocation],
     source_byte_budget: int,
+    min_words: int = DEFAULT_SUMMARY_MIN_WORDS,
 ) -> tuple[str, int | None] | None:
     """Summarize every bounded transcript chunk before advancing coverage.
 
@@ -1711,7 +1766,7 @@ async def summarize_records_with_telemetry(
             invocation=invocation_for_chunk(index),
         )
         summary, output_tokens = _summary_text_and_output_tokens(result)
-        if not is_usable_summary(summary):
+        if not is_usable_summary(summary, min_words=min_words):
             return None
         rolling = summary
     return rolling, output_tokens
@@ -1848,6 +1903,12 @@ def _validated_structured_answer_response_format(value: object, *, image_count: 
     if value == plan_prompts.response_format():
         if image_count != 0:
             raise ValueError("question plan response format takes no image")
+        return value
+    if value == turn_prompts.response_format():
+        # 2026-11-05: the turn analysis reads text only (facts say whether
+        # images came with the message).
+        if image_count != 0:
+            raise ValueError("turn analysis response format takes no image")
         return value
     raise ValueError("structured answer response format is invalid")
 
@@ -2097,6 +2158,9 @@ async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh
                 references.append(image_reference)
             return tuple(references)
 
+        # One function-local import for both selection branches below.
+        from scr.DB.schemas.native_library import NativeLibraryCourseSelection
+
         if payload.library_selection is None and not selection_cleared:
             # M13 T15: the no-patch bridge sends no selection; the student
             # chose courses with chat commands instead.  A command is answered
@@ -2134,6 +2198,36 @@ async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh
                 ))
             if command is not None and (not command.bare or (saved is not None and saved.has_menu)):
                 assistant_turn = True
+            elif saved is not None and (saved.lessons or saved.files):
+                # 2026-11-05: chosen lessons and own files narrow the chosen
+                # courses -- the Raven form of the mobile ``lessons``/``files``,
+                # resolved by the same validator.  One that no longer resolves
+                # (withdrawn lesson, deleted file) marks the question, and the
+                # dispatcher says so instead of answering from more.
+                scoped: dict[str, tuple[list[str], list[UUID]]] = {}
+                for entry in saved.lessons:
+                    scoped.setdefault(entry.course, ([], []))[0].append(entry.ref)
+                for entry in saved.files:
+                    scoped.setdefault(entry.course, ([], []))[1].append(UUID(entry.ref))
+                try:
+                    library_selection = await resolve_native_library_selection(
+                        request, owner_user_id=source.owner_user_id,
+                        course_selections=tuple(
+                            NativeLibraryCourseSelection.from_values(
+                                course_ref=course_ref, chapter_refs=(), lesson_refs=tuple(lessons),
+                                private_resource_ids=tuple(files),
+                            )
+                            for course_ref, (lessons, files) in scoped.items()
+                        ),
+                        images=await selected_images(), **selection_options,
+                    )
+                except HTTPException as error:
+                    if error.status_code not in {400, 403, 404, 409, 422}:
+                        raise
+                    library_selection = None
+                except ValueError:
+                    library_selection = None
+                assistant_turn = library_selection is None
             elif saved is not None and saved.books:
                 # M13 T20: chosen books narrow the chosen courses -- the
                 # question answers from exactly those books.
@@ -2155,7 +2249,6 @@ async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh
             images = await selected_images()
             selection_request = payload.library_selection
             if selection_request.courses:
-                from scr.DB.schemas.native_library import NativeLibraryCourseSelection
                 course_selections = tuple(NativeLibraryCourseSelection.from_values(
                     course_ref=item.course_ref, chapter_refs=item.chapter_refs, lesson_refs=item.lesson_refs,
                     private_resource_ids=item.private_resource_ids,
@@ -2560,6 +2653,30 @@ def install_library_selection_routes(app: Any) -> None:
 
     app.include_router(library_selection_router)
 
+
+
+def _optional_number(name: str, low: float, high: float) -> float | None:
+    """An optional sampling number in ``low..high``; unset or empty is ``None`` (not sent)."""
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ServiceConfigurationError(f"{name} must be a number from {low:g} to {high:g}") from exc
+    if not math.isfinite(value) or not low <= value <= high:
+        raise ServiceConfigurationError(f"{name} must be a number from {low:g} to {high:g}")
+    return value
+
+
+def _optional_integer(name: str, low: int, high: int) -> int | None:
+    """An optional sampling integer in ``low..high``; unset or empty is ``None`` (not sent)."""
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return None
+    if not raw.isdigit() or not low <= int(raw) <= high:
+        raise ServiceConfigurationError(f"{name} must be an integer from {low} to {high}")
+    return int(raw)
 
 
 def _optional_temperature(name: str, default: str) -> float | None:

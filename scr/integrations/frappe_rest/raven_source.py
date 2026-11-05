@@ -16,8 +16,10 @@ How a source is proven (instead of the deleted bridge's checks)
 Every read uses the assistant account, so Frappe's own permissions already
 limit it to channels the assistant belongs to.  On top of that each call
 proves that the channel is a direct message whose members are exactly the
-student and the assistant, that the message lives in that channel, and that
-its owner is one of the two (``user`` / ``assistant``).  Only ``Text``
+student and the assistant -- or a thread the student opened on a message of
+that DM, whose members are exactly the two (W6, 2026-11-05; a thread is its
+own conversation) -- that the message lives in that channel, and that its
+owner is one of the two (``user`` / ``assistant``).  Only ``Text``
 messages are transcript; their ``content`` field is Raven's plain text.
 Frappe timestamps are naive in the site's time zone
 (``FRAPPE_REST_SITE_TIMEZONE``) and are returned as aware UTC.
@@ -107,6 +109,8 @@ class _ProvenChannel:
     channel_id: str
     created_at: datetime
     last_activity_at: datetime | None
+    #: The DM a proven thread hangs off (W6); ``None`` for the DM itself.
+    parent_channel_id: str | None = None
 
 
 class FrappeRestRavenReader:
@@ -204,6 +208,23 @@ class FrappeRestRavenReader:
     # -- shared proofs (also used by the history provider) -----------------
 
     def prove_channel(self, *, access: StudentAccessContext, channel_id: str) -> _ProvenChannel:
+        """The student's DM with the assistant, or a thread of that DM (W6, 2026-11-05).
+
+        A thread is one conversation of its own (the owner's decision: Raven
+        threads, not a command, separate conversations); see ``_prove_thread``.
+        """
+
+        student = required_name(access.user_id)
+        if student == self._assistant:
+            raise RavenNativeSourceDenied("the assistant cannot be the conversation owner")
+        channel = self._client.get_channel(channel_id)
+        if required_name(channel.get("name")) != channel_id:
+            raise RavenNativeSourceDenied("native channel is not the requested one")
+        if frappe_bool(channel.get("is_thread", 0)):
+            return self._prove_thread(channel, student=student)
+        return self._prove_dm(channel, student=student)
+
+    def _prove_dm(self, channel: dict[str, Any], *, student: str) -> _ProvenChannel:
         """A DM between exactly the student and the assistant.
 
         Raven lists ``Raven Channel Member`` rows only for the caller itself
@@ -212,13 +233,8 @@ class FrappeRestRavenReader:
         2.6); a self-message, a thread or a DM missing them is refused.
         """
 
-        student = required_name(access.user_id)
-        if student == self._assistant:
-            raise RavenNativeSourceDenied("the assistant cannot be the conversation owner")
-        channel = self._client.get_channel(channel_id)
         if (
-            required_name(channel.get("name")) != channel_id
-            or not frappe_bool(channel.get("is_direct_message", 0))
+            not frappe_bool(channel.get("is_direct_message", 0))
             or frappe_bool(channel.get("is_self_message", 0))
             or frappe_bool(channel.get("is_thread", 0))
         ):
@@ -227,9 +243,42 @@ class FrappeRestRavenReader:
             raise RavenNativeSourceDenied("native channel members are not the student and the assistant")
         last = channel.get("last_message_timestamp")
         return _ProvenChannel(
-            channel_id=channel_id,
+            channel_id=required_name(channel.get("name")),
             created_at=frappe_datetime(channel.get("creation"), self._zone),
             last_activity_at=frappe_datetime(last, self._zone) if last else None,
+        )
+
+    def _prove_thread(self, channel: dict[str, Any], *, student: str) -> _ProvenChannel:
+        """A human thread opened on a message of the student's DM with the assistant.
+
+        Raven 3 (``raven/api/threads.py`` ``create_thread``): the thread channel
+        is named after its root message, ``is_dm_thread`` copies the parent's
+        ``is_direct_message`` and the DM peer is added as a member.  Proven
+        here: not an AI thread, ``is_dm_thread``, the root message lives in a
+        DM proven for this student, and the thread's members are exactly the
+        student and the assistant (``get_thread_details``).
+        """
+
+        thread_id = required_name(channel.get("name"))
+        if (
+            not frappe_bool(channel.get("is_dm_thread", 0))
+            or frappe_bool(channel.get("is_ai_thread", 0))
+            or frappe_bool(channel.get("is_direct_message", 0))
+        ):
+            raise RavenNativeSourceDenied("native thread is not a thread of a direct message")
+        root = self._client.get_message(thread_id)
+        parent_id = required_name(root.get("channel_id"))
+        if parent_id == thread_id:
+            raise RavenNativeSourceDenied("native thread root is not in its parent channel")
+        parent = self._prove_dm(self._client.get_channel(parent_id), student=student)
+        if self._client.thread_members(thread_id) != frozenset({student, self._assistant}):
+            raise RavenNativeSourceDenied("native thread members are not the student and the assistant")
+        last = channel.get("last_message_timestamp")
+        return _ProvenChannel(
+            channel_id=thread_id,
+            created_at=frappe_datetime(channel.get("creation"), self._zone),
+            last_activity_at=frappe_datetime(last, self._zone) if last else None,
+            parent_channel_id=parent.channel_id,
         )
 
     def message_candidate(

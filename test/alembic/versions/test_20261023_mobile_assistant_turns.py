@@ -36,7 +36,9 @@ def test_the_revision_follows_the_inbox_cursor_and_creates_exactly_the_model_tab
     columns = [item for item in items if isinstance(item, sa.Column)]
     constraints = [item for item in items if isinstance(item, sa.UniqueConstraint)]
     assert name == MobileAssistantTurn.__tablename__
-    assert [column.name for column in columns] == [column.name for column in MobileAssistantTurn.__table__.columns]
+    # ``conversation_id`` came later (``20261024_mobile_conversations``).
+    assert [column.name for column in columns] == [
+        column.name for column in MobileAssistantTurn.__table__.columns if column.name != "conversation_id"]
     assert {column.name for column in columns if column.primary_key} == {"job_id"}
     assert not any(column.foreign_keys for column in columns), "no foreign key, into ERP tables or ours"
     assert [tuple(constraint._pending_colargs) for constraint in constraints] == [("owner_user_id", "request_id")]

@@ -20,13 +20,13 @@ from scr.shared.prompts import answer, image, outside, plan, style, summary, tem
 GOLDEN = json.loads(Path(__file__).with_name("golden_prompts.json").read_text(encoding="utf-8"))
 PROMPTS_ROOT = Path(__file__).resolve().parents[4] / "scr" / "shared" / "prompts"
 
-SOURCE_CONTRACT_SHA256 = "4f971a8af2efda30e098ec43df089e121c20e0c3d88c4172e948add322eae7e6"
+SOURCE_CONTRACT_SHA256 = "8d719e271a20c9063a9c94d4367e16619c6a7fa6df89045e802bf8d3e3ebbf33"
 IMAGE_CONTRACT_SHA256 = "d292476bcc7a20973fb2b739c71adc0472b4f913df48bd8709ec3bbd028e865f"
 
 #: Modules whose ``__all__`` holds prompt text and version strings only.
-TEXT_MODULES = ("answer", "image", "memory", "outside", "style", "summary")
-#: Every module of the package (``plan`` and ``settings`` also hold code).
-PROMPT_MODULES = (*TEXT_MODULES, "plan", "settings")
+TEXT_MODULES = ("answer", "image", "memory", "outside", "social", "style", "summary")
+#: Every module of the package (``plan``, ``settings`` and ``turn`` also hold code).
+PROMPT_MODULES = (*TEXT_MODULES, "plan", "settings", "turn")
 #: Deleted by the owner on 2026-11-02 (prompts v10, part A).
 DELETED_MODULES = ("gateway", "rewrite", "structured", "title")
 

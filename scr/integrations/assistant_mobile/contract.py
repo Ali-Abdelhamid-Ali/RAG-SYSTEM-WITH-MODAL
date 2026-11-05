@@ -46,6 +46,7 @@ __all__ = [
     "MobileMaterial",
     "MobileMode",
     "MobileStatus",
+    "MODEL_WAKING_MESSAGE",
     "MOBILE_STATUSES",
     "STATUS_MESSAGES",
     "TERMINAL_JOB_STATES",
@@ -102,6 +103,9 @@ STATUS_MESSAGES: dict[str, str] = {
     "retention_unconfigured": "سجل المحادثات غير مُعد.",
 }
 assert set(STATUS_MESSAGES) == MOBILE_STATUSES
+#: B3 (2026-11-05): ``request_in_progress`` while the answer waits for the GPU
+#: to wake (scale to zero), in the app's language; Raven's "⏳" says the same.
+MODEL_WAKING_MESSAGE = "النموذج يستيقظ الآن، وقد يستغرق ذلك حتى 5 دقائق…"
 
 #: HTTP status -> Frappe ``exc_type``.
 ERROR_TYPES: dict[int, str] = {
@@ -204,6 +208,10 @@ class AssistantAskRequest(BaseModel):
     lessons: list[StrictStr] = Field(default_factory=list, max_length=MAX_SELECTED_LESSONS)
     #: The student's own ``file_id`` values (``GET /v1/assistant/files``).
     files: list[UUID] = Field(default_factory=list, max_length=MAX_SELECTED_FILES)
+    #: W6 (2026-11-05): the app's UUIDv4 of one conversation in the course
+    #: (each is its own history, like a Raven thread); omitted, the course's
+    #: default conversation, exactly as before.
+    conversation_id: UUID | None = None
 
     @field_validator("course", "lesson")
     @classmethod
@@ -260,6 +268,19 @@ class AssistantAskRequest(BaseModel):
             raise ValueError("request_id must be a UUIDv4")
         return value
 
+    @field_validator("conversation_id")
+    @classmethod
+    def _conversation_uuid4(cls, value: UUID | None) -> UUID | None:
+        if value is not None and value.version != 4:
+            raise ValueError("conversation_id must be a UUIDv4")
+        return value
+
+    @property
+    def conversation(self) -> str | None:
+        """The conversation as the channel id binds it (``None``: the default one)."""
+
+        return None if self.conversation_id is None else str(self.conversation_id)
+
 
 # -- response ----------------------------------------------------------------
 
@@ -309,6 +330,12 @@ class TurnView:
     answer: str | None = None
     citations: tuple[MobileCitation, ...] = ()
     search_truncated: bool = False
+    #: The student's question as asked (2026-11-05: the app redraws its
+    #: history from it); ``None`` when no stored job carries it.
+    question: str | None = None
+    #: ``data.message`` when it is not the status's fixed line (B3:
+    #: ``MODEL_WAKING_MESSAGE``); ``None`` uses ``STATUS_MESSAGES``.
+    message: str | None = None
 
 
 def iso_with_offset(value: datetime, zone: tzinfo) -> str:
@@ -326,12 +353,13 @@ def turn_payload(turn: TurnView, zone: tzinfo) -> dict[str, Any]:
         raise ValueError("unknown mobile status")
     return {
         "status": turn.status,
+        "question": turn.question,
         "answer": turn.answer,
         "citations": [citation.payload() for citation in turn.citations],
         "course": turn.course,
         "lesson": turn.lesson,
         "search_truncated": turn.search_truncated,
-        "message": STATUS_MESSAGES[turn.status],
+        "message": turn.message if turn.message is not None else STATUS_MESSAGES[turn.status],
         "turn_id": turn.turn_id,
         "request_id": str(turn.request_id),
         "created_at": iso_with_offset(turn.created_at, zone) if turn.created_at is not None else None,

@@ -423,6 +423,23 @@ def _attachment_stem(file_name: str) -> str:
     return stem if dot else file_name
 
 
+#: Part of a lesson note's ``source_digest`` beside ``LESSON_TEXT_VERSION``.
+#: Bumped when every note must be staged again although its text did not
+#: change: a reindex reuses the retained chunk manifest, so new chunk
+#: boundaries reach a note only through a new staged version.
+#: ``notes-index-v2`` (F9, 2026-11-05): a short note is one chunk
+#: (``SemanticChunkPolicy.min_tokens_mode="merge"``) instead of a heading or
+#: path line competing with its own content in the rerank.
+LESSON_NOTES_INDEX_REVISION = "notes-index-v2"
+
+
+def _lesson_notes_digest(text_digest: str) -> str:
+    """The ``source_digest`` of a lesson's ``notes.txt``: text version, index revision, text."""
+
+    material = f"{LESSON_TEXT_VERSION}\x1f{LESSON_NOTES_INDEX_REVISION}\x1f{text_digest}"
+    return sha256(material.encode("utf-8")).hexdigest()
+
+
 def _readable_title(stem: str, *, lesson_title: str, component: str) -> str:
     stem = " ".join(stem.replace("_", " ").split()).strip(" -.")
     if not any(character.isalpha() for character in stem):
@@ -693,7 +710,7 @@ class LmsSyncService:
             payload = notes.content
             desired.append(_Desired(
                 key=f"Course Lesson:{name}:body", component="notes", title=title,
-                digest=sha256(f"{LESSON_TEXT_VERSION}\x1f{notes.lesson_text.digest}".encode("utf-8")).hexdigest(),
+                digest=_lesson_notes_digest(notes.lesson_text.digest),
                 modified=content.modified, source_name=LESSON_NOTES_FILENAME, media_type=LESSON_NOTES_CONTENT_TYPE,
                 original_suffix=".txt", fetch=lambda payload=payload: payload,
             ))

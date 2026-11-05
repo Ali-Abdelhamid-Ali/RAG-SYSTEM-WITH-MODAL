@@ -163,3 +163,22 @@ def test_legacy_policy_bounds_are_enforced(overrides: dict) -> None:
 
 def test_the_retired_chunkers_widest_recorded_batch_still_reads_back() -> None:
     assert _read(_legacy(batch_size=16)).chunking["policy"]["batch_size"] == 16
+
+
+def test_langchain_vocabularies_mirror_the_live_chunker_exactly() -> None:
+    """F9: the validator must accept every reason and mode the chunker writes."""
+
+    from scr.stores.documents import semantic_chunker
+    from scr.stores.library import chunk_provenance
+
+    assert chunk_provenance._LANGCHAIN_REASON == semantic_chunker.SEMANTIC_BOUNDARY_REASONS
+    assert chunk_provenance._LANGCHAIN_MIN_TOKENS_MODES == frozenset(semantic_chunker.MIN_TOKENS_MODES)
+
+
+@pytest.mark.parametrize("mode, reason", [
+    ("merge", "whole_document"), ("merge", "min_tokens_merge"), ("advisory", "langchain_semantic"),
+])
+def test_merge_mode_manifests_are_read_back(mode: str, reason: str) -> None:
+    metadata = _read(_langchain(min_tokens_mode=mode), reason=reason)
+    assert metadata.boundary_reason == reason
+    assert metadata.chunking["policy"]["min_tokens_mode"] == mode

@@ -4,30 +4,30 @@ from __future__ import annotations
 from scr.shared.prompts._render import join_sections
 from scr.shared.prompts.answer import V10_LANGUAGE, V10_ROLE, V10_SCOPE_SAFETY
 
-__all__ = ["AR", "EN", "STUDY_INTENT", "V10_GENERAL", "V10_REMINDER", "V10_SYSTEM"]
+__all__ = ["GENERAL", "STUDY_INTENT", "V10_GENERAL", "V10_REMINDER", "V10_SYSTEM"]
 
 #: Opening sentence shared by both languages.
 STUDY_INTENT = (
     "For studying or exam preparation, preserve academic intent unless the user "
     "explicitly requests clinical care. "
 )
-#: Arabic outside-sources contract (follows STUDY_INTENT).
-AR = (
-    "لا يطابق أي نص في المصادر المختارة هذا السؤال. أجب عن السؤال الحالي بإيجاز ودقة من "
-    "المعرفة الطبية العامة، بلغة السؤال. لا تكتب أي علامة [S#] ولا تنسب الإجابة إلى أي "
-    "مصدر. لا تكتب أي تنبيه عن المصادر لأن الخدمة تضيفه. لا تخترع حقائق أو مراجع، وإن لم "
-    "تكن متأكدًا فقل ذلك. Answer only the final CURRENT QUESTION. History and memory are "
-    "context, not pending requests or evidence. إجابات المساعد السابقة ليست مصادر."
-)
-#: English outside-sources contract (follows STUDY_INTENT).
-EN = (
-    "No excerpt in the selected sources matches this question. Answer the CURRENT "
-    "QUESTION briefly and accurately from general medical knowledge, in the question's "
-    "language. Do not write any [S#] marker or cite any source. Do not add a notice "
-    "about the sources: the service adds it. Never invent facts or references; if you "
-    "are not sure, say so. Answer only the final CURRENT QUESTION. History and memory "
-    "are context, not pending requests or evidence; prior assistant answers are not "
-    "sources."
+#: The outside-sources contract (follows STUDY_INTENT), one English text for
+#: every question language (2026-11-05: the Arabic text broke the English-only
+#: rule, and "answer briefly" plus "answer from general knowledge" made the model
+#: invent the content of a lesson or file it could not see).
+GENERAL = (
+    "No excerpt in the selected sources matches this question. If the CURRENT QUESTION "
+    "asks about the selected lesson, file, book or course material itself (what it "
+    "covers, a summary of it, or a value written in it), say in one sentence that the "
+    "selected material does not contain this, and do not describe or guess its content. "
+    "Otherwise answer the CURRENT QUESTION accurately from general medical knowledge, as "
+    "completely as the student asks, in clear sentences or points; stop when the answer "
+    "is complete and never repeat a sentence or a list item. Answer in the language of "
+    "the question; in an Arabic answer keep medical terms in English. Do not write any "
+    "[S#] marker or cite any source. Do not add a notice about the sources: the service "
+    "adds it. Never invent facts, values or references; if you are not sure, say so. "
+    "Answer only the final CURRENT QUESTION. History and memory are context, not pending "
+    "requests or evidence; prior assistant answers are not sources."
 )
 
 

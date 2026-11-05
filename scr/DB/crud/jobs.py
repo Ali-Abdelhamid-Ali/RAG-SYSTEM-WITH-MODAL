@@ -85,14 +85,28 @@ class OpenNativeAnswer:
     question_message_id: str
     source_revision: int
     state: str
+    #: B3 (2026-11-05): ``model_cold_start`` while the answer waits for a
+    #: sleeping model (``MODEL_WAIT_FAILURE_KINDS``); never an answer text.
+    failure_kind: str | None = None
 
 
 #: Answer states the reconciler treats as open: accepted, not yet delivered
 #: or terminally failed.
 OPEN_NATIVE_ANSWER_STATES = frozenset({"pending", "processing", "generating", "answered", "delivering", "uncertain"})
+#: The states of an answer that may be waiting for a cold model (B3): requeued
+#: (``pending``) or claimed again and probing (``processing``), never later.
+_WAITING_FOR_MODEL_STATES = frozenset({"pending", "processing"})
 #: The states a deleted question can still cancel without racing a lease:
 #: ``pending`` (unclaimed) and ``uncertain`` (waiting for an operator).
 _CANCELLABLE_FOR_DELETED_SOURCE = frozenset({"pending", "uncertain"})
+
+
+def _open_native_answer(row: RagChatJob) -> OpenNativeAnswer:
+    return OpenNativeAnswer(
+        job_id=row.id, owner_user_id=row.owner_user_id, site=row.site, channel_id=row.channel_id,
+        question_message_id=row.question_message_id, source_revision=row.source_revision, state=row.state,
+        failure_kind=row.failure_kind,
+    )
 
 
 @dataclass(frozen=True)
@@ -1745,13 +1759,70 @@ class RagChatJobRepository:
             .order_by(RagChatJob.accepted_at.asc(), RagChatJob.id.asc())
             .limit(limit)
         ).all()
-        return [
-            OpenNativeAnswer(
-                job_id=row.id, owner_user_id=row.owner_user_id, site=row.site, channel_id=row.channel_id,
-                question_message_id=row.question_message_id, source_revision=row.source_revision, state=row.state,
+        return [_open_native_answer(row) for row in rows]
+
+    def list_native_answers_waiting_for_model(self, *, site: str, limit: int = 100) -> list[OpenNativeAnswer]:
+        """Raven answers waiting for a cold model right now, oldest first (B3, 2026-11-05).
+
+        An answer the dispatcher requeued because the model was starting keeps
+        ``failure_kind=model_cold_start`` through its next claims and loses it
+        the moment generation starts (``mark_generation_started``), so a row
+        listed here has not begun to generate and has no final answer yet.
+        Only ``pending``/``processing`` rows qualify.  Mobile jobs are never
+        listed (they have no "⏳" to edit).  Read-only.
+        """
+
+        site = validate_job_site(site)
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1_000:
+            raise ValueError("limit must be between 1 and 1000")
+        rows = self._session.scalars(
+            select(RagChatJob)
+            .where(
+                RagChatJob.kind == "answer",
+                RagChatJob.chat_id.is_(None),
+                RagChatJob.site == site,
+                RagChatJob.state.in_(_WAITING_FOR_MODEL_STATES),
+                RagChatJob.failure_kind == MODEL_COLD_START_FAILURE_KIND,
+                RagChatJob.channel_id.not_like(MOBILE_CHANNEL_PREFIX + "%"),
             )
-            for row in rows
-        ]
+            .order_by(RagChatJob.accepted_at.asc(), RagChatJob.id.asc())
+            .limit(limit)
+        ).all()
+        return [_open_native_answer(row) for row in rows]
+
+    def is_waiting_for_model(self, *, job_id: UUID) -> bool:
+        """Whether one answer is still waiting for a cold model (re-read just before a notice edit)."""
+
+        row = self._session.get(RagChatJob, job_id)
+        return (
+            row is not None and row.state in _WAITING_FOR_MODEL_STATES
+            and row.failure_kind == MODEL_COLD_START_FAILURE_KIND
+        )
+
+    def count_student_questions_since(self, *, owner_user_id: str, since: datetime) -> int:
+        """The student's questions accepted since ``since``, both channels together (R5, 2026-11-05).
+
+        Every answer job counts -- Raven and mobile, whatever its state --
+        except an assistant turn (a course command, or a fixed reply decided
+        at acceptance: ``ASSISTANT_TURN_REASONS``), which is not a question.
+        Served by ``ix_rag_chat_jobs_owner_accepted``.
+        """
+
+        owner_user_id = validate_access_user_id(owner_user_id)
+        count = self._session.scalar(
+            select(func.count()).select_from(RagChatJob).where(
+                RagChatJob.owner_user_id == owner_user_id,
+                RagChatJob.kind == "answer",
+                RagChatJob.accepted_at >= normalize_utc(since).replace(tzinfo=None),
+                or_(RagChatJob.answer_reason.is_(None), RagChatJob.answer_reason.not_in(ASSISTANT_TURN_REASONS)),
+            )
+        )
+        return int(count or 0)
+
+    def answer_job_exists(self, *, job_id: UUID) -> bool:
+        """Whether the answer job of this id was already accepted (a re-read question is not a new one)."""
+
+        return self._session.get(RagChatJob, job_id) is not None
 
     def list_silent_native_failures(
         self, *, site: str, completed_after: datetime, limit: int = 100
@@ -1783,13 +1854,7 @@ class RagChatJobRepository:
             .order_by(RagChatJob.completed_at.asc(), RagChatJob.id.asc())
             .limit(limit)
         ).all()
-        return [
-            OpenNativeAnswer(
-                job_id=row.id, owner_user_id=row.owner_user_id, site=row.site, channel_id=row.channel_id,
-                question_message_id=row.question_message_id, source_revision=row.source_revision, state=row.state,
-            )
-            for row in rows
-        ]
+        return [_open_native_answer(row) for row in rows]
 
     def cancel_native_answer_for_deleted_source(self, *, job_id: UUID, now: datetime | None = None) -> bool:
         """Cancel an open native answer whose Raven question was deleted (WS2).
