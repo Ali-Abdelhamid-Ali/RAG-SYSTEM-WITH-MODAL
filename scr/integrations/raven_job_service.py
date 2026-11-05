@@ -1801,7 +1801,7 @@ class NativeRavenJobGenerationHandler:
                     answer = cut
                     log_metric(
                         "stage_end", stage="generation", job_id=str(job.id), outcome="success",
-                        error_code="answer_loop_truncated",
+                        duration_ms=0, error_code="answer_loop_truncated",
                         finish_reason=getattr(outcome, "finish_reason", None) or "unknown",
                     )
             observation_kind: str | None = None
@@ -2520,6 +2520,7 @@ class NativeRavenJobGenerationHandler:
         )
         log_metric(
             "stage_end", stage="turn_analysis", job_id=str(job.id),
+            duration_ms=max(0, int((time.monotonic() - started) * 1000)),
             # The status and routed kind are closed enum values, never student text.
             outcome="success", error_code=f"turn_{outcome.status}_{outcome.turn_type}",
         )

@@ -119,9 +119,8 @@ def evaluation_query(question, *, mode: str) -> str:
         if not isinstance(message, dict) or message.get("role") not in {"user", "assistant"} or not isinstance(message.get("content"), str):
             raise ValueError("frozen evaluation context is invalid")
         prior_messages.append((message["role"], message["content"]))
-    # A frozen question with an earlier student turn is a follow-up by
-    # construction (in production the turn analysis decides, plan C1).
-    follow_up = any(role == "user" for role, _content in prior_messages)
+    # The frozen label stands in for the turn analysis of production (plan C1).
+    follow_up = question.get("question_type") == "follow_up"
     return build_native_retrieval_query(question=prompt, prior_messages=tuple(prior_messages), follow_up=follow_up)
 
 
@@ -146,7 +145,8 @@ def evaluation_rerank_query(question, *, mode: str) -> str:
         if not isinstance(message, dict) or message.get("role") not in {"user", "assistant"} or not isinstance(message.get("content"), str):
             raise ValueError("frozen evaluation context is invalid")
         prior_messages.append((message["role"], message["content"]))
-    follow_up = any(role == "user" for role, _content in prior_messages)
+    # The frozen label stands in for the turn analysis of production (plan C1).
+    follow_up = question.get("question_type") == "follow_up"
     return build_native_rerank_query(question=prompt, prior_messages=tuple(prior_messages), follow_up=follow_up)
 
 

@@ -89,6 +89,7 @@ def test_replay_status_does_not_overstate_query_construction_parity(contextual: 
 def test_query_modes_preserve_historical_cache_keys_and_expose_runtime_parity() -> None:
     module = _load("semantic_chunk_eval_query_modes", "evaluate_semantic_chunking.py")
     question = {
+        "question_type": "follow_up",
         "prompt": "وماذا عن التصحيح؟",
         "context": [
             {"role": "user", "content": "نتحدث عن قِصَر النظر وفق نشرة NEI."},
@@ -130,6 +131,7 @@ def test_rerank_query_modes_keep_historical_keys_and_drop_runtime_labels() -> No
     """M9.7: the reranker reads the unlabelled anchor and question, never the labels."""
     module = _load("semantic_chunk_eval_rerank_query_modes", "evaluate_semantic_chunking.py")
     question = {
+        "question_type": "follow_up",
         "prompt": "وماذا عن التصحيح؟",
         "context": [
             {"role": "user", "content": "نتحدث عن قِصَر النظر وفق نشرة NEI."},
