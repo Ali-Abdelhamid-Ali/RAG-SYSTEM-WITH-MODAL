@@ -920,11 +920,12 @@ def _valid_hit_scores(hit: EvaluationHit, *, allowed_collections: frozenset[str]
         )
         return (
             allowed_collections == _COLLECTION_POLICIES["hybrid-v1"]
-            and hit.score_basis == "rrf-v1"
+            and hit.score_basis in ("rrf-v1", "weighted-v1")
             and dense_valid and sparse_valid
             and (hit.score is not None or hit.sparse_score is not None)
             and _finite_score(hit.fused_rank_score)
-            and 0 < float(hit.fused_rank_score) <= 1
+            and 0 < float(hit.fused_rank_score)
+            and (hit.score_basis != "rrf-v1" or float(hit.fused_rank_score) <= 1)
         )
     return False
 

@@ -20,7 +20,7 @@ import os
 from dataclasses import dataclass
 from math import ceil
 from time import monotonic, perf_counter, sleep
-from typing import TYPE_CHECKING, Any, Callable, Protocol, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Protocol, Sequence, get_args
 from uuid import UUID
 
 import httpx
@@ -36,6 +36,7 @@ from .hybrid_qdrant import (
     HybridFusedSearchHit,
     LibraryHybridIndexReader,
     fuse_global_rrf,
+    fuse_global_weighted,
 )
 from .pipeline import HYBRID_EMBEDDING_MODEL, dense_point_provenance
 from .qdrant import (
@@ -64,6 +65,56 @@ class DenseQueryEmbedder(Protocol):
     def validate_configuration(self) -> None: ...
 
     def close(self) -> None: ...
+
+
+HybridFusion = Literal["weighted", "rrf"]
+HYBRID_FUSION_ENV = "RAVEN_LIBRARY_HYBRID_FUSION"
+HYBRID_DENSE_WEIGHT_ENV = "RAVEN_LIBRARY_HYBRID_DENSE_WEIGHT"
+HYBRID_SPARSE_WEIGHT_ENV = "RAVEN_LIBRARY_HYBRID_SPARSE_WEIGHT"
+
+
+@dataclass(frozen=True, slots=True)
+class HybridFusionSettings:
+    """How the dense and sparse rankings of one query are combined (2026-11-05).
+
+    ``weighted`` (default) is the BGE-M3 paper's score sum with its
+    MIRACL/MKQA weights ``w_dense=1.0, w_sparse=0.3`` (M3-Embedding, Chen et
+    al. 2024, Sec. 4.1): lexical matching is weak across languages, so it
+    must not out-vote the multilingual dense score.  ``rrf`` keeps the
+    previous equal-vote reciprocal-rank fusion (k=2).
+    """
+
+    fusion: HybridFusion = "weighted"
+    dense_weight: float = 1.0
+    sparse_weight: float = 0.3
+
+    def __post_init__(self) -> None:
+        if self.fusion not in get_args(HybridFusion):
+            raise ValueError(f"{HYBRID_FUSION_ENV} must be weighted or rrf")
+        for name, value in ((HYBRID_DENSE_WEIGHT_ENV, self.dense_weight), (HYBRID_SPARSE_WEIGHT_ENV, self.sparse_weight)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= float(value) <= 10:
+                raise ValueError(f"{name} must be a number from 0 to 10")
+        if self.dense_weight + self.sparse_weight <= 0:
+            raise ValueError("the hybrid fusion weights must not both be 0")
+
+    @classmethod
+    def from_environment(cls, environ: Mapping[str, str] | None = None) -> "HybridFusionSettings":
+        env = os.environ if environ is None else environ
+        defaults = cls()
+        fusion = (env.get(HYBRID_FUSION_ENV) or "").strip().lower() or defaults.fusion
+
+        def weight(name: str, default: float) -> float:
+            raw = (env.get(name) or "").strip()
+            try:
+                return float(raw) if raw else default
+            except ValueError:
+                raise ValueError(f"{name} must be a number") from None
+
+        return cls(
+            fusion=fusion,  # type: ignore[arg-type]  -- validated in __post_init__
+            dense_weight=weight(HYBRID_DENSE_WEIGHT_ENV, defaults.dense_weight),
+            sparse_weight=weight(HYBRID_SPARSE_WEIGHT_ENV, defaults.sparse_weight),
+        )
 
 
 class HybridQueryEmbedder(Protocol):
@@ -475,7 +526,9 @@ class HybridLibrarySearchPipeline:
         qdrant_timeout_seconds: float = SEARCH_DEADLINE_SECONDS,
         safe_retry_count: int = 0,
         safe_retry_backoff_seconds: float = 0.2,
+        fusion: HybridFusionSettings | None = None,
     ) -> None:
+        self._fusion = fusion if fusion is not None else HybridFusionSettings()
         if (
             not isinstance(qdrant_timeout_seconds, (int, float))
             or isinstance(qdrant_timeout_seconds, bool)
@@ -632,7 +685,14 @@ class HybridLibrarySearchPipeline:
             raise
         if monotonic() - started > deadline_seconds:
             raise LibraryConflict("library search deadline exceeded")
-        hits = tuple(fuse_global_rrf(dense_hits=dense_hits, sparse_hits=sparse_hits, limit=limit, k=2))
+        hits = tuple(
+            fuse_global_weighted(
+                dense_hits=dense_hits, sparse_hits=sparse_hits, limit=limit,
+                dense_weight=self._fusion.dense_weight, sparse_weight=self._fusion.sparse_weight,
+            )
+            if self._fusion.fusion == "weighted"
+            else fuse_global_rrf(dense_hits=dense_hits, sparse_hits=sparse_hits, limit=limit, k=2)
+        )
         log_metric("stage_end", stage="qdrant_query", outcome="success", provider="qdrant", duration_ms=max(0, int((perf_counter() - qdrant_started) * 1000)), input_candidates=len(candidates), retrieved_candidates=len(hits), fallback=("dense_only" if not embedding.sparse_indices else "none"))
         return HybridLibrarySearchExecution(
             hits, embedding.dense, embedding.sparse_indices, embedding.sparse_values,

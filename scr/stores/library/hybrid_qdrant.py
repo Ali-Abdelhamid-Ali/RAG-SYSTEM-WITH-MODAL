@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 import json
 import math
-from typing import Any, Iterable, Mapping, Protocol
+from typing import Any, Iterable, Literal, Mapping, Protocol, get_args
 from uuid import UUID
 
 from qdrant_client import QdrantClient
@@ -100,9 +100,16 @@ class HybridRawSearchHit:
     vector_name: str
 
 
+#: How a hybrid hit's ``fused_rank_score`` was computed.  ``rrf-v1``: the
+#: reciprocal rank in (0, 1].  ``weighted-v1``: the BGE-M3 paper's weighted
+#: score sum ``w_dense * dense + w_sparse * sparse`` (> 0).
+HybridScoreBasis = Literal["rrf-v1", "weighted-v1"]
+HYBRID_SCORE_BASES: tuple[str, ...] = get_args(HybridScoreBasis)
+
+
 @dataclass(frozen=True, slots=True)
 class HybridFusedSearchHit:
-    """A global RRF ordering while retaining each raw vector score separately."""
+    """A global fused ordering while retaining each raw vector score separately."""
 
     id: UUID
     payload: Mapping[str, object]
@@ -110,6 +117,7 @@ class HybridFusedSearchHit:
     dense_score: float | None
     sparse_score: float | None
     fused_rank_score: float
+    score_basis: HybridScoreBasis = "rrf-v1"
 
 
 class LibraryHybridIndexReader(Protocol):
@@ -685,3 +693,62 @@ def fuse_global_rrf(*, dense_hits: Iterable[HybridRawSearchHit], sparse_hits: It
             fused_rank_score=rrf,
         ))
     return fused
+
+
+def fuse_global_weighted(
+    *,
+    dense_hits: Iterable[HybridRawSearchHit],
+    sparse_hits: Iterable[HybridRawSearchHit],
+    limit: int,
+    dense_weight: float,
+    sparse_weight: float,
+) -> list[HybridFusedSearchHit]:
+    """The BGE-M3 hybrid score: ``dense_weight * s_dense + sparse_weight * s_lex``.
+
+    M3-Embedding (Chen et al., 2024, Eq. 1 and Sec. 4.1) ranks by a weighted
+    sum of the raw scores, with ``w_dense=1, w_lex=0.3`` for MIRACL and the
+    cross-lingual MKQA.  Lexical (sparse) matching finds few shared terms when
+    the query and the passage are in different languages (MKQA Recall@100:
+    sparse 45.3 vs dense 75.1), so an equal-vote rank fusion lets weak
+    lexical hits push cross-lingual dense hits out.  A point found by one
+    representation only scores 0 for the other (a lower bound).  A sum that
+    is not positive is no evidence at all and is dropped.
+    """
+
+    weights = (dense_weight, sparse_weight)
+    if not 1 <= limit <= 100 or any(
+        isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0
+        for value in weights
+    ) or dense_weight + sparse_weight <= 0:
+        raise HybridQdrantError("hybrid weighted fusion settings are invalid")
+    merged: dict[tuple[str, UUID], dict[str, object]] = {}
+    for vector_name, raw_hits in ((HYBRID_DENSE_VECTOR, dense_hits), (HYBRID_SPARSE_VECTOR, sparse_hits)):
+        for hit in raw_hits:
+            _validate_fusion_hit(hit, vector_name=vector_name)
+            key = (hit.collection_name, hit.id)
+            state = merged.setdefault(key, {"payload": hit.payload, "dense": None, "sparse": None})
+            if state["payload"] != hit.payload:
+                raise HybridQdrantError("hybrid fusion payload provenance conflicts")
+            field = "dense" if vector_name == HYBRID_DENSE_VECTOR else "sparse"
+            if state[field] is not None:
+                raise HybridQdrantError("hybrid fusion ranking contains duplicate points")
+            state[field] = float(hit.score)
+
+    def score(state: Mapping[str, object]) -> float:
+        dense = float(state["dense"]) if state["dense"] is not None else 0.0
+        sparse = float(state["sparse"]) if state["sparse"] is not None else 0.0
+        return dense_weight * dense + sparse_weight * sparse
+
+    scored = [(score(state), key, state) for key, state in merged.items()]
+    ordered = sorted(
+        (item for item in scored if item[0] > 0 and math.isfinite(item[0])),
+        key=lambda item: (-item[0], item[1][0], str(item[1][1])),
+    )[:limit]
+    return [
+        HybridFusedSearchHit(
+            id=point_id, payload=state["payload"], collection_name=collection,
+            dense_score=state["dense"], sparse_score=state["sparse"],
+            fused_rank_score=value, score_basis="weighted-v1",
+        )
+        for value, (collection, point_id), state in ordered
+    ]

@@ -1294,6 +1294,7 @@ class NativeRavenJobGenerationHandler:
                     if item is source or item.message_id not in superseded_reply_ids
                 )
             selection_json_for_history = getattr(job, "rag_library_selection_json", None)
+            unnarrowed_count = len(sources)
             if selection_json_for_history is not None:
                 epoch_ids = await self._native_selection_epoch_message_ids(access=access, job=job)
                 if epoch_ids is not None:
@@ -1310,6 +1311,9 @@ class NativeRavenJobGenerationHandler:
                     snapshot = NativeLibrarySelection.from_canonical_json(selection_json_for_history)
                     if snapshot.course_selections:
                         sources = (source,)
+            # 2026-11-05: turns of an earlier selection epoch were left out of
+            # this prompt; a summary written over them belongs to them too.
+            history_narrowed_by_epoch = len(sources) < unnarrowed_count
             _stage_timing(job.id, stage, stage_started)
             stage = "native_memory_load"
             stage_started = time.monotonic()
@@ -1348,6 +1352,12 @@ class NativeRavenJobGenerationHandler:
                     # The verified watermark predates this bounded page, so
                     # every returned row is newer and remains prompt context.
                     pass
+                elif history_narrowed_by_epoch:
+                    # Production 2026-11-05 (mobile, a lesson question right
+                    # after a whole-course one): the new selection epoch left
+                    # out the turns the summary covers, so the summary is left
+                    # out with them instead of failing the question as stale.
+                    summary = None
                 else:
                     raise NativeRavenSourceStale("native summary watermark is not in verified history")
             # M13 T20: a reply's «📚 المصادر» block never returns to the model.
@@ -1368,7 +1378,7 @@ class NativeRavenJobGenerationHandler:
                     selection_epoch=getattr(job, "rag_library_selection_version", None) or 0,
                     sources=(*history, source), summary=summary,
                     summary_version=getattr(memory, "summary_version", 0) or 0,
-                    summary_watermark=memory.summary_watermark_message_id,
+                    summary_watermark=memory.summary_watermark_message_id if summary is not None else None,
                     system_byte_budget=_native_memory_policy_byte_budget(
                         getattr(job, "rag_library_selection_json", None)),
                 ))
@@ -5651,7 +5661,9 @@ def compose_native_library_context(
     if hybrid_enabled:
         from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import ModalBGEHybridEmbeddingProvider
         from scr.stores.library.hybrid_qdrant import LibraryHybridQdrantStore
-        from scr.stores.library.search_pipeline import HybridLibraryPipelineReadiness, HybridLibrarySearchPipeline
+        from scr.stores.library.search_pipeline import (
+            HybridFusionSettings, HybridLibraryPipelineReadiness, HybridLibrarySearchPipeline,
+        )
 
         hybrid_readiness = None
         try:
@@ -5670,6 +5682,8 @@ def compose_native_library_context(
             hybrid_qdrant = LibraryHybridQdrantStore()
             hybrid_search = HybridLibrarySearchPipeline(
                 qdrant=hybrid_qdrant,
+                # BGE-M3 weighted dense+sparse fusion (2026-11-05), read once here.
+                fusion=HybridFusionSettings.from_environment(),
                 embedder=ModalBGEHybridEmbeddingProvider(
                     service_auth_settings=service_auth_settings,
                     http_client=build_library_search_embedding_http_client(deadline_seconds=vector_deadline_seconds),

@@ -90,3 +90,37 @@ def test_the_analysis_reads_the_facts_and_the_message_as_data(monkeypatch):
     assert system.content == turn.INSTRUCTION
     assert '"material": "course"' in user.content and "What is the retina?" in user.content
     assert call["response_format"] == turn.response_format()
+
+
+def test_a_new_selection_epoch_drops_the_old_summary_instead_of_failing_stale(monkeypatch):
+    """Production 2026-11-05 (job c65c1ca7, mobile): a lesson question right
+    after a whole-course one failed ``native_source_stale`` because the new
+    epoch left out the turns the summary's watermark points at."""
+
+    run = _run_m53_library_answer(
+        monkeypatch, raw="Answer [S1].", earlier_answer="An earlier answer about another scope.",
+        summary="- The student asked about the earlier scope.", epoch_message_ids=frozenset({"m53-question"}),
+    )
+    assert [method for method, _ in run.persisted] == ["persist_native_answer_if_fenced"]
+    prior = run.context_calls[0]["prior_messages"]
+    assert all("earlier scope" not in content for _role, content in prior)
+
+
+def test_the_summary_is_kept_when_the_epoch_left_its_turns_in(monkeypatch):
+    run = _run_m53_library_answer(
+        monkeypatch, raw="Answer [S1].", earlier_answer="An earlier answer.",
+        summary="- The student asked about the retina.",
+    )
+    assert [method for method, _ in run.persisted] == ["persist_native_answer_if_fenced"]
+
+
+def test_the_analysis_prompt_names_every_route_and_is_english():
+    import re
+
+    text = turn.INSTRUCTION
+    assert turn.VERSION == "raven-native-turn-analysis-v2"
+    for word in ("study_question", "follow_up", "social", "unclear", "refers_to_attachment",
+                 "refers_to_selected_material", "never social", "untrusted data"):
+        assert word in text
+    # Arabic appears only inside the quoted examples.
+    assert not re.search(r"[؀-ۿ]", re.sub(r'"[^"]*"', "", text))

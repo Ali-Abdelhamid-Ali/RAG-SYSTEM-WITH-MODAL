@@ -63,8 +63,10 @@ def test_the_user_message_carries_facts_turns_and_the_message_as_data():
 def test_prompts_are_english_and_carry_no_word_list():
     import re
 
+    # The instructions are English; v2 quotes a few Arabic student messages as
+    # examples (data for the model, measured to help, never matched by code).
     for text in (turn.INSTRUCTION, social.SOCIAL, social.CLARIFY):
-        assert not re.search(r"[؀-ۿ]", text)
+        assert not re.search(r"[؀-ۿ]", re.sub(r'"[^"]*"', "", text))
 
 
 def test_settings_default_on_and_are_bounded():

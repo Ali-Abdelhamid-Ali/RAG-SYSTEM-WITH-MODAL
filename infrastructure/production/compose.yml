@@ -166,6 +166,11 @@ x-app-environment: &app-environment
   RAVEN_LIBRARY_QDRANT_URL: http://qdrant:6333
   RAVEN_LIBRARY_HYBRID_ENABLED: "true"
   RAVEN_LIBRARY_INGEST_INDEX_PROFILE: hybrid-v1
+  # BGE-M3 paper (Chen et al. 2024, Sec. 4.1): weighted dense+sparse sum with
+  # w_dense=1.0, w_sparse=0.3 for multilingual and cross-lingual retrieval.
+  RAVEN_LIBRARY_HYBRID_FUSION: ${RAG_LIBRARY_HYBRID_FUSION:-weighted}
+  RAVEN_LIBRARY_HYBRID_DENSE_WEIGHT: ${RAG_LIBRARY_HYBRID_DENSE_WEIGHT:-1.0}
+  RAVEN_LIBRARY_HYBRID_SPARSE_WEIGHT: ${RAG_LIBRARY_HYBRID_SPARSE_WEIGHT:-0.3}
   # Query policy (library.hybrid.policy.activate.compose.yml), literals.
   RAVEN_LIBRARY_RERANK_ENABLED: "true"
   RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS: "20"

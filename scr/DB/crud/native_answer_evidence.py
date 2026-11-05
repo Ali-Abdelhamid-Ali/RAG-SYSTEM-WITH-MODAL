@@ -61,6 +61,8 @@ _HYBRID_COLLECTIONS = {
 _DENSE_SCORE_BASIS = "raw_dense_cosine"
 
 _HYBRID_SCORE_BASIS = "rrf-v1"
+#: The BGE-M3 weighted dense+sparse sum (2026-11-05): positive, not bounded by 1.
+_HYBRID_WEIGHTED_SCORE_BASIS = "weighted-v1"
 
 _DENSE_COLLECTION_POLICY = "qdrant-v1"
 
@@ -349,7 +351,7 @@ class NativeAnswerEvidenceRepository:
                 sparse_score=None, fused_rank_score=None, score_basis=score_basis,
                 collection_policy_version=policy,
             )
-        if score_basis == _HYBRID_SCORE_BASIS and policy == _HYBRID_COLLECTION_POLICY:
+        if score_basis in (_HYBRID_SCORE_BASIS, _HYBRID_WEIGHTED_SCORE_BASIS) and policy == _HYBRID_COLLECTION_POLICY:
             if (
                 not NativeAnswerEvidenceRepository._finite_optional_score(raw_dense)
                 or (raw_dense is not None and not -1.0 <= float(raw_dense) <= 1.0)
@@ -359,7 +361,8 @@ class NativeAnswerEvidenceRepository:
                 or not isinstance(fused, (int, float)) or isinstance(fused, bool)
                 # RRF uses k=2 and at most the dense+sparse lists, so a
                 # fused rank is strictly positive and cannot exceed 1.
-                or not isfinite(float(fused)) or not 0 < float(fused) <= 1
+                or not isfinite(float(fused)) or float(fused) <= 0
+                or (score_basis == _HYBRID_SCORE_BASIS and float(fused) > 1)
             ):
                 raise NativeAnswerEvidenceConflict("native hybrid library score provenance is invalid")
             return _NativeLibraryScoreProvenance(

@@ -59,6 +59,7 @@ from .management import LibrarySearchCandidate
 from scr.shared.answer_quality import remove_presentation_marks
 from .hybrid_qdrant import (
     HYBRID_INDEX_PROFILE,
+    HYBRID_SCORE_BASES,
     HYBRID_STUDENT_COLLECTION,
     HYBRID_UNIVERSITY_COLLECTION,
     HybridFusedSearchHit,
@@ -1094,7 +1095,7 @@ class LibrarySource:
     reranker_relevance_transform: Literal["sigmoid-v1"] | None = None
     sparse_score: float | None = None
     fused_rank_score: float | None = None
-    score_basis: Literal["raw_dense_cosine", "rrf-v1"] = "raw_dense_cosine"
+    score_basis: Literal["raw_dense_cosine", "rrf-v1", "weighted-v1"] = "raw_dense_cosine"
     collection_policy_version: Literal["qdrant-v1", "hybrid-v1"] = "qdrant-v1"
     # ``text_digest`` stays the digest of the kept chunk itself (the seed), the
     # physical point the reranker scored, even when ``text`` also carries its
@@ -2446,7 +2447,7 @@ def _authorized_sources(
             dense_score = _finite_score(hit.score, field="dense score", required=True)
             sparse_score = None
             fused_rank_score = None
-            score_basis: Literal["raw_dense_cosine", "rrf-v1"] = "raw_dense_cosine"
+            score_basis: Literal["raw_dense_cosine", "rrf-v1", "weighted-v1"] = "raw_dense_cosine"
             collection_policy_version: Literal["qdrant-v1", "hybrid-v1"] = "qdrant-v1"
         elif candidate.index_profile == HYBRID_INDEX_PROFILE and isinstance(hit, HybridFusedSearchHit):
             expected_collection = _HYBRID_COLLECTIONS[candidate.scope]
@@ -2459,11 +2460,14 @@ def _authorized_sources(
                 or dense_score is None and sparse_score is None
             ):
                 raise LibraryRetrievalUnavailable("library search returned invalid provenance")
-            if fused_rank_score is None or not 0 < fused_rank_score <= 1.0:
+            hit_basis = getattr(hit, "score_basis", "rrf-v1")
+            # rrf-v1 is a reciprocal rank in (0, 1]; weighted-v1 is the
+            # BGE-M3 weighted score sum, positive and not bounded by 1.
+            if fused_rank_score is None or fused_rank_score <= 0 or (hit_basis == "rrf-v1" and fused_rank_score > 1.0):
                 raise LibraryRetrievalUnavailable("library search returned invalid provenance")
-            if payload.get("index_profile") != HYBRID_INDEX_PROFILE:
+            if hit_basis not in HYBRID_SCORE_BASES or payload.get("index_profile") != HYBRID_INDEX_PROFILE:
                 raise LibraryRetrievalUnavailable("library search returned invalid provenance")
-            score_basis = "rrf-v1"
+            score_basis = hit_basis
             collection_policy_version = "hybrid-v1"
         else:
             raise LibraryRetrievalUnavailable("library search returned invalid provenance")

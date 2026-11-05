@@ -1907,6 +1907,8 @@ def _run_m53_library_answer(
     generate_error: Exception | None = None,
     earlier_answer: str | None = None,
     turn: str | None = None,
+    summary: str | None = None,
+    epoch_message_ids: frozenset[str] | None = None,
 ):
     """Drive one native answer for M5.3 without a database.
 
@@ -2029,6 +2031,9 @@ def _run_m53_library_answer(
     class History:
         def history_through_source(self, **_kwargs): return (*earlier, source)
 
+        def resolve_verified_message(self, **kwargs):
+            return next(item for item in (*earlier, source) if item.message_id == kwargs["message_id"])
+
     class Lease:
         async def assert_held(self): return None
         async def release(self): return None
@@ -2063,10 +2068,15 @@ def _run_m53_library_answer(
                 history_limit=20, request_timeout_seconds=60, medmo_model="medmo-test", max_new_tokens=512,
             ),
         ),
-        history_provider=History(), native_store_factory=lambda: SimpleNamespace(), library_context_assembler=context,
+        history_provider=History(),
+        native_store_factory=lambda: SimpleNamespace() if epoch_message_ids is None else SimpleNamespace(
+            native_selection_epoch_message_ids=lambda **_kwargs: epoch_message_ids),
+        library_context_assembler=context,
         image_resolver=SimpleNamespace(read_verified_image=lambda **_kwargs: verified_image),
     )
-    handler._load_native_memory = lambda **_kwargs: SimpleNamespace(summary=None, summary_watermark_message_id=None, facts=())
+    handler._load_native_memory = lambda **_kwargs: SimpleNamespace(
+        summary=summary, summary_watermark_message_id="m53-earlier-answer" if summary is not None else None, facts=(),
+    )
     persisted: list[tuple[str, dict]] = []
     recorded: list[dict] = []
     previews: list[tuple[str, dict]] = []

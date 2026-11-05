@@ -25,6 +25,7 @@ import pytest
 
 from scr.stores.library.contracts import ClaimedIndexContext, LibraryConflict
 from scr.stores.library.search_pipeline import (
+    HybridFusionSettings,
     DenseQueryEmbedder,
     HybridLibrarySearchPipeline,
     HybridQueryEmbedder,
@@ -736,7 +737,9 @@ def test_a_query_over_what_the_library_wrote_returns_exactly_what_the_read_port_
     assert dense.unstamped_points == 0  # the writer stamped every point it wrote
 
     hybrid_candidates = [candidate(written[2]), candidate(written[3])]
-    hybrid = HybridLibrarySearchPipeline(qdrant=hybrid_store, embedder=_TextHybridEmbedder()).search_with_query_vectors(
+    hybrid = HybridLibrarySearchPipeline(qdrant=hybrid_store, embedder=_TextHybridEmbedder(),
+        # Pinned: these rankings were recorded with the equal-vote RRF.
+        fusion=HybridFusionSettings(fusion="rrf")).search_with_query_vectors(
         query=query, candidates=hybrid_candidates, owner_user_id=owner, limit=4,
     )
     (embedding,) = _TextHybridEmbedder().embed_texts([query])
@@ -848,7 +851,9 @@ def _pinned_rankings() -> dict[str, list[list[object]]]:
 
     owner = "student@example.invalid"
     dense = LibrarySearchPipeline(qdrant=dense_store, embedder=_TextEmbedder())
-    hybrid = HybridLibrarySearchPipeline(qdrant=hybrid_store, embedder=_TextHybridEmbedder())
+    hybrid = HybridLibrarySearchPipeline(qdrant=hybrid_store, embedder=_TextHybridEmbedder(),
+        # Pinned: these rankings were recorded with the equal-vote RRF.
+        fusion=HybridFusionSettings(fusion="rrf"))
     rankings: dict[str, list[list[object]]] = {}
     for query in _PINNED_QUERIES:
         for profile in (SEARCH_PROFILE_LIVE, SEARCH_PROFILE_RECALL):

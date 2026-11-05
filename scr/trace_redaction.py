@@ -172,7 +172,7 @@ _PROMPT_VERSIONS = frozenset({
     "raven-native-library-answer-v6", "raven-native-library-answer-v7", "raven-native-library-answer-v8",
     "raven-native-library-answer-v9", "raven-native-library-answer-v10",
     "raven-native-chat-v10", "raven-native-question-plan-v1",
-    "raven-native-social-v1", "raven-native-clarify-v1", "raven-native-turn-analysis-v1",
+    "raven-native-social-v1", "raven-native-clarify-v1", "raven-native-turn-analysis-v1", "raven-native-turn-analysis-v2",
     "raven-native-image-interpretation-v3", "raven-native-image-interpretation-mixed-v3",
     "raven-native-image-interpretation-v4", "raven-native-image-interpretation-mixed-v4",
     "raven-native-image-interpretation-v5", "raven-native-image-interpretation-mixed-v5",
@@ -181,7 +181,7 @@ _PROMPT_VERSIONS = frozenset({
 })
 _MODEL_NAMES = frozenset({"bge-m3", "bge-reranker-v2-m3", "medmo", "medmo-8b", "medmo-8b-fp8", "rag-query-medmo"})
 _LIBRARY_SCOPES = frozenset({"public", "private"})
-_SCORE_BASES = frozenset({"raw_dense_cosine", "rrf-v1"})
+_SCORE_BASES = frozenset({"raw_dense_cosine", "rrf-v1", "weighted-v1"})
 # ``NativeAnswerDecision.query_status`` (``scr/DB/schemas/native_library.py``).
 _QUERY_STATUSES = frozenset({
     "deterministic_baseline", "rewrite_used", "rewrite_unavailable_fallback", "rewrite_fallback", "not_applicable",

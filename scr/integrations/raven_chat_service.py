@@ -1509,6 +1509,8 @@ class MedMoHttpChatClient:
             "max_tokens": max_tokens,
             "response_format": _validated_structured_answer_response_format(response_format, image_count=0),
         }
+        if self._settings.answer_temperature is not None:
+            payload["temperature"] = self._settings.answer_temperature
         if invocation is not None:
             payload["request_id"] = str(invocation.run_id)
         return await self._completion(
@@ -1534,6 +1536,10 @@ class MedMoHttpChatClient:
             "max_tokens": max_tokens,
             "response_format": _validated_structured_answer_response_format(response_format, image_count=0),
         }
+        # 2026-11-05: a classification is decoded like the answer (greedy by
+        # default); unset, the server sampled and routed a lesson question as social.
+        if self._settings.answer_temperature is not None:
+            payload["temperature"] = self._settings.answer_temperature
         if invocation is not None:
             payload["request_id"] = str(invocation.run_id)
         return await self._completion(
