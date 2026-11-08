@@ -118,9 +118,29 @@ def test_the_analysis_prompt_names_every_route_and_is_english():
     import re
 
     text = turn.INSTRUCTION
-    assert turn.VERSION == "raven-native-turn-analysis-v2"
+    assert turn.VERSION == "raven-native-turn-analysis-v4"
     for word in ("study_question", "follow_up", "social", "unclear", "refers_to_attachment",
                  "refers_to_selected_material", "never social", "untrusted data"):
         assert word in text
     # Arabic appears only inside the quoted examples.
     assert not re.search(r"[؀-ۿ]", re.sub(r'"[^"]*"', "", text))
+
+
+def test_the_turn_metric_records_both_flags(monkeypatch, caplog):
+    """Plan 2026-11-08 A2: a missed unsent-image reference (65672de0) must be visible."""
+
+    import logging
+
+    caplog.set_level(logging.INFO, logger="rag.metrics")
+    _run_m53_library_answer(monkeypatch, raw="Answer [S1].", turn=_analysis(material=True))
+    [line] = [record.getMessage() for record in caplog.records if '"stage":"turn_analysis"' in record.getMessage()]
+    assert '"refers_to_attachment":false' in line and '"refers_to_selected_material":true' in line
+
+
+def test_the_turn_metric_has_no_flags_without_an_analysis(monkeypatch, caplog):
+    import logging
+
+    caplog.set_level(logging.INFO, logger="rag.metrics")
+    _run_m53_library_answer(monkeypatch, raw="Answer [S1].", turn="not json")
+    [line] = [record.getMessage() for record in caplog.records if '"stage":"turn_analysis"' in record.getMessage()]
+    assert "refers_to_attachment" not in line

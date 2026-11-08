@@ -50,7 +50,7 @@ def scoped_snapshot(fixture):
     profiles={v['index_profile'] for v in state['versions'] if v['id'] in {r['active_version_id'] for r in state['resources']}}
     state['qdrant_points']={}
     try:
-        for profile,collection in [('dense-v1','university_materials'),('hybrid-v1','university_materials_hybrid_v1')]:
+        for profile,collection in [('hybrid-v1','university_materials_hybrid_v1')]:
             if profile not in profiles:continue
             f=models.Filter(must=[models.FieldCondition(key='resource_id',match=models.MatchAny(any=[str(x) for x in ids]))])
             state['qdrant_points'][collection]=q.count(collection_name=collection,count_filter=f,exact=True).count

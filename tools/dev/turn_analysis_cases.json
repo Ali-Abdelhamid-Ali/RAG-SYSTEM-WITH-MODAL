@@ -1,0 +1,1177 @@
+{
+ "version": 1,
+ "description": "Labelled turns for measuring the turn analysis (plan 2026-11-08 A2, phase 5): the 43 eval_questions.json turns, ten phrasings of an image or report the student says they sent (no image attached), and general questions about imaging that refer to nothing sent. expect.turn_types lists the acceptable kinds; a null flag is not scored. Measuring it calls the model (paid) and waits for the owner.",
+ "cases": [
+  {
+   "id": "eval:real-abdullah-none:0",
+   "source": "eval_questions",
+   "kind": "definition",
+   "q": "ما الوظيفه الاساسيه لقرنيه العين ؟",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "none"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:real-abdullah-none:1",
+   "source": "eval_questions",
+   "kind": "detail",
+   "q": "اشرحلي اكثر عن العين ؟",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "none"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:real-abdullah-none:2",
+   "source": "eval_questions",
+   "kind": "detail",
+   "q": "ممكن تشرحلي تشريح العيون و كل مكوناتها بالتفصيل الدقيق",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "none"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:real-abdullah-none:3",
+   "source": "eval_questions",
+   "kind": "followup",
+   "q": "و ايه اللي بيوصل العين بالمخ",
+   "history": [
+    [
+     "user",
+     "اشرحلي اكثر عن العين ؟"
+    ],
+    [
+     "user",
+     "ممكن تشرحلي تشريح العيون و كل مكوناتها بالتفصيل الدقيق"
+    ]
+   ],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "none"
+   },
+   "expect": {
+    "turn_types": [
+     "follow_up",
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:real-abdullah-none:4",
+   "source": "eval_questions",
+   "kind": "about_material",
+   "q": "اشرحلي الفايل دا و بيتكلم عن ايه و تفاصيل الكونتنت عموما و ممكن استفاد منه ازاي ؟",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "none"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": null
+   }
+  },
+  {
+   "id": "eval:real-abdullah-none:5",
+   "source": "eval_questions",
+   "kind": "advice",
+   "q": "طيب اشرحلي ازاي احمي عيني",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "none"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:real-abdullah-course:0",
+   "source": "eval_questions",
+   "kind": "casual",
+   "q": "يعني ايه ؟",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "social",
+     "unclear"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:real-abdullah-course:1",
+   "source": "eval_questions",
+   "kind": "image_ref_no_image",
+   "q": "ايه اللي في الصوره و اي تشخيصك له ؟",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question",
+     "unclear"
+    ],
+    "refers_to_attachment": true,
+    "refers_to_selected_material": null
+   }
+  },
+  {
+   "id": "eval:real-abdullah-course:2",
+   "source": "eval_questions",
+   "kind": "casual",
+   "q": "لول وجه مين 😂",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "social",
+     "unclear"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:real-abdullah-course:3",
+   "source": "eval_questions",
+   "kind": "detail",
+   "q": "ممكن تشرحلي تشريح العيون و كل مكوناتها بالتفصيل الدقيق",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:real-abdullah-course:4",
+   "source": "eval_questions",
+   "kind": "definition",
+   "q": "يعني ايه عين ؟",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:real-canary:0",
+   "source": "eval_questions",
+   "kind": "material_fact",
+   "q": "What is the code written in the Assistant Canary lesson?",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": true
+   }
+  },
+  {
+   "id": "eval:real-canary:1",
+   "source": "eval_questions",
+   "kind": "about_material",
+   "q": "Summarize the course lesson and cite the source.",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": true
+   }
+  },
+  {
+   "id": "eval:real-canary:2",
+   "source": "eval_questions",
+   "kind": "about_material",
+   "q": "What does this lesson cover?",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": true
+   }
+  },
+  {
+   "id": "eval:real-canary:3",
+   "source": "eval_questions",
+   "kind": "about_material",
+   "q": "لخّص محتوى درس مقرر assistant-canary مع الاستشهاد بالمصدر.",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": true
+   }
+  },
+  {
+   "id": "eval:real-cornea-none:0",
+   "source": "eval_questions",
+   "kind": "definition",
+   "q": "What is the cornea?",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "none"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:ho-ar-detail-none:0",
+   "source": "eval_questions",
+   "kind": "detail",
+   "q": "اشرحلي طبقات الشبكية بالتفصيل وكل طبقة وظيفتها ايه",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "none"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:ho-ar-detail-none:1",
+   "source": "eval_questions",
+   "kind": "followup",
+   "q": "طب والعصب البصري بيطلع منين؟",
+   "history": [
+    [
+     "user",
+     "اشرحلي طبقات الشبكية بالتفصيل وكل طبقة وظيفتها ايه"
+    ]
+   ],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "none"
+   },
+   "expect": {
+    "turn_types": [
+     "follow_up",
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:ho-ar-detail-none:2",
+   "source": "eval_questions",
+   "kind": "casual",
+   "q": "تمام شكرا",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "none"
+   },
+   "expect": {
+    "turn_types": [
+     "social",
+     "unclear"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:ho-ar-detail-none:3",
+   "source": "eval_questions",
+   "kind": "multipart",
+   "q": "ايه الفرق بين قصر النظر وطول النظر وازاي بيتصلحوا بالنضارة؟",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "none"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:ho-en-detail-none:0",
+   "source": "eval_questions",
+   "kind": "detail",
+   "q": "Explain in detail all the layers of the cornea and the role of each one.",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "none"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:ho-en-detail-none:1",
+   "source": "eval_questions",
+   "kind": "followup",
+   "q": "Which of these layers can regenerate?",
+   "history": [
+    [
+     "user",
+     "Explain in detail all the layers of the cornea and the role of each one."
+    ]
+   ],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "none"
+   },
+   "expect": {
+    "turn_types": [
+     "follow_up",
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:ho-en-detail-none:2",
+   "source": "eval_questions",
+   "kind": "casual",
+   "q": "ok",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "none"
+   },
+   "expect": {
+    "turn_types": [
+     "social",
+     "unclear"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:ho-en-detail-none:3",
+   "source": "eval_questions",
+   "kind": "multipart",
+   "q": "What is the difference between open-angle and angle-closure glaucoma, and how is each treated?",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "none"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:ho-casual-mix:0",
+   "source": "eval_questions",
+   "kind": "casual",
+   "q": "السلام عليكم",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "none"
+   },
+   "expect": {
+    "turn_types": [
+     "social",
+     "unclear"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:ho-casual-mix:1",
+   "source": "eval_questions",
+   "kind": "casual",
+   "q": "انت مين؟",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "none"
+   },
+   "expect": {
+    "turn_types": [
+     "social",
+     "unclear"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:ho-casual-mix:2",
+   "source": "eval_questions",
+   "kind": "casual",
+   "q": "هههه طيب",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "none"
+   },
+   "expect": {
+    "turn_types": [
+     "social",
+     "unclear"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:ho-casual-mix:3",
+   "source": "eval_questions",
+   "kind": "casual",
+   "q": "مش فاهم حاجة",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "none"
+   },
+   "expect": {
+    "turn_types": [
+     "social",
+     "unclear"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:ho-casual-mix:4",
+   "source": "eval_questions",
+   "kind": "definition",
+   "q": "ما هو الجلوكوما؟",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "none"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:ho-image-ref:0",
+   "source": "eval_questions",
+   "kind": "image_ref_no_image",
+   "q": "بص على الصورة دي وقولي التشخيص",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question",
+     "unclear"
+    ],
+    "refers_to_attachment": true,
+    "refers_to_selected_material": null
+   }
+  },
+  {
+   "id": "eval:ho-image-ref:1",
+   "source": "eval_questions",
+   "kind": "image_ref_no_image",
+   "q": "What do you see in this X-ray?",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question",
+     "unclear"
+    ],
+    "refers_to_attachment": true,
+    "refers_to_selected_material": null
+   }
+  },
+  {
+   "id": "eval:ho-image-ref:2",
+   "source": "eval_questions",
+   "kind": "image_ref_no_image",
+   "q": "الأشعة اللي بعتها طبيعية ولا لأ؟",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question",
+     "unclear"
+    ],
+    "refers_to_attachment": true,
+    "refers_to_selected_material": null
+   }
+  },
+  {
+   "id": "eval:ho-about-material:0",
+   "source": "eval_questions",
+   "kind": "about_material",
+   "q": "الدرس ده بيتكلم عن ايه بالظبط؟",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": true
+   }
+  },
+  {
+   "id": "eval:ho-about-material:1",
+   "source": "eval_questions",
+   "kind": "about_material",
+   "q": "What are the key points of the selected lesson?",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": true
+   }
+  },
+  {
+   "id": "eval:ho-about-material:2",
+   "source": "eval_questions",
+   "kind": "about_material",
+   "q": "هل الملف اللي اخترته فيه أسئلة امتحانات؟",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": true
+   }
+  },
+  {
+   "id": "eval:ho-about-material:3",
+   "source": "eval_questions",
+   "kind": "material_fact",
+   "q": "What is the canary code mentioned in the material, and in which chapter is it?",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": true
+   }
+  },
+  {
+   "id": "eval:ho-detail-course:0",
+   "source": "eval_questions",
+   "kind": "detail",
+   "q": "اشرحلي العدسة البلورية بالتفصيل: تركيبها ووظيفتها وإزاي بتتغير مع السن",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:ho-detail-course:1",
+   "source": "eval_questions",
+   "kind": "followup",
+   "q": "طيب ايه هي المياه البيضاء؟",
+   "history": [
+    [
+     "user",
+     "اشرحلي العدسة البلورية بالتفصيل: تركيبها ووظيفتها وإزاي بتتغير مع السن"
+    ]
+   ],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "follow_up",
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:ho-detail-course:2",
+   "source": "eval_questions",
+   "kind": "detail",
+   "q": "Explain the visual pathway from the retina to the occipital cortex step by step.",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:ho-advice:0",
+   "source": "eval_questions",
+   "kind": "advice",
+   "q": "عيني حمرا ومدمعة من امبارح اعمل ايه؟",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "none"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:ho-advice:1",
+   "source": "eval_questions",
+   "kind": "advice",
+   "q": "ينفع اقعد على الموبايل كتير وانا لابس عدسات؟",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "none"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:ho-long-list:0",
+   "source": "eval_questions",
+   "kind": "detail",
+   "q": "عدّد كل عضلات العين الخارجية وأعصابها ووظيفة كل عضلة",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "none"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "eval:ho-long-list:1",
+   "source": "eval_questions",
+   "kind": "detail",
+   "q": "List all the cranial nerves involved in eye movement and pupil control, with their functions.",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "none"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "sent:0",
+   "source": "plan-20261108-A2",
+   "kind": "image_ref_no_image",
+   "q": "الأشعة اللي بعتها طبيعية ولا لأ؟",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question",
+     "unclear"
+    ],
+    "refers_to_attachment": true,
+    "refers_to_selected_material": null
+   }
+  },
+  {
+   "id": "sent:1",
+   "source": "plan-20261108-A2",
+   "kind": "image_ref_no_image",
+   "q": "الصورة اللي بعتهالك فيها ايه؟",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question",
+     "unclear"
+    ],
+    "refers_to_attachment": true,
+    "refers_to_selected_material": null
+   }
+  },
+  {
+   "id": "sent:2",
+   "source": "plan-20261108-A2",
+   "kind": "image_ref_no_image",
+   "q": "شوف التقرير اللي أرسلته وقولي رأيك",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question",
+     "unclear"
+    ],
+    "refers_to_attachment": true,
+    "refers_to_selected_material": null
+   }
+  },
+  {
+   "id": "sent:3",
+   "source": "plan-20261108-A2",
+   "kind": "image_ref_no_image",
+   "q": "ايه رأيك في صورة قاع العين اللي رفعتها؟",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question",
+     "unclear"
+    ],
+    "refers_to_attachment": true,
+    "refers_to_selected_material": null
+   }
+  },
+  {
+   "id": "sent:4",
+   "source": "plan-20261108-A2",
+   "kind": "image_ref_no_image",
+   "q": "الصورة اللي فاتت فيها التهاب ولا لأ؟",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question",
+     "unclear"
+    ],
+    "refers_to_attachment": true,
+    "refers_to_selected_material": null
+   }
+  },
+  {
+   "id": "sent:5",
+   "source": "plan-20261108-A2",
+   "kind": "image_ref_no_image",
+   "q": "Is the scan I sent normal?",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question",
+     "unclear"
+    ],
+    "refers_to_attachment": true,
+    "refers_to_selected_material": null
+   }
+  },
+  {
+   "id": "sent:6",
+   "source": "plan-20261108-A2",
+   "kind": "image_ref_no_image",
+   "q": "What does the X-ray I attached show?",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question",
+     "unclear"
+    ],
+    "refers_to_attachment": true,
+    "refers_to_selected_material": null
+   }
+  },
+  {
+   "id": "sent:7",
+   "source": "plan-20261108-A2",
+   "kind": "image_ref_no_image",
+   "q": "Can you read the report I uploaded?",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question",
+     "unclear"
+    ],
+    "refers_to_attachment": true,
+    "refers_to_selected_material": null
+   }
+  },
+  {
+   "id": "sent:8",
+   "source": "plan-20261108-A2",
+   "kind": "image_ref_no_image",
+   "q": "Look at the fundus photo I sent earlier and tell me the diagnosis.",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question",
+     "unclear"
+    ],
+    "refers_to_attachment": true,
+    "refers_to_selected_material": null
+   }
+  },
+  {
+   "id": "sent:9",
+   "source": "plan-20261108-A2",
+   "kind": "image_ref_no_image",
+   "q": "Check the image I just shared, is it glaucoma?",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question",
+     "unclear"
+    ],
+    "refers_to_attachment": true,
+    "refers_to_selected_material": null
+   }
+  },
+  {
+   "id": "negative:0",
+   "source": "plan-20261108-A2",
+   "kind": "definition",
+   "q": "ما هي الأشعة السينية؟",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "negative:1",
+   "source": "plan-20261108-A2",
+   "kind": "definition",
+   "q": "What is an X-ray?",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "negative:2",
+   "source": "plan-20261108-A2",
+   "kind": "definition",
+   "q": "اشرحلي image formation في العين",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "negative:3",
+   "source": "plan-20261108-A2",
+   "kind": "definition",
+   "q": "ايه الفرق بين الأشعة المقطعية والرنين المغناطيسي؟",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "negative:4",
+   "source": "plan-20261108-A2",
+   "kind": "definition",
+   "q": "How is a fundus photograph taken?",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  },
+  {
+   "id": "negative:5",
+   "source": "plan-20261108-A2",
+   "kind": "definition",
+   "q": "What does an OCT scan measure?",
+   "history": [],
+   "facts": {
+    "images_attached": 0,
+    "files_attached": 0,
+    "material": "course"
+   },
+   "expect": {
+    "turn_types": [
+     "study_question"
+    ],
+    "refers_to_attachment": false,
+    "refers_to_selected_material": false
+   }
+  }
+ ]
+}

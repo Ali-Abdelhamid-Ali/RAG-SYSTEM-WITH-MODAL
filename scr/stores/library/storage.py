@@ -94,6 +94,26 @@ class LibraryOriginalStore:
             raise LibraryConflict("staged original changed during bounded read")
         return data
 
+    def copy_private_original(
+        self, *, source_relative_path: str, expected_digest: str, resource_id: UUID, version_id: UUID,
+    ) -> tuple[str, str]:
+        """Copy one private original to a new version's own path, proving its bytes (B8).
+
+        A re-extraction stages a new version of the same file.  The old
+        version's cleanup removes the old path, so the new version needs its
+        own copy; a copy whose digest differs from ``expected_digest`` (the
+        version row's ``original_digest``) is refused and nothing is written.
+        """
+        source_relative_path = validate_relative_original_path(source_relative_path)
+        parts = source_relative_path.split("/", 3)
+        if len(parts) != 4 or parts[0] != "private" or parts[1] != str(resource_id):
+            raise LibraryConflict("only a private original of this resource is copied")
+        content = self.read_original(relative_path=source_relative_path, max_bytes=MAX_DOCUMENT_SOURCE_BYTES)
+        if sha256(content).hexdigest() != expected_digest:
+            raise LibraryConflict("private original digest does not match its version", code="source_digest_mismatch")
+        return self._write(retention="private", resource_id=resource_id, version_id=version_id,
+                           filename=parts[3], content=content)
+
     def _write(self, *, retention: str, resource_id: UUID, version_id: UUID, filename: str, content: bytes) -> tuple[str, str]:
         if not isinstance(content, bytes) or not content:
             raise LibraryConflict("original content is required")

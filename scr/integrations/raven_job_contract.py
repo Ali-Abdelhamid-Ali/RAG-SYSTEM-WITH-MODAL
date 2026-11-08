@@ -24,6 +24,11 @@ from scr.integrations.raven_persistence import RAVEN_PERSISTENCE_NAMESPACE
 from scr.integrations.frappe_native_reader import CALLBACK_TOKEN_HEADER, RavenDeliverySettings
 from scr.shared.service_auth import MAX_SIGNED_BODY_BYTES, ServiceAuthConfigurationError, ServiceAuthError, ServiceAuthSettings, ServicePurpose, legacy_development_mode_enabled, sign_service_request
 from scr.shared.image_type import MAX_QUESTION_IMAGES
+from scr.DB.schemas.pending_files import (
+    FILE_STAGING_FAILED_FAILURE_KIND,
+    MAX_PENDING_FILE_KEYS,
+    validate_pending_file_keys,
+)
 
 
 MAX_QUESTION_CHARS = 12_000
@@ -97,6 +102,10 @@ class RavenJobRequest(BaseModel):
     #: 2026-11-03: the question's Raven Image message IDs in send order (up to
     #: ``MAX_QUESTION_IMAGES``).  ``image_attachment_id`` alone still means one.
     image_attachment_ids: tuple[StrictStr, ...] = Field(default=(), max_length=MAX_QUESTION_IMAGES)
+    #: B9 (release 2026-11-08): the library staging keys of the student files
+    #: sent in the question's batch (``raven-<message id>``).  The answer waits
+    #: until each is ready and then searches it with the chosen course.
+    pending_file_keys: tuple[StrictStr, ...] = Field(default=(), max_length=MAX_PENDING_FILE_KEYS)
 
     # The repository's own validators, imported rather than restated, so a
     # locator this contract accepts is one the job and provenance stores accept.
@@ -124,6 +133,7 @@ class RavenJobRequest(BaseModel):
                 raise ValueError("image_attachment_id is invalid")
         if len(set(self.attachment_ids)) != len(self.attachment_ids):
             raise ValueError("an image may be attached only once")
+        validate_pending_file_keys(self.pending_file_keys)
         return self
 
     @property
@@ -257,7 +267,15 @@ FAILURE_NOTICE_LIBRARY = (
     "عذرًا، تعذّر الوصول إلى المواد الدراسية المحددة للإجابة عن هذا السؤال. "
     "يُرجى إعادة المحاولة بعد قليل أو اختيار مواد أخرى."
 )
-FAILURE_NOTICE_TEXTS = frozenset({FAILURE_NOTICE_GENERAL, FAILURE_NOTICE_LIBRARY})
+#: B9 (release 2026-11-08): a file sent with the question was refused by
+#: indexing (``failure_kind=file_staging_failed``), so the answer it waited
+#: for is not given.  A file still indexing at the queue deadline keeps the
+#: general notice (``file_staging``): sending it again may then succeed.
+FAILURE_NOTICE_FILE_STAGING = (
+    "عذرًا، تعذّرت قراءة الملف المرسَل مع هذا السؤال، لذلك لم تكتمل الإجابة. "
+    "يُرجى التأكد من الملف وإعادة إرساله مع السؤال."
+)
+FAILURE_NOTICE_TEXTS = frozenset({FAILURE_NOTICE_GENERAL, FAILURE_NOTICE_LIBRARY, FAILURE_NOTICE_FILE_STAGING})
 
 
 def failure_notice_text(failure_kind: str | None) -> str:
@@ -265,6 +283,8 @@ def failure_notice_text(failure_kind: str | None) -> str:
 
     if isinstance(failure_kind, str) and failure_kind.startswith("library_context"):
         return FAILURE_NOTICE_LIBRARY
+    if failure_kind == FILE_STAGING_FAILED_FAILURE_KIND:
+        return FAILURE_NOTICE_FILE_STAGING
     return FAILURE_NOTICE_GENERAL
 
 

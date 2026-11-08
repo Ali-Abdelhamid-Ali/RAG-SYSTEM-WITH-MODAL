@@ -159,8 +159,7 @@ class Identity:
 
 _COHORT = "rag-library-cohort-20261001"
 #: The isolated cohort the library fixtures and the six-student live gate use
-#: (``tools/activate_isolated_hybrid_fixture.py``,
-#: ``test/end_to_end/test_library_six_cohort_live.py``).  Student 1's channel is
+#: (``test/end_to_end/test_library_six_cohort_live.py``).  Student 1's channel is
 #: the one ``tools/student_simulation/questions/smoke-5.yaml`` drives.
 IDENTITIES: tuple[Identity, ...] = (
     Identity("student-1", f"{_COHORT}-student-1{SYNTHETIC_OWNER_SUFFIX}", "student", "طالب تجريبي 1", "5shl6i2gsq"),

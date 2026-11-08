@@ -81,6 +81,10 @@ PROJECT_LOGGERS = (
     # 2026-11-04: the library worker waiting for a cold GPU.
     "raven.library.model_wait",
     "rag.library.lms_sync",
+    # Release 2026-11-08 (C2): the optional failed-sync alert.
+    "raven.library.lms_alert",
+    # Release 2026-11-08 (B4): the library worker's failure-code log.
+    "raven.library.worker",
     "modal_gateway",
     "uvicorn.access",
     "uvicorn.error",

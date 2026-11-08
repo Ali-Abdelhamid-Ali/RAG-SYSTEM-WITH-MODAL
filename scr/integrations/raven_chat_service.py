@@ -435,6 +435,10 @@ DECODING_GUARDS = frozenset({"raven_no_repeat_ngram_v1"})
 #: (tools/dev/answer_replay.py) chooses otherwise.
 RETRY_SAMPLING_DEFAULTS = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "repetition_penalty": 1.1}
 
+#: The study-answer floor (plan 2026-11-08 A1); 0 is off.
+ANSWER_MIN_TOKENS_ENV = "RAVEN_CHAT_ANSWER_MIN_TOKENS"
+MAX_ANSWER_MIN_TOKENS = 512
+
 
 @dataclass(frozen=True)
 class RavenChatServiceSettings:
@@ -478,6 +482,14 @@ class RavenChatServiceSettings:
     #: A server-side decoding guard named on answer calls
     #: (``RAVEN_CHAT_ANSWER_DECODING_GUARD``, off until measured, 2026-11-08).
     answer_decoding_guard: str | None = None
+    #: The fewest tokens a study answer may stop at (``RAVEN_CHAT_ANSWER_MIN_TOKENS``,
+    #: plan 2026-11-08 A1/G1): the 8B model ended study answers after their
+    #: opening line (8-19 tokens, ``finish_reason=stop``); ``min_tokens=48``
+    #: turned them into full answers and left a short sound answer unchanged
+    #: (``design/review/eval/EARLY-STOP-FIX-20261108.jsonl``).  It lengthened a
+    #: greeting too, so the dispatcher sends it on study routes only, never on
+    #: a structured call.  0 is off (the default; production 48).
+    answer_min_tokens: int = 0
     lock_lease_seconds: float = 460.0
     memory_token_budget: int = 6_000
     summary_source_limit: int = 12
@@ -527,6 +539,7 @@ class RavenChatServiceSettings:
             answer_top_p=_optional_number("RAVEN_CHAT_ANSWER_TOP_P", 0.01, 1.0),
             answer_top_k=_optional_integer("RAVEN_CHAT_ANSWER_TOP_K", 1, 1000),
             answer_decoding_guard=_optional_choice("RAVEN_CHAT_ANSWER_DECODING_GUARD", DECODING_GUARDS),
+            answer_min_tokens=_optional_integer(ANSWER_MIN_TOKENS_ENV, 0, MAX_ANSWER_MIN_TOKENS) or 0,
             retry_sampling=SamplingProfile(
                 name="retry",
                 temperature=_number_or_default("RAVEN_ANSWER_RETRY_TEMPERATURE", RETRY_SAMPLING_DEFAULTS["temperature"], 0.0, 2.0),
@@ -604,6 +617,12 @@ class RavenChatServiceSettings:
             )
         if not 1 <= self.image_max_new_tokens <= MAX_ANSWER_TOKENS:
             raise ServiceConfigurationError(f"RAVEN_CHAT_IMAGE_MAX_NEW_TOKENS must be 1..{MAX_ANSWER_TOKENS}")
+        min_tokens_ceiling = min(MAX_ANSWER_MIN_TOKENS, self.max_new_tokens - 1)
+        if (
+            isinstance(self.answer_min_tokens, bool) or not isinstance(self.answer_min_tokens, int)
+            or not 0 <= self.answer_min_tokens <= min_tokens_ceiling
+        ):
+            raise ServiceConfigurationError(f"{ANSWER_MIN_TOKENS_ENV} must be an integer from 0 to {min_tokens_ceiling}")
         if not 1 <= self.memory_token_budget <= 12_000:
             raise ServiceConfigurationError("RAVEN_CHAT_MEMORY_TOKEN_BUDGET must be 1..12000")
         if not 1 <= self.summary_source_limit <= 40:
@@ -946,11 +965,13 @@ class MedMoHttpChatClient:
         on_delta: StreamDeltaCallback | None = None,
         response_format: dict[str, Any] | None = None,
         sampling: SamplingProfile | None = None,
+        min_tokens: int | None = None,
+        max_tokens: int | None = None,
     ) -> ModelAnswer:
         """Generate one answer, using SSE only when an ordered delta sink is supplied."""
         return await self._generate(
             messages=messages, invocation=invocation, on_delta=on_delta, response_format=response_format,
-            sampling=sampling,
+            sampling=sampling, min_tokens=min_tokens, max_tokens=max_tokens,
         )
 
     async def _generate(
@@ -961,8 +982,15 @@ class MedMoHttpChatClient:
         on_delta: StreamDeltaCallback | None = None,
         response_format: dict[str, Any] | None = None,
         sampling: SamplingProfile | None = None,
+        min_tokens: int | None = None,
+        max_tokens: int | None = None,
     ) -> ModelAnswer:
-        """Run one answer POST.  A replay never reaches this method."""
+        """Run one answer POST.  A replay never reaches this method.
+
+        ``min_tokens`` (plan 2026-11-08 A1) is sent only when the caller passes
+        a positive value: the dispatcher passes it for a study answer only,
+        never for a greeting or a structured call (it is not a sampling extra).
+        """
         payload = {
             "model": self._settings.medmo_model,
             # The caller's messages are sent as they are: the fixed gateway
@@ -987,6 +1015,13 @@ class MedMoHttpChatClient:
             for name in ("temperature", "top_p", "top_k", "presence_penalty", "frequency_penalty", "repetition_penalty"):
                 payload.pop(name, None)
             payload.update(sampling.fields())
+        if max_tokens is not None and max_tokens > 0:
+            # A caller's own smaller ceiling (plan 2026-11-08 A8: the translation call).
+            payload["max_tokens"] = min(int(payload["max_tokens"]), int(max_tokens))
+        if min_tokens is not None and min_tokens > 0:
+            if response_format is not None:
+                raise ValueError("min_tokens is for a free-text answer only")
+            payload["min_tokens"] = min(int(min_tokens), int(payload["max_tokens"]) - 1)
         if invocation is not None:
             # The durable run UUID is server-generated before the signed POST.
             # The co-resident Gateway maps this opaque field to SGLang's
@@ -1759,6 +1794,7 @@ def _with_actual_request_snapshot(
     model = payload.get("model")
     max_tokens = payload.get("max_tokens")
     temperature = payload.get("temperature")
+    min_tokens = payload.get("min_tokens")
     if not isinstance(messages, list) or not isinstance(model, str) or type(max_tokens) is not int:
         return invocation
     snapshots: list[PromptMessageSnapshot] = []
@@ -1799,6 +1835,7 @@ def _with_actual_request_snapshot(
         request_parameters=RequestParametersSnapshot(
             model=model, max_tokens=max_tokens,
             temperature=float(temperature) if isinstance(temperature, (int, float)) and not isinstance(temperature, bool) else None,
+            min_tokens=min_tokens if type(min_tokens) is int else None,
         ),
     )
 
@@ -1884,6 +1921,7 @@ async def stream_chat_answer(
     invocation: ModelInvocation,
     on_delta: StreamDeltaCallback,
     response_format: dict[str, Any] | None = None,
+    min_tokens: int | None = None,
 ) -> ModelAnswer:
     """Run the chat-only LangGraph stream for a durable worker callback.
 
@@ -1917,6 +1955,7 @@ async def stream_chat_answer(
         chat_id=chat_id,
         invocation=invocation,
         response_format=response_format,
+        min_tokens=min_tokens,
     )
     return await run_graph_stream(model=model, messages=rendered, on_delta=on_delta)
 
@@ -1931,6 +1970,8 @@ async def _generate_with_telemetry(
     on_delta: StreamDeltaCallback | None = None,
     response_format: dict[str, Any] | None = None,
     sampling: SamplingProfile | None = None,
+    min_tokens: int | None = None,
+    max_tokens: int | None = None,
 ) -> ModelAnswer | str:
     method = getattr(llm, "generate_with_telemetry", None)
     if callable(method):
@@ -1946,7 +1987,13 @@ async def _generate_with_telemetry(
             arguments["response_format"] = response_format
         if sampling is not None:
             arguments["sampling"] = sampling
+        if min_tokens:
+            arguments["min_tokens"] = min_tokens
+        if max_tokens:
+            arguments["max_tokens"] = max_tokens
         return await method(**arguments)
+    if min_tokens or max_tokens:
+        raise ModelUnavailableError("This model client does not support min_tokens or max_tokens")
     if sampling is not None:
         raise ModelUnavailableError("This model client does not support a sampling profile")
     if response_format is not None:
@@ -2344,10 +2391,22 @@ async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh
         elif payload.attachment_ids:
             assistant_turn = True
             image_needs_course = True
+        # B9: a question sent with files waits for them, and is then answered
+        # from its one chosen course widened by those files.  Without exactly
+        # one chosen course there is nowhere to add them: refused (422).
+        pending_file_keys = tuple(payload.pending_file_keys)
+        if pending_file_keys and (
+            assistant_turn or library_selection is None or len(library_selection.course_entries) != 1
+        ):
+            raise HTTPException(status_code=422, detail="pending_files_need_one_course")
         if image_needs_course:
             accepted = await lifecycle.accept_verified_source(source, assistant_turn=True, image_needs_course=True)
         elif assistant_turn:
             accepted = await lifecycle.accept_verified_source(source, assistant_turn=True)
+        elif pending_file_keys:
+            accepted = await lifecycle.accept_verified_source(
+                source, library_selection=library_selection, pending_file_keys=pending_file_keys,
+            )
         else:
             accepted = await lifecycle.accept_verified_source(
                 source, library_selection=library_selection

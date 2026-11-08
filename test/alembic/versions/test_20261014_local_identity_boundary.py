@@ -56,6 +56,7 @@ EXPECTED_OWNED_FOREIGN_KEYS = {
     ("rag_library_versions", "resource_id", "rag_library_resources", "id", "CASCADE"),
     ("rag_library_jobs", "resource_id", "rag_library_resources", "id", "CASCADE"),
     ("rag_library_jobs", "version_id", "rag_library_versions", "id", "CASCADE"),
+    ("rag_library_resource_key_aliases", "resource_id", "rag_library_resources", "id", "CASCADE"),
     ("rag_library_search_leases", "resource_id", "rag_library_resources", "id", "CASCADE"),
     ("rag_library_search_leases", "version_id", "rag_library_versions", "id", "CASCADE"),
     ("rag_browser_auth_refresh", "family_id", "rag_browser_auth_families", "id", "CASCADE"),
@@ -234,7 +235,7 @@ def test_no_owned_table_keeps_a_foreign_key_into_the_erp_after_the_cutover(
 
     external = [row for row in keys if str(row[3]).startswith("tab")]
     assert external == [], f"foreign keys into the ERP survived the cutover: {external}"
-    assert len(keys) == len(owned_keys) == 9
+    assert len(keys) == len(owned_keys) == 10  # + rag_library_resource_key_aliases.resource_id (2026-11-08)
     assert set(owned_keys) == EXPECTED_OWNED_FOREIGN_KEYS
 
     for table, index_name in REPLACEMENT_INDEXES.items():
@@ -314,11 +315,11 @@ def test_the_whole_schema_migrates_from_base_into_a_database_with_no_erp_object(
             connection.execute(text(f"DROP DATABASE IF EXISTS `{schema}`"))
 
     # ``head`` is now the next revision; this one is its down_revision.
-    assert revision == "20261024_mobile_conversations"
+    assert revision == "20261109_owner_epoch"
     assert not any(name.startswith("tab") for name in tables), sorted(tables)
     assert {name for name in tables if name.startswith("tab")} == set()
     assert not any(str(name).startswith("tab") for name in keys)
-    assert len(keys) == len(owned_keys) == 9
+    assert len(keys) == len(owned_keys) == 10  # + rag_library_resource_key_aliases.resource_id (2026-11-08)
     assert set(owned_keys) == EXPECTED_OWNED_FOREIGN_KEYS
     # The retired projections must stay retired on a fresh database too, and
     # so must the trace tables ``20261016_drop_trace_tables`` dropped (M8.2).
@@ -327,7 +328,7 @@ def test_the_whole_schema_migrates_from_base_into_a_database_with_no_erp_object(
         "rag_chat_jobs", "user_memory_facts", "message_feedback",
         "retrieval_results", "rag_library_nodes", "rag_library_resources",
         "rag_library_versions", "rag_library_jobs",
-        "rag_library_search_leases", "rag_alembic_version",
+        "rag_library_search_leases", "rag_library_resource_key_aliases", "rag_alembic_version",
     "rag_browser_auth_transactions", "rag_browser_auth_identities",
     "rag_browser_auth_families", "rag_browser_auth_refresh", "rag_browser_auth_access",
     "rag_browser_auth_gate", "rag_student_feedback_events", "rag_student_feedback_gate",

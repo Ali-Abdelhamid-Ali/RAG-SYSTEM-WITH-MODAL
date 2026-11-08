@@ -264,7 +264,7 @@ def test_management_lists_previews_unpublishes_retries_and_scopes_search_leases(
         private_resource_ids=frozenset({private.id}),
     )
     assert [(item.resource_id, item.version_id, item.index_profile) for item in candidates] == [
-        (private.id, private_version.id, "dense-v1")
+        (private.id, private_version.id, "hybrid-v1")
     ]
     service.release_search_candidate(lease_id=candidates[0].lease.id, holder="request-1")
 
@@ -570,3 +570,99 @@ def test_native_raven_selection_resolves_only_current_actor_private_sources_and_
             chapter_refs=["course:canonical"],
             private_resource_ids=[],
         )
+
+
+# B1 (release 2026-11-08): the fixed 100-resource cap refused every question
+# on a large LMS course.  A selection is now bounded by
+# ``RAVEN_LIBRARY_SEARCH_MAX_RESOURCES`` and leased in one bulk transaction.
+
+def _bulk_public_resources(factory, *, count: int, chapter_ref: str) -> dict:
+    """``count`` published public resources with an active version, inserted directly."""
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime.now(UTC)
+    expected = {}
+    with factory.begin() as session:
+        resources, versions = [], []
+        for index in range(count):
+            resource_id, version_id = uuid4(), uuid4()
+            resources.append(RagLibraryResource(
+                id=resource_id, scope="public", course_ref=COURSE, chapter_ref=chapter_ref,
+                title=f"Book {index}", publication_state="published", active_version_id=version_id,
+                created_by_user_id="moderator", created_at=now - timedelta(seconds=index), updated_at=now,
+            ))
+            versions.append(RagLibraryVersion(
+                id=version_id, resource_id=resource_id, version_number=1, state="active",
+                index_profile="hybrid-v1", original_retention="academic_ephemeral",
+                created_by_user_id="moderator", created_at=now,
+            ))
+            expected[resource_id] = version_id
+        session.add_all(resources)
+        session.flush()
+        session.add_all(versions)
+    return expected
+
+
+@pytest.mark.parametrize("count", [150, 1200])
+def test_a_large_course_selection_is_leased_in_one_bulk_transaction(session_factory, actors, count):
+    from time import perf_counter
+    from scr.DB.models.rag_library import RagLibrarySearchLease
+
+    _local_chapter(session_factory, "chapter:large")
+    expected = _bulk_public_resources(session_factory, count=count, chapter_ref="chapter:large")
+    from scr.stores.library.management import LibraryManagementSettings
+    # 1,200 is above the code default (1,000): the setting is what admits it.
+    service = LibraryManagementService(session_factory, LibraryManagementSettings(search_max_resources=2_000))
+    started = perf_counter()
+    candidates = service.acquire_search_candidates(
+        actor=actors["student"], course_ref=COURSE, holder=f"request-{count}",
+        chapter_refs=frozenset({"chapter:large"}), private_resource_ids=frozenset(),
+    )
+    elapsed = perf_counter() - started
+    assert {item.resource_id: item.version_id for item in candidates} == expected
+    assert {item.index_profile for item in candidates} == {"hybrid-v1"}
+    assert {item.chapter_title for item in candidates} == {"chapter:large"}
+    assert all(item.lease.holder == f"request-{count}" for item in candidates)
+    assert elapsed < 1.0, f"candidate filtering took {elapsed:.3f}s"
+    assert service.has_search_candidates(
+        actor=actors["student"], course_ref=COURSE, chapter_refs=frozenset({"chapter:large"}),
+        private_resource_ids=frozenset(),
+    ) is True
+    with session_factory() as session:
+        assert session.query(RagLibrarySearchLease).filter_by(holder=f"request-{count}").count() == count
+    assert service.release_search_candidates(holder=f"request-{count}") == count
+    with session_factory() as session:
+        assert session.query(RagLibrarySearchLease).filter_by(holder=f"request-{count}").count() == 0
+
+
+def test_a_selection_over_the_setting_is_refused_with_its_code(session_factory, actors):
+    from scr.stores.library.management import LibraryManagementSettings
+
+    _local_chapter(session_factory, "chapter:capped")
+    _bulk_public_resources(session_factory, count=12, chapter_ref="chapter:capped")
+    service = LibraryManagementService(session_factory, LibraryManagementSettings(search_max_resources=11))
+    with pytest.raises(LibraryConflict, match="too large") as refused:
+        service.acquire_search_candidates(
+            actor=actors["student"], course_ref=COURSE, holder="request-capped",
+            chapter_refs=frozenset({"chapter:capped"}), private_resource_ids=frozenset(),
+        )
+    assert refused.value.code == "search_selection_too_large"
+    assert LibraryManagementService(
+        session_factory, LibraryManagementSettings(search_max_resources=12),
+    ).acquire_search_candidates(
+        actor=actors["student"], course_ref=COURSE, holder="request-fits",
+        chapter_refs=frozenset({"chapter:capped"}), private_resource_ids=frozenset(),
+    )
+
+
+def test_a_bulk_lease_refuses_a_version_that_stopped_being_active(session_factory, actors):
+    _local_chapter(session_factory, "chapter:stale")
+    expected = _bulk_public_resources(session_factory, count=3, chapter_ref="chapter:stale")
+    stale_resource = next(iter(expected))
+    with session_factory.begin() as session:
+        session.get(RagLibraryVersion, expected[stale_resource]).state = "superseded"
+        repository = LibraryRepository(session)
+        with pytest.raises(LibraryConflict) as refused:
+            repository.acquire_search_leases(actor=actors["student"], pairs=list(expected.items()),
+                                             holder="request-stale", seconds=60)
+        assert refused.value.code == "search_inactive_version"

@@ -21,13 +21,9 @@ if [ -f "$here/.auth.runtime.env" ]; then
     . "$here/.library.runtime.env"
     set +a
     # The query policy is chosen here, once, and never by which private files
-    # happen to exist.  Hybrid is the reviewed default (ق-غ, 2026-10-11) and
-    # its overlay is loaded LAST with literal values, so nothing sourced above
-    # can flip it back to dense.  The dense-calibration policy is an explicit
-    # opt-in that replaces the hybrid overlay instead of stacking with it:
-    # dense cosine calibration is invalid for RRF ordering and the runtime
-    # refuses the combination.  .library.policy.runtime.env is read only on
-    # that opt-in, so its presence alone no longer changes the policy.
+    # happen to exist.  Hybrid is the only policy (release track D1 removed the
+    # dense opt-in) and its overlay is loaded LAST with literal values, so
+    # nothing sourced above can change it.
     case "${RAVEN_ISOLATED_QUERY_POLICY:-hybrid}" in
       hybrid)
         exec docker compose --env-file "$here/.api.runtime.env" \
@@ -35,22 +31,8 @@ if [ -f "$here/.auth.runtime.env" ]; then
           -f "$here/library.activate.compose.yml" -f "$here/library.hybrid.policy.activate.compose.yml" \
           --profile library "$@"
         ;;
-      dense)
-        if [ ! -f "$here/.library.policy.runtime.env" ]; then
-          echo "raven-isolated-api: RAVEN_ISOLATED_QUERY_POLICY=dense requires .library.policy.runtime.env" >&2
-          exit 64
-        fi
-        set -a
-        # shellcheck disable=SC1091
-        . "$here/.library.policy.runtime.env"
-        set +a
-        exec docker compose --env-file "$here/.api.runtime.env" \
-          -f "$here/api.compose.yml" -f "$here/auth.activate.compose.yml" \
-          -f "$here/library.activate.compose.yml" -f "$here/library.policy.activate.compose.yml" \
-          --profile library "$@"
-        ;;
       *)
-        echo "raven-isolated-api: RAVEN_ISOLATED_QUERY_POLICY must be hybrid or dense" >&2
+        echo "raven-isolated-api: RAVEN_ISOLATED_QUERY_POLICY must be hybrid" >&2
         exit 64
         ;;
     esac

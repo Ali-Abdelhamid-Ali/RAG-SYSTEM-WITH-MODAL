@@ -9,12 +9,18 @@ from __future__ import annotations
 
 from scr.shared import local_gpu_gate
 from scr.shared.image_type import MAX_QUESTION_IMAGES
+from scr.shared.course_outline import CourseOutline, CourseOutlineChapter
 from scr.shared.answer_quality import (
-    AnswerQualitySettings, condense_to_words, degenerate_answer, degenerate_history_answer, remove_presentation_marks,
+    AnswerQualitySettings, condense_to_words, degenerate_answer, degenerate_history_answer, incomplete_answer,
+    remove_presentation_marks,
     repetition_rate, truncate_loop,
 )
 from scr.shared.answer_check import AnswerCheck, check_answer, record_answer_check
 from scr.shared.answer_style import STYLE_INSTRUCTION, without_emoji
+from scr.shared.citation_support import CitationSupportRecord, CitationSupportSettings, answer_sentences
+from scr.integrations.raven_answer_pivot import AnswerPivotSettings, pivot_messages, run_answer_pivot
+from scr.shared.prompts import pivot as pivot_prompts
+from scr.shared.language import latin_search_text, question_language, with_language_rule
 
 
 from scr.stores.documents.pdf_quality_policy import pdf_extraction_quality_policy_evidence
@@ -26,13 +32,15 @@ from scr.shared.prompts import (
     social as social_prompts,
     style as style_prompts,
     summary as summary_prompts,
+    render,
     turn as turn_prompts,
 )
-from scr.shared.prompts.settings import PromptSystemSettings, TurnAnalysisSettings
+from scr.shared.prompts.settings import PromptSystemSettings, TurnAnalysisSettings, TurnSearchSettings
 
 import asyncio
 from contextlib import contextmanager, suppress, AsyncExitStack
-from dataclasses import dataclass, replace as _dataclass_replace
+import copy
+from dataclasses import dataclass, is_dataclass, replace as _dataclass_replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
@@ -177,6 +185,7 @@ from scr.DB.schemas.native_library import (
     NativeAnswerDecision,
     NativeLibrarySelection,
     history_answer_text,
+    widen_selection_with_files,
 )
 from scr.stores.library.literal_grounding import (
     validate_cited_literals, insufficient_literal_response,
@@ -191,6 +200,17 @@ from scr.DB.crud.jobs import (
     PreDispatchRescheduleResult,
     RagChatJobNativeStore,
     RagChatJobRepository,
+)
+from scr.DB.schemas.pending_files import (
+    FILE_STAGING_FAILED_FAILURE_KIND,
+    FILE_STAGING_FAILURE_KIND,
+    decode_pending_file_keys,
+)
+# Same slice (``answering``): the answer that waits for its files (B9).
+from scr.integrations.pending_file_wait import (
+    PendingFileState,
+    PendingFileStates,
+    pending_files_decision,
 )
 
 
@@ -547,6 +567,13 @@ class RavenJobRuntimeSettings:
     answer_quality: AnswerQualitySettings = AnswerQualitySettings()
     #: The turn analysis before retrieval (``RAVEN_TURN_ANALYSIS_*``, plan C1).
     turn_analysis: TurnAnalysisSettings = TurnAnalysisSettings()
+    #: The record-only citation-support check (``RAVEN_CITATION_SUPPORT_*``, plan 2026-11-08 A6).
+    citation_support: CitationSupportSettings = CitationSupportSettings()
+    #: How the turn analysis shapes the library search (``RAVEN_LIBRARY_SEARCH_QUERY_SOURCE``,
+    #: ``RAVEN_LIBRARY_DECOMPOSITION_*``, plan 2026-11-08 A7); off by default.
+    turn_search: TurnSearchSettings = TurnSearchSettings()
+    #: "English then Arabic" (``RAVEN_ANSWER_PIVOT_*``, plan 2026-11-08 A8); off by default.
+    answer_pivot: AnswerPivotSettings = AnswerPivotSettings()
 
     @classmethod
     def from_environment(cls) -> "RavenJobRuntimeSettings":
@@ -567,6 +594,9 @@ class RavenJobRuntimeSettings:
             prompt=PromptSystemSettings.from_environment(),
             answer_quality=AnswerQualitySettings.from_environment(),
             turn_analysis=TurnAnalysisSettings.from_environment(),
+            citation_support=CitationSupportSettings.from_environment(),
+            turn_search=TurnSearchSettings.from_environment(),
+            answer_pivot=AnswerPivotSettings.from_environment(),
         )
         for retired in RETIRED_QUEUE_WAIT_ENVS:
             if os.getenv(retired, "").strip():
@@ -625,6 +655,7 @@ class RavenJobService:
         library_selection: "NativeLibrarySelection | None" = None,
         assistant_turn: bool = False,
         image_needs_course: bool = False,
+        pending_file_keys: tuple[str, ...] = (),
     ) -> RavenJobAccepted:
         """Accept only a source already proven by the native Raven adapter.
 
@@ -649,9 +680,14 @@ class RavenJobService:
         # accepting every ordinary message unchanged.
         if not isinstance(image_needs_course, bool) or (image_needs_course and not assistant_turn):
             raise RavenJobServiceError("native_library_selection_invalid")
-        turn_arguments: dict[str, bool] = {"assistant_turn": True} if assistant_turn else {}
+        turn_arguments: dict[str, Any] = {"assistant_turn": True} if assistant_turn else {}
         if image_needs_course:
             turn_arguments["image_needs_course"] = True
+        if pending_file_keys:
+            # B9: the files the answer waits for; one chosen course only (422 otherwise).
+            if library_selection is None or len(library_selection.course_entries) != 1:
+                raise ValueError("a question waiting for files needs exactly one chosen course")
+            turn_arguments["pending_file_keys"] = tuple(pending_file_keys)
         if self._native_acceptor_factory is None:
             raise RavenJobServiceError("native_source_not_enabled")
         job_id = deterministic_job_id(
@@ -831,7 +867,7 @@ TurnRoute = Literal["answer", "social", "clarify", "attachment_missing"]
 def _reply_language(text: str) -> Literal["ar", "en"]:
     """The language of a fixed reply: Arabic when the message is written in Arabic script."""
 
-    return "ar" if re.search(r"[\u0600-\u06ff]", text) else "en"
+    return question_language(text)
 
 
 def _turn_facts(selection_json: Any) -> turn_prompts.TurnFacts:
@@ -875,6 +911,143 @@ def _turn_route(analysis: turn_prompts.TurnAnalysis | None, facts: turn_prompts.
     if analysis.turn_type == "unclear":
         return "clarify"
     return "answer"
+
+
+def _turn_analysis_metric_fields(analysis: turn_prompts.TurnAnalysis | None) -> dict[str, Any]:
+    """The analysis's flags for the turn-analysis metric (plan 2026-11-08 A2); none without an analysis."""
+
+    if analysis is None:
+        return {}
+    return {
+        "refers_to_attachment": analysis.refers_to_attachment,
+        "refers_to_selected_material": analysis.refers_to_selected_material,
+        # A7: the scope and how many parts the question has (counts and enums only).
+        "question_scope": analysis.question_scope,
+        "sub_question_count": len(analysis.sub_questions),
+    }
+
+
+def _short_route_messages(
+    system: str, *, history: Sequence[Any], question: str, history_mode: str,
+) -> list[ChatMessage]:
+    """The messages of a social or clarify reply (plan 2026-11-08 A4).
+
+    ``none``: the route's system and the current message.  ``last_student``:
+    also the student's last message before it.  No assistant answer and no
+    memory ever enters these prompts.
+    """
+
+    messages = [ChatMessage(role="system", content=system)]
+    if history_mode == "last_student":
+        earlier = next((item for item in reversed(history) if getattr(item, "role", None) == "user"), None)
+        if earlier is not None and getattr(earlier, "content", ""):
+            messages.append(ChatMessage(role="user", content=earlier.content))
+    messages.append(ChatMessage(role="user", content=question))
+    return messages
+
+
+def _course_outline_messages(outlines: Sequence[Any], *, question: str) -> list[ChatMessage]:
+    """The messages of a whole-course answer (plan 2026-11-08 A7/G7b): the outline as data, then the question."""
+
+    data = json.dumps([
+        {"course": outline.course_title,
+         "chapters": [{"chapter": chapter.title, "lessons": list(chapter.lessons)} for chapter in outline.chapters]}
+        for outline in outlines
+    ], ensure_ascii=False)
+    # Titles are untrusted data: they may not close the block.
+    data = data.replace("<", "\\u003c").replace(">", "\\u003e")
+    user = (
+        render(answer_prompts.COURSE_OUTLINE_DATA, outline_json=data)
+        + "\n\nCURRENT QUESTION (answer only this request):\n" + json.dumps(question.strip(), ensure_ascii=False)
+    )
+    return [ChatMessage(role="system", content=answer_prompts.COURSE_OUTLINE_SYSTEM), ChatMessage(role="user", content=user)]
+
+
+def _pivot_planned(
+    settings: AnswerPivotSettings, *, question: str, turn_route: TurnRoute, images_attached: int, outline: bool,
+    v10: bool, remaining: float | None,
+) -> bool:
+    """Whether this turn is drafted in English and translated (plan 2026-11-08 A8).
+
+    Only with ``RAVEN_ANSWER_PIVOT_LANGUAGE=en``, for an Arabic study answer
+    with no image, no course outline and the v9 prompts, and only when the
+    job's window holds the translation twice over (the draft comes first).
+    """
+
+    return (
+        settings.enabled and question_language(question) == "ar" and turn_route == "answer"
+        and images_attached == 0 and not outline and not v10
+        and (remaining is None or remaining >= 2 * settings.timeout_seconds)
+    )
+
+
+def _turn_search_arguments(
+    analysis: turn_prompts.TurnAnalysis | None, search: TurnSearchSettings, limits: TurnAnalysisSettings,
+) -> dict[str, Any]:
+    """The ``prepare`` arguments the turn analysis adds to a search (plan 2026-11-08 A7).
+
+    None with the defaults (``question``, no decomposition), so the search is
+    exactly the one before A7.  The English query is used only when it is
+    usable (``latin_search_text``); the sub-questions only when enabled and
+    there are at least two.
+    """
+
+    if analysis is None:
+        return {}
+    arguments: dict[str, Any] = {}
+    if search.search_query_source != "question":
+        arguments["search_query_source"] = search.search_query_source
+        arguments["search_query"] = latin_search_text(analysis.search_query_en, max_chars=limits.search_query_max_chars)
+    parts = tuple(analysis.sub_questions[:limits.sub_questions_max])
+    if search.decomposition_enabled and len(parts) >= 2:
+        arguments.update(
+            sub_queries=parts, sub_question_keep=search.sub_question_keep,
+            decomposed_keep_max=search.decomposed_keep_max,
+        )
+    return arguments
+
+
+def _close_with_language_rule(
+    messages: Sequence[ChatMessage], *, question: str, language: Literal["ar", "en"] | None = None,
+) -> list[ChatMessage]:
+    """``messages`` with their last user turn closed by the question's language rule (plan 2026-11-08 A5).
+
+    The 8B model follows the user turn more than the system prompt, so the
+    rule (language, medical terms in English) is the last line it reads.
+    """
+
+    result = list(messages)
+    for index in range(len(result) - 1, -1, -1):
+        message = result[index]
+        if message.role == "user":
+            result[index] = _dataclass_replace(
+                message, content=with_language_rule(message.content, question=question, language=language),
+            )
+            break
+    return result
+
+
+#: The turn kinds whose answer is a study answer (plan 2026-11-08 A1).
+_STUDY_TURN_TYPES = frozenset({"study_question", "follow_up"})
+
+
+def _study_answer_min_tokens(
+    *, configured: int, turn_route: TurnRoute, turn_type: str, has_image: bool, structured: bool,
+) -> int | None:
+    """The ``min_tokens`` of this answer call, or ``None`` when none is sent.
+
+    Plan 2026-11-08 A1 (G1): the floor stops a study answer ending after its
+    opening line; it lengthened a greeting, so it applies to the ``answer``
+    route of a study question or follow-up only (a failed analysis is a study
+    question), never to an image answer or a structured call.
+    """
+
+    if (
+        not configured or turn_route != "answer" or turn_type not in _STUDY_TURN_TYPES
+        or has_image or structured
+    ):
+        return None
+    return configured
 
 
 def _without_cited_sources_blocks(items: Sequence[Any], quality: AnswerQualitySettings | None = None) -> Any:
@@ -1092,8 +1265,21 @@ class NativeRavenJobGenerationHandler:
         prompt_settings: PromptSystemSettings | None = None,
         answer_quality: AnswerQualitySettings | None = None,
         turn_analysis: TurnAnalysisSettings | None = None,
+        citation_support: CitationSupportSettings | None = None,
+        turn_search: TurnSearchSettings | None = None,
+        answer_pivot: AnswerPivotSettings | None = None,
+        pending_files: PendingFileStates | None = None,
     ) -> None:
         self._session_factory = session_factory
+        # B9: the library's state of the files a question waits for.  ``None``
+        # (no library runtime) fails such a question instead of waiting.
+        self._pending_files = pending_files
+        # ``RAVEN_ANSWER_PIVOT_*`` (plan 2026-11-08 A8), read once at the edge.
+        self._answer_pivot = answer_pivot if answer_pivot is not None else AnswerPivotSettings()
+        # ``RAVEN_LIBRARY_SEARCH_QUERY_SOURCE`` / ``_DECOMPOSITION_*`` (plan 2026-11-08 A7).
+        self._turn_search = turn_search if turn_search is not None else TurnSearchSettings()
+        # ``RAVEN_CITATION_SUPPORT_*`` (plan 2026-11-08 A6), read once at the edge.
+        self._citation_support = citation_support if citation_support is not None else CitationSupportSettings()
         # ``RAVEN_TURN_ANALYSIS_*`` (2026-11-05, plan C1), read once at the edge.
         self._turn_analysis = turn_analysis if turn_analysis is not None else TurnAnalysisSettings()
         self._chat = chat_service
@@ -1253,6 +1439,15 @@ class NativeRavenJobGenerationHandler:
         # Later checkpoints fence any long local operation before it can reach
         # the model boundary.
         await self._native_library_remaining_or_fail(job)
+        # B9 (release 2026-11-08): a question that waits for a file of its own
+        # message batch is held right here, before the channel lease: requeued
+        # (``file_staging``, the same 480 s queue deadline) while a file is
+        # indexing, failed (``file_staging_failed``) when one was refused, and
+        # continued with its fenced, widened selection once all are ready.
+        # Nothing above this line may assume the selection is final.
+        job = await self._await_pending_files(job)
+        if job is None:
+            return
         lease = await self._chat._leases.acquire(
             key=f"raven-chat:{job.site}:{job.channel_id}",
             lease_seconds=self._chat._settings.request_timeout_seconds + 10
@@ -1306,7 +1501,9 @@ class NativeRavenJobGenerationHandler:
                 job=job,
             ) | await self._failure_notice_reply_message_ids(
                 access=access, job=job,
-            ) | await self._assistant_turn_message_ids(access=access, job=job)
+            ) | await self._assistant_turn_message_ids(
+                access=access, job=job,
+            ) | await self._incomplete_answer_reply_message_ids(access=access, job=job)
             if superseded_reply_ids:
                 # Keep the current source intact and preserve old Raven rows
                 # for history/reload.  Only exclude replies known to belong to
@@ -1456,6 +1653,24 @@ class NativeRavenJobGenerationHandler:
             if turn_route in ("social", "clarify"):
                 # Nothing to search: a remark, or a message to ask back about.
                 selection_json = None
+            # Plan 2026-11-08 A7 (G7b): "what does the whole course cover" is
+            # answered from the chosen courses' chapter and lesson titles, not
+            # from a few searched passages; no outline falls back to the search.
+            course_outlines: tuple[Any, ...] = ()
+            if (
+                selection_json is not None and turn_route == "answer" and turn_facts.images_attached == 0
+                and turn_outcome.analysis is not None and turn_outcome.analysis.question_scope == "whole_course"
+            ):
+                course_outlines = await self._course_outlines(job=job, selection_json=selection_json)
+                if course_outlines:
+                    selection_json = None
+            # Plan 2026-11-08 A8 (off by default): an Arabic study question is
+            # drafted in English (never streamed), then translated.
+            pivot_planned = _pivot_planned(
+                self._answer_pivot, question=source.content, turn_route=turn_route,
+                images_attached=turn_facts.images_attached, outline=bool(course_outlines),
+                v10=self._prompt_settings.plans_questions, remaining=_native_library_remaining_seconds(job),
+            )
             if selection_json is not None:
                 try:
                     selection = NativeLibrarySelection.from_canonical_json(selection_json)
@@ -1544,6 +1759,12 @@ class NativeRavenJobGenerationHandler:
                                 # Plan C1: the analysis, not a phrase list, says
                                 # whether the search also names the last topic.
                                 follow_up=turn_outcome.turn_type == "follow_up",
+                                # Plan 2026-11-08 A7: the English query and the
+                                # sub-questions, only when their settings use them.
+                                **_turn_search_arguments(
+                                    turn_outcome.analysis, self._turn_search, self._turn_analysis,
+                                ),
+                                **({"answer_language": "en"} if pivot_planned else {}),
                                 search_deadline_seconds=(
                                     min(remaining, self._library_context_assembler.search_deadline_seconds)
                                     if remaining is not None else None
@@ -1699,13 +1920,27 @@ class NativeRavenJobGenerationHandler:
                             self._library_context_assembler, "prompt_token_counter", None
                         ),
                     )
-            if library_context is None and turn_route in ("social", "clarify"):
+            if library_context is None and course_outlines:
+                model_messages = _close_with_language_rule(
+                    _course_outline_messages(course_outlines, question=source.content), question=source.content,
+                )
+                prompt_version = answer_prompts.COURSE_OUTLINE_VERSION
+            elif library_context is None and turn_route in ("social", "clarify"):
                 # Plan C1: a short reply to a remark, or one question back.
                 route_system, prompt_version = (
                     (social_prompts.SOCIAL, social_prompts.SOCIAL_VERSION) if turn_route == "social"
                     else (social_prompts.CLARIFY, social_prompts.CLARIFY_VERSION)
                 )
-                model_messages = [ChatMessage(role="system", content=route_system), *model_messages]
+                # Plan 2026-11-08 A4: the reply sees the message (and, for a
+                # clarification, the student's message before it), never an
+                # earlier answer: "ok" copied a cut answer from it (148bf2a7).
+                model_messages = _close_with_language_rule(_short_route_messages(
+                    route_system, history=history, question=source.content,
+                    history_mode=(
+                        self._turn_analysis.social_history if turn_route == "social"
+                        else self._turn_analysis.clarify_history
+                    ),
+                ), question=source.content)
             elif library_context is None:
                 if self._prompt_settings.plans_questions:
                     # v10: one English chat system prompt for a social or
@@ -1714,7 +1949,11 @@ class NativeRavenJobGenerationHandler:
                     prompt_version = answer_prompts.CHAT_V10_VERSION
                 else:
                     # 2026-11-05: a full plain-chat system prompt, not the style rules alone.
-                    model_messages = [ChatMessage(role="system", content=style_prompts.PLAIN_SYSTEM), *model_messages]
+                    # Plan 2026-11-08 A5 (v3): the user turn closes with the language rule.
+                    model_messages = _close_with_language_rule(
+                        [ChatMessage(role="system", content=style_prompts.PLAIN_SYSTEM), *model_messages],
+                        question=source.content, language="en" if pivot_planned else None,
+                    )
             elif (
                 selected_image is None
                 and library_context.prompt is not None
@@ -1776,9 +2015,13 @@ class NativeRavenJobGenerationHandler:
                 if self._on_delta is not None
                 else None
             )
-            if selected_image is not None or (library_context is not None and library_context.prompt is not None):
+            if (
+                selected_image is not None or (library_context is not None and library_context.prompt is not None)
+                or pivot_planned
+            ):
                 # Image sections and cited claims are not safe to show until the terminal literal
-                # evidence gate has run. Status events remain available.
+                # evidence gate has run. Status events remain available.  An
+                # English draft (A8) is never shown: its translation is.
                 callback = None
             first_delta_observed = False
             structured_stream_decoder = StructuredAnswerTextStreamDecoder() if structured_answer_enabled else None
@@ -1807,6 +2050,15 @@ class NativeRavenJobGenerationHandler:
             }
             if structured_response_format is not None:
                 generation_arguments["response_format"] = structured_response_format
+            answer_min_tokens = _study_answer_min_tokens(
+                configured=getattr(self._chat._settings, "answer_min_tokens", 0),
+                turn_route=turn_route, turn_type=turn_outcome.turn_type,
+                has_image=selected_image is not None, structured=structured_response_format is not None,
+            )
+            if answer_min_tokens is not None:
+                # The regeneration and the v10 answer reuse these arguments,
+                # so they inherit it; the analysis/plan/summary calls never do.
+                generation_arguments["min_tokens"] = answer_min_tokens
             if v10_prompt is not None:
                 outcome = await self._run_native_library_generation(
                     job,
@@ -1838,6 +2090,21 @@ class NativeRavenJobGenerationHandler:
                 if regenerated is not None:
                     outcome, answer, invocation, regeneration_reason = regenerated
                     run_id = invocation.run_id
+            # Plan 2026-11-08 A3/A4: whether the kept study answer is still one
+            # the model stopped too early; such an answer never re-enters a
+            # later prompt (``incomplete_answer_reply_message_ids``).
+            answer_incomplete = _study_answer_incomplete(
+                outcome, self._answer_quality,
+                applies=not structured_answer_enabled and selected_image is None and turn_route == "answer",
+            )
+            # Plan 2026-11-08 A8: after the regeneration and before the loop
+            # cut and the citation checks, the English draft is translated;
+            # the draft is kept when the translation fails its check.
+            pivot_status: str | None = None
+            if pivot_planned and selected_image is None and v10_prompt is None and not structured_answer_enabled:
+                answer, pivot_status = await self._pivot_answer(
+                    job=job, access=access, source=source, draft=answer, trace_token=trace_token,
+                )
             if not structured_answer_enabled:
                 # Plan W3 (2026-11-05): a looping answer ("الجسم النقطي" twenty
                 # times, finish_reason=length) is cut before its first
@@ -1858,7 +2125,7 @@ class NativeRavenJobGenerationHandler:
             response_kind: str | None = None
             literal_grounding_rejected = False
             material_section = None
-            image_language = "ar" if re.search(r"[\u0600-\u06ff]", source.content) else "en"
+            image_language = question_language(source.content)
             if structured_answer_enabled:
                 try:
                     if structured_stream_decoder is not None and callback is not None:
@@ -2094,15 +2361,22 @@ class NativeRavenJobGenerationHandler:
             if citation_valid_count == 0 and selected_image is None and turn_route == "answer":
                 # 2026-11-05: a greeting or thanks gets no footer about its source.
                 answer = apply_outside_sources_declaration(
-                    answer, language="ar" if re.search(r"[\u0600-\u06ff]", source.content) else "en",
+                    answer, language=question_language(source.content),
                     # 2026-11-05 (owner): no material chosen reads as general
-                    # knowledge, not as a missing source.
-                    kind="general" if library_context is None else "no_match",
+                    # knowledge, not as a missing source.  A7: an outline
+                    # answer names the course's lesson list.
+                    kind="course_outline" if course_outlines else "general" if library_context is None else "no_match",
                 )
             if delta_buffer is not None:
                 # No late unvalidated delta may arrive after the corrected
                 # terminal answer snapshot below.
                 await delta_buffer.close()
+            # Plan 2026-11-08 A6: score the cited sentences against their
+            # sources -- recorded only, never a change to the answer.
+            citation_support = await self._citation_support_record(
+                job=job, answer=model_text, library_context=library_context,
+                cited_labels=citation_valid_labels, citation_valid_count=citation_valid_count,
+            )
             await lease.assert_held()
             stage = "native_persist"
             stage_started = time.monotonic()
@@ -2118,6 +2392,9 @@ class NativeRavenJobGenerationHandler:
                 observation_kind=observation_kind, response_kind=response_kind,
                 service_grounding_outcome="material_rejected" if selected_image is not None and literal_grounding_rejected else None,
                 regeneration_reason=regeneration_reason,
+                answer_incomplete=answer_incomplete,
+                citation_support=citation_support,
+                pivot_status=pivot_status,
             )
             # Delivery can observe persistence before this coroutine resumes.
             # Bind the chosen generation now; durable/readback gates stay separate.
@@ -2447,6 +2724,110 @@ class NativeRavenJobGenerationHandler:
                     await delta_buffer.close()
             await lease.release()
 
+    async def _pivot_answer(
+        self, *, job: Any, access: StudentAccessContext, source: Any, draft: Any, trace_token: Any,
+    ) -> tuple[Any, str | None]:
+        """Translate the English draft (plan 2026-11-08 A8); ``(text, status)``, the draft when it fails."""
+
+        if not isinstance(draft, str) or not draft.strip():
+            return draft, None
+        settings = self._answer_pivot
+        remaining = _native_library_remaining_seconds(job)
+        timeout = settings.timeout_seconds if remaining is None else min(settings.timeout_seconds, remaining)
+        invocation = ModelInvocation(
+            run_id=uuid4(), chat_id=None,
+            native_ref=RavenMessageRef(
+                owner_user_id=source.owner_user_id, site=source.site,
+                channel_id=source.conversation_channel_id, message_id=source.message_id,
+            ),
+            native_source_revision=source.source_revision, kind="answer_plan",
+            configured_model=self._chat._settings.medmo_model, owner=access, logical_request_id=str(job.id),
+            prompt_version=pivot_prompts.VERSION,
+        )
+        started = time.monotonic()
+
+        async def generate(*, messages: list[Any], invocation: ModelInvocation) -> Any:
+            return await _generate_with_telemetry(
+                self._chat._llm, user_id=access.user_id, chat_id=None,
+                messages=[ChatMessage(role=role, content=content) for role, content in messages],
+                invocation=invocation, max_tokens=settings.max_tokens,
+            )
+
+        outcome = await run_answer_pivot(
+            generate, draft=draft, messages=pivot_messages(draft), timeout_seconds=max(timeout, 0.001),
+            quality=self._answer_quality, invocation=invocation,
+        )
+        log_metric(
+            "stage_end", stage="generation", job_id=str(job.id), outcome="success",
+            duration_ms=max(0, int((time.monotonic() - started) * 1000)), error_code=f"answer_pivot_{outcome.status}",
+        )
+        return outcome.text, outcome.status
+
+    async def _course_outlines(self, *, job: Any, selection_json: str) -> tuple[Any, ...]:
+        """The outlines of the selection's courses (plan 2026-11-08 A7/G7b); ``()`` falls back to the search.
+
+        Read through the composed ``CourseOutlinePort`` (the course catalog),
+        in a worker thread; a missing port or any failure is ``()``.
+        """
+
+        port = self._course_catalog
+        outline = getattr(port, "course_outline", None)
+        if not callable(outline):
+            return ()
+        try:
+            selection = NativeLibrarySelection.from_canonical_json(selection_json)
+            course_refs = tuple(dict.fromkeys(entry.course_ref for entry in selection.course_entries if entry.course_ref))
+            if not course_refs:
+                return ()
+            result = await anyio.to_thread.run_sync(
+                partial(outline, owner_user_id=job.owner_user_id, course_refs=course_refs)
+            )
+        except Exception as error:  # noqa: BLE001 - the search answers instead
+            LOGGER.info("raven_course_outline status=unavailable error_class=%s", type(error).__name__)
+            return ()
+        outlines = tuple(item for item in (result or ()) if any(chapter.lessons for chapter in item.chapters))
+        log_metric("stage_end", stage="library_retrieval", job_id=str(job.id), outcome="success", duration_ms=0,
+                   error_code="course_outline_used" if outlines else "course_outline_empty")
+        return outlines
+
+    async def _citation_support_record(
+        self, *, job: Any, answer: str, library_context: Any, cited_labels: Sequence[str], citation_valid_count: int,
+    ) -> CitationSupportRecord | None:
+        """The record-only citation-support check (plan 2026-11-08 A6); ``None`` when it is off.
+
+        It runs only for a sourced answer that displays citations, in a
+        worker thread under its own timeout; any failure is ``unavailable``.
+        """
+
+        settings = self._citation_support
+        if not settings.enabled:
+            return None
+        prompt = getattr(library_context, "prompt", None)
+        if prompt is None or citation_valid_count <= 0:
+            return CitationSupportRecord(status="off")
+        scorer = getattr(self._library_context_assembler, "score_citation_support", None)
+        remaining = _native_library_remaining_seconds(job)
+        timeout = settings.timeout_seconds if remaining is None else min(settings.timeout_seconds, remaining)
+        started = time.monotonic()
+        record = CitationSupportRecord(status="unavailable")
+        if callable(scorer) and timeout > 0:
+            try:
+                with anyio.fail_after(timeout):
+                    result = await anyio.to_thread.run_sync(partial(
+                        scorer, answer=answer, sources=tuple(prompt.sources), cited_labels=tuple(cited_labels),
+                        min_score=settings.min_score, max_sentences=settings.max_sentences,
+                    ), abandon_on_cancel=True)
+                if isinstance(result, CitationSupportRecord):
+                    record = result
+            except Exception as error:  # noqa: BLE001 - record only; cancellation still propagates
+                LOGGER.info("raven_citation_support status=unavailable error_class=%s", type(error).__name__)
+        log_metric(
+            "stage_end", stage="rerank", job_id=str(job.id), outcome="success",
+            duration_ms=max(0, int((time.monotonic() - started) * 1000)), error_code="citation_support",
+            **record.metric_fields(),
+        )
+        return record
+
     async def _regenerate_degenerate_answer(
         self, *, job: Any, trace_token: Any, invocation: ModelInvocation, outcome: Any, answer: Any,
         question: str, generation_arguments: Mapping[str, Any], call_started: float,
@@ -2462,7 +2843,12 @@ class NativeRavenJobGenerationHandler:
 
         quality = self._answer_quality
         first_text = strip_outside_sources_declarations(answer) if isinstance(answer, str) else ""
-        reason = degenerate_answer(first_text, question=question, settings=quality)
+        first_finish, first_tokens = _call_facts(outcome)
+        # Plan 2026-11-08 A3: the call's own facts also say whether the model
+        # stopped this study answer too early (``incomplete``).
+        reason = degenerate_answer(
+            first_text, question=question, settings=quality, finish_reason=first_finish, output_tokens=first_tokens,
+        )
         if reason is None:
             return None
         sampling = getattr(self._chat._settings, "retry_sampling", None)
@@ -2493,12 +2879,22 @@ class NativeRavenJobGenerationHandler:
             return outcome, answer, invocation, reason
         retry_answer, _ = _answer_fields(retry_outcome)
         retry_text = strip_outside_sources_declarations(retry_answer) if isinstance(retry_answer, str) else ""
-        retry_reason = degenerate_answer(retry_text, question=question, settings=quality)
-        ngram = quality.history_repetition_ngram_words
-        second_is_better = retry_reason is None or (
-            retry_reason != "empty"
-            and (reason == "empty" or repetition_rate(retry_text, ngram_words=ngram) < repetition_rate(first_text, ngram_words=ngram))
+        retry_finish, retry_tokens = _call_facts(retry_outcome)
+        retry_reason = degenerate_answer(
+            retry_text, question=question, settings=quality, finish_reason=retry_finish, output_tokens=retry_tokens,
         )
+        ngram = quality.history_repetition_ngram_words
+        if reason == "incomplete":
+            # A3: the second is better when it is complete, or when both
+            # stopped early and it went further.
+            second_is_better = retry_reason is None or (
+                retry_reason == "incomplete" and (retry_tokens or 0) > (first_tokens or 0)
+            )
+        else:
+            second_is_better = retry_reason is None or (
+                retry_reason != "empty"
+                and (reason == "empty" or repetition_rate(retry_text, ngram_words=ngram) < repetition_rate(first_text, ngram_words=ngram))
+            )
         duration_ms = max(0, int((time.monotonic() - started) * 1000))
         if second_is_better:
             log_metric("stage_end", stage="generation", job_id=str(job.id), outcome="success",
@@ -2639,8 +3035,80 @@ class NativeRavenJobGenerationHandler:
             duration_ms=max(0, int((time.monotonic() - started) * 1000)),
             # The status and routed kind are closed enum values, never student text.
             outcome="success", error_code=f"turn_{outcome.status}_{outcome.turn_type}",
+            # Plan 2026-11-08 A2: the two flags were not recorded, so a missed
+            # unsent-image reference (65672de0) could not be seen in the logs.
+            **_turn_analysis_metric_fields(outcome.analysis),
         )
         return outcome
+
+    async def _await_pending_files(self, job: Any) -> Any | None:
+        """B9: hold an answer until the files sent with its question are indexed.
+
+        Returns the job to continue with -- itself when it waits for nothing,
+        or a copy carrying the widened selection -- or ``None`` when it was
+        requeued or failed here.  No channel lease, model readiness probe or
+        model call happens before this decides.
+        """
+
+        raw = getattr(job, "pending_file_keys_json", None)
+        if raw is None:
+            return job
+        try:
+            keys = decode_pending_file_keys(raw)
+            selection = NativeLibrarySelection.from_canonical_json(getattr(job, "rag_library_selection_json", None))
+        except (TypeError, ValueError) as error:
+            # A persisted, supposedly canonical value: an invariant failure,
+            # never a reason to keep requeueing the same row.
+            raise NativeRavenGenerationError("native pending files are invalid") from error
+        if self._pending_files is None:
+            LOGGER.warning("raven_pending_files_unavailable job_id=%s", job.id)
+            await self._repo_call(
+                "fail_pre_dispatch", job_id=job.id, lease_fence=job.lease_fence, failure_kind=FILE_STAGING_FAILURE_KIND,
+            )
+            self._preview(job, "failed", state="failed")
+            return None
+        states = [await self._pending_file_state(job, key) for key in keys]
+        decision = pending_files_decision(states)
+        log_metric(
+            "pending_files", job_id=str(job.id), outcome=decision.outcome,
+            file_count=len(keys), ready_count=sum(1 for state in states if state is not None and state.status == "ready"),
+        )
+        if decision.outcome == "failed":
+            await self._repo_call(
+                "fail_pre_dispatch", job_id=job.id, lease_fence=job.lease_fence,
+                failure_kind=FILE_STAGING_FAILED_FAILURE_KIND,
+            )
+            self._preview(job, "failed", state="failed")
+            return None
+        if decision.outcome == "wait":
+            if self._preview_dispatcher is None:
+                raise NativeRavenGenerationError("a waiting answer needs the dispatcher's queue")
+            await self._preview_dispatcher.wait_in_queue(job, failure_kind=FILE_STAGING_FAILURE_KIND)
+            return None
+        widened = widen_selection_with_files(selection, decision.resource_ids)
+        # The acceptance digest of the wider choice, written under this
+        # claim's fence; the retrieval re-checks json against digest.
+        await self._repo_call(
+            "widen_pending_file_selection_if_fenced", job_id=job.id, lease_fence=job.lease_fence,
+            expected_selection_digest=getattr(job, "rag_library_selection_digest", None), selection=widened,
+        )
+        return _job_with(
+            job, rag_library_selection_json=widened.canonical_json,
+            rag_library_selection_digest=widened.digest, pending_file_keys_json=None,
+        )
+
+    async def _pending_file_state(self, job: Any, key: str) -> PendingFileState | None:
+        """One file's state; an unreadable state (an outage) reads as not ready yet."""
+
+        assert self._pending_files is not None
+        try:
+            state = await anyio.to_thread.run_sync(partial(
+                self._pending_files.pending_file_state, owner_user_id=job.owner_user_id, idempotency_key=key,
+            ))
+        except Exception as error:
+            LOGGER.warning("raven_pending_file_state_unavailable job_id=%s error_type=%s", job.id, type(error).__name__)
+            return None
+        return state if isinstance(state, PendingFileState) else None
 
     async def _native_library_remaining_or_fail(self, job: Any) -> float | None:
         """Return this attempt's remaining durable window or fence it terminal.
@@ -2777,6 +3245,26 @@ class NativeRavenJobGenerationHandler:
         )
         if not isinstance(result, frozenset) or not all(isinstance(value, str) for value in result):
             raise NativeRavenGenerationError("native failure-notice binding is invalid")
+        return result
+
+    async def _incomplete_answer_reply_message_ids(
+        self, *, access: StudentAccessContext, job: Any
+    ) -> frozenset[str]:
+        """Answers stored incomplete (plan 2026-11-08 A3/A4); never prompt or summary input.
+
+        Bounded to the channel's last ``history_limit`` answers.  Compatibility
+        fakes without the query omit it.
+        """
+
+        operation = getattr(self._native_store_factory(), "incomplete_answer_reply_message_ids", None)
+        if not callable(operation):
+            return frozenset()
+        result = await anyio.to_thread.run_sync(partial(
+            operation, access=access, site=job.site, channel_id=job.channel_id,
+            limit=int(getattr(self._chat._settings, "history_limit", 20)),
+        ))
+        if not isinstance(result, frozenset) or not all(isinstance(value, str) for value in result):
+            raise NativeRavenGenerationError("native incomplete-answer binding is invalid")
         return result
 
     async def _assistant_turn_message_ids(
@@ -3176,7 +3664,9 @@ class NativeRavenJobGenerationHandler:
                 job=job,
             ) | await self._failure_notice_reply_message_ids(
                 access=access, job=job,
-            ) | await self._assistant_turn_message_ids(access=access, job=job)
+            ) | await self._assistant_turn_message_ids(
+                access=access, job=job,
+            ) | await self._incomplete_answer_reply_message_ids(access=access, job=job)
             if superseded_reply_ids:
                 # The old reply remains durable Raven history, but is not
                 # evidence for a summary of this edited source revision.
@@ -3861,6 +4351,28 @@ class RavenJobDispatcher:
 
         if not self._model_wait_enabled(job):
             return False
+        return await self.wait_in_queue(
+            job, failure_kind=failure_kind, generation_started=generation_started, announce_cold_start=True,
+        )
+
+    async def wait_in_queue(
+        self,
+        job: Any,
+        *,
+        failure_kind: str,
+        generation_started: bool = False,
+        announce_cold_start: bool = False,
+    ) -> bool:
+        """Requeue an answer within the one queue deadline, or fail it at the deadline.
+
+        The shared mechanics of every queue wait: a model wait
+        (``wait_for_model``) and, B9, an answer waiting for its files
+        (``file_staging``), which never asks for the model's readiness.  The
+        deadline is ``queue_wait.max_wait_seconds`` from acceptance (0: no
+        waiting, the job fails at once with ``failure_kind``).  Always
+        ``True``: the job was requeued or failed.
+        """
+
         decision = next_wait(
             accepted_at=getattr(job, "accepted_at", None),
             first_claimed_at=getattr(job, "first_pre_dispatch_at", None),
@@ -3868,7 +4380,7 @@ class RavenJobDispatcher:
             settings=self._settings.queue_wait,
         )
         if decision.expired:
-            LOGGER.warning("raven_model_wait_deadline_exceeded job_id=%s failure_kind=%s", job.id, failure_kind)
+            LOGGER.warning("raven_queue_wait_deadline_exceeded job_id=%s failure_kind=%s", job.id, failure_kind)
             await self._repo_call(
                 "fail_generation_terminal" if generation_started else "fail_pre_dispatch",
                 job_id=job.id,
@@ -3884,7 +4396,7 @@ class RavenJobDispatcher:
             failure_kind=failure_kind,
             counts_as_provider_rejection=False,
         )
-        if not exhausted and job.id not in self._cold_start_announced:
+        if announce_cold_start and not exhausted and job.id not in self._cold_start_announced:
             if len(self._cold_start_announced) >= 1_024:
                 self._cold_start_announced.clear()
             self._cold_start_announced.add(job.id)
@@ -4280,6 +4792,7 @@ def create_native_raven_dispatcher(
     trace_sink: JobTraceSink | None = None,
     model_readiness: ModelGatewayReadiness | None = None,
     course_catalog: Any | None = None,
+    pending_files: PendingFileStates | None = None,
 ) -> RavenJobDispatcher:
     """Compose the native-only worker from explicit trusted ports.
 
@@ -4310,6 +4823,10 @@ def create_native_raven_dispatcher(
         prompt_settings=getattr(settings, "prompt", None),
         answer_quality=getattr(settings, "answer_quality", None),
         turn_analysis=getattr(settings, "turn_analysis", None),
+        citation_support=getattr(settings, "citation_support", None),
+        turn_search=getattr(settings, "turn_search", None),
+        answer_pivot=getattr(settings, "answer_pivot", None),
+        pending_files=pending_files,
     )
     dispatcher = RavenJobDispatcher(
         session_factory=session_factory,
@@ -4336,6 +4853,26 @@ def _answer_fields(value: Any) -> tuple[str, int | None]:
     if not isinstance(text, str):
         raise ValueError("invalid_model_answer")
     return text, output_tokens if type(output_tokens) is int and output_tokens >= 0 else None
+
+
+def _study_answer_incomplete(outcome: Any, quality: AnswerQualitySettings, *, applies: bool) -> bool | None:
+    """Whether a kept study answer is incomplete (plan 2026-11-08 A3); ``None`` when unknown or not applicable."""
+
+    if not applies:
+        return None
+    finish_reason, output_tokens = _call_facts(outcome)
+    if output_tokens is None:
+        return None
+    return incomplete_answer(finish_reason, output_tokens, quality) is not None
+
+
+def _call_facts(outcome: Any) -> tuple[str | None, int | None]:
+    """The finish reason and output-token count a model call reported (``None`` when unknown)."""
+
+    if isinstance(outcome, str):
+        return None, None
+    _, output_tokens = _answer_fields(outcome)
+    return _native_finish_reason(getattr(outcome, "finish_reason", None)), output_tokens
 
 
 def _native_finish_reason(value: object) -> str | None:
@@ -4365,8 +4902,21 @@ def _native_answer_decision(
     response_kind: str | None = None,
     service_grounding_outcome: str | None = None,
     regeneration_reason: str | None = None,
+    answer_incomplete: bool | None = None,
+    citation_support: Any | None = None,
+    pivot_status: str | None = None,
 ):
-    """Build a bounded terminal snapshot from server-derived worker state."""
+    """Build a bounded terminal snapshot from server-derived worker state.
+
+    ``citation_support`` is the record-only ``CitationSupportRecord`` of plan
+    2026-11-08 A6 (``None`` when the check is off).
+    """
+    optional = {
+        "regeneration_reason": regeneration_reason,
+        "answer_incomplete": answer_incomplete,
+        **(citation_support.decision_fields() if citation_support is not None else {}),
+        "pivot_status": pivot_status,
+    }
 
     if outcome in {"no_context", "clarification"}:
         decision = getattr(library_context, "decision", None)
@@ -4416,7 +4966,7 @@ def _native_answer_decision(
             answer_sentence_count=answer_sentence_count,
             sentence_count_overflow=sentence_count_overflow,
             observation_kind=None, response_kind=response_kind, service_grounding_outcome=service_grounding_outcome,
-            regeneration_reason=regeneration_reason,
+            **optional,
         )
     cited_sentence_count, answer_sentence_count, sentence_count_overflow = _citation_sentence_coverage(
         answer_text, citation_valid_labels,
@@ -4439,12 +4989,8 @@ def _native_answer_decision(
         answer_sentence_count=answer_sentence_count,
         sentence_count_overflow=sentence_count_overflow,
         observation_kind=observation_kind, response_kind=response_kind,
-        regeneration_reason=regeneration_reason,
+        **optional,
     )
-
-
-_ANSWER_SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?؟])(?:\s+|$)|\n+")
-_TRAILING_CITATION = re.compile(r"([.!?؟])\s*(\[S[1-9][0-9]*\])")
 
 
 def _citation_sentence_coverage(answer: str | None, valid_labels: tuple[str, ...]) -> tuple[int, int, bool]:
@@ -4457,11 +5003,10 @@ def _citation_sentence_coverage(answer: str | None, valid_labels: tuple[str, ...
     if not isinstance(answer, str) or not answer.strip():
         return 0, 0, False
     labels = {item for item in valid_labels if isinstance(item, str) and re.fullmatch(r"S[1-9][0-9]*", item)}
-    # Providers conventionally append [S1] after a sentence terminator. Move
-    # that marker immediately before the terminator for segmentation only, so
-    # it still belongs to the factual sentence rather than the next one.
-    segmented = _TRAILING_CITATION.sub(r"\2\1", answer)
-    sentences = [item.strip() for item in _ANSWER_SENTENCE_BOUNDARY.split(segmented) if item.strip()]
+    # Providers conventionally append [S1] after a sentence terminator; the one
+    # splitter (``scr.shared.citation_support``, plan 2026-11-08 A6) moves it
+    # before the terminator so it still belongs to the factual sentence.
+    sentences = answer_sentences(answer)
     raw_total = len(sentences)
     raw_cited = sum(
         1 for sentence in sentences
@@ -4526,12 +5071,21 @@ async def _generate_with_telemetry(
     on_delta: Callable[[str], Any] | None = None,
     response_format: dict[str, Any] | None = None,
     sampling: Any | None = None,
+    min_tokens: int | None = None,
+    max_tokens: int | None = None,
 ) -> Any:
     arguments: dict[str, Any] = {
         "user_id": user_id, "chat_id": chat_id, "messages": messages, "invocation": invocation,
     }
     if response_format is not None:
         arguments["response_format"] = response_format
+    if min_tokens:
+        # Plan 2026-11-08 A1: the study-answer floor, set by the caller only
+        # for a study route (``_study_answer_min_tokens``).
+        arguments["min_tokens"] = min_tokens
+    if max_tokens:
+        # Plan 2026-11-08 A8: the translation call's own ceiling.
+        arguments["max_tokens"] = max_tokens
     if sampling is not None:
         # The one regeneration never streams (plan 2026-11-08).
         arguments["sampling"] = sampling
@@ -4620,6 +5174,17 @@ def _submit_trace_after_transition(sink: Any, method: str, kwargs: Mapping[str, 
             sink.submit_job_completed(job_id)
     except Exception:
         pass
+
+
+def _job_with(job: Any, **values: Any) -> Any:
+    """A copy of a claimed job with ``values`` replaced (the claim DTO is frozen)."""
+
+    if is_dataclass(job) and not isinstance(job, type):
+        return _dataclass_replace(job, **values)
+    copied = copy.copy(job)
+    for name, value in values.items():
+        setattr(copied, name, value)
+    return copied
 
 
 def _safe_failure_kind(error: BaseException) -> str:
@@ -5144,6 +5709,8 @@ async def run_native_dispatcher_from_environment(
             # M13 T15: the composed library actor resolver also lists the
             # student's selectable courses; absent without a library runtime.
             course_catalog=getattr(library_context_assembler, "course_catalog", None),
+            # B9: the same fresh-identity resolver reads a waiting question's files.
+            pending_files=getattr(library_context_assembler, "course_catalog", None),
         )
         async with running_job_trace_sink(trace_sink), AsyncExitStack() as maintenance:
             if feedback_maintenance is not None:
@@ -5194,6 +5761,24 @@ class _NativeLibraryActorResolver:
         if getattr(actor, "owner_user_id", None) != owner_user_id:
             return None
         return actor
+
+    def pending_file_state(self, *, owner_user_id: str, idempotency_key: str) -> PendingFileState | None:
+        """``PendingFileStates`` (B9): one staged file of the student, as the waiting answer sees it.
+
+        The library's own read (``student_file_state_by_key``) under a fresh
+        identity; a denied identity can use no file, so it reads ``failed``.
+        """
+
+        if self._management is None:
+            raise LibraryRetrievalUnavailable("library file states are not composed")
+        actor = self._course_actor(owner_user_id=owner_user_id)
+        if actor is None:
+            return PendingFileState("failed")
+        state = self._management.student_file_state_by_key(actor=actor, idempotency_key=idempotency_key)
+        if state is None:
+            return None
+        status = state.status if state.status in ("processing", "ready") else "failed"
+        return PendingFileState(status, state.resource_id)
 
     def selectable_courses(self, *, owner_user_id: str) -> tuple[Any, ...]:
         """The course menu (``LibraryManagementService.list_selectable_courses``).
@@ -5278,6 +5863,60 @@ class _NativeLibraryActorResolver:
                             course=refs[key],
                         ))
         return tuple(lines)
+
+    def course_outline(self, *, owner_user_id: str, course_refs: tuple[str, ...]) -> tuple[Any, ...]:
+        """``CourseOutlinePort`` (plan 2026-11-08 A7/G7b): the chosen courses' chapters and readable lessons.
+
+        The course tree comes from the library (``rag_library_nodes``, through
+        ``list_course_lessons``); an LMS course keeps only the lessons the
+        live ``authorize_lms_lessons`` allows.  A course the student cannot
+        pick lists nothing.
+        """
+
+        if self._management is None:
+            raise LibraryRetrievalUnavailable("library course catalog is not composed")
+        actor = self._course_actor(owner_user_id=owner_user_id)
+        if actor is None:
+            return ()
+        wanted = set(course_refs)
+        outlines = []
+        for line in self._management.list_selectable_courses(actor=actor):
+            lms_course = getattr(line, "lms_course", None)
+            ref = (
+                canonical_lms_course_ref(lms_course) if lms_course
+                else line.course_refs[0] if len(line.course_refs) == 1 else None
+            )
+            if ref not in wanted:
+                continue
+            chapters = tuple(self._management.list_course_lessons(actor=actor, course_key=line.ref) or ())
+            allowed = self._readable_lessons(owner_user_id, lms_course, chapters) if lms_course else None
+            outline_chapters = tuple(
+                CourseOutlineChapter(
+                    title=chapter.title,
+                    lessons=tuple(
+                        lesson.title for lesson in chapter.lessons if allowed is None or lesson.lesson in allowed
+                    ),
+                )
+                for chapter in chapters
+            )
+            outlines.append(CourseOutline(course_title=line.title, chapters=outline_chapters))
+        return tuple(outlines)
+
+    def _readable_lessons(self, owner_user_id: str, lms_course: str, chapters: tuple[Any, ...]) -> frozenset[str]:
+        """The live subset of a course's lessons the student may read, 100 per request."""
+
+        authorize = getattr(self._identity_resolver, "authorize_lms_lessons", None)
+        if not callable(authorize):
+            raise LibraryRetrievalUnavailable("native LMS lesson authorization is unavailable")
+        names = tuple(sorted({lesson.lesson for chapter in chapters for lesson in chapter.lessons if lesson.lesson}))
+        permitted: set[str] = set()
+        for start in range(0, len(names), 100):
+            batch = names[start:start + 100]
+            allowed = authorize(owner_user_id=owner_user_id, course=lms_course, lessons=batch)
+            if not isinstance(allowed, frozenset) or not allowed <= set(batch):
+                raise LibraryRetrievalUnavailable("native LMS lesson authorization is invalid")
+            permitted.update(allowed)
+        return frozenset(permitted)
 
     def own_files(self, *, owner_user_id: str, course_keys: tuple[str, ...]) -> tuple[OwnFileLine, ...]:
         """``/ملفاتي`` (2026-11-05): the student's own files in the chosen courses, newest first."""
@@ -5484,14 +6123,12 @@ def native_library_runtime_policy_evidence() -> dict[str, Any]:
     credentials.
     """
 
-    from scr.stores.library.evaluation_calibration import load_enabled_dense_calibration_from_environment
     from scr.stores.library.medmo_prompt_tokenizer import load_enabled_medmo_prompt_token_counter
 
     from scr.stores.library.reranker_calibration import load_reranker_calibration
 
     reranker_calibration = load_reranker_calibration()
     local_query = _local_query_model_settings()
-    dense_calibration = load_enabled_dense_calibration_from_environment()
     # Strict, shared parse: the API process and the ingestion worker refuse
     # to start on an unrecognised value, so this query path must refuse the
     # same input rather than tolerantly reading it as on or off.
@@ -5503,11 +6140,6 @@ def native_library_runtime_policy_evidence() -> dict[str, Any]:
         raise ValueError("reranker calibration requires the reranker")
     post_processing = _library_post_processing_policy()
     diversity_hash = _library_diversity_evaluation_hash()
-    dense_sha256 = (
-        os.getenv("RAVEN_LIBRARY_DENSE_CALIBRATION_SHA256", "").strip().lower()
-        if dense_calibration is not None
-        else None
-    )
     structured_enabled = _structured_answer_profile_enabled()
     prompt_token_counter = load_enabled_medmo_prompt_token_counter()
     local_query_evidence: dict[str, Any] | None = None
@@ -5543,7 +6175,9 @@ def native_library_runtime_policy_evidence() -> dict[str, Any]:
             ),
         }
     evidence = {
-        "collection_policy_version": "hybrid-v1" if hybrid_enabled else "qdrant-v1",
+        # hybrid-v1 is the only index profile (D1); a library without it
+        # refuses to compose, so the receipt names it unconditionally.
+        "collection_policy_version": "hybrid-v1",
         # Bind the complete bilingual answer instruction contract, rather than
         # treating a model-version change as equivalent prompt evidence.
         # ``RAVEN_PROMPT_SYSTEM`` picks the contract: v9 (byte-identical) or v10.
@@ -5571,16 +6205,6 @@ def native_library_runtime_policy_evidence() -> dict[str, Any]:
                 "chat_template_sha256": prompt_token_counter.chat_template_sha256,
             }
             if prompt_token_counter is not None else {"enabled": False}
-        ),
-        "dense_calibration": (
-            {
-                "enabled": True,
-                "sha256": dense_sha256,
-                "calibration_version": dense_calibration.calibration_version,
-                "min_score": dense_calibration.min_score,
-            }
-            if dense_calibration is not None
-            else {"enabled": False}
         ),
         "reranker_calibration": (
             {"enabled": True,
@@ -5627,26 +6251,6 @@ def native_library_runtime_policy_evidence() -> dict[str, Any]:
     return evidence
 
 
-class _NativeLibrarySearchResources:
-    """Close dense and optional hybrid search transports as one owner.
-
-    The retrieval service selects only a homogeneous, server-derived profile
-    per job.  This object exists solely because the dispatcher lifecycle owns
-    both transports when hybrid is explicitly enabled.
-    """
-
-    def __init__(self, *, dense: Any, hybrid: Any | None = None) -> None:
-        self._dense = dense
-        self._hybrid = hybrid
-
-    def close(self) -> None:
-        try:
-            self._dense.close()
-        finally:
-            if self._hybrid is not None:
-                self._hybrid.close()
-
-
 def compose_native_library_context(
     *,
     session_factory: Any,
@@ -5677,13 +6281,16 @@ def compose_native_library_context(
     else:
         require_library_deployment_environment()
     from scr.integrations.vision_context_policy import isolated_medmo_vision_context_policy
-    from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import ModalBGEEmbeddingProvider
+    from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import ModalBGEHybridEmbeddingProvider
+    from scr.stores.library.hybrid_qdrant import LibraryHybridQdrantStore, excluded_page_kinds_from_environment
     from scr.stores.library.management import LibraryManagementService
     from scr.stores.library.medmo_prompt_tokenizer import resolve_prompt_token_counter
-    from scr.stores.library.evaluation_calibration import load_enabled_dense_calibration_from_environment
     from scr.stores.library.neighbors import LibraryManifestNeighbors
-    from scr.stores.library.search_pipeline import LibrarySearchPipeline, build_library_search_embedding_http_client
-    from scr.stores.library.qdrant import LibraryQdrantStore
+    from scr.stores.library.qdrant import LibraryQdrantSettings
+    from scr.stores.library.search_pipeline import (
+        HybridFusionSettings, HybridLibraryPipelineReadiness, HybridLibrarySearchPipeline,
+        build_library_search_embedding_http_client,
+    )
     from scr.stores.rerankers.providers.modal_bge_reranker import ModalBGEReranker
 
     local_query = _local_query_model_settings()
@@ -5693,22 +6300,18 @@ def compose_native_library_context(
     # Strict, shared parse: the API process and the ingestion worker refuse
     # to start on an unrecognised value, so this query path must refuse the
     # same input rather than tolerantly reading it as on or off.
-    hybrid_enabled = library_hybrid_enabled_from_environment()
+    # hybrid-v1 is the library's only index profile (release track D1).
+    if not library_hybrid_enabled_from_environment():
+        raise ValueError("the library serves only hybrid-v1 and needs RAVEN_LIBRARY_HYBRID_ENABLED=true")
     # Hybrid routing requires a deployment-produced, read-only same-model
-    # parity proof.  Until it exists, fail before any Qdrant or provider I/O;
-    # do not silently substitute dense retrieval for an explicit hybrid node.
-    if local_query is not None and hybrid_enabled:
+    # parity proof.  Until it exists, fail before any Qdrant or provider I/O.
+    if local_query is not None:
         _require_local_query_hybrid_parity_receipt()
 
-    dense_calibration = load_enabled_dense_calibration_from_environment()
-    # RRF is an ordering signal, never a dense similarity.  Refuse an
     from scr.stores.library.reranker_calibration import load_reranker_calibration
     reranker_calibration = load_reranker_calibration()
     if reranker_calibration is not None and not _environment_bool("RAVEN_LIBRARY_RERANK_ENABLED", False):
         raise ValueError("reranker calibration requires the reranker")
-    # accidental cosine cutoff rather than silently filtering hybrid results.
-    if hybrid_enabled and dense_calibration is not None:
-        raise ValueError("dense library calibration cannot be used with hybrid retrieval")
 
     local_settings = local_query[0] if local_query is not None else None
     local_query_url = local_query[1] if local_query is not None else None
@@ -5749,14 +6352,36 @@ def compose_native_library_context(
         raise ValueError("RAVEN_LIBRARY_RERANK_CANDIDATES must not exceed the local query rerank window")
     vector_deadline_seconds = retrieval_envelope_seconds - rerank_timeout
 
-    qdrant = LibraryQdrantStore()
-    search = LibrarySearchPipeline(
-        qdrant=qdrant,
-        embedder=ModalBGEEmbeddingProvider(
+    # D3: the Qdrant settings are read once, here, and passed to every store.
+    qdrant_settings = LibraryQdrantSettings.from_environment()
+
+    def hybrid_embedder() -> Any:
+        return ModalBGEHybridEmbeddingProvider(
             service_auth_settings=service_auth_settings,
             http_client=build_library_search_embedding_http_client(deadline_seconds=vector_deadline_seconds),
             **({"gateway_url": local_query_url} if local_query_url is not None else {}),
-        ),
+        )
+
+    readiness = HybridLibraryPipelineReadiness(
+        qdrant=LibraryHybridQdrantStore(settings=qdrant_settings), embedder=hybrid_embedder(),
+    )
+    try:
+        # This only checks pre-provisioned named collections and local
+        # signed-client configuration.  It never creates a collection or
+        # invokes an embedding model during dispatcher startup.
+        readiness.check_ready()
+    finally:
+        readiness.close()
+    # The hybrid store the search reads is also the one the neighbour merge
+    # reads, so both share one client and one lifetime.
+    hybrid_qdrant = LibraryHybridQdrantStore(settings=qdrant_settings)
+    search = HybridLibrarySearchPipeline(
+        qdrant=hybrid_qdrant,
+        # BGE-M3 weighted dense+sparse fusion (2026-11-05), read once here.
+        fusion=HybridFusionSettings.from_environment(),
+        # B14: cover/title/copyright/TOC/index pages never reach a prompt.
+        excluded_page_kinds=excluded_page_kinds_from_environment(),
+        embedder=hybrid_embedder(),
         **(
             {
                 "qdrant_timeout_seconds": local_settings.qdrant_timeout_seconds,
@@ -5767,59 +6392,6 @@ def compose_native_library_context(
             else {}
         ),
     )
-    hybrid_search = None
-    # The hybrid store the search reads is also the one the neighbour merge
-    # reads, so both share one client and one lifetime.
-    hybrid_qdrant = None
-    if hybrid_enabled:
-        from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import ModalBGEHybridEmbeddingProvider
-        from scr.stores.library.hybrid_qdrant import LibraryHybridQdrantStore
-        from scr.stores.library.search_pipeline import (
-            HybridFusionSettings, HybridLibraryPipelineReadiness, HybridLibrarySearchPipeline,
-        )
-
-        hybrid_readiness = None
-        try:
-            hybrid_readiness = HybridLibraryPipelineReadiness(
-                qdrant=LibraryHybridQdrantStore(),
-                embedder=ModalBGEHybridEmbeddingProvider(
-                    service_auth_settings=service_auth_settings,
-                    http_client=build_library_search_embedding_http_client(deadline_seconds=vector_deadline_seconds),
-                    **({"gateway_url": local_query_url} if local_query_url is not None else {}),
-                ),
-            )
-            # This only checks pre-provisioned named collections and local
-            # signed-client configuration.  It never creates a collection or
-            # invokes an embedding model during dispatcher startup.
-            hybrid_readiness.check_ready()
-            hybrid_qdrant = LibraryHybridQdrantStore()
-            hybrid_search = HybridLibrarySearchPipeline(
-                qdrant=hybrid_qdrant,
-                # BGE-M3 weighted dense+sparse fusion (2026-11-05), read once here.
-                fusion=HybridFusionSettings.from_environment(),
-                embedder=ModalBGEHybridEmbeddingProvider(
-                    service_auth_settings=service_auth_settings,
-                    http_client=build_library_search_embedding_http_client(deadline_seconds=vector_deadline_seconds),
-                    **({"gateway_url": local_query_url} if local_query_url is not None else {}),
-                ),
-                **(
-                    {
-                        "qdrant_timeout_seconds": local_settings.qdrant_timeout_seconds,
-                        "safe_retry_count": local_settings.safe_retry_count,
-                        "safe_retry_backoff_seconds": local_settings.safe_retry_backoff_seconds,
-                    }
-                    if local_settings is not None
-                    else {}
-                ),
-            )
-        except BaseException:
-            if hybrid_search is not None:
-                hybrid_search.close()
-            search.close()
-            raise
-        finally:
-            if hybrid_readiness is not None:
-                hybrid_readiness.close()
     reranker = None
     neighbors = None
     diversity_enabled = _library_diversity_evaluation_hash() is not None
@@ -5829,8 +6401,8 @@ def compose_native_library_context(
         # without a reranker.
         max_sources=post_processing.rerank_keep,
         # Ask Qdrant for at least the reranker window: the global limit (50)
-        # already covers it, and one selected version may fill it on the
-        # dense path too (its per-version cap stays 8 without a reranker).
+        # already covers it, and one selected version may fill it (its
+        # per-version cap stays 8 without a reranker).
         search_limit=max(default_retrieval_policy.search_limit, post_processing.rerank_candidates),
         per_version_limit=(
             min(20, max(default_retrieval_policy.per_version_limit, post_processing.rerank_candidates))
@@ -5841,11 +6413,6 @@ def compose_native_library_context(
         search_deadline_seconds=vector_deadline_seconds,
         lease_seconds=lease_seconds,
         **_reranker_floor(reranker_calibration, post_processing, reranked=bool(rerank_timeout)),
-        **(
-            {"min_score": dense_calibration.min_score, "calibration_version": dense_calibration.calibration_version}
-            if dense_calibration is not None
-            else {}
-        )
     )
     if rerank_timeout:
         # Reserve the reranker window from the same retrieval
@@ -5862,13 +6429,10 @@ def compose_native_library_context(
             reranker.close()
             raise
     if neighbor_timeout:
-        neighbors = LibraryManifestNeighbors(
-            qdrant=qdrant, hybrid_qdrant=hybrid_qdrant, deadline_seconds=neighbor_timeout,
-        )
+        neighbors = LibraryManifestNeighbors(hybrid_qdrant=hybrid_qdrant, deadline_seconds=neighbor_timeout)
     retrieval = AuthorizedLibraryRetrievalService(
         management=LibraryManagementService(session_factory),
         search=search,
-        hybrid_search=hybrid_search,
         post_processor=(
             BoundedRetrievalPostProcessor(reranker=reranker, neighbors=neighbors, policy=post_processing)
             if reranker is not None or neighbors is not None
@@ -5902,12 +6466,10 @@ def compose_native_library_context(
                 else {}
             ),
             prompt_settings=prompt_settings if prompt_settings is not None else PromptSystemSettings.from_environment(),
+            # Plan 2026-11-08 A6: the same reranker scores cited sentences (record only).
+            citation_scorer=reranker,
         ),
-        (
-            _NativeLibrarySearchResources(dense=search, hybrid=hybrid_search)
-            if hybrid_search is not None
-            else search
-        ),
+        search,
         reranker,
     )
 

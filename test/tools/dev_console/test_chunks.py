@@ -66,7 +66,7 @@ def _payload(version: UUID, index: int, text_value: str, page: int) -> dict[str,
 
 def _qdrant() -> QdrantClient:
     client = QdrantClient(":memory:")
-    for name in ("university_materials", "student_materials_hybrid_v1"):
+    for name in ("university_materials_hybrid_v1", "student_materials_hybrid_v1"):
         client.create_collection(name, vectors_config=VectorParams(size=4, distance=Distance.COSINE))
     # Inserted out of order on purpose: the view must order by chunk_index.
     points = [
@@ -74,7 +74,7 @@ def _qdrant() -> QdrantClient:
         for index in (2, 0, 1)
     ]
     points.append(PointStruct(id=str(uuid4()), vector=[0.4, 0.3, 0.2, 0.1], payload=_payload(OTHER_VERSION, 0, "other version", 9)))
-    client.upsert("university_materials", points=points)
+    client.upsert("university_materials_hybrid_v1", points=points)
     client.upsert("student_materials_hybrid_v1", points=[
         PointStruct(id=str(uuid4()), vector=[0.1, 0.1, 0.1, 0.1], payload=_payload(VERSION, 0, "hybrid copy", 1)),
     ])
@@ -97,11 +97,9 @@ def test_qdrant_chunks_of_one_version_are_ordered_and_reads_only() -> None:
     collections = QdrantChunkReader(client).chunks(version_id=VERSION)
 
     by_name = {item["collection"]: item for item in collections}
-    assert set(by_name) == {
-        "university_materials", "student_materials", "university_materials_hybrid_v1", "student_materials_hybrid_v1",
-    }
-    assert by_name["student_materials"]["exists"] is False
-    dense = by_name["university_materials"]
+    # The dense-v1 collections were removed in release track D1.
+    assert set(by_name) == {"university_materials_hybrid_v1", "student_materials_hybrid_v1"}
+    dense = by_name["university_materials_hybrid_v1"]
     assert [chunk["chunk_index"] for chunk in dense["chunks"]] == [0, 1, 2]
     assert [chunk["page"] for chunk in dense["chunks"]] == [1, 2, 3]
     assert [chunk["length"] for chunk in dense["chunks"]] == [len("chunk 0 "), len("chunk 1 " * 2), len("chunk 2 " * 3)]
@@ -116,7 +114,7 @@ def test_qdrant_chunks_of_one_version_are_ordered_and_reads_only() -> None:
 
 def test_qdrant_chunks_by_resource_cover_every_version() -> None:
     collections = QdrantChunkReader(_qdrant()).chunks(resource_id=RESOURCE)
-    dense = next(item for item in collections if item["collection"] == "university_materials")
+    dense = next(item for item in collections if item["collection"] == "university_materials_hybrid_v1")
     assert dense["versions"] == sorted([str(VERSION), str(OTHER_VERSION)])
     assert dense["count"] == 4
 
@@ -227,7 +225,7 @@ def test_the_chunks_endpoint_combines_both_sources_read_only(tmp_path) -> None:
 
     chunks, versions, page = asyncio.run(go())
     payload = chunks.json()
-    dense = next(item for item in payload["qdrant"]["collections"] if item["collection"] == "university_materials")
+    dense = next(item for item in payload["qdrant"]["collections"] if item["collection"] == "university_materials_hybrid_v1")
     assert [chunk["chunk_index"] for chunk in dense["chunks"]] == [0, 1, 2]
     assert dense["lengths"]["count"] == 3
     assert [chunk["text"] for chunk in payload["database"]["chunks"]] == ["first chunk", "second"]

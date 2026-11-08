@@ -42,9 +42,7 @@ from test.scr.stores.library.test_lms_sync import (
     PDF,
     FakeLms,
     _File,
-    _HashEmbedder,
     _HybridEmbedder,
-    _MemoryDenseStore,
     _MemoryHybridStore,
     pdf_bytes,
 )
@@ -385,19 +383,16 @@ def stack(migrated_native_schema, tmp_path, monkeypatch):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         client = QdrantClient(":memory:")
-        store = _MemoryDenseStore(client=client)
-        store.provision()
         hybrid = _MemoryHybridStore(client=client)
         hybrid.provision()
     originals = LibraryOriginalStore(tmp_path / "originals")
     lms = FakeLms()
     service = LmsSyncService(reader=lms, session_factory=factory, originals=originals, transient_errors=(TimeoutError,))
     pipeline = LibraryIndexPipeline(
-        originals=originals, qdrant=store, embedder=_HashEmbedder(), hybrid_qdrant=hybrid,
-        hybrid_embedder=_HybridEmbedder(),
+        originals=originals, hybrid_qdrant=hybrid, hybrid_embedder=_HybridEmbedder(),
     )
     worker = LibraryWorker(
-        session_factory=factory, pipeline=pipeline, originals=originals, qdrant=store, hybrid_qdrant=hybrid,
+        session_factory=factory, pipeline=pipeline, originals=originals, hybrid_qdrant=hybrid,
         lease_seconds=120, lms_sync=service, lms_sync_interval_seconds=3600,
     )
     try:
@@ -520,7 +515,7 @@ def test_status_and_report_after_a_sync_with_a_partial_and_an_unreadable_pdf(sta
     # An attachment's title is its file name without the extension (M13 F5).
     by_title = {item["title"]: item for item in report["resources"]}
     mixed = by_title["Mixed"]
-    assert (mixed["course"], mixed["lesson"], mixed["component"]) == ("Ophthalmology", "The optic nerve", "slides")
+    assert (mixed["course"], mixed["lesson"], mixed["component"]) == ("Ophthalmology", "The optic nerve", "document")  # B7: a PDF is a document
     assert mixed["extraction_policy"] == "lms_tolerant" and mixed["source_page_count"] == 4
     assert mixed["accepted_pages"] == [1, 4]
     assert mixed["skipped_pages"] == [
@@ -676,3 +671,27 @@ def test_plan_refuses_a_non_rest_mode_without_reading_anything(monkeypatch, tmp_
     out, err = io.StringIO(), io.StringIO()
     code = tool.main(["plan", "--report-dir", str(tmp_path / "r")], environ={}, stdout=out, stderr=err)
     assert code == tool.EXIT_REFUSED and "must be rest" in err.getvalue()
+
+
+# -- C2: --confirm-mass-withdrawal and --restage-all (release 2026-11-08) -------------------------
+
+
+def test_run_options_need_yes_and_ride_on_the_job(tmp_path: Path, monkeypatch) -> None:
+    from scr.stores.library.contracts import LmsSyncOptions
+
+    calls = []
+
+    def queued(sessions, **kwargs):
+        calls.append(kwargs)
+        return {"format": "lms-sync-run-v1", "job": {"id": "j-1", "state": "pending"}}
+
+    monkeypatch.setattr(cli, "request_full_sync", queued)
+    env = {"RAVEN_LMS_SYNC_ENABLED": "true"}
+    for flag in ("--restage-all", "--confirm-mass-withdrawal"):
+        code, out, err = _cli(["run", flag], root=tmp_path, sessions=object(), environ=env)
+        assert code == EXIT_REFUSED and calls == [] and "--yes" in err
+    code, out, err = _cli(["run", "--restage-all", "--confirm-mass-withdrawal", "--yes"], root=tmp_path,
+                          sessions=object(), environ=env)
+    assert code == EXIT_OK, err
+    assert calls == [{"options": LmsSyncOptions(confirm_mass_withdrawal=True, force_restage=True)}]
+    assert "--restage-all" in err

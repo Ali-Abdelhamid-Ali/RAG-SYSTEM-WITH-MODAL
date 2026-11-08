@@ -79,10 +79,8 @@ SECRET_NAMES = (
 # The isolated stack's hybrid query policy (library.hybrid.policy.activate.compose.yml).
 LIBRARY_POLICY = {
     "RAVEN_LIBRARY_HYBRID_ENABLED": "true",
-    "RAVEN_LIBRARY_INGEST_INDEX_PROFILE": "hybrid-v1",
     "RAVEN_LIBRARY_RERANK_ENABLED": "true",
     "RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS": "20",
-    "RAVEN_LIBRARY_DENSE_CALIBRATION_ENABLED": "false",
     "RAVEN_LIBRARY_RERANK_CANDIDATES": "20",
     "RAVEN_LIBRARY_DIVERSITY_ENABLED": "false",
 }

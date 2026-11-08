@@ -85,6 +85,11 @@ class FrappeStudentFacts:
     lms_course_ids: frozenset[str]
     #: ``None`` unless the directory was asked to read Education ``Student``.
     has_student_record: bool | None = None
+    #: B10 (release 2026-11-08): the ``User``'s ``creation`` exactly as Frappe
+    #: returns it: a user deleted and created again under the same e-mail is
+    #: another account.  ``None`` when Frappe returns no creation time.  The
+    #: library turns it into the account epoch (``identity_epoch_digest``).
+    account_created: str | None = None
 
 
 class TtlCache(Generic[_K, _V]):
@@ -192,6 +197,7 @@ class FrappeRestStudentDirectory:
                 roles=roles,
                 lms_course_ids=courses,
                 has_student_record=self._student_record(user) if self._student_record_required else None,
+                account_created=user_account_created(document.get("creation")),
             )
 
     def authorize_lms_lessons(self, *, owner_user_id: str, course: str, lessons: tuple[str, ...]) -> frozenset[str]:
@@ -232,6 +238,14 @@ class FrappeRestStudentDirectory:
         if len(rows) > 1:
             raise StudentDirectoryUnavailable("more than one Student record names this user")
         return bool(rows) and frappe_bool(rows[0].get("enabled", 0))
+
+
+def user_account_created(creation: Any) -> str | None:
+    """A ``User`` document's creation time as the account's identity (B10); ``None`` when absent."""
+
+    if not isinstance(creation, str) or not creation.strip():
+        return None
+    return creation.strip()
 
 
 def _roles(value: Any) -> frozenset[str]:

@@ -1,12 +1,20 @@
 """Presentation rules appended to every native answer."""
 from __future__ import annotations
 
-__all__ = ["PLAIN_SYSTEM", "STYLE", "VERSION"]
+__all__ = ["LANGUAGE_RULE", "PLAIN_SYSTEM", "STYLE", "VERSION"]
 
 #: The label recorded with a plain-chat turn and a course-command reply (v9 mode).
 #: v2 (2026-11-05): a full plain-chat system prompt (role, depth, no echo, no
 #: invented document or image content); v1 was the style rules alone.
-VERSION = "raven-native-answer-v2"
+VERSION = "raven-native-answer-v3"
+#: v3 (plan 2026-11-08 A5): the user turn closes with ``LANGUAGE_RULE``; the
+#: rule stood in the system prompt only, which the 8B model follows less than
+#: the user turn ("يعني ايه ؟" was answered in English, and Arabic answers held
+#: no English term).
+
+#: The language rule that closes the user turn of a plain, social, clarify,
+#: sourced (v9) or outside-sources answer; field ``language`` (Arabic/English).
+LANGUAGE_RULE = "Reply in {language}. In an Arabic reply keep every medical term and name in English."
 
 #: Language, short replies to remarks, unsent images, no emoji and no sources footer.
 STYLE = (

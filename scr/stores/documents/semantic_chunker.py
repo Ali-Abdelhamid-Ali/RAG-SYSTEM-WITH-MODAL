@@ -22,7 +22,16 @@ from langchain_core.documents import Document
 from scr.stores.embeddings.batching import hybrid_gateway_ceilings
 
 
-_SENTENCE_SPLIT_REGEX = r"(?<=[.?!])\s+"
+#: B5 (release 2026-11-08): the characters that end a sentence -- the Latin
+#: three plus the Arabic question mark (U+061F) and semicolon (U+061B), so an
+#: Arabic paragraph is no longer one "sentence".  One constant feeds both the
+#: semantic split and the hard-cap boundary search.
+SENTENCE_TERMINATORS = ".?!\u061f\u061b"
+#: Recorded in the chunking provenance (``sentence_split``); a manifest
+#: without it was split on ``.?!`` only.
+SENTENCE_SPLIT_VERSION = "latin-arabic-v2"
+_TERMINATOR_CLASS = "[" + re.escape(SENTENCE_TERMINATORS) + "]"
+_SENTENCE_SPLIT_REGEX = r"(?<=" + _TERMINATOR_CLASS + r")\s+"
 _VALID_BREAKPOINT_TYPES = frozenset({"percentile", "standard_deviation", "interquartile", "gradient"})
 
 #: How ``SemanticChunkPolicy.min_tokens`` is applied (F9, 2026-11-05).
@@ -128,6 +137,7 @@ class SemanticDocumentChunker:
             "policy": asdict(self.policy),
             "post_semantic_hard_cap": "exact-token-v1",
             "pre_semantic_window_cap": "word-boundary-window-v1",
+            "sentence_split": SENTENCE_SPLIT_VERSION,
             "langchain_experimental_version": self.langchain_experimental_version,
             "embedding_revision": embedding_revision,
             "tokenizer_revision": tokenizer_revision,
@@ -473,7 +483,7 @@ def _checked_token_count(token_count: Callable[[str], int], text: str) -> int:
 def _last_sentence_boundary(text: str, start: int, end: int) -> int | None:
     """Return a natural sentence end in the original text, never decimal punctuation."""
     candidate = None
-    for match in re.finditer(r"[.?!؟](?:[\"'”)]*)", text[start:end]):
+    for match in re.finditer(_TERMINATOR_CLASS + r"(?:[\"'”)]*)", text[start:end]):
         boundary = start + match.end()
         # Do not treat `3.5` (or any punctuation followed by a non-space)
         # as a sentence end. Check the full source, not a truncated prefix.

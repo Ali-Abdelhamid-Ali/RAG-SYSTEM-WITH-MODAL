@@ -64,3 +64,52 @@ def test_capture_snapshot_survives_unpublish_but_not_expiry_or_release(migrated_
     service.release_search_candidate(lease_id=lease.id, holder="capture-test")
     with pytest.raises(LibraryConflict, match="lease is not live"):
         service.get_search_capture_chunk_provenance(**kwargs)
+
+
+@pytest.mark.non_rag_mariadb
+def test_a_cleanup_racing_a_bulk_lease_waits_and_then_defers_past_it(migrated_native_schema):
+    """B1: the bulk lease holds shared locks; a concurrent cleanup waits, then sees the lease."""
+    import threading
+
+    engine = migrated_native_schema
+    actor = LibraryActor("synthetic.reviewer@example.invalid", frozenset({"moderator"}), frozenset({"course/race"}))
+    with Session(engine) as session, session.begin():
+        repo = LibraryRepository(session)
+        resource = repo.create_resource(actor=actor, draft=ResourceDraft("public", "course/race", None, "Race", digest("race"), "academic_ephemeral"))
+        version = repo.stage_source_version(actor=actor, resource_id=resource.id, draft=SourceVersionDraft("academic/race/source.txt", digest("race"), "source.txt", "text/plain"))
+        job = repo.accept_index_job(actor=actor, resource_id=resource.id, version_id=version.id)
+        claimed = repo.claim_next_job(lease_seconds=60)
+        assert claimed.id == job.id
+        repo.record_extracted_text(job_id=job.id, lease_fence=claimed.lease_fence, draft=VersionDraft("race text", digest("race text")))
+        repo.complete_job(job_id=job.id, lease_fence=claimed.lease_fence, indexed_text_digest=digest("race text"))
+        repo.activate_version(actor=actor, resource_id=resource.id, version_id=version.id)
+        resource_id, version_id = resource.id, version.id
+
+    lease_session = Session(engine)
+    lease_session.begin()
+    leases = LibraryRepository(lease_session).acquire_search_leases(
+        actor=actor, pairs=[(resource_id, version_id)], holder="race-search", seconds=600)
+    outcome: dict = {}
+
+    def cleanup() -> None:
+        try:
+            with Session(engine) as session, session.begin():
+                repo = LibraryRepository(session)
+                repo.unpublish_resource(actor=actor, resource_id=resource_id)
+                job = repo.request_version_cleanup(actor=actor, resource_id=resource_id, version_id=version_id)
+                outcome["available_at"], outcome["created_at"] = job.available_at, job.created_at
+        except Exception as error:  # pragma: no cover - reported below
+            outcome["error"] = error
+
+    worker = threading.Thread(target=cleanup)
+    worker.start()
+    worker.join(timeout=1.0)
+    assert worker.is_alive(), "the cleanup must wait for the uncommitted shared lease locks"
+    lease_session.commit()
+    lease_session.close()
+    worker.join(timeout=30)
+    assert not worker.is_alive() and "error" not in outcome
+    assert outcome["available_at"] >= outcome["created_at"] + timedelta(seconds=500)
+    assert leases[resource_id].version_id == version_id
+    service = LibraryManagementService(lambda: Session(engine))
+    assert service.release_search_candidates(holder="race-search") == 1

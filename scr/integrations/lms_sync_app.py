@@ -68,6 +68,7 @@ from scr.integrations.frappe_rest.lms_changes import LmsChangePollRunner
 from scr.integrations.frappe_rest.settings import RavenIntegrationSettings
 from scr.integrations.lms_contract import validate_lms_sync_principal
 from scr.integrations.lms_reader import LmsReaderUnavailable
+from scr.integrations.lms_sync_alert import build_lms_sync_alert
 from scr.integrations.model_gateway_readiness import SyncModelGatewayReadiness
 from scr.stores.library import worker as library_worker
 from scr.stores.library.lms_sync import LmsSyncJobRequester, LmsSyncService, LmsSyncSettings
@@ -173,7 +174,16 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit("usage: python -m scr.integrations.lms_sync_app")
     library_worker.run_library_worker_from_environment(
         lms_sync_factory=build_worker_lms_sync, model_probe=_model_probe_from_environment(),
+        alert_sink=_alert_sink_from_environment(),
     )
+
+
+def _alert_sink_from_environment() -> Any:
+    """The optional Raven DM alert for a failed sync (C2); ``None`` while its channel is empty."""
+
+    if not (os.environ.get("RAG_LMS_SYNC_ALERT_RAVEN_CHANNEL") or "").strip():
+        return None
+    return build_lms_sync_alert(raven_integration_from_environment())
 
 
 def _model_probe_from_environment() -> SyncModelGatewayReadiness | None:

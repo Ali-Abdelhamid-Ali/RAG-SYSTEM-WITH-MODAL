@@ -231,6 +231,8 @@ def apply_runtime_environment(monkeypatch, runtime: Runtime, *, tmp_path: Path, 
             "RAVEN_LIBRARY_IDENTITY_URL": IDENTITY_URL,
             "RAVEN_LIBRARY_IDENTITY_CACHE_SECONDS": "0",
             "RAVEN_LIBRARY_QDRANT_URL": QDRANT_URL,
+            # hybrid-v1 is the only index profile (release track D1).
+            "RAVEN_LIBRARY_HYBRID_ENABLED": "true",
             "RAVEN_LIBRARY_RERANK_ENABLED": "true",
             # The fake reranker scores word overlap (8 * overlap - 4), not BGE;
             # its relevance floor sits at overlap ~0.13: a follow-up with an
@@ -380,7 +382,7 @@ def build_world(monkeypatch) -> World:
     import redis.asyncio
 
     import scr.stores.library.qdrant as library_qdrant
-    from scr.stores.library.qdrant import LibraryQdrantStore
+    from scr.stores.library.hybrid_qdrant import LibraryHybridQdrantStore
 
     _fakes.FakeRedisServer.reset()
     router = _fakes.NetworkRouter()
@@ -399,7 +401,9 @@ def build_world(monkeypatch) -> World:
     monkeypatch.setattr(redis, "from_url", _sync_redis_refused)
     qdrant = _fakes.build_fake_qdrant()
     monkeypatch.setattr(library_qdrant, "build_library_qdrant_client", lambda **_: qdrant)
-    LibraryQdrantStore(client=qdrant).provision()
+    import scr.stores.library.hybrid_qdrant as library_hybrid_qdrant
+    monkeypatch.setattr(library_hybrid_qdrant, "build_library_qdrant_client", lambda **_: qdrant)
+    LibraryHybridQdrantStore(client=qdrant).provision()
     return World(router=router, gateway=gateway, bridge=bridge, qdrant=qdrant, frappe=frappe)
 
 

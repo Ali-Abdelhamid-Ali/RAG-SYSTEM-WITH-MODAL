@@ -144,6 +144,7 @@ class RestLibraryIdentityClient:
             course_source_ids=frozenset(),
             lms_course_ids=facts.lms_course_ids,
             has_student_record=facts.has_student_record,
+            account_created=getattr(facts, "account_created", None),
         )
 
 

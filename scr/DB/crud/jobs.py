@@ -22,7 +22,11 @@ from ..models.rag_chat_job import RagChatJob
 from ..models.user_memory_fact import UserMemoryFact
 from scr.DB.schemas.course_selection import CourseSelectionState
 from scr.stores.library.answer_contract import is_canonical_cited_literal_refusal
-from ..schemas.native_library import NativeAnswerDecision, NativeLibrarySelection, outside_sources_declared
+from ..schemas.native_library import (
+    NativeAnswerDecision, NativeLibrarySelection, is_widened_selection, outside_sources_declared,
+    require_single_course,
+)
+from scr.DB.schemas.pending_files import FILE_STAGING_FAILURE_KIND, encode_pending_file_keys
 from ..validation import (
     MAX_TEXT_BYTES,
     VALID_RAG_CHAT_JOB_KINDS,
@@ -62,6 +66,12 @@ MODEL_COLD_START_FAILURE_KIND = "model_cold_start"
 MODEL_CAPACITY_FAILURE_KIND = "model_capacity"
 ModelWaitFailureKind = Literal["model_cold_start", "model_capacity"]
 MODEL_WAIT_FAILURE_KINDS: frozenset[str] = frozenset({MODEL_COLD_START_FAILURE_KIND, MODEL_CAPACITY_FAILURE_KIND})
+#: B9 (release 2026-11-08): ``file_staging`` -- the answer waits for a file
+#: sent with its question to finish indexing (``pending_file_keys_json``).  A
+#: queue wait like the model's (same deadline, kept across claims) but
+#: deliberately *not* a model wait: it never asks for the GPU's readiness.
+#: Every ``failure_kind`` a queue wait writes; each survives a claim.
+QUEUE_WAIT_FAILURE_KINDS: frozenset[str] = MODEL_WAIT_FAILURE_KINDS | {FILE_STAGING_FAILURE_KIND}
 #: The least time an answer must have been ``uncertain`` before an operator may
 #: fail it (M13 F4, ``python -m tools.chat_jobs``).  No worker claims an
 #: uncertain job, so none moves it on its own (only the owner's
@@ -219,6 +229,9 @@ class ClaimedRagChatJob:
     # acceptance, or a stored answer's reason.  The dispatcher reads it to
     # answer a marked job with its fixed reply and to skip the cold-model wait.
     answer_reason: str | None = None
+    # B9: the staging keys of the files this answer still waits for
+    # (``scr.DB.schemas.pending_files``); ``None`` once none is pending.
+    pending_file_keys_json: str | None = None
 
 
 @dataclass(frozen=True)
@@ -420,8 +433,13 @@ class RagChatJobRepository:
         library_selection: NativeLibrarySelection | None = None,
         assistant_turn: bool = False,
         image_needs_course: bool = False,
+        pending_file_keys: tuple[str, ...] = (),
     ) -> RagChatJob:
         """Accept a verified native source without creating Chat or Message rows.
+
+        ``pending_file_keys`` (B9) names the files sent with the question; the
+        answer waits for them (``pending_file_keys_json``).  It needs exactly
+        one chosen course, else ``ValueError`` (the route's 422).
 
         ``assistant_turn`` (M13 T15) accepts a message the dispatcher answers
         itself, with no retrieval and no model: a course command
@@ -452,6 +470,11 @@ class RagChatJobRepository:
             raise ValueError("an assistant turn carries no library selection")
         if not isinstance(image_needs_course, bool) or (image_needs_course and not assistant_turn):
             raise ValueError("image_needs_course requires an assistant turn")
+        pending_json = encode_pending_file_keys(pending_file_keys)
+        if pending_json is not None:
+            if assistant_turn:
+                raise ValueError("an assistant turn waits for no file")
+            require_single_course(library_selection)
         if raven_reply_message_id is not None:
             raven_reply_message_id = validate_job_source_identifier(
                 raven_reply_message_id, "raven_reply_message_id"
@@ -478,8 +501,11 @@ class RagChatJobRepository:
                 or existing_by_id.source_revision != source_revision
                 or existing_by_id.question != question
                 or existing_by_id.question_digest != question_digest
-                or existing_by_id.rag_library_selection_json != selection_json
-                or existing_by_id.rag_library_selection_digest != selection_digest
+                or not _same_accepted_selection(
+                    existing_by_id, library_selection, selection_json=selection_json,
+                    selection_digest=selection_digest, pending_json=pending_json,
+                    pending_file_keys=pending_file_keys,
+                )
             ):
                 raise JobConflict("job identity is already bound to different data")
             if raven_reply_message_id is not None and existing_by_id.raven_reply_message_id not in {None, raven_reply_message_id}:
@@ -506,6 +532,7 @@ class RagChatJobRepository:
             "rag_library_selection_json": selection_json,
             "rag_library_selection_digest": selection_digest,
             "rag_library_selection_version": binding.selection_version if binding is not None else None,
+            "pending_file_keys_json": pending_json,
             "job_key": self.job_key_for(
                 kind="answer", site=site, channel_id=channel_id, question_message_id=question_message_id,
                 source_revision=source_revision,
@@ -1280,6 +1307,44 @@ class RagChatJobRepository:
         )
         return frozenset(value for value in rows if isinstance(value, str))
 
+    def incomplete_answer_reply_message_ids(
+        self, *, access: StudentAccessContext, site: str, channel_id: str, limit: int = 20,
+    ) -> frozenset[str]:
+        """Raven replies of the channel's last ``limit`` answers that were stored incomplete.
+
+        Plan 2026-11-08 A4: an answer the model stopped after its opening line
+        (``answer_incomplete`` in its decision, A3) stays visible in Raven but
+        never re-enters a prompt: "ok" copied one word for word (148bf2a7).
+        """
+
+        validate_access_user_id(access.user_id)
+        site = validate_job_site(site)
+        channel_id = validate_job_source_identifier(channel_id, "channel_id")
+        if type(limit) is not int or not 1 <= limit <= 200:
+            raise ValueError("incomplete-answer lookup limit must be an integer from 1 through 200")
+        rows = self._session.execute(
+            select(RagChatJob.raven_reply_message_id, RagChatJob.answer_decision_json).where(
+                RagChatJob.owner_user_id == access.user_id,
+                RagChatJob.kind == "answer",
+                RagChatJob.site == site,
+                RagChatJob.channel_id == channel_id,
+                RagChatJob.chat_id.is_(None),
+                RagChatJob.raven_reply_message_id.is_not(None),
+                RagChatJob.answer_decision_json.is_not(None),
+            ).order_by(RagChatJob.accepted_at.desc(), RagChatJob.id.desc()).limit(limit)
+        )
+        incomplete: set[str] = set()
+        for reply_id, decision_json in rows:
+            if not isinstance(reply_id, str):
+                continue
+            try:
+                decision = NativeAnswerDecision.from_canonical_json(decision_json)
+            except ValueError:
+                continue
+            if decision.answer_incomplete is True:
+                incomplete.add(reply_id)
+        return frozenset(incomplete)
+
     def claim_next_failure_notice(
         self,
         *,
@@ -1471,12 +1536,14 @@ class RagChatJobRepository:
         job.lease_fence += 1
         job.lease_expires_at = expires
         job.updated_at = current
-        # A model wait's kind survives the claim: the next dispatcher reads it
+        # A queue wait's kind survives the claim: the next dispatcher reads it
         # back (``ClaimedRagChatJob.failure_kind``) as durable proof the job
         # has already waited, whichever process or restart claims it.  It is
         # cleared once the job runs (``mark_generation_started``) or replaced
         # when it ends; any other kind is a previous attempt's and is cleared.
-        if job.failure_kind not in MODEL_WAIT_FAILURE_KINDS:
+        # Only a *model* wait (``MODEL_WAIT_FAILURE_KINDS``) makes the next
+        # readiness probe demand proof; ``file_staging`` never probes the GPU.
+        if job.failure_kind not in QUEUE_WAIT_FAILURE_KINDS:
             job.failure_kind = None
         return self._claimed(job)
 
@@ -1624,8 +1691,8 @@ class RagChatJobRepository:
         job = self._active_lease(job_id=job_id, lease_fence=lease_fence, state="processing", now=now)
         job.state = "generating"
         job.generation_started_at = _now(now)
-        # The job runs: it is no longer waiting for the model.
-        if job.failure_kind in MODEL_WAIT_FAILURE_KINDS:
+        # The job runs: it is no longer waiting for the model or a file.
+        if job.failure_kind in QUEUE_WAIT_FAILURE_KINDS:
             job.failure_kind = None
         job.updated_at = _now(now)
 
@@ -2106,6 +2173,41 @@ class RagChatJobRepository:
         job.updated_at = now
         return PreDispatchRescheduleResult.REQUEUED
 
+    def widen_pending_file_selection_if_fenced(
+        self,
+        *,
+        job_id: UUID,
+        lease_fence: int,
+        expected_selection_digest: str,
+        selection: NativeLibrarySelection,
+        now: datetime | None = None,
+    ) -> None:
+        """B9: the files a claimed answer waited for are ready -- widen its selection.
+
+        Under the claim's lease fence: the job must still wait for files and
+        still carry the selection the caller widened (``expected_selection_digest``).
+        The wider ``selection`` is stored with its own digest (the acceptance
+        digest), the pending keys are cleared, and nothing else changes: the
+        conversation's material binding (``rag_library_selection_version``)
+        stays, because the files belong to this question only.
+        """
+
+        if not isinstance(selection, NativeLibrarySelection):
+            raise ValueError("selection must be a NativeLibrarySelection")
+        require_single_course(selection)
+        current = _now(now)
+        job = self._active_lease(job_id=job_id, lease_fence=lease_fence, state="processing", now=current)
+        if (
+            job.kind != "answer"
+            or job.pending_file_keys_json is None
+            or job.rag_library_selection_digest != expected_selection_digest
+        ):
+            raise JobConflict("the waiting files' selection changed")
+        job.rag_library_selection_json = selection.canonical_json
+        job.rag_library_selection_digest = selection.digest
+        job.pending_file_keys_json = None
+        job.updated_at = current
+
     def fail_pre_dispatch(
         self,
         *, job_id: UUID, lease_fence: int, failure_kind: str, now: datetime | None = None
@@ -2359,6 +2461,7 @@ class RagChatJobRepository:
         rag_library_selection_json: str | None = None,
         rag_library_selection_digest: str | None = None,
         rag_library_selection_version: int | None = None,
+        pending_file_keys_json: str | None = None,
     ) -> None:
         # Correlation is first-acceptance metadata, deliberately outside the
         # deterministic source identity.  A retry can arrive under a fresh
@@ -2381,6 +2484,7 @@ class RagChatJobRepository:
             or job.rag_library_selection_json != rag_library_selection_json
             or job.rag_library_selection_digest != rag_library_selection_digest
             or job.rag_library_selection_version != rag_library_selection_version
+            or job.pending_file_keys_json != pending_file_keys_json
             or job.chat_id != chat_id
             or job.reply_message_id != reply_message_id
             # Native acceptance happens before a Raven receipt exists.  A
@@ -2457,7 +2561,44 @@ class RagChatJobRepository:
             summary_coalesce_version=int(job.summary_coalesce_version or 0),
             failure_kind=job.failure_kind,
             answer_reason=job.answer_reason,
+            pending_file_keys_json=job.pending_file_keys_json,
         )
+
+
+def _same_accepted_selection(
+    job: RagChatJob,
+    library_selection: NativeLibrarySelection | None,
+    *,
+    selection_json: str | None,
+    selection_digest: str | None,
+    pending_json: str | None,
+    pending_file_keys: tuple[str, ...],
+) -> bool:
+    """Whether a replayed acceptance names the selection ``job`` was accepted with.
+
+    B9: once the dispatcher has widened a waiting job with its ready files
+    (``widen_pending_file_selection_if_fenced``: keys cleared, selection
+    wider), the same question replayed with the same keys is still the same
+    job, not a conflict.
+    """
+
+    if (
+        job.rag_library_selection_json == selection_json
+        and job.rag_library_selection_digest == selection_digest
+        and job.pending_file_keys_json == pending_json
+    ):
+        return True
+    if pending_json is None or job.pending_file_keys_json is not None or library_selection is None:
+        return False
+    if job.rag_library_selection_json is None:
+        return False
+    try:
+        stored = NativeLibrarySelection.from_canonical_json(job.rag_library_selection_json)
+    except ValueError:
+        return False
+    return stored.digest == job.rag_library_selection_digest and is_widened_selection(
+        stored, library_selection, pending_keys=pending_file_keys,
+    )
 
 
 class RagChatJobAcceptanceCoordinator:
@@ -2496,6 +2637,7 @@ class RagChatJobAcceptanceCoordinator:
         library_selection: NativeLibrarySelection | None = None,
         assistant_turn: bool = False,
         image_needs_course: bool = False,
+        pending_file_keys: tuple[str, ...] = (),
     ) -> RagChatJob:
         """Run native acceptance under the same strict advisory quota locks."""
 
@@ -2517,7 +2659,7 @@ class RagChatJobAcceptanceCoordinator:
                         global_queue_limit=global_queue_limit, owner_queue_limit=owner_queue_limit,
                         request_id=request_id, trace_id=trace_id, traceparent=traceparent,
                         library_selection=library_selection, assistant_turn=assistant_turn,
-                        image_needs_course=image_needs_course,
+                        image_needs_course=image_needs_course, pending_file_keys=pending_file_keys,
                     )
         finally:
             failed = False
@@ -2638,6 +2780,10 @@ class RagChatJobNativeStore:
     def failure_notice_reply_message_ids(self, **kwargs) -> frozenset[str]:
         with self._session_factory() as session:
             return RagChatJobRepository(session).failure_notice_reply_message_ids(**kwargs)
+
+    def incomplete_answer_reply_message_ids(self, **kwargs) -> frozenset[str]:
+        with self._session_factory() as session:
+            return RagChatJobRepository(session).incomplete_answer_reply_message_ids(**kwargs)
 
     def persist_native_assistant_answer_if_fenced(self, **kwargs) -> RagChatJob:
         with self._session_factory() as session:

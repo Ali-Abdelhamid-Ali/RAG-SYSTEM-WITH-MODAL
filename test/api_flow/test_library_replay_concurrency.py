@@ -218,7 +218,7 @@ def test_existing_upload_replay_and_worker_keep_one_acceptance(db, start_api, mo
                                  and finished.version_id == version_id and finished.state == "completed")
             else:
                 worker = LibraryWorker(session_factory=factory, pipeline=_NoExternalEdge(),
-                                       originals=_NoExternalEdge(), qdrant=_NoExternalEdge(),
+                                       originals=_NoExternalEdge(), hybrid_qdrant=_NoExternalEdge(),
                                        lease_seconds=120, allowed_job_ids=frozenset({job_id}))
                 # Real production _claim + _transaction, exactly once. run_once
                 # catches claim errors, so it is intentionally not used here.

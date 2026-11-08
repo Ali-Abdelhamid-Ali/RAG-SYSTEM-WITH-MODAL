@@ -211,3 +211,18 @@ def test_the_module_writes_to_no_database() -> None:
     for forbidden in ("sqlalchemy", "session_factory", "ModelRunRepository", "scr.DB.crud", "scr.DB.models"):
         assert forbidden not in source
     assert not hasattr(model_telemetry, "SQLAlchemyModelRunRecorder")
+
+
+def test_the_study_answer_min_tokens_is_recorded_with_the_run() -> None:
+    """Plan 2026-11-08 A1: the floor actually sent is part of the run fact."""
+
+    from scr.integrations.raven_chat_service import _with_actual_request_snapshot
+
+    invocation = _native_invocation(request_parameters=None)
+    payload = {"model": "synthetic-model", "max_tokens": 2048, "messages": [{"role": "user", "content": "q"}]}
+    plain = _with_actual_request_snapshot(invocation, dict(payload))
+    floored = _with_actual_request_snapshot(invocation, {**payload, "min_tokens": 48})
+    assert plain.request_parameters.min_tokens is None
+    assert floored.request_parameters.min_tokens == 48
+    finish = ModelInvocationFinish(outcome="succeeded", latency_ms=1, usage=ProviderUsage(), finish_reason="stop")
+    assert model_run_fact(floored, finish, started_at=None, completed_at=None).min_tokens == 48

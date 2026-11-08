@@ -10,10 +10,10 @@ import pytest
 
 from scr.prompt_budget import MAX_ANSWER_TOKENS, SERVING_CONTEXT_TOKENS, PromptBudgetExceeded
 from scr.stores.library.contracts import LibraryAccessDenied, LibraryActor, LibraryConflict, SearchLease
-from scr.stores.library.hybrid_qdrant import HYBRID_UNIVERSITY_COLLECTION, HybridFusedSearchHit
+from scr.stores.library.hybrid_qdrant import HYBRID_STUDENT_COLLECTION, HYBRID_UNIVERSITY_COLLECTION, HybridFusedSearchHit
 from scr.stores.library.management import LibrarySearchCandidate
 from scr.stores.library.core import SearchCaptureChunkProvenance
-from scr.stores.library.qdrant import LibrarySearchHit
+from scr.stores.library.qdrant import LibraryAdjacentChunk
 from scr.stores.library.retrieval_context import (
     AuthorizedLibraryRetrievalService,
     BoundedRetrievalPostProcessor,
@@ -33,6 +33,37 @@ from scr.stores.library.retrieval_context import (
     strip_unknown_citations,
     validate_answer_citations,
 )
+
+
+_HYBRID_BY_DENSE_NAME = {
+    "": HYBRID_UNIVERSITY_COLLECTION, "university_materials": HYBRID_UNIVERSITY_COLLECTION,
+    "student_materials": HYBRID_STUDENT_COLLECTION,
+}
+
+
+def _fused(id, score=0.8, payload=None, collection_name="", **kwargs) -> HybridFusedSearchHit:
+    """One hybrid hit (the only profile since D1) shaped like the old dense fixture.
+
+    ``score`` becomes the raw dense score and the weighted fused score, so the
+    cases that read a source's ``score`` keep their meaning.
+    """
+
+    payload = dict(payload if payload is not None else kwargs.pop("payload"))
+    payload.setdefault("index_profile", "hybrid-v1")
+    if collection_name in ("", "university_materials") and payload.get("scope") == "private":
+        collection_name = "student_materials"
+    collection_name = _HYBRID_BY_DENSE_NAME.get(collection_name, collection_name)
+    return HybridFusedSearchHit(
+        id=id, payload=payload, collection_name=collection_name, dense_score=score, sparse_score=None,
+        fused_rank_score=score if score > 0 else 0.01, score_basis="weighted-v1",
+    )
+
+
+def _adjacent(id, score=None, payload=None, collection_name="", **kwargs) -> LibraryAdjacentChunk:
+    """A manifest-adjacent chunk (neighbours carry no score since D1)."""
+
+    hit = _fused(id, 0.5, payload if payload is not None else kwargs["payload"], collection_name)
+    return LibraryAdjacentChunk(hit.id, hit.payload, hit.collection_name)
 
 
 @dataclass
@@ -64,14 +95,14 @@ class _Management:
 
 @dataclass
 class _Search:
-    hits: list[LibrarySearchHit]
+    hits: list[HybridFusedSearchHit]
 
     def search(self, **kwargs):
         self.kwargs = kwargs
         return self.hits
 
 
-def _candidate(*, scope: str = "public", index_profile: str = "dense-v1") -> LibrarySearchCandidate:
+def _candidate(*, scope: str = "public", index_profile: str = "hybrid-v1") -> LibrarySearchCandidate:
     resource_id, version_id = uuid4(), uuid4()
     return LibrarySearchCandidate(
         resource_id=resource_id, version_id=version_id, course_ref="course/a",
@@ -81,9 +112,9 @@ def _candidate(*, scope: str = "public", index_profile: str = "dense-v1") -> Lib
     )
 
 
-def _hit(candidate: LibrarySearchCandidate, *, text: str = "Source-backed fact", score: float = 0.8) -> LibrarySearchHit:
-    return LibrarySearchHit(
-        id=uuid4(), score=score, collection_name="student_materials" if candidate.scope == "private" else "university_materials",
+def _hit(candidate: LibrarySearchCandidate, *, text: str = "Source-backed fact", score: float = 0.8) -> HybridFusedSearchHit:
+    return _fused(
+        id=uuid4(), score=score, collection_name=HYBRID_STUDENT_COLLECTION if candidate.scope == "private" else HYBRID_UNIVERSITY_COLLECTION,
         payload={
             "resource_id": str(candidate.resource_id), "version_id": str(candidate.version_id),
             "course_ref": "course/a", "chapter_ref": "chapter/a", "chunk_index": 0,
@@ -117,8 +148,8 @@ def test_multicourse_retrieval_aggregates_authorized_candidates_before_one_globa
     class Search(_Search):
         def search(self, **kwargs):
             self.kwargs = kwargs
-            return [_hit(first), LibrarySearchHit(
-                id=uuid4(), score=0.7, collection_name="university_materials", payload={
+            return [_hit(first), _fused(
+                id=uuid4(), score=0.7, collection_name=HYBRID_UNIVERSITY_COLLECTION, payload={
                     "resource_id": str(second.resource_id), "version_id": str(second.version_id),
                     "course_ref": "course/b", "chapter_ref": "chapter/b", "chunk_index": 1,
                     "page": 2, "text": "second", "text_digest": sha256(b"second").hexdigest(),
@@ -190,7 +221,7 @@ def test_hybrid_retrieval_preserves_global_rrf_order_without_fabricating_dense_s
 
     hybrid = HybridSearch()
     decision = AuthorizedLibraryRetrievalService(
-        management=_Management([candidate], []), search=_Search([]), hybrid_search=hybrid,
+        management=_Management([candidate], []), search=hybrid,
     ).retrieve(
         actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
         selection=LibrarySelection("course/a", frozenset({"chapter/a"})), query="question",
@@ -326,7 +357,7 @@ def test_capture_binds_the_search_query_and_the_reranker_query_separately() -> N
 def test_reranker_duplicate_point_ids_fail_closed_before_score_mapping() -> None:
     candidate = _candidate()
     first = _hit(candidate, text="one")
-    duplicate = LibrarySearchHit(id=first.id, score=0.7, collection_name=first.collection_name,
+    duplicate = _fused(id=first.id, score=0.7, collection_name=first.collection_name,
         payload={**first.payload, "chunk_index": 1, "text": "two", "text_digest": sha256(b"two").hexdigest()})
 
     calls: list[object] = []
@@ -407,7 +438,7 @@ def test_a_long_source_goes_in_whole_and_keeps_hybrid_score_provenance() -> None
     assert retained.text_digest == source.text_digest
 
 
-def test_mixed_index_profiles_fail_before_any_search_provider_call() -> None:
+def test_a_historical_dense_v1_version_fails_before_any_search_provider_call() -> None:
     dense, hybrid = _candidate(index_profile="dense-v1"), _candidate(index_profile="hybrid-v1")
 
     class NoSearch:
@@ -418,9 +449,9 @@ def test_mixed_index_profiles_fail_before_any_search_provider_call() -> None:
             raise AssertionError("must not query a mixed profile selection")
 
     search = NoSearch()
-    with pytest.raises(LibraryConflict, match="mixes index profiles"):
+    with pytest.raises(LibraryConflict, match="index profile is invalid"):
         AuthorizedLibraryRetrievalService(
-            management=_Management([dense, hybrid], []), search=search, hybrid_search=search,
+            management=_Management([dense, hybrid], []), search=search,
         ).retrieve(
             actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
             selection=LibrarySelection("course/a", frozenset({"chapter/a"})), query="question",
@@ -452,7 +483,7 @@ def test_hybrid_score_provenance_rejects_out_of_contract_values(dense_score, spa
 
     with pytest.raises(LibraryRetrievalUnavailable, match="provenance"):
         AuthorizedLibraryRetrievalService(
-            management=_Management([candidate], []), search=_Search([]), hybrid_search=HybridSearch(),
+            management=_Management([candidate], []), search=HybridSearch(),
         ).retrieve(
             actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
             selection=LibrarySelection("course/a", frozenset({"chapter/a"})), query="question",
@@ -478,8 +509,8 @@ def test_retrieval_and_post_processing_metrics_do_not_emit_query_or_source_text(
             return []
 
     class SearchWithVector:
-        def search_with_query_vector(self, **_kwargs):
-            return type("Execution", (), {"hits": (hit,), "query_vector": (0.25,) * 1024})()
+        def search(self, **_kwargs):
+            return [hit]
 
     decision = AuthorizedLibraryRetrievalService(
         management=management,
@@ -519,7 +550,7 @@ def test_invalid_hit_provenance_never_reaches_prompt_and_releases_lease() -> Non
     candidate = _candidate()
     management = _Management([candidate], [])
     hit = _hit(candidate)
-    hit = LibrarySearchHit(hit.id, hit.score, {**hit.payload, "resource_id": str(uuid4())})
+    hit = _fused(hit.id, hit.dense_score, {**hit.payload, "resource_id": str(uuid4())})
     with pytest.raises(LibraryRetrievalUnavailable, match="provenance"):
         AuthorizedLibraryRetrievalService(management=management, search=_Search([hit])).retrieve(
             actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
@@ -528,15 +559,14 @@ def test_invalid_hit_provenance_never_reaches_prompt_and_releases_lease() -> Non
     assert management.released == [(candidate.lease.id, management.acquire["holder"])]
 
 
-def test_no_result_bypasses_prompt_and_calibrated_threshold_is_explicit() -> None:
+def test_no_result_bypasses_prompt_and_the_threshold_status_is_explicit() -> None:
     candidate = _candidate()
     management = _Management([candidate], [])
-    decision = AuthorizedLibraryRetrievalService(management=management, search=_Search([_hit(candidate, score=0.1)])).retrieve(
+    decision = AuthorizedLibraryRetrievalService(management=management, search=_Search([])).retrieve(
         actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
         selection=LibrarySelection("course/a", frozenset({"chapter/a"})), query="question",
-        policy=RetrievalPolicy(min_score=0.5),
     )
-    assert decision.no_context and decision.threshold_status == "configured"
+    assert decision.no_context and decision.threshold_status == "not_configured"
     with pytest.raises(LibraryConflict, match="bypass"):
         build_source_grounded_prompt(question="question", decision=decision)
     assert "المصادر المختارة" in no_context_response(language="ar")
@@ -606,7 +636,7 @@ def _two_sent_sources(labels: tuple[str, str]) -> tuple[LibrarySource, ...]:
         LibrarySource(
             label=label, resource_id=uuid4(), version_id=uuid4(), course_ref="course/a",
             chapter_ref=None, scope="public", owner_user_id=None, point_id=uuid4(),
-            collection_name="university_materials", chunk_index=rank, page=rank, score=0.9,
+            collection_name=HYBRID_UNIVERSITY_COLLECTION, chunk_index=rank, page=rank, score=0.9,
             text=f"Fact {label}.",
         )
         for rank, label in enumerate(labels, start=1)
@@ -676,7 +706,7 @@ def test_selection_and_policy_reject_unbounded_or_untrusted_values() -> None:
     with pytest.raises(LibraryConflict):
         LibrarySelection("", frozenset(), frozenset())
     with pytest.raises(LibraryConflict):
-        RetrievalPolicy(min_score=float("nan"))
+        RetrievalPolicy(min_reranker_relevance=float("nan"), reranker_calibration_version="v1")
     candidate = _candidate()
     with pytest.raises(LibraryAccessDenied):
         AuthorizedLibraryRetrievalService(management=_Management([candidate], []), search=_Search([])).retrieve(
@@ -733,18 +763,18 @@ def test_a_neighbor_is_context_for_its_seed_never_a_ranked_hit_of_its_own() -> N
     candidate = _candidate()
     manifest = "a" * 64
     dense = [
-        LibrarySearchHit(
+        _fused(
             uuid4(), 0.9 - index / 100,
             {**_hit(candidate).payload, "scope": "public", "chunk_index": index * 2, "extraction_manifest_digest": manifest},
-            collection_name="university_materials",
+            collection_name=HYBRID_UNIVERSITY_COLLECTION,
         )
         for index in range(10)
     ]
     neighbor_text = "Immediate companion context"
-    neighbor = LibrarySearchHit(
+    neighbor = _adjacent(
         uuid4(), 0.41,
         {**dense[0].payload, "chunk_index": 1, "text": neighbor_text, "text_digest": sha256(neighbor_text.encode()).hexdigest()},
-        collection_name="university_materials",
+        collection_name=HYBRID_UNIVERSITY_COLLECTION,
     )
 
     class Neighbor:
@@ -752,7 +782,7 @@ def test_a_neighbor_is_context_for_its_seed_never_a_ranked_hit_of_its_own() -> N
             return [neighbor]
 
     processed = BoundedRetrievalPostProcessor(neighbors=Neighbor()).process(
-        query="question", hits=dense, candidates=[candidate], owner_user_id="student", query_vector=(0.25,) * 1024,
+        query="question", hits=dense, candidates=[candidate], owner_user_id="student",
     )
 
     assert processed.hits == tuple(dense)
@@ -764,11 +794,11 @@ def test_a_neighbor_is_context_for_its_seed_never_a_ranked_hit_of_its_own() -> N
 def test_page_diversity_defers_concentrated_chunks_but_backfills_when_needed() -> None:
     candidate = _candidate()
 
-    def hit(*, page: int, index: int, text: str, score: float) -> LibrarySearchHit:
+    def hit(*, page: int, index: int, text: str, score: float) -> HybridFusedSearchHit:
         item = _hit(candidate, text=text, score=score)
-        return LibrarySearchHit(
+        return _fused(
             item.id,
-            item.score,
+            item.dense_score,
             {**item.payload, "page": page, "chunk_index": index},
             collection_name=item.collection_name,
         )
@@ -800,17 +830,17 @@ def test_page_diversity_defers_concentrated_chunks_but_backfills_when_needed() -
     assert [(source.page, source.chunk_index) for source in only_page.sources] == [(3, 0), (3, 1)]
 
 
-def test_authorized_retrieval_passes_the_one_dense_vector_to_optional_neighbors() -> None:
+def test_authorized_retrieval_widens_a_seed_with_optional_neighbors_and_no_query_vector() -> None:
     candidate = _candidate()
     seed = _hit(candidate)
-    seed = LibrarySearchHit(
+    seed = _fused(
         seed.id,
-        seed.score,
+        seed.dense_score,
         {**seed.payload, "scope": "public", "extraction_manifest_digest": "a" * 64},
         collection_name=seed.collection_name,
     )
     neighbor_text = "Adjacent score-bearing source"
-    neighbor = LibrarySearchHit(
+    neighbor = _adjacent(
         uuid4(), 0.71,
         {
             **seed.payload, "chunk_index": 1, "text": neighbor_text,
@@ -820,8 +850,8 @@ def test_authorized_retrieval_passes_the_one_dense_vector_to_optional_neighbors(
     )
 
     class VectorSearch:
-        def search_with_query_vector(self, **_kwargs):
-            return type("Execution", (), {"hits": (seed,), "query_vector": (0.25,) * 1024})()
+        def search(self, **_kwargs):
+            return [seed]
 
     seen: dict[str, object] = {}
 
@@ -839,7 +869,7 @@ def test_authorized_retrieval_passes_the_one_dense_vector_to_optional_neighbors(
         selection=LibrarySelection("course/a", frozenset({"chapter/a"})), query="question",
     )
 
-    assert seen["query_vector"] == (0.25,) * 1024
+    assert "query_vector" not in seen
     # M13 T18 (intended change): the neighbour no longer becomes S2; it is
     # merged after the seed's own text under the seed's label and score.
     assert [(source.label, source.chunk_index, source.score) for source in decision.sources] == [("S1", 0, 0.8)]
@@ -851,18 +881,18 @@ def test_authorized_retrieval_passes_the_one_dense_vector_to_optional_neighbors(
 def test_one_physical_neighbor_adjacent_to_two_selected_seeds_is_added_once() -> None:
     candidate = _candidate()
     manifest = "a" * 64
-    first = LibrarySearchHit(
+    first = _fused(
         uuid4(), 0.9, {**_hit(candidate).payload, "scope": "public", "chunk_index": 0, "extraction_manifest_digest": manifest},
-        collection_name="university_materials",
+        collection_name=HYBRID_UNIVERSITY_COLLECTION,
     )
-    last = LibrarySearchHit(
-        uuid4(), 0.8, {**first.payload, "chunk_index": 2}, collection_name="university_materials",
+    last = _fused(
+        uuid4(), 0.8, {**first.payload, "chunk_index": 2}, collection_name=HYBRID_UNIVERSITY_COLLECTION,
     )
     middle_text = "Shared adjacent middle chunk"
-    middle = LibrarySearchHit(
+    middle = _adjacent(
         uuid4(), 0.7,
         {**first.payload, "chunk_index": 1, "text": middle_text, "text_digest": sha256(middle_text.encode()).hexdigest()},
-        collection_name="university_materials",
+        collection_name=HYBRID_UNIVERSITY_COLLECTION,
     )
 
     class Neighbor:
@@ -870,7 +900,7 @@ def test_one_physical_neighbor_adjacent_to_two_selected_seeds_is_added_once() ->
             return [middle]
 
     processed = BoundedRetrievalPostProcessor(neighbors=Neighbor()).process(
-        query="question", hits=[first, last], candidates=[candidate], owner_user_id="student", query_vector=(0.25,) * 1024,
+        query="question", hits=[first, last], candidates=[candidate], owner_user_id="student",
     )
 
     # Listed under both seeds it borders; the merge gives it to one only.
@@ -880,8 +910,7 @@ def test_one_physical_neighbor_adjacent_to_two_selected_seeds_is_added_once() ->
 
     decision = AuthorizedLibraryRetrievalService(
         management=_Management([candidate], []),
-        search=type("S", (), {"search_with_query_vector": lambda self, **_k: type(
-            "E", (), {"hits": (first, last), "query_vector": (0.25,) * 1024})()})(),
+        search=type("S", (), {"search": lambda self, **_k: [first, last]})(),
         post_processor=BoundedRetrievalPostProcessor(neighbors=Neighbor()),
     ).retrieve(
         actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
@@ -943,8 +972,8 @@ def test_native_context_refreshes_actor_uses_verified_history_and_budgets_final_
         resource_id=candidate.resource_id, version_id=candidate.version_id,
         course_ref=native_selection.course_ref, chapter_ref="chapter:verified", scope="public", lease=candidate.lease,
     )
-    hit = LibrarySearchHit(
-        id=uuid4(), score=0.9, collection_name="university_materials",
+    hit = _fused(
+        id=uuid4(), score=0.9, collection_name=HYBRID_UNIVERSITY_COLLECTION,
         payload={
             "resource_id": str(candidate.resource_id), "version_id": str(candidate.version_id),
             "course_ref": native_selection.course_ref, "chapter_ref": "chapter:verified",
@@ -1082,7 +1111,7 @@ def test_source_grounded_prompt_v5_requires_direct_language_matched_cited_answer
 
     prompt = build_source_grounded_prompt(question="ما وظيفة الشبكية؟", decision=decision)
     instructions = prompt.messages[0][1]
-    assert SOURCE_GROUNDED_PROMPT_VERSION == "raven-native-library-answer-v9"
+    assert SOURCE_GROUNDED_PROMPT_VERSION == "raven-native-library-answer-v11"
     assert prompt.language == "ar"
     # v9 (owner, 2026-11-02): complete and detailed, not "direct and concise".
     assert "إجابة مباشرة ومختصرة" not in instructions
@@ -1093,7 +1122,9 @@ def test_source_grounded_prompt_v5_requires_direct_language_matched_cited_answer
     # plain line, and the current-question line repeats the citation rule.
     user = prompt.messages[-1][1]
     assert "<source_data_json>\n[S1] " in user
-    assert "end each sentence taken from a source with its label, e.g. [S1]" in user.splitlines()[-2]
+    assert "end each sentence taken from a source with its label, e.g. [S1]" in user.splitlines()[-3]
+    # v11 (plan 2026-11-08 A5): the language rule is the turn's last line.
+    assert user.splitlines()[-1] == "Reply in Arabic. In an Arabic reply keep every medical term and name in English."
     assert "لا تخمّن ولا تخترع حقائق، وإن لم تتأكد فقل ذلك" in instructions
     assert "العلامات المعروضة" in instructions
     assert prompt.sources[0].label == "S1"
@@ -1153,7 +1184,7 @@ def test_prompt_keeps_every_conversation_turn_and_discards_prior_system_messages
 def test_retrieval_rejects_a_hit_with_the_wrong_physical_collection() -> None:
     candidate = _candidate(scope="public")
     hit = _hit(candidate)
-    hit = LibrarySearchHit(hit.id, hit.score, hit.payload, collection_name="student_materials")
+    hit = _fused(hit.id, hit.dense_score, hit.payload, collection_name=HYBRID_STUDENT_COLLECTION)
     with pytest.raises(LibraryRetrievalUnavailable, match="provenance"):
         AuthorizedLibraryRetrievalService(
             management=_Management([candidate], []), search=_Search([hit])
@@ -1215,8 +1246,8 @@ def test_native_context_uses_its_configured_completion_budget_and_reserves_verif
         resource_id=base_candidate.resource_id, version_id=base_candidate.version_id,
         course_ref=selection.course_ref, chapter_ref="chapter:verified", scope="public", lease=base_candidate.lease,
     )
-    hit = LibrarySearchHit(
-        id=uuid4(), score=0.8, collection_name="university_materials",
+    hit = _fused(
+        id=uuid4(), score=0.8, collection_name=HYBRID_UNIVERSITY_COLLECTION,
         payload={
             "resource_id": str(candidate.resource_id), "version_id": str(candidate.version_id),
             "course_ref": selection.course_ref, "chapter_ref": "chapter:verified", "chunk_index": 0, "page": 3,
@@ -1263,7 +1294,7 @@ def test_cross_page_retrieval_preserves_source_ranges_in_prompt():
     candidate = _candidate()
     hit = _hit(candidate, text="Nearsightedness is often diagnosed in children aged 8 to 12.")
     spans = [{"page": 0, "start": 1700, "end": 1736}, {"page": 1, "start": 1738, "end": 1770}]
-    hit = LibrarySearchHit(hit.id, hit.score, {**hit.payload, "page": None, "pages": [0, 1], "source_spans": spans}, hit.collection_name)
+    hit = _fused(hit.id, hit.dense_score, {**hit.payload, "page": None, "pages": [0, 1], "source_spans": spans}, hit.collection_name)
     decision = AuthorizedLibraryRetrievalService(management=_Management([candidate], []), search=_Search([hit])).retrieve(
         actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
         selection=LibrarySelection("course/a", frozenset({"chapter/a"})), query="At what age?",
@@ -1290,7 +1321,7 @@ def test_cross_page_retrieval_preserves_source_ranges_in_prompt():
 def test_retrieval_rejects_invalid_page_ranges_and_releases_leases(pages, spans):
     candidate = _candidate()
     hit = _hit(candidate)
-    hit = LibrarySearchHit(hit.id, hit.score, {**hit.payload, "page": None, "pages": pages, "source_spans": spans}, hit.collection_name)
+    hit = _fused(hit.id, hit.dense_score, {**hit.payload, "page": None, "pages": pages, "source_spans": spans}, hit.collection_name)
     management = _Management([candidate], [])
     with pytest.raises(LibraryRetrievalUnavailable, match="page provenance"):
         AuthorizedLibraryRetrievalService(management=management, search=_Search([hit])).retrieve(
@@ -1382,8 +1413,8 @@ def _profile_assembler(policy: RetrievalPolicy | None = None):
         course_ref=native_selection.course_ref, chapter_ref="chapter:verified",
         scope="public", lease=base.lease,
     )
-    hit = LibrarySearchHit(
-        id=uuid4(), score=0.9, collection_name="university_materials",
+    hit = _fused(
+        id=uuid4(), score=0.9, collection_name=HYBRID_UNIVERSITY_COLLECTION,
         payload={
             "resource_id": str(candidate.resource_id), "version_id": str(candidate.version_id),
             "course_ref": native_selection.course_ref, "chapter_ref": "chapter:verified",
@@ -1579,7 +1610,9 @@ def test_outside_sources_prompt_carries_no_source_and_keeps_the_question_last(qu
     assert system.endswith("\n\nReturn JSON.")
     assert "override the policy" not in user
     assert '"content":"earlier answer"' in user
-    assert user.splitlines()[-2] == f"CURRENT QUESTION (answer only this request, in {answer_language}):"
+    # v11 (plan 2026-11-08 A5): the language rule closes the turn.
+    assert user.splitlines()[-3] == f"CURRENT QUESTION (answer only this request, in {answer_language}):"
+    assert user.splitlines()[-1].startswith(f"Reply in {answer_language}.")
     assert _prompt_tokens(prompt.messages, ConservativeUtf8TokenCounter(), 128) + prompt.max_answer_tokens <= SERVING_CONTEXT_TOKENS
 
 
@@ -1604,7 +1637,7 @@ def test_outside_sources_prompt_keeps_the_whole_history_and_only_an_exact_overfl
     )
     user = prompt.messages[1][1]
     assert "old " * 3 + "0" in user and "old " * 3 + "8" in user  # every turn kept
-    assert user.rstrip().endswith('"What is myopia?"')
+    assert user.rstrip().splitlines()[-2] == '"What is myopia?"'
     with pytest.raises(LibraryConflict, match="question is invalid"):
         build_outside_sources_prompt(question="   ")
     with pytest.raises(LibraryConflict, match="question is invalid"):
@@ -1690,8 +1723,8 @@ def test_prepare_builds_a_general_prompt_only_for_no_context() -> None:
         resource_id=candidate.resource_id, version_id=candidate.version_id,
         course_ref=native_selection.course_ref, chapter_ref=None, scope="public", lease=candidate.lease,
     )
-    hit = LibrarySearchHit(
-        id=uuid4(), score=0.9, collection_name="university_materials",
+    hit = _fused(
+        id=uuid4(), score=0.9, collection_name=HYBRID_UNIVERSITY_COLLECTION,
         payload={
             "resource_id": str(candidate.resource_id), "version_id": str(candidate.version_id),
             "course_ref": native_selection.course_ref, "chapter_ref": None, "chunk_index": 0, "page": 1,
@@ -1806,8 +1839,8 @@ def test_an_image_with_sources_gets_visible_observations_not_the_general_knowled
         resource_id=candidate.resource_id, version_id=candidate.version_id,
         course_ref=image_selection.course_ref, chapter_ref=None, scope="public", lease=candidate.lease,
     )
-    hit = LibrarySearchHit(
-        id=uuid4(), score=0.9, collection_name="university_materials",
+    hit = _fused(
+        id=uuid4(), score=0.9, collection_name=HYBRID_UNIVERSITY_COLLECTION,
         payload={
             "resource_id": str(native_candidate.resource_id), "version_id": str(native_candidate.version_id),
             "course_ref": image_selection.course_ref, "chapter_ref": None, "chunk_index": 0, "page": 1,
@@ -1847,7 +1880,7 @@ def test_prompt_contract_digest_covers_the_declarations_and_the_general_instruct
     import scr.stores.library.retrieval_context as module
 
     before = module.source_grounded_prompt_contract_evidence()
-    assert before["prompt_version"] == "raven-native-library-answer-v9"
+    assert before["prompt_version"] == "raven-native-library-answer-v11"
     monkeypatch.setattr(
         module, "OUTSIDE_SOURCES_DECLARATIONS", {**module.OUTSIDE_SOURCES_DECLARATIONS, "en": "Different."},
     )
@@ -1903,8 +1936,8 @@ def _native_rerank_fixture():
         course_ref=native_selection.course_ref, chapter_ref="chapter:verified", scope="public", lease=base.lease,
     )
     text = "Myopia is a refractive error of the eye."
-    hit = LibrarySearchHit(
-        id=uuid4(), score=0.9, collection_name="university_materials",
+    hit = _fused(
+        id=uuid4(), score=0.9, collection_name=HYBRID_UNIVERSITY_COLLECTION,
         payload={
             "resource_id": str(candidate.resource_id), "version_id": str(candidate.version_id),
             "course_ref": native_selection.course_ref, "chapter_ref": "chapter:verified",
@@ -2092,7 +2125,6 @@ def test_retrieve_without_a_rerank_query_reranks_the_search_query() -> None:
 
 from scr.prompt_budget import CONSERVATIVE_TOKEN_COUNTER as _BYTES  # noqa: E402
 from scr.stores.library.neighbors import LibraryManifestNeighbors  # noqa: E402
-from scr.stores.library.qdrant import LibraryAdjacentChunk  # noqa: E402
 from scr.stores.library.retrieval_context import (  # noqa: E402
     DEFAULT_NEIGHBOR_SEEDS,
     DEFAULT_RERANK_CANDIDATES,
@@ -2172,10 +2204,10 @@ def _cycle_retrieve(*, hits, store, reranker, policy: RetrievalPolicy | None = N
 
     hybrid = HybridSearch()
     decision = AuthorizedLibraryRetrievalService(
-        management=_Management([candidate], []), search=_Search([]), hybrid_search=hybrid,
+        management=_Management([candidate], []), search=hybrid,
         post_processor=BoundedRetrievalPostProcessor(
             reranker=reranker,
-            neighbors=LibraryManifestNeighbors(qdrant=object(), hybrid_qdrant=store, deadline_seconds=5),
+            neighbors=LibraryManifestNeighbors(hybrid_qdrant=store, deadline_seconds=5),
             policy=_THREE_KEPT,
         ),
     ).retrieve(
@@ -2445,21 +2477,6 @@ def test_post_processing_policy_bounds_refuse(fields) -> None:
         RetrievalPostProcessingPolicy(**fields)
 
 
-def test_a_dense_seed_without_its_query_vector_skips_neighbours_rather_than_reembedding() -> None:
-    candidate = _candidate()
-    called: list[object] = []
-
-    class Neighbor:
-        def adjacent(self, **kwargs):
-            called.append(kwargs)
-            return []
-
-    processed = BoundedRetrievalPostProcessor(neighbors=Neighbor()).process(
-        query="question", hits=[_hit(candidate)], candidates=[candidate], owner_user_id="student", query_vector=None,
-    )
-    assert called == [] and processed.status == "vector_baseline" and processed.context_neighbors == {}
-
-
 def test_the_merge_itself_refuses_a_neighbour_from_another_physical_collection() -> None:
     """Defence in depth: the post-processor already drops such a neighbour,
     so the merge's own check is proved directly."""
@@ -2540,7 +2557,7 @@ def test_the_post_processor_alone_still_widens_its_kept_order() -> None:
     store = _CycleHybridStore(candidate)
     hits = _cycle_hits(candidate, store, 2)
     processor = BoundedRetrievalPostProcessor(
-        neighbors=LibraryManifestNeighbors(qdrant=object(), hybrid_qdrant=store, deadline_seconds=5),
+        neighbors=LibraryManifestNeighbors(hybrid_qdrant=store, deadline_seconds=5),
     )
     deferred = processor.process(
         query="q", hits=hits, candidates=[candidate], owner_user_id="student", defer_neighbors=True,
@@ -2571,7 +2588,7 @@ def _display_decision(**payload_extra: object):
     for key, value in list(payload.items()):
         if value is _ABSENT:
             del payload[key]
-    hit = LibrarySearchHit(hit.id, hit.score, payload, hit.collection_name)
+    hit = _fused(hit.id, hit.dense_score, payload, hit.collection_name)
     decision = AuthorizedLibraryRetrievalService(
         management=_Management([candidate], []), search=_Search([hit]),
     ).retrieve(
@@ -2791,7 +2808,7 @@ def test_library_source_refuses_invalid_display_metadata(field: str) -> None:
     base = dict(
         label="S1", resource_id=candidate.resource_id, version_id=candidate.version_id, course_ref="course/a",
         chapter_ref="chapter/a", scope="public", owner_user_id=None, point_id=uuid4(),
-        collection_name="university_materials", chunk_index=0, page=None, score=0.5, text="t",
+        collection_name=HYBRID_UNIVERSITY_COLLECTION, chunk_index=0, page=None, score=0.5, text="t",
     )
     LibrarySource(**base, **{field: "slides"})
     with pytest.raises(LibraryConflict, match="display metadata"):
@@ -2811,7 +2828,7 @@ def test_prompt_contract_digest_covers_the_source_header_shape(monkeypatch) -> N
     import scr.stores.library.retrieval_context as module
 
     before = module.source_grounded_prompt_contract_evidence()
-    assert before["prompt_version"] == "raven-native-library-answer-v9"
+    assert before["prompt_version"] == "raven-native-library-answer-v11"
     monkeypatch.setattr(module, "SOURCE_PROMPT_HEADER_SHAPE", "another-header")
     assert module.source_grounded_prompt_contract_evidence()["prompt_contract_sha256"] != before["prompt_contract_sha256"]
 
@@ -2865,8 +2882,8 @@ def test_v6_long_titles_keep_the_full_header_and_the_whole_excerpt_with_an_image
     )
     title = "ش" * 512
     text = "Retinal evidence. " * 500
-    hit = LibrarySearchHit(
-        id=uuid4(), score=0.8, collection_name="university_materials",
+    hit = _fused(
+        id=uuid4(), score=0.8, collection_name=HYBRID_UNIVERSITY_COLLECTION,
         payload={
             "resource_id": str(candidate.resource_id), "version_id": str(candidate.version_id),
             "course_ref": selection.course_ref, "chapter_ref": "chapter:verified", "chunk_index": 0, "page": 3,
@@ -2908,7 +2925,7 @@ def test_source_prompt_header_is_always_complete_and_cuts_long_titles() -> None:
     source = LibrarySource(
         label="S3", resource_id=candidate.resource_id, version_id=candidate.version_id, course_ref="course/a",
         chapter_ref="chapter/a", scope="public", owner_user_id=None, point_id=uuid4(),
-        collection_name="university_materials", chunk_index=0, page=None, pages=(9, 10), score=0.5, text="t",
+        collection_name=HYBRID_UNIVERSITY_COLLECTION, chunk_index=0, page=None, pages=(9, 10), score=0.5, text="t",
         source_name="atlas.pdf", resource_title="Atlas  of\n the Eye " + "z" * 300, lesson_title="Retina",
         component="document",
     )
@@ -3091,11 +3108,11 @@ def test_v7_cite_reminder_is_on_the_sourced_prompt_only() -> None:
     )
     sourced = build_source_grounded_prompt(question="What does the retina do?", decision=decision)
     general = build_outside_sources_prompt(question="What does the retina do?")
-    assert sourced.messages[-1][1].splitlines()[-2] == (
+    assert sourced.messages[-1][1].splitlines()[-3] == (
         "CURRENT QUESTION (answer only this request, in English; "
         "end each sentence taken from a source with its label, e.g. [S1]):"
     )
-    assert general.messages[-1][1].splitlines()[-2] == "CURRENT QUESTION (answer only this request, in English):"
+    assert general.messages[-1][1].splitlines()[-3] == "CURRENT QUESTION (answer only this request, in English):"
     assert "[S1]" not in general.messages[-1][1]
 
 
@@ -3160,7 +3177,7 @@ def test_prompt_contract_digest_covers_the_v7_line_and_reminder(monkeypatch, nam
     import scr.stores.library.retrieval_context as module
 
     before = module.source_grounded_prompt_contract_evidence()
-    assert before["prompt_version"] == "raven-native-library-answer-v9"
+    assert before["prompt_version"] == "raven-native-library-answer-v11"
     monkeypatch.setattr(module, name, value)
     assert module.source_grounded_prompt_contract_evidence()["prompt_contract_sha256"] != before["prompt_contract_sha256"]
 
@@ -3178,10 +3195,10 @@ def _expected_no_source(legacy):
 # ---------------------------------------------------------------------------
 
 
-def _chunk_hit(candidate: LibrarySearchCandidate, *, chunk_index: int, page: int, score: float, text: str) -> LibrarySearchHit:
+def _chunk_hit(candidate: LibrarySearchCandidate, *, chunk_index: int, page: int, score: float, text: str) -> HybridFusedSearchHit:
     hit = _hit(candidate, text=text, score=score)
-    return LibrarySearchHit(
-        hit.id, hit.score, {**hit.payload, "chunk_index": chunk_index, "page": page},
+    return _fused(
+        hit.id, hit.dense_score, {**hit.payload, "chunk_index": chunk_index, "page": page},
         collection_name=hit.collection_name,
     )
 
@@ -3237,17 +3254,17 @@ def test_trace_facts_record_every_candidate_and_why_each_was_kept_or_dropped() -
 def test_trace_facts_name_the_chunks_merged_into_each_source() -> None:
     candidate = _candidate()
     seed = _hit(candidate)
-    seed = LibrarySearchHit(seed.id, seed.score, {**seed.payload, "scope": "public", "extraction_manifest_digest": "a" * 64},
+    seed = _fused(seed.id, seed.dense_score, {**seed.payload, "scope": "public", "extraction_manifest_digest": "a" * 64},
                             collection_name=seed.collection_name)
     neighbor_text = "Adjacent score-bearing source"
-    neighbor = LibrarySearchHit(uuid4(), 0.71, {
+    neighbor = _adjacent(uuid4(), 0.71, {
         **seed.payload, "chunk_index": 1, "text": neighbor_text,
         "text_digest": sha256(neighbor_text.encode("utf-8")).hexdigest(),
     }, collection_name=seed.collection_name)
 
     class VectorSearch:
-        def search_with_query_vector(self, **_kwargs):
-            return type("Execution", (), {"hits": (seed,), "query_vector": (0.25,) * 1024})()
+        def search(self, **_kwargs):
+            return [seed]
 
     class Neighbor:
         def adjacent(self, **_kwargs):
@@ -3284,3 +3301,146 @@ def test_a_failing_trace_projection_never_changes_or_fails_retrieval(monkeypatch
     broken = service.retrieve(**arguments)
     assert broken.trace_facts is None and healthy.trace_facts is not None
     assert [(s.label, s.chunk_index, s.text) for s in broken.sources] == [(s.label, s.chunk_index, s.text) for s in healthy.sources]
+
+
+def test_the_assembler_scores_cited_sentences_with_its_reranker_as_relevance() -> None:
+    """Plan 2026-11-08 A6: logits become the 0..1 relevance the floor uses; no scorer is unavailable."""
+
+    from types import SimpleNamespace
+
+    from scr.stores.library.retrieval_context import NativeLibraryContextAssembler
+
+    class Scorer:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, list[str]]] = []
+
+        def score(self, query, documents):
+            self.calls.append((query, documents))
+            return [4.0 if "light" in query else -6.0]
+
+    scorer = Scorer()
+    sources = (SimpleNamespace(label="S1", text="The retina senses light."), SimpleNamespace(label="S2", text="Other."))
+    assembler = NativeLibraryContextAssembler(actor_resolver=None, retrieval=None, citation_scorer=scorer)
+    record = assembler.score_citation_support(
+        answer="The retina senses light [S1]. It is made of glass [S2].", sources=sources,
+        cited_labels=("S1", "S2"), min_score=0.1, max_sentences=8,
+    )
+    assert (record.status, record.supported_count, record.low_support_count) == ("scored", 1, 1)
+    assert scorer.calls[0] == ("The retina senses light.", ["The retina senses light."])
+    unscored = NativeLibraryContextAssembler(actor_resolver=None, retrieval=None).score_citation_support(
+        answer="A [S1].", sources=sources, cited_labels=("S1",), min_score=0.1, max_sentences=8,
+    )
+    assert unscored.status == "unavailable"
+
+
+# --- plan 2026-11-08 A7 (G7a/G7c): the English query and the sub-questions -----------
+
+class _QuerySearch:
+    """Returns hits per query text, and records every search under the one lease."""
+
+    def __init__(self, hits_by_query):
+        self.hits_by_query = hits_by_query
+        self.queries: list[str] = []
+
+    def search(self, **kwargs):
+        self.queries.append(kwargs["query"])
+        for key, hits in self.hits_by_query.items():
+            if key in kwargs["query"]:
+                return hits
+        return []
+
+
+def test_the_default_search_plan_is_the_one_before_a7() -> None:
+    from scr.stores.library.retrieval_context import _turn_search_plan
+
+    plan = _turn_search_plan(
+        question="ما هو قصر النظر؟", prior_messages=(), query="user: ما هو قصر النظر؟", rerank_query="ما هو قصر النظر؟",
+        search_query="myopia", search_query_source="question", sub_queries=(), sub_question_keep=2, decomposed_keep_max=8,
+    )
+    assert plan == ("user: ما هو قصر النظر؟", "ما هو قصر النظر؟", "deterministic_baseline", (), None)
+
+
+@pytest.mark.parametrize(("rewrite", "status"), [
+    ("myopia definition and causes", "rewrite_used"), ("قصر النظر", "rewrite_fallback"), ("", "rewrite_fallback"),
+    (None, "rewrite_fallback"), ("x" * 2_001, "rewrite_fallback"),
+])
+def test_a_rewrite_is_used_only_when_it_is_a_latin_query(rewrite, status) -> None:
+    from scr.stores.library.retrieval_context import _turn_search_plan
+
+    query, rerank, recorded, extras, _cap = _turn_search_plan(
+        question="ما هو قصر النظر؟", prior_messages=(), query="user: ما هو قصر النظر؟", rerank_query="ما هو قصر النظر؟",
+        search_query=rewrite, search_query_source="rewrite", sub_queries=(), sub_question_keep=2, decomposed_keep_max=8,
+    )
+    assert recorded == status and extras == ()
+    if status == "rewrite_used":
+        assert query == rerank == rewrite
+    else:
+        assert (query, rerank) == ("user: ما هو قصر النظر؟", "ما هو قصر النظر؟")
+
+
+def test_both_adds_the_rewrite_as_a_second_search_and_sub_questions_are_capped() -> None:
+    from scr.stores.library.retrieval_context import ExtraRetrievalQuery, _turn_search_plan
+
+    query, rerank, status, extras, cap = _turn_search_plan(
+        question="q", prior_messages=(), query="user: q", rerank_query="q",
+        search_query="myopia", search_query_source="both", sub_queries=("a part?", "a part?", "b part?"),
+        sub_question_keep=2, decomposed_keep_max=6,
+    )
+    assert (query, rerank, status, cap) == ("user: q", "q", "rewrite_used", 6)
+    assert extras == (
+        ExtraRetrievalQuery("myopia", "myopia"),
+        ExtraRetrievalQuery("user: a part?", "a part?", keep=2),
+        ExtraRetrievalQuery("user: b part?", "b part?", keep=2),
+    )
+    with pytest.raises(LibraryConflict):
+        _turn_search_plan(question="q", prior_messages=(), query="q", rerank_query="q", search_query=None,
+                          search_query_source="other", sub_queries=(), sub_question_keep=2, decomposed_keep_max=8)
+
+
+def test_the_union_keeps_one_source_per_point_with_the_higher_score_and_caps() -> None:
+    from dataclasses import replace
+
+    from scr.stores.library.retrieval_context import union_ranked_sources
+
+    base = LibrarySource(
+        label="S1", resource_id=uuid4(), version_id=uuid4(), course_ref="course/a", chapter_ref=None, scope="public",
+        owner_user_id=None, point_id=uuid4(), collection_name=HYBRID_UNIVERSITY_COLLECTION, chunk_index=0, page=1,
+        score=0.5, text="x",
+    )
+    a = replace(base, point_id=uuid4(), reranker_score=0.9)
+    b = replace(base, point_id=uuid4(), reranker_score=0.4)
+    b_better = replace(b, reranker_score=0.95)
+    c = replace(base, point_id=uuid4(), reranker_score=0.7)
+    assert union_ranked_sources((a, b), [(b_better, c)], cap=None) == (b_better, a)
+    assert union_ranked_sources((a, b), [(b_better, c)], cap=3) == (b_better, a, c)
+    assert union_ranked_sources((), [(c,)], cap=8) == (c,)
+
+
+def test_extra_searches_run_under_one_lease_and_join_the_main_sources() -> None:
+    from scr.stores.library.retrieval_context import ExtraRetrievalQuery
+
+    candidate = _candidate()
+    management = _Management([candidate], [])
+    main_hit = _hit(candidate, text="Myopia is near-sightedness.", score=0.9)
+    extra_hit = _hit(candidate, text="Hyperopia is far-sightedness.", score=0.8)
+    extra_hit.payload["chunk_index"] = 1
+    search = _QuerySearch({"myopia": [main_hit], "hyperopia": [extra_hit]})
+    decision = AuthorizedLibraryRetrievalService(management=management, search=search).retrieve(
+        actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
+        selection=LibrarySelection("course/a", frozenset({"chapter/a"})), query="user: myopia vs",
+        extra_queries=(ExtraRetrievalQuery("user: hyperopia?", "hyperopia?", keep=1),), union_cap=8,
+    )
+    assert search.queries == ["user: myopia vs", "user: hyperopia?"]
+    assert {source.text for source in decision.sources} == {main_hit.payload["text"], extra_hit.payload["text"]}
+    # One acquisition and one release for both searches.
+    assert management.released == [(candidate.lease.id, management.acquire["holder"])]
+
+
+def test_without_extra_queries_retrieve_searches_once() -> None:
+    candidate = _candidate()
+    search = _QuerySearch({"myopia": [_hit(candidate)]})
+    AuthorizedLibraryRetrievalService(management=_Management([candidate], []), search=search).retrieve(
+        actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
+        selection=LibrarySelection("course/a", frozenset({"chapter/a"})), query="user: myopia",
+    )
+    assert search.queries == ["user: myopia"]

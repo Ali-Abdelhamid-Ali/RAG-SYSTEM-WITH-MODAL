@@ -155,3 +155,37 @@ def test_the_lms_vocabularies_are_closed() -> None:
     assert LIBRARY_JOB_KINDS == VERSION_JOB_KINDS | {LMS_SYNC_JOB_KIND}
     # Every component fits ``rag_library_resources.component`` (VARCHAR(24)).
     assert max(len(value) for value in LMS_RESOURCE_COMPONENTS) <= 24
+
+
+# B4 (release 2026-11-08): a conflict names why, and the worker stores it.
+
+def test_a_conflict_carries_a_closed_code_and_defaults_to_library_contract():
+    import re
+    from pathlib import Path
+    from scr.stores.library.contracts import LIBRARY_CONFLICT_CODES, LibraryConflict, library_failure_code
+
+    assert LibraryConflict("x").code == "library_contract"
+    assert LibraryConflict("x", code="no_indexable_text").code == "no_indexable_text"
+    with pytest.raises(ValueError):
+        LibraryConflict("x", code="Not A Code")
+    assert library_failure_code(LibraryConflict("x", code="document_too_large")) == "document_too_large"
+    # An unknown (shape-valid) code never reaches the durable column.
+    assert library_failure_code(LibraryConflict("x", code="not_in_vocabulary")) == "library_contract"
+    assert library_failure_code(ValueError("x")) == "library_contract"
+    # Every code a library module names is in the vocabulary, and fits ``failure_code`` (64).
+    root = Path(__file__).resolve().parents[4] / "scr"
+    named = set()
+    for path in [*root.joinpath("stores", "library").glob("*.py"), root / "integrations" / "library_api.py"]:
+        named |= set(re.findall(r'code="([a-z_]+)"', path.read_text(encoding="utf-8")))
+    conflict_codes = {code for code in named if code in LIBRARY_CONFLICT_CODES}
+    assert {"no_indexable_text", "search_selection_too_large", "job_lease_stale"} <= conflict_codes
+    assert all(len(code) <= 48 for code in LIBRARY_CONFLICT_CODES)
+
+
+def test_the_inbox_maps_actionable_index_codes_to_student_reasons():
+    from scr.integrations.frappe_rest.inbox import FILE_REFUSAL_REASONS
+    from scr.integrations.frappe_rest.inbox_runtime import _STATE_REASONS
+    from scr.stores.library.contracts import LIBRARY_CONFLICT_CODES
+
+    assert set(_STATE_REASONS.values()) <= set(FILE_REFUSAL_REASONS)
+    assert {"no_indexable_text", "document_unsupported", "document_too_large"} <= set(_STATE_REASONS) & LIBRARY_CONFLICT_CODES

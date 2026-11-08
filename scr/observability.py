@@ -48,8 +48,8 @@ _FINITE_VALUES = {
     "kind": frozenset({"answer", "summary", "title", "unknown"}),
     "model": frozenset({"bge-m3", "bge-reranker-v2-m3", "medmo", "medmo-8b", "medmo-8b-fp8", "unknown"}),
     "provider": frozenset({"frappe", "gateway", "medmo", "qdrant", "redis", "unknown"}),
-    "source_collection": frozenset({"academic_resources", "private_uploads", "student_materials", "university_materials", "unknown"}),
-    "source_group": frozenset({"academic_resources", "private_uploads", "student_materials", "university_materials", "unknown"}),
+    "source_collection": frozenset({"academic_resources", "private_uploads", "unknown"}),
+    "source_group": frozenset({"academic_resources", "private_uploads", "unknown"}),
     "subject_type": frozenset({"academic_resource", "private_file", "unknown"}),
     "finish_reason": frozenset({"length", "stop", "unknown"}),
     "transport_result": frozenset({"closed", "consumer_closed", "stream_error", "close_error", "unknown"}),
@@ -92,6 +92,18 @@ _EVENTS = _EVENTS | _INBOX_EVENTS
 _INTEGER_FIELDS = _INTEGER_FIELDS | _INBOX_INTEGER_FIELDS
 _BOOLEAN_FIELDS = _BOOLEAN_FIELDS | _INBOX_BOOLEAN_FIELDS
 _SAFE_FIELDS = _SAFE_FIELDS | _INBOX_INTEGER_FIELDS | _INBOX_BOOLEAN_FIELDS
+# Plan 2026-11-08 (track A): the turn analysis's two flags and its shape
+# (A2/A7), and the citation-support counts (A6) -- closed enum values, flags
+# and counts only, never a message or an answer.
+_TURN_BOOLEAN_FIELDS = frozenset({"refers_to_attachment", "refers_to_selected_material"})
+_TURN_INTEGER_FIELDS = frozenset({"sub_question_count", "citation_supported_count", "citation_low_support_count"})
+_FINITE_VALUES["question_scope"] = frozenset({"passage", "whole_document", "whole_course"})
+_FINITE_VALUES["citation_support_status"] = frozenset({"off", "scored", "unavailable"})
+_BOOLEAN_FIELDS = _BOOLEAN_FIELDS | _TURN_BOOLEAN_FIELDS
+_INTEGER_FIELDS = _INTEGER_FIELDS | _TURN_INTEGER_FIELDS
+_SAFE_FIELDS = (
+    _SAFE_FIELDS | _TURN_BOOLEAN_FIELDS | _TURN_INTEGER_FIELDS | {"question_scope", "citation_support_status"}
+)
 _MAX_ERROR_FRAMES = 64
 
 

@@ -5,8 +5,9 @@ slice) extracts, embeds and writes points, and ``qdrant.py``/``hybrid_qdrant.py`
 (also ``library``) own the physical collections, their provisioning and their
 payload contract.  This module is the read side (the ``retrieval`` slice): it
 embeds one query and reads only SQL-authorized, leased versions through the read
-ports the library publishes (``LibraryDenseIndexReader``,
-``LibraryHybridIndexReader``).  It never provisions, writes or deletes, and the
+port the library publishes (``LibraryHybridIndexReader``).  The library serves
+one index profile, ``hybrid-v1``; the dense-v1 pipeline was removed (D1).
+It never provisions, writes or deletes, and the
 library never imports it.
 
 The readiness checks below are the API's non-mutating startup probe: they call
@@ -38,33 +39,11 @@ from .hybrid_qdrant import (
     fuse_global_rrf,
     fuse_global_weighted,
 )
-from .pipeline import HYBRID_EMBEDDING_MODEL, dense_point_provenance
-from .qdrant import (
-    LibraryDenseIndexReader,
-    LibrarySearchHit,
-    SEARCH_PROFILE_LIVE,
-    SEARCH_PROFILE_RECALL,
-    STUDENT_COLLECTION,
-    UNIVERSITY_COLLECTION,
-)
+from .pipeline import HYBRID_EMBEDDING_MODEL
+from .qdrant import SEARCH_PROFILE_LIVE, SEARCH_PROFILE_RECALL
 
 if TYPE_CHECKING:
     from .management import LibrarySearchCandidate
-
-
-class DenseQueryEmbedder(Protocol):
-    """What dense search needs from the embedding gateway client.
-
-    ``ModalBGEEmbeddingProvider`` satisfies it.  Search depends on the
-    operations, not on the provider class, so the read side does not import
-    the gateway client tree.
-    """
-
-    def embed_texts(self, texts: list[str]) -> list[list[float]]: ...
-
-    def validate_configuration(self) -> None: ...
-
-    def close(self) -> None: ...
 
 
 HybridFusion = Literal["weighted", "rrf"]
@@ -142,8 +121,8 @@ DEFAULT_SEARCH_EMBEDDING_TIMEOUT_SECONDS = 90
 #:
 #: This is a per-call argument and not a per-call-site constant, because the
 #: Qdrant call sites below are *shared*: ``compose_native_library_context`` in
-#: ``scr/integrations/raven_job_service.py`` builds the one dense/hybrid
-#: pipeline pair that both the student chat job runner and
+#: ``scr/integrations/raven_job_service.py`` builds the one hybrid
+#: pipeline that both the student chat job runner and
 #: ``scr/stores/library/evaluation_entrypoint.py`` consume.  Pinning any site
 #: to ``recall`` would therefore widen every student search as well, which is
 #: the opposite of the intent.  ``neighbor`` is deliberately not offered here:
@@ -158,24 +137,6 @@ def _validated_search_profile(search_profile: str) -> str:
     if search_profile not in SEARCH_PROFILES:
         raise LibraryConflict("library search profile is invalid")
     return search_profile
-
-
-@dataclass(frozen=True, slots=True)
-class LibrarySearchExecution:
-    """One bounded dense-search execution and its already-computed query vector.
-
-    The vector is ephemeral request state.  It is never persisted, surfaced
-    through HTTP, or copied into retrieval provenance.  A post-processor may
-    reuse it for a strictly authorized adjacent-point query rather than paying
-    for another embedding or inventing neighbor similarity scores.
-    """
-
-    hits: tuple[LibrarySearchHit, ...]
-    query_vector: tuple[float, ...]
-    #: Points this search read that predate dense provenance stamping (see
-    #: ``dense_point_provenance``).  Non-zero means the selected versions still
-    #: need a re-index; it never changes the hits.
-    unstamped_points: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,22 +248,6 @@ def _safe_qdrant_read(
     raise AssertionError("unreachable safe Qdrant retry loop")
 
 
-class LibraryPipelineReadiness:
-    """Non-mutating isolated-library dependency check used by API startup."""
-
-    def __init__(self, *, qdrant: LibraryDenseIndexReader, embedder: DenseQueryEmbedder) -> None:
-        self._qdrant = qdrant
-        self._embedder = embedder
-
-    def check_ready(self) -> None:
-        self._qdrant.verify_ready()
-        self._embedder.validate_configuration()
-
-    def close(self) -> None:
-        self._embedder.close()
-        self._qdrant.close()
-
-
 class HybridLibraryPipelineReadiness:
     """Non-mutating dependency check for an explicitly enabled hybrid profile."""
 
@@ -317,196 +262,6 @@ class HybridLibraryPipelineReadiness:
     def close(self) -> None:
         self._embedder.close()
         self._qdrant.close()
-
-
-class LibrarySearchPipeline:
-    """Query BGE once, then search only SQL-authorized leased versions.
-
-    SQL authorization and lease acquisition/release remain in the API
-    management service. This port consumes the opaque candidates while keeping
-    one deadline over the whole vector phase, rather than granting every
-    selected version an independent cold-provider budget.
-    """
-
-    def __init__(
-        self,
-        *,
-        qdrant: LibraryDenseIndexReader,
-        embedder: DenseQueryEmbedder,
-        qdrant_timeout_seconds: float = SEARCH_DEADLINE_SECONDS,
-        safe_retry_count: int = 0,
-        safe_retry_backoff_seconds: float = 0.2,
-    ) -> None:
-        if (
-            not isinstance(qdrant_timeout_seconds, (int, float))
-            or isinstance(qdrant_timeout_seconds, bool)
-            or not 1 <= float(qdrant_timeout_seconds) <= SEARCH_DEADLINE_SECONDS
-        ):
-            raise ValueError("library Qdrant read timeout must be 1..120 seconds")
-        if not isinstance(safe_retry_count, int) or isinstance(safe_retry_count, bool) or not 0 <= safe_retry_count <= 2:
-            raise ValueError("library Qdrant safe retry count must be 0..2")
-        if (
-            not isinstance(safe_retry_backoff_seconds, (int, float))
-            or isinstance(safe_retry_backoff_seconds, bool)
-            or not 0 < float(safe_retry_backoff_seconds) <= 5
-        ):
-            raise ValueError("library Qdrant safe retry backoff must be 0..5 seconds")
-        self._qdrant = qdrant
-        self._embedder = embedder
-        self._qdrant_timeout_seconds = float(qdrant_timeout_seconds)
-        self._safe_retry_count = safe_retry_count
-        self._safe_retry_backoff_seconds = float(safe_retry_backoff_seconds)
-
-    def close(self) -> None:
-        """Release worker-independent API search transports at shutdown."""
-
-        self._embedder.close()
-        self._qdrant.close()
-
-    def search(
-        self,
-        *,
-        query: str,
-        candidates: Sequence["LibrarySearchCandidate"],
-        owner_user_id: str,
-        deadline_seconds: float = SEARCH_DEADLINE_SECONDS,
-        per_version_limit: int = 8,
-        limit: int = 20,
-        search_profile: str = SEARCH_PROFILE_LIVE,
-    ) -> list[LibrarySearchHit]:
-        """Return dense hits for existing callers without exposing query state."""
-
-        return list(
-            self.search_with_query_vector(
-                query=query,
-                candidates=candidates,
-                owner_user_id=owner_user_id,
-                deadline_seconds=deadline_seconds,
-                per_version_limit=per_version_limit,
-                limit=limit,
-                search_profile=search_profile,
-            ).hits
-        )
-
-    def search_with_query_vector(
-        self,
-        *,
-        query: str,
-        candidates: Sequence["LibrarySearchCandidate"],
-        owner_user_id: str,
-        deadline_seconds: float = SEARCH_DEADLINE_SECONDS,
-        per_version_limit: int = 8,
-        limit: int = 20,
-        search_profile: str = SEARCH_PROFILE_LIVE,
-    ) -> LibrarySearchExecution:
-        """Search once and retain the bounded vector for immediate post-processing.
-
-        ``search_profile`` selects the Qdrant sweep width: ``live`` for student
-        requests, ``recall`` for the offline evaluation harness.  It defaults to
-        ``live`` so that no caller silently widens a student-facing search.
-        """
-
-        search_profile = _validated_search_profile(search_profile)
-        if not isinstance(query, str) or not query.strip():
-            raise LibraryConflict("library search query is invalid")
-        if not isinstance(owner_user_id, str) or not owner_user_id:
-            raise LibraryConflict("library search owner is invalid")
-        if not 1 <= deadline_seconds <= SEARCH_DEADLINE_SECONDS:
-            raise LibraryConflict("library search deadline is invalid")
-        if not 1 <= per_version_limit <= 20 or not 1 <= limit <= 50:
-            raise LibraryConflict("library search limit is invalid")
-        if not candidates:
-            # There is no useful query vector when no authorized version is
-            # selected; callers must keep this model-free/no-context path.
-            return LibrarySearchExecution((), ())
-        if any(candidate.index_profile != "dense-v1" for candidate in candidates):
-            raise LibraryConflict("dense search cannot query a non-dense library profile")
-        started = monotonic()
-        embedding_started = perf_counter()
-        log_metric("stage_begin", stage="query_embedding", provider="gateway", model="bge-m3")
-        try:
-            vectors = self._embedder.embed_texts([query])
-        except Exception as error:
-            log_metric(
-                "stage_failure", stage="query_embedding", outcome="failure", provider="gateway",
-                model="bge-m3", duration_ms=max(0, int((perf_counter() - embedding_started) * 1000)),
-                error_class=type(error).__name__,
-            )
-            raise
-        log_metric(
-            "stage_end", stage="query_embedding", outcome="success", provider="gateway", model="bge-m3",
-            duration_ms=max(0, int((perf_counter() - embedding_started) * 1000)), count=1,
-        )
-        if monotonic() - started > deadline_seconds:
-            # The provider transport has its own bounded timeout, but it cannot
-            # turn a completed blocking request into a whole-search deadline.
-            # Do not issue Qdrant work after an over-budget embedding response.
-            raise LibraryConflict("library search deadline exceeded")
-        if len(vectors) != 1:
-            raise LibraryConflict("library query embedding is invalid")
-        query_vector = tuple(vectors[0])
-        results: list[LibrarySearchHit] = []
-        qdrant_started = perf_counter()
-        log_metric("stage_begin", stage="qdrant_query", provider="qdrant", input_candidates=len(candidates))
-        try:
-            for candidate in candidates:
-                remaining = deadline_seconds - (monotonic() - started)
-                if remaining <= 0:
-                    raise LibraryConflict("library search deadline exceeded")
-                if candidate.scope == "private":
-                    collection_name, candidate_owner = STUDENT_COLLECTION, owner_user_id
-                elif candidate.scope == "public":
-                    collection_name, candidate_owner = UNIVERSITY_COLLECTION, None
-                else:
-                    raise LibraryConflict("library search candidate scope is invalid")
-                results.extend(
-                    _safe_qdrant_read(
-                        lambda timeout_seconds: self._qdrant.search_authorized_version(
-                        collection_name=collection_name,
-                        version_id=candidate.version_id,
-                        course_ref=candidate.course_ref,
-                        owner_user_id=candidate_owner,
-                        query_vector=query_vector,
-                        limit=per_version_limit,
-                        timeout_seconds=timeout_seconds,
-                        search_profile=search_profile,
-                        ),
-                        started=started,
-                        deadline_seconds=float(deadline_seconds),
-                        timeout_cap_seconds=self._qdrant_timeout_seconds,
-                        safe_retry_count=self._safe_retry_count,
-                        retry_backoff_seconds=self._safe_retry_backoff_seconds,
-                    )
-                )
-        except Exception as error:
-            log_metric(
-                "stage_failure", stage="qdrant_query", outcome="failure", provider="qdrant",
-                duration_ms=max(0, int((perf_counter() - qdrant_started) * 1000)),
-                input_candidates=len(candidates), error_class=type(error).__name__,
-            )
-            raise
-        # The final version call may itself consume the remaining allowance.
-        # This is a post-I/O guard, not a claim that synchronous HTTP/Qdrant
-        # clients can preempt an in-flight operation at an exact wall time.
-        if monotonic() - started > deadline_seconds:
-            log_metric(
-                "stage_failure", stage="qdrant_query", outcome="failure", provider="qdrant",
-                duration_ms=max(0, int((perf_counter() - qdrant_started) * 1000)),
-                input_candidates=len(candidates), error_class="LibrarySearchDeadlineExceeded",
-            )
-            raise LibraryConflict("library search deadline exceeded")
-        # Provenance is checked on every point Qdrant returned, before ranking:
-        # a vector from another model must refuse the search, not be outranked.
-        unstamped_points = sum(dense_point_provenance(hit.payload) == "unstamped" for hit in results)
-        # Qdrant point IDs are version-scoped. Stable ordering makes the API
-        # result deterministic when scores tie across selected versions.
-        hits = tuple(sorted(results, key=lambda hit: (-hit.score, str(hit.id)))[:limit])
-        log_metric(
-            "stage_end", stage="qdrant_query", outcome="success", provider="qdrant",
-            duration_ms=max(0, int((perf_counter() - qdrant_started) * 1000)),
-            input_candidates=len(candidates), retrieved_candidates=len(hits),
-        )
-        return LibrarySearchExecution(hits, query_vector, unstamped_points=unstamped_points)
 
 
 class HybridLibrarySearchPipeline:
@@ -527,8 +282,16 @@ class HybridLibrarySearchPipeline:
         safe_retry_count: int = 0,
         safe_retry_backoff_seconds: float = 0.2,
         fusion: HybridFusionSettings | None = None,
+        excluded_page_kinds: tuple[str, ...] = (),
     ) -> None:
         self._fusion = fusion if fusion is not None else HybridFusionSettings()
+        # B14 (release 2026-11-08): page kinds left out of every search
+        # (``PageKindSettings.excluded_kinds``); chunks indexed before the
+        # classifier carry no ``page_kind`` and stay searchable.
+        if not isinstance(excluded_page_kinds, tuple) or any(
+                not isinstance(kind, str) or not kind for kind in excluded_page_kinds):
+            raise ValueError("excluded page kinds must be a tuple of names")
+        self._excluded_page_kinds = excluded_page_kinds
         if (
             not isinstance(qdrant_timeout_seconds, (int, float))
             or isinstance(qdrant_timeout_seconds, bool)
@@ -593,17 +356,20 @@ class HybridLibrarySearchPipeline:
             return HybridLibrarySearchExecution((), (), (), ())
         if any(candidate.index_profile != HYBRID_INDEX_PROFILE for candidate in candidates):
             raise LibraryConflict("hybrid search requires only hybrid library candidates")
-        courses = {candidate.course_ref for candidate in candidates}
-        if len(courses) != 1 or not next(iter(courses)):
-            raise LibraryConflict("hybrid search requires one authorized course")
-        course_ref = next(iter(courses))
-        grouped: dict[str, dict[UUID, UUID]] = {"public": {}, "private": {}}
+        # One query pair per (scope, course): a multi-course selection (the
+        # dense-v1 path served it before D1) is searched course by course, and
+        # every raw ranking is fused globally below.
+        grouped: dict[tuple[str, str], dict[UUID, UUID]] = {}
+        seen_versions: set[UUID] = set()
         for candidate in candidates:
-            if candidate.scope not in grouped:
+            if candidate.scope not in ("public", "private"):
                 raise LibraryConflict("hybrid search candidate scope is invalid")
-            if candidate.version_id in grouped[candidate.scope]:
+            if not isinstance(candidate.course_ref, str) or not candidate.course_ref:
+                raise LibraryConflict("hybrid search requires an authorized course")
+            if candidate.version_id in seen_versions:
                 raise LibraryConflict("hybrid search candidate version is duplicated")
-            grouped[candidate.scope][candidate.version_id] = candidate.resource_id
+            seen_versions.add(candidate.version_id)
+            grouped.setdefault((candidate.scope, candidate.course_ref), {})[candidate.version_id] = candidate.resource_id
         started = monotonic()
         remaining = deadline_seconds - (monotonic() - started)
         if remaining <= 0:
@@ -634,9 +400,7 @@ class HybridLibrarySearchPipeline:
         qdrant_started = perf_counter()
         log_metric("stage_begin", stage="qdrant_query", provider="qdrant", input_candidates=len(candidates))
         try:
-            for scope, versions in grouped.items():
-                if not versions:
-                    continue
+            for (scope, course_ref), versions in sorted(grouped.items()):
                 remaining = deadline_seconds - (monotonic() - started)
                 if remaining <= 0:
                     raise LibraryConflict("library search deadline exceeded")
@@ -647,7 +411,7 @@ class HybridLibrarySearchPipeline:
                         collection_name=collection, vector_name="dense", authorized_versions=versions,
                         course_ref=course_ref, owner_user_id=owner, dense_query=embedding.dense,
                         limit=query_limit, timeout_seconds=timeout_seconds,
-                        search_profile=search_profile,
+                        search_profile=search_profile, excluded_page_kinds=self._excluded_page_kinds,
                     ),
                     started=started,
                     deadline_seconds=float(deadline_seconds),
@@ -672,7 +436,7 @@ class HybridLibrarySearchPipeline:
                             collection_name=collection, vector_name="sparse", authorized_versions=versions,
                             course_ref=course_ref, owner_user_id=owner, sparse_indices=embedding.sparse_indices,
                             sparse_values=embedding.sparse_values, limit=query_limit,
-                            timeout_seconds=timeout_seconds,
+                            timeout_seconds=timeout_seconds, excluded_page_kinds=self._excluded_page_kinds,
                         ),
                         started=started,
                         deadline_seconds=float(deadline_seconds),

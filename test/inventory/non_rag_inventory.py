@@ -46,6 +46,7 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/integrations/model_gateway_readiness.py": "model_gateway_readiness_client",
     # The durable answer queue's one deadline and backoff (2026-11-01).
     "scr/integrations/answer_queue_wait.py": "raven_native_chat",
+    "scr/integrations/pending_file_wait.py": "raven_native_chat",
     "scr/integrations/service_auth.py": "service_auth_adapter",
     # M13: the pure LMS read contract between the bridge and the API (no I/O).
     "scr/integrations/lms_contract.py": "lms_read_contract",
@@ -56,6 +57,8 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/integrations/assistant_commands.py": "assistant_course_commands",
     # M13 T13: the bridge's signed LMS change notice route.
     "scr/integrations/lms_sync_api.py": "lms_sync_notice_route",
+    # Release 2026-11-08 (C2): the Raven DM adapter of the LMS-sync alert port.
+    "scr/integrations/lms_sync_alert.py": "lms_sync_notice_route",
     "scr/integrations/raven_": "raven_native_chat",
     "scr/integrations/frappe_native_reader.py": "raven_native_chat",
     # WS1 (2026-10-29): the direct Frappe/Raven REST client and the adapters
@@ -127,6 +130,11 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/shared/answer_check.py": "answer_presentation_policy",
     "scr/shared/bidi.py": "answer_presentation_policy",
     "scr/shared/answer_quality.py": "answer_presentation_policy",
+    # Plan 2026-11-08 A5/A6: the question's language read from its script and
+    # the language rule, and the record-only citation-support check.
+    "scr/shared/language.py": "answer_presentation_policy",
+    "scr/shared/course_outline.py": "answer_presentation_policy",
+    "scr/shared/citation_support.py": "answer_presentation_policy",
     "scr/shared/env_flags.py": "environment_settings",
     "scr/shared/lms_access.py": "lms_access_contract",
     "scr/shared/local_gpu_gate.py": "local_gpu_readiness_gate",
@@ -198,11 +206,12 @@ CLASSIFICATION_BY_PREFIX = {
     # M8.2: library audit as a structured log line (``rag_library_audit`` dropped).
     "scr/stores/library/audit_log.py": "library_core",
     "scr/stores/library/evaluation.py": "evaluation_runner",
-    "scr/stores/library/evaluation_calibration.py": "retrieval_calibration",
     "scr/stores/library/evaluation_entrypoint.py": "evaluation_runner",
     "scr/stores/library/evaluation_runtime.py": "evaluation_runner",
     "scr/stores/library/hybrid_qdrant.py": "library_vector_storage",
     "scr/stores/library/lms_import.py": "library_catalogue",
+    # Release 2026-11-08 (C2): the optional alert port for a failed LMS sync.
+    "scr/stores/library/lms_alert.py": "library_ingestion",
     # M13 T12: the LMS sync job (catalogue, lesson bodies and files -> staged
     # versions) and its debounced notice requester.
     "scr/stores/library/lms_sync.py": "library_ingestion",
@@ -219,6 +228,9 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/stores/library/retrieval_context.py": "library_retrieval",
     "scr/stores/library/search_pipeline.py": "library_retrieval",
     "scr/stores/library/semantic_checkpoint.py": "library_ingestion",
+    # Release 2026-11-08 (track B): B6 the embedded text, B14 the page kind.
+    "scr/stores/library/embedding_text.py": "library_ingestion",
+    "scr/stores/library/page_kind.py": "library_ingestion",
     "scr/stores/library/semantic_ingestion.py": "library_ingestion",
     "scr/stores/library/ingestion_construction.py": "library_ingestion",
     "scr/stores/library/source_spans.py": "library_provenance",
@@ -1059,7 +1071,7 @@ AUTHORED_BEHAVIOR_TESTS.update({
     "scr/DB/crud/jobs.py:UncertainAnswerJob": "test/scr/DB/crud/test_jobs.py::test_an_operator_resolves_only_a_stale_uncertain_answer_and_the_thread_moves_with_a_notice",
     "scr/DB/crud/jobs.py:UncertainResolution": "test/scr/DB/crud/test_jobs.py::test_an_operator_resolves_only_a_stale_uncertain_answer_and_the_thread_moves_with_a_notice",
     "scr/DB/crud/jobs.py:RagChatJobRepository.skip_native_summary_if_fenced": "test/scr/DB/crud/test_jobs.py::test_a_summary_with_nothing_to_compact_completes_without_writing_state",
-    "scr/stores/library/worker.py:provision_library_qdrant_from_environment": "test/scr/stores/library/test_worker.py::test_qdrant_provisioning_step_provisions_only_and_closes",
+    "scr/stores/library/worker.py:provision_library_qdrant_from_environment": "test/scr/stores/library/test_worker.py::test_qdrant_provisioning_step_provisions_only_the_hybrid_store_and_closes",
     "scr/stores/library/worker.py:main": "test/scr/stores/library/test_worker.py::test_worker_entry_runs_only_provisioning_for_the_one_shot_argument",
     "scr/integrations/raven_chat_app.py:install_model_wake_on_open": "test/scr/integrations/test_raven_chat_app.py::test_wake_on_open_is_installed_by_the_composition_root_and_can_be_switched_off",
     "scr/integrations/chat_metadata_api.py:_notify_conversation_opened": "test/scr/integrations/test_chat_metadata_api.py::test_a_committed_open_hands_only_identifiers_to_the_wake_hook_and_never_fails_the_route",
@@ -1067,24 +1079,9 @@ AUTHORED_BEHAVIOR_TESTS.update({
 
 
 AUTHORED_BEHAVIOR_TESTS.update({
-    "scr/stores/library/search_pipeline.py:LibrarySearchPipeline.search": (
-        "test/scr/stores/library/test_search_pipeline.py::test_search_embeds_once_and_uses_only_leased_scope_filters",
-        "test/scr/stores/library/test_search_pipeline.py::test_search_fails_at_the_total_deadline_before_another_version_query",
-        "test/scr/stores/library/test_search_pipeline.py::test_search_does_not_start_a_qdrant_read_when_the_shared_deadline_expires_before_dispatch",
-        "test/scr/stores/library/test_search_pipeline.py::test_dense_search_rejects_hybrid_candidates_before_embedding_or_qdrant_io",
-        "test/scr/stores/library/test_search_pipeline.py::test_search_refuses_when_any_returned_point_came_from_another_model",
-        "test/scr/stores/library/test_search_pipeline.py::test_search_returns_the_pre_split_rankings_for_fixed_queries",
-    ),
-    "scr/stores/library/search_pipeline.py:LibrarySearchPipeline.search_with_query_vector": (
-        "test/scr/stores/library/test_search_pipeline.py::test_search_execution_exposes_only_the_ephemeral_dense_vector_for_immediate_post_processing",
-        "test/scr/stores/library/test_search_pipeline.py::test_search_reports_how_many_returned_points_still_need_a_reindex",
-        "test/scr/stores/library/test_search_pipeline.py::test_a_query_over_what_the_library_wrote_returns_exactly_what_the_read_port_returns",
-    ),
-    "scr/stores/library/search_pipeline.py:LibrarySearchPipeline.close": (
-        "test/scr/stores/library/test_search_pipeline.py::test_search_pipeline_closes_its_owned_provider_and_qdrant_transports",
-    ),
     "scr/stores/library/search_pipeline.py:HybridLibrarySearchPipeline.search": (
         "test/scr/stores/library/test_search_pipeline.py::test_hybrid_search_rejects_mixed_profiles_before_provider_or_qdrant_io",
+        "test/scr/stores/library/test_search_pipeline.py::test_hybrid_search_spans_several_authorized_courses_in_one_global_fusion",
         "test/scr/stores/library/test_search_pipeline.py::test_student_facing_search_never_requests_the_recall_sweep",
     ),
     "scr/stores/library/search_pipeline.py:HybridLibrarySearchPipeline.search_with_query_vectors": (
@@ -1101,10 +1098,6 @@ AUTHORED_BEHAVIOR_TESTS.update({
     ),
     "scr/stores/library/search_pipeline.py:build_library_search_embedding_http_client": (
         "test/scr/stores/library/test_search_pipeline.py::test_search_embedding_transport_reserves_time_for_bounded_qdrant_work",
-    ),
-    "scr/stores/library/search_pipeline.py:LibraryPipelineReadiness.check_ready": (
-        "test/scr/stores/library/test_qdrant.py::test_api_readiness_path_performs_zero_provisioning_calls",
-        "test/scr/stores/library/test_search_pipeline.py::test_a_query_over_what_the_library_wrote_returns_exactly_what_the_read_port_returns",
     ),
     "scr/stores/library/search_pipeline.py:HybridLibraryPipelineReadiness.check_ready": (
         "test/scr/stores/library/test_hybrid_qdrant.py::test_hybrid_api_readiness_path_performs_zero_provisioning_calls",
@@ -2713,6 +2706,7 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # runs the LMS-enabled worker mode, and installs the notice requester on
     # ``app.state`` for the API.  Wiring only: it owns no behaviour.
     "scr/integrations/lms_sync_app.py": COMPOSITION_ROOT_MODULE,
+    "scr/integrations/lms_sync_alert.py": COMPOSITION_ROOT_MODULE,
     # WS1 (2026-10-29): chooses the Raven adapters by RAVEN_INTEGRATION_MODE
     # (the legacy bridge clients or ``scr/integrations/frappe_rest/``) and maps
     # the raven-owned REST identity facts onto the library's
@@ -2812,6 +2806,9 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/DB/migration.py": PLATFORM_MODULE,
     "scr/DB/diagnose.py": PLATFORM_MODULE,
     "scr/DB/validation.py": PLATFORM_MODULE,
+    # B9 (release 2026-11-08): the stored shape of a question's pending files;
+    # imports nothing first-party, read by the raven contract and the job row.
+    "scr/DB/schemas/pending_files.py": PLATFORM_MODULE,
     "scr/DB/crud/__init__.py": PLATFORM_MODULE,
     # Owner-scope primitives relocated on 2026-10-06 from the retired
     # ``crud/chat.py`` (``ChatNotFound``) and ``crud/dev_session.py``
@@ -2918,17 +2915,20 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/stores/library/audit_log.py": "library",
     # The writer owns the index (the user's decision ق-ك, 2026-10-06): the two
     # Qdrant stores provision, upsert and delete for the worker and publish
-    # read ports (``LibraryDenseIndexReader``, ``LibraryHybridIndexReader``)
-    # that ``retrieval`` reads through. Relabelled from ``retrieval``; not moved.
+    # the read port (``LibraryHybridIndexReader``; the dense-v1 store was
+    # removed in release track D1) that ``retrieval`` reads through. Relabelled from ``retrieval``; not moved.
     "scr/stores/library/hybrid_qdrant.py": "library",
     # The LMS catalogue importer (M13, T11): writes library nodes only.
     "scr/stores/library/lms_import.py": "library",
     # The LMS sync job and its notice requester (M13, T12).
     "scr/stores/library/lms_sync.py": "library",
+    "scr/stores/library/lms_alert.py": "library",
     "scr/stores/library/management.py": "library",
     "scr/stores/library/pipeline.py": "library",
     "scr/stores/library/qdrant.py": "library",
     "scr/stores/library/semantic_checkpoint.py": "library",
+    "scr/stores/library/embedding_text.py": "library",
+    "scr/stores/library/page_kind.py": "library",
     "scr/stores/library/semantic_ingestion.py": "library",
     "scr/stores/library/ingestion_construction.py": "library",
     "scr/stores/library/source_spans.py": "library",
@@ -2939,7 +2939,6 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/stores/library/model_wait.py": "library",
 
     # --- retrieval: authorized search, RRF, rerank, evidence assembly ---
-    "scr/stores/library/evaluation_calibration.py": "retrieval",
     "scr/stores/library/neighbors.py": "retrieval",
     "scr/stores/library/reranker_calibration.py": "retrieval",
     "scr/stores/library/retrieval_context.py": "retrieval",
@@ -3002,10 +3001,15 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # The durable answer queue's deadline and backoff (2026-11-01): pure
     # policy the dispatcher applies; it imports no first-party module.
     "scr/integrations/answer_queue_wait.py": "answering",
+    # B9 (release 2026-11-08): the answer that waits for its files -- the port
+    # and the pure decision the dispatcher applies; no first-party import.
+    "scr/integrations/pending_file_wait.py": "answering",
     # v10 call 1, the question plan (2026-11-02): the answer path.
     "scr/integrations/raven_question_plan.py": "answering",
     # Plan C1 (2026-11-05): the turn analysis before retrieval.
     "scr/integrations/raven_turn_analysis.py": "answering",
+    # Plan 2026-11-08 A8: "English then Arabic", the translation port (off by default).
+    "scr/integrations/raven_answer_pivot.py": "answering",
     # M13 T15: course commands the dispatcher answers before retrieval; it
     # reads the conversation's stored choice type (``conversation``) only.
     "scr/integrations/assistant_commands.py": "answering",

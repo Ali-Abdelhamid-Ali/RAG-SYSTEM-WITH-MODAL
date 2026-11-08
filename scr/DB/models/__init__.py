@@ -7,11 +7,14 @@ from .messages import Message
 from .rag_chat_job import RagChatJob
 from .retrieval_result import RetrievalResult
 from .user_memory_fact import UserMemoryFact
-from .rag_library import RagLibraryJob, RagLibraryNode, RagLibraryResource, RagLibrarySearchLease, RagLibraryVersion
+from .rag_library import (
+    RagLibraryJob, RagLibraryNode, RagLibraryResource, RagLibraryResourceKeyAlias, RagLibrarySearchLease,
+    RagLibraryVersion,
+)
 
 __all__ = [
     "Base", "RetiredBase", "Chat", "Message", "MessageFeedback", "RagChatJob",
     "RetrievalResult", "UserMemoryFact",
     "RagLibraryNode", "RagLibraryResource", "RagLibraryVersion", "RagLibraryJob",
-    "RagLibrarySearchLease",
+    "RagLibrarySearchLease", "RagLibraryResourceKeyAlias",
 ]

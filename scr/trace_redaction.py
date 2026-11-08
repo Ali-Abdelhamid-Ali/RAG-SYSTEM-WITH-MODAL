@@ -173,6 +173,11 @@ _PROMPT_VERSIONS = frozenset({
     "raven-native-library-answer-v9", "raven-native-library-answer-v10",
     "raven-native-chat-v10", "raven-native-question-plan-v1",
     "raven-native-social-v1", "raven-native-clarify-v1", "raven-native-turn-analysis-v1", "raven-native-turn-analysis-v2",
+    # Plan 2026-11-08 (track A): the language rule in the user turn (A5), the
+    # turn analysis v3/v4 (A2/A7), the course outline (A7) and the pivot (A8).
+    "raven-native-library-answer-v11", "raven-native-answer-v3", "raven-native-social-v2", "raven-native-clarify-v2",
+    "raven-native-turn-analysis-v3", "raven-native-turn-analysis-v4", "raven-native-course-outline-v1",
+    "raven-native-answer-pivot-v1",
     "raven-native-image-interpretation-v3", "raven-native-image-interpretation-mixed-v3",
     "raven-native-image-interpretation-v4", "raven-native-image-interpretation-mixed-v4",
     "raven-native-image-interpretation-v5", "raven-native-image-interpretation-mixed-v5",
@@ -181,12 +186,13 @@ _PROMPT_VERSIONS = frozenset({
 })
 _MODEL_NAMES = frozenset({"bge-m3", "bge-reranker-v2-m3", "medmo", "medmo-8b", "medmo-8b-fp8", "rag-query-medmo"})
 _LIBRARY_SCOPES = frozenset({"public", "private"})
-_SCORE_BASES = frozenset({"raw_dense_cosine", "rrf-v1", "weighted-v1"})
+# hybrid-v1 is the only index profile since release track D1 (dense-v1 removed).
+_SCORE_BASES = frozenset({"rrf-v1", "weighted-v1"})
 # ``NativeAnswerDecision.query_status`` (``scr/DB/schemas/native_library.py``).
 _QUERY_STATUSES = frozenset({
     "deterministic_baseline", "rewrite_used", "rewrite_unavailable_fallback", "rewrite_fallback", "not_applicable",
 })
-_INDEX_PROFILES = frozenset({"dense-v1", "hybrid-v1"})
+_INDEX_PROFILES = frozenset({"hybrid-v1"})
 _SOURCE_KINDS = frozenset({"file", "url"})
 _INGESTION_KINDS = frozenset({"index", "reindex"})
 _INGESTION_OUTCOMES = frozenset({"completed", "failed"})
@@ -247,6 +253,9 @@ _TRACE_FAILURE_KINDS = frozenset({
     # The durable answer queue (2026-11-01): a model wait, and a job that
     # failed at the queue deadline while waiting.
     "model_cold_start", "model_capacity",
+    # B9 (release 2026-11-08): the answer waited for a file sent with its
+    # question, and a file it waited for was refused by indexing.
+    "file_staging", "file_staging_failed",
 })
 
 #: Span names an exporter may receive.  Anything else is dropped.
@@ -338,6 +347,7 @@ IDENTIFIER_FIELDS: Mapping[str, _FieldKind] = MappingProxyType({
     # M8.2: the model call's request parameters, captured in process.
     "max_tokens": "int",
     "temperature": "float",
+    "min_tokens": "int",
     "pages": "int_tuple",
     "query_rewrite_status": "enum:query_status",
     "prompt_snapshot_complete": "bool",
@@ -357,6 +367,13 @@ IDENTIFIER_FIELDS: Mapping[str, _FieldKind] = MappingProxyType({
     "response_kind": "enum:image_response_kind",
     "service_grounding_outcome": "enum:image_grounding_outcome",
     "regeneration_reason": "enum:regeneration_reason",
+    # Plan 2026-11-08 A3/A6: the incomplete flag and the citation-support
+    # record (the status and counts are scr/observability.py's own fields).
+    "answer_incomplete": "bool",
+    "citation_support_status": "obs",
+    "citation_supported_count": "obs",
+    "citation_low_support_count": "obs",
+    "pivot_status": "enum:pivot_status",
     "prompt_version": "enum:prompt_version",
     "configured_model": "enum:model_name",
     "returned_model": "enum:model_name",
@@ -463,7 +480,9 @@ _ENUMS: Mapping[str, frozenset[str]] = MappingProxyType({
     "citation_status": _CITATION_STATUSES,
     "image_grounding_outcome": frozenset({"material_rejected"}),
     # Mirrors ``native_library.REGENERATION_REASONS`` (2026-11-08), pinned by a test.
-    "regeneration_reason": frozenset({"empty", "repetitive", "echo"}),
+    "regeneration_reason": frozenset({"empty", "repetitive", "echo", "incomplete"}),
+    # Mirrors ``native_library.PIVOT_STATUSES`` (plan 2026-11-08 A8), pinned by a test.
+    "pivot_status": frozenset({"translated", "rejected", "failed"}),
     "image_response_kind": frozenset({"image_interpretation", "answer", "clarification"}),
     "prompt_version": _PROMPT_VERSIONS,
     "model_name": _MODEL_NAMES,

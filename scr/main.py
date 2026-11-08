@@ -56,11 +56,9 @@ from scr.integrations.lms_sync_app import install_lms_sync_requester
 from scr.stores.access.identity_retirement import install_identity_retirement_route
 from scr.stores.library.search_pipeline import (
     HybridLibraryPipelineReadiness,
-    LibraryPipelineReadiness,
 )
-from scr.stores.library.qdrant import LibraryQdrantStore
+from scr.stores.library.qdrant import LibraryQdrantSettings
 from scr.stores.library.hybrid_qdrant import LibraryHybridQdrantStore
-from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import ModalBGEEmbeddingProvider
 from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import ModalBGEHybridEmbeddingProvider
 from scr.integrations.streaming import RavenStreamPublisher, RavenStreamSettings, RedisRavenStreamEventStore
 from scr.integrations.streaming.websocket_api import install_raven_stream_routes
@@ -161,80 +159,39 @@ def _local_anonymous_requested() -> bool:
 def _library_hybrid_enabled() -> bool:
     """Return the explicit, server-owned hybrid-profile switch.
 
-    Library uploads and browser requests never select an index profile.  This
-    gate controls only which already-verified profile the isolated API can
-    query.  A malformed deployment value is a startup error rather than an
-    implicit switch to either collection family.
-
-    The parse itself lives in ``scr.shared.env_flags`` so that this process,
-    the ingestion worker and both job-service composition paths accept exactly
-    the same input and fail with exactly the same error.  See that module for
-    why ``true``/``false`` is the whole accepted set.
+    ``hybrid-v1`` is the library's only index profile (release track D1), so a
+    mounted library refuses to start without it.  The parse lives in
+    ``scr.shared.env_flags`` so this process, the ingestion worker and both
+    job-service composition paths accept exactly the same input.
     """
 
     return library_hybrid_enabled_from_environment()
 
 
-
-class _LibraryProfileReadiness:
-    """Own both non-mutating profile readiness checks and their shutdown."""
-
-    def __init__(self, *, dense: object, hybrid: object | None = None) -> None:
-        self._dense = dense
-        self._hybrid = hybrid
-
-    def check_ready(self) -> None:
-        self._dense.check_ready()
-        if self._hybrid is not None:
-            self._hybrid.check_ready()
-
-    def close(self) -> None:
-        first_error: BaseException | None = None
-        for resource in (self._hybrid, self._dense):
-            if resource is None:
-                continue
-            try:
-                resource.close()
-            except BaseException as error:
-                if first_error is None:
-                    first_error = error
-        if first_error is not None:
-            raise first_error
-
-
 def _initialize_library_search_pipeline(service_auth_settings: object) -> object:
-    """Build the dense readiness check and, only when enabled, the hybrid one.
+    """Build and check the hybrid library readiness the orchestrator probes.
 
     The API process serves no retrieval route of its own: the answer path
-    builds its own search pipelines in the job dispatcher.  This returns only
-    the readiness the orchestrator probes.  A deployment flag may add the
-    hybrid check, but can neither turn dense uploads into hybrid versions nor
-    make a mixed selection comparable.  Both readiness checks are
-    non-mutating; no model request is made here.
+    builds its own search pipeline in the job dispatcher.  The check is
+    non-mutating (``verify_ready``, never ``provision``); no model request is
+    made here.
     """
 
-    dense_readiness = LibraryPipelineReadiness(
-        qdrant=LibraryQdrantStore(),
-        embedder=ModalBGEEmbeddingProvider(service_auth_settings=service_auth_settings),
+    if not _library_hybrid_enabled():
+        raise RuntimeError("the library serves only hybrid-v1 and needs RAVEN_LIBRARY_HYBRID_ENABLED=true")
+    readiness = HybridLibraryPipelineReadiness(
+        # D3: the Qdrant settings are read once, here, at the process edge.
+        qdrant=LibraryHybridQdrantStore(settings=LibraryQdrantSettings.from_environment()),
+        embedder=ModalBGEHybridEmbeddingProvider(service_auth_settings=service_auth_settings),
     )
-    hybrid_readiness = None
     try:
-        if _library_hybrid_enabled():
-            hybrid_readiness = HybridLibraryPipelineReadiness(
-                qdrant=LibraryHybridQdrantStore(),
-                embedder=ModalBGEHybridEmbeddingProvider(service_auth_settings=service_auth_settings),
-            )
-        readiness = _LibraryProfileReadiness(dense=dense_readiness, hybrid=hybrid_readiness)
         readiness.check_ready()
         return readiness
     except BaseException:
-        for resource in (hybrid_readiness, dense_readiness):
-            if resource is None:
-                continue
-            try:
-                resource.close()
-            except BaseException:
-                pass
+        try:
+            readiness.close()
+        except BaseException:
+            pass
         raise
 
 

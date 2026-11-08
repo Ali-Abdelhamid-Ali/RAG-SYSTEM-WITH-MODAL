@@ -1,8 +1,6 @@
 # Explicit hybrid query policy for API and the native dispatcher.
 #
-# This is intentionally separate from library.policy.activate.compose.yml:
-# that overlay contains a dense cosine calibration, which is invalid for RRF
-# ordering.  The fresh parity receipt is produced by the running query service
+# hybrid-v1 is the only index profile (release track D1).  The fresh parity receipt is produced by the running query service
 # and is mounted only after its canonical SHA-256 has been recorded in the
 # private query-hybrid runtime file.
 services:
@@ -11,7 +9,6 @@ services:
       RAVEN_LIBRARY_HYBRID_ENABLED: "true"
       RAVEN_LIBRARY_RERANK_ENABLED: "true"
       RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS: "20"
-      RAVEN_LIBRARY_DENSE_CALIBRATION_ENABLED: "false"
       # The retrieval cycle (the user's decision, M13 T18): the reranker scores
       # the best 20 hybrid candidates, only the best 3 reach the model, and each
       # of those 3 carries the chunk before and after it merged into its own

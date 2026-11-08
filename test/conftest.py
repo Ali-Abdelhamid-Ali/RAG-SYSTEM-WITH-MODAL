@@ -53,6 +53,7 @@ OWNED_NATIVE_TABLES_IN_DELETE_ORDER = (
     "rag_browser_auth_identities",
     "rag_browser_auth_transactions",
     "rag_library_search_leases",
+    "rag_library_resource_key_aliases",
     "rag_library_jobs",
     "rag_library_versions",
     "rag_library_resources",

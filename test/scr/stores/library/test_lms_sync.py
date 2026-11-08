@@ -4,7 +4,7 @@ Everything that writes runs on the guarded disposable MariaDB at the migrated
 head (the tests request ``migrated_native_schema`` and are marked
 ``non_rag_mariadb`` automatically), with the real ``LibraryWorker``, the real
 ``LibraryIndexPipeline`` and loaders, a real ``LibraryOriginalStore`` on
-``tmp_path`` and the real dense and hybrid Qdrant stores over a local
+``tmp_path`` and the real hybrid Qdrant store over a local
 in-memory ``QdrantClient``.  Only the LMS reader (built from the real contract
 models) and the embedders (a deterministic text hash) are fakes: no network,
 no paid call.  The pure tests at the top need no database.
@@ -59,7 +59,7 @@ from scr.stores.library.lms_sync import (
     notice_targets,
 )
 from scr.stores.library.pipeline import LibraryIndexPipeline
-from scr.stores.library.qdrant import VECTOR_SIZE, LibraryQdrantStore
+from scr.stores.library.qdrant import VECTOR_SIZE
 from scr.stores.library.storage import LibraryOriginalStore
 from scr.stores.library.worker import LibraryWorker
 
@@ -331,11 +331,6 @@ def test_the_sync_actor_is_a_moderator_with_no_course_grant() -> None:
 # --------------------------------------------------------------------------
 
 
-class _MemoryDenseStore(LibraryQdrantStore):
-    def _validate_indexes(self, *_args) -> None:
-        return None
-
-
 class _MemoryHybridStore(LibraryHybridQdrantStore):
     def _validate_indexes(self, *_args) -> None:
         return None
@@ -345,11 +340,6 @@ def _hash_vector(value: str) -> tuple[float, ...]:
     raw = [(byte / 255.0) - 0.5 for byte in sha256(value.encode("utf-8")).digest() * 32][:VECTOR_SIZE]
     norm = sum(item * item for item in raw) ** 0.5
     return tuple(item / norm for item in raw)
-
-
-class _HashEmbedder:
-    def embed_texts(self, texts):
-        return [list(_hash_vector(value)) for value in texts]
 
 
 class _HybridEmbedder:
@@ -376,8 +366,6 @@ def env(migrated_native_schema, tmp_path, monkeypatch):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         client = QdrantClient(":memory:")
-        store = _MemoryDenseStore(client=client)
-        store.provision()
         hybrid = _MemoryHybridStore(client=client)
         hybrid.provision()
     originals = LibraryOriginalStore(tmp_path / "originals")
@@ -387,14 +375,14 @@ def env(migrated_native_schema, tmp_path, monkeypatch):
     )
     embedder = _HybridEmbedder()
     pipeline = LibraryIndexPipeline(
-        originals=originals, qdrant=store, embedder=_HashEmbedder(), hybrid_qdrant=hybrid, hybrid_embedder=embedder,
+        originals=originals, hybrid_qdrant=hybrid, hybrid_embedder=embedder,
     )
     worker = LibraryWorker(
-        session_factory=factory, pipeline=pipeline, originals=originals, qdrant=store, hybrid_qdrant=hybrid,
+        session_factory=factory, pipeline=pipeline, originals=originals, hybrid_qdrant=hybrid,
         lease_seconds=120, lms_sync=service, lms_sync_interval_seconds=3600,
     )
     plain_worker = LibraryWorker(
-        session_factory=factory, pipeline=pipeline, originals=originals, qdrant=store, hybrid_qdrant=hybrid,
+        session_factory=factory, pipeline=pipeline, originals=originals, hybrid_qdrant=hybrid,
         lease_seconds=120,
     )
     try:
@@ -465,7 +453,7 @@ def test_a_first_sync_creates_indexes_and_publishes_every_lesson_resource(env) -
     resources = _resources(env)
     assert set(resources) == {"Course Lesson:l1:body", "Course Lesson:l2:body", "File:F-1"}
     notes, slides = resources["Course Lesson:l1:body"], resources["File:F-1"]
-    assert (notes.component, slides.component) == ("notes", "slides")
+    assert (notes.component, slides.component) == ("notes", "document")  # B7: a PDF is a document
     # The book is named after the file, without its extension.
     assert notes.title == "The optic nerve" and slides.title == "Optic nerve"
     for resource in resources.values():
@@ -822,10 +810,10 @@ def test_a_frappe_deduped_attachment_is_titled_without_the_suffix(env) -> None:
 
     resources = _resources(env)
     deduped, numbered = resources["File:F-1"], resources["File:F-2"]
-    assert deduped.title == "Glaucoma lecture" and numbered.title == "The optic nerve — slides"
+    assert deduped.title == "Glaucoma lecture" and numbered.title == "The optic nerve — document"
     assert {payload["resource_title"] for payload in _points(env, deduped.active_version_id)} == {"Glaucoma lecture"}
     assert {payload["resource_title"] for payload in _points(env, numbered.active_version_id)} == {
-        "The optic nerve — slides"
+        "The optic nerve — document"
     }
     # The loader still sees the file's own name; only the display title changed.
     with env.factory.begin() as session:
@@ -898,7 +886,7 @@ def test_a_lesson_named_attachment_follows_a_renamed_lesson_when_the_lesson_is_s
     env.lms.lessons["l1"].files.append("F-2")
     _queue(env)
     _drain(env)
-    assert _resources(env)["File:F-2"].title == "The optic nerve — slides"
+    assert _resources(env)["File:F-2"].title == "The optic nerve — document"
     env.lms.lessons["l1"].title = "Cranial nerve II"
 
     # A notice for another lesson: l1 is not read, so the retitle pass only
@@ -906,7 +894,7 @@ def test_a_lesson_named_attachment_follows_a_renamed_lesson_when_the_lesson_is_s
     _queue(env, LmsSyncTargets(lessons=frozenset({"l2"})))
     _drain(env)
     numbered = _resources(env)["File:F-2"]
-    assert numbered.title == "The optic nerve — slides"
+    assert numbered.title == "The optic nerve — document"
     assert [version.state for version in _versions(env, numbered.id)] == ["deleted", "active"]
 
     # The next sync that reads l1 brings the title along, and reindexes once.
@@ -914,11 +902,11 @@ def test_a_lesson_named_attachment_follows_a_renamed_lesson_when_the_lesson_is_s
     _drain(env)
     assert report.reindexed == 1 and report.staged == 0 and report.failed == 0
     numbered = _resources(env)["File:F-2"]
-    assert numbered.title == "Cranial nerve II — slides"
+    assert numbered.title == "Cranial nerve II — document"
     versions = _versions(env, numbered.id)
     assert [version.state for version in versions] == ["deleted", "deleted", "active"]
     payloads = _points(env, versions[-1].id)
-    assert {payload["resource_title"] for payload in payloads} == {"Cranial nerve II — slides"}
+    assert {payload["resource_title"] for payload in payloads} == {"Cranial nerve II — document"}
     assert {payload["lesson_title"] for payload in payloads} == {"Cranial nerve II"}
     # The file named after itself keeps its own title.
     assert _resources(env)["File:F-1"].title == "Optic nerve"
@@ -935,7 +923,7 @@ def test_a_renamed_lesson_and_its_lesson_named_attachment_are_reindexed_once_in_
     _drain(env)
 
     resources = _resources(env)
-    assert resources["File:F-2"].title == "Cranial nerve II — slides"
+    assert resources["File:F-2"].title == "Cranial nerve II — document"
     assert resources["Course Lesson:l1:body"].title == "Cranial nerve II"
     for key in ("File:F-1", "File:F-2", "Course Lesson:l1:body"):
         versions = _versions(env, resources[key].id)
@@ -1544,10 +1532,10 @@ def test_the_notes_digest_binds_text_version_index_revision_and_text() -> None:
     text_digest = sha256(b"notes").hexdigest()
     pre_f9 = sha256(f"{LESSON_TEXT_VERSION}\x1f{text_digest}".encode("utf-8")).hexdigest()
     current = lms_sync._lesson_notes_digest(text_digest)
-    assert lms_sync.LESSON_NOTES_INDEX_REVISION == "notes-index-v2"
+    assert lms_sync.LESSON_NOTES_INDEX_REVISION == "notes-index-v3"  # B8
     assert current != pre_f9  # every note synced before F9 is staged (and chunked) again once
     assert current == sha256(
-        f"{LESSON_TEXT_VERSION}\x1fnotes-index-v2\x1f{text_digest}".encode("utf-8")
+        f"{LESSON_TEXT_VERSION}\x1fnotes-index-v3\x1f{text_digest}".encode("utf-8")
     ).hexdigest()
     assert lms_sync._lesson_notes_digest(sha256(b"other").hexdigest()) != current
 
@@ -1574,3 +1562,90 @@ def test_a_new_notes_index_revision_restages_only_the_notes_once(env, monkeypatc
         assert _points(env, resource.active_version_id)
     again = env.service.run_full_sync()
     assert (again.staged, again.unchanged, again.failed) == (0, 3, 0)
+
+
+# -- C2: operator options of an lms_sync job (release 2026-11-08) ---------------------------------
+
+
+def test_restage_all_stages_unchanged_resources_again_and_default_does_not(env) -> None:
+    from scr.stores.library.contracts import LmsSyncOptions
+
+    _queue(env)
+    _drain(env)
+    versions_before = _count(env, RagLibraryVersion)
+    plain = env.service.run_full_sync()
+    assert plain.staged == 0 and plain.unchanged == 3
+
+    forced = env.service.run(None, options=LmsSyncOptions(force_restage=True))
+    _drain(env)
+    assert forced.unchanged == 0 and forced.staged == 3
+    assert _count(env, RagLibraryVersion) > versions_before
+
+
+def test_lms_sync_options_ride_on_the_job_and_merge_with_or(periodic_repository_factory) -> None:
+    from scr.stores.library.contracts import LmsSyncOptions
+
+    factory = periodic_repository_factory
+    with factory.begin() as session:
+        repository = LibraryRepository(session)
+        job = repository.request_lms_sync(targets=None, delay_seconds=0, options=LmsSyncOptions(force_restage=True))
+        job_id = job.id
+        again = repository.request_lms_sync(
+            targets=None, delay_seconds=0, options=LmsSyncOptions(confirm_mass_withdrawal=True),
+        )
+        assert again.id == job_id
+    with factory.begin() as session:
+        claim = LibraryRepository(session).claim_next_job(lease_seconds=120, include_lms_sync=True)
+    assert claim is not None and claim.id == job_id
+    assert claim.lms_sync_options == LmsSyncOptions(confirm_mass_withdrawal=True, force_restage=True)
+
+
+def test_a_job_without_options_claims_none(periodic_repository_factory) -> None:
+    factory = periodic_repository_factory
+    with factory.begin() as session:
+        LibraryRepository(session).request_lms_sync(targets=None, delay_seconds=0)
+    with factory.begin() as session:
+        claim = LibraryRepository(session).claim_next_job(lease_seconds=120, include_lms_sync=True)
+    assert claim is not None and claim.lms_sync_options is None
+
+
+def test_due_gpu_job_exists_sees_only_due_index_jobs(env) -> None:
+    from scr.DB.models.base import utc_now
+
+    with env.factory.begin() as session:
+        assert LibraryRepository(session).due_gpu_job_exists(utc_now()) is False
+    env.service.run_full_sync()   # stages the index jobs, claims nothing
+    with env.factory.begin() as session:
+        assert LibraryRepository(session).due_gpu_job_exists(utc_now()) is True
+    _drain(env)
+    with env.factory.begin() as session:
+        assert LibraryRepository(session).due_gpu_job_exists(utc_now()) is False, "all done"
+
+
+def test_the_attachment_index_revision_changes_every_attachment_digest_once() -> None:
+    """B8 (release 2026-11-08): bumping the revision stages every LMS file again."""
+    from types import SimpleNamespace
+    from scr.stores.library import lms_sync
+
+    listed = SimpleNamespace(digest=None, file="F-1", file_name="a.pdf", content_type="application/pdf",
+                             size=10, modified=datetime(2026, 11, 8, tzinfo=UTC))
+    hashed = SimpleNamespace(**{**listed.__dict__, "digest": "b" * 64})
+    assert lms_sync.LMS_ATTACHMENT_INDEX_REVISION == "attachments-index-v1"
+    for attachment in (listed, hashed):
+        current = lms_sync._attachment_digest(attachment)
+        assert current == lms_sync._attachment_digest(attachment)  # stable
+        original = lms_sync.LMS_ATTACHMENT_INDEX_REVISION
+        try:
+            lms_sync.LMS_ATTACHMENT_INDEX_REVISION = "attachments-index-v2"
+            assert lms_sync._attachment_digest(attachment) != current
+        finally:
+            lms_sync.LMS_ATTACHMENT_INDEX_REVISION = original
+
+
+def test_a_pdf_attachment_is_a_document_component() -> None:
+    """B7: PDF handouts and book chapters are documents, not slides."""
+    from scr.stores.library import lms_sync
+
+    assert lms_sync._COMPONENT_BY_TYPE["application/pdf"] == ("document", ".pdf")
+    assert lms_sync._COMPONENT_BY_TYPE[
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation"][0] == "slides"

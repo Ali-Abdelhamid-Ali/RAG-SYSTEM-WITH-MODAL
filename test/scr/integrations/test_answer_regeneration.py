@@ -114,3 +114,68 @@ def test_the_reason_round_trips_in_the_decision_json_and_is_validated():
     assert "regeneration_reason" not in base.canonical_json
     with pytest.raises(ValueError):
         dataclasses.replace(base, regeneration_reason="other")
+
+
+# --- plan 2026-11-08 A3 (G2): an answer the model stopped too early ----------------
+
+def _answer(text, tokens, finish="stop"):
+    from scr.integrations.raven_chat_service import ModelAnswer
+
+    return ModelAnswer(text=text, finish_reason=finish, output_tokens=tokens)
+
+
+INTRO = "عضلات العين الخارجية هي:"
+FULL = "عضلات العين الخارجية ست: Superior rectus وInferior rectus وMedial rectus وLateral rectus والمائلتان."
+
+
+def test_an_answer_stopped_after_its_opening_line_is_regenerated(monkeypatch):
+    run = _run(monkeypatch, [_answer(INTRO, 8), _answer(FULL, 64)])
+    content, decision = _decision(run)
+    assert len(run.generated) == 2 and content.startswith(FULL)
+    assert decision.regeneration_reason == "incomplete" and decision.answer_incomplete is False
+
+
+def test_both_stopped_early_keeps_the_longer_and_records_it_incomplete(monkeypatch):
+    run = _run(monkeypatch, [_answer(INTRO, 8), _answer(INTRO + " Superior rectus", 14)])
+    content, decision = _decision(run)
+    assert "Superior rectus" in content and decision.answer_incomplete is True
+
+
+def test_a_shorter_second_early_stop_keeps_the_first(monkeypatch):
+    run = _run(monkeypatch, [_answer(INTRO + " Superior rectus", 14), _answer(INTRO, 8)])
+    content, decision = _decision(run)
+    assert "Superior rectus" in content and decision.regeneration_reason == "incomplete"
+
+
+@pytest.mark.parametrize("answer", [_answer(FULL, 21), _answer(INTRO, 8, finish="length"), _answer(INTRO, None)])
+def test_a_long_enough_a_length_cut_or_an_unknown_count_is_not_incomplete(monkeypatch, answer):
+    run = _run(monkeypatch, [answer])
+    _content, decision = _decision(run)
+    assert len(run.generated) == 1 and decision.regeneration_reason is None
+    assert decision.answer_incomplete is (None if answer.output_tokens is None else False)
+
+
+def test_a_social_reply_is_never_checked_for_completeness(monkeypatch):
+    import json
+
+    turn = json.dumps({"turn_type": "social", "refers_to_attachment": False, "refers_to_selected_material": False})
+    run = _run(monkeypatch, [_answer("أهلًا!", 3)], turn=turn)
+    _content, decision = _decision(run)
+    assert len(run.generated) == 1 and decision.answer_incomplete is None
+
+
+def test_the_incomplete_flag_round_trips_and_is_optional():
+    import dataclasses
+
+    base = NativeAnswerDecision(
+        outcome="model", finish_reason="stop", citation_status="not_applicable", valid_citation_count=0,
+        unknown_citation_count=0, source_count=0, threshold_status="not_applicable",
+        post_processing_status="not_applicable", query_status="not_applicable", fallback_status="none",
+        prompt_version="raven-native-answer-v2", cited_sentence_count=0, answer_sentence_count=1,
+        sentence_count_overflow=False,
+    )
+    assert "answer_incomplete" not in base.canonical_json
+    flagged = dataclasses.replace(base, answer_incomplete=True, regeneration_reason="incomplete")
+    assert NativeAnswerDecision.from_canonical_json(flagged.canonical_json).answer_incomplete is True
+    with pytest.raises(ValueError):
+        dataclasses.replace(base, answer_incomplete="yes")

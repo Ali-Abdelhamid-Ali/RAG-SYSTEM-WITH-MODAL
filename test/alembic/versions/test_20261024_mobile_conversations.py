@@ -87,6 +87,6 @@ def test_the_migrated_mariadb_head_has_the_nullable_conversation_column(migrated
     with migrated_native_schema.connect() as connection:
         columns = {column["name"]: column for column in sa.inspect(connection).get_columns("rag_mobile_assistant_turns")}
         version = connection.execute(sa.text("SELECT version_num FROM rag_alembic_version")).scalar_one()
-    assert version == "20261024_mobile_conversations"
+    assert version == "20261109_owner_epoch"
     assert columns["conversation_id"]["nullable"] is True
     assert columns["conversation_id"]["type"].length == 36

@@ -170,6 +170,8 @@ _MAX_PAGES_PER_POLL = 20
 SKIP_NOTICES: dict[str, str] = {
     "too_many_images": "يمكن إرسال 4 صور بحد أقصى مع السؤال. أعد إرسال السؤال بعدد أقل من الصور.",
     "image_unreadable": "تعذّرت قراءة الصورة المرفقة. أرسلها مرة أخرى بصيغة PNG أو JPEG أو DICOM.",
+    # B9: more student files in one question than ``RAVEN_INBOX_MAX_BATCH_FILES``.
+    "too_many_files": "يمكن إرفاق 3 ملفات بحد أقصى مع السؤال. أعد إرسال السؤال بعدد أقل من الملفات.",
     "refused_403": "لا أستطيع الإجابة على هذا الحساب الآن. تأكد أنك مسجَّل في مقرر منشور ثم أعد المحاولة.",
     "refused_422": "لم أتمكن من قراءة هذا السؤال. أعد صياغته وأرسله مرة أخرى.",
     # R5 (2026-11-05): the shared question limit; the acceptor sends the text
@@ -258,6 +260,14 @@ class InboxQuestion:
     image_attachment_ids: tuple[str, ...] = ()
     #: W6: the DM a thread question's thread hangs off; ``None`` in the DM itself.
     parent_channel_id: str | None = None
+    #: B9 (release 2026-11-08): the student files sent in the question's own
+    #: batch, in send order (at most ``max_batch_files``); the answer waits
+    #: for them (``file_idempotency_key`` of each is the library key).
+    file_message_ids: tuple[str, ...] = ()
+
+    @property
+    def pending_file_keys(self) -> tuple[str, ...]:
+        return tuple(file_idempotency_key(message_id) for message_id in self.file_message_ids)
 
 
 @dataclass(frozen=True, slots=True)
@@ -822,8 +832,9 @@ class RavenInboxPoller:
             image = await self._batch_image(row, owner=owner, channel=channel)
         except RavenNativeSourceDenied:
             image = None
-        if image is None or image is False:
-            reason = "image_unreadable" if image is None else "too_many_images"
+        files = await self._batch_files(row, owner=owner, channel=channel) if isinstance(image, tuple) else ()
+        if image is None or image is False or files is False:
+            reason = "image_unreadable" if image is None else "too_many_images" if image is False else "too_many_files"
             report.skip(reason)
             if (name, revision) not in self._seen:
                 self._seen.add((name, revision))
@@ -837,6 +848,7 @@ class RavenInboxPoller:
             question=content,
             image_attachment_ids=image,
             parent_channel_id=parent or None,
+            file_message_ids=files,
         )
 
     async def _proven_parent(self, *, owner: str, channel: str) -> str | None:
@@ -1046,10 +1058,42 @@ class RavenInboxPoller:
     async def _batch_image(self, row: dict[str, Any], *, owner: str, channel: str) -> tuple[str, ...] | Literal[False]:
         """The images sent with the question (its batch), in send order; ``False`` when too many."""
 
+        return await self._batch_members(
+            row, owner=owner, channel=channel, member=is_question_image_message, limit=self._settings.max_images,
+        )
+
+    async def _batch_files(self, row: dict[str, Any], *, owner: str, channel: str) -> tuple[str, ...] | Literal[False]:
+        """B9: the student files sent with the question (its batch), in send order; ``False`` when too many.
+
+        Only with file intake on: each such file is staged by ``_file`` (its
+        row is read before the question's, Raven writes a batch's files
+        first), and the answer waits for it.  A file of an unsupported type is
+        refused on its own reply and never waited for.
+        """
+
+        if self._file_intake is None:
+            return ()
+
+        def waitable(item: dict[str, Any]) -> bool:
+            if not is_student_file_message(item):
+                return False
+            try:
+                return file_message_filename(item["file"]).lower().endswith(STUDENT_FILE_SUFFIXES)
+            except FrappeValueError:
+                return False
+
+        return await self._batch_members(
+            row, owner=owner, channel=channel, member=waitable, limit=self._settings.max_batch_files,
+        )
+
+    async def _batch_members(
+        self, row: dict[str, Any], *, owner: str, channel: str, member: Callable[[dict[str, Any]], bool], limit: int,
+    ) -> tuple[str, ...] | Literal[False]:
+        """The messages of the question's batch that ``member`` takes, in send order; ``False`` over ``limit``."""
+
         batch = row.get("message_batch_id")
         if not isinstance(batch, str) or not batch:
             return ()
-        limit = self._settings.max_images
         # Raven writes a batch's files before its text in one transaction, so
         # the channel window read for this poll holds them; a rescan or a
         # message read outside a poll reads the window around the question.
@@ -1060,18 +1104,17 @@ class RavenInboxPoller:
                     channel, limit=self._settings.page_size, base_message=required_name(row.get("name"))
                 )
             )
-        images = sorted(
+        members = sorted(
             (
                 item for item in channel_rows
-                if item.get("owner") == owner and item.get("message_batch_id") == batch
-                and is_question_image_message(item)
+                if item.get("owner") == owner and item.get("message_batch_id") == batch and member(item)
             ),
             key=lambda item: (str(item.get("creation")), str(item.get("name"))),
         )
-        if len(images) > limit:
+        if len(members) > limit:
             return False
         try:
-            return tuple(required_name(item.get("name")) for item in images)
+            return tuple(required_name(item.get("name")) for item in members)
         except FrappeValueError:
             return False
 

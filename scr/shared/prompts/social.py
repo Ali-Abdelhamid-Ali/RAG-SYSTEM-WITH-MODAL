@@ -9,8 +9,10 @@ from __future__ import annotations
 
 __all__ = ["CLARIFY", "CLARIFY_VERSION", "SOCIAL", "SOCIAL_VERSION"]
 
-SOCIAL_VERSION = "raven-native-social-v1"
-CLARIFY_VERSION = "raven-native-clarify-v1"
+#: v2 (plan 2026-11-08 A5): the user turn closes with the language rule and
+#: carries no earlier answer (A4); the system texts are unchanged.
+SOCIAL_VERSION = "raven-native-social-v2"
+CLARIFY_VERSION = "raven-native-clarify-v2"
 
 SOCIAL = (
     "You are the study assistant of a college of medicine. The student's last message is "

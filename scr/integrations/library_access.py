@@ -113,9 +113,11 @@ from scr.stores.library.contracts import (
     LibraryError,
     canonical_course_ref,
     canonical_lms_course_ref,
+    identity_epoch_digest,
     is_lms_course_ref,
 )
 from scr.stores.library.storage import LibraryOriginalStore
+from scr.shared.course_outline import CourseOutline, CourseOutlineChapter, CourseOutlinePort  # noqa: F401 -- re-exported for callers
 from scr.shared.lms_access import LMS_ACCESS_CONTRACT, LMS_LESSON_AUTHORIZATION_PATH, native_lms_name
 
 # The library API's logger (already a project logger, so the Alembic logging
@@ -211,6 +213,16 @@ class LibraryIdentityEvidence:
     course_source_ids: frozenset[str]
     lms_course_ids: frozenset[str] = frozenset()
     has_student_record: bool | None = None
+    #: B10 (release 2026-11-08): the account's creation time as the source
+    #: states it; ``None`` when the source does not say.
+    account_created: str | None = None
+
+    @property
+    def identity_epoch(self) -> str | None:
+        """The library's account epoch of this evidence (``identity_epoch_digest``)."""
+        if self.account_created is None:
+            return None
+        return identity_epoch_digest(owner_user_id=self.owner_user_id, created=self.account_created)
 
 
 @runtime_checkable
@@ -524,6 +536,7 @@ class RavenLibraryIdentityResolver:
                         owner_user_id=owner,
                         roles=frozenset({"moderator"}),
                         allowed_course_refs=frozenset(self._all_imported_course_refs(session)),
+                        identity_epoch=evidence.identity_epoch,
                     )
                 if not _STUDENT_ROLES & evidence.roles:
                     raise LibraryIdentityDenied("library student role is unavailable")
@@ -554,6 +567,7 @@ class RavenLibraryIdentityResolver:
                     owner_user_id=owner,
                     roles=frozenset(),
                     allowed_course_refs=frozenset(refs),
+                    identity_epoch=evidence.identity_epoch,
                 )
         except (LibraryIdentityDenied, LibraryIdentityUnavailable):
             raise

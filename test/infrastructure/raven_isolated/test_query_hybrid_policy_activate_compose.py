@@ -30,7 +30,8 @@ def test_hybrid_policy_requires_a_fresh_read_only_parity_receipt() -> None:
 def test_hybrid_policy_does_not_apply_dense_calibration_or_change_indexing() -> None:
     assert 'RAVEN_LIBRARY_RERANK_ENABLED: "true"' in OVERLAY
     assert 'RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS: "20"' in OVERLAY
-    assert 'RAVEN_LIBRARY_DENSE_CALIBRATION_ENABLED: "false"' in OVERLAY
+    # The dense calibration went with the dense-v1 profile (release track D1).
+    assert "RAVEN_LIBRARY_DENSE_CALIBRATION" not in OVERLAY
     # M13 T18: the retrieval cycle replaces the retired neighbour gate, which
     # refuses when true and is therefore not set.
     assert 'RAVEN_LIBRARY_RERANK_CANDIDATES: "20"' in OVERLAY

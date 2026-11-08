@@ -126,8 +126,8 @@ def test_library_and_bge_metric_values_are_allowlisted_without_document_content(
         "ingestion_stage",
         stage="extraction",
         model="bge-m3",
-        source_collection="student_materials",
-        source_group="student_materials",
+        source_collection="private_uploads",
+        source_group="academic_resources",
         document_text="private source",
         source_url="https://private.invalid/notes",
     )
@@ -135,8 +135,8 @@ def test_library_and_bge_metric_values_are_allowlisted_without_document_content(
     assert emitted == [{
         "event": "ingestion_stage",
         "model": "bge-m3",
-        "source_collection": "student_materials",
-        "source_group": "student_materials",
+        "source_collection": "private_uploads",
+        "source_group": "academic_resources",
         "stage": "extraction",
     }]
 
@@ -491,3 +491,23 @@ def test_unattributed_sql_polling_is_debug_but_active_or_failed_sql_remains_visi
     assert observability.log_metric("stage_failure", stage="sql_query", error_class="RuntimeError")
 
     assert [level for level, _payload in calls] == ["debug", "debug", "info", "error"]
+
+
+def test_track_a_turn_and_citation_support_fields_are_closed_values() -> None:
+    """Plan 2026-11-08 A2/A6/A7: flags, counts and enum values only."""
+
+    payload = observability._safe_payload("stage_end", {
+        "refers_to_attachment": True, "refers_to_selected_material": False,
+        "question_scope": "whole_course", "sub_question_count": 2,
+        "citation_support_status": "scored", "citation_supported_count": 3, "citation_low_support_count": 1,
+    })
+    assert payload["refers_to_attachment"] is True and payload["refers_to_selected_material"] is False
+    assert payload["question_scope"] == "whole_course" and payload["sub_question_count"] == 2
+    assert payload["citation_support_status"] == "scored"
+    assert payload["citation_supported_count"] == 3 and payload["citation_low_support_count"] == 1
+    leaked = observability._safe_payload("stage_end", {
+        "refers_to_attachment": "the X-ray I sent", "question_scope": "student text", "sub_question_count": -1,
+    })
+    assert "refers_to_attachment" not in leaked or leaked["refers_to_attachment"] is None
+    assert leaked.get("question_scope") == "[redacted]"
+    assert leaked.get("sub_question_count") is None

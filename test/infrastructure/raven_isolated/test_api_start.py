@@ -17,13 +17,16 @@ def test_auth_runtime_file_selects_signed_activation_overlay() -> None:
 def test_library_runtime_requires_signed_overlay_and_uses_explicit_profile() -> None:
     assert 'library activation requires signed auth' in API_START
     assert '-f "$here/library.activate.compose.yml"' in API_START
-    assert API_START.count('--profile library "$@"') == 2
+    assert API_START.count('--profile library "$@"') == 1
 
 
-def test_optional_library_policy_overlay_is_loaded_only_from_its_private_runtime_file() -> None:
-    assert '.library.policy.runtime.env' in API_START
-    assert '-f "$here/library.policy.activate.compose.yml"' in API_START
+def test_the_hybrid_policy_is_the_only_library_policy_overlay() -> None:
+    """The dense opt-in overlay went with the dense-v1 profile (release track D1)."""
+
+    assert '.library.policy.runtime.env' not in API_START
+    assert 'library.policy.activate.compose.yml' not in API_START.replace('library.hybrid.policy.activate.compose.yml', '')
     assert '-f "$here/library.hybrid.policy.activate.compose.yml"' in API_START
+    assert not (ROOT / "infrastructure/raven_isolated/library.policy.activate.compose.yml").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -84,27 +87,14 @@ def test_the_dense_policy_file_alone_no_longer_selects_the_dense_policy(tmp_path
     assert overlays[-1] == "library.hybrid.policy.activate.compose.yml"
 
 
-def test_the_dense_policy_is_an_explicit_opt_in_that_replaces_hybrid(tmp_path) -> None:
-    completed, overlays = _run_launcher(
-        tmp_path, files=(*_LIBRARY_RUNTIME, ".library.policy.runtime.env"),
-        env={"RAVEN_ISOLATED_QUERY_POLICY": "dense"},
-    )
-    assert completed.returncode == 0, completed.stderr
-    assert overlays[-1] == "library.policy.activate.compose.yml"
-    assert "library.hybrid.policy.activate.compose.yml" not in overlays
-
-
-def test_the_dense_opt_in_without_its_private_file_and_an_unknown_policy_refuse(tmp_path) -> None:
-    completed, overlays = _run_launcher(
-        tmp_path, files=_LIBRARY_RUNTIME, env={"RAVEN_ISOLATED_QUERY_POLICY": "dense"},
-    )
-    assert completed.returncode == 64 and overlays == []
-    assert "requires .library.policy.runtime.env" in completed.stderr
-    completed, overlays = _run_launcher(
-        tmp_path, files=_LIBRARY_RUNTIME, env={"RAVEN_ISOLATED_QUERY_POLICY": "Dense"},
-    )
-    assert completed.returncode == 64 and overlays == []
-    assert "must be hybrid or dense" in completed.stderr
+def test_a_dense_or_unknown_query_policy_is_refused_before_compose(tmp_path) -> None:
+    for policy in ("dense", "Dense", "rrf"):
+        completed, overlays = _run_launcher(
+            tmp_path, files=(*_LIBRARY_RUNTIME, ".library.policy.runtime.env"),
+            env={"RAVEN_ISOLATED_QUERY_POLICY": policy},
+        )
+        assert completed.returncode == 64 and overlays == []
+        assert "must be hybrid" in completed.stderr
 
 
 def test_api_container_healthcheck_is_chat_liveness_not_dependency_readiness() -> None:

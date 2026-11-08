@@ -7,21 +7,26 @@ concerns: source staging/indexing belongs to the API adapter and worker.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+import os
 from uuid import UUID, uuid4
 
 from scr.shared.lms_access import native_lms_name
+from scr.shared.student_file import StudentFileStatus
 
-from sqlalchemy import and_, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, false, or_, select
+from sqlalchemy.orm import Session, aliased
 
-from scr.DB.models.rag_library import RagLibraryNode, RagLibraryResource, RagLibraryVersion
+from scr.DB.models.rag_library import (
+    RagLibraryJob, RagLibraryNode, RagLibraryResource, RagLibraryResourceKeyAlias, RagLibraryVersion,
+)
 from scr.DB.schemas.native_library import NativeLibraryCourseSelection, NativeLibrarySelection
 
 from .audit_log import queue_library_audit
 from .contracts import (
-    IndexProfile,
+    INDEX_PROFILE,
+    StoredIndexProfile,
     LibraryAccessDenied,
     LibraryActor,
     LibraryConflict,
@@ -33,7 +38,28 @@ from .contracts import (
     canonical_lms_course_ref,
     is_lms_course_ref,
 )
-from .core import LibraryRepository, SearchCaptureChunkProvenance
+from .core import LibraryRepository, SearchCaptureChunkProvenance, private_epoch_filter
+
+
+@dataclass(frozen=True, slots=True)
+class StudentFileState:
+    """Where one staged private file stands (W6): its status and, when failed, the job's code."""
+
+    status: StudentFileStatus
+    failure_code: str | None = None
+    #: The private resource the key staged (B9: a question waiting for its
+    #: file adds this id to its selection once the file is ready).
+    resource_id: UUID | None = None
+
+
+#: Library job states as the student's file status (``rag_library_jobs.state``).
+_STUDENT_FILE_STATUS_BY_JOB_STATE: dict[str, StudentFileStatus] = {
+    "pending": "processing",
+    "processing": "processing",
+    "completed": "ready",
+    "failed": "failed",
+    "cancelled": "failed",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,7 +75,7 @@ class LibrarySearchCandidate:
     # The active version, rather than the client, selects the physical index
     # policy.  Search backends must reject an unknown value instead of mapping
     # a route parameter to a collection.
-    index_profile: IndexProfile = "dense-v1"
+    index_profile: StoredIndexProfile = INDEX_PROFILE
     chapter_title: str | None = None
     native_lms_course_id: str | None = None
     native_lms_lesson_id: str | None = None
@@ -161,11 +187,60 @@ class LibraryReindexAcceptance:
     status: str
 
 
+SEARCH_MAX_RESOURCES_ENV = "RAVEN_LIBRARY_SEARCH_MAX_RESOURCES"
+CATALOG_MAX_COURSES_ENV = "RAVEN_LIBRARY_CATALOG_MAX_COURSES"
+SEARCH_MAX_RESOURCES_RANGE = (1, 5_000)
+CATALOG_MAX_COURSES_RANGE = (1, 500)
+
+
+@dataclass(frozen=True, slots=True)
+class LibraryManagementSettings:
+    """Bounds of the library's read paths (B1, release 2026-11-08).
+
+    ``search_max_resources`` -- how many resources one search selection may
+    lease (was a fixed 100; a 1,200-file LMS course refused every question).
+    ``catalog_max_courses`` -- how many courses one catalogue listing reads.
+    """
+
+    search_max_resources: int = 1_000
+    catalog_max_courses: int = 100
+
+    def __post_init__(self) -> None:
+        for name, value, (low, high) in (
+            (SEARCH_MAX_RESOURCES_ENV, self.search_max_resources, SEARCH_MAX_RESOURCES_RANGE),
+            (CATALOG_MAX_COURSES_ENV, self.catalog_max_courses, CATALOG_MAX_COURSES_RANGE),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+                raise ValueError(f"{name} must be an integer {low}..{high}")
+
+    @classmethod
+    def from_environment(cls, environ: Mapping[str, str] | None = None) -> "LibraryManagementSettings":
+        env = os.environ if environ is None else environ
+        defaults = cls()
+
+        def integer(name: str, default: int) -> int:
+            raw = (env.get(name) or "").strip()
+            try:
+                return int(raw) if raw else default
+            except ValueError:
+                raise ValueError(f"{name} must be an integer") from None
+
+        return cls(
+            search_max_resources=integer(SEARCH_MAX_RESOURCES_ENV, defaults.search_max_resources),
+            catalog_max_courses=integer(CATALOG_MAX_COURSES_ENV, defaults.catalog_max_courses),
+        )
+
+
 class LibraryManagementService:
     """Compose guarded repository operations in short read/write transactions."""
 
-    def __init__(self, session_factory: Callable[[], Session]) -> None:
+    def __init__(
+        self, session_factory: Callable[[], Session], settings: LibraryManagementSettings | None = None,
+    ) -> None:
         self._session_factory = session_factory
+        # A composition root passes the settings it read once; a caller that
+        # does not reads the same environment variables here.
+        self._settings = settings if settings is not None else LibraryManagementSettings.from_environment()
 
     def list_tree(
         self, *, actor: LibraryActor, course_ref: str, parent_alias: str | None = None
@@ -191,12 +266,16 @@ class LibraryManagementService:
 
         return self._read(read)
 
-    def list_tree_for_actor(self, *, actor: LibraryActor, max_courses: int = 100) -> list[RagLibraryNode]:
-        """List only the actor's known course trees without guessing opaque refs."""
+    def list_tree_for_actor(self, *, actor: LibraryActor, max_courses: int | None = None) -> list[RagLibraryNode]:
+        """List only the actor's known course trees without guessing opaque refs.
 
+        ``max_courses`` defaults to ``RAVEN_LIBRARY_CATALOG_MAX_COURSES``.
+        """
+
+        limit = self._settings.catalog_max_courses if max_courses is None else max_courses
         refs = tuple(sorted(actor.allowed_course_refs))
-        if len(refs) > max_courses:
-            raise LibraryConflict("library catalog selection is too large")
+        if len(refs) > limit:
+            raise LibraryConflict("library catalog selection is too large", code="catalog_too_large")
         nodes: dict[UUID, RagLibraryNode] = {}
         for course_ref in refs:
             for node in self.list_tree(actor=actor, course_ref=course_ref):
@@ -369,7 +448,9 @@ class LibraryManagementService:
                 actor=actor,
                 resource_id=resource_id,
                 source_version_id=version_id,
-                index_profile=_reindex_profile(session, resource_id=resource_id, source_version_id=version_id),
+                # One profile (D1): a reindex, even of a historical dense-v1
+                # version, is staged as hybrid-v1 from the retained text.
+                index_profile=INDEX_PROFILE,
             )
             job = repository.accept_index_job(
                 actor=actor,
@@ -744,7 +825,7 @@ class LibraryManagementService:
             lesson_filter = and_(
                 RagLibraryResource.scope == "public",
                 RagLibraryResource.publication_state == "published",
-                or_(*(and_(RagLibraryResource.lesson_ref == alias,
+                or_(false(), *(and_(RagLibraryResource.lesson_ref == alias,
                     RagLibraryResource.chapter_ref == parent)
                     for alias, parent in lesson_parents.items())),
             )
@@ -753,18 +834,37 @@ class LibraryManagementService:
                 (lesson_filter, lesson_refs),
                 (book_filter, public_resource_ids),
             ) if selected]
+            max_resources = self._settings.search_max_resources
+            # B1: one statement reads each resource with its active version's
+            # state/profile, its chapter title and its LMS lesson id, instead
+            # of several queries per resource.  SQL stays the authority over
+            # which versions a search may read.
+            chapter_node = aliased(RagLibraryNode)
+            lesson_node = aliased(RagLibraryNode)
             statement = (
-                select(RagLibraryResource)
-                .where(RagLibraryResource.course_ref == course_ref, or_(*selected_filters))
+                select(RagLibraryResource, RagLibraryVersion.state, RagLibraryVersion.index_profile,
+                       chapter_node.title, lesson_node.source_id)
+                .outerjoin(RagLibraryVersion, and_(
+                    RagLibraryVersion.id == RagLibraryResource.active_version_id,
+                    RagLibraryVersion.resource_id == RagLibraryResource.id))
+                .outerjoin(chapter_node, and_(
+                    chapter_node.local_alias == RagLibraryResource.chapter_ref,
+                    chapter_node.course_ref == course_ref, chapter_node.kind == "chapter"))
+                .outerjoin(lesson_node, and_(
+                    lesson_node.source_system == LMS_SOURCE_SYSTEM, lesson_node.kind == "lesson",
+                    lesson_node.source_context == "Course Lesson",
+                    lesson_node.local_alias == RagLibraryResource.lesson_ref,
+                    lesson_node.course_ref == RagLibraryResource.course_ref))
+                .where(RagLibraryResource.course_ref == course_ref, or_(false(), *selected_filters))
                 .order_by(RagLibraryResource.created_at.desc(), RagLibraryResource.id.desc())
-                .limit(101)
+                .limit(max_resources + 1)
             )
-            resources = list(session.scalars(statement))
-            if len(resources) > 100:
-                raise LibraryConflict("library search selection is too large")
-            candidates: list[LibrarySearchCandidate] = []
-            available = False
-            for resource in resources:
+            rows = list(session.execute(statement))
+            if len(rows) > max_resources:
+                raise LibraryConflict("library search selection is too large", code="search_selection_too_large")
+            native_courses: dict[str, str | None] = {}
+            selected: list[tuple[RagLibraryResource, str, str | None, str | None]] = []
+            for resource, version_state, index_profile, chapter_title, lesson_source_id in rows:
                 if resource.active_version_id is None:
                     # Explicit selection of an inactive private source cannot
                     # be silently replaced with other material.
@@ -773,42 +873,46 @@ class LibraryManagementService:
                     if resource.id in public_resource_ids:
                         raise LibraryConflict("selected library book has no active version")
                     continue
+                if resource.publication_state == "deleted":
+                    raise LibraryNotFound("library resource is deleted")
+                repository.require_resource_reader(actor, resource)
+                if version_state is None:
+                    raise LibraryNotFound("library version is not part of this resource")
                 if inspect_only:
-                    repository.get_resource_metadata(actor=actor, resource_id=resource.id)
-                    version_state = session.scalar(select(RagLibraryVersion.state).where(
-                        RagLibraryVersion.id == resource.active_version_id,
-                        RagLibraryVersion.resource_id == resource.id))
                     if version_state != "active":
-                        raise LibraryConflict("search requires the active version")
-                    available = True
-                    continue
-                version = repository.get_active_version(actor=actor, resource_id=resource.id)
-                available = True
-                native_course, native_lesson = _native_lms_resource_ids(session, resource)
-                lease = repository.acquire_search_lease(
-                    actor=actor,
+                        raise LibraryConflict("search requires the active version", code="search_inactive_version")
+                    # Metadata preflight: the first available resource answers.
+                    return True
+                if resource.scope == "public" and (
+                        resource.lms_source_key is not None or is_lms_course_ref(resource.course_ref)):
+                    if course_ref not in native_courses:
+                        native_courses[course_ref] = _native_lms_course_id(session, course_ref)
+                    native_ids = _validated_native_lms_ids(resource, native_courses[course_ref], lesson_source_id)
+                else:
+                    native_ids = (None, None)
+                selected.append((resource, index_profile, chapter_title, native_ids))
+            if inspect_only:
+                return False
+            if not selected:
+                return []
+            leases = repository.acquire_search_leases(
+                actor=actor, pairs=[(resource.id, resource.active_version_id) for resource, *_ in selected],
+                holder=holder, seconds=lease_seconds,
+            )
+            return [
+                LibrarySearchCandidate(
                     resource_id=resource.id,
-                    version_id=version.id,
-                    holder=holder,
-                    seconds=lease_seconds,
+                    version_id=resource.active_version_id,
+                    native_lms_course_id=native_ids[0], native_lms_lesson_id=native_ids[1],
+                    course_ref=resource.course_ref,
+                    chapter_ref=resource.chapter_ref,
+                    scope=resource.scope,
+                    chapter_title=chapter_title,
+                    index_profile=index_profile,
+                    lease=leases[resource.id],
                 )
-                candidates.append(
-                    LibrarySearchCandidate(
-                        resource_id=resource.id,
-                        version_id=version.id,
-                        native_lms_course_id=native_course, native_lms_lesson_id=native_lesson,
-                        course_ref=resource.course_ref,
-                        chapter_ref=resource.chapter_ref,
-                        scope=resource.scope,
-                        chapter_title=session.scalar(select(RagLibraryNode.title).where(
-                            RagLibraryNode.local_alias == resource.chapter_ref,
-                            RagLibraryNode.course_ref == course_ref, RagLibraryNode.kind == "chapter",
-                        )),
-                        index_profile=version.index_profile,
-                        lease=lease,
-                    )
-                )
-            return available if inspect_only else candidates
+                for resource, index_profile, chapter_title, native_ids in selected
+            ]
 
         return self._read(write) if inspect_only else self._write(write)
 
@@ -816,6 +920,10 @@ class LibraryManagementService:
         self._write(lambda repository, _session: repository.release_search_lease(
             lease_id=lease_id, holder=holder
         ))
+
+    def release_search_candidates(self, *, holder: str) -> int:
+        """Release every lease of one search request in one statement (B1)."""
+        return self._write(lambda repository, _session: repository.release_search_leases(holder=holder))
 
     def get_search_capture_chunk_provenance(
         self,
@@ -834,6 +942,52 @@ class LibraryManagementService:
             version_id=candidate.version_id,
             chunk_indices=chunk_indices,
         ))
+
+    def student_file_state_by_key(self, *, actor: LibraryActor, idempotency_key: str) -> StudentFileState | None:
+        """The state of the private file ``actor`` staged under ``idempotency_key``; ``None`` when none.
+
+        W6 (2026-11-05): a channel that staged a file under a deterministic
+        key (Raven: ``raven-<message id>``) learns from it whether the file is
+        already in the library, and whether its newest index job finished.
+        B9: the answer waiting for that file reads it the same way.  Only the
+        actor's own private resource is read (owner and creator are the actor,
+        of this account's identity epoch), so no one learns of another
+        student's file.  The key's shape is the caller's to validate.
+        """
+
+        def read(repository: LibraryRepository, session: Session) -> StudentFileState | None:
+            del repository
+            owned = (
+                RagLibraryResource.scope == "private",
+                RagLibraryResource.owner_user_id == actor.owner_user_id,
+                RagLibraryResource.created_by_user_id == actor.owner_user_id,
+                private_epoch_filter(actor),  # B10: this account, not an older one of the same name
+            )
+            resource_id = session.scalar(
+                select(RagLibraryResource.id).where(*owned, RagLibraryResource.idempotency_key == idempotency_key)
+            )
+            if resource_id is None:
+                # B3: the key staged the same content as an earlier file.
+                resource_id = session.scalar(
+                    select(RagLibraryResource.id)
+                    .join(RagLibraryResourceKeyAlias, RagLibraryResourceKeyAlias.resource_id == RagLibraryResource.id)
+                    .where(*owned, RagLibraryResourceKeyAlias.idempotency_key == idempotency_key)
+                    .order_by(RagLibraryResourceKeyAlias.created_at.desc()).limit(1)
+                )
+            if resource_id is None:
+                return None
+            job = session.execute(
+                select(RagLibraryJob.state, RagLibraryJob.failure_code)
+                .where(RagLibraryJob.resource_id == resource_id, RagLibraryJob.kind.in_(("index", "reindex")))
+                .order_by(RagLibraryJob.created_at.desc(), RagLibraryJob.id.desc())
+                .limit(1)
+            ).first()
+            if job is None:
+                return StudentFileState("processing", resource_id=resource_id)
+            status = _STUDENT_FILE_STATUS_BY_JOB_STATE.get(job.state, "processing")
+            return StudentFileState(status, job.failure_code if status == "failed" else None, resource_id)
+
+        return self._read(read)
 
     def _read(self, operation):
         with self._session_factory() as session:
@@ -873,6 +1027,7 @@ def _owned_ready_private_resource_filters(actor: LibraryActor) -> tuple:
     return (
         RagLibraryResource.scope == "private",
         RagLibraryResource.owner_user_id == actor.owner_user_id,
+        private_epoch_filter(actor),
         RagLibraryResource.publication_state == "private",
         RagLibraryVersion.resource_id == RagLibraryResource.id,
         RagLibraryVersion.state == "active",
@@ -1123,28 +1278,6 @@ def _text(value: str, name: str, limit: int) -> None:
         raise LibraryConflict(f"{name} is invalid")
 
 
-def _reindex_profile(session: Session, *, resource_id: UUID, source_version_id: UUID) -> str:
-    """The index profile a reindex keeps: the active version's, else the source's.
-
-    A reindex re-embeds the same retained text.  It must never fall back to
-    ``dense-v1`` and silently move a ``hybrid-v1`` resource onto the dense
-    collections (M13 T10).  The repository still authorizes the write and
-    validates the profile; this read only chooses it.
-    """
-
-    active = session.scalar(
-        select(RagLibraryVersion.index_profile)
-        .join(RagLibraryResource, RagLibraryResource.active_version_id == RagLibraryVersion.id)
-        .where(RagLibraryResource.id == resource_id)
-    )
-    if active is not None:
-        return active
-    source = session.scalar(select(RagLibraryVersion.index_profile).where(
-        RagLibraryVersion.id == source_version_id, RagLibraryVersion.resource_id == resource_id,
-    ))
-    return source if source is not None else "dense-v1"
-
-
 def _audit(session: Session, *, actor: LibraryActor, node_id: UUID, action: str) -> None:
     # A structured log line after commit since M8.2 (``rag_library_audit`` dropped).
     queue_library_audit(session, actor_user_id=actor.owner_user_id, action=action, node_id=node_id)
@@ -1200,21 +1333,22 @@ def _authorized_lesson_aliases(session, *, actor, course_ref, lesson_refs, chapt
     return {node.local_alias: parents[node.parent_id].local_alias for node in lessons}
 
 
-def _native_lms_resource_ids(session: Session, resource: RagLibraryResource) -> tuple[str | None, str | None]:
-    """Resolve original native IDs from trusted mirrored SQL nodes, never titles or vector payloads."""
+def _native_lms_course_id(session: Session, course_ref: str) -> str | None:
+    """The LMS Course name a course reference mirrors, from trusted SQL nodes."""
+    return session.execute(select(RagLibraryNode.source_id).where(
+        RagLibraryNode.source_system == LMS_SOURCE_SYSTEM, RagLibraryNode.kind == "course",
+        RagLibraryNode.source_context == "LMS Course", RagLibraryNode.course_ref == course_ref,
+    )).scalar_one_or_none()
+
+
+def _validated_native_lms_ids(
+    resource: RagLibraryResource, course: str | None, lesson: str | None,
+) -> tuple[str | None, str | None]:
+    """Check the mirrored native ids of one resource; never titles or vector payloads."""
     if resource.scope == "private":
         return None, None
     if resource.lms_source_key is None and not is_lms_course_ref(resource.course_ref):
         return None, None
-    course = session.execute(select(RagLibraryNode.source_id).where(
-        RagLibraryNode.source_system == LMS_SOURCE_SYSTEM, RagLibraryNode.kind == "course",
-        RagLibraryNode.source_context == "LMS Course", RagLibraryNode.course_ref == resource.course_ref,
-    )).scalar_one_or_none()
-    lesson = session.execute(select(RagLibraryNode.source_id).where(
-        RagLibraryNode.source_system == LMS_SOURCE_SYSTEM, RagLibraryNode.kind == "lesson",
-        RagLibraryNode.source_context == "Course Lesson", RagLibraryNode.local_alias == resource.lesson_ref,
-        RagLibraryNode.course_ref == resource.course_ref,
-    )).scalar_one_or_none()
     try:
         native_lms_name(course)
         native_lms_name(lesson)
@@ -1223,3 +1357,18 @@ def _native_lms_resource_ids(session: Session, resource: RagLibraryResource) -> 
     except ValueError:
         raise LibraryAccessDenied("native LMS resource provenance is unavailable") from None
     return course, lesson
+
+
+def _native_lms_resource_ids(session: Session, resource: RagLibraryResource) -> tuple[str | None, str | None]:
+    """Resolve original native IDs from trusted mirrored SQL nodes, never titles or vector payloads."""
+    if resource.scope == "private":
+        return None, None
+    if resource.lms_source_key is None and not is_lms_course_ref(resource.course_ref):
+        return None, None
+    course = _native_lms_course_id(session, resource.course_ref)
+    lesson = session.execute(select(RagLibraryNode.source_id).where(
+        RagLibraryNode.source_system == LMS_SOURCE_SYSTEM, RagLibraryNode.kind == "lesson",
+        RagLibraryNode.source_context == "Course Lesson", RagLibraryNode.local_alias == resource.lesson_ref,
+        RagLibraryNode.course_ref == resource.course_ref,
+    )).scalar_one_or_none()
+    return _validated_native_lms_ids(resource, course, lesson)

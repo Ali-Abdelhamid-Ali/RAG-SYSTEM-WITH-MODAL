@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 import time
@@ -56,6 +57,14 @@ ECHO_RATIO = 0.8
 #: A 429 (the per-student question limit) is waited out, then the same
 #: request is sent again (same ``request_id``: idempotent), at most this long.
 RATE_LIMIT_MAX_WAIT_SECONDS = 900
+#: Release 2026-11-08 (C4): the student's question limit is 10 per 300 s
+#: (``ASSISTANT_MOBILE_RATE_*``); the eval paces itself under it instead of
+#: being refused and sleeping.  ``--pace-margin`` seconds are added to each wait.
+DEFAULT_RATE_LIMIT = 10
+DEFAULT_RATE_WINDOW_SECONDS = 300.0
+DEFAULT_PACE_MARGIN_SECONDS = 2.0
+#: A turn whose server time is at least this long waited for a cold GPU.
+COLD_WAIT_SECONDS = 120.0
 _DETAIL_KINDS = frozenset({"detail", "multipart"})
 _SOURCES_LINE = re.compile(r"(المصادر\s*:|Sources\s*:)")
 _ARABIC = re.compile(r"[؀-ۿ]")
@@ -159,6 +168,50 @@ class Row:
     answer: str
     citations: int
     flags: list[str] = field(default_factory=list)
+    #: C4: seconds spent waiting for the rate window, kept out of ``server_seconds``.
+    rate_wait_seconds: float = 0.0
+    #: Ask to final answer, without the pacer's wait.
+    server_seconds: float = 0.0
+    #: ``server_seconds`` reached ``COLD_WAIT_SECONDS``: a cold-start turn.
+    cold_wait: bool = False
+
+
+class _Pacer:
+    """Keep the asks under the student limit: at most ``limit`` per ``window`` seconds.
+
+    ``wait()`` blocks (through the injected ``sleep``) until a new ask fits,
+    plus ``margin`` seconds, records the ask, and returns the seconds waited.
+    """
+
+    def __init__(self, *, limit: int, window_seconds: float, margin_seconds: float,
+                 clock=time.monotonic, sleep=time.sleep) -> None:
+        if limit < 1 or window_seconds <= 0 or margin_seconds < 0:
+            raise ValueError("pacer limit, window and margin are invalid")
+        self._limit, self._window, self._margin = limit, window_seconds, margin_seconds
+        self._clock, self._sleep = clock, sleep
+        self._sent: list[float] = []
+
+    def wait(self) -> float:
+        started = self._clock()
+        now = started
+        self._sent = [moment for moment in self._sent if now - moment < self._window]
+        if len(self._sent) >= self._limit:
+            until = self._sent[len(self._sent) - self._limit] + self._window + self._margin
+            if until > now:
+                self._sleep(until - now)
+                now = self._clock()
+            self._sent = [moment for moment in self._sent if now - moment < self._window]
+        self._sent.append(now)
+        return round(max(now - started, 0.0), 3)
+
+
+def percentile(values: list[float], fraction: float) -> float:
+    """Nearest-rank percentile; 0.0 for no values."""
+
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    return ordered[min(len(ordered), max(1, math.ceil(fraction * len(ordered)))) - 1]
 
 
 def _ask_waiting_out_the_limit(mobile: Mobile, body: dict[str, Any]) -> tuple[Any, str]:
@@ -174,7 +227,8 @@ def _ask_waiting_out_the_limit(mobile: Mobile, body: dict[str, Any]) -> tuple[An
 
 
 def run(mobile: Mobile, conversations: list[dict[str, Any]], *, course: str, isolate: bool,
-        only: set[str] | None = None, done: dict[tuple[str, int], "Row"] | None = None) -> list[Row]:
+        only: set[str] | None = None, done: dict[tuple[str, int], "Row"] | None = None,
+        pacer: "_Pacer | None" = None) -> list[Row]:
     rows: list[Row] = []
     for conversation in conversations:
         if only and conversation["split"] not in only:
@@ -191,18 +245,23 @@ def run(mobile: Mobile, conversations: list[dict[str, Any]], *, course: str, iso
                 body["material"] = "none"
             if conversation_id:
                 body["conversation_id"] = conversation_id
+            rate_wait = pacer.wait() if pacer is not None else 0.0
             started = time.monotonic()
             first, request_id = _ask_waiting_out_the_limit(mobile, body)
             data = mobile.final(request_id, first) if first.status_code == 200 else {"status": f"http_{first.status_code}"}
             answer = str(data.get("answer") or "")
             flags = check_answer(question=turn["q"], answer=answer, kind=turn["kind"],
                                  expect_contains=turn.get("expect_contains"))
+            server_seconds = round(time.monotonic() - started, 1)
             row = Row(conversation["id"], conversation["split"], index, turn["kind"], turn["q"], request_id,
-                      str(data.get("status")), round(time.monotonic() - started, 1), answer,
-                      len(data.get("citations") or []), flags.names())
+                      str(data.get("status")), round(server_seconds + rate_wait, 1), answer,
+                      len(data.get("citations") or []), flags.names(),
+                      rate_wait_seconds=rate_wait, server_seconds=server_seconds,
+                      cold_wait=server_seconds >= COLD_WAIT_SECONDS)
             rows.append(row)
             print(f"{row.split:7} {row.conversation:22} #{index} {row.kind:18} {row.status:20} "
-                  f"{','.join(row.flags) or 'ok'}", flush=True)
+                  f"{','.join(row.flags) or 'ok'} server={row.server_seconds}s wait={row.rate_wait_seconds}s"
+                  f"{' COLD' if row.cold_wait else ''}", flush=True)
     return rows
 
 
@@ -217,6 +276,15 @@ def summary(rows: list[Row]) -> str:
         clean = sum(not row.flags and row.status == "answered" for row in part)
         lines.append(f"| {split} | {len(part)} | " + " | ".join(str(counts.get(name, 0)) for name in Flags.__dataclass_fields__)
                      + f" | {clean} |")
+    server = [row.server_seconds for row in rows if row.server_seconds]
+    warm = [row.server_seconds for row in rows if row.server_seconds and not row.cold_wait]
+    lines.append("")
+    lines.append(
+        f"server_seconds p50={percentile(server, 0.5):.1f} p95={percentile(server, 0.95):.1f} "
+        f"(warm only: p50={percentile(warm, 0.5):.1f} p95={percentile(warm, 0.95):.1f}); "
+        f"cold_wait={sum(row.cold_wait for row in rows)}; "
+        f"rate_wait_total={sum(row.rate_wait_seconds for row in rows):.0f}s"
+    )
     return "\n".join(lines)
 
 
@@ -231,7 +299,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--split", choices=("real", "heldout"), action="append", help="only these splits")
     parser.add_argument("--isolate", action="store_true", help="one conversation_id per conversation (needs plan W6)")
     parser.add_argument("--resume", type=Path, help="an earlier --out file: its answered turns are kept, not asked again")
+    parser.add_argument("--rate-limit", type=int, default=DEFAULT_RATE_LIMIT, help="questions allowed per window")
+    parser.add_argument("--rate-window", type=float, default=DEFAULT_RATE_WINDOW_SECONDS, help="window seconds")
+    parser.add_argument("--pace-margin", type=float, default=DEFAULT_PACE_MARGIN_SECONDS, help="extra seconds per wait")
     args = parser.parse_args(argv)
+    pacer = _Pacer(limit=args.rate_limit, window_seconds=args.rate_window, margin_seconds=args.pace_margin)
     conversations = load_conversations(args.questions)
     user, password = _credentials(args.credentials)
     session = student_session(_origin(args.site, "--site"), user, password)
@@ -246,7 +318,7 @@ def main(argv: list[str] | None = None) -> int:
             if not row.status.startswith("http_"):
                 done[(row.conversation, row.turn)] = row
     rows = run(mobile, conversations, course=args.course, isolate=args.isolate,
-               only=set(args.split) if args.split else None, done=done)
+               only=set(args.split) if args.split else None, done=done, pacer=pacer)
     args.out.write_text("".join(json.dumps(asdict(row), ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
     print(summary(rows))
     return 0

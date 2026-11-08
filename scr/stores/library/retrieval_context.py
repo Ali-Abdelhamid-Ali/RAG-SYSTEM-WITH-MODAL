@@ -57,6 +57,8 @@ from scr.DB.schemas.native_library import (
 )
 from .management import LibrarySearchCandidate
 from scr.shared.answer_quality import remove_presentation_marks
+from scr.shared.citation_support import CitationSupportRecord, citation_pairs, score_citation_pairs
+from scr.shared.language import language_rule as render_language_rule, latin_search_text, question_language
 from .hybrid_qdrant import (
     HYBRID_INDEX_PROFILE,
     HYBRID_SCORE_BASES,
@@ -64,16 +66,14 @@ from .hybrid_qdrant import (
     HYBRID_UNIVERSITY_COLLECTION,
     HybridFusedSearchHit,
 )
-from .qdrant import LibraryAdjacentChunk, LibrarySearchHit, SEARCH_PROFILE_LIVE, SEARCH_PROFILE_RECALL
+from .qdrant import LibraryAdjacentChunk, SEARCH_PROFILE_LIVE, SEARCH_PROFILE_RECALL
 from .source_spans import ChunkPageMetadata, SourceSpan, normalize_chunk_page_metadata, read_chunk_page_metadata
 
 
-# ``LibrarySearchHit.score`` is a physical dense cosine score.  Hybrid RRF
-# returns a different, derived ordering signal, so it must enter prompt
-# assembly as a distinct type rather than being coerced into ``score``.
-LibraryRetrievalHit: TypeAlias = LibrarySearchHit | HybridFusedSearchHit
-_DENSE_INDEX_PROFILE = "dense-v1"
-_DENSE_COLLECTIONS = {"public": "university_materials", "private": "student_materials"}
+# The library serves one index profile, ``hybrid-v1`` (the dense-v1 path was
+# removed in release track D1).  A hit keeps its raw dense and sparse scores
+# apart from the fused ordering signal; none is coerced into another.
+LibraryRetrievalHit: TypeAlias = HybridFusedSearchHit
 _HYBRID_COLLECTIONS = {"public": HYBRID_UNIVERSITY_COLLECTION, "private": HYBRID_STUDENT_COLLECTION}
 
 
@@ -152,7 +152,6 @@ _CITATION = re.compile(r"\[S(\d+)\]")
 # sounds, and ``S2-S4`` is exactly how that notation is written.
 _GROUPED_CITATION = re.compile(r"\[\s*(S\d+(?:\s*[,،;؛]\s*S\d+)*)\s*\]")
 _GROUPED_CITATION_ITEM = re.compile(r"S(\d+)")
-_ARABIC = re.compile(r"[\u0600-\u06ff]")
 # This version names the exact system contract assembled below.  Keep earlier
 # values readable in persisted metadata; new source-grounded generations must
 # record this value so evaluations never silently compare prompt revisions.
@@ -247,6 +246,9 @@ class LibrarySearchManagement(Protocol):
 
     def release_search_candidate(self, *, lease_id: UUID, holder: str) -> None: ...
 
+    # Optional (B1): ``release_search_candidates(*, holder) -> int`` releases
+    # every lease of one holder at once; ``search`` uses it when present.
+
     def get_search_capture_chunk_provenance(
         self,
         *,
@@ -281,8 +283,7 @@ class LibraryNeighborPort(Protocol):
     An implementation must return only physical points whose payload carries
     the same immutable ``extraction_manifest_digest`` as its seed and a
     contiguous ``chunk_index``.  The context boundary repeats those checks
-    before a neighbor can enter a prompt.  A dense seed needs ``query_vector``;
-    a hybrid seed does not.  The returned chunks are merged into their seed's
+    before a neighbor can enter a prompt.  The returned chunks are merged into their seed's
     text (M13 T18); they never become sources of their own.
     """
 
@@ -292,9 +293,8 @@ class LibraryNeighborPort(Protocol):
         seeds: Sequence["LibraryRetrievalHit"],
         candidates: Sequence["LibrarySearchCandidate"],
         owner_user_id: str,
-        query_vector: tuple[float, ...] | None,
         per_seed_limit: int,
-    ) -> list[LibrarySearchHit | LibraryAdjacentChunk]: ...
+    ) -> list[LibraryAdjacentChunk]: ...
 
 
 
@@ -394,6 +394,59 @@ def _read_relevance_floor(raw: str | None) -> float | None:
 
 
 @dataclass(frozen=True, slots=True)
+class ExtraRetrievalQuery:
+    """One more search of the same request (plan 2026-11-08 A7).
+
+    ``search_text`` is searched, ``rerank_text`` reranks its hits, and its
+    best ``keep`` authorized sources (``None``: all it kept) join the main ones.
+    """
+
+    search_text: str
+    rerank_text: str
+    keep: int | None = None
+
+    def __post_init__(self) -> None:
+        for text in (self.search_text, self.rerank_text):
+            if not isinstance(text, str) or not text.strip() or len(text) > _MAX_QUERY_CHARS or "\x00" in text:
+                raise LibraryConflict("library extra query is invalid")
+        if self.keep is not None and (type(self.keep) is not int or not 1 <= self.keep <= _MAX_PROMPT_SOURCES):
+            raise LibraryConflict("library extra query keep is invalid")
+
+
+def _source_rank_score(source: "LibrarySource") -> float:
+    """The score sources are ranked by across searches: reranker relevance, else the search's own."""
+
+    for value in (source.reranker_score, source.fused_rank_score, source.score):
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(float(value)):
+            return float(value)
+    return float("-inf")
+
+
+def union_ranked_sources(
+    main: Sequence["LibrarySource"], extras: Sequence[Sequence["LibrarySource"]], *, cap: int | None,
+) -> tuple["LibrarySource", ...]:
+    """The main sources and each extra search's, one per point (the higher score kept), best first.
+
+    Pure (plan 2026-11-08 A7).  Equal scores keep the main search's order
+    first.  ``cap`` bounds the result; ``None`` keeps as many as the largest
+    single list.
+    """
+
+    best: dict[UUID, tuple[float, int, "LibrarySource"]] = {}
+    order = 0
+    for group in (main, *extras):
+        for source in group:
+            score = _source_rank_score(source)
+            current = best.get(source.point_id)
+            if current is None or score > current[0]:
+                best[source.point_id] = (score, current[1] if current is not None else order, source)
+            order += 1
+    ranked = sorted(best.values(), key=lambda item: (-item[0], item[1]))
+    limit = cap if cap is not None else max((len(group) for group in (main, *extras)), default=0)
+    return tuple(source for _score, _order, source in ranked[:limit])
+
+
+@dataclass(frozen=True, slots=True)
 class PostProcessedSearchHits:
     """Raw vector scores plus optional rerank scores, never score replacement."""
 
@@ -408,7 +461,7 @@ class PostProcessedSearchHits:
     # Manifest-proven adjacent chunks per seed point id (M13 T18).  They are
     # merged into the seed's own source text and label after authorization;
     # they never become prompt sources of their own.
-    context_neighbors: Mapping[UUID, tuple[LibrarySearchHit | LibraryAdjacentChunk, ...]] = field(
+    context_neighbors: Mapping[UUID, tuple[LibraryAdjacentChunk, ...]] = field(
         default_factory=dict
     )
 
@@ -446,7 +499,6 @@ class BoundedRetrievalPostProcessor:
         hits: Sequence[LibraryRetrievalHit],
         candidates: Sequence["LibrarySearchCandidate"],
         owner_user_id: str,
-        query_vector: tuple[float, ...] | None = None,
         capture_retrieval: bool = False,
         defer_neighbors: bool = False,
     ) -> PostProcessedSearchHits:
@@ -519,8 +571,7 @@ class BoundedRetrievalPostProcessor:
         if defer_neighbors:
             return processed
         return self.widen(
-            processed, seeds=ordered, candidates=candidates,
-            owner_user_id=owner_user_id, query_vector=query_vector,
+            processed, seeds=ordered, candidates=candidates, owner_user_id=owner_user_id,
         )
 
     def widen(
@@ -530,7 +581,6 @@ class BoundedRetrievalPostProcessor:
         seeds: Sequence[LibraryRetrievalHit],
         candidates: Sequence["LibrarySearchCandidate"],
         owner_user_id: str,
-        query_vector: tuple[float, ...] | None = None,
     ) -> PostProcessedSearchHits:
         """Attach manifest-proven neighbours to the first ``neighbor_seeds`` seeds.
 
@@ -543,17 +593,14 @@ class BoundedRetrievalPostProcessor:
         """
 
         status = processed.status
-        context_neighbors: dict[UUID, tuple[LibrarySearchHit | LibraryAdjacentChunk, ...]] = {}
+        context_neighbors: dict[UUID, tuple[LibraryAdjacentChunk, ...]] = {}
         seeds = tuple(seeds)[: self._policy.neighbor_seeds]
         if (
             self._neighbors is not None
             and seeds
+            # A seed's neighbours are a filtered read of its own hybrid
+            # collection and need no query vector.
             and self._policy.neighbors_per_seed
-            # A dense seed's neighbours are scored with the one dense query
-            # vector of this search; without it the dense lookup is skipped,
-            # never re-embedded.  A hybrid seed's neighbours are a filtered
-            # read of the same hybrid collection and need no vector.
-            and (query_vector is not None or not any(isinstance(seed, LibrarySearchHit) for seed in seeds))
         ):
             neighbor_started = monotonic()
             log_metric("stage_begin", stage="neighbor_lookup", provider="qdrant", input_candidates=len(seeds))
@@ -562,7 +609,6 @@ class BoundedRetrievalPostProcessor:
                     seeds=seeds,
                     candidates=candidates,
                     owner_user_id=owner_user_id,
-                    query_vector=query_vector,
                     per_seed_limit=self._policy.neighbors_per_seed,
                 )
                 maximum = len(seeds) * self._policy.neighbors_per_seed
@@ -653,9 +699,13 @@ class NativeLibraryContextAssembler:
         serving_context_tokens: int = SERVING_CONTEXT_TOKENS,
         max_answer_tokens: int = MAX_ANSWER_TOKENS,
         prompt_settings: PromptSystemSettings | None = None,
+        citation_scorer: LibraryRerankerPort | None = None,
     ) -> None:
         self._actor_resolver = actor_resolver
         self._retrieval = retrieval
+        # Plan 2026-11-08 A6: the reranker that scores cited sentences against
+        # their sources (record only); ``None`` records ``unavailable``.
+        self._citation_scorer = citation_scorer
         self._policy = policy or RetrievalPolicy()
         self._token_counter = token_counter
         self._image_context_policy = image_context_policy
@@ -675,6 +725,25 @@ class NativeLibraryContextAssembler:
 
     def close(self) -> None:
         """Nothing to close: the assembler owns no transport (kept for its callers)."""
+
+    def score_citation_support(
+        self, *, answer: str, sources: Sequence[LibrarySource], cited_labels: Sequence[str],
+        min_score: float, max_sentences: int,
+    ) -> CitationSupportRecord:
+        """Score the answer's cited sentences against their sources (plan 2026-11-08 A6).
+
+        Record only: the caller never changes the answer because of it.  A
+        blocking reranker call, so the dispatcher runs it in a worker thread
+        under its own timeout.
+        """
+
+        if self._citation_scorer is None:
+            return CitationSupportRecord(status="unavailable")
+        return score_citation_pairs(
+            citation_pairs(answer, tuple(cited_labels), max_sentences=max_sentences),
+            {source.label: source.text for source in sources},
+            score=self._citation_scorer.score, relevance=reranker_relevance_from_raw_score, min_score=min_score,
+        )
 
     @property
     def prompt_settings(self) -> PromptSystemSettings:
@@ -742,8 +811,22 @@ class NativeLibraryContextAssembler:
         capture_retrieval: bool = False,
         search_profile: str | None = None,
         follow_up: bool = False,
+        search_query: str | None = None,
+        search_query_source: str = "question",
+        sub_queries: Sequence[str] = (),
+        sub_question_keep: int = 2,
+        decomposed_keep_max: int = 8,
+        answer_language: str | None = None,
     ) -> PreparedNativeLibraryContext:
         """Assemble one native context; ``search_profile`` widens the sweep.
+
+        Plan 2026-11-08 A7: ``search_query`` is the turn analysis's English
+        query, used per ``search_query_source`` (``question``: unused, the
+        default; ``rewrite``: it searches and reranks; ``both``: it is a second
+        search beside the question's).  ``sub_queries`` (a decomposed question,
+        off unless enabled) are each searched with ``sub_question_keep``
+        sources, the union capped at ``decomposed_keep_max``.  An unusable
+        rewrite falls back to the question (``rewrite_fallback``).
 
         ``search_profile`` is a per-call override of the policy field for the
         same reason the field defaults to ``live``: this assembler instance is
@@ -801,7 +884,7 @@ class NativeLibraryContextAssembler:
                     ),
                     sources=(), threshold_status="not_applicable", no_context=True,
                     post_processing_status="not_applicable",
-                ), prompt=None, no_context_answer=no_context_response(language="ar" if _ARABIC.search(question) else "en"), query=query,
+                ), prompt=None, no_context_answer=no_context_response(language=question_language(question)), query=query,
                 terminal_outcome="no_context",
                 general_prompt=(build_outside_sources_prompt(
                     question=question, prior_messages=prior_messages,
@@ -810,6 +893,7 @@ class NativeLibraryContextAssembler:
                     token_counter=self._token_counter,
                     additional_system_instruction=additional_system_instruction,
                     prompt_system=self._prompt_settings.system,
+                    **({"answer_language": answer_language} if answer_language is not None else {}),
                 ) if not selection.images else None),
             )
         # The model query rewrite was removed (owner, 2026-11-02): the search
@@ -819,6 +903,12 @@ class NativeLibraryContextAssembler:
         # The search keeps its labelled query; the reranker reads the
         # student's own words.
         rerank_query = build_native_rerank_query(question=question, prior_messages=prior_messages, follow_up=follow_up)
+        # Plan 2026-11-08 A7: the turn analysis's English query and sub-questions.
+        query, rerank_query, query_rewrite_status, extra_queries, union_cap = _turn_search_plan(
+            question=question, prior_messages=prior_messages, query=query, rerank_query=rerank_query,
+            search_query=search_query, search_query_source=search_query_source, sub_queries=sub_queries,
+            sub_question_keep=sub_question_keep, decomposed_keep_max=decomposed_keep_max,
+        )
         effective_policy = self._policy
         if search_deadline_seconds is not None:
             if (
@@ -852,6 +942,8 @@ class NativeLibraryContextAssembler:
             rerank_query=rerank_query,
             **({"native_lesson_authorizer": self._actor_resolver.authorize_native_lms_candidates}
                if callable(getattr(self._actor_resolver, "authorize_native_lms_candidates", None)) else {}),
+            # Named only when used, so a retrieval port that predates A7 is unchanged.
+            **({"extra_queries": extra_queries, "union_cap": union_cap} if extra_queries else {}),
         )
         if decision.no_context:
             # The general-knowledge prompt is built only for a text question:
@@ -865,11 +957,12 @@ class NativeLibraryContextAssembler:
                 token_counter=self._token_counter,
                 additional_system_instruction=additional_system_instruction,
                 prompt_system=self._prompt_settings.system,
+                **({"answer_language": answer_language} if answer_language is not None else {}),
             )
             return PreparedNativeLibraryContext(
                 decision=decision,
                 prompt=None,
-                no_context_answer=no_context_response(language="ar" if _ARABIC.search(question) else "en"),
+                no_context_answer=no_context_response(language=question_language(question)),
                 query=query,
                 query_rewrite_status=query_rewrite_status,
                 general_prompt=general_prompt,
@@ -889,6 +982,8 @@ class NativeLibraryContextAssembler:
             additional_system_instruction=additional_system_instruction,
             has_image=bool(selection.images),
             prompt_system=self._prompt_settings.system,
+            # Plan 2026-11-08 A8: the English draft of an Arabic question.
+            **({"answer_language": answer_language} if answer_language is not None else {}),
         )
         return PreparedNativeLibraryContext(
             decision=decision,
@@ -991,8 +1086,6 @@ class RetrievalPolicy:
     """
 
     max_sources: int = 8
-    min_score: float | None = None
-    calibration_version: str | None = None
     min_reranker_relevance: float | None = None
     reranker_calibration_version: str | None = None
     per_version_limit: int = 8
@@ -1047,14 +1140,6 @@ class RetrievalPolicy:
             or not 1 <= self.lease_seconds <= 720
         ):
             raise LibraryConflict("library search lease duration is invalid")
-        if self.min_score is not None and (not isinstance(self.min_score, (int, float)) or isinstance(self.min_score, bool) or not isfinite(float(self.min_score))):
-            raise LibraryConflict("library score threshold is invalid")
-        if self.calibration_version is not None and (
-            not isinstance(self.calibration_version, str)
-            or not self.calibration_version.strip()
-            or len(self.calibration_version) > 128
-        ):
-            raise LibraryConflict("library calibration version is invalid")
         if not isinstance(self.diversity_enabled, bool):
             raise LibraryConflict("library diversity policy is invalid")
         if not isinstance(self.max_sources_per_page, int) or isinstance(self.max_sources_per_page, bool) or not 1 <= self.max_sources_per_page <= 20:
@@ -1095,6 +1180,8 @@ class LibrarySource:
     reranker_relevance_transform: Literal["sigmoid-v1"] | None = None
     sparse_score: float | None = None
     fused_rank_score: float | None = None
+    # ``raw_dense_cosine`` / ``qdrant-v1`` describe historical dense-v1 rows
+    # only (readable, never produced since release track D1).
     score_basis: Literal["raw_dense_cosine", "rrf-v1", "weighted-v1"] = "raw_dense_cosine"
     collection_policy_version: Literal["qdrant-v1", "hybrid-v1"] = "qdrant-v1"
     # ``text_digest`` stays the digest of the kept chunk itself (the seed), the
@@ -1270,12 +1357,10 @@ class AuthorizedLibraryRetrievalService:
         *,
         management: LibrarySearchManagement,
         search: LibrarySearchPort,
-        hybrid_search: LibrarySearchPort | None = None,
         post_processor: BoundedRetrievalPostProcessor | None = None,
     ) -> None:
         self._management = management
         self._search = search
-        self._hybrid_search = hybrid_search
         self._post_processor = post_processor
 
     def retrieve(
@@ -1290,11 +1375,19 @@ class AuthorizedLibraryRetrievalService:
         capture_retrieval: bool = False,
         rerank_query: str | None = None,
         native_lesson_authorizer: Callable[..., Sequence[LibrarySearchCandidate]] | None = None,
+        extra_queries: Sequence["ExtraRetrievalQuery"] = (),
+        union_cap: int | None = None,
     ) -> RetrievalDecision:
         """``rerank_query`` is the text the reranker scores; ``None`` reranks ``query``.
 
         The student path (``NativeLibraryContextAssembler.prepare``) always
         passes it explicitly, so the cross-encoder never reads search labels.
+
+        ``extra_queries`` (plan 2026-11-08 A7: the English rewrite searched
+        with the question, or the sub-questions of a decomposed question) are
+        searched and reranked each on its own text under the same leases; the
+        best ``keep`` of each join the main sources (``union_ranked_sources``),
+        capped at ``union_cap``.  Empty: exactly the single search before A7.
         """
         policy = policy or RetrievalPolicy()
         if not isinstance(query, str) or not query.strip() or len(query) > _MAX_QUERY_CHARS:
@@ -1304,6 +1397,11 @@ class AuthorizedLibraryRetrievalService:
         ):
             raise LibraryConflict("library rerank query is invalid")
         rerank_text = (rerank_query if rerank_query is not None else query).strip()
+        for extra in extra_queries:
+            if not isinstance(extra, ExtraRetrievalQuery):
+                raise LibraryConflict("library extra query is invalid")
+        if union_cap is not None and (type(union_cap) is not int or not 1 <= union_cap <= _MAX_PROMPT_SOURCES):
+            raise LibraryConflict("library union cap is invalid")
         effective_lease_seconds = policy.lease_seconds if lease_seconds is None else lease_seconds
         if (
             not isinstance(effective_lease_seconds, int)
@@ -1372,24 +1470,16 @@ class AuthorizedLibraryRetrievalService:
             # no student-facing policy can put ``recall`` on the wire.
             if policy.search_profile != SEARCH_PROFILE_LIVE:
                 search_kwargs["search_profile"] = policy.search_profile
-            index_profile = _selected_index_profile(candidates)
+            _require_hybrid_profile(candidates)
             embedding_revision: str | None = None
-            if index_profile == HYBRID_INDEX_PROFILE:
-                if self._hybrid_search is None:
-                    raise LibraryRetrievalUnavailable("hybrid library retrieval is unavailable")
-                active_search: LibrarySearchPort = self._hybrid_search
-                if capture_retrieval:
-                    search_kwargs["capture_provenance"] = True
-            else:
-                active_search = self._search
-            # LibrarySearchPipeline exposes this richer in-process result so
-            # the immediate neighbor phase can reuse the one BGE vector.
-            # Other verified search ports remain compatible and simply skip
-            # optional neighbor expansion rather than re-embedding a query.
+            active_search: LibrarySearchPort = self._search
+            if capture_retrieval:
+                search_kwargs["capture_provenance"] = True
+            # ``HybridLibrarySearchPipeline`` exposes this richer in-process
+            # result (the capture's embedding revision); other verified search
+            # ports return plain hits.
             execute_with_vectors = getattr(active_search, "search_with_query_vectors", None)
-            execute_with_vector = getattr(active_search, "search_with_query_vector", None)
-            query_vector: tuple[float, ...] | None = None
-            if index_profile == HYBRID_INDEX_PROFILE and callable(execute_with_vectors):
+            if callable(execute_with_vectors):
                 execution = execute_with_vectors(**search_kwargs)
                 hits = getattr(execution, "fused_hits", None)
                 if not isinstance(hits, tuple) or not all(isinstance(hit, HybridFusedSearchHit) for hit in hits):
@@ -1397,26 +1487,9 @@ class AuthorizedLibraryRetrievalService:
                 candidate_revision = getattr(execution, "embedding_revision", None)
                 if isinstance(candidate_revision, str):
                     embedding_revision = candidate_revision
-            elif callable(execute_with_vector):
-                execution = execute_with_vector(**search_kwargs)
-                hits = getattr(execution, "hits", None)
-                candidate_vector = getattr(execution, "query_vector", None)
-                if not isinstance(hits, tuple) or not isinstance(candidate_vector, tuple):
-                    raise LibraryRetrievalUnavailable("library search execution is invalid")
-                if candidate_vector and (
-                    len(candidate_vector) != 1024
-                    or any(
-                        not isinstance(value, (int, float))
-                        or isinstance(value, bool)
-                        or not isfinite(float(value))
-                        for value in candidate_vector
-                    )
-                ):
-                    raise LibraryRetrievalUnavailable("library query vector is invalid")
-                query_vector = candidate_vector or None
             else:
                 hits = active_search.search(**search_kwargs)
-            if not isinstance(hits, (list, tuple)) or not all(isinstance(hit, (LibrarySearchHit, HybridFusedSearchHit)) for hit in hits):
+            if not isinstance(hits, (list, tuple)) or not all(isinstance(hit, HybridFusedSearchHit) for hit in hits):
                 raise LibraryRetrievalUnavailable("library search execution is invalid")
             if native_candidates:
                 # A search backend must not smuggle a disallowed version into
@@ -1432,7 +1505,7 @@ class AuthorizedLibraryRetrievalService:
             processed = (
                 self._post_processor.process(
                     query=rerank_text, hits=hits, candidates=candidates, owner_user_id=owner,
-                    query_vector=query_vector, capture_retrieval=capture_retrieval,
+                    capture_retrieval=capture_retrieval,
                     **({"defer_neighbors": True} if callable(widen) else {}),
                 )
                 if self._post_processor is not None
@@ -1452,12 +1525,36 @@ class AuthorizedLibraryRetrievalService:
                 owner_user_id=owner,
                 reranker_scores=processed.reranker_scores,
             )
+            if extra_queries:
+                extra_kwargs = {key: value for key, value in search_kwargs.items() if key != "capture_provenance"}
+                extra_sources: list[tuple[LibrarySource, ...]] = []
+                for extra in extra_queries:
+                    extra_hits = active_search.search(**{**extra_kwargs, "query": extra.search_text})
+                    if not isinstance(extra_hits, (list, tuple)) or not all(
+                        isinstance(hit, HybridFusedSearchHit) for hit in extra_hits
+                    ):
+                        raise LibraryRetrievalUnavailable("library search execution is invalid")
+                    extra_processed = (
+                        self._post_processor.process(
+                            query=extra.rerank_text, hits=extra_hits, candidates=candidates, owner_user_id=owner,
+                            capture_retrieval=False,
+                            **({"defer_neighbors": True} if callable(widen) else {}),
+                        )
+                        if self._post_processor is not None
+                        else PostProcessedSearchHits(tuple(extra_hits), {}, "vector_baseline")
+                    )
+                    kept = _authorized_sources(
+                        hits=extra_processed.hits, candidates=candidates, selection=selection, policy=policy,
+                        owner_user_id=owner, reranker_scores=extra_processed.reranker_scores,
+                    )
+                    extra_sources.append(tuple(kept if extra.keep is None else kept[:extra.keep]))
+                sources = union_ranked_sources(sources, extra_sources, cap=union_cap)
             if callable(widen):
                 hit_by_id = {hit.id: hit for hit in processed.hits}
                 processed = widen(
                     processed,
                     seeds=[hit_by_id[source.point_id] for source in sources if source.point_id in hit_by_id],
-                    candidates=candidates, owner_user_id=owner, query_vector=query_vector,
+                    candidates=candidates, owner_user_id=owner,
                 )
             # Copied while the leases are held, like the sources themselves.
             # Neighbours widen a kept source's text; they never add a label.
@@ -1553,7 +1650,20 @@ class AuthorizedLibraryRetrievalService:
             # Prompt assembly copies source text before this boundary.  Leases
             # protect a vector version only while it is queried, not through a
             # later inference call that uses copied immutable source text.
-            for candidate in leased_candidates or candidates:
+            # B1: one statement releases every lease of this request's holder;
+            # a management port without the bulk release keeps the loop.
+            release_all = getattr(self._management, "release_search_candidates", None)
+            to_release = leased_candidates or candidates
+            if callable(release_all) and to_release:
+                try:
+                    release_all(holder=lease_holder)
+                except Exception:
+                    log_metric(
+                        "stage_failure", stage="cleanup", outcome="failure",
+                        provider="qdrant", error_class="LibraryLeaseReleaseFailed",
+                    )
+                to_release = []
+            for candidate in to_release:
                 try:
                     self._management.release_search_candidate(
                         lease_id=candidate.lease.id,
@@ -1570,11 +1680,6 @@ class AuthorizedLibraryRetrievalService:
         threshold_status = (
             f"evaluated:{policy.reranker_calibration_version}"
             if policy.min_reranker_relevance is not None
-            else
-            f"evaluated:{policy.calibration_version}"
-            if policy.min_score is not None and policy.calibration_version is not None
-            else "configured"
-            if policy.min_score is not None
             else "not_configured"
         )
         trace_facts = retrieval_trace_facts(
@@ -1615,8 +1720,13 @@ def build_source_grounded_prompt(
     additional_system_instruction: str | None = None,
     has_image: bool = False,
     prompt_system: PromptSystem = "v9",
+    answer_language: str | None = None,
 ) -> SourceGroundedPrompt:
     """Build an injection-resistant source-backed prompt with every source whole.
+
+    ``answer_language`` (plan 2026-11-08 A8, "English then Arabic") names
+    the language the current-question line asks for; ``None`` is the
+    question's own.  ``prompt.language`` stays the question's (the source line).
 
     The caller must bypass generation when ``decision.no_context`` is true.
     ``has_image`` selects the instructions for a question with one verified
@@ -1646,7 +1756,7 @@ def build_source_grounded_prompt(
     if not sources:
         raise LibraryConflict("source-grounded prompt has no source context")
     _validate_prompt_system(prompt_system)
-    language = "ar" if _ARABIC.search(question) else "en"
+    language = question_language(question)
     observations = tuple(image_observations)
     v10 = prompt_system == "v10" and not has_image and not observations
     instructions = answer_prompts.V10_SYSTEM if v10 else _instructions(language, has_image=has_image)
@@ -1688,7 +1798,12 @@ def build_source_grounded_prompt(
         history_block,
         "\n\n".join(source_blocks),
         "\n\n".join(observation_blocks),
-        _current_question_block(question, language, cite=True),
+        # Plan 2026-11-08 A5: the language rule closes a text question's turn;
+        # an image question keeps the image contract's line unchanged.
+        _current_question_block(
+            question, _answer_language(answer_language, language), cite=True,
+            language_rule=not has_image and not observations,
+        ),
     ) if part).strip()
     messages = (("system", instructions), ("user", user))
     _final_window_check(
@@ -2027,8 +2142,11 @@ def build_outside_sources_prompt(
     template_overhead_tokens: int = TEMPLATE_OVERHEAD_TOKENS,
     additional_system_instruction: str | None = None,
     prompt_system: PromptSystem = "v9",
+    answer_language: str | None = None,
 ) -> SourceGroundedPrompt:
     """Build the general-knowledge prompt (v5 on, M5.3) for a library question no excerpt matched.
+
+    ``answer_language``: as for ``build_source_grounded_prompt`` (plan 2026-11-08 A8).
 
     It carries no ``source_data_json`` block and no label, so ``sources`` is
     empty and nothing the model writes can count as a citation.  The user
@@ -2046,14 +2164,14 @@ def build_outside_sources_prompt(
         additional_system_instruction=additional_system_instruction,
     )
     _validate_prompt_system(prompt_system)
-    language = "ar" if _ARABIC.search(question) else "en"
+    language = question_language(question)
     v10 = prompt_system == "v10"
     instructions = outside_prompts.V10_SYSTEM if v10 else _outside_sources_instructions(language)
     if additional_system_instruction is not None:
         instructions += "\n\n" + additional_system_instruction.strip()
     question_part = (
         _v10_question_block(question) + "\n\n" + outside_prompts.V10_REMINDER
-        if v10 else _current_question_block(question, language)
+        if v10 else _current_question_block(question, _answer_language(answer_language, language))
     )
     user = "\n\n".join(part for part in (
         _conversation_history_block(_conversation_turns(prior_messages)),
@@ -2135,13 +2253,26 @@ def _conversation_history_block(retained_history: Sequence[tuple[str, str]]) -> 
     return "<conversation_history_json>\n" + history_json + "\n</conversation_history_json>"
 
 
-def _current_question_block(question: str, language: str, *, cite: bool = False) -> str:
+def _current_question_block(question: str, language: str, *, cite: bool = False, language_rule: bool = True) -> str:
     answer_language = "Arabic" if language == "ar" else "English"
     reminder = f"; {_CITE_REMINDER}" if cite else ""
     return render(
         answer_prompts.CURRENT_QUESTION,
         answer_language=answer_language, cite_suffix=reminder, question=_encode_untrusted(question.strip()),
+        # Plan 2026-11-08 A5 (v11): the model follows the user turn, so the
+        # rule (language, English medical terms) is its last line.
+        language_rule="\n" + render_language_rule("ar" if language == "ar" else "en") if language_rule else "",
     )
+
+
+def _answer_language(answer_language: str | None, language: str) -> str:
+    """The language the question line asks for: an explicit ``ar``/``en``, else the question's."""
+
+    if answer_language is None:
+        return language
+    if answer_language not in ("ar", "en"):
+        raise LibraryConflict("library answer language is invalid")
+    return answer_language
 
 
 def _v10_question_block(question: str) -> str:
@@ -2192,6 +2323,52 @@ def build_native_retrieval_query(
     if available <= 0:
         return current
     return f"prior_user_topic: {anchor[:available]}\n{current}"
+
+
+def _turn_search_plan(
+    *,
+    question: str,
+    prior_messages: Sequence[tuple[str, str]],
+    query: str,
+    rerank_query: str,
+    search_query: str | None,
+    search_query_source: str,
+    sub_queries: Sequence[str],
+    sub_question_keep: int,
+    decomposed_keep_max: int,
+) -> tuple[str, str, str, tuple[ExtraRetrievalQuery, ...], int | None]:
+    """The search of one turn (plan 2026-11-08 A7): main query, rerank text, status, extra searches, cap.
+
+    With the defaults (``question``, no sub-questions) the deterministic
+    query and its status are returned unchanged.
+    """
+
+    if search_query_source not in ("question", "rewrite", "both"):
+        raise LibraryConflict("library search query source is invalid")
+    status = "deterministic_baseline"
+    extras: list[ExtraRetrievalQuery] = []
+    if search_query_source != "question":
+        rewrite = latin_search_text(search_query, max_chars=_MAX_QUERY_CHARS)
+        if rewrite is None:
+            status = "rewrite_fallback"
+        elif search_query_source == "rewrite":
+            query = rewrite
+            rerank_query = build_native_rerank_query(
+                question=question, prior_messages=prior_messages, rewritten_query=rewrite,
+            )
+            status = "rewrite_used"
+        else:
+            extras.append(ExtraRetrievalQuery(search_text=rewrite, rerank_text=rewrite))
+            status = "rewrite_used"
+    sub_texts = []
+    for text in sub_queries:
+        value = " ".join(text.split()) if isinstance(text, str) else ""
+        if value and len(value) <= _MAX_QUERY_CHARS - len("user: ") and "\x00" not in value and value not in sub_texts:
+            sub_texts.append(value)
+    extras.extend(
+        ExtraRetrievalQuery(search_text=f"user: {text}", rerank_text=text, keep=sub_question_keep) for text in sub_texts
+    )
+    return query, rerank_query, status, tuple(extras), decomposed_keep_max if sub_texts else None
 
 
 def build_native_rerank_query(
@@ -2359,23 +2536,16 @@ def _normalize_prior_messages(values: Sequence[tuple[str, str]]) -> tuple[tuple[
 _prompt_tokens = prompt_envelope_tokens
 
 
-def _selected_index_profile(candidates: Sequence[LibrarySearchCandidate]) -> Literal["dense-v1", "hybrid-v1"]:
-    """Pick a server-owned profile only when every leased version agrees.
+def _require_hybrid_profile(candidates: Sequence[LibrarySearchCandidate]) -> None:
+    """Refuse a leased version the library no longer serves, before any I/O.
 
-    A browser cannot select collections.  More importantly, mixing a dense
-    version with a hybrid version has no defensible shared score scale, so it
-    fails before either embedding provider or Qdrant is called.
+    ``hybrid-v1`` is the only index profile (release track D1).  A historical
+    ``dense-v1`` row is readable but never searchable, and a browser cannot
+    select collections, so anything else fails before embedding or Qdrant.
     """
 
-    profiles = {candidate.index_profile for candidate in candidates}
-    if not profiles:
-        return _DENSE_INDEX_PROFILE
-    if len(profiles) != 1:
-        raise LibraryConflict("library selection mixes index profiles")
-    profile = next(iter(profiles))
-    if profile not in {_DENSE_INDEX_PROFILE, HYBRID_INDEX_PROFILE}:
+    if any(candidate.index_profile != HYBRID_INDEX_PROFILE for candidate in candidates):
         raise LibraryConflict("library index profile is invalid")
-    return profile
 
 
 def _finite_score(value: object, *, field: str, required: bool) -> float | None:
@@ -2442,14 +2612,7 @@ def _authorized_sources(
         collection_name = hit.collection_name
         if candidate is None:
             raise LibraryRetrievalUnavailable("library search returned invalid provenance")
-        if candidate.index_profile == _DENSE_INDEX_PROFILE and isinstance(hit, LibrarySearchHit):
-            expected_collection = _DENSE_COLLECTIONS[candidate.scope]
-            dense_score = _finite_score(hit.score, field="dense score", required=True)
-            sparse_score = None
-            fused_rank_score = None
-            score_basis: Literal["raw_dense_cosine", "rrf-v1", "weighted-v1"] = "raw_dense_cosine"
-            collection_policy_version: Literal["qdrant-v1", "hybrid-v1"] = "qdrant-v1"
-        elif candidate.index_profile == HYBRID_INDEX_PROFILE and isinstance(hit, HybridFusedSearchHit):
+        if candidate.index_profile == HYBRID_INDEX_PROFILE and isinstance(hit, HybridFusedSearchHit):
             expected_collection = _HYBRID_COLLECTIONS[candidate.scope]
             dense_score = _finite_score(hit.dense_score, field="hybrid dense score", required=False)
             sparse_score = _finite_score(hit.sparse_score, field="hybrid sparse score", required=False)
@@ -2467,8 +2630,8 @@ def _authorized_sources(
                 raise LibraryRetrievalUnavailable("library search returned invalid provenance")
             if hit_basis not in HYBRID_SCORE_BASES or payload.get("index_profile") != HYBRID_INDEX_PROFILE:
                 raise LibraryRetrievalUnavailable("library search returned invalid provenance")
-            score_basis = hit_basis
-            collection_policy_version = "hybrid-v1"
+            score_basis: Literal["rrf-v1", "weighted-v1"] = hit_basis
+            collection_policy_version: Literal["hybrid-v1"] = "hybrid-v1"
         else:
             raise LibraryRetrievalUnavailable("library search returned invalid provenance")
         if (
@@ -2500,14 +2663,6 @@ def _authorized_sources(
             raise LibraryRetrievalUnavailable("library search returned invalid provenance")
         if candidate.scope == "public" and payload_owner is not None:
             raise LibraryRetrievalUnavailable("library search returned invalid provenance")
-        # Calibration artifacts are explicitly raw-dense/qdrant-v1.  Applying
-        # their threshold to RRF order or a sparse-only hit would manufacture
-        # a calibration claim, so hybrid selection fails closed until it has a
-        # dedicated server-approved policy.
-        if not capture_window and policy.min_score is not None and collection_policy_version != "qdrant-v1":
-            raise LibraryConflict("dense calibration cannot filter hybrid results")
-        if not capture_window and policy.min_score is not None and dense_score is not None and dense_score < float(policy.min_score):
-            continue
         reranker_score = reranker_scores.get(hit.id)
         if not capture_window and policy.min_reranker_relevance is not None:
             if reranker_score is None:
@@ -2602,9 +2757,6 @@ def _drop_reason(
     hit_id = getattr(hit, "id", None)
     if reranked and hit_id not in kept_after_rerank:
         return "keep_limit"
-    dense = getattr(hit, "score", None) if isinstance(hit, LibrarySearchHit) else getattr(hit, "dense_score", None)
-    if policy.min_score is not None and _trace_score(dense) is not None and float(dense) < float(policy.min_score):
-        return "threshold"
     score = reranker_scores.get(hit_id) if isinstance(hit_id, UUID) else None
     if (
         policy.min_reranker_relevance is not None and score is not None
@@ -2639,7 +2791,7 @@ def retrieval_trace_facts(
         search = tuple(
             SearchCandidateFact(
                 rank=rank,
-                vector_score=_trace_score(getattr(hit, "score", None) if isinstance(hit, LibrarySearchHit) else getattr(hit, "dense_score", None)),
+                vector_score=_trace_score(getattr(hit, "dense_score", None)),
                 sparse_score=_trace_score(getattr(hit, "sparse_score", None)),
                 fused_rank_score=_trace_score(getattr(hit, "fused_rank_score", None)),
                 chunk_text=(lambda text: text if isinstance(text, str) else None)(getattr(hit, "payload", {}).get("text")),
@@ -2744,7 +2896,7 @@ def _defer_concentrated_page_hits(
     deferred: list[LibraryRetrievalHit] = []
     per_page: dict[tuple[str, str, int], int] = {}
     for hit in hits:
-        payload = hit.payload if isinstance(hit, (LibrarySearchHit, HybridFusedSearchHit)) else None
+        payload = hit.payload if isinstance(hit, HybridFusedSearchHit) else None
         if not isinstance(payload, Mapping):
             preferred.append(hit)
             continue
@@ -2780,8 +2932,8 @@ def _hit_text(hit: LibraryRetrievalHit) -> str:
 def _manifest_adjacent_neighbors(
     *,
     seeds: Sequence[LibraryRetrievalHit],
-    neighbors: Sequence[LibrarySearchHit | LibraryAdjacentChunk],
-) -> dict[UUID, tuple[LibrarySearchHit | LibraryAdjacentChunk, ...]]:
+    neighbors: Sequence[LibraryAdjacentChunk],
+) -> dict[UUID, tuple[LibraryAdjacentChunk, ...]]:
     """Accept only true manifest-adjacent points, never same-version guesses.
 
     Returns each seed's proven neighbours, keyed by the seed's point id, in
@@ -2790,11 +2942,11 @@ def _manifest_adjacent_neighbors(
     the higher-ranked source only.
     """
 
-    by_seed: dict[UUID, list[LibrarySearchHit | LibraryAdjacentChunk]] = {}
+    by_seed: dict[UUID, list[LibraryAdjacentChunk]] = {}
     seen: set[UUID] = set()
     for neighbor in neighbors:
         if (
-            not isinstance(neighbor, (LibrarySearchHit, LibraryAdjacentChunk))
+            not isinstance(neighbor, LibraryAdjacentChunk)
             or not isinstance(neighbor.id, UUID)
             or neighbor.id in seen
         ):
@@ -2844,7 +2996,7 @@ def _manifest_adjacent_neighbors(
 
 
 def _verified_context_neighbor(
-    *, source: LibrarySource, neighbor: LibrarySearchHit | LibraryAdjacentChunk, owner_user_id: str,
+    *, source: LibrarySource, neighbor: LibraryAdjacentChunk, owner_user_id: str,
 ) -> tuple[int, str, ChunkPageMetadata]:
     """Re-prove a neighbour against its already-authorized source.
 
@@ -2948,7 +3100,7 @@ def _merged_page_metadata(parts: Sequence[MergedChunkPart]) -> ChunkPageMetadata
 def _merge_neighbor_context(
     *,
     sources: Sequence[LibrarySource],
-    neighbors: Mapping[UUID, Sequence[LibrarySearchHit | LibraryAdjacentChunk]],
+    neighbors: Mapping[UUID, Sequence[LibraryAdjacentChunk]],
     owner_user_id: str,
 ) -> tuple[LibrarySource, ...]:
     """Merge each kept source's adjacent chunks into its own text and label.
@@ -3162,6 +3314,8 @@ def source_grounded_prompt_contract_evidence() -> Mapping[str, str]:
                 "separator": _SOURCE_HEADER_SEPARATOR,
             },
             "current_question_cite_reminder": _CITE_REMINDER,
+            # v11 (plan 2026-11-08 A5): the rule that closes a text question's turn.
+            "current_question_language_rule": {"ar": render_language_rule("ar"), "en": render_language_rule("en")},
             "outside_sources": {
                 "instructions": {"ar": _outside_sources_instructions("ar"), "en": _outside_sources_instructions("en")},
                 "declarations": dict(OUTSIDE_SOURCES_DECLARATIONS),

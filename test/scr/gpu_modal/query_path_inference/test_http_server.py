@@ -1263,3 +1263,28 @@ def test_a_guard_the_server_does_not_run_is_refused(settings, name) -> None:
     finally:
         asyncio.run(upstream.aclose())
     assert response.status_code == 400 and seen == []
+
+
+def test_turn_analysis_v1_and_v2_are_both_accepted_without_an_image() -> None:
+    """Plan 2026-11-08 A7: the server takes v2 and still v1, and is deployed first."""
+
+    from fastapi import HTTPException
+
+    from scr.shared.prompts import turn
+
+    v1 = {"type": "json_schema", "json_schema": {
+        "name": "raven_turn_analysis_v1", "strict": True, "schema": http_server._turn_analysis_v1_schema(),
+    }}
+    v2 = turn.response_format()
+    assert v2["json_schema"]["name"] == "raven_turn_analysis_v2"
+    for value in (v1, v2):
+        assert http_server._validate_structured_response_format(value, image_count=0) is value
+        with pytest.raises(HTTPException):
+            http_server._validate_structured_response_format(value, image_count=1)
+    # The names are not interchangeable: each carries its own schema.
+    swapped = {"type": "json_schema", "json_schema": {**v2["json_schema"], "name": "raven_turn_analysis_v1"}}
+    with pytest.raises(HTTPException):
+        http_server._validate_structured_response_format(swapped, image_count=0)
+    assert set(http_server._turn_analysis_v1_schema()["required"]) == {
+        "turn_type", "refers_to_attachment", "refers_to_selected_material",
+    }

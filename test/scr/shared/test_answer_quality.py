@@ -142,3 +142,37 @@ def test_the_history_limits_are_bounded_settings():
                         ("RAVEN_HISTORY_REPETITION_NGRAM_WORDS", "1"), ("RAVEN_HISTORY_ECHO_MIN_NEW_WORDS", "-1")):
         with pytest.raises(ValueError):
             AnswerQualitySettings.from_environment({name: value})
+
+
+# --- plan 2026-11-08 A3 (G2): ``incomplete`` from the call's own facts ----------------
+
+from scr.shared.answer_quality import AnswerQualitySettings as _Quality, degenerate_answer as _degenerate_answer, incomplete_answer  # noqa: E402
+
+
+@pytest.mark.parametrize("tokens", [8, 11, 14, 19])
+def test_the_four_production_early_stops_are_incomplete(tokens):
+    """VALIDATION-20261108 §2: acc480c9 (19), c5b77336 (8), cd5aa519 (14), 11795cfd (11)."""
+
+    assert incomplete_answer("stop", tokens, _Quality()) == "incomplete"
+
+
+@pytest.mark.parametrize(("finish", "tokens"), [("stop", 20), ("stop", 21), ("length", 8), ("stop", None), (None, 8)])
+def test_a_sound_short_answer_a_length_cut_or_unknown_facts_are_not_incomplete(finish, tokens):
+    assert incomplete_answer(finish, tokens, _Quality()) is None
+
+
+def test_the_floor_is_a_bounded_setting_and_zero_is_off():
+    assert incomplete_answer("stop", 8, _Quality(answer_min_complete_tokens=0)) is None
+    assert _Quality.from_environment({"RAVEN_ANSWER_MIN_COMPLETE_TOKENS": "30"}).answer_min_complete_tokens == 30
+    assert _Quality.from_environment({}).answer_min_complete_tokens == 20
+    for bad in ("-1", "257"):
+        with pytest.raises(ValueError, match="RAVEN_ANSWER_MIN_COMPLETE_TOKENS"):
+            _Quality.from_environment({"RAVEN_ANSWER_MIN_COMPLETE_TOKENS": bad})
+
+
+def test_degenerate_answer_reads_the_text_first_then_the_call_facts():
+    settings = _Quality()
+    assert _degenerate_answer("عضلات العين الخارجية هي:", question="عدّد عضلات العين", settings=settings,
+                              finish_reason="stop", output_tokens=8) == "incomplete"
+    assert _degenerate_answer("", question="q", settings=settings, finish_reason="stop", output_tokens=1) == "empty"
+    assert _degenerate_answer("عضلات العين الخارجية هي:", question="عدّد عضلات العين", settings=settings) is None

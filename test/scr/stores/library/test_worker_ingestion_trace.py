@@ -84,7 +84,7 @@ def _traced_worker(monkeypatch, *, sink, pipeline=None, kind: str = "index"):
     pipeline = pipeline or TracedPipeline()
     worker = LibraryWorker(
         session_factory=lambda: _Session(repo), pipeline=pipeline, originals=_Originals(),
-        qdrant=SimpleNamespace(delete_version=lambda **_: None), lease_seconds=60, trace_sink=sink,
+        hybrid_qdrant=SimpleNamespace(delete_version=lambda **_: None), lease_seconds=60, trace_sink=sink,
     )
     return worker, repo, pipeline, context
 
@@ -109,11 +109,11 @@ def test_a_completed_index_job_submits_one_trace_with_its_chunks(monkeypatch) ->
 
 
 def test_a_failed_index_job_submits_a_failed_trace_with_its_code(monkeypatch) -> None:
-    from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import BGEProviderUnavailable
+    from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import HybridEmbeddingUnavailable
 
     sink = RecordingTraceSink()
     worker, repo, _pipeline, _context = _traced_worker(
-        monkeypatch, sink=sink, pipeline=TracedPipeline(fail_index=BGEProviderUnavailable("gateway down")),
+        monkeypatch, sink=sink, pipeline=TracedPipeline(fail_index=HybridEmbeddingUnavailable("gateway down")),
     )
     result = worker.run_once()
     assert result.outcome == "failed" and "fail" in repo.calls
@@ -180,7 +180,7 @@ def test_the_worker_trace_reaches_a_fake_langsmith_client_with_every_chunk(monke
 
 def test_the_real_pipeline_reports_embeddings_and_upsert_to_the_observer() -> None:
     seen: list[tuple[str, datetime, datetime]] = []
-    pipeline = LibraryIndexPipeline(originals=SimpleNamespace(), qdrant=_Qdrant(), embedder=_Embedder(), graph=None)
+    pipeline = LibraryIndexPipeline(originals=SimpleNamespace(), hybrid_qdrant=_Qdrant(), hybrid_embedder=_Embedder(), graph=None)
     manifest = '{"format":"library-extraction-v2","chunks":[{"index":0,"page":1,"text":"first"}]}'
     pipeline.index(
         context=_context(), chunks=[LibraryExtractedChunk(index=0, text="first", page=1)], extraction_manifest=manifest,
@@ -192,7 +192,7 @@ def test_the_real_pipeline_reports_embeddings_and_upsert_to_the_observer() -> No
 
 def test_a_raising_observer_never_fails_indexing() -> None:
     qdrant = _Qdrant()
-    pipeline = LibraryIndexPipeline(originals=SimpleNamespace(), qdrant=qdrant, embedder=_Embedder(), graph=None)
+    pipeline = LibraryIndexPipeline(originals=SimpleNamespace(), hybrid_qdrant=qdrant, hybrid_embedder=_Embedder(), graph=None)
 
     def explode(*_args) -> None:
         raise RuntimeError("observer failure")
@@ -217,7 +217,7 @@ def test_the_entry_point_refuses_an_enabled_trace_before_opening_anything(monkey
     monkeypatch.setenv("RAG_TRACE_EXPORT_ENABLED", "true")
     monkeypatch.setenv("RAG_TRACE_PSEUDONYM_KEY_FILE", str(key))
     monkeypatch.setattr(worker_module, "_configure_worker_observability", lambda: None)
-    monkeypatch.setattr(worker_module, "LibraryQdrantStore", lambda: pytest.fail("Qdrant opened before the trace refusal"))
+    monkeypatch.setattr(worker_module, "LibraryHybridQdrantStore", lambda **_: pytest.fail("Qdrant opened before the trace refusal"))
     with pytest.raises(TraceConfigurationRefused, match="LANGSMITH_API_KEY"):
         worker_module.run_library_worker_from_environment()
 

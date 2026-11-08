@@ -38,8 +38,8 @@ QUESTION_DEADLINE_SECONDS=900
 QUESTION_MAX_POLLS=450
 QUESTION_POLL_SECONDS=2
 REMOVED_GROUNDING_RESOURCE='cd7fc464-21f0-4f66-83a9-255907cd3336'
-COLLECTIONS={'public':{'dense-v1':'university_materials','hybrid-v1':'university_materials_hybrid_v1'},
-             'private':{'dense-v1':'student_materials','hybrid-v1':'student_materials_hybrid_v1'}}
+COLLECTIONS={'public':{'hybrid-v1':'university_materials_hybrid_v1'},
+             'private':{'hybrid-v1':'student_materials_hybrid_v1'}}
 
 
 def runtime_gate(approved):

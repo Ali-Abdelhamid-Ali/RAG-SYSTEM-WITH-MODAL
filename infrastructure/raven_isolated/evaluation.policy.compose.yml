@@ -3,14 +3,10 @@
 # evaluation remains independent of restricted evidence files.
 services:
   raven-library-evaluation:
-    # The runner must receive the same server-owned dense/rerank policy as
-    # the API/dispatcher.  Mounting the two verified files alone would leave
-    # calibration disabled and silently evaluate a different retrieval path.
+    # The runner must receive the same server-owned rerank policy as the
+    # API/dispatcher.  (The dense calibration inputs were removed with the
+    # dense-v1 profile, release track D1.)
     environment:
-      RAVEN_LIBRARY_DENSE_CALIBRATION_ENABLED: ${RAVEN_LIBRARY_DENSE_CALIBRATION_ENABLED:-false}
-      RAVEN_LIBRARY_DENSE_CALIBRATION_PATH: /run/raven-library-policy/dense-calibration.json
-      RAVEN_LIBRARY_DENSE_CALIBRATION_EVIDENCE_PATH: /run/raven-library-policy/dense-evidence.json
-      RAVEN_LIBRARY_DENSE_CALIBRATION_SHA256: ${RAVEN_LIBRARY_DENSE_CALIBRATION_SHA256:-}
       RAVEN_LIBRARY_RERANK_ENABLED: ${RAVEN_LIBRARY_RERANK_ENABLED:-false}
       RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS: ${RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS:-20}
       # A non-secret canonical policy receipt is validated by the evaluator
@@ -18,6 +14,4 @@ services:
       # being mistaken for an enabled/calibrated runtime policy.
       RAVEN_EVALUATION_POLICY_PATH: /run/evaluation/policy.json
     volumes:
-      - ${RAVEN_ISOLATED_DENSE_CALIBRATION_FILE:?set only in the private policy runtime file}:/run/raven-library-policy/dense-calibration.json:ro
-      - ${RAVEN_ISOLATED_DENSE_CALIBRATION_EVIDENCE_FILE:?set only in the private policy runtime file}:/run/raven-library-policy/dense-evidence.json:ro
       - ${RAVEN_ISOLATED_EVALUATION_POLICY_FILE:?set only in the private policy runtime file}:/run/evaluation/policy.json:ro

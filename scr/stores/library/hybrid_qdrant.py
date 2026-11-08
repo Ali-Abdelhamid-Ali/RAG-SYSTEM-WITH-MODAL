@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from hashlib import sha256
 import json
 import math
-from typing import Any, Iterable, Literal, Mapping, Protocol, get_args
+import os
+from typing import Any, Iterable, Literal, Mapping, Protocol, Sequence, get_args
 from uuid import UUID
 
 from qdrant_client import QdrantClient
@@ -29,17 +30,15 @@ from qdrant_client.models import (
 from scr.gpu_modal.bge_m3_hybrid_inference.model_provenance import MODEL_REVISION as HYBRID_MODEL_REVISION
 from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import HYBRID_MODEL
 
+from .page_kind import PageKindSettings
 from .qdrant import (
     LibraryAdjacentChunk,
     LibraryQdrantError,
+    LibraryQdrantSettings,
     SEARCH_PROFILE_LIVE,
     VECTOR_SIZE,
     build_library_qdrant_client,
     close_library_qdrant_client,
-    library_dense_vector_params,
-    library_optimizers_config,
-    library_search_params,
-    library_sparse_vector_params,
     require_known_collection,
     validate_lms_payload_fields,
 )
@@ -50,10 +49,37 @@ HYBRID_DENSE_VECTOR = "dense"
 HYBRID_SPARSE_VECTOR = "sparse"
 HYBRID_INDEX_PROFILE = "hybrid-v1"
 MAX_HYBRID_UPSERT_POINTS = 16
+#: B1: the most versions one authorized search may name (the ceiling of
+#: ``RAVEN_LIBRARY_SEARCH_MAX_RESOURCES``), and how many one Qdrant ``MatchAny``
+#: query carries (``RAVEN_LIBRARY_QDRANT_VERSION_BATCH``, 50..1000, default 500).
+MAX_AUTHORIZED_VERSIONS = 5_000
+#: B12: point ids one resume ``retrieve`` names.
+MAX_RESUME_RETRIEVE_POINTS = 256
+QDRANT_VERSION_BATCH_ENV = "RAVEN_LIBRARY_QDRANT_VERSION_BATCH"
+DEFAULT_QDRANT_VERSION_BATCH = 500
+QDRANT_VERSION_BATCH_RANGE = (50, 1_000)
+
+
+def _checked_version_batch_size(value: object) -> int:
+    low, high = QDRANT_VERSION_BATCH_RANGE
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise ValueError(f"{QDRANT_VERSION_BATCH_ENV} must be an integer {low}..{high}")
+    return value
+
+
+def hybrid_version_batch_size_from_environment(environ: Mapping[str, str] | None = None) -> int:
+    """``RAVEN_LIBRARY_QDRANT_VERSION_BATCH``, validated (B1)."""
+    env = os.environ if environ is None else environ
+    raw = (env.get(QDRANT_VERSION_BATCH_ENV) or "").strip()
+    try:
+        return _checked_version_batch_size(int(raw) if raw else DEFAULT_QDRANT_VERSION_BATCH)
+    except ValueError:
+        raise ValueError(f"{QDRANT_VERSION_BATCH_ENV} must be an integer 50..1000") from None
 
 _HYBRID_INDEXES: dict[str, dict[str, PayloadSchemaType]] = {
-    # ``lesson_ref`` and ``component``: payload version 2 (M13); public only,
-    # like the dense store's (see ``qdrant._COLLECTION_INDEXES``).
+    # ``lesson_ref`` and ``component``: payload version 2 (M13); public only:
+    # a private upload never carries either.  Every field a ``FieldCondition``
+    # filters on is indexed, so no filter falls back to a payload scan.
     HYBRID_UNIVERSITY_COLLECTION: {
         "version_id": PayloadSchemaType.KEYWORD,
         "course_ref": PayloadSchemaType.KEYWORD,
@@ -147,6 +173,7 @@ class LibraryHybridIndexReader(Protocol):
         owner_user_id: str | None = None,
         timeout_seconds: int | None = None,
         search_profile: str = SEARCH_PROFILE_LIVE,
+        excluded_page_kinds: tuple[str, ...] = (),
     ) -> list[HybridRawSearchHit]: ...
 
     def fetch_authorized_adjacent_chunks(
@@ -171,13 +198,24 @@ class LibraryHybridQdrantStore:
     from readback to avoid copying model output into logs or memory twice.
     """
 
-    def __init__(self, *, url: str | None = None, api_key: str | None = None, client: QdrantClient | None = None) -> None:
+    def __init__(
+        self, *, settings: LibraryQdrantSettings | None = None, url: str | None = None,
+        api_key: str | None = None, client: QdrantClient | None = None,
+        version_batch_size: int | None = None,
+    ) -> None:
+        # D3: the entry points build ``LibraryQdrantSettings`` once and pass
+        # it; ``None`` reads the environment here (tools and tests).
+        self._settings = settings if settings is not None else LibraryQdrantSettings.from_environment()
+        # B1: a selection larger than one batch is queried batch by batch.
+        self._version_batch_size = (
+            hybrid_version_batch_size_from_environment() if version_batch_size is None
+            else _checked_version_batch_size(version_batch_size)
+        )
         if client is None:
-            # The dense store owns the one bounded client shape; sharing it
-            # keeps this hybrid path from drifting back to an unbounded
-            # timeout on a student-facing retrieval call.
+            # The one bounded client shape: a student-facing retrieval call
+            # never waits on an unbounded Qdrant timeout.
             client = build_library_qdrant_client(
-                url=url, api_key=api_key, error_type=HybridQdrantError
+                settings=self._settings, url=url, api_key=api_key, error_type=HybridQdrantError
             )
         self._client = client
 
@@ -194,9 +232,9 @@ class LibraryHybridQdrantStore:
                 # look configured and do nothing.
                 self._client.create_collection(
                     collection_name=name,
-                    vectors_config={HYBRID_DENSE_VECTOR: library_dense_vector_params()},
-                    sparse_vectors_config={HYBRID_SPARSE_VECTOR: library_sparse_vector_params()},
-                    optimizers_config=library_optimizers_config(),
+                    vectors_config={HYBRID_DENSE_VECTOR: self._settings.dense_vector_params()},
+                    sparse_vectors_config={HYBRID_SPARSE_VECTOR: self._settings.sparse_vector_params()},
+                    optimizers_config=self._settings.optimizers_config(),
                 )
             self._validate_collection(name)
             schema = getattr(self._client.get_collection(name), "payload_schema", None)
@@ -256,6 +294,24 @@ class LibraryHybridQdrantStore:
                     raise HybridQdrantError("hybrid Qdrant readback payload is not JSON-safe") from error
                 if canonical != expected[point_id]:
                     raise HybridQdrantError("hybrid Qdrant readback did not preserve chunk provenance")
+
+    def retrieve_payloads(self, *, collection_name: str, point_ids: Sequence[UUID]) -> dict[UUID, dict[str, object]]:
+        """The payloads of the points that exist among ``point_ids`` (B12 resume); no vectors.
+
+        Read in ``MAX_RESUME_RETRIEVE_POINTS`` batches; each payload is
+        validated like any readback, so a corrupt point is refused, not reused.
+        """
+        self._require_collection(collection_name)
+        found: dict[UUID, dict[str, object]] = {}
+        ordered = [str(point_id) for point_id in point_ids]
+        for start in range(0, len(ordered), MAX_RESUME_RETRIEVE_POINTS):
+            returned = self._client.retrieve(collection_name=collection_name, ids=ordered[start:start + MAX_RESUME_RETRIEVE_POINTS],
+                                             with_payload=True, with_vectors=False)
+            for point in returned:
+                payload = dict(point.payload or {})
+                self._validate_payload(payload, collection_name=collection_name)
+                found[UUID(str(point.id))] = payload
+        return found
 
     def delete_version(self, *, collection_name: str, version_id: UUID) -> None:
         self._require_collection(collection_name)
@@ -352,8 +408,13 @@ class LibraryHybridQdrantStore:
         owner_user_id: str | None = None,
         timeout_seconds: int | None = None,
         search_profile: str = SEARCH_PROFILE_LIVE,
+        excluded_page_kinds: tuple[str, ...] = (),
     ) -> list[HybridRawSearchHit]:
         """Query all already-authorized versions for one physical scope once.
+
+        ``excluded_page_kinds`` (B14) leaves out chunks whose ``page_kind``
+        is named (``RAVEN_LIBRARY_SEARCH_EXCLUDED_PAGE_KINDS``); a point
+        indexed before B14 has no ``page_kind`` and is never left out.
 
         The caller groups candidates by their server-verified scope/course and
         invokes this at most once per physical collection and representation.
@@ -362,7 +423,7 @@ class LibraryHybridQdrantStore:
         """
         self._require_collection(collection_name)
         search_params = self._search_params(vector_name, search_profile)
-        if not authorized_versions or len(authorized_versions) > 100:
+        if not authorized_versions or len(authorized_versions) > MAX_AUTHORIZED_VERSIONS:
             raise HybridQdrantError("hybrid authorized version set is invalid")
         normalized: dict[str, str] = {}
         for version_id, resource_id in authorized_versions.items():
@@ -394,20 +455,35 @@ class LibraryHybridQdrantStore:
             conditions.append(FieldCondition(key="owner_user_id", match=MatchValue(value=owner_user_id)))
         elif owner_user_id is not None:
             raise HybridQdrantError("hybrid public search must not carry a private owner filter")
-        result = self._client.query_points(
-            collection_name=collection_name,
-            query=query,
-            query_filter=Filter(must=conditions),
-            limit=limit,
-            with_payload=True,
-            with_vectors=False,
-            timeout=timeout_seconds,
-            using=vector_name,
-            search_params=search_params,
-        )
-        points = getattr(result, "points", result)
-        if not isinstance(points, list):
-            raise HybridQdrantError("hybrid Qdrant search response is invalid")
+        # B1: ``MatchAny`` over at most one batch of versions per query.  The
+        # top ``limit`` of the union is the top ``limit`` of the per-batch top
+        # ``limit`` lists, so the merged result equals one query over all.
+        if not isinstance(excluded_page_kinds, tuple) or any(
+                not isinstance(kind, str) or not kind for kind in excluded_page_kinds):
+            raise HybridQdrantError("hybrid excluded page kinds are invalid")
+        excluded = [FieldCondition(key="page_kind", match=MatchAny(any=sorted(set(excluded_page_kinds))))] \
+            if excluded_page_kinds else []
+        ordered_versions = sorted(normalized)
+        points: list = []
+        for start in range(0, len(ordered_versions), self._version_batch_size):
+            batch = ordered_versions[start:start + self._version_batch_size]
+            result = self._client.query_points(
+                collection_name=collection_name,
+                query=query,
+                query_filter=Filter(must=[
+                    FieldCondition(key="version_id", match=MatchAny(any=batch)), *conditions[1:],
+                ], must_not=excluded or None),
+                limit=limit,
+                with_payload=True,
+                with_vectors=False,
+                timeout=timeout_seconds,
+                using=vector_name,
+                search_params=search_params,
+            )
+            batch_points = getattr(result, "points", result)
+            if not isinstance(batch_points, list):
+                raise HybridQdrantError("hybrid Qdrant search response is invalid")
+            points.extend(batch_points)
         hits: list[HybridRawSearchHit] = []
         for point in points:
             try:
@@ -426,7 +502,10 @@ class LibraryHybridQdrantStore:
             ):
                 raise HybridQdrantError("hybrid Qdrant search crossed an authorization filter")
             hits.append(HybridRawSearchHit(point_id, score, payload, collection_name, vector_name))
-        return hits
+        if len(ordered_versions) <= self._version_batch_size:
+            return hits  # one query: Qdrant's own order, unchanged
+        hits.sort(key=lambda hit: (-hit.score, str(hit.id)))
+        return hits[:limit]
 
     def fetch_authorized_adjacent_chunks(
         self,
@@ -532,8 +611,7 @@ class LibraryHybridQdrantStore:
             chunks.append(LibraryAdjacentChunk(point_id, payload, collection_name))
         return sorted(chunks, key=lambda chunk: chunk.payload["chunk_index"])
 
-    @staticmethod
-    def _search_params(vector_name: str, search_profile: str):
+    def _search_params(self, vector_name: str, search_profile: str):
         """Resolve explicit search parameters for one named-vector query.
 
         The dense vector is the only HNSW-backed representation in these
@@ -545,7 +623,7 @@ class LibraryHybridQdrantStore:
         """
 
         if vector_name == HYBRID_DENSE_VECTOR:
-            return library_search_params(search_profile)
+            return self._settings.search_params(search_profile)
         if vector_name == HYBRID_SPARSE_VECTOR:
             return None
         raise HybridQdrantError("hybrid query vector is invalid")
@@ -752,3 +830,9 @@ def fuse_global_weighted(
         )
         for value, (collection, point_id), state in ordered
     ]
+
+
+def excluded_page_kinds_from_environment(environ: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """The page kinds every library search leaves out (B14), read once at the composition edge."""
+
+    return PageKindSettings.from_environment(environ).excluded_kinds

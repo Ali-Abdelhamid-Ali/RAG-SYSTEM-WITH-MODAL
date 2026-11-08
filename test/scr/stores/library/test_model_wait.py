@@ -73,3 +73,69 @@ def test_the_settings_are_read_and_bounded() -> None:
                 {"RAVEN_LIBRARY_MODEL_WAIT_POLL_SECONDS": "0"}, {"RAVEN_LIBRARY_MODEL_WAIT_POLL_SECONDS": "x"}):
         with pytest.raises(ValueError):
             LibraryModelWaitSettings.from_environment(env)
+
+
+# -- C1: the proactive gate (release 2026-11-08) ---------------------------------------------------
+
+PROACTIVE = LibraryModelWaitSettings(max_wait_seconds=300, poll_seconds=10, ready_ttl_seconds=120)
+
+
+def test_proactive_gate_never_probes_without_a_due_gpu_job() -> None:
+    probe = Probe("ready")
+    gate = ModelWaitGate(probe=probe, settings=PROACTIVE, clock=Clock())
+    assert gate.gpu_claim_allowed(lambda: False) is False
+    assert probe.calls == 0
+
+
+def test_proactive_gate_probes_until_ready_then_stays_open_for_the_ttl() -> None:
+    clock, probe = Clock(), Probe("starting", "ready")
+    gate = ModelWaitGate(probe=probe, settings=PROACTIVE, clock=clock)
+    assert gate.gpu_claim_allowed(lambda: True) is False      # probe 1: starting
+    clock.now = 5
+    assert gate.gpu_claim_allowed(lambda: True) is False and probe.calls == 1
+    clock.now = 10
+    assert gate.gpu_claim_allowed(lambda: True) is True and probe.calls == 2
+    clock.now = 100
+    assert gate.gpu_claim_allowed(lambda: pytest.fail("fresh: no query")) is True and probe.calls == 2
+    clock.now = 131                                           # stale: ready again needed
+    assert gate.gpu_claim_allowed(lambda: True) is False and probe.calls == 3
+
+
+def test_a_success_refreshes_freshness_and_a_cold_start_clears_it() -> None:
+    clock, probe = Clock(), Probe("ready")
+    gate = ModelWaitGate(probe=probe, settings=PROACTIVE, clock=clock)
+    clock.now = 50
+    gate.model_proven_ready()
+    assert gate.gpu_claim_allowed(lambda: True) is True and probe.calls == 0
+    gate.cold_start_seen()
+    clock.now = 51
+    assert gate.gpu_claim_allowed(lambda: False) is False, "a cold start voided the freshness"
+
+
+def test_proactive_wait_gives_up_after_the_bound_and_stops_refunds() -> None:
+    clock = Clock()
+    gate = ModelWaitGate(probe=Probe(), settings=PROACTIVE, clock=clock)
+    assert gate.gpu_claim_allowed(lambda: True) is False
+    clock.now = 300
+    assert gate.gpu_claim_allowed(lambda: True) is True
+    assert gate.cold_start_seen() is False
+    gate.model_proven_ready()
+    assert gate.cold_start_seen() is True
+
+
+def test_proactive_off_or_no_probe_is_always_open() -> None:
+    assert ModelWaitGate(probe=None).gpu_claim_allowed(lambda: pytest.fail("unused")) is True
+    off = ModelWaitGate(probe=Probe(), settings=LibraryModelWaitSettings(proactive=False))
+    assert off.gpu_claim_allowed(lambda: pytest.fail("unused")) is True
+
+
+def test_the_proactive_settings_are_read_and_bounded() -> None:
+    read = LibraryModelWaitSettings.from_environment({
+        "RAVEN_LIBRARY_MODEL_READY_TTL_SECONDS": "60", "RAVEN_LIBRARY_MODEL_WAIT_PROACTIVE": "false",
+    })
+    assert read.ready_ttl_seconds == 60 and read.proactive is False
+    assert LibraryModelWaitSettings().ready_ttl_seconds == 120 and LibraryModelWaitSettings().proactive is True
+    for env in ({"RAVEN_LIBRARY_MODEL_READY_TTL_SECONDS": "9"}, {"RAVEN_LIBRARY_MODEL_READY_TTL_SECONDS": "291"},
+                {"RAVEN_LIBRARY_MODEL_WAIT_PROACTIVE": "maybe"}):
+        with pytest.raises(ValueError):
+            LibraryModelWaitSettings.from_environment(env)

@@ -115,6 +115,8 @@ ACTIVE_OWNED_TABLES = HISTORICAL_OWNED_TABLES - {"chats", "messages"} - RETIRED_
 LIBRARY_OWNED_TABLES = frozenset({
     "rag_library_nodes", "rag_library_resources", "rag_library_versions",
     "rag_library_jobs", "rag_library_search_leases",
+    # B3 (``20261109_private_content_key``): a private file's other staging keys.
+    "rag_library_resource_key_aliases",
 })
 BROWSER_AUTH_OWNED_TABLES = frozenset({
     "rag_browser_auth_transactions", "rag_browser_auth_identities", "rag_browser_auth_families",

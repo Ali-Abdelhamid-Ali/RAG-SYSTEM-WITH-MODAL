@@ -8,6 +8,7 @@ import anyio
 import pytest
 
 from scr.integrations.raven_chat_service import RavenChatServiceSettings
+from scr.shared.language import with_language_rule
 from scr.integrations.raven_job_contract import RavenDeliveryError, RavenDeliveryReceipt, RavenDeliveryStaleSource
 from scr.integrations.raven_job_service import (
     RavenJobDispatcher,
@@ -426,10 +427,11 @@ def test_native_worker_sends_prior_turn_after_a_summary_watermark(monkeypatch) -
     )
     asyncio.run(handler._generate_answer(job))
 
+    # Plan 2026-11-08 A5: the current turn closes with the language rule.
     assert [(message.role, message.content) for message in captured[-3:]] == [
         ("user", prior_question.content),
         ("assistant", prior_answer.content),
-        ("user", followup.content),
+        ("user", with_language_rule(followup.content, question=followup.content)),
     ]
     assert persisted == ["A durable answer\n\n" + _GENERAL_EN]
 
@@ -492,6 +494,8 @@ def test_native_library_followup_uses_production_store_epoch_with_summary(monkey
     monkeypatch.setattr(RagChatJobRepository, "failure_notice_reply_message_ids", lambda *args, **kwargs: frozenset())
     # Nor any course command (M13 T15) to exclude.
     monkeypatch.setattr(RagChatJobRepository, "assistant_turn_message_ids", lambda *args, **kwargs: frozenset())
+    # Nor any answer stored incomplete (plan 2026-11-08 A4).
+    monkeypatch.setattr(RagChatJobRepository, "incomplete_answer_reply_message_ids", lambda *args, **kwargs: frozenset())
     class History:
         def history_through_source(self, **kwargs): return (old_scope, question, reply, followup)
         def resolve_verified_message(self, **kwargs):
@@ -702,7 +706,8 @@ def test_native_worker_rebuilds_an_edited_source_without_old_derived_summary(mon
 
     rendered = [message.content for message in captured]
     assert prior_question.content in rendered
-    assert edited_question.content in rendered
+    # Plan 2026-11-08 A5: the current turn closes with the language rule.
+    assert with_language_rule(edited_question.content, question=edited_question.content) in rendered
     assert "Old derived summary that no longer describes the edit." not in rendered
     assert old_reply.content not in rendered
     assert invalidations == [
@@ -1911,6 +1916,12 @@ def _run_m53_library_answer(
     epoch_message_ids: frozenset[str] | None = None,
     answer_quality=None,
     retry_sampling=None,
+    answer_min_tokens: int = 0,
+    citation_support=None,
+    citation_scorer=None,
+    turn_search=None,
+    course_catalog=None,
+    answer_pivot=None,
 ):
     """Drive one native answer for M5.3 without a database.
 
@@ -2058,6 +2069,9 @@ def _run_m53_library_answer(
         text = next(answers) if answers is not None else raw
         if isinstance(text, Exception):
             raise text
+        if isinstance(text, ModelAnswer):
+            # A full answer with its own facts (plan 2026-11-08 A3: output tokens).
+            return text
         return ModelAnswer(text=text, finish_reason="stop")
 
     monkeypatch.setattr(jobs, "_generate_with_telemetry", fake_generate)
@@ -2069,16 +2083,23 @@ def _run_m53_library_answer(
 
     llm = object() if turn is None else SimpleNamespace(complete_turn_analysis=complete_turn_analysis)
     context = Context()
+    if citation_scorer is not None:
+        # Plan 2026-11-08 A6: the assembler's record-only scorer.
+        context.score_citation_support = citation_scorer
     handler = jobs.NativeRavenJobGenerationHandler(
         session_factory=lambda: None,
         chat_service=SimpleNamespace(
             _leases=Leases(), _memory=SQLChatMemoryOrchestrator(token_budget=6_000), _llm=llm,
             _settings=SimpleNamespace(
                 history_limit=20, request_timeout_seconds=60, medmo_model="medmo-test", max_new_tokens=512,
-                retry_sampling=retry_sampling,
+                retry_sampling=retry_sampling, answer_min_tokens=answer_min_tokens,
             ),
         ),
         answer_quality=answer_quality,
+        citation_support=citation_support,
+        turn_search=turn_search,
+        course_catalog=course_catalog,
+        answer_pivot=answer_pivot,
         history_provider=History(),
         native_store_factory=lambda: SimpleNamespace() if epoch_message_ids is None else SimpleNamespace(
             native_selection_epoch_message_ids=lambda **_kwargs: epoch_message_ids),
@@ -2157,7 +2178,7 @@ def test_library_answer_with_no_displayed_citation_is_outside_sources_with_the_d
         "outside_sources", "missing", 0, 1,
     )
     assert (decision.fallback_status, decision.finish_reason, decision.prompt_version) == (
-        "none", "stop", "raven-native-library-answer-v9",
+        "none", "stop", "raven-native-library-answer-v11",
     )
     # Sentences are counted on the model's own text, not on the declaration.
     assert (decision.cited_sentence_count, decision.answer_sentence_count) == (0, 1)
@@ -2223,7 +2244,7 @@ def test_native_library_no_context_answers_once_from_general_knowledge_under_the
     assert run.context_calls and run.context_calls[0]["prior_messages"] == ()
     assert len(run.generated) == 1
     generation = run.generated[0]
-    assert generation["invocation"].prompt_version == "raven-native-library-answer-v9"
+    assert generation["invocation"].prompt_version == "raven-native-library-answer-v11"
     contents = "\n".join(message.content for message in generation["messages"])
     assert "source_data_json" not in contents
     assert "general medical knowledge" in generation["messages"][0].content
@@ -2295,7 +2316,7 @@ def test_plain_chat_without_a_library_selection_is_never_declared(monkeypatch) -
     [(_method, payload)] = run.persisted
     assert payload["content"] == "A plain answer with no marker.\n\n" + _GENERAL_EN
     assert payload["answer_decision"].outcome == "model"
-    assert payload["answer_decision"].prompt_version == "raven-native-answer-v2"
+    assert payload["answer_decision"].prompt_version == "raven-native-answer-v3"
 
 
 def test_a_declared_answer_over_the_byte_limit_fails_closed(monkeypatch) -> None:
@@ -2959,7 +2980,7 @@ def test_native_library_prompt_persists_only_valid_final_citations_and_records_s
     ) == (
         "model", "unknown", "unknown_stripped", 1, 1, 1,
         "not_configured", "vector_baseline", "deterministic_baseline",
-            "none", "raven-native-library-answer-v9",
+            "none", "raven-native-library-answer-v11",
     )
     assert recorded[0]["sources"] == (library_source,)
     # Only the label the delivered answer still cites is marked cited; the
@@ -3251,109 +3272,43 @@ def test_native_library_runtime_composition_is_inert_without_explicit_library_en
 
 
 def test_native_library_reranker_is_opt_in_and_reserves_the_total_retrieval_budget(monkeypatch) -> None:
-    """The dispatcher keeps dense retrieval as the default and bounds rerank time."""
-    import importlib
+    """The dispatcher composes hybrid retrieval and bounds rerank time."""
     import scr.integrations.raven_job_service as jobs
-    import scr.integrations.library_access as library_access
-    import scr.integrations.vision_context_policy as vision_policy
-    import scr.stores.library.management as management_module
-    import scr.stores.library.search_pipeline as search_pipeline_module
-    import scr.stores.library.qdrant as qdrant_module
-    import scr.stores.rerankers.providers.modal_bge_reranker as reranker_module
 
-    embedding_module = importlib.import_module("scr.stores.embeddings.providers.ModalBGEEmbeddingProvider")
     created: dict[str, object] = {}
-
-    class FakeSearch:
-        def __init__(self, **kwargs):
-            created["search"] = self
-
-        def close(self):
-            created["search_closed"] = True
-
-    class FakeReranker:
-        def __init__(self, **kwargs):
-            created["reranker"] = self
-            created["reranker_kwargs"] = kwargs
-
-        def close(self):
-            created["reranker_closed"] = True
-
-        def validate_configuration(self):
-            created["reranker_validated"] = True
-
-        def score(self, _query, documents):
-            return [0.0] * len(documents)
-
-    monkeypatch.setenv("RAG_LIBRARY_ENABLED", "true")
-    monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "isolated")
+    _patch_composition(monkeypatch, created=created, hybrid=True)
     monkeypatch.setenv("RAVEN_LIBRARY_RERANK_ENABLED", "true")
     monkeypatch.setenv("RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS", "20")
-    monkeypatch.setattr(search_pipeline_module, "LibrarySearchPipeline", FakeSearch)
-    monkeypatch.setattr(qdrant_module, "LibraryQdrantStore", lambda: object())
-    monkeypatch.setattr(embedding_module, "ModalBGEEmbeddingProvider", lambda **_kwargs: object())
-    monkeypatch.setattr(management_module, "LibraryManagementService", lambda _session_factory: object())
-    monkeypatch.setattr(library_access, "RavenLibraryIdentityResolver", lambda _session_factory: object())
-    monkeypatch.setattr(vision_policy, "isolated_medmo_vision_context_policy", lambda: object())
-    monkeypatch.setattr(reranker_module, "ModalBGEReranker", FakeReranker)
 
     assembler, search, reranker = jobs.compose_native_library_context(
         session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
     )
 
-    assert search is created["search"]
-    assert reranker is created["reranker"]
+    assert search is assembler._retrieval._search
+    assert created["search_kwargs"][-1]["qdrant"] is created["hybrid_store"]
     assert created["reranker_kwargs"]["service_auth_settings"] is not None
     assert created["reranker_kwargs"]["request_timeout_seconds"] == 20.0
-    assert created["reranker_validated"] is True
     assert assembler._policy.search_deadline_seconds == 100.0
     assert assembler._retrieval._post_processor._reranker is reranker
 
-
-def test_native_library_local_query_overlay_routes_only_dense_calls_with_the_reviewed_budget(monkeypatch) -> None:
+def test_native_library_local_query_overlay_routes_only_query_calls_with_the_reviewed_budget(monkeypatch) -> None:
     """The local model URL changes query providers, never local authorization/Qdrant."""
     import importlib
     import scr.integrations.raven_job_service as jobs
-    import scr.integrations.library_access as library_access
-    import scr.integrations.vision_context_policy as vision_policy
-    import scr.stores.library.management as management_module
     import scr.stores.library.search_pipeline as search_pipeline_module
-    import scr.stores.library.qdrant as qdrant_module
-    import scr.stores.rerankers.providers.modal_bge_reranker as reranker_module
 
-    embedding_module = importlib.import_module("scr.stores.embeddings.providers.ModalBGEEmbeddingProvider")
+    hybrid_embedding_module = importlib.import_module("scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider")
     created: dict[str, object] = {}
-
-    class Search:
-        def __init__(self, **kwargs):
-            created["search_kwargs"] = kwargs
-
-        def close(self):
-            pass
-
-    class Reranker:
-        def __init__(self, **kwargs):
-            created["reranker_kwargs"] = kwargs
-
-        def close(self):
-            pass
-
-        def validate_configuration(self):
-            pass
-
-        def score(self, _query, documents):
-            return [0.0] * len(documents)
+    _patch_composition(monkeypatch, created=created, hybrid=True)
 
     def embedding(**kwargs):
-        created["embedding_kwargs"] = kwargs
+        created.setdefault("embedding_kwargs", []).append(kwargs)
         return object()
 
     def search_client(*, deadline_seconds):
-        created["embedding_deadline"] = deadline_seconds
+        created.setdefault("embedding_deadlines", []).append(deadline_seconds)
         return object()
 
-    monkeypatch.setenv("RAG_LIBRARY_ENABLED", "true")
-    monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "isolated")
     monkeypatch.setenv("RAVEN_LIBRARY_LOCAL_QUERY_ENABLED", "1")
     monkeypatch.setenv("RAVEN_LIBRARY_QUERY_MODEL_URL", "http://query-model.internal:8000")
     monkeypatch.setenv("RAVEN_LIBRARY_RERANK_ENABLED", "true")
@@ -3366,14 +3321,10 @@ def test_native_library_local_query_overlay_routes_only_dense_calls_with_the_rev
     # With a 20-second rerank reserve, the local vector window is forty
     # seconds.  This server-owned cap leaves ten seconds for Qdrant.
     monkeypatch.setenv("RAVEN_LIBRARY_SEARCH_EMBEDDING_TIMEOUT_SECONDS", "30")
-    monkeypatch.setattr(search_pipeline_module, "LibrarySearchPipeline", Search)
+    # Local hybrid serving needs its parity receipt; its own tests pin that gate.
+    monkeypatch.setattr(jobs, "_require_local_query_hybrid_parity_receipt", lambda: None)
     monkeypatch.setattr(search_pipeline_module, "build_library_search_embedding_http_client", search_client)
-    monkeypatch.setattr(qdrant_module, "LibraryQdrantStore", lambda: object())
-    monkeypatch.setattr(embedding_module, "ModalBGEEmbeddingProvider", embedding)
-    monkeypatch.setattr(management_module, "LibraryManagementService", lambda _session_factory: object())
-    monkeypatch.setattr(library_access, "RavenLibraryIdentityResolver", lambda _session_factory: object())
-    monkeypatch.setattr(vision_policy, "isolated_medmo_vision_context_policy", lambda: object())
-    monkeypatch.setattr(reranker_module, "ModalBGEReranker", Reranker)
+    monkeypatch.setattr(hybrid_embedding_module, "ModalBGEHybridEmbeddingProvider", embedding)
 
     assembler, _search, _reranker = jobs.compose_native_library_context(
         session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
@@ -3382,17 +3333,17 @@ def test_native_library_local_query_overlay_routes_only_dense_calls_with_the_rev
     # Twenty seconds are reserved for reranking.  The one BGE request and all
     # local Qdrant reads share the remaining forty seconds; no 660s worker
     # timeout reaches a selected-source request.
-    assert created["embedding_deadline"] == 40.0
-    assert created["embedding_kwargs"]["gateway_url"] == "http://query-model.internal:8000"
+    assert set(created["embedding_deadlines"]) == {40.0}
+    assert {kwargs["gateway_url"] for kwargs in created["embedding_kwargs"]} == {"http://query-model.internal:8000"}
     assert created["reranker_kwargs"]["gateway_url"] == "http://query-model.internal:8000"
-    assert created["search_kwargs"]["qdrant_timeout_seconds"] == 3.0
-    assert created["search_kwargs"]["safe_retry_count"] == 2
-    assert created["search_kwargs"]["safe_retry_backoff_seconds"] == 0.2
+    search_kwargs = created["search_kwargs"][-1]
+    assert search_kwargs["qdrant_timeout_seconds"] == 3.0
+    assert search_kwargs["safe_retry_count"] == 2
+    assert search_kwargs["safe_retry_backoff_seconds"] == 0.2
     assert assembler._policy.search_deadline_seconds == 40.0
     assert assembler._policy.lease_seconds == 720
     assert assembler._serving_context_tokens == 9_000
     assert assembler._max_answer_tokens == 640
-
 
 def test_native_library_local_query_rejects_hybrid_without_a_parity_receipt(monkeypatch) -> None:
     import scr.integrations.raven_job_service as jobs
@@ -3514,7 +3465,7 @@ def test_native_runtime_policy_evidence_binds_the_bare_question_rerank_construct
     from scr.stores.library.evaluation_entrypoint import _normalize_runtime_policy
 
     monkeypatch.setenv("RAVEN_LIBRARY_LOCAL_QUERY_ENABLED", "false")
-    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "false")
+    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "true")
     monkeypatch.setenv("RAVEN_LIBRARY_RERANK_ENABLED", "true")
     monkeypatch.setenv("RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS", "20")
     monkeypatch.delenv("RAVEN_LIBRARY_RERANK_CALIBRATION_ENABLED", raising=False)
@@ -3533,28 +3484,20 @@ def test_native_runtime_policy_evidence_binds_the_bare_question_rerank_construct
     assert jobs.native_library_runtime_policy_evidence()["rerank"] == {"enabled": False}
 
 
-def test_native_library_rejects_dense_cutoff_for_rrf_hybrid_results(monkeypatch) -> None:
-    """An RRF ordering value is not a cosine similarity threshold."""
-    import types
+def test_native_library_refuses_to_compose_without_the_hybrid_gate(monkeypatch) -> None:
+    """D1: hybrid-v1 is the only index profile; nothing opens without it."""
     import scr.integrations.raven_job_service as jobs
-    import scr.stores.library.evaluation_calibration as calibration_module
 
-    monkeypatch.setenv("RAG_LIBRARY_ENABLED", "true")
-    monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "isolated")
-    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "true")
-    monkeypatch.setattr(
-        calibration_module,
-        "load_enabled_dense_calibration_from_environment",
-        lambda: types.SimpleNamespace(min_score=0.42, calibration_version="dense-dev-v1"),
-    )
+    created: dict[str, object] = {}
+    _patch_composition(monkeypatch, created=created, hybrid=False)
 
-    with pytest.raises(ValueError, match="cannot be used with hybrid"):
+    with pytest.raises(ValueError, match="serves only hybrid-v1"):
         jobs.compose_native_library_context(
             session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
         )
+    assert "search_kwargs" not in created and "store_kwargs" not in created
 
-
-def test_native_library_hybrid_search_is_explicitly_gated_and_readiness_checked(monkeypatch) -> None:
+def test_native_library_hybrid_search_is_readiness_checked_and_owned_by_the_dispatcher(monkeypatch) -> None:
     import importlib
     import scr.integrations.raven_job_service as jobs
     import scr.integrations.library_access as library_access
@@ -3562,18 +3505,9 @@ def test_native_library_hybrid_search_is_explicitly_gated_and_readiness_checked(
     import scr.stores.library.hybrid_qdrant as hybrid_qdrant_module
     import scr.stores.library.management as management_module
     import scr.stores.library.search_pipeline as search_pipeline_module
-    import scr.stores.library.qdrant as qdrant_module
 
-    dense_embedding_module = importlib.import_module("scr.stores.embeddings.providers.ModalBGEEmbeddingProvider")
     hybrid_embedding_module = importlib.import_module("scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider")
     created: dict[str, object] = {}
-
-    class DenseSearch:
-        def __init__(self, **_kwargs):
-            created["dense"] = self
-
-        def close(self):
-            created["dense_closed"] = True
 
     class HybridReadiness:
         def __init__(self, **_kwargs):
@@ -3595,12 +3529,9 @@ def test_native_library_hybrid_search_is_explicitly_gated_and_readiness_checked(
     monkeypatch.setenv("RAG_LIBRARY_ENABLED", "true")
     monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "isolated")
     monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "true")
-    monkeypatch.setattr(search_pipeline_module, "LibrarySearchPipeline", DenseSearch)
     monkeypatch.setattr(search_pipeline_module, "HybridLibraryPipelineReadiness", HybridReadiness)
     monkeypatch.setattr(search_pipeline_module, "HybridLibrarySearchPipeline", HybridSearch)
-    monkeypatch.setattr(qdrant_module, "LibraryQdrantStore", lambda: object())
-    monkeypatch.setattr(hybrid_qdrant_module, "LibraryHybridQdrantStore", lambda: object())
-    monkeypatch.setattr(dense_embedding_module, "ModalBGEEmbeddingProvider", lambda **_kwargs: object())
+    monkeypatch.setattr(hybrid_qdrant_module, "LibraryHybridQdrantStore", lambda **_kwargs: object())
     monkeypatch.setattr(hybrid_embedding_module, "ModalBGEHybridEmbeddingProvider", lambda **_kwargs: object())
     monkeypatch.setattr(management_module, "LibraryManagementService", lambda _session_factory: object())
     monkeypatch.setattr(library_access, "RavenLibraryIdentityResolver", lambda _session_factory: object())
@@ -3611,29 +3542,18 @@ def test_native_library_hybrid_search_is_explicitly_gated_and_readiness_checked(
     )
 
     assert reranker is None and created["checked"] is True and created["readiness_closed"] is True
-    assert assembler._retrieval._search is created["dense"]
-    assert assembler._retrieval._hybrid_search is created["hybrid"]
+    assert assembler._retrieval._search is created["hybrid"] and resources is created["hybrid"]
     resources.close()
-    assert created["dense_closed"] is True and created["hybrid_closed"] is True
+    assert created["hybrid_closed"] is True
 
-
-def test_native_library_hybrid_readiness_failure_closes_the_dense_transport(monkeypatch) -> None:
+def test_native_library_hybrid_readiness_failure_closes_the_readiness_and_opens_no_search(monkeypatch) -> None:
     import importlib
     import scr.integrations.raven_job_service as jobs
     import scr.stores.library.search_pipeline as search_pipeline_module
-    import scr.stores.library.qdrant as qdrant_module
     import scr.stores.library.hybrid_qdrant as hybrid_qdrant_module
 
-    dense_embedding_module = importlib.import_module("scr.stores.embeddings.providers.ModalBGEEmbeddingProvider")
     hybrid_embedding_module = importlib.import_module("scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider")
     closed: list[str] = []
-
-    class DenseSearch:
-        def __init__(self, **_kwargs):
-            pass
-
-        def close(self):
-            closed.append("dense")
 
     class FailingReadiness:
         def __init__(self, **_kwargs):
@@ -3645,22 +3565,23 @@ def test_native_library_hybrid_readiness_failure_closes_the_dense_transport(monk
         def close(self):
             closed.append("readiness")
 
+    class NoSearch:
+        def __init__(self, **_kwargs):
+            raise AssertionError("no search pipeline after a failed readiness")
+
     monkeypatch.setenv("RAG_LIBRARY_ENABLED", "true")
     monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "isolated")
     monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "true")
-    monkeypatch.setattr(search_pipeline_module, "LibrarySearchPipeline", DenseSearch)
     monkeypatch.setattr(search_pipeline_module, "HybridLibraryPipelineReadiness", FailingReadiness)
-    monkeypatch.setattr(qdrant_module, "LibraryQdrantStore", lambda: object())
-    monkeypatch.setattr(hybrid_qdrant_module, "LibraryHybridQdrantStore", lambda: object())
-    monkeypatch.setattr(dense_embedding_module, "ModalBGEEmbeddingProvider", lambda **_kwargs: object())
+    monkeypatch.setattr(search_pipeline_module, "HybridLibrarySearchPipeline", NoSearch)
+    monkeypatch.setattr(hybrid_qdrant_module, "LibraryHybridQdrantStore", lambda **_kwargs: object())
     monkeypatch.setattr(hybrid_embedding_module, "ModalBGEHybridEmbeddingProvider", lambda **_kwargs: object())
 
     with pytest.raises(RuntimeError, match="not provisioned"):
         jobs.compose_native_library_context(
             session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
         )
-    assert closed == ["dense", "readiness"]
-
+    assert closed == ["readiness"]
 
 def _patch_composition(monkeypatch, *, created: dict[str, object], hybrid: bool) -> None:
     """Replace every store, transport and provider ``compose_native_library_context`` opens."""
@@ -3670,10 +3591,8 @@ def _patch_composition(monkeypatch, *, created: dict[str, object], hybrid: bool)
     import scr.stores.library.hybrid_qdrant as hybrid_qdrant_module
     import scr.stores.library.management as management_module
     import scr.stores.library.neighbors as neighbors_module
-    import scr.stores.library.qdrant as qdrant_module
     import scr.stores.library.search_pipeline as search_pipeline_module
 
-    dense_embedding_module = importlib.import_module("scr.stores.embeddings.providers.ModalBGEEmbeddingProvider")
     hybrid_embedding_module = importlib.import_module("scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider")
     reranker_module = importlib.import_module("scr.stores.rerankers.providers.modal_bge_reranker")
 
@@ -3693,18 +3612,22 @@ def _patch_composition(monkeypatch, *, created: dict[str, object], hybrid: bool)
         def validate_configuration(self): pass
         def close(self): pass
 
-    created["dense_store"] = object()
     created["hybrid_store"] = object()
     monkeypatch.setenv("RAG_LIBRARY_ENABLED", "true")
     monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "isolated")
+    # hybrid-v1 is the only profile (D1): ``hybrid=False`` proves the refusal.
     monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "true" if hybrid else "false")
-    monkeypatch.setattr(search_pipeline_module, "LibrarySearchPipeline", Search)
     monkeypatch.setattr(search_pipeline_module, "HybridLibraryPipelineReadiness", Search)
     monkeypatch.setattr(search_pipeline_module, "HybridLibrarySearchPipeline", Search)
-    monkeypatch.setattr(qdrant_module, "LibraryQdrantStore", lambda: created["dense_store"])
-    hybrid_stores = iter((object(), created["hybrid_store"]))
-    monkeypatch.setattr(hybrid_qdrant_module, "LibraryHybridQdrantStore", lambda: next(hybrid_stores))
-    monkeypatch.setattr(dense_embedding_module, "ModalBGEEmbeddingProvider", lambda **_kwargs: object())
+    # The readiness check opens its own store; the search and neighbours share the second.
+    import itertools
+    hybrid_stores = itertools.cycle((object(), created["hybrid_store"]))
+
+    def hybrid_store(**kwargs):
+        created.setdefault("store_kwargs", []).append(kwargs)
+        return next(hybrid_stores)
+
+    monkeypatch.setattr(hybrid_qdrant_module, "LibraryHybridQdrantStore", hybrid_store)
     monkeypatch.setattr(hybrid_embedding_module, "ModalBGEHybridEmbeddingProvider", lambda **_kwargs: object())
     monkeypatch.setattr(reranker_module, "ModalBGEReranker", FakeReranker)
     monkeypatch.setattr(management_module, "LibraryManagementService", lambda _session_factory: object())
@@ -3733,9 +3656,10 @@ def test_native_library_hybrid_neighbors_read_the_same_hybrid_store_as_the_searc
     assert reranker is not None
     hybrid_search_kwargs = created["search_kwargs"][-1]
     assert hybrid_search_kwargs["qdrant"] is created["hybrid_store"]
-    assert created["neighbor_kwargs"] == {
-        "qdrant": created["dense_store"], "hybrid_qdrant": created["hybrid_store"], "deadline_seconds": 15.0,
-    }
+    assert created["neighbor_kwargs"] == {"hybrid_qdrant": created["hybrid_store"], "deadline_seconds": 15.0}
+    # D3: both stores take the one typed settings object read at this edge.
+    first, second = created["store_kwargs"][:2]
+    assert first["settings"] is second["settings"] and second["settings"].live_hnsw_ef == 128
     post_processor = assembler._retrieval._post_processor
     assert post_processor._neighbors is not None
     assert (post_processor._policy.rerank_candidates, post_processor._policy.rerank_keep,
@@ -3827,7 +3751,7 @@ def test_native_library_retrieval_cycle_is_configurable_and_zero_seeds_turn_the_
     import scr.integrations.raven_job_service as jobs
 
     created: dict[str, object] = {}
-    _patch_composition(monkeypatch, created=created, hybrid=False)
+    _patch_composition(monkeypatch, created=created, hybrid=True)
     monkeypatch.setenv("RAVEN_LIBRARY_RERANK_ENABLED", "true")
     monkeypatch.setenv("RAVEN_LIBRARY_RERANK_CANDIDATES", "12")
     monkeypatch.setenv("RAVEN_LIBRARY_RERANK_KEEP", "4")
@@ -3843,7 +3767,7 @@ def test_native_library_retrieval_cycle_is_configurable_and_zero_seeds_turn_the_
     assert (post_processor._policy.rerank_candidates, post_processor._policy.rerank_keep,
             post_processor._policy.neighbor_seeds) == (12, 4, 0)
     assert assembler._policy.max_sources == 4
-    # One dense version may fill the reranker window.
+    # One selected version may fill the reranker window.
     assert assembler._policy.per_version_limit == 12
     evidence = jobs.native_library_runtime_policy_evidence()
     assert evidence["retrieval_cycle"] == {
@@ -3859,7 +3783,7 @@ def test_native_library_relevance_floor_is_a_setting_and_zero_turns_it_off(monke
     import scr.integrations.raven_job_service as jobs
 
     created: dict[str, object] = {}
-    _patch_composition(monkeypatch, created=created, hybrid=False)
+    _patch_composition(monkeypatch, created=created, hybrid=True)
     monkeypatch.setenv("RAVEN_LIBRARY_RERANK_ENABLED", "true")
     monkeypatch.setenv("RAVEN_LIBRARY_MIN_RERANK_RELEVANCE", "0.25")
     assembler, _search, _reranker = jobs.compose_native_library_context(
@@ -3879,7 +3803,8 @@ def test_native_library_rerank_window_cannot_exceed_the_local_query_window(monke
     import scr.integrations.raven_job_service as jobs
 
     created: dict[str, object] = {}
-    _patch_composition(monkeypatch, created=created, hybrid=False)
+    _patch_composition(monkeypatch, created=created, hybrid=True)
+    monkeypatch.setattr(jobs, "_require_local_query_hybrid_parity_receipt", lambda: None)
     monkeypatch.setenv("RAVEN_LIBRARY_LOCAL_QUERY_ENABLED", "true")
     monkeypatch.setenv("RAVEN_LIBRARY_QUERY_MODEL_URL", "http://gateway.invalid")
     monkeypatch.setenv("RAVEN_LIBRARY_SEARCH_EMBEDDING_TIMEOUT_SECONDS", "20")
@@ -3961,55 +3886,28 @@ def test_native_library_neighbors_reuse_the_selected_qdrant_store_outside_the_ve
     """M13 T18 (intended change): the neighbour read is no longer reserved
     from the vector envelope (it ran 120 - 15 = 105 s); it runs after the
     search under its own bound, inside the search lease."""
-    import importlib
     import scr.integrations.raven_job_service as jobs
-    import scr.integrations.library_access as library_access
-    import scr.integrations.vision_context_policy as vision_policy
-    import scr.stores.library.management as management_module
-    import scr.stores.library.neighbors as neighbors_module
-    import scr.stores.library.search_pipeline as search_pipeline_module
-    import scr.stores.library.qdrant as qdrant_module
 
-    embedding_module = importlib.import_module("scr.stores.embeddings.providers.ModalBGEEmbeddingProvider")
     created: dict[str, object] = {}
-
-    class FakeSearch:
-        def __init__(self, **kwargs):
-            created["search_kwargs"] = kwargs
-
-    class FakeNeighbors:
-        def __init__(self, **kwargs):
-            created["neighbor_kwargs"] = kwargs
-
-    qdrant = object()
-    monkeypatch.setenv("RAG_LIBRARY_ENABLED", "true")
-    monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "isolated")
+    _patch_composition(monkeypatch, created=created, hybrid=True)
     monkeypatch.delenv("RAVEN_LIBRARY_NEIGHBORS_ENABLED", raising=False)
     monkeypatch.delenv("RAVEN_LIBRARY_NEIGHBOR_SEEDS", raising=False)
-    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "false")
+    monkeypatch.delenv("RAVEN_LIBRARY_RERANK_ENABLED", raising=False)
     monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBOR_TIMEOUT_SECONDS", "15")
-    monkeypatch.setattr(search_pipeline_module, "LibrarySearchPipeline", FakeSearch)
-    monkeypatch.setattr(qdrant_module, "LibraryQdrantStore", lambda: qdrant)
-    monkeypatch.setattr(embedding_module, "ModalBGEEmbeddingProvider", lambda **_kwargs: object())
-    monkeypatch.setattr(management_module, "LibraryManagementService", lambda _session_factory: object())
-    monkeypatch.setattr(library_access, "RavenLibraryIdentityResolver", lambda _session_factory: object())
-    monkeypatch.setattr(vision_policy, "isolated_medmo_vision_context_policy", lambda: object())
-    monkeypatch.setattr(neighbors_module, "LibraryManifestNeighbors", FakeNeighbors)
 
     assembler, _search, reranker = jobs.compose_native_library_context(
         session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
     )
 
     assert reranker is None
-    assert created["search_kwargs"]["qdrant"] is qdrant
-    assert created["neighbor_kwargs"] == {"qdrant": qdrant, "hybrid_qdrant": None, "deadline_seconds": 15.0}
+    assert created["search_kwargs"][-1]["qdrant"] is created["hybrid_store"]
+    assert created["neighbor_kwargs"] == {"hybrid_qdrant": created["hybrid_store"], "deadline_seconds": 15.0}
     assert assembler._policy.search_deadline_seconds == 120.0
     assert assembler._retrieval._post_processor._neighbors is not None
     # No reranker: the vector order is kept, but the student still sees the
     # default keep (5).
     assert assembler._policy.max_sources == 5
     assert assembler._policy.per_version_limit == 8
-
 
 def test_native_runner_closes_the_dedicated_reranker_client() -> None:
     import scr.integrations.raven_job_service as jobs
@@ -5386,7 +5284,7 @@ def test_a_text_question_is_free_text_even_with_the_image_structured_gate_on(mon
     assert [call.get("response_format") for call in run.generated] == [None]
     [(_method, payload)] = run.persisted
     assert payload["answer_decision"].outcome == "model"
-    assert payload["answer_decision"].prompt_version == "raven-native-library-answer-v9"
+    assert payload["answer_decision"].prompt_version == "raven-native-library-answer-v11"
 
 
 def test_no_title_job_and_no_query_rewrite_remain_in_the_worker() -> None:
@@ -5505,3 +5403,439 @@ def test_a_looping_plain_answer_is_cut_before_its_first_repeat(monkeypatch) -> N
     assert content.endswith(tuple("\n\n" + text for text in ALL_OUTSIDE_SOURCES_FOOTERS))
     assert sum(content.count(text) for text in ALL_OUTSIDE_SOURCES_FOOTERS) == 1
     assert "1. القرنية" in content
+
+
+# --- plan 2026-11-08 A1 (G1): ``min_tokens`` on study routes only ---------------------
+
+def _turn_json(turn_type="study_question", *, attachment=False, material=False) -> str:
+    import json
+
+    return json.dumps({"turn_type": turn_type, "refers_to_attachment": attachment,
+                       "refers_to_selected_material": material})
+
+
+@pytest.mark.parametrize("turn_type", ["study_question", "follow_up"])
+def test_a_study_answer_carries_min_tokens(monkeypatch, turn_type) -> None:
+    run = _run_m53_library_answer(monkeypatch, raw="Answer [S1].", turn=_turn_json(turn_type), answer_min_tokens=48)
+    assert run.generated[0]["min_tokens"] == 48
+
+
+def test_a_failed_analysis_is_a_study_answer_with_min_tokens(monkeypatch) -> None:
+    run = _run_m53_library_answer(monkeypatch, raw="Answer [S1].", turn="not json", answer_min_tokens=48)
+    assert run.generated[0]["min_tokens"] == 48
+
+
+@pytest.mark.parametrize("turn_type", ["social", "unclear"])
+def test_social_and_clarify_never_carry_min_tokens(monkeypatch, turn_type) -> None:
+    run = _run_m53_library_answer(monkeypatch, raw="Hello!", mode="general", turn=_turn_json(turn_type),
+                                  answer_min_tokens=48)
+    assert "min_tokens" not in run.generated[0]
+
+
+def test_an_image_answer_never_carries_min_tokens(monkeypatch) -> None:
+    run = _run_m53_library_answer(monkeypatch, raw="The image shows a retina.", mode="image", answer_min_tokens=48)
+    assert "min_tokens" not in run.generated[0]
+
+
+def test_min_tokens_off_sends_nothing(monkeypatch) -> None:
+    run = _run_m53_library_answer(monkeypatch, raw="Answer [S1].", turn=_turn_json())
+    assert "min_tokens" not in run.generated[0]
+
+
+def test_the_regeneration_inherits_min_tokens(monkeypatch) -> None:
+    from scr.integrations.raven_chat_service import SamplingProfile
+    from scr.shared.answer_quality import AnswerQualitySettings
+
+    run = _run_m53_library_answer(
+        monkeypatch, raw=["", "A full answer about the retina [S1]."], turn=_turn_json(), answer_min_tokens=48,
+        retry_sampling=SamplingProfile(name="retry", temperature=0.7),
+        answer_quality=AnswerQualitySettings(regeneration_timeout_seconds=5),
+    )
+    assert [call.get("min_tokens") for call in run.generated] == [48, 48]
+
+
+# --- plan 2026-11-08 A4 (G5): social and clarify see no earlier answer ---------------
+
+CUT_ANSWER = "The layers of the cornea that can regenerate are"
+
+
+def test_a_social_reply_sees_only_its_message_never_the_cut_answer(monkeypatch) -> None:
+    """Production 148bf2a7: "ok" after a cut answer copied it word for word."""
+
+    from scr.shared.prompts import social
+
+    run = _run_m53_library_answer(
+        monkeypatch, question="ok", raw="You're welcome!", mode="plain", turn=_turn_json("social"),
+        earlier_answer=CUT_ANSWER,
+    )
+    messages = run.generated[0]["messages"]
+    assert [message.role for message in messages] == ["system", "user"]
+    assert messages[0].content == social.SOCIAL
+    assert all(CUT_ANSWER not in message.content for message in messages)
+    assert messages[-1].content.startswith("ok")
+
+
+def test_a_clarify_reply_sees_the_last_student_message_and_no_answer(monkeypatch) -> None:
+    run = _run_m53_library_answer(
+        monkeypatch, question="يعني ايه ؟", raw="تقصد أي جزء؟", mode="plain", turn=_turn_json("unclear"),
+        earlier_answer=CUT_ANSWER,
+    )
+    messages = run.generated[0]["messages"]
+    assert [message.role for message in messages] == ["system", "user", "user"]
+    assert messages[1].content == "Describe this image."
+    assert all(CUT_ANSWER not in message.content for message in messages)
+
+
+def test_the_short_route_history_is_a_setting() -> None:
+    from types import SimpleNamespace
+
+    from scr.integrations.raven_job_service import _short_route_messages
+    from scr.shared.prompts.settings import TurnAnalysisSettings
+
+    history = (SimpleNamespace(role="user", content="earlier question"), SimpleNamespace(role="assistant", content="answer"))
+    assert [m.content for m in _short_route_messages("S", history=history, question="q", history_mode="none")] == ["S", "q"]
+    assert [m.content for m in _short_route_messages("S", history=history, question="q", history_mode="last_student")] == [
+        "S", "earlier question", "q",
+    ]
+    defaults = TurnAnalysisSettings.from_environment({})
+    assert (defaults.social_history, defaults.clarify_history) == ("none", "last_student")
+    configured = TurnAnalysisSettings.from_environment({"RAVEN_SOCIAL_HISTORY": "last_student", "RAVEN_CLARIFY_HISTORY": "none"})
+    assert (configured.social_history, configured.clarify_history) == ("last_student", "none")
+    with pytest.raises(ValueError, match="RAVEN_SOCIAL_HISTORY"):
+        TurnAnalysisSettings.from_environment({"RAVEN_SOCIAL_HISTORY": "all"})
+
+
+def test_answers_stored_incomplete_never_reenter_the_prompt(monkeypatch) -> None:
+    """Plan 2026-11-08 A4: the store's incomplete replies join the excluded set."""
+
+    import scr.integrations.raven_job_service as jobs
+
+    seen: list[dict] = []
+    original = jobs.NativeRavenJobGenerationHandler._incomplete_answer_reply_message_ids
+
+    async def incomplete(self, **kwargs):
+        seen.append(kwargs)
+        return frozenset({"m53-earlier-answer"})
+
+    monkeypatch.setattr(jobs.NativeRavenJobGenerationHandler, "_incomplete_answer_reply_message_ids", incomplete)
+    run = _run_m53_library_answer(monkeypatch, raw="A full answer.", mode="plain", turn=_turn_json(),
+                                  earlier_answer=CUT_ANSWER)
+    assert seen and all(CUT_ANSWER not in message.content for message in run.generated[0]["messages"])
+    assert original is not incomplete
+
+
+def test_the_incomplete_lookup_is_bounded_by_the_history_limit() -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    import scr.integrations.raven_job_service as jobs
+
+    calls: list[dict] = []
+    handler = object.__new__(jobs.NativeRavenJobGenerationHandler)
+    handler._native_store_factory = lambda: SimpleNamespace(
+        incomplete_answer_reply_message_ids=lambda **kwargs: calls.append(kwargs) or frozenset({"r1"}))
+    handler._chat = SimpleNamespace(_settings=SimpleNamespace(history_limit=12))
+    job = SimpleNamespace(site="s.test", channel_id="c1")
+    result = asyncio.run(handler._incomplete_answer_reply_message_ids(access="a", job=job))
+    assert result == frozenset({"r1"}) and calls == [{"access": "a", "site": "s.test", "channel_id": "c1", "limit": 12}]
+
+
+# --- plan 2026-11-08 A5 (G3): the last user turn carries the language rule -----------
+
+_AR_RULE = "Reply in Arabic. In an Arabic reply keep every medical term and name in English."
+_EN_RULE = "Reply in English. In an Arabic reply keep every medical term and name in English."
+
+
+@pytest.mark.parametrize(("mode", "turn_type", "raw"), [
+    ("plain", "study_question", "إجابة كاملة عن القرنية."),
+    ("plain", "social", "أهلًا!"),
+    ("plain", "unclear", "تقصد أي جزء؟"),
+    ("general", "study_question", "إجابة من المعرفة العامة."),
+])
+def test_every_text_path_closes_the_user_turn_with_the_language_rule(monkeypatch, mode, turn_type, raw) -> None:
+    run = _run_m53_library_answer(
+        monkeypatch, question="يعني ايه القرنية ؟", raw=raw, mode=mode, turn=_turn_json(turn_type),
+    )
+    last = run.generated[0]["messages"][-1]
+    assert last.role == "user" and last.content.rstrip().endswith(_AR_RULE)
+
+
+def test_an_english_question_gets_the_english_rule(monkeypatch) -> None:
+    run = _run_m53_library_answer(monkeypatch, question="What is the cornea?", raw="The cornea is clear.",
+                                  mode="plain", turn=_turn_json())
+    assert run.generated[0]["messages"][-1].content.endswith(_EN_RULE)
+
+
+def test_the_plain_turn_and_the_short_routes_record_the_new_labels(monkeypatch) -> None:
+    from scr.shared.prompts import social, style
+
+    assert (style.VERSION, social.SOCIAL_VERSION, social.CLARIFY_VERSION) == (
+        "raven-native-answer-v3", "raven-native-social-v2", "raven-native-clarify-v2",
+    )
+    run = _run_m53_library_answer(monkeypatch, question="ok", raw="You're welcome!", mode="plain",
+                                  turn=_turn_json("social"))
+    [(_method, payload)] = run.persisted
+    assert payload["answer_decision"].prompt_version == "raven-native-social-v2"
+
+
+def test_the_language_is_read_from_the_script_in_one_place() -> None:
+    import inspect
+
+    import scr.integrations.raven_job_service as jobs
+    import scr.stores.library.retrieval_context as rc
+
+    assert jobs._reply_language("لول وجه مين 😂") == "ar" and jobs._reply_language("ok") == "en"
+    for module in (jobs, rc):
+        assert "u0600-\\u06ff" not in inspect.getsource(module)
+
+
+
+# --- plan 2026-11-08 A6 (G8): the record-only citation-support check -----------------
+
+def test_citation_support_is_absent_when_off(monkeypatch) -> None:
+    run = _run_m53_library_answer(monkeypatch, raw="The retina senses light [S1].")
+    [(_method, payload)] = run.persisted
+    assert payload["answer_decision"].citation_support_status is None
+
+
+def test_citation_support_is_recorded_and_never_changes_the_answer(monkeypatch) -> None:
+    from scr.shared.citation_support import CitationSupportRecord, CitationSupportSettings
+
+    calls: list[dict] = []
+
+    def scorer(**kwargs):
+        calls.append(kwargs)
+        return CitationSupportRecord(status="scored", supported_count=1, low_support_count=0)
+
+    baseline = _run_m53_library_answer(monkeypatch, raw="The retina senses light [S1].")
+    run = _run_m53_library_answer(
+        monkeypatch, raw="The retina senses light [S1].", citation_support=CitationSupportSettings(enabled=True),
+        citation_scorer=scorer,
+    )
+    [(_method, payload)] = run.persisted
+    [(_method, base_payload)] = baseline.persisted
+    assert payload["content"] == base_payload["content"]
+    decision = payload["answer_decision"]
+    assert (decision.citation_support_status, decision.citation_supported_count, decision.citation_low_support_count) == (
+        "scored", 1, 0,
+    )
+    assert calls[0]["cited_labels"] == ("S1",) and calls[0]["min_score"] == 0.1 and calls[0]["max_sentences"] == 8
+
+
+def test_a_failed_scorer_is_unavailable_and_the_answer_is_unchanged(monkeypatch) -> None:
+    from scr.shared.citation_support import CitationSupportSettings
+
+    def broken(**_kwargs):
+        raise RuntimeError("reranker down")
+
+    baseline = _run_m53_library_answer(monkeypatch, raw="The retina senses light [S1].")
+    run = _run_m53_library_answer(
+        monkeypatch, raw="The retina senses light [S1].", citation_support=CitationSupportSettings(enabled=True),
+        citation_scorer=broken,
+    )
+    [(_method, payload)] = run.persisted
+    assert payload["content"] == baseline.persisted[0][1]["content"]
+    assert payload["answer_decision"].citation_support_status == "unavailable"
+
+
+def test_an_uncited_answer_is_not_scored(monkeypatch) -> None:
+    from scr.shared.citation_support import CitationSupportSettings
+
+    def never(**_kwargs):
+        raise AssertionError("an uncited answer is never scored")
+
+    run = _run_m53_library_answer(
+        monkeypatch, raw="No citation here.", citation_support=CitationSupportSettings(enabled=True), citation_scorer=never,
+    )
+    [(_method, payload)] = run.persisted
+    assert payload["answer_decision"].citation_support_status == "off"
+
+
+
+# --- plan 2026-11-08 A7 (G7): the turn analysis shapes the search ---------------------
+
+def _turn_v2(*, scope="passage", query="", parts=(), turn_type="study_question", material=False) -> str:
+    import json
+
+    return json.dumps({
+        "turn_type": turn_type, "refers_to_attachment": False, "refers_to_selected_material": material,
+        "search_query_en": query, "question_scope": scope, "sub_questions": list(parts),
+    })
+
+
+def test_the_search_is_unchanged_with_the_default_settings(monkeypatch) -> None:
+    run = _run_m53_library_answer(monkeypatch, raw="Answer [S1].", turn=_turn_v2(query="myopia", parts=("a?", "b?")))
+    assert not {"search_query", "search_query_source", "sub_queries"} & set(run.context_calls[0])
+
+
+def test_the_english_query_and_the_parts_reach_the_search_when_enabled(monkeypatch) -> None:
+    from scr.shared.prompts.settings import TurnSearchSettings
+
+    run = _run_m53_library_answer(
+        monkeypatch, raw="Answer [S1].", turn=_turn_v2(query="myopia vs hyperopia", parts=("a?", "b?", "c?", "d?")),
+        turn_search=TurnSearchSettings(search_query_source="both", decomposition_enabled=True),
+    )
+    call = run.context_calls[0]
+    assert (call["search_query"], call["search_query_source"]) == ("myopia vs hyperopia", "both")
+    # RAVEN_TURN_SUB_QUESTIONS_MAX (3) bounds the parts.
+    assert call["sub_queries"] == ("a?", "b?", "c?") and (call["sub_question_keep"], call["decomposed_keep_max"]) == (2, 8)
+
+
+def test_an_arabic_or_empty_rewrite_reaches_the_search_as_none(monkeypatch) -> None:
+    from scr.integrations.raven_job_service import _turn_search_arguments
+    from scr.shared.prompts import turn
+    from scr.shared.prompts.settings import TurnAnalysisSettings, TurnSearchSettings
+
+    analysis = turn.parse_turn_analysis(_turn_v2(query="قصر النظر", parts=("one?",)))
+    arguments = _turn_search_arguments(
+        analysis, TurnSearchSettings(search_query_source="rewrite", decomposition_enabled=True), TurnAnalysisSettings(),
+    )
+    # One part is not a decomposition.
+    assert arguments == {"search_query_source": "rewrite", "search_query": None}
+    assert _turn_search_arguments(None, TurnSearchSettings(search_query_source="rewrite"), TurnAnalysisSettings()) == {}
+
+
+class _Outline:
+    def __init__(self, chapters):
+        from scr.integrations.library_access import CourseOutline, CourseOutlineChapter
+
+        self.outline = (CourseOutline("Optics 101", tuple(CourseOutlineChapter(title, lessons) for title, lessons in chapters)),)
+        self.calls: list[dict] = []
+
+    def course_outline(self, **kwargs):
+        self.calls.append(kwargs)
+        return self.outline
+
+
+def test_a_whole_course_question_is_answered_from_the_outline_with_no_search(monkeypatch) -> None:
+    from scr.DB.schemas.native_library import GENERAL_KNOWLEDGE_FOOTERS
+    from scr.shared.prompts import answer
+
+    outline = _Outline((("Refraction", ("Myopia", "Hyperopia")), ("Lenses", ("Spectacles",))))
+    run = _run_m53_library_answer(
+        monkeypatch, question="المقرر ده بيغطي ايه؟", raw="المقرر بيغطي Refraction وLenses.",
+        turn=_turn_v2(scope="whole_course", material=True), course_catalog=outline,
+    )
+    assert run.context_calls == [] and outline.calls[0]["course_refs"] == ("course/" + "a" * 64,)
+    system, user = run.generated[0]["messages"]
+    assert system.content == answer.COURSE_OUTLINE_SYSTEM
+    assert "Myopia" in user.content and "<course_outline_json>" in user.content
+    assert user.content.endswith(_AR_RULE)
+    [(_method, payload)] = run.persisted
+    assert payload["content"].endswith(GENERAL_KNOWLEDGE_FOOTERS["course_outline"]["ar"])
+    decision = payload["answer_decision"]
+    assert (decision.prompt_version, decision.outcome, decision.citation_status) == (
+        answer.COURSE_OUTLINE_VERSION, "model", "not_applicable",
+    )
+
+
+@pytest.mark.parametrize("catalog", [None, "empty", "broken"])
+def test_no_outline_falls_back_to_the_search(monkeypatch, catalog) -> None:
+    class _Broken:
+        def course_outline(self, **_kwargs):
+            raise RuntimeError("catalog down")
+
+    port = None if catalog is None else _Outline((("Empty", ()),)) if catalog == "empty" else _Broken()
+    run = _run_m53_library_answer(monkeypatch, raw="Answer [S1].", turn=_turn_v2(scope="whole_course"),
+                                  course_catalog=port)
+    assert len(run.context_calls) == 1
+
+
+def test_a_whole_document_question_uses_the_normal_search(monkeypatch) -> None:
+    outline = _Outline((("Refraction", ("Myopia",)),))
+    run = _run_m53_library_answer(monkeypatch, raw="Answer [S1].", turn=_turn_v2(scope="whole_document"),
+                                  course_catalog=outline)
+    assert len(run.context_calls) == 1 and outline.calls == []
+
+
+def test_the_outline_adapter_keeps_only_lessons_the_student_may_read() -> None:
+    from types import SimpleNamespace
+
+    from scr.integrations.raven_job_service import _NativeLibraryActorResolver
+    from scr.stores.library.contracts import LibraryActor, canonical_lms_course_ref
+
+    lessons = (SimpleNamespace(lesson="L1", title="Myopia"), SimpleNamespace(lesson="L2", title="Secret"))
+    authorized: list[dict] = []
+
+    class Identity:
+        def resolve(self, *, owner_user_id):
+            return LibraryActor(owner_user_id, frozenset(), frozenset())
+
+        def authorize_lms_lessons(self, **kwargs):
+            authorized.append(kwargs)
+            return frozenset({"L1"})
+
+    management = SimpleNamespace(
+        list_selectable_courses=lambda actor: (
+            SimpleNamespace(ref="key-a", title="Optics", course_refs=("course/x",), lms_course="OPT-101"),
+            SimpleNamespace(ref="key-b", title="Other", course_refs=("course/y",), lms_course=None),
+        ),
+        list_course_lessons=lambda actor, course_key: (SimpleNamespace(title="Refraction", lessons=lessons),),
+    )
+    resolver = _NativeLibraryActorResolver(identity_resolver=Identity(), expected_site="s", management=management)
+    [outline] = resolver.course_outline(owner_user_id="student-a", course_refs=(canonical_lms_course_ref("OPT-101"),))
+    assert outline.course_title == "Optics" and outline.chapters[0].lessons == ("Myopia",)
+    assert authorized == [{"owner_user_id": "student-a", "course": "OPT-101", "lessons": ("L1", "L2")}]
+
+
+
+# --- plan 2026-11-08 A8 (G6): English then Arabic (off by default) ---------------------
+
+_ARABIC_ANSWER = "الـ Cornea طبقة شفافة في مقدمة العين بتكسر الضوء وبتحمي العين."
+
+
+def test_the_pivot_is_off_by_default(monkeypatch) -> None:
+    run = _run_m53_library_answer(monkeypatch, question="ما هي القرنية؟", raw=_ARABIC_ANSWER, mode="plain",
+                                  turn=_turn_json())
+    assert len(run.generated) == 1 and run.persisted[0][1]["answer_decision"].pivot_status is None
+
+
+def test_an_arabic_question_is_drafted_in_english_then_translated(monkeypatch) -> None:
+    from scr.integrations.raven_answer_pivot import AnswerPivotSettings
+    from scr.shared.prompts import pivot
+
+    run = _run_m53_library_answer(
+        monkeypatch, question="ما هي القرنية؟", raw=["The cornea is the clear front layer of the eye.", _ARABIC_ANSWER],
+        mode="plain", turn=_turn_json(), answer_pivot=AnswerPivotSettings(language="en"),
+    )
+    draft_call, translate_call = run.generated
+    assert draft_call["messages"][-1].content.endswith(_EN_RULE) and draft_call["on_delta"] is None
+    assert translate_call["messages"][0].content == pivot.TRANSLATE_SYSTEM
+    assert "The cornea is the clear front layer" in translate_call["messages"][1].content
+    assert translate_call["invocation"].prompt_version == pivot.VERSION and translate_call["max_tokens"] == 2048
+    [(_method, payload)] = run.persisted
+    assert payload["content"].startswith(_ARABIC_ANSWER)
+    assert payload["answer_decision"].pivot_status == "translated"
+
+
+def test_a_translation_that_drops_a_label_keeps_the_english_draft(monkeypatch) -> None:
+    from scr.integrations.raven_answer_pivot import AnswerPivotSettings
+
+    run = _run_m53_library_answer(
+        monkeypatch, question="ما وظيفة الشبكية؟", raw=["The retina senses light [S1].", "الشبكية بتحس بالضوء."],
+        turn=_turn_json(), answer_pivot=AnswerPivotSettings(language="en"),
+    )
+    assert run.context_calls[0]["answer_language"] == "en"
+    [(_method, payload)] = run.persisted
+    assert payload["content"].startswith("The retina senses light [S1]") or "The retina senses light" in payload["content"]
+    assert payload["answer_decision"].pivot_status == "rejected"
+
+
+def test_a_failed_translation_keeps_the_english_draft(monkeypatch) -> None:
+    from scr.integrations.raven_answer_pivot import AnswerPivotSettings
+
+    run = _run_m53_library_answer(
+        monkeypatch, question="ما هي القرنية؟", raw=["The cornea is clear.", RuntimeError("gateway down")],
+        mode="plain", turn=_turn_json(), answer_pivot=AnswerPivotSettings(language="en"),
+    )
+    [(_method, payload)] = run.persisted
+    assert payload["content"].startswith("The cornea is clear.") and payload["answer_decision"].pivot_status == "failed"
+
+
+@pytest.mark.parametrize(("question", "turn_type"), [("What is the cornea?", "study_question"), ("شكرا", "social")])
+def test_an_english_question_or_a_social_turn_is_never_pivoted(monkeypatch, question, turn_type) -> None:
+    from scr.integrations.raven_answer_pivot import AnswerPivotSettings
+
+    run = _run_m53_library_answer(monkeypatch, question=question, raw="Fine.", mode="plain",
+                                  turn=_turn_json(turn_type), answer_pivot=AnswerPivotSettings(language="en"))
+    assert len(run.generated) == 1 and run.persisted[0][1]["answer_decision"].pivot_status is None

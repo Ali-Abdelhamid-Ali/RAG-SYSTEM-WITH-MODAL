@@ -103,7 +103,10 @@ def test_a_question_makes_one_answer_and_no_title(db, start_api):
 def test_a_summary_runs_once_history_needs_compacting(db, start_api):
     # A tiny memory budget makes the very first turn exceed half of it, so
     # this run proves the other branch: compaction due -> one summary call.
-    api = start_api("native", workers=True, env={"RAVEN_CHAT_MEMORY_TOKEN_BUDGET": "40"})
+    # The fake model answers in a few tokens; with the incomplete-answer check (A3,
+    # release 2026-11-08) such an answer would be kept out of history, so it is
+    # switched off here to keep this test about compaction alone.
+    api = start_api("native", workers=True, env={"RAVEN_CHAT_MEMORY_TOKEN_BUDGET": "40", "RAVEN_ANSWER_MIN_COMPLETE_TOKENS": "0"})
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
     j.bootstrap(ctx)
     start = _calls(api)

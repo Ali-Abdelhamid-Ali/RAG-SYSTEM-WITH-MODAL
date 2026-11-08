@@ -36,6 +36,7 @@ __all__ = [
     "condense_to_words",
     "degenerate_answer",
     "degenerate_history_answer",
+    "incomplete_answer",
     "new_word_count",
     "repetition_rate",
     "remove_presentation_marks",
@@ -91,6 +92,14 @@ ANSWER_REGENERATION_TIMEOUT_ENV = "RAVEN_ANSWER_REGENERATION_TIMEOUT_SECONDS"
 DEFAULT_ANSWER_MAX_REPETITION_RATE = 0.11
 #: The second attempt starts only if this much of the job's window remains.
 DEFAULT_ANSWER_REGENERATION_TIMEOUT_SECONDS = 120.0
+ANSWER_MIN_COMPLETE_TOKENS_ENV = "RAVEN_ANSWER_MIN_COMPLETE_TOKENS"
+#: A new answer the model itself ended (``finish_reason=stop``) in fewer output
+#: tokens than this is ``incomplete`` (plan 2026-11-08 A3/G2).  Measured on
+#: production 2026-11-08: the answers that stopped after their opening line
+#: ("...are:") had 8, 11, 14 and 19 tokens; the shortest sound answers 20-21
+#: (``design/review/eval/VALIDATION-20261108.ar.md`` §2).  0 is off.
+DEFAULT_ANSWER_MIN_COMPLETE_TOKENS = 20
+MAX_ANSWER_MIN_COMPLETE_TOKENS = 256
 #: How much of an earlier assistant answer the next prompt sees (2026-11-05):
 #: a small model copies long context verbatim, so a prior answer is kept to
 #: its first sentences.  0 keeps answers whole.
@@ -110,8 +119,16 @@ class AnswerQualitySettings:
     answer_max_repetition_rate: float = DEFAULT_ANSWER_MAX_REPETITION_RATE
     regeneration_enabled: bool = True
     regeneration_timeout_seconds: float = DEFAULT_ANSWER_REGENERATION_TIMEOUT_SECONDS
+    answer_min_complete_tokens: int = DEFAULT_ANSWER_MIN_COMPLETE_TOKENS
 
     def __post_init__(self) -> None:
+        if (
+            type(self.answer_min_complete_tokens) is not int
+            or not 0 <= self.answer_min_complete_tokens <= MAX_ANSWER_MIN_COMPLETE_TOKENS
+        ):
+            raise ValueError(
+                f"{ANSWER_MIN_COMPLETE_TOKENS_ENV} must be an integer from 0 through {MAX_ANSWER_MIN_COMPLETE_TOKENS}"
+            )
         answer_rate = self.answer_max_repetition_rate
         if isinstance(answer_rate, bool) or not isinstance(answer_rate, (int, float)) or not 0 < float(answer_rate) <= 1:
             raise ValueError(f"{ANSWER_MAX_REPETITION_RATE_ENV} must be a number above 0 and at most 1")
@@ -174,6 +191,7 @@ class AnswerQualitySettings:
             answer_max_repetition_rate=decimal(ANSWER_MAX_REPETITION_RATE_ENV, DEFAULT_ANSWER_MAX_REPETITION_RATE),
             regeneration_enabled=flag(ANSWER_REGENERATION_ENABLED_ENV, True),
             regeneration_timeout_seconds=decimal(ANSWER_REGENERATION_TIMEOUT_ENV, DEFAULT_ANSWER_REGENERATION_TIMEOUT_SECONDS),
+            answer_min_complete_tokens=number(ANSWER_MIN_COMPLETE_TOKENS_ENV, DEFAULT_ANSWER_MIN_COMPLETE_TOKENS),
         )
 
 
@@ -296,7 +314,7 @@ def new_word_count(answer: str, question: str) -> int:
     return len(set(_words(answer)) - set(_words(question)))
 
 
-DegenerateReason = Literal["empty", "repetitive", "echo"]
+DegenerateReason = Literal["empty", "repetitive", "echo", "incomplete"]
 
 
 def _degenerate(
@@ -311,15 +329,40 @@ def _degenerate(
     return None
 
 
-def degenerate_answer(
-    answer: str, *, question: str | None, settings: AnswerQualitySettings
+def incomplete_answer(
+    finish_reason: str | None, output_tokens: int | None, settings: AnswerQualitySettings
 ) -> "DegenerateReason | None":
-    """Why a new answer, as generated, is degenerate and worth one regeneration, or ``None``."""
+    """``incomplete`` when the model itself stopped a new answer under the measured floor.
+
+    Plan 2026-11-08 A3 (G2): a structural fact of the call, never the text --
+    ``finish_reason == "stop"`` with a known ``output_tokens`` below
+    ``answer_min_complete_tokens``.  A ``length`` cut, an unknown count or a
+    floor of 0 is never incomplete.
+    """
+
+    floor = settings.answer_min_complete_tokens
+    if (
+        floor <= 0 or finish_reason != "stop"
+        or type(output_tokens) is not int or output_tokens < 0
+    ):
+        return None
+    return "incomplete" if output_tokens < floor else None
+
+
+def degenerate_answer(
+    answer: str, *, question: str | None, settings: AnswerQualitySettings,
+    finish_reason: str | None = None, output_tokens: int | None = None,
+) -> "DegenerateReason | None":
+    """Why a new answer, as generated, is degenerate and worth one regeneration, or ``None``.
+
+    The text measures come first (empty, repetitive, echo); then, from the
+    call's own facts, an answer the model stopped too early (``incomplete``).
+    """
 
     return _degenerate(
         answer, question=question, max_repetition_rate=settings.answer_max_repetition_rate,
         ngram_words=settings.history_repetition_ngram_words, min_new_words=settings.history_echo_min_new_words,
-    )
+    ) or incomplete_answer(finish_reason, output_tokens, settings)
 
 
 def degenerate_history_answer(

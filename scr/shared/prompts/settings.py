@@ -18,11 +18,16 @@ __all__ = [
     "PROMPT_SYSTEM_ENV",
     "PromptSystem",
     "PromptSystemSettings",
+    "CLARIFY_HISTORY_ENV",
+    "SOCIAL_HISTORY_ENV",
+    "ShortRouteHistory",
     "TURN_ANALYSIS_ENABLED_ENV",
     "TURN_ANALYSIS_MAX_TOKENS_ENV",
     "TURN_ANALYSIS_RECENT_TURNS_ENV",
     "TURN_ANALYSIS_TIMEOUT_ENV",
     "TurnAnalysisSettings",
+    "LibrarySearchQuerySource",
+    "TurnSearchSettings",
 ]
 
 #: Which prompt system builds a library answer: ``v9`` or ``v10``.
@@ -110,6 +115,16 @@ TURN_ANALYSIS_MAX_TOKENS_ENV = "RAVEN_TURN_ANALYSIS_MAX_TOKENS"
 TURN_ANALYSIS_TIMEOUT_ENV = "RAVEN_TURN_ANALYSIS_TIMEOUT_SECONDS"
 #: How many earlier messages (oldest first) the analysis reads with the new one.
 TURN_ANALYSIS_RECENT_TURNS_ENV = "RAVEN_TURN_ANALYSIS_RECENT_TURNS"
+#: What a social / clarify reply sees of the conversation (plan 2026-11-08 A4):
+#: ``none`` (the message alone) or ``last_student`` (also the student's message
+#: before it).  Never an assistant answer: "ok" copied a cut answer word for
+#: word from the history (production 148bf2a7).
+TURN_SEARCH_QUERY_MAX_CHARS_ENV = "RAVEN_TURN_SEARCH_QUERY_MAX_CHARS"
+TURN_SUB_QUESTIONS_MAX_ENV = "RAVEN_TURN_SUB_QUESTIONS_MAX"
+SOCIAL_HISTORY_ENV = "RAVEN_SOCIAL_HISTORY"
+CLARIFY_HISTORY_ENV = "RAVEN_CLARIFY_HISTORY"
+ShortRouteHistory = Literal["none", "last_student"]
+_SHORT_ROUTE_HISTORIES: tuple[str, ...] = get_args(ShortRouteHistory)
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,17 +135,33 @@ class TurnAnalysisSettings:
     """
 
     enabled: bool = True
-    max_tokens: int = 64
+    #: 384 since the v2 schema (plan 2026-11-08 A7): the English query and up
+    #: to four sub-questions follow the three short fields (64 fit v1 only).
+    max_tokens: int = 384
     timeout_seconds: float = 20.0
     recent_turns: int = 2
+    social_history: ShortRouteHistory = "none"
+    clarify_history: ShortRouteHistory = "last_student"
+    #: A longer ``search_query_en`` is not used (``RAVEN_TURN_SEARCH_QUERY_MAX_CHARS``, at most the schema's 300).
+    search_query_max_chars: int = 300
+    #: How many sub-questions a decomposed search uses (``RAVEN_TURN_SUB_QUESTIONS_MAX``, 0..4).
+    sub_questions_max: int = 3
 
     def __post_init__(self) -> None:
+        if type(self.search_query_max_chars) is not int or not 1 <= self.search_query_max_chars <= 300:
+            raise ValueError(f"{TURN_SEARCH_QUERY_MAX_CHARS_ENV} must be an integer from 1 to 300")
+        if type(self.sub_questions_max) is not int or not 0 <= self.sub_questions_max <= 4:
+            raise ValueError(f"{TURN_SUB_QUESTIONS_MAX_ENV} must be an integer from 0 to 4")
+        if self.social_history not in _SHORT_ROUTE_HISTORIES:
+            raise ValueError(f"{SOCIAL_HISTORY_ENV} must be one of {', '.join(_SHORT_ROUTE_HISTORIES)}")
+        if self.clarify_history not in _SHORT_ROUTE_HISTORIES:
+            raise ValueError(f"{CLARIFY_HISTORY_ENV} must be one of {', '.join(_SHORT_ROUTE_HISTORIES)}")
         if isinstance(self.recent_turns, bool) or not isinstance(self.recent_turns, int) or not 0 <= self.recent_turns <= 10:
             raise ValueError(f"{TURN_ANALYSIS_RECENT_TURNS_ENV} must be an integer from 0 to 10")
         if not isinstance(self.enabled, bool):
             raise ValueError(f"{TURN_ANALYSIS_ENABLED_ENV} must be true or false")
-        if isinstance(self.max_tokens, bool) or not isinstance(self.max_tokens, int) or not 16 <= self.max_tokens <= 256:
-            raise ValueError(f"{TURN_ANALYSIS_MAX_TOKENS_ENV} must be an integer from 16 to 256")
+        if isinstance(self.max_tokens, bool) or not isinstance(self.max_tokens, int) or not 16 <= self.max_tokens <= 768:
+            raise ValueError(f"{TURN_ANALYSIS_MAX_TOKENS_ENV} must be an integer from 16 to 768")
         if (
             isinstance(self.timeout_seconds, bool)
             or not isinstance(self.timeout_seconds, (int, float))
@@ -149,12 +180,76 @@ class TurnAnalysisSettings:
         raw_tokens = (env.get(TURN_ANALYSIS_MAX_TOKENS_ENV) or "").strip()
         raw_timeout = (env.get(TURN_ANALYSIS_TIMEOUT_ENV) or "").strip()
         raw_turns = (env.get(TURN_ANALYSIS_RECENT_TURNS_ENV) or "").strip()
+        raw_query_chars = (env.get(TURN_SEARCH_QUERY_MAX_CHARS_ENV) or "").strip()
+        raw_sub_questions = (env.get(TURN_SUB_QUESTIONS_MAX_ENV) or "").strip()
         try:
             tokens = int(raw_tokens) if raw_tokens else defaults.max_tokens
             timeout = float(raw_timeout) if raw_timeout else defaults.timeout_seconds
             turns = int(raw_turns) if raw_turns else defaults.recent_turns
+            query_chars = int(raw_query_chars) if raw_query_chars else defaults.search_query_max_chars
+            sub_questions = int(raw_sub_questions) if raw_sub_questions else defaults.sub_questions_max
         except ValueError as error:
             raise ValueError(
                 f"{TURN_ANALYSIS_MAX_TOKENS_ENV}/{TURN_ANALYSIS_TIMEOUT_ENV}/{TURN_ANALYSIS_RECENT_TURNS_ENV} must be numbers"
             ) from error
-        return cls(enabled=raw_enabled != "false", max_tokens=tokens, timeout_seconds=timeout, recent_turns=turns)
+        return cls(
+            enabled=raw_enabled != "false", max_tokens=tokens, timeout_seconds=timeout, recent_turns=turns,
+            social_history=(env.get(SOCIAL_HISTORY_ENV) or "").strip().lower() or defaults.social_history,  # type: ignore[arg-type]
+            clarify_history=(env.get(CLARIFY_HISTORY_ENV) or "").strip().lower() or defaults.clarify_history,  # type: ignore[arg-type]
+            search_query_max_chars=query_chars, sub_questions_max=sub_questions,
+        )
+
+
+#: Plan 2026-11-08 A7 (G7a/G7c): what the library search does with the turn
+#: analysis's ``search_query_en`` and ``sub_questions``.
+SEARCH_QUERY_SOURCE_ENV = "RAVEN_LIBRARY_SEARCH_QUERY_SOURCE"
+DECOMPOSITION_ENABLED_ENV = "RAVEN_LIBRARY_DECOMPOSITION_ENABLED"
+SUB_QUESTION_KEEP_ENV = "RAVEN_LIBRARY_SUB_QUESTION_KEEP"
+DECOMPOSED_KEEP_MAX_ENV = "RAVEN_LIBRARY_DECOMPOSED_KEEP_MAX"
+#: ``question``: the student's words (the behaviour before A7; owner D1);
+#: ``rewrite``: the English query searches and reranks; ``both``: each
+#: searches and reranks, and every passage keeps its higher score.
+LibrarySearchQuerySource = Literal["question", "rewrite", "both"]
+_SEARCH_QUERY_SOURCES: tuple[str, ...] = get_args(LibrarySearchQuerySource)
+
+
+@dataclass(frozen=True, slots=True)
+class TurnSearchSettings:
+    """How the turn analysis shapes the library search; off (``question``, no split) by default."""
+
+    search_query_source: LibrarySearchQuerySource = "question"
+    decomposition_enabled: bool = False
+    #: Sources each sub-question keeps (1..5).
+    sub_question_keep: int = 2
+    #: The most sources a decomposed search keeps in all (1..20).
+    decomposed_keep_max: int = 8
+
+    def __post_init__(self) -> None:
+        if self.search_query_source not in _SEARCH_QUERY_SOURCES:
+            raise ValueError(f"{SEARCH_QUERY_SOURCE_ENV} must be one of {', '.join(_SEARCH_QUERY_SOURCES)}")
+        if not isinstance(self.decomposition_enabled, bool):
+            raise ValueError(f"{DECOMPOSITION_ENABLED_ENV} must be true or false")
+        if type(self.sub_question_keep) is not int or not 1 <= self.sub_question_keep <= 5:
+            raise ValueError(f"{SUB_QUESTION_KEEP_ENV} must be an integer from 1 to 5")
+        if type(self.decomposed_keep_max) is not int or not 1 <= self.decomposed_keep_max <= 20:
+            raise ValueError(f"{DECOMPOSED_KEEP_MAX_ENV} must be an integer from 1 to 20")
+
+    @classmethod
+    def from_environment(cls, environ: Mapping[str, str] | None = None) -> "TurnSearchSettings":
+        env = os.environ if environ is None else environ
+        defaults = cls()
+        raw_enabled = (env.get(DECOMPOSITION_ENABLED_ENV) or "").strip().lower()
+        if raw_enabled not in {"", "true", "false"}:
+            raise ValueError(f"{DECOMPOSITION_ENABLED_ENV} must be true or false")
+        try:
+            keep = int(raw) if (raw := (env.get(SUB_QUESTION_KEEP_ENV) or "").strip()) else defaults.sub_question_keep
+            keep_max = (
+                int(raw) if (raw := (env.get(DECOMPOSED_KEEP_MAX_ENV) or "").strip()) else defaults.decomposed_keep_max
+            )
+        except ValueError as error:
+            raise ValueError(f"{SUB_QUESTION_KEEP_ENV}/{DECOMPOSED_KEEP_MAX_ENV} must be integers") from error
+        return cls(
+            search_query_source=(env.get(SEARCH_QUERY_SOURCE_ENV) or "").strip().lower() or defaults.search_query_source,  # type: ignore[arg-type]
+            decomposition_enabled=raw_enabled == "true" if raw_enabled else defaults.decomposition_enabled,
+            sub_question_keep=keep, decomposed_keep_max=keep_max,
+        )

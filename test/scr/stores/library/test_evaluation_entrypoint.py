@@ -25,6 +25,13 @@ from scr.stores.library.evaluation_entrypoint import (
 _RESOURCE = UUID("22222222-2222-2222-2222-222222222222")
 
 
+@pytest.fixture(autouse=True)
+def _hybrid_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The runtime receipt names hybrid-v1, the only profile, so its gate is on."""
+
+    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "true")
+
+
 def _runtime_policy(*, rerank: bool = False) -> dict[str, object]:
     from scr.stores.library.retrieval_context import (
         NEIGHBOR_CONTEXT_POLICY,
@@ -34,15 +41,15 @@ def _runtime_policy(*, rerank: bool = False) -> dict[str, object]:
     from scr.stores.documents.pdf_quality_policy import pdf_extraction_quality_policy_evidence
 
     return {
-        "collection_policy_version": "qdrant-v1",
+        # hybrid-v1 is the only runtime index profile (release track D1).
+        "collection_policy_version": "hybrid-v1",
         "prompt_contract": dict(source_grounded_prompt_contract_evidence()),
         "extraction_quality_policy": pdf_extraction_quality_policy_evidence(),
-        "dense_calibration": {"enabled": False},
         "rerank": (
             {"enabled": True, "timeout_seconds": 20, "query_construction": RERANK_QUERY_CONSTRUCTION}
             if rerank else {"enabled": False}
         ),
-        "hybrid": {"enabled": False},
+        "hybrid": {"enabled": True},
         # M13 T18: the default retrieval cycle, with neighbours merged into
         # each kept source under their default 15-second bound.
         "neighbors": {"enabled": True, "timeout_seconds": 15, "context": NEIGHBOR_CONTEXT_POLICY},
@@ -55,12 +62,15 @@ def _runtime_policy(*, rerank: bool = False) -> dict[str, object]:
 
 
 def test_local_query_receipt_binds_settings_before_dispatch(monkeypatch):
+    import scr.integrations.raven_job_service as job_service
     from scr.integrations.raven_job_service import native_library_runtime_policy_evidence
     from scr.stores.library.evaluation_entrypoint import _normalize_runtime_policy
 
     monkeypatch.setenv("RAVEN_LIBRARY_LOCAL_QUERY_ENABLED", "true")
     monkeypatch.setenv("RAVEN_LIBRARY_QUERY_MODEL_URL", "http://gateway.invalid")
-    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "false")
+    # Local hybrid serving needs its parity receipt; its own tests pin that gate.
+    monkeypatch.setattr(job_service, "_require_local_query_hybrid_parity_receipt", lambda: None)
+    monkeypatch.setenv("RAVEN_LIBRARY_LOCAL_QUERY_HYBRID_PARITY_SHA256", "a" * 64)
     policy = native_library_runtime_policy_evidence()
     assert _normalize_runtime_policy(policy)["local_query"]["max_new_tokens"] == 2048
     policy["local_query"]["max_new_tokens"] = 2000
@@ -319,7 +329,7 @@ def test_schema_preflight_rejects_a_partial_hybrid_analytics_migration(
                 # Only the first of the six analytics columns is present.
                 connection.execute(text("CREATE TABLE retrieval_results (sparse_score FLOAT NULL)"))
                 connection.execute(
-                    text("INSERT INTO rag_alembic_version (version_num) VALUES ('20261024_mobile_conversations')")
+                    text("INSERT INTO rag_alembic_version (version_num) VALUES ('20261109_owner_epoch')")
                 )
             with pytest.raises(EvaluationContractError, match="required library profile head"):
                 preflight_isolated_evaluation_schema(session_factory=lambda: Session(engine))
@@ -375,7 +385,7 @@ def test_schema_preflight_requires_a_not_null_cited_column(
                 connection.execute(text("CREATE TABLE rag_library_versions (index_profile VARCHAR(16) NOT NULL)"))
                 connection.execute(text(f"CREATE TABLE retrieval_results ({', '.join(columns)})"))
                 connection.execute(
-                    text("INSERT INTO rag_alembic_version (version_num) VALUES ('20261024_mobile_conversations')")
+                    text("INSERT INTO rag_alembic_version (version_num) VALUES ('20261109_owner_epoch')")
                 )
             if accepted:
                 preflight_isolated_evaluation_schema(session_factory=lambda: Session(engine))
@@ -397,7 +407,7 @@ def test_schema_preflight_requires_a_not_null_cited_column(
 def test_evaluation_schema_heads_are_only_the_cited_head(revision) -> None:
     import scr.stores.library.evaluation_entrypoint as entrypoint
 
-    assert entrypoint._EVALUATION_SCHEMA_HEADS == frozenset({"20261024_mobile_conversations"})
+    assert entrypoint._EVALUATION_SCHEMA_HEADS == frozenset({"20261109_owner_epoch"})
     assert revision not in entrypoint._EVALUATION_SCHEMA_HEADS
 
 
@@ -434,7 +444,7 @@ def test_mapping_rejects_a_paid_runtime_policy_for_another_collection_profile(tm
     mapping.require_runtime_policy(receipt)
 
     mismatched = _runtime_policy()
-    mismatched["collection_policy_version"] = "hybrid-v1"
+    mismatched["collection_policy_version"] = "qdrant-v1"
     with pytest.raises(EvaluationContractError, match="collection policy"):
         mapping.require_runtime_policy({"policy": mismatched})
 
@@ -474,7 +484,7 @@ def test_evaluation_construction_failure_closes_partial_chat_pipeline_and_rerank
         owner_user_id = "owner"
         site = "site"
         channel_id = "channel"
-        collection_policy_version = "qdrant-v1"
+        collection_policy_version = "hybrid-v1"
         source_bindings_by_version: dict[UUID, object] = {}
 
         def require_runtime_policy(self, _policy: object) -> None:

@@ -200,7 +200,8 @@ def test_final_current_question_boundary_is_escaped_and_complete_envelope_is_bud
     assert [role for role, _ in prompt.messages] == ["system", "user"]
     assert _decoded_prompt_history(prompt.messages[-1][1]) == OLD_TURN
     assert prompt.sources[0].text == source
-    final_question = json.loads(prompt.messages[-1][1].split("CURRENT QUESTION", 1)[1].split("\n", 1)[1])
+    # v11 (plan 2026-11-08 A5): the language rule follows the encoded question on its own line.
+    final_question = json.loads(prompt.messages[-1][1].split("CURRENT QUESTION", 1)[1].split("\n")[1])
     assert final_question == question
     assert prompt.messages[-1][1].count("</source_data_json>") == 1
     assert "[S99]" not in prompt.messages[-1][1]

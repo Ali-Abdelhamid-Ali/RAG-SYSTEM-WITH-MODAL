@@ -1039,7 +1039,10 @@ def _validate_structured_response_format(value: object, *, image_count: int) -> 
         # The v10 question plan (2026-11-02); a text call, never with an image.
         "raven_question_plan_v1": (_question_plan_schema(),),
         # The turn analysis before retrieval (2026-11-05); a text call, never with an image.
-        "raven_turn_analysis_v1": (_turn_analysis_schema(),),
+        # v1 stays accepted with v2 (plan 2026-11-08 A7): this server is
+        # deployed before the dispatcher that sends v2.
+        "raven_turn_analysis_v1": (_turn_analysis_v1_schema(),),
+        "raven_turn_analysis_v2": (_turn_analysis_schema(),),
         "raven_library_answer_v1": (_structured_answer_schema(), _structured_answer_schema(image_only=True)),
         "raven_library_answer_v2": (_structured_answer_schema(allow_visual_observation=True),),
         "raven_library_image_educational_v3": tuple(_structured_answer_schema(educational_image_v3=True, image_only=only) for only in (False, True)),
@@ -1050,17 +1053,41 @@ def _validate_structured_response_format(value: object, *, image_count: int) -> 
         raise HTTPException(status_code=400, detail="visual structured response format requires one verified image")
     if name == "raven_question_plan_v1" and image_count != 0:
         raise HTTPException(status_code=400, detail="question plan response format takes no image")
-    if name == "raven_turn_analysis_v1" and image_count != 0:
+    if name in {"raven_turn_analysis_v1", "raven_turn_analysis_v2"} and image_count != 0:
         raise HTTPException(status_code=400, detail="turn analysis response format takes no image")
     return value
 
 
 def _turn_analysis_schema() -> dict[str, object]:
-    """Local copy of the turn-analysis schema (``scr/shared/prompts/turn.py``).
+    """Local copy of the v2 turn-analysis schema (``scr/shared/prompts/turn.py``, plan 2026-11-08 A7).
 
     This image does not import the application package; a test pins this copy
     to the Pydantic-generated schema, so the two cannot drift.
     """
+
+    return {'additionalProperties': False,
+     'description': 'The kind of one student message.',
+     'properties': {'turn_type': {'enum': ['study_question', 'follow_up', 'social', 'unclear'],
+                                  'title': 'Turn Type',
+                                  'type': 'string'},
+                    'refers_to_attachment': {'title': 'Refers To Attachment', 'type': 'boolean'},
+                    'refers_to_selected_material': {'title': 'Refers To Selected Material', 'type': 'boolean'},
+                    'search_query_en': {'maxLength': 300, 'title': 'Search Query En', 'type': 'string'},
+                    'question_scope': {'enum': ['passage', 'whole_document', 'whole_course'],
+                                       'title': 'Question Scope',
+                                       'type': 'string'},
+                    'sub_questions': {'items': {'maxLength': 300, 'type': 'string'},
+                                      'maxItems': 4,
+                                      'title': 'Sub Questions',
+                                      'type': 'array'}},
+     'required': ['turn_type', 'refers_to_attachment', 'refers_to_selected_material',
+                  'search_query_en', 'question_scope', 'sub_questions'],
+     'title': 'TurnAnalysis',
+     'type': 'object'}
+
+
+def _turn_analysis_v1_schema() -> dict[str, object]:
+    """The v1 turn-analysis schema (2026-11-05), still accepted while dispatchers move to v2."""
 
     return {'additionalProperties': False,
      'description': 'The kind of one student message.',

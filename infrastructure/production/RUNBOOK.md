@@ -997,6 +997,22 @@ Restore: نفس الأمر بالعكس (`tar -xzf`) في volume فاضي، وب
 `tar` لـ`/opt/rag-assistant/secrets` و`config` بيتشفّر (مثلًا `age` أو `gpg`) قبل ما يطلع من السيرفر. **ما يتنسخش
 مفتوح.**
 
+### 5.5 إعادة بناء Qdrant (`qdrant_rebuild.sh`، release 2026-11-08)
+
+مرة واحدة، قبل إعادة الفهرسة الكاملة (B8). بتمسح الـcollections الأربعة (الـhybrid الاتنين، والـdense-v1
+الاتنين `university_materials`/`student_materials` اللي اتشالوا من الكود في D1) وبترجّع الـhybrid فاضيين بـ`qdrant-init`.
+الأداة بترفض لو الـbackup مش سليم، أو ناقص collection، أو عدد النقط فيه مختلف عن الحالي، أو فيه writer شغّال.
+
+```bash
+dc stop api dispatcher raven-inbox library-worker
+B=$(tools/production/backup.sh --label pre-qdrant-rebuild | tail -n1)
+tools/production/qdrant_rebuild.sh --backup "$B"          # بيتحقق ويطبع الخطة بس
+tools/production/qdrant_rebuild.sh --backup "$B" --yes    # التنفيذ + التحقق (hybrid = 0 نقطة، dense مش موجودة)
+library_gate_ready && dc up -d api dispatcher raven-inbox library-worker
+```
+
+الرجوع: `tools/production/restore.sh --only qdrant --replace-collections "$B"` (والـwriters واقفين).
+
 ---
 
 ## 6. الرجوع لنسخة سابقة

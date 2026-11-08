@@ -119,7 +119,9 @@ _REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
         "measurement": ("source_revision",),
         "state": ("kind", "state", "answer_reason", "failure_kind"),
         "configuration": ("rag_library_selection_version",),
-        "content": ("question", "rag_library_selection_json", "answer_content", "answer_decision_json"),
+        # ``pending_file_keys_json`` (B9): the staging keys of THIS question's files.
+        "content": ("question", "rag_library_selection_json", "answer_content", "answer_decision_json",
+                    "pending_file_keys_json"),
         "digest": ("question_digest", "rag_library_selection_digest", "answer_content_digest", "native_feedback_source_digest"),
         "operational_control": ("summary_coalesce_version", "attempts", "pre_dispatch_retry_count", "lease_fence",
                                 "lease_expires_at", "native_feedback_source_revision"),
@@ -185,7 +187,15 @@ _REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
         # ``component``: closed vocabulary (notes|slides|document|video_transcript).
         "state": ("scope", "publication_state", "component"),
         "content": ("title",),
-        "digest": ("request_digest", "source_digest"),
+        # ``private_content_key`` (B3): sha256 of THIS file's owner/course/bytes.
+        # ``owner_identity_epoch`` (B10): sha256 of THIS file's owner account.
+        "digest": ("request_digest", "source_digest", "private_content_key", "owner_identity_epoch"),
+    },
+    # B3: one more staging key of one private resource.
+    "rag_library_resource_key_aliases": {
+        "key": ("id", "idempotency_key"),
+        "locator": ("resource_id",),
+        "time": ("created_at",),
     },
     "rag_library_versions": {
         "key": ("id", "idempotency_key"),
@@ -204,7 +214,7 @@ _REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
         "correlation": ("request_id", "trace_id", "traceparent"),
         "time": ("available_at", "created_at", "completed_at"),
         "state": ("kind", "state", "failure_code"),
-        "operational_control": ("attempts", "max_attempts", "lease_fence", "lease_expires_at"),
+        "operational_control": ("attempts", "max_attempts", "lease_fence", "lease_expires_at", "lms_sync_options"),
         # M13 T12: an ``lms_sync`` job's scope -- LMS document names to re-read.
         "content": ("lms_sync_targets",),
     },
@@ -213,6 +223,12 @@ _REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
         "locator": ("resource_id", "version_id", "holder"),
         "time": ("created_at",),
         "operational_control": ("expires_at",),
+    },
+    # Release 2026-11-08 (B3): one row per extra staging key of a private file.
+    "rag_library_resource_key_aliases": {
+        "key": ("id", "idempotency_key"),
+        "locator": ("resource_id",),
+        "time": ("created_at",),
     },
 }
 
@@ -247,6 +263,9 @@ REVIEWED_AGGREGATE_LOOKING_DECISION_FIELDS: dict[str, str] = {
     "cited_sentence_count": "sentences of THIS one answer that carry a citation",
     "answer_sentence_count": "sentences in THIS one answer",
     "sentence_count_overflow": "flag: THIS answer's sentence count exceeded the bounded counter",
+    # Plan 2026-11-08 A6: the record-only citation-support check of THIS answer.
+    "citation_supported_count": "cited sentence-source pairs of THIS one answer its source supports",
+    "citation_low_support_count": "cited sentence-source pairs of THIS one answer under the support floor",
 }
 
 TABLE_ROLLUP_NAME = re.compile(r"(^|_)(daily|hourly|weekly|monthly|stats|statistics|summary|summaries|rollup|aggregates?|metrics|totals)(_|$)")
@@ -315,7 +334,7 @@ def aggregate_findings(columns: dict[str, set[str]]) -> list[str]:
 
 def test_every_orm_column_is_reviewed_and_none_stores_an_aggregate() -> None:
     columns = _orm_columns()
-    assert len(columns) == 19 and sum(len(names) for names in columns.values()) > 150, "anti-vacuity"
+    assert len(columns) == 20 and sum(len(names) for names in columns.values()) > 150, "anti-vacuity"
     assert aggregate_findings(columns) == []
 
 

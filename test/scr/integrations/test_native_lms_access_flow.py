@@ -27,7 +27,7 @@ from scr.shared.lms_access import LMS_ACCESS_CONTRACT, LmsSourceLessons, lms_gro
 from scr.shared.service_auth import ServiceAuthSettings, ServiceKey, ServicePurpose
 from scr.stores.library.contracts import LibraryAccessDenied, LibraryActor, SearchLease, canonical_lms_course_ref
 from scr.stores.library.management import LibrarySearchCandidate, _native_lms_resource_ids
-from scr.stores.library.qdrant import LibrarySearchHit
+from scr.stores.library.hybrid_qdrant import HYBRID_STUDENT_COLLECTION, HYBRID_UNIVERSITY_COLLECTION, HybridFusedSearchHit
 from scr.stores.library.retrieval_context import (
     AuthorizedLibraryRetrievalService, BoundedRetrievalPostProcessor, LibrarySelection,
     LibraryRetrievalUnavailable, LibrarySource, RetrievalPostProcessingPolicy,
@@ -100,11 +100,12 @@ def candidate(lesson="open", *, scope="public"):
 
 
 def hit(item, text="Allowed material", index=0):
-    return LibrarySearchHit(uuid4(), 0.8, {"resource_id": str(item.resource_id), "version_id": str(item.version_id),
+    return HybridFusedSearchHit(uuid4(), {"resource_id": str(item.resource_id), "version_id": str(item.version_id),
         "course_ref": item.course_ref, "chapter_ref": item.chapter_ref, "chunk_index": index, "page": 1,
         "scope": item.scope, "owner_user_id": OWNER if item.scope == "private" else None,
-        "text": text, "text_digest": sha256(text.encode()).hexdigest()},
-        collection_name="student_materials" if item.scope == "private" else "university_materials")
+        "text": text, "text_digest": sha256(text.encode()).hexdigest(), "index_profile": "hybrid-v1"},
+        collection_name=HYBRID_STUDENT_COLLECTION if item.scope == "private" else HYBRID_UNIVERSITY_COLLECTION,
+        dense_score=0.8, sparse_score=None, fused_rank_score=0.8, score_basis="weighted-v1")
 
 
 class Management:

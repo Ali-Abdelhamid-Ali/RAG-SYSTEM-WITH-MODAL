@@ -77,6 +77,7 @@ from .contracts import (
     LibraryActor,
     LibraryConflict,
     LibraryError,
+    LmsSyncOptions,
     LmsSyncTargets,
     ResourceDraft,
     SourceVersionDraft,
@@ -157,7 +158,10 @@ LMS_SYNC_MAX_WITHDRAWAL_FRACTION = 0.2
 LMS_SYNC_MASS_WITHDRAWAL_FLOOR = 10
 _COMPONENT_BY_TYPE: dict[str, tuple[str, str]] = {
     # content type -> (component, stored original suffix)
-    "application/pdf": ("slides", ".pdf"),
+    # B7 (release 2026-11-08): a PDF is a ``document`` -- most LMS PDFs are
+    # handouts and book chapters, not slide decks.  ``20261109_pdf_component``
+    # moves the PDFs already mirrored, so their placement stays identical.
+    "application/pdf": ("document", ".pdf"),
     "application/vnd.openxmlformats-officedocument.presentationml.presentation": ("slides", ".pptx"),
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ("document", ".docx"),
     "text/plain": ("document", ".txt"),
@@ -350,6 +354,8 @@ class _Counters:
     reindexed: int = 0
     withdrawn: int = 0
     failures: dict[str, int] = field(default_factory=dict)
+    #: C2: stage a resource again although its digest is unchanged.
+    force_restage: bool = False
     #: Resources withdrawn in this run: the state snapshot does not know yet.
     withdrawn_ids: set[UUID] = field(default_factory=set)
 
@@ -430,7 +436,13 @@ def _attachment_stem(file_name: str) -> str:
 #: ``notes-index-v2`` (F9, 2026-11-05): a short note is one chunk
 #: (``SemanticChunkPolicy.min_tokens_mode="merge"``) instead of a heading or
 #: path line competing with its own content in the rerank.
-LESSON_NOTES_INDEX_REVISION = "notes-index-v2"
+#: ``notes-index-v3`` (B8, release 2026-11-08): the one full re-index of
+#: this release -- Arabic sentence ends (B5), the embedding context header
+#: (B6) and the page kind (B14) reach every note.
+LESSON_NOTES_INDEX_REVISION = "notes-index-v3"
+#: B8: the same for an LMS file attachment: part of ``_attachment_digest``, so
+#: bumping it stages every attachment again although the LMS did not change.
+LMS_ATTACHMENT_INDEX_REVISION = "attachments-index-v1"
 
 
 def _lesson_notes_digest(text_digest: str) -> str:
@@ -496,10 +508,14 @@ def _attachment_digest(attachment: LmsAttachmentLike) -> str:
     """
 
     if attachment.digest is not None:
-        keyed = json.dumps([attachment.digest, attachment.file_name], ensure_ascii=False, separators=(",", ":"))
+        keyed = json.dumps(
+            [LMS_ATTACHMENT_INDEX_REVISION, attachment.digest, attachment.file_name],
+            ensure_ascii=False, separators=(",", ":"),
+        )
         return sha256(keyed.encode("utf-8")).hexdigest()
     listing = json.dumps(
-        [attachment.file, attachment.file_name, attachment.content_type, attachment.size, attachment.modified.isoformat()],
+        [LMS_ATTACHMENT_INDEX_REVISION, attachment.file, attachment.file_name, attachment.content_type,
+         attachment.size, attachment.modified.isoformat()],
         ensure_ascii=False, separators=(",", ":"),
     )
     return sha256(listing.encode("utf-8")).hexdigest()
@@ -518,7 +534,7 @@ class LmsSyncService:
         transient_errors: tuple[type[BaseException], ...] = (),
         max_attempts: int = 3,
     ) -> None:
-        if index_profile not in {"dense-v1", "hybrid-v1"}:
+        if index_profile != LMS_SYNC_INDEX_PROFILE:
             raise ValueError("LMS sync index profile is invalid")
         if not isinstance(transient_errors, tuple) or any(not isinstance(item, type) for item in transient_errors):
             raise ValueError("LMS sync transient error types are invalid")
@@ -551,8 +567,18 @@ class LmsSyncService:
 
     def run(
         self, targets: LmsSyncTargets | None, *, heartbeat: Callable[[], None] | None = None,
-        confirm_mass_withdrawal: bool = False,
+        confirm_mass_withdrawal: bool = False, options: LmsSyncOptions | None = None,
     ) -> LmsSyncReport:
+        """Sync the catalogue and the lessons ``targets`` names.
+
+        ``options`` are the job's operator switches (C2): its
+        ``confirm_mass_withdrawal`` joins the keyword of the same name, and
+        ``force_restage`` stages every resource again although its digest is
+        unchanged.
+        """
+
+        if options is not None:
+            confirm_mass_withdrawal = confirm_mass_withdrawal or options.confirm_mass_withdrawal
         beat = heartbeat or (lambda: None)
         local_scope = os.environ.get("RAVEN_LOCAL_LMS_COURSES")
         if local_scope and os.environ.get("RAVEN_SERVICE_AUTH_ENVIRONMENT") != "isolated":
@@ -569,7 +595,7 @@ class LmsSyncService:
             lambda repository: import_lms_catalog(repository=repository, actor=self._actor, pages=pages),
         )
         assert isinstance(summary, LmsImportSummary)
-        counters = _Counters()
+        counters = _Counters(force_restage=options is not None and options.force_restage)
         states = self._states()
         withdrawals = self._node_withdrawals(summary.withdraw, states)
         live = sum(1 for state in states.values() if _is_live(state))
@@ -761,7 +787,7 @@ class LmsSyncService:
             # failed before its version was staged (the resource is written
             # in its own transaction): its recorded digest proves nothing.
             never_staged = state.latest_version_id is None
-            if state.source_digest == item.digest and not never_staged:
+            if state.source_digest == item.digest and not never_staged and not counters.force_restage:
                 if _extraction_retry_due(state):
                     # Refused by an older extraction policy, or an operator
                     # asked for a retry: staged again once.  Not bounded by
@@ -925,7 +951,7 @@ class LmsSyncService:
                 return
             version = repository.stage_reindex_version(
                 actor=self._actor, resource_id=state.resource_id, source_version_id=state.active_version_id,
-                index_profile=state.active_index_profile or self._profile,
+                index_profile=self._profile,
             )
             repository.accept_index_job(
                 actor=self._actor, resource_id=state.resource_id, version_id=version.id,
@@ -1004,7 +1030,7 @@ class LmsSyncService:
                     )
                 version = repository.stage_reindex_version(
                     actor=self._actor, resource_id=state.resource_id, source_version_id=state.active_version_id,
-                    index_profile=state.active_index_profile or self._profile,
+                    index_profile=self._profile,
                 )
                 repository.accept_index_job(
                     actor=self._actor, resource_id=state.resource_id, version_id=version.id,

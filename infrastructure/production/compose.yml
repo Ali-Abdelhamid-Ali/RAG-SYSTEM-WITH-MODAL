@@ -150,7 +150,9 @@ x-app-environment: &app-environment
   # Plan C1 (2026-11-05): one short json_schema call classifies each text turn
   # (study question, follow-up, social, unclear) instead of word lists.
   RAVEN_TURN_ANALYSIS_ENABLED: ${RAG_TURN_ANALYSIS_ENABLED:-true}
-  RAVEN_TURN_ANALYSIS_MAX_TOKENS: ${RAG_TURN_ANALYSIS_MAX_TOKENS:-64}
+  # Plan 2026-11-08 A7: the v2 schema (English query, scope, sub-questions)
+  # needs 384; it needs the Modal deploy that accepts raven_turn_analysis_v2 first.
+  RAVEN_TURN_ANALYSIS_MAX_TOKENS: ${RAG_TURN_ANALYSIS_MAX_TOKENS:-384}
   RAVEN_TURN_ANALYSIS_TIMEOUT_SECONDS: ${RAG_TURN_ANALYSIS_TIMEOUT_SECONDS:-20}
   RAVEN_TURN_ANALYSIS_RECENT_TURNS: ${RAG_TURN_ANALYSIS_RECENT_TURNS:-2}
   RAVEN_HISTORY_ASSISTANT_MAX_WORDS: ${RAG_HISTORY_ASSISTANT_MAX_WORDS:-80}
@@ -172,6 +174,21 @@ x-app-environment: &app-environment
   # The GPU server's no-repeat n-gram guard (off until measured; needs the
   # Modal deploy with RAG_QUERY_DECODING_GUARD_* set).
   RAVEN_CHAT_ANSWER_DECODING_GUARD: ${RAG_CHAT_ANSWER_DECODING_GUARD:-}
+  # Plan 2026-11-08 A1: a study answer may not stop before 48 tokens (it ended
+  # after its opening line at 8-19); greetings and structured calls never get it.
+  RAVEN_CHAT_ANSWER_MIN_TOKENS: ${RAG_CHAT_ANSWER_MIN_TOKENS:-48}
+  # Plan 2026-11-08 track A (each off or at its measured value until phase 5):
+  # A3 a study answer the model stopped under 20 tokens is "incomplete";
+  # A4 what social/clarify replies see (never an earlier answer);
+  # A6 the record-only citation-support check; A7 the English query and the
+  # split of a multi-part question; A8 "English then Arabic" (owner D8).
+  RAVEN_ANSWER_MIN_COMPLETE_TOKENS: ${RAG_ANSWER_MIN_COMPLETE_TOKENS:-20}
+  RAVEN_SOCIAL_HISTORY: ${RAG_SOCIAL_HISTORY:-none}
+  RAVEN_CLARIFY_HISTORY: ${RAG_CLARIFY_HISTORY:-last_student}
+  RAVEN_CITATION_SUPPORT_ENABLED: ${RAG_CITATION_SUPPORT_ENABLED:-false}
+  RAVEN_LIBRARY_SEARCH_QUERY_SOURCE: ${RAG_LIBRARY_SEARCH_QUERY_SOURCE:-question}
+  RAVEN_LIBRARY_DECOMPOSITION_ENABLED: ${RAG_LIBRARY_DECOMPOSITION_ENABLED:-false}
+  RAVEN_ANSWER_PIVOT_LANGUAGE: ${RAG_ANSWER_PIVOT_LANGUAGE:-off}
   RAVEN_CHAT_SUMMARY_MIN_WORDS: ${RAG_CHAT_SUMMARY_MIN_WORDS:-3}
   RAVEN_JOB_GENERATION_LEASE_SECONDS: "460"
   RAVEN_JOB_DELIVERY_LEASE_SECONDS: "45"
@@ -182,17 +199,28 @@ x-app-environment: &app-environment
   # Library (library.activate.compose.yml).  Hybrid is the reviewed default.
   RAG_LIBRARY_ENABLED: "true"
   RAVEN_LIBRARY_QDRANT_URL: http://qdrant:6333
+  # hybrid-v1 is the only index profile (release track D1, 2026-11-08): the
+  # library refuses to start without it, and every new version is hybrid-v1.
   RAVEN_LIBRARY_HYBRID_ENABLED: "true"
-  RAVEN_LIBRARY_INGEST_INDEX_PROFILE: hybrid-v1
   # BGE-M3 paper (Chen et al. 2024, Sec. 4.1): weighted dense+sparse sum with
   # w_dense=1.0, w_sparse=0.3 for multilingual and cross-lingual retrieval.
   RAVEN_LIBRARY_HYBRID_FUSION: ${RAG_LIBRARY_HYBRID_FUSION:-weighted}
   RAVEN_LIBRARY_HYBRID_DENSE_WEIGHT: ${RAG_LIBRARY_HYBRID_DENSE_WEIGHT:-1.0}
   RAVEN_LIBRARY_HYBRID_SPARSE_WEIGHT: ${RAG_LIBRARY_HYBRID_SPARSE_WEIGHT:-0.3}
+  # Release 2026-11-08 (B1): how many resources one search selection may lease
+  # (was a fixed 100), and how many versions one Qdrant MatchAny query names.
+  RAVEN_LIBRARY_SEARCH_MAX_RESOURCES: ${RAG_LIBRARY_SEARCH_MAX_RESOURCES:-1000}
+  RAVEN_LIBRARY_QDRANT_VERSION_BATCH: ${RAG_LIBRARY_QDRANT_VERSION_BATCH:-500}
+  RAVEN_LIBRARY_CATALOG_MAX_COURSES: ${RAG_LIBRARY_CATALOG_MAX_COURSES:-100}
+  # B6: chunks are embedded with their course/chapter/lesson/book header (the
+  # payload text stays the chunk).  Takes effect with the one full re-index
+  # (B8).  The reranker keeps the bare chunk until that is measured:
+  # RAVEN_LIBRARY_RERANK_CONTEXT_HEADER stays at its code default (off) and is
+  # not set here (a rerank policy name must match the isolated overlay).
+  RAVEN_LIBRARY_EMBED_CONTEXT_HEADER: ${RAG_LIBRARY_EMBED_CONTEXT_HEADER:-on}
   # Query policy (library.hybrid.policy.activate.compose.yml), literals.
   RAVEN_LIBRARY_RERANK_ENABLED: "true"
   RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS: "20"
-  RAVEN_LIBRARY_DENSE_CALIBRATION_ENABLED: "false"
   # The retrieval cycle (M13 T18): rerank the best 20 hybrid candidates, keep
   # 3, and merge the chunk before and after each of those 3 into its label.
   # The retired RAVEN_LIBRARY_NEIGHBORS_ENABLED gate refuses startup when true
@@ -399,6 +427,11 @@ services:
       # writes its reports and its 0600 chunk-sample file (RUNBOOK.md §11.3).
       # The image creates it 0700 for appuser; the volume keeps it.
       RAVEN_LMS_SYNC_REPORT_DIR: /var/lib/raven-lms-sync
+      # B12 (release 2026-11-08): the semantic chunker's sentence-embedding
+      # checkpoints survive a worker restart, so a retried job does not pay
+      # the GPU for the same sentences again.  Kept on the originals volume,
+      # under the appuser-owned .spool that originals-init creates.
+      RAVEN_LIBRARY_SEMANTIC_CHECKPOINT_ROOT: /var/lib/raven-library/originals/.spool/semantic-checkpoints
     env_file: *app-env-files
     volumes:
       - type: bind

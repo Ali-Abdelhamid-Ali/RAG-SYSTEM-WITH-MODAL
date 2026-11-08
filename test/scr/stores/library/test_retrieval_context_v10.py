@@ -145,7 +145,8 @@ def test_an_unknown_prompt_system_is_refused() -> None:
 def test_the_v10_contract_digest_is_separate_and_the_active_one_is_chosen() -> None:
     v9 = source_grounded_prompt_contract_evidence()
     v10 = source_grounded_v10_prompt_contract_evidence()
-    assert v9["prompt_contract_sha256"] == "8d719e271a20c9063a9c94d4367e16619c6a7fa6df89045e802bf8d3e3ebbf33"
+    # v11 (plan 2026-11-08 A5): the v9 system texts with the language rule closing the question line.
+    assert v9["prompt_contract_sha256"] == "d60e653d03e646206cf068b1a98f1206bfead318921a3835c1c05e7a6202099f"
     assert v10["prompt_version"] == answer.V10_VERSION
     assert v10["prompt_contract_sha256"] != v9["prompt_contract_sha256"]
     assert v10 == source_grounded_v10_prompt_contract_evidence()

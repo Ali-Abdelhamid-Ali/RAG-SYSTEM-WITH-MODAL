@@ -37,7 +37,9 @@ class BrowserLibraryService:
         _channel(context,channel)
         resolved=await self._actor(request,identity.owner_user_id)
         service=LibraryApiService(resolved.runtime)
-        try:nodes=await run_in_threadpool(service.management.list_tree_for_actor,actor=resolved.actor,max_courses=100)
+        # D4: the course bound is ``RAVEN_LIBRARY_CATALOG_MAX_COURSES`` (the
+        # management service's typed setting), never a literal here.
+        try:nodes=await run_in_threadpool(service.management.list_tree_for_actor,actor=resolved.actor)
         except Exception as error:raise library_error_http(error) from error
         if len(nodes)>2048:raise HTTPException(409,'library_tree_bound')
         preference=await self.native.preference(identity.owner_user_id,channel)

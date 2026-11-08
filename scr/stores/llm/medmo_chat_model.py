@@ -32,6 +32,7 @@ class MedMoChatModel(BaseChatModel):
     _chat_id: UUID = PrivateAttr()
     _invocation: ModelInvocation = PrivateAttr()
     _response_format: dict[str, Any] | None = PrivateAttr(default=None)
+    _min_tokens: int | None = PrivateAttr(default=None)
     _last_answer: ModelAnswer | None = PrivateAttr(default=None)
 
     def __init__(
@@ -42,6 +43,7 @@ class MedMoChatModel(BaseChatModel):
         chat_id: UUID,
         invocation: ModelInvocation,
         response_format: dict[str, Any] | None = None,
+        min_tokens: int | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -50,6 +52,8 @@ class MedMoChatModel(BaseChatModel):
         self._chat_id = chat_id
         self._invocation = invocation
         self._response_format = response_format
+        # The study-answer floor (plan 2026-11-08 A1); the client sends it only when positive.
+        self._min_tokens = min_tokens
 
     @property
     def _llm_type(self) -> str:
@@ -130,6 +134,7 @@ class MedMoChatModel(BaseChatModel):
                 invocation=self._invocation,
                 on_delta=on_delta,
                 **({"response_format": self._response_format} if self._response_format is not None else {}),
+                **({"min_tokens": self._min_tokens} if self._min_tokens else {}),
             )
         )
         try:

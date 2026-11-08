@@ -144,6 +144,8 @@ class NativeJobInboxAcceptor:
                 source_revision=question.source_revision,
                 question=question.question,
                 image_attachment_ids=question.image_attachment_ids,
+                # B9: the answer waits for the files sent with the question.
+                pending_file_keys=question.pending_file_keys,
             )
         except ValidationError:
             return InboxAcceptance("skipped", reason="invalid_question")
@@ -202,7 +204,12 @@ async def _seed_thread_courses(app: Any, *, owner_user_id: str, channel_id: str,
 _STAGE_REFUSALS = {400: "unsupported", 403: "not_enrolled", 404: "failed", 409: "failed", 413: "too_large",
                    415: "unsupported", 422: "unsupported"}
 #: Index failure codes the student can act on; every other failure reads as "failed".
-_STATE_REASONS = {"no_context": "no_text", "library_contract": "unsupported"}
+#: B4: the library's ``LibraryConflictCode`` names why indexing refused a file.
+_STATE_REASONS = {
+    "no_context": "no_text", "library_contract": "unsupported",
+    "no_indexable_text": "no_text", "document_unsupported": "unsupported",
+    "source_metadata_invalid": "unsupported", "document_too_large": "too_large",
+}
 
 
 class LibraryInboxFileIntake:

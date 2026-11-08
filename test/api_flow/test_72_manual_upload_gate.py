@@ -38,9 +38,7 @@ from scr.stores.library.worker import LibraryWorker
 from test.scr.stores.library.test_lms_sync import (
     COURSE,
     FakeLms,
-    _HashEmbedder,
     _HybridEmbedder,
-    _MemoryDenseStore,
     _MemoryHybridStore,
 )
 
@@ -153,16 +151,14 @@ def test_the_lms_sync_runs_while_manual_uploads_are_closed(db, start_api, monkey
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         client = QdrantClient(":memory:")
-        dense, hybrid = _MemoryDenseStore(client=client), _MemoryHybridStore(client=client)
-        dense.provision()
+        hybrid = _MemoryHybridStore(client=client)
         hybrid.provision()
     try:
         pipeline = LibraryIndexPipeline(
-            originals=originals, qdrant=dense, embedder=_HashEmbedder(), hybrid_qdrant=hybrid,
-            hybrid_embedder=_HybridEmbedder(),
+            originals=originals, hybrid_qdrant=hybrid, hybrid_embedder=_HybridEmbedder(),
         )
         worker = LibraryWorker(
-            session_factory=factory, pipeline=pipeline, originals=originals, qdrant=dense, hybrid_qdrant=hybrid,
+            session_factory=factory, pipeline=pipeline, originals=originals, hybrid_qdrant=hybrid,
             lease_seconds=120, lms_sync=service, lms_sync_interval_seconds=interval,
         )
         with warnings.catch_warnings():

@@ -947,6 +947,21 @@ def test_the_cold_start_kind_is_the_dispatcher_one() -> None:
     assert MODEL_WAIT_FAILURE_KINDS == REPOSITORY_KINDS
 
 
+def test_the_file_staging_kinds_mirror_the_repository_and_are_not_a_model_wait() -> None:
+    """B9 (release 2026-11-08): a file wait is a queue wait, never ``model_cold_start_wait``."""
+    from scr.DB.crud.jobs import QUEUE_WAIT_FAILURE_KINDS as REPOSITORY_QUEUE_KINDS
+    from scr.DB.schemas.pending_files import FILE_STAGING_FAILED_FAILURE_KIND as FAILED
+    from scr.DB.schemas.pending_files import FILE_STAGING_FAILURE_KIND as STAGING
+    from scr.trace_export import FILE_STAGING_FAILED_FAILURE_KIND, FILE_STAGING_FAILURE_KIND, QUEUE_WAIT_FAILURE_KINDS
+    from scr.trace_redaction import _TRACE_FAILURE_KINDS
+
+    assert (FILE_STAGING_FAILURE_KIND, FILE_STAGING_FAILED_FAILURE_KIND) == (STAGING, FAILED)
+    assert QUEUE_WAIT_FAILURE_KINDS == REPOSITORY_QUEUE_KINDS
+    assert {STAGING, FAILED} <= _TRACE_FAILURE_KINDS
+    waited = build_job_trace(coverage_record(requeues=(RequeueFact(STAGING, T0, T0 + timedelta(seconds=5)),)))
+    assert "model_cold_start_wait" not in [item.name for item in waited.spans]
+
+
 def test_capacity_requeues_join_the_one_model_wait_span_with_their_own_count() -> None:
     """The durable answer queue (2026-11-01): a busy GPU is a wait like a cold one."""
     record = coverage_record(requeues=(

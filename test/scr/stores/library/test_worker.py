@@ -46,8 +46,10 @@ class _Repo:
         self.complete_calls: list[dict] = []
         self.fail_error: Exception | None = None
         self.finalize_error: Exception | None = None
+        self.due = True
 
     def claim_next_job(self, **_): self.calls.append("claim"); return self.job
+    def due_gpu_job_exists(self, now): self.calls.append("due"); return self.due
     def get_claimed_index_context(self, **_): self.calls.append("context"); return self.context
     def get_claimed_cleanup_context(self, **_): self.calls.append("cleanup_context"); return self.context
     def record_extracted_text(self, **_): self.calls.append("record")
@@ -98,9 +100,17 @@ def _worker(monkeypatch, *, job, context):
     pipeline, originals = _Pipeline(), _Originals()
     worker = LibraryWorker(
         session_factory=factory, pipeline=pipeline, originals=originals,
-        qdrant=SimpleNamespace(delete_version=lambda **_: None), lease_seconds=60,
+        hybrid_qdrant=_DeleteRecorder(), lease_seconds=60,
     )
     return worker, repo, pipeline, originals, sessions
+
+
+class _DeleteRecorder:
+    def __init__(self) -> None:
+        self.deleted: list[dict] = []
+
+    def delete_version(self, **kwargs) -> None:
+        self.deleted.append(kwargs)
 
 
 def test_only_a_worker_with_the_lms_sync_claims_lms_sync_jobs(monkeypatch) -> None:
@@ -117,7 +127,7 @@ def test_only_a_worker_with_the_lms_sync_claims_lms_sync_jobs(monkeypatch) -> No
     monkeypatch.setattr(worker_module, "LibraryRepository", lambda session: repo)
     common = dict(
         session_factory=lambda: _Session(repo), pipeline=_Pipeline(), originals=_Originals(),
-        qdrant=SimpleNamespace(), lease_seconds=60,
+        hybrid_qdrant=SimpleNamespace(), lease_seconds=60,
     )
     LibraryWorker(**common).run_once()
     LibraryWorker(**common, lms_sync=SimpleNamespace(run=lambda *a, **k: None)).run_once()
@@ -129,7 +139,7 @@ def test_only_a_worker_with_the_lms_sync_claims_lms_sync_jobs(monkeypatch) -> No
 def test_an_lms_sync_interval_needs_the_lms_sync_service() -> None:
     with pytest.raises(ValueError, match="LMS sync"):
         LibraryWorker(
-            session_factory=lambda: None, pipeline=_Pipeline(), originals=_Originals(), qdrant=SimpleNamespace(),
+            session_factory=lambda: None, pipeline=_Pipeline(), originals=_Originals(), hybrid_qdrant=SimpleNamespace(),
             lms_sync_interval_seconds=3600,
         )
 
@@ -264,11 +274,11 @@ def test_worker_cleanup_is_version_scoped_then_completed(monkeypatch) -> None:
     job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "cleanup", 1, 1)
     worker, repo, _, _, _ = _worker(monkeypatch, job=job, context=context)
     deleted: list[tuple[str, object]] = []
-    worker._qdrant = SimpleNamespace(delete_version=lambda **kwargs: deleted.append((kwargs["collection_name"], kwargs["version_id"])))
+    worker._hybrid_qdrant = SimpleNamespace(delete_version=lambda **kwargs: deleted.append((kwargs["collection_name"], kwargs["version_id"])))
 
     assert worker.run_once().outcome == "completed"
     assert repo.calls == ["claim", "cleanup_context", "complete", "finalize_resource"]
-    assert deleted == [("student_materials", context.version_id)]
+    assert deleted == [("student_materials_hybrid_v1", context.version_id)]
     assert worker._originals.removed == [f"private:{context.original_relative_path}"]
 
 
@@ -293,7 +303,7 @@ def test_worker_retries_transient_cleanup_dependency_failure(monkeypatch) -> Non
     context = ClaimedCleanupContext(uuid4(), 1, uuid4(), uuid4(), "private", "course/hash", 1, "d" * 64, None)
     job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "cleanup", 1, 1)
     worker, repo, _, _, _ = _worker(monkeypatch, job=job, context=context)
-    worker._qdrant = SimpleNamespace(delete_version=lambda **_: (_ for _ in ()).throw(OSError("temporary qdrant outage")))
+    worker._hybrid_qdrant = SimpleNamespace(delete_version=lambda **_: (_ for _ in ()).throw(OSError("temporary qdrant outage")))
 
     assert worker.run_once().outcome == "failed"
     assert repo.failure_calls == [{"job_id": job.id, "lease_fence": 1, "failure_code": "cleanup_unavailable", "retryable": True}]
@@ -402,17 +412,40 @@ def test_worker_persists_context_profile_in_fenced_index_proof_and_completion(mo
     worker, repo, _, _, _ = _worker(monkeypatch, job=job, context=context)
 
     assert worker.run_once().outcome == "completed"
-    assert repo.verify_calls == [{"job_id": context.job_id, "lease_fence": 1, "indexed_text_digest": "c" * 64, "index_profile": "dense-v1"}]
-    assert repo.complete_calls == [{"job_id": context.job_id, "lease_fence": 1, "indexed_text_digest": "c" * 64, "index_profile": "dense-v1"}]
+    assert repo.verify_calls == [{"job_id": context.job_id, "lease_fence": 1, "indexed_text_digest": "c" * 64, "index_profile": "hybrid-v1"}]
+    assert repo.complete_calls == [{"job_id": context.job_id, "lease_fence": 1, "indexed_text_digest": "c" * 64, "index_profile": "hybrid-v1"}]
 
 
-def test_worker_refuses_hybrid_cleanup_without_the_matching_store(monkeypatch):
+def test_a_hybrid_cleanup_deletes_its_points_from_its_own_collection(monkeypatch):
     context = ClaimedCleanupContext(uuid4(), 1, uuid4(), uuid4(), "private", "course/hash", 1, "d" * 64, None, index_profile="hybrid-v1")
     job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "cleanup", 1, 1)
     worker, repo, _, _, _ = _worker(monkeypatch, job=job, context=context)
 
+    assert worker.run_once().outcome == "completed"
+    assert worker._hybrid_qdrant.deleted == [
+        {"collection_name": "student_materials_hybrid_v1", "version_id": context.version_id},
+    ]
+
+
+def test_a_historical_dense_v1_cleanup_skips_qdrant_and_completes_the_database(monkeypatch):
+    """D1: the dense collections are gone, so there is nothing to delete there."""
+
+    context = ClaimedCleanupContext(uuid4(), 1, uuid4(), uuid4(), "private", "course/hash", 1, "d" * 64, None, index_profile="dense-v1")
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "cleanup", 1, 1)
+    worker, repo, _, _, _ = _worker(monkeypatch, job=job, context=context)
+
+    assert worker.run_once().outcome == "completed"
+    assert worker._hybrid_qdrant.deleted == []
+    assert repo.failure_calls == []
+
+
+def test_a_cleanup_with_an_unknown_profile_is_refused(monkeypatch):
+    context = ClaimedCleanupContext(uuid4(), 1, uuid4(), uuid4(), "private", "course/hash", 1, "d" * 64, None, index_profile="sparse-v9")
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "cleanup", 1, 1)
+    worker, repo, _, _, _ = _worker(monkeypatch, job=job, context=context)
+
     assert worker.run_once().outcome == "failed"
-    assert repo.complete_calls == []
+    assert repo.complete_calls == [] and worker._hybrid_qdrant.deleted == []
     assert repo.failure_calls == [{"job_id": job.id, "lease_fence": 1, "failure_code": "library_contract", "retryable": False}]
 
 
@@ -439,16 +472,25 @@ def test_invalid_semantic_configuration_closes_clients_before_provisioning(tmp_p
     monkeypatch.setenv('RAVEN_LIBRARY_ORIGINAL_ROOT', str(tmp_path))
     monkeypatch.setattr(worker_module, '_configure_worker_observability', lambda: None)
     monkeypatch.setattr(worker_module, 'library_hybrid_enabled_from_environment', lambda: True)
-    monkeypatch.setattr(worker_module, 'LibraryQdrantStore', lambda: Client('dense-store'))
-    monkeypatch.setattr(worker_module, 'LibraryHybridQdrantStore', lambda: Client('hybrid-store'))
+    monkeypatch.setattr(worker_module, 'LibraryHybridQdrantStore', lambda **_: Client('hybrid-store'))
     monkeypatch.setattr(worker_module, 'build_library_embedding_http_client', lambda _: Client('http'))
-    monkeypatch.setattr(worker_module, 'ModalBGEEmbeddingProvider', lambda **_: Client('dense-provider'))
     monkeypatch.setattr(worker_module, 'ModalBGEHybridEmbeddingProvider', lambda **_: Client('hybrid-provider'))
     def reject(**_): raise ValueError('semantic tokenizer hash mismatch')
     monkeypatch.setattr(semantic_ingestion, 'build_library_ingestion_graph', reject)
     with pytest.raises(ValueError, match='hash mismatch'):
         worker_module.run_library_worker_from_environment()
-    assert sorted(closed) == sorted(['dense-store', 'hybrid-store', 'http', 'http', 'dense-provider', 'hybrid-provider'])
+    assert sorted(closed) == sorted(['hybrid-store', 'http', 'hybrid-provider'])
+
+
+def test_the_worker_refuses_to_start_without_the_hybrid_gate(tmp_path, monkeypatch):
+    """D1: hybrid-v1 is the only index profile, so nothing opens without it."""
+
+    monkeypatch.setenv('RAVEN_LIBRARY_ORIGINAL_ROOT', str(tmp_path))
+    monkeypatch.setattr(worker_module, '_configure_worker_observability', lambda: None)
+    monkeypatch.setattr(worker_module, 'library_hybrid_enabled_from_environment', lambda: False)
+    monkeypatch.setattr(worker_module, 'LibraryHybridQdrantStore', lambda **_: pytest.fail('no store before the gate'))
+    with pytest.raises(RuntimeError, match='only hybrid-v1'):
+        worker_module.run_library_worker_from_environment()
 
 @pytest.mark.parametrize('raw', ['', '{}', 'null', '[true]', '["bad"]', '[1]', '["00000000-0000-0000-0000-000000000001","00000000-0000-0000-0000-000000000001"]'])
 def test_worker_rejects_invalid_explicit_job_allowlist(monkeypatch, raw):
@@ -489,21 +531,23 @@ def test_worker_rejects_signing_configuration_before_provision_or_claim(tmp_path
         def close(self): closed.append(self.name)
         def provision(self): pytest.fail("signing failure must not provision collections")
 
+    from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import HybridEmbeddingUnavailable
+
     class UnconfiguredEmbedder(Client):
         def validate_configuration(self):
-            raise BGEProviderUnavailable("gateway signing is unavailable")
+            raise HybridEmbeddingUnavailable("gateway signing is unavailable")
 
     monkeypatch.setenv("RAVEN_LIBRARY_ORIGINAL_ROOT", str(tmp_path))
     monkeypatch.setattr(worker_module, "_configure_worker_observability", lambda: None)
-    monkeypatch.setattr(worker_module, "library_hybrid_enabled_from_environment", lambda: False)
-    monkeypatch.setattr(worker_module, "LibraryQdrantStore", lambda: Client("dense-store"))
+    monkeypatch.setattr(worker_module, "library_hybrid_enabled_from_environment", lambda: True)
+    monkeypatch.setattr(worker_module, "LibraryHybridQdrantStore", lambda **_: Client("hybrid-store"))
     monkeypatch.setattr(worker_module, "build_library_embedding_http_client", lambda _: Client("http"))
-    monkeypatch.setattr(worker_module, "ModalBGEEmbeddingProvider", lambda **_: UnconfiguredEmbedder("dense-provider"))
+    monkeypatch.setattr(worker_module, "ModalBGEHybridEmbeddingProvider", lambda **_: UnconfiguredEmbedder("hybrid-provider"))
     monkeypatch.setattr(worker_module, "create_session_factory", lambda _: pytest.fail("signing failure must not reach DB claims"))
 
-    with pytest.raises(BGEProviderUnavailable, match="signing"):
+    with pytest.raises(HybridEmbeddingUnavailable, match="signing"):
         worker_module.run_library_worker_from_environment()
-    assert sorted(closed) == ["dense-provider", "dense-store", "http"]
+    assert sorted(closed) == ["http", "hybrid-provider", "hybrid-store"]
 
 
 def test_real_signed_provider_missing_replay_fails_before_worker_claim(tmp_path, monkeypatch):
@@ -521,7 +565,7 @@ def test_real_signed_provider_missing_replay_fails_before_worker_claim(tmp_path,
         monkeypatch.setenv(key, value)
     monkeypatch.delenv('RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL', raising=False)
     monkeypatch.setattr(worker_module, '_configure_worker_observability', lambda: None)
-    monkeypatch.setattr(worker_module, 'library_hybrid_enabled_from_environment', lambda: False)
+    monkeypatch.setattr(worker_module, 'library_hybrid_enabled_from_environment', lambda: True)
     counts = {'http': 0, 'provision': 0, 'db': 0}
     def transport(_request):
         counts['http'] += 1
@@ -534,7 +578,7 @@ def test_real_signed_provider_missing_replay_fails_before_worker_claim(tmp_path,
         counts['db'] += 1
         raise AssertionError('no DB claims before configuration validation')
     monkeypatch.setattr(worker_module, 'build_library_embedding_http_client', lambda _: client)
-    monkeypatch.setattr(worker_module, 'LibraryQdrantStore', lambda: SimpleNamespace(provision=provision, close=lambda: None))
+    monkeypatch.setattr(worker_module, 'LibraryHybridQdrantStore', lambda **_: SimpleNamespace(provision=provision, close=lambda: None))
     monkeypatch.setattr(worker_module, 'create_session_factory', database)
     with pytest.raises(ServiceAuthConfigurationError, match='replay Redis URL'):
         worker_module.run_library_worker_from_environment()
@@ -832,29 +876,21 @@ class _RecordingStore:
         raise AssertionError(f"provisioning must not call {name}")
 
 
-@pytest.mark.parametrize(("hybrid", "expected"), [
-    ("true", ["dense.provision", "hybrid.provision", "dense.close", "hybrid.close"]),
-    ("false", ["dense.provision", "dense.close"]),
-])
-def test_qdrant_provisioning_step_provisions_only_and_closes(monkeypatch, hybrid, expected):
-    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", hybrid)
+def test_qdrant_provisioning_step_provisions_only_the_hybrid_store_and_closes():
     calls: list[str] = []
     worker_module.provision_library_qdrant_from_environment(
-        dense_store_factory=lambda: _RecordingStore("dense", calls),
         hybrid_store_factory=lambda: _RecordingStore("hybrid", calls),
     )
-    assert calls == expected
+    assert calls == ["hybrid.provision", "hybrid.close"]
 
 
-def test_qdrant_provisioning_step_closes_both_stores_when_provisioning_fails(monkeypatch):
-    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "true")
+def test_qdrant_provisioning_step_closes_the_store_when_provisioning_fails():
     calls: list[str] = []
     with pytest.raises(RuntimeError, match="synthetic provisioning failure"):
         worker_module.provision_library_qdrant_from_environment(
-            dense_store_factory=lambda: _RecordingStore("dense", calls, fail=True),
-            hybrid_store_factory=lambda: _RecordingStore("hybrid", calls),
+            hybrid_store_factory=lambda: _RecordingStore("hybrid", calls, fail=True),
         )
-    assert calls == ["dense.provision", "dense.close", "hybrid.close"]
+    assert calls == ["hybrid.provision", "hybrid.close"]
 
 
 def test_worker_entry_runs_only_provisioning_for_the_one_shot_argument(monkeypatch):
@@ -873,7 +909,7 @@ def test_worker_entry_runs_only_provisioning_for_the_one_shot_argument(monkeypat
 def test_qdrant_provision_creates_only_absent_indexes_and_never_deletes():
     """The provisioning step is idempotent and non-destructive on a real store."""
 
-    from scr.stores.library.qdrant import LibraryQdrantStore, _COLLECTION_INDEXES
+    from scr.stores.library.hybrid_qdrant import LibraryHybridQdrantStore, _HYBRID_INDEXES as _COLLECTION_INDEXES
 
     class Client:
         def __init__(self) -> None:
@@ -901,13 +937,14 @@ def test_qdrant_provision_creates_only_absent_indexes_and_never_deletes():
 
     client = Client()
     # One index already exists; it must be kept, not recreated.
-    client.schema["university_materials"]["version_id"] = SimpleNamespace(data_type=_COLLECTION_INDEXES["university_materials"]["version_id"])
-    store = LibraryQdrantStore(client=client)
+    client.schema["university_materials_hybrid_v1"]["version_id"] = SimpleNamespace(
+        data_type=_COLLECTION_INDEXES["university_materials_hybrid_v1"]["version_id"])
+    store = LibraryHybridQdrantStore(client=client)
     store._validate_collection = lambda _name: None  # vector params are covered by the store's own tests
     store._validate_indexes = lambda _name, _indexes: None
     store.provision()
     first = list(client.created_indexes)
-    assert ("university_materials", "version_id") not in first
+    assert ("university_materials_hybrid_v1", "version_id") not in first
     assert len(first) == sum(len(indexes) for indexes in _COLLECTION_INDEXES.values()) - 1
     store.provision()
     assert client.created_indexes == first, "a second run must create nothing"
@@ -1021,7 +1058,8 @@ def test_a_cold_model_refunds_the_attempt_and_the_worker_waits_until_it_is_ready
     probe = _ColdProbe("starting", "ready")
     now = [0.0]
     worker._model_gate = ModelWaitGate(
-        probe=probe, settings=LibraryModelWaitSettings(max_wait_seconds=300, poll_seconds=10), clock=lambda: now[0],
+        probe=probe, settings=LibraryModelWaitSettings(max_wait_seconds=300, poll_seconds=10, proactive=False),
+        clock=lambda: now[0],
     )
     pipeline.index = lambda **_: (_ for _ in ()).throw(BGEProviderUnavailable("BGE gateway request failed with status 503"))
 
@@ -1036,13 +1074,66 @@ def test_a_cold_model_refunds_the_attempt_and_the_worker_waits_until_it_is_ready
 
 def test_a_model_response_error_is_not_refunded(monkeypatch) -> None:
     from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import BGEProviderResponseError
-    from scr.stores.library.model_wait import ModelWaitGate
+    from scr.stores.library.model_wait import LibraryModelWaitSettings, ModelWaitGate
 
     context = _index_context()
     job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "index", 1, 1)
     worker, repo, pipeline, _, _ = _worker(monkeypatch, job=job, context=context)
-    worker._model_gate = ModelWaitGate(probe=_ColdProbe())
+    worker._model_gate = ModelWaitGate(probe=_ColdProbe(), settings=LibraryModelWaitSettings(proactive=False))
     pipeline.index = lambda **_: (_ for _ in ()).throw(BGEProviderResponseError("bad shape"))
 
     assert worker.run_once().outcome == "failed"
     assert repo.failure_calls[-1].get("refund_attempt") is None and not worker._model_gate.waiting
+
+
+def _proactive_worker(monkeypatch, *states: str, due: bool = True):
+    from scr.stores.library.model_wait import LibraryModelWaitSettings, ModelWaitGate
+
+    context = _index_context()
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "index", 1, 1)
+    worker, repo, pipeline, _, _ = _worker(monkeypatch, job=job, context=context)
+    repo.due = due
+    seen: list[dict] = []
+    original = repo.claim_next_job
+    repo.claim_next_job = lambda **kwargs: (seen.append(kwargs), None if kwargs.get("include_index") is False else original(**kwargs))[1]
+    probe = _ColdProbe(*states)
+    now = [0.0]
+    worker._model_gate = ModelWaitGate(
+        probe=probe, settings=LibraryModelWaitSettings(max_wait_seconds=300, poll_seconds=10), clock=lambda: now[0],
+    )
+    return worker, repo, probe, seen, now
+
+
+def test_the_proactive_gate_claims_index_jobs_only_against_a_fresh_ready(monkeypatch) -> None:
+    """C1: not ready -> index excluded (lms_sync/cleanup still claimed); ready -> index included."""
+
+    worker, repo, probe, seen, now = _proactive_worker(monkeypatch, "starting", "ready")
+    worker.run_once()
+    assert seen[-1]["include_index"] is False and "due" in repo.calls
+    now[0] = 10.0
+    worker.run_once()
+    assert "include_index" not in seen[-1], "a verified ready opens the index claim"
+    now[0] = 100.0
+    worker.run_once()
+    assert "include_index" not in seen[-1] and probe.states == [], "fresh inside the TTL: no new probe"
+
+
+def test_the_proactive_gate_never_probes_when_no_gpu_job_is_due(monkeypatch) -> None:
+    worker, repo, probe, seen, now = _proactive_worker(monkeypatch, "ready", due=False)
+    probe.states = ["ready"]
+    worker.run_once()
+    assert probe.states == ["ready"], "no due GPU job, so the GPU is not woken"
+    assert seen[-1]["include_index"] is False
+
+
+def test_worker_stores_the_conflict_code_a_refusal_names(monkeypatch):
+    """B4 (release 2026-11-08): ``failure_code`` says why, not one fixed ``library_contract``."""
+    from scr.stores.library.contracts import LibraryConflict as _Conflict
+
+    context = _index_context()
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "index", 1, 1)
+    worker, repo, pipeline, _, _ = _worker(monkeypatch, job=job, context=context)
+    pipeline.index = lambda **_: (_ for _ in ()).throw(_Conflict("no text", code="no_indexable_text"))
+
+    assert worker.run_once().outcome == "failed"
+    assert repo.failure_calls == [{"job_id": job.id, "lease_fence": 1, "failure_code": "no_indexable_text", "retryable": False}]

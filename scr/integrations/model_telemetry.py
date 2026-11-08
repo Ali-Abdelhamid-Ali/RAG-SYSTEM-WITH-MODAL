@@ -67,6 +67,8 @@ class RequestParametersSnapshot:
     model: str
     max_tokens: int
     temperature: float | None = None
+    #: The study-answer floor sent with the request (plan 2026-11-08 A1), else ``None``.
+    min_tokens: int | None = None
 
 
 @dataclass(frozen=True)
@@ -272,6 +274,7 @@ def model_run_fact(
         usage_source=result.usage.usage_source,
         max_tokens=parameters.max_tokens if parameters is not None else None,
         temperature=parameters.temperature if parameters is not None else None,
+        min_tokens=parameters.min_tokens if parameters is not None else None,
         has_image=invocation.input_attachment is not None,
         prompt_messages=(
             tuple({"role": message.role, "content": message.content} for message in invocation.prompt_messages)

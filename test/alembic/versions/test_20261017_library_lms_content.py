@@ -31,7 +31,7 @@ PREVIOUS = "20261016_drop_trace_tables"
 HEAD = "20261017_library_lms_content"
 # ``20261018_course_selection`` (M13 T15) and ``20261019_library_lms_sync_job``
 # (M13 T12) follow it; the migrated fixture is there.
-SCHEMA_HEAD = "20261024_mobile_conversations"
+SCHEMA_HEAD = "20261109_owner_epoch"
 
 NODE_COLUMNS = {
     "sort_order": "INTEGER",
@@ -39,6 +39,8 @@ NODE_COLUMNS = {
     "source_digest": "CHAR(64)",
     "lms_course_ref": "VARCHAR(255)",
 }
+# Added to rag_library_resources by later revisions (release 2026-11-08: B3, B10).
+LATER_RESOURCE_COLUMNS = {"private_content_key", "owner_identity_epoch"}
 RESOURCE_COLUMNS = {
     "component": "VARCHAR(24)",
     "lesson_ref": "VARCHAR(255)",
@@ -270,7 +272,7 @@ def test_the_round_trip_removes_and_restores_exactly_the_lms_schema(migrated_nat
         assert "ck_rag_library_resources_component" not in before["resource_checks"]
         # Nothing else on the two tables moved.
         assert {name: value for name, value in at_head["node_columns"].items() if name not in NODE_COLUMNS} == before["node_columns"]
-        assert {name: value for name, value in at_head["resource_columns"].items() if name not in RESOURCE_COLUMNS} == before["resource_columns"]
+        assert {name: value for name, value in at_head["resource_columns"].items() if name not in set(RESOURCE_COLUMNS) | LATER_RESOURCE_COLUMNS} == before["resource_columns"]
         # A plain second round trip from the fully downgraded schema.
         command.upgrade(_config(), HEAD)
         command.downgrade(_config(), PREVIOUS)

@@ -31,6 +31,8 @@ DEFAULTED = {
     "rag_library_audit": {"occurred_at"},
     "rag_library_search_leases": {"created_at"},
 }
+# Library tables created after this revision with the same UTC default (release 2026-11-08, B3).
+LATER_DEFAULTED = {"rag_library_resource_key_aliases": {"created_at"}}
 
 
 def _assignment(name: str):
@@ -169,7 +171,7 @@ def test_migrated_library_timestamp_columns_are_datetime_microsecond_utc(
         observed.setdefault(table, set()).add(column)
     # ``rag_library_audit`` (in ``DEFAULTED``: this revision repaired it) was
     # dropped at the head by ``20261016_drop_trace_tables`` (M8.2).
-    assert observed == {table: columns for table, columns in DEFAULTED.items() if table != "rag_library_audit"}
+    assert observed == {**{table: columns for table, columns in DEFAULTED.items() if table != "rag_library_audit"}, **LATER_DEFAULTED}
     # The repair must not have changed any column's nullability.
     nullability = {(table, column): nullable for table, column, _p, _d, nullable in rows}
     assert nullability[("rag_library_search_leases", "expires_at")] == "NO"

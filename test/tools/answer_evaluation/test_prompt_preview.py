@@ -49,7 +49,7 @@ def test_every_fixture_prompt_fits_the_serving_floor_and_shows_every_label() -> 
     code, output = _preview()
     assert code == EXIT_OK
     lines = output.splitlines()
-    assert lines[0].startswith("prompt_version=raven-native-library-answer-v9 contract_sha256=8d719e271a20c9063a9c94d4367e16619c6a7fa6df89045e802bf8d3e3ebbf33")
+    assert lines[0].startswith("prompt_version=raven-native-library-answer-v11 contract_sha256=d60e653d03e646206cf068b1a98f1206bfead318921a3835c1c05e7a6202099f")
     rows = [line for line in lines if line.startswith("f2-")]
     assert len(rows) == len(load_fixture(DEFAULT_FIXTURE).questions) == 6
     for row in rows:

@@ -43,7 +43,13 @@ def test_migration_chain_has_one_contiguous_native_head() -> None:
     assert revisions["20261022_raven_inbox_cursor"] == "20261021_native_feedback_cursor"
     assert revisions["20261023_mobile_assistant_turns"] == "20261022_raven_inbox_cursor"
     assert revisions["20261024_mobile_conversations"] == "20261023_mobile_assistant_turns"
-    assert heads == {"20261024_mobile_conversations"}
+    assert revisions["20261109_lms_sync_options"] == "20261024_mobile_conversations"
+    assert revisions["20261109_lease_holder"] == "20261109_lms_sync_options"
+    assert revisions["20261109_private_content_key"] == "20261109_lease_holder"
+    assert revisions["20261109_pdf_component"] == "20261109_private_content_key"
+    assert revisions["20261109_pending_file_keys"] == "20261109_pdf_component"
+    assert revisions["20261109_owner_epoch"] == "20261109_pending_file_keys"
+    assert heads == {"20261109_owner_epoch"}
     assert revisions["20261003_pre_dispatch_retry"] == "20261002_retire_legacy_chat"
     assert revisions["20261002_retire_legacy_chat"] == "20261001_raven_source_revision"
     assert revisions["20261001_raven_source_revision"] == "20260930_raven_native_refs"

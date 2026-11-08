@@ -19,10 +19,9 @@ def test_library_activation_enables_api_worker_and_native_dispatcher_without_new
     assert 'RAG_LIBRARY_ENABLED: "true"' in ACTIVATION
     assert "RAVEN_LIBRARY_ORIGINAL_ROOT: /var/lib/raven-library/originals" in ACTIVATION
     assert "RAVEN_LIBRARY_QDRANT_URL" in ACTIVATION
-    # The profile is server-owned at staging time.  A worker must consume the
-    # durable version profile, never infer one from its own environment.
-    # Hybrid is the default since the user's decision (ق-غ, 2026-10-11).
-    assert "RAVEN_LIBRARY_INGEST_INDEX_PROFILE: ${RAVEN_LIBRARY_INGEST_INDEX_PROFILE:-hybrid-v1}" in ACTIVATION
+    # hybrid-v1 is the only index profile (release track D1): no setting
+    # selects a profile any more, and the hybrid gate defaults on.
+    assert "RAVEN_LIBRARY_INGEST_INDEX_PROFILE" not in ACTIVATION
     assert ACTIVATION.count("RAVEN_LIBRARY_HYBRID_ENABLED: ${RAVEN_LIBRARY_HYBRID_ENABLED:-true}") == 4
     assert "RAVEN_LIBRARY_HYBRID_ENABLED: ${RAVEN_LIBRARY_HYBRID_ENABLED:-false}" not in ACTIVATION
     assert "raven-library-worker:" in ACTIVATION

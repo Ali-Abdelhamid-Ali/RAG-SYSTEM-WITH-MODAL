@@ -116,7 +116,7 @@ def test_the_run_mode_starts_the_ordinary_worker_with_the_lms_factory(monkeypatc
 
     monkeypatch.delenv("MODEL_GATEWAY_URL", raising=False)
     app_module.main([])
-    assert calls == [{"lms_sync_factory": app_module.build_worker_lms_sync, "model_probe": None}]
+    assert calls == [{"lms_sync_factory": app_module.build_worker_lms_sync, "model_probe": None, "alert_sink": None}]
 
     # 2026-11-04: with a gateway the worker waits on its readiness while the GPU starts.
     monkeypatch.setenv("MODEL_GATEWAY_URL", "https://gateway:8443")

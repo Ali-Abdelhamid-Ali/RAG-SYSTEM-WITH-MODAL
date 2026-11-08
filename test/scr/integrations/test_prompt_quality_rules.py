@@ -14,7 +14,7 @@ ARABIC = re.compile(r"[؀-ۿ]")
 
 def test_the_plain_chat_prompt_teaches_and_never_echoes_or_invents():
     text = style.PLAIN_SYSTEM
-    assert style.VERSION == "raven-native-answer-v2"
+    assert style.VERSION == "raven-native-answer-v3"
     assert "study assistant of a college of medicine" in text
     assert "never repeat the student's words back" in text
     assert "never describe or guess its content" in text

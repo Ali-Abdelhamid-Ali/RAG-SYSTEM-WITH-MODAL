@@ -496,11 +496,12 @@ def test_native_raven_selection_re_resolves_the_jobs_owner_before_snapshot(runti
     assert selection.private_resource_ids == ()
 
 
-def test_explicit_hybrid_ingestion_profile_reaches_actual_index_branch(runtime, monkeypatch):
+def test_every_upload_is_staged_hybrid_and_reaches_the_index_branch(runtime, monkeypatch):
     from types import SimpleNamespace
     from scr.stores.library.core import LibraryRepository
     from scr.stores.library.pipeline import LibraryIndexPipeline, LibraryExtractedChunk
-    monkeypatch.setenv('RAVEN_LIBRARY_INGEST_INDEX_PROFILE', 'hybrid-v1')
+    # The retired setting no longer selects anything (D1): hybrid-v1 is the only profile.
+    monkeypatch.setenv('RAVEN_LIBRARY_INGEST_INDEX_PROFILE', 'dense-v1')
     actor = LibraryActor('student', frozenset(), frozenset({'course/hash'}))
     accepted = LibraryApiService(runtime).stage_file(actor=actor, scope='private', course_ref='course/hash', chapter_ref=None,
         title=None, filename='profile.txt', content_type='text/plain', content=b'profile source', idempotency_key='profile-upload-0001')
@@ -515,10 +516,8 @@ def test_explicit_hybrid_ingestion_profile_reaches_actual_index_branch(runtime, 
         def embed_texts(self, texts, **kwargs):
             calls.append(list(texts))
             return [SimpleNamespace(dense=(0.2,)*1024, sparse_indices=(5,), sparse_values=(0.4,)) for _ in texts]
-    def wrong(*a, **k): pytest.fail('hybrid version reached dense branch')
     writes = []
     pipeline = LibraryIndexPipeline(originals=runtime.original_store,
-        qdrant=SimpleNamespace(provision=wrong), embedder=SimpleNamespace(embed_texts=wrong),
         hybrid_embedder=Hybrid(), hybrid_qdrant=SimpleNamespace(provision=lambda:None, upsert_verified=lambda **k:writes.append(k)))
     collection, points = pipeline.index(context=context, chunks=[LibraryExtractedChunk(index=0,text='profile source',page=0)],
         extraction_manifest='{"format":"library-extraction-v2","chunks":[{"index":0,"text":"profile source","page":0}]}')
@@ -541,36 +540,24 @@ def test_explicit_hybrid_ingestion_profile_reaches_actual_index_branch(runtime, 
         assert session.get(RagLibraryVersion, accepted.version_id).index_profile == 'hybrid-v1'
 
 
-def test_ingestion_profile_rejects_unknown_config_before_staging(runtime, monkeypatch):
-    monkeypatch.setenv('RAVEN_LIBRARY_INGEST_INDEX_PROFILE', 'invented')
-    actor = LibraryActor('student', frozenset(), frozenset({'course/hash'}))
-    with pytest.raises(ValueError, match='INDEX_PROFILE'):
-        LibraryApiService(runtime).stage_file(actor=actor, scope='private', course_ref='course/hash', chapter_ref=None,
-            title=None, filename='profile.txt', content_type='text/plain', content=b'profile source', idempotency_key='profile-upload-invalid')
-    with runtime.session_factory() as session:
-        assert session.query(RagLibraryVersion).count() == 0
-
-
-def test_legacy_profile_and_idempotent_replay_stay_immutable(runtime, monkeypatch):
+def test_idempotent_replay_and_a_replacement_stay_hybrid(runtime, monkeypatch):
     monkeypatch.delenv('RAVEN_LIBRARY_INGEST_INDEX_PROFILE', raising=False)
     actor = LibraryActor('student', frozenset(), frozenset({'course/hash'}))
     args = dict(actor=actor, scope='private', course_ref='course/hash', chapter_ref=None,
         title=None, filename='legacy.txt', content_type='text/plain', content=b'legacy source', idempotency_key='legacy-profile-key-0001')
     service = LibraryApiService(runtime)
     original = service.stage_file(**args)
-    monkeypatch.setenv('RAVEN_LIBRARY_INGEST_INDEX_PROFILE', 'hybrid-v1')
     replay = service.stage_file(**args)
     assert replay == original
     replacement = service.stage_file(**{**args, 'resource_id': original.resource_id, 'idempotency_key': 'legacy-profile-key-0002'})
     with runtime.session_factory() as session:
-        assert session.get(RagLibraryVersion, original.version_id).index_profile == 'dense-v1'
+        assert session.get(RagLibraryVersion, original.version_id).index_profile == 'hybrid-v1'
         assert session.get(RagLibraryVersion, replacement.version_id).index_profile == 'hybrid-v1'
     with pytest.raises(LibraryConflict):
         service.stage_file(**{**args, 'content': b'changed payload'})
 
 
 def test_web_source_uses_server_owned_profile(runtime, monkeypatch, stub_resolver):
-    monkeypatch.setenv('RAVEN_LIBRARY_INGEST_INDEX_PROFILE', 'hybrid-v1')
     accepted = LibraryApiService(runtime).stage_web(actor=LibraryActor('student', frozenset(), frozenset({'course/hash'})),
         scope='private',course_ref='course/hash',chapter_ref=None,title='Web profile',source_url='https://example.org/source',idempotency_key='web-profile-key-0001')
     with runtime.session_factory() as session:
@@ -578,13 +565,13 @@ def test_web_source_uses_server_owned_profile(runtime, monkeypatch, stub_resolve
 
 
 @pytest.mark.non_rag_mariadb
-def test_ingestion_profile_real_mariadb_stage_claim_index_and_legacy_replay(migrated_native_schema, tmp_path, monkeypatch):
+def test_ingestion_profile_real_mariadb_stage_claim_index_and_replay(migrated_native_schema, tmp_path, monkeypatch):
     factory = sessionmaker(bind=migrated_native_schema, expire_on_commit=False)
     with factory.begin() as session:
         session.execute(text("INSERT IGNORE INTO tabUser (name) VALUES ('student')"))
     live = IsolatedLibraryRuntime(session_factory=factory, identity_resolver=object(), original_store=LibraryOriginalStore(tmp_path))
-    test_explicit_hybrid_ingestion_profile_reaches_actual_index_branch(live, monkeypatch)
-    test_legacy_profile_and_idempotent_replay_stay_immutable(live, monkeypatch)
+    test_every_upload_is_staged_hybrid_and_reaches_the_index_branch(live, monkeypatch)
+    test_idempotent_replay_and_a_replacement_stay_hybrid(live, monkeypatch)
 
 
 def test_stage_file_never_holds_a_transaction_open_across_the_original_write(
@@ -904,10 +891,6 @@ def test_existing_upload_replay_keeps_catalog_and_config_validation(runtime, mon
     service = LibraryApiService(runtime)
     args = _replay_request(chapter_ref="chapter")
     service.stage_file(**args)
-    monkeypatch.setenv("RAVEN_LIBRARY_INGEST_INDEX_PROFILE", "unsupported")
-    with pytest.raises(ValueError, match="RAVEN_LIBRARY_INGEST_INDEX_PROFILE"):
-        service.stage_file(**args)
-    monkeypatch.setenv("RAVEN_LIBRARY_INGEST_INDEX_PROFILE", "dense-v1")
     with runtime.session_factory.begin() as session:
         session.query(RagLibraryNode).filter_by(local_alias="chapter").one().course_ref = "different/course"
     with pytest.raises(LibraryConflict, match="chapter"):

@@ -977,3 +977,59 @@ def test_the_file_keys_are_deterministic_and_fit_the_library() -> None:
     assert file_idempotency_key("0123456789") == "raven-0123456789"
     short = file_idempotency_key("ab")
     assert short.startswith("raven-") and 16 <= len(short) <= 128 and short == file_idempotency_key("ab")
+
+
+# -- B9 (release 2026-11-08): a question sent with its files waits for them -------
+
+
+def _batched_question_with_files(world: World, count: int, *, suffix: str = "pdf") -> None:
+    world.fake.documents["Raven Message"]["q2"]["message_batch_id"] = "batch-f"
+    for index in range(1, count + 1):
+        _file(world, f"bf{index}", url=f"/private/files/notes-{index}.{suffix}",
+              creation=f"2026-10-29 09:03:4{index}.000000")
+        world.fake.documents["Raven Message"][f"bf{index}"]["message_batch_id"] = "batch-f"
+
+
+def test_the_files_in_the_questions_batch_are_staged_and_the_question_waits_for_them() -> None:
+    from scr.integrations.frappe_rest.inbox import file_idempotency_key
+
+    world, intake = _world(), RecordingIntake()
+    _batched_question_with_files(world, 2)
+    _run(world.poller(file_intake=intake).poll_once)
+    by_id = {question.message_id: question for question in world.acceptor.received}
+    assert by_id["q2"].file_message_ids == ("bf1", "bf2") and by_id["q1"].file_message_ids == ()
+    assert by_id["q2"].pending_file_keys == (file_idempotency_key("bf1"), file_idempotency_key("bf2"))
+    assert {staged["key"] for staged in intake.staged} == set(by_id["q2"].pending_file_keys)
+
+
+def test_more_files_than_the_setting_refuse_the_question_with_its_notice() -> None:
+    from scr.integrations.frappe_rest.inbox import SKIP_NOTICES
+
+    world, intake = _world(max_batch_files=1), RecordingIntake()
+    _batched_question_with_files(world, 2)
+    report = _run(world.poller(file_intake=intake).poll_once)
+    assert [question.message_id for question in world.acceptor.received] == ["q1"]
+    assert report.reasons["too_many_files"] == 1
+    notices = [row for row in world.fake.documents["Raven Message"].values()
+               if row.get("owner") == ASSISTANT and row.get("linked_message") == "q2"]
+    assert [row["content"] for row in notices] == [SKIP_NOTICES["too_many_files"]]
+
+
+def test_an_unsupported_file_or_no_file_intake_is_never_waited_for() -> None:
+    world, intake = _world(), RecordingIntake()
+    _batched_question_with_files(world, 1, suffix="zip")
+    _run(world.poller(file_intake=intake).poll_once)
+    assert {q.message_id: q.file_message_ids for q in world.acceptor.received}["q2"] == ()
+    without = _world()
+    _batched_question_with_files(without, 1)
+    _run(without.poller().poll_once)
+    assert {q.message_id: q.file_message_ids for q in without.acceptor.received}["q2"] == ()
+
+
+def test_the_batch_file_setting_is_bounded() -> None:
+    from scr.integrations.frappe_rest.settings import FrappeRestSettingsError, RavenInboxSettings
+
+    assert RavenInboxSettings.from_environment({}).max_batch_files == 3
+    assert RavenInboxSettings.from_environment({"RAVEN_INBOX_MAX_BATCH_FILES": "10"}).max_batch_files == 10
+    with pytest.raises(FrappeRestSettingsError):
+        RavenInboxSettings.from_environment({"RAVEN_INBOX_MAX_BATCH_FILES": "11"})

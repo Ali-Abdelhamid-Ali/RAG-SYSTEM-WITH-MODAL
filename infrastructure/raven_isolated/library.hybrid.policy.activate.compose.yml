@@ -1,7 +1,7 @@
 # Reviewed DEFAULT query policy for the isolated library: hybrid only (the
 # user's decision ق-غ, 2026-10-11).  api-start.sh loads this overlay whenever
-# the library is active, LAST, unless RAVEN_ISOLATED_QUERY_POLICY=dense is set
-# explicitly.  It replaces the run-only overlay of the first-question pass
+# the library is active, LAST (hybrid-v1 is the only index profile since
+# release track D1; the dense opt-in overlay was removed).  It replaces the run-only overlay of the first-question pass
 # (.cache/first-question-20261011/hybrid-gateway-policy.overlay.yml); the
 # values are the reviewed ones of query.hybrid.policy.activate.compose.yml.
 #
@@ -26,7 +26,6 @@ services:
       RAVEN_LIBRARY_HYBRID_ENABLED: "true"
       RAVEN_LIBRARY_RERANK_ENABLED: "true"
       RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS: "20"
-      RAVEN_LIBRARY_DENSE_CALIBRATION_ENABLED: "false"
       # The retrieval cycle (the user's decision, M13 T18): the reranker scores
       # the best 20 hybrid candidates, only the best 3 reach the model, and each
       # of those 3 carries the chunk before and after it merged into its own

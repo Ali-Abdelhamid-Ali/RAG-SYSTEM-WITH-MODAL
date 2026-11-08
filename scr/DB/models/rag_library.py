@@ -85,11 +85,21 @@ class RagLibraryResource(Base):
     lms_source_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
     source_digest: Mapped[str | None] = mapped_column(CHAR(64), nullable=True)
     source_modified: Mapped[datetime | None] = mapped_column(UTC_DATETIME, nullable=True)
+    # B3 (``20261109_private_content_key``): a private file's content identity,
+    # ``sha256(owner|course|original digest)``; UNIQUE, so the same file staged
+    # again under another key resolves to this resource.  Cleared when the
+    # resource is withdrawn, so a re-upload after a delete starts afresh.
+    private_content_key: Mapped[str | None] = mapped_column(CHAR(64), nullable=True)
+    # B10 (``20261109_owner_epoch``): which account of ``owner_user_id`` owns a
+    # private file (``contracts.identity_epoch_digest`` of its creation time);
+    # every private read requires it to match.  NULL until backfilled.
+    owner_identity_epoch: Mapped[str | None] = mapped_column(CHAR(64), nullable=True)
     created_by_user_id: Mapped[str] = mapped_column(ERP_USER_NAME, nullable=False)
     created_at: Mapped[datetime] = mapped_column(UTC_DATETIME, nullable=False, default=utc_now, server_default=utc_timestamp())
     updated_at: Mapped[datetime] = mapped_column(UTC_DATETIME, nullable=False, default=utc_now, onupdate=utc_now, server_default=utc_timestamp())
 
     __table_args__ = (
+        UniqueConstraint("private_content_key", name="uq_rag_library_resources_private_content"),
         Index("ix_rag_library_resources_scope_course", "scope", "course_ref", "id"),
         Index("ix_rag_library_resources_owner", "owner_user_id", "created_at", "id"),
         UniqueConstraint("created_by_user_id", "scope", "idempotency_key", name="uq_rag_library_resources_idempotency"),
@@ -123,10 +133,11 @@ class RagLibraryVersion(Base):
     idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     request_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
     extraction_manifest: Mapped[str | None] = mapped_column(Text().with_variant(LONGTEXT(), "mysql"), nullable=True)
-    # A version is indexed against one server-owned physical profile.  This
-    # is never a browser collection name and lets a hybrid reindex coexist
-    # with the active dense version until it is independently verified.
-    index_profile: Mapped[str] = mapped_column(String(16), nullable=False, default="dense-v1", server_default=text("'dense-v1'"))
+    # A version is indexed against one server-owned physical profile, never a
+    # browser collection name.  ``hybrid-v1`` is the only writable profile
+    # since release track D1; ``dense-v1`` remains readable on historical rows
+    # (and stays the database's server default, which only a migration moves).
+    index_profile: Mapped[str] = mapped_column(String(16), nullable=False, default="hybrid-v1", server_default=text("'dense-v1'"))
     original_retention: Mapped[str] = mapped_column(String(24), nullable=False)
     indexed_text_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
     index_verified_at: Mapped[datetime | None] = mapped_column(UTC_DATETIME, nullable=True)
@@ -165,6 +176,9 @@ class RagLibraryJob(Base):
     # An ``lms_sync`` job's scope: NULL = the whole catalogue, otherwise one
     # canonical JSON object of LMS document names to re-read.  Never content.
     lms_sync_targets: Mapped[str | None] = mapped_column(Text(), nullable=True)
+    # An ``lms_sync`` job's operator switches (``20261109_library_lms_sync_options``):
+    # NULL = all off, otherwise canonical JSON of ``LmsSyncOptions`` (flags only).
+    lms_sync_options: Mapped[str | None] = mapped_column(Text(), nullable=True)
     attempts: Mapped[int] = mapped_column(Integer(), nullable=False, default=0, server_default=text("0"))
     max_attempts: Mapped[int] = mapped_column(Integer(), nullable=False, default=3, server_default=text("3"))
     lease_fence: Mapped[int] = mapped_column(Integer(), nullable=False, default=0, server_default=text("0"))
@@ -185,6 +199,28 @@ class RagLibraryJob(Base):
     )
 
 
+class RagLibraryResourceKeyAlias(Base):
+    """Another idempotency key that staged a private resource's same content (B3).
+
+    ``StudentFiles.state_by_key`` finds the resource through either key.  The
+    owner is the resource's: an alias carries no identity of its own, and it
+    goes with its resource (``ON DELETE CASCADE``).
+    """
+
+    __tablename__ = "rag_library_resource_key_aliases"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    resource_id: Mapped[UUID] = mapped_column(ForeignKey("rag_library_resources.id", ondelete="CASCADE"), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTC_DATETIME, nullable=False, default=utc_now, server_default=utc_timestamp())
+
+    __table_args__ = (
+        UniqueConstraint("resource_id", "idempotency_key", name="uq_rag_library_resource_key_aliases"),
+        Index("ix_rag_library_resource_key_aliases_key", "idempotency_key", "resource_id"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_unicode_ci"},
+    )
+
+
 class RagLibrarySearchLease(Base):
     __tablename__ = "rag_library_search_leases"
 
@@ -198,5 +234,8 @@ class RagLibrarySearchLease(Base):
     __table_args__ = (
         UniqueConstraint("version_id", "holder", name="uq_rag_library_search_leases_version_holder"),
         Index("ix_rag_library_search_leases_expiry", "version_id", "expires_at", "id"),
+        # B1 (``20261109_lease_holder``): one request's leases
+        # are released by holder in one statement.
+        Index("ix_rag_library_search_leases_holder", "holder", "id"),
         {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_unicode_ci"},
     )

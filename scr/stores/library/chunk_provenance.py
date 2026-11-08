@@ -115,12 +115,21 @@ def _validate_legacy(chunking: Mapping[str, object], fingerprint: str, token_cou
     return normalized
 
 
+#: B5: the recorded sentence-split versions (``semantic_chunker.SENTENCE_SPLIT_VERSION``).
+_SENTENCE_SPLIT_VERSIONS = frozenset({"latin-arabic-v2"})
+
+
 def _validate_langchain(chunking: Mapping[str, object], fingerprint: str, token_count: object, reason: object) -> dict[str, object]:
     fields = {"algorithm", "policy", "post_semantic_hard_cap", "langchain_experimental_version", "embedding_revision", "tokenizer_revision"}
     if "pre_semantic_window_cap" in chunking:
         if chunking["pre_semantic_window_cap"] != "word-boundary-window-v1":
             raise LibraryConflict("library chunking provenance is invalid")
         fields.add("pre_semantic_window_cap")
+    if "sentence_split" in chunking:
+        # B5: optional; a manifest without it was split on ``.?!`` only.
+        if chunking["sentence_split"] not in _SENTENCE_SPLIT_VERSIONS:
+            raise LibraryConflict("library chunking provenance is invalid")
+        fields.add("sentence_split")
     normalized = _validate_common(chunking, fingerprint, frozenset(fields))
     policy = normalized["policy"]
     if not isinstance(policy, dict) or set(policy) != _LANGCHAIN_POLICY_FIELDS:

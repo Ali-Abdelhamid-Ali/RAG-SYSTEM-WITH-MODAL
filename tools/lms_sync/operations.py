@@ -62,6 +62,7 @@ from scr.stores.library.contracts import (
     LMS_EXTRACTION_POLICY_VERSION,
     LMS_EXTRACTION_REFUSAL_FORMAT,
     LMS_SYNC_JOB_KIND,
+    LmsSyncOptions,
 )
 from scr.stores.library.core import LibraryRepository, LmsResourceState
 from scr.stores.library.lms_sync import lms_sync_actor
@@ -338,6 +339,7 @@ def plan_summary_ar(plan: Mapping[str, Any]) -> str:
 
 def request_full_sync(
     session_factory: Callable[[], Session], *, retry_extraction_refusals: bool = False,
+    options: LmsSyncOptions | None = None,
 ) -> dict[str, Any]:
     """Queue one full sync due now and return the facts of the job it wrote.
 
@@ -356,6 +358,10 @@ def request_full_sync(
     (``LibraryRepository.request_lms_extraction_retry``), so the sync this
     queues stages each of them again even though its LMS content and the
     extraction policy are unchanged.  The receipt says how many were marked.
+
+    ``options`` (C2: ``--confirm-mass-withdrawal``, ``--restage-all``) ride on
+    the job (``rag_library_jobs.lms_sync_options``) and are ORed into a
+    pending one; the receipt records them.
     """
 
     session = session_factory()
@@ -364,7 +370,7 @@ def request_full_sync(
         marked = (
             repository.request_lms_extraction_retry(actor=lms_sync_actor()) if retry_extraction_refusals else None
         )
-        job = repository.request_lms_sync(targets=None, delay_seconds=0)
+        job = repository.request_lms_sync(targets=None, delay_seconds=0, options=options)
         now = utc_now()
         if job.available_at is None or job.available_at > now:
             job.available_at = now
@@ -412,6 +418,7 @@ def _job_facts(job: RagLibraryJob) -> dict[str, Any]:
         "max_attempts": job.max_attempts,
         "failure_code": job.failure_code,
         "scope": _scope(job.lms_sync_targets),
+        "options": None if job.lms_sync_options is None else json.loads(job.lms_sync_options),
         "created_at": _iso(job.created_at),
         "available_at": _iso(job.available_at),
         "lease_expires_at": _iso(job.lease_expires_at),

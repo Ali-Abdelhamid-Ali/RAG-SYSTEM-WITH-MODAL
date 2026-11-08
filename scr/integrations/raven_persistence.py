@@ -116,7 +116,10 @@ _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
 # (``request_id`` -> answer job) in ``rag_mobile_assistant_turns``.
 # M1 (``20261024_mobile_conversations``, 2026-11-05): each turn keeps its
 # ``conversation_id`` for ``GET /v1/assistant/conversations``.
-_REQUIRED_NATIVE_SCHEMA_REVISION = "20261024_mobile_conversations"
+# Release 2026-11-08 (``20261109_*``, head ``20261109_owner_epoch``): LMS sync options,
+# search-lease holder index, private content keys, PDF component, pending file keys
+# and the owner identity epoch are all read by the ORM, so the head moves with them.
+_REQUIRED_NATIVE_SCHEMA_REVISION = "20261109_owner_epoch"
 _COMPATIBLE_NATIVE_SCHEMA_REVISIONS = frozenset({
     _REQUIRED_NATIVE_SCHEMA_REVISION,
 })

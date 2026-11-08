@@ -42,11 +42,13 @@ def test_library_hybrid_switch_defaults_to_dense_and_rejects_ambiguous_values(mo
         main._library_hybrid_enabled()
 
 
-def test_library_search_initialization_selects_hybrid_only_after_its_readiness(monkeypatch) -> None:
+def test_library_search_initialization_checks_the_hybrid_readiness_only(monkeypatch) -> None:
     calls: list[str] = []
 
     class _Store:
-        def __init__(self): calls.append("store")
+        def __init__(self, *, settings):
+            assert settings.hnsw_m == 16  # D3: the typed settings, read once here
+            calls.append("store")
 
     class _Embedder:
         def __init__(self, *, service_auth_settings):
@@ -62,49 +64,46 @@ def test_library_search_initialization_selects_hybrid_only_after_its_readiness(m
         def close(self): calls.append("close_readiness")
 
     monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "true")
-    monkeypatch.setattr(main, "LibraryQdrantStore", _Store)
-    monkeypatch.setattr(main, "ModalBGEEmbeddingProvider", _Embedder)
-    monkeypatch.setattr(main, "LibraryPipelineReadiness", _Readiness)
     monkeypatch.setattr(main, "LibraryHybridQdrantStore", _Store)
     monkeypatch.setattr(main, "ModalBGEHybridEmbeddingProvider", _Embedder)
     monkeypatch.setattr(main, "HybridLibraryPipelineReadiness", _Readiness)
     readiness = main._initialize_library_search_pipeline("settings")
 
-    # The API builds readiness only: its one retrieval route,
-    # ``POST /v1/nlp/search`` (no caller), was removed on 2026-10-11, and the
-    # answer path builds its own search pipelines in the job dispatcher.
-    assert isinstance(readiness, main._LibraryProfileReadiness)
-    assert not hasattr(main, "_ProfileRoutedLibrarySearchPipeline")
-    assert calls == [
-        "store", "embedder", "readiness",
-        "store", "embedder", "readiness",
-        "check_ready", "check_ready",
-    ]
+    # The API builds readiness only: the answer path builds its own search
+    # pipeline in the job dispatcher.  The dense-v1 readiness is gone (D1).
+    assert isinstance(readiness, _Readiness)
+    assert not hasattr(main, "_LibraryProfileReadiness") and not hasattr(main, "LibraryQdrantStore")
+    assert calls == ["store", "embedder", "readiness", "check_ready"]
 
 
-def test_library_search_initialization_does_not_construct_hybrid_dependencies_by_default(monkeypatch) -> None:
+def test_library_search_initialization_refuses_without_the_hybrid_gate(monkeypatch) -> None:
     class _UnexpectedHybrid:
         def __init__(self, *args, **kwargs):
-            raise AssertionError("hybrid dependency should not be constructed")
-
-    class _Store: pass
-    class _Embedder:
-        def __init__(self, *, service_auth_settings): pass
-    class _Readiness:
-        def __init__(self, *, qdrant, embedder): pass
-        def check_ready(self): pass
-        def close(self): pass
+            raise AssertionError("nothing is constructed without the hybrid gate")
 
     monkeypatch.delenv("RAVEN_LIBRARY_HYBRID_ENABLED", raising=False)
     monkeypatch.setattr(main, "LibraryHybridQdrantStore", _UnexpectedHybrid)
     monkeypatch.setattr(main, "ModalBGEHybridEmbeddingProvider", _UnexpectedHybrid)
     monkeypatch.setattr(main, "HybridLibraryPipelineReadiness", _UnexpectedHybrid)
-    monkeypatch.setattr(main, "LibraryQdrantStore", _Store)
-    monkeypatch.setattr(main, "ModalBGEEmbeddingProvider", _Embedder)
-    monkeypatch.setattr(main, "LibraryPipelineReadiness", _Readiness)
+    with pytest.raises(RuntimeError, match="only hybrid-v1"):
+        main._initialize_library_search_pipeline("settings")
 
-    readiness = main._initialize_library_search_pipeline("settings")
-    assert isinstance(readiness, main._LibraryProfileReadiness)
+
+def test_a_failed_hybrid_readiness_closes_what_it_opened(monkeypatch) -> None:
+    closed: list[str] = []
+
+    class _Readiness:
+        def __init__(self, **_kwargs): pass
+        def check_ready(self): raise RuntimeError("hybrid Qdrant collections are not provisioned")
+        def close(self): closed.append("readiness")
+
+    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "true")
+    monkeypatch.setattr(main, "LibraryHybridQdrantStore", lambda **_: object())
+    monkeypatch.setattr(main, "ModalBGEHybridEmbeddingProvider", lambda **_: object())
+    monkeypatch.setattr(main, "HybridLibraryPipelineReadiness", _Readiness)
+    with pytest.raises(RuntimeError, match="not provisioned"):
+        main._initialize_library_search_pipeline("settings")
+    assert closed == ["readiness"]
 
 
 def test_documentation_is_disabled_when_auth_environment_is_unset(monkeypatch) -> None:

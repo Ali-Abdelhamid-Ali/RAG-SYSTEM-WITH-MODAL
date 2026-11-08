@@ -42,7 +42,7 @@ def test_active_database_scope_has_only_retained_native_tables() -> None:
     }
     assert LIBRARY_OWNED_TABLES == {
         "rag_library_nodes", "rag_library_resources", "rag_library_versions",
-        "rag_library_jobs", "rag_library_search_leases",
+        "rag_library_jobs", "rag_library_search_leases", "rag_library_resource_key_aliases",
     }
     assert {"chats", "messages"} <= HISTORICAL_OWNED_TABLES
     assert {"chats", "messages"}.isdisjoint(ACTIVE_OWNED_TABLES)

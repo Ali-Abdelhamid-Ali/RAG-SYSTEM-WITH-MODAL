@@ -46,12 +46,14 @@ RAVEN_LIBRARY_QDRANT_URL=http://localhost:6333
 RAVEN_LIBRARY_QDRANT_API_KEY=
 ```
 
-There is no separate provisioning command.  The library worker creates its
-collections and payload indexes idempotently when it starts
-(`run_library_worker_from_environment` in `scr/stores/library/worker.py` calls
-`LibraryQdrantStore.provision()`, and `LibraryHybridQdrantStore.provision()`
-when hybrid indexing is enabled).  The API never creates a collection; its
-readiness probe only verifies them.
+The library worker creates its two hybrid collections
+(`university_materials_hybrid_v1`, `student_materials_hybrid_v1`) and their
+payload indexes idempotently when it starts, and the one-shot `qdrant-init`
+service (`python -m scr.stores.library.worker --provision-qdrant`) does the same
+before the API starts (`LibraryHybridQdrantStore.provision()`).  The API never
+creates a collection; its readiness probe only verifies them.  The dense-v1
+collections (`university_materials`, `student_materials`) were removed on
+2026-11-08 (release track D1); `tools/production/qdrant_rebuild.sh` drops them.
 
 The legacy `python -m scr.stores.vectordb.provision` command, and the
 `rag_private_uploads` / `rag_course_materials` / `rag_exam_questions`

@@ -20,12 +20,6 @@ from typing import Any, Awaitable, Mapping, Protocol, Sequence
 from uuid import UUID
 
 from scr.DB.schemas.native_library import NativeLibrarySelection
-from scr.stores.library.evaluation_calibration import (
-    DENSE_CALIBRATION_ARTIFACT_VERSION,
-    DENSE_CALIBRATION_POLICY,
-    DENSE_CALIBRATION_SCORE_BASIS,
-    canonical_json_sha256,
-)
 
 
 _CITATION = re.compile(r"\[S(\d+)\]")
@@ -34,6 +28,8 @@ _GATEWAY_REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,254}\Z")
 # migrated collection requires a deliberate versioned policy change and tests,
 # rather than silently accepting whatever a runtime returns.
 _COLLECTION_POLICIES = {
+    # Historical, read-only: artifacts captured before dense-v1 was removed
+    # (release track D1) name these collections.  No runtime produces them.
     "qdrant-v1": frozenset({"university_materials", "student_materials"}),
     "hybrid-v1": frozenset({
         "university_materials_hybrid_v1",
@@ -1221,139 +1217,3 @@ def _dataset_version(raw: bytes) -> str:
     if not isinstance(value, str) or not value:
         raise EvaluationContractError("evaluation dataset version is invalid")
     return value
-
-
-# --- dense calibration proposal (development evidence only) -----------------
-#
-# Moved here from ``evaluation_calibration`` on 2026-10-06 (P4): deriving a
-# proposal reads the frozen dataset and a retrieval-only development artifact,
-# both owned by this harness, and refuses with this harness's
-# ``EvaluationContractError``.  The serving-side verifier stays in
-# ``evaluation_calibration`` (retrieval) and publishes the proposal-format
-# constants and evidence digest imported above, so producer and verifier share
-# one definition.  Behaviour is unchanged; only the module moved.
-_DENSE_CALIBRATION_SHA256 = re.compile(r"^[0-9a-f]{64}$")
-
-
-def derive_development_dense_calibration(*, dataset: dict[str, Any], artifact: dict[str, Any]) -> dict[str, object]:
-    """Return a candidate cutoff only when the development evidence separates.
-
-    Positive examples need their frozen gold anchor in selected dense hits.
-    Out-of-scope controls contribute their highest selected dense score.  The
-    result describes a small technical fixture, never medical accuracy or a
-    generally calibrated clinical threshold.
-    """
-
-    questions = dataset.get("questions")
-    rows = artifact.get("responses")
-    if (
-        not isinstance(questions, list)
-        or not isinstance(rows, list)
-        or artifact.get("mode") != "retrieval_only"
-        or artifact.get("split") != "development"
-        or artifact.get("collection_policy_version") != DENSE_CALIBRATION_POLICY
-    ):
-        raise EvaluationContractError("dense calibration requires the complete approved development retrieval artifact")
-    development = [item for item in questions if isinstance(item, dict) and item.get("split") == "development"]
-    if artifact.get("dataset_version") != dataset.get("dataset_version"):
-        raise EvaluationContractError("dense calibration artifact is not bound to the frozen dataset version")
-    artifact_dataset_hash = artifact.get("dataset_sha256")
-    if not isinstance(artifact_dataset_hash, str) or _DENSE_CALIBRATION_SHA256.fullmatch(artifact_dataset_hash) is None:
-        raise EvaluationContractError("dense calibration artifact dataset hash is invalid")
-    by_id = {item.get("id"): item for item in rows if isinstance(item, dict) and isinstance(item.get("id"), str)}
-    expected_ids = {item.get("id") for item in development if isinstance(item.get("id"), str)}
-    if set(by_id) != expected_ids or len(by_id) != len(rows):
-        raise EvaluationContractError("dense calibration artifact does not contain exactly the development cases")
-
-    positives: list[float] = []
-    controls: list[float] = []
-    for question in development:
-        case_id = question["id"]
-        row = by_id[case_id]
-        if (
-            row.get("case_fixture_sha256") != _dense_calibration_case_sha256(question)
-            or row.get("prompt_sha256") != _dense_calibration_prompt_sha256(question)
-        ):
-            raise EvaluationContractError("dense calibration row is not bound to the frozen case")
-        if row.get("status") not in {"retrieved", "no_context"} or row.get("retrieval_integrity_status") != "verified":
-            raise EvaluationContractError("dense calibration requires complete integrity-verified development retrieval")
-        hits = _dense_calibration_hits(row)
-        if question.get("question_type") == "out_of_scope":
-            controls.append(max((hit["score"] for hit in hits), default=0.0))
-            continue
-        if not question.get("source_page_anchor_ids"):
-            continue
-        gold = set(question["source_page_anchor_ids"])
-        per_anchor_scores = [
-            [hit["score"] for hit in hits if hit["source_page_anchor_id"] == anchor]
-            for anchor in gold
-        ]
-        if row.get("gold_anchor_recall") is not True or any(not values for values in per_anchor_scores):
-            raise EvaluationContractError("dense calibration has no verified gold retrieval for a development question")
-        # The cutoff must retain every required gold anchor.  An unrelated
-        # high-ranked hit, or one easy anchor in a multi-anchor case, cannot
-        # raise a threshold past the harder evidence.
-        positives.append(min(max(values) for values in per_anchor_scores))
-    if not positives or not controls:
-        raise EvaluationContractError("dense calibration needs grounded and out-of-scope development evidence")
-    lowest_positive, highest_control = min(positives), max(controls)
-    if lowest_positive <= highest_control:
-        raise EvaluationContractError("dense calibration has no non-overlapping development threshold")
-    cutoff = round((lowest_positive + highest_control) / 2.0, 6)
-    dataset_version = dataset.get("dataset_version")
-    if not isinstance(dataset_version, str) or not dataset_version:
-        raise EvaluationContractError("dense calibration dataset version is invalid")
-    digest = canonical_json_sha256(artifact)
-    return {
-        "calibration_artifact_version": DENSE_CALIBRATION_ARTIFACT_VERSION,
-        "dataset_version": dataset_version,
-        "dataset_sha256": artifact_dataset_hash,
-        "artifact_sha256": digest,
-        "split": "development",
-        "collection_policy_version": DENSE_CALIBRATION_POLICY,
-        "score_basis": DENSE_CALIBRATION_SCORE_BASIS,
-        "calibration_version": f"{dataset_version}-dense-cosine-dev-{digest[:12]}",
-        "min_score": cutoff,
-        "lowest_grounded_top_score": lowest_positive,
-        "highest_out_of_scope_top_score": highest_control,
-        "grounded_cases": len(positives),
-        "out_of_scope_cases": len(controls),
-        "limitations": [
-            "Derived only from the frozen development fixture; it is not a general medical or clinical calibration.",
-            "The cutoff applies only to raw dense cosine scores from qdrant-v1. RRF, sparse, and reranker scores require a separate evaluated policy.",
-            "This proposal does not change serving configuration without an explicit reviewed activation step.",
-        ],
-    }
-
-
-def _dense_calibration_hits(row: dict[str, Any]) -> list[dict[str, object]]:
-    hits = row.get("retrieval_hits")
-    if not isinstance(hits, list):
-        raise EvaluationContractError("dense calibration retrieval hits are invalid")
-    normalized: list[dict[str, object]] = []
-    for hit in hits:
-        value = hit.get("score") if isinstance(hit, dict) else None
-        anchor = hit.get("source_page_anchor_id") if isinstance(hit, dict) else None
-        if (
-            not isinstance(value, (int, float))
-            or isinstance(value, bool)
-            or not math.isfinite(float(value))
-            or not -1.0 <= float(value) <= 1.0
-            or not isinstance(anchor, str)
-            or not anchor
-        ):
-            raise EvaluationContractError("dense calibration retrieval scores are invalid")
-        normalized.append({"score": float(value), "source_page_anchor_id": anchor})
-    return normalized
-
-
-def _dense_calibration_case_sha256(question: dict[str, Any]) -> str:
-    canonical = json.dumps(question, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return sha256(canonical.encode("utf-8")).hexdigest()
-
-
-def _dense_calibration_prompt_sha256(question: dict[str, Any]) -> str:
-    prompt = question.get("prompt")
-    if not isinstance(prompt, str) or not prompt:
-        raise EvaluationContractError("dense calibration question prompt is invalid")
-    return sha256(prompt.encode("utf-8")).hexdigest()

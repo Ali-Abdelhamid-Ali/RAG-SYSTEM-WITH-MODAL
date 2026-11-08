@@ -274,6 +274,8 @@ class ModelRunFact:
     usage_source: str | None = None
     max_tokens: int | None = None
     temperature: float | None = None
+    #: The study-answer floor sent (plan 2026-11-08 A1), else ``None``.
+    min_tokens: int | None = None
     has_image: bool | None = None
     # The exact rendered prompt -- exported only in ``full`` mode.
     prompt_messages: tuple[Mapping[str, str], ...] | None = field(default=None, repr=False)
@@ -457,6 +459,13 @@ class JobTraceRecord:
     service_grounding_outcome: str | None = None
     #: Why the first answer was regenerated once (2026-11-08), else ``None``.
     regeneration_reason: str | None = None
+    #: Plan 2026-11-08 A3/A6: the incomplete flag and the citation-support record.
+    answer_incomplete: bool | None = None
+    citation_support_status: str | None = None
+    citation_supported_count: int | None = None
+    citation_low_support_count: int | None = None
+    #: Plan 2026-11-08 A8: how an English draft ended, else ``None``.
+    pivot_status: str | None = None
     valid_citation_count: int | None = None
     unknown_citation_count: int | None = None
     source_count: int | None = None
@@ -539,6 +548,11 @@ def build_job_trace(record: JobTraceRecord) -> RawTrace:
                 "response_kind": record.response_kind,
                 "service_grounding_outcome": record.service_grounding_outcome,
                 "regeneration_reason": record.regeneration_reason,
+                "answer_incomplete": record.answer_incomplete,
+                "citation_support_status": record.citation_support_status,
+                "citation_supported_count": record.citation_supported_count,
+                "citation_low_support_count": record.citation_low_support_count,
+                "pivot_status": record.pivot_status,
                 "valid_citation_count": record.valid_citation_count,
                 "unknown_citation_count": record.unknown_citation_count,
                 "evidence_selected": record.source_count,
@@ -624,6 +638,7 @@ def build_job_trace(record: JobTraceRecord) -> RawTrace:
                     "usage_source": run.usage_source,
                     "max_tokens": run.max_tokens,
                     "temperature": run.temperature,
+                    "min_tokens": run.min_tokens,
                     "has_image": run.has_image,
                     "prompt_messages": run.prompt_messages,
                     "prompt_context": run.prompt_context,
@@ -724,6 +739,13 @@ def build_job_trace(record: JobTraceRecord) -> RawTrace:
 COLD_START_FAILURE_KIND = "model_cold_start"
 CAPACITY_FAILURE_KIND = "model_capacity"
 MODEL_WAIT_FAILURE_KINDS = frozenset({COLD_START_FAILURE_KIND, CAPACITY_FAILURE_KIND})
+#: B9 (release 2026-11-08): ``scr.DB.schemas.pending_files`` kinds, by value
+#: (pinned equal by the mirror test).  ``file_staging`` is a queue wait for a
+#: file sent with the question -- not a model wait, so it never counts toward
+#: ``model_cold_start_wait`` -- and ``file_staging_failed`` its terminal end.
+FILE_STAGING_FAILURE_KIND = "file_staging"
+FILE_STAGING_FAILED_FAILURE_KIND = "file_staging_failed"
+QUEUE_WAIT_FAILURE_KINDS = MODEL_WAIT_FAILURE_KINDS | {FILE_STAGING_FAILURE_KIND}
 #: Which stage span carries each candidate attribute.
 _CANDIDATE_STAGE: Mapping[str, str] = {
     "search_candidate_count": "qdrant_search",

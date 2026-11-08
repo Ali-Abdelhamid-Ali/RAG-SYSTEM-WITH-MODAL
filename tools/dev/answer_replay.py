@@ -47,6 +47,7 @@ from scr.shared.answer_quality import (  # noqa: E402
     AnswerQualitySettings, degenerate_history_answer, new_word_count, repetition_rate,
 )
 from scr.shared.answer_style import STYLE_INSTRUCTION  # noqa: E402
+from scr.shared.language import with_language_rule  # noqa: E402
 from scr.shared.prompts import style as style_prompts  # noqa: E402
 from scr.stores.library.retrieval_context import build_outside_sources_prompt  # noqa: E402
 from tools.dev.assistant_eval import check_answer  # noqa: E402
@@ -102,7 +103,9 @@ def build_messages(*, path: str, question: str, history: Sequence[tuple[str, str
     """The model messages production builds for this path."""
 
     if path == "plain":
-        pairs = [("system", style_prompts.PLAIN_SYSTEM), *history, ("user", question)]
+        # The dispatcher's plain turn (``_close_with_language_rule``, plan
+        # 2026-11-08 A5): the user turn closes with the language rule.
+        pairs = [("system", style_prompts.PLAIN_SYSTEM), *history, ("user", with_language_rule(question, question=question))]
     elif path == "outside":
         prompt = build_outside_sources_prompt(
             question=question, prior_messages=tuple(history), additional_system_instruction=STYLE_INSTRUCTION,

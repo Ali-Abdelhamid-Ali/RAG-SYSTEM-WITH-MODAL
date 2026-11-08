@@ -5,19 +5,44 @@ prompts and the decoding profiles) and pipes this file to ``python -`` in the
 container, where ``scr`` and the gateway credentials already exist.  It sends
 each prompt to the production model through the same signed client the
 dispatcher uses and prints one JSON line per answer.  It reads no secret
-itself and writes nothing.  Every call is a paid model call.
+itself and writes nothing.  Every call is a paid model call.  Before the first one it
+waits for a verified-ready model (``BUNDLE["ready_timeout_seconds"]``, default 900, 0 = skip).
 """
 
 import asyncio
 import base64
+import importlib
 import json
 import time
 
+from scr.integrations.model_gateway_readiness import ModelGatewayReadiness
 from scr.integrations.raven_chat_service import MedMoHttpChatClient, RavenChatServiceSettings
 from scr.shared.service_auth import ServiceAuthSettings
 
 BUNDLE = json.loads(base64.b64decode(BUNDLE_B64).decode())  # noqa: F821 -- prepended by the builder
 _RETRYABLE = (429, 503)
+
+
+async def _wait_ready(settings):
+    """C1: do not send a paid prompt to a cold GPU; wait for a verified ``ready`` first."""
+
+    timeout = BUNDLE.get("ready_timeout_seconds", 900)
+    if not timeout:
+        return
+    try:
+        wait_until_ready = importlib.import_module("tools.dev.model_ready").wait_until_ready
+    except ImportError:  # the container may carry no ``tools`` package: the same few lines
+        probe = ModelGatewayReadiness(gateway_url=settings.model_gateway_url)
+        deadline = time.monotonic() + timeout
+        try:
+            while await probe.state(require_verified=True) != "ready":
+                if time.monotonic() + 10 > deadline:
+                    raise SystemExit("the model did not become ready in time")
+                await asyncio.sleep(10)
+        finally:
+            await probe.close()
+        return
+    await wait_until_ready(settings.model_gateway_url, timeout_seconds=timeout)
 
 
 async def _one(client, settings, semaphore, item):
@@ -52,6 +77,7 @@ async def _one(client, settings, semaphore, item):
 
 async def main():
     settings = RavenChatServiceSettings.from_environment()
+    await _wait_ready(settings)
     client = MedMoHttpChatClient(settings, service_auth_settings=ServiceAuthSettings.from_environment())
     semaphore = asyncio.Semaphore(BUNDLE["concurrency"])
     tasks = [asyncio.create_task(_one(client, settings, semaphore, item)) for item in BUNDLE["items"]]

@@ -58,6 +58,8 @@ def local_library(monkeypatch):
     # Keep real SQL catalog/resource/version authorization. Only lease storage
     # is replaced: SQLite does not implement MariaDB's lease locking semantics.
     monkeypatch.setattr(LibraryRepository, 'acquire_search_lease', lambda *a, **kw: SimpleNamespace(id=uuid4()))
+    monkeypatch.setattr(LibraryRepository, 'acquire_search_leases',
+        lambda self, *, pairs, **kw: {resource_id: SimpleNamespace(id=uuid4()) for resource_id, _ in pairs})
     return LibraryManagementService(factory), factory
 
 def test_lesson_snapshot_round_trip_keeps_legacy_bytes_and_digest():
@@ -131,22 +133,23 @@ def test_final_human_citations_keep_scientific_s1_and_known_page_metadata():
     assert '📚 المصادر' not in strip_cited_sources_block(rendered)
 
 def test_repeated_question_only_embeds_query_and_reads_preindexed_version(local_library):
-    from scr.stores.library.search_pipeline import LibrarySearchPipeline
+    from types import SimpleNamespace as _Embedding
+    from scr.stores.library.search_pipeline import HybridLibrarySearchPipeline
     from scr.stores.library.qdrant import VECTOR_SIZE
     from sqlalchemy import event
     service,factory=local_library
     question='synthetic question about one selected lesson'
     calls=[]; reads=[]; sql=[]
     class QueryEmbedder:
-        def embed_texts(self,texts):
+        def embed_texts(self,texts,*,timeout_seconds=120):
             calls.extend(texts)
             assert texts==[question]  # no extracted document/chunks enter query provider
-            return [[0.25]*VECTOR_SIZE]
+            return [_Embedding(dense=(0.25,)*VECTOR_SIZE,sparse_indices=(),sparse_values=())]
     class ReadOnlyQdrant:
-        def search_authorized_version(self,**kwargs):
+        def search_authorized_versions(self,**kwargs):
             reads.append(kwargs)
             return []
-    pipeline=LibrarySearchPipeline(qdrant=ReadOnlyQdrant(),embedder=QueryEmbedder())
+    pipeline=HybridLibrarySearchPipeline(qdrant=ReadOnlyQdrant(),embedder=QueryEmbedder())
     engine=factory.kw['bind']
     def capture(_conn,_cursor,statement,*_):sql.append(statement)
     event.listen(engine,'before_cursor_execute',capture)
@@ -156,7 +159,7 @@ def test_repeated_question_only_embeds_query_and_reads_preindexed_version(local_
         assert len(candidates)==1
         pipeline.search(query=question,candidates=candidates,owner_user_id=ACTOR.owner_user_id)
     assert calls==[question,question] and len(reads)==2
-    assert reads[0]['version_id']==reads[1]['version_id']
+    assert reads[0]['authorized_versions']==reads[1]['authorized_versions']
     assert not any(s.lstrip().upper().startswith(('INSERT','UPDATE','DELETE')) for s in sql)
     # This is local SQL + production search orchestration with read-only fake Qdrant,
     # not actual GPU/indexing proof; the authorized integration runner covers that.

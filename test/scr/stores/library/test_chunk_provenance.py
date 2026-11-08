@@ -182,3 +182,13 @@ def test_merge_mode_manifests_are_read_back(mode: str, reason: str) -> None:
     metadata = _read(_langchain(min_tokens_mode=mode), reason=reason)
     assert metadata.boundary_reason == reason
     assert metadata.chunking["policy"]["min_tokens_mode"] == mode
+
+
+def test_the_sentence_split_version_is_optional_but_closed() -> None:
+    """B5: an old manifest (no ``sentence_split``) and a new one both read back."""
+    old = _langchain()
+    assert _read(old).chunking == old
+    new = {**_langchain(), "sentence_split": "latin-arabic-v2"}
+    assert _read(new).chunking == new
+    with pytest.raises(LibraryConflict):
+        _read({**_langchain(), "sentence_split": "unknown-v9"})

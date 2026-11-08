@@ -62,7 +62,25 @@ class LibraryAccessDenied(LibraryError):
 
 
 class LibraryConflict(LibraryError):
-    """An immutable or fenced durable library invariant was violated."""
+    """An immutable or fenced durable library invariant was violated.
+
+    ``code`` (B4, release 2026-11-08) names the failure for the worker's
+    ``failure_code`` and the student's notice; the closed vocabulary is
+    ``scr.stores.library.contracts.LibraryConflictCode`` (this leaf module
+    imports nothing first-party, so it only checks the shape).
+    """
+
+    #: The code of a conflict raised without one.
+    DEFAULT_CODE = "library_contract"
+
+    def __init__(self, *args: object, code: str = DEFAULT_CODE) -> None:
+        super().__init__(*args)
+        if (
+            not isinstance(code, str) or not 1 <= len(code) <= 48
+            or not code.isascii() or not all(ch.islower() or ch.isdigit() or ch == "_" for ch in code)
+        ):
+            raise ValueError("library conflict code is invalid")
+        self.code = code
 
 
 class LibraryNotFound(LibraryError):

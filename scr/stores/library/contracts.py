@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import PurePosixPath
-from typing import FrozenSet, Literal
+from typing import FrozenSet, Literal, get_args
 from hashlib import sha256
 import json
 from urllib.parse import quote
@@ -33,9 +33,50 @@ from scr.library_errors import (  # noqa: F401
 
 LibraryScope = Literal["private", "public"]
 OriginalRetention = Literal["private", "academic_ephemeral"]
-IndexProfile = Literal["dense-v1", "hybrid-v1"]
+#: The one index profile a new version is written with (release track D1).
+IndexProfile = Literal["hybrid-v1"]
+INDEX_PROFILE: IndexProfile = "hybrid-v1"
+#: What a stored row may carry: ``dense-v1`` is historical and read-only (its
+#: Qdrant collections were removed); it is never staged, indexed or searched.
+StoredIndexProfile = Literal["dense-v1", "hybrid-v1"]
 AcademicNodeKind = Literal["program", "year", "semester", "course", "chapter", "lesson"]
 LmsResourceComponent = Literal["notes", "slides", "document", "video_transcript"]
+
+#: Why a library operation refused (B4, release 2026-11-08): the
+#: ``LibraryConflict.code`` a raise site names, which the worker stores as the
+#: job's ``failure_code`` instead of one fixed ``library_contract``.  Every
+#: code here is also a trace ``ingestion_failure_code``.
+LibraryConflictCode = Literal[
+    "library_contract",  # the default: an invariant with no more specific code
+    "job_lease_stale",  # the job's fence moved (another worker owns it now)
+    "source_metadata_invalid",  # the staged original's path/name/type is unusable
+    "source_digest_mismatch",  # the staged original's bytes no longer match the version
+    "no_indexable_text",  # extraction found no text to index
+    "document_unsupported",  # an encrypted or structurally invalid document
+    "document_too_large",  # an archive larger than the extraction limits
+    "manifest_invalid",  # a retained extraction/chunk manifest failed validation
+    "embedding_mismatch",  # the embedding count/shape does not match the chunks
+    "index_profile_unsupported",  # no index for the version's profile on this worker
+    "private_owner_missing",  # a private version without its owner
+    "search_selection_too_large",  # more resources than RAVEN_LIBRARY_SEARCH_MAX_RESOURCES
+    "search_inactive_version",  # a search met a version that is no longer active
+    "search_lease_invalid",  # a malformed lease request
+    "catalog_too_large",  # more courses than RAVEN_LIBRARY_CATALOG_MAX_COURSES
+    "resource_being_deleted",  # a write to a resource on its way out
+    "duplicate_content",  # the same private file again (B3); never a failure
+]
+LIBRARY_CONFLICT_CODES: FrozenSet[str] = frozenset(get_args(LibraryConflictCode))
+
+
+def library_failure_code(error: BaseException) -> str:
+    """The durable ``failure_code`` of a library error (B4).
+
+    A ``LibraryConflict`` names its own code when that code is in the closed
+    vocabulary; every other error -- and an unknown code -- is
+    ``library_contract``, so nothing outside the vocabulary is ever stored.
+    """
+    code = getattr(error, "code", None) if isinstance(error, LibraryConflict) else None
+    return code if code in LIBRARY_CONFLICT_CODES else "library_contract"
 
 # The closed academic node vocabulary.  ``lesson`` (M13, revision
 # ``20261017_library_lms_content``) is an LMS ``Course Lesson`` and always sits
@@ -109,6 +150,20 @@ class LibraryActor:
     owner_user_id: str
     roles: FrozenSet[str]
     allowed_course_refs: FrozenSet[str]
+    #: B10 (release 2026-11-08): which account under this user name the
+    #: identity source proved -- ``identity_epoch_digest`` of the user's
+    #: creation time.  A deleted account re-created with the same e-mail has
+    #: another epoch and never reads the old account's private files.
+    #: ``None`` when the identity source does not say (development).
+    identity_epoch: str | None = None
+
+    def owns_private_epoch(self, resource_epoch: str | None) -> bool:
+        """Whether a private row of this user name belongs to this account (B10).
+
+        A row stored before B10 (``None``) belongs to whoever holds the name
+        until ``tools/library_backfill_identity_epoch.py`` fills it.
+        """
+        return resource_epoch is None or resource_epoch == self.identity_epoch
 
     def is_moderator(self) -> bool:
         # The parent resolver normalizes the one authoritative role.  Do not
@@ -161,6 +216,22 @@ class ResourceDraft:
     lms_source_key: str | None = None
     source_digest: str | None = None
     source_modified: datetime | None = None
+    #: B3: a private file's content identity (``private_content_key``).
+    private_content_key: str | None = None
+
+
+def identity_epoch_digest(*, owner_user_id: str, created: str) -> str:
+    """``sha256(owner|creation)``: one account under one user name (B10)."""
+    if not all(isinstance(value, str) and value.strip() for value in (owner_user_id, created)):
+        raise LibraryConflict("identity epoch input is invalid")
+    return sha256(f"{owner_user_id}|{created.strip()}".encode("utf-8")).hexdigest()
+
+
+def private_content_key(*, owner_user_id: str, course_ref: str, original_digest: str) -> str:
+    """``sha256(owner|course|original digest)``: the same file of one student in one course (B3)."""
+    if not all(isinstance(value, str) and value for value in (owner_user_id, course_ref, original_digest)):
+        raise LibraryConflict("private content key input is invalid")
+    return sha256("|".join((owner_user_id, course_ref, original_digest)).encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,6 +269,8 @@ class ClaimedLibraryJob:
     traceparent: str | None = None
     #: An ``lms_sync`` job's scope (``LmsSyncTargets``); ``None`` = everything.
     lms_sync_targets: "LmsSyncTargets | None" = None
+    #: An ``lms_sync`` job's operator switches (C2); ``None`` = all off.
+    lms_sync_options: "LmsSyncOptions | None" = None
     #: Tracing coverage (2026-11-01): the durable ``rag_library_jobs`` times
     #: and the claim time, for the ingestion trace's ``queue_wait``.  Read by
     #: nothing else.
@@ -288,6 +361,56 @@ class LmsSyncTargets:
 
 #: More names than this in one ``lms_sync`` job are read as "everything".
 MAX_LMS_SYNC_TARGET_NAMES = 500
+
+
+@dataclass(frozen=True, slots=True)
+class LmsSyncOptions:
+    """Operator switches of one ``lms_sync`` job (release 2026-11-08, C2).
+
+    * ``confirm_mass_withdrawal`` -- the operator confirms that the mass
+      withdrawal circuit breaker refusing this run is intended.
+    * ``force_restage`` -- stage every lesson resource again although its
+      digest did not change (a re-index after an embedding-text change).
+
+    Stored as ``rag_library_jobs.lms_sync_options`` (NULL = both off).  Flags
+    only: never a name, a title or content.
+    """
+
+    confirm_mass_withdrawal: bool = False
+    force_restage: bool = False
+
+    def __post_init__(self) -> None:
+        if type(self.confirm_mass_withdrawal) is not bool or type(self.force_restage) is not bool:
+            raise LibraryConflict("LMS sync options are invalid")
+
+    def any(self) -> bool:
+        return self.confirm_mass_withdrawal or self.force_restage
+
+    def merged(self, other: "LmsSyncOptions") -> "LmsSyncOptions":
+        """OR of two sets: a request never loses a switch an earlier one set."""
+
+        return LmsSyncOptions(
+            self.confirm_mass_withdrawal or other.confirm_mass_withdrawal,
+            self.force_restage or other.force_restage,
+        )
+
+    def to_json(self) -> str:
+        return json.dumps(
+            {"confirm_mass_withdrawal": self.confirm_mass_withdrawal, "force_restage": self.force_restage},
+            sort_keys=True, separators=(",", ":"),
+        )
+
+    @classmethod
+    def from_json(cls, raw: str | None) -> "LmsSyncOptions | None":
+        if raw is None:
+            return None
+        try:
+            document = json.loads(raw)
+        except (TypeError, ValueError) as error:
+            raise LibraryConflict("LMS sync options are invalid") from error
+        if not isinstance(document, dict) or sorted(document) != ["confirm_mass_withdrawal", "force_restage"]:
+            raise LibraryConflict("LMS sync options are invalid")
+        return cls(document["confirm_mass_withdrawal"], document["force_restage"])
 
 
 @dataclass(frozen=True, slots=True)
@@ -389,7 +512,7 @@ class ClaimedIndexContext:
     extraction_manifest: str | None
     # Server-selected index mapping; the worker must never derive a physical
     # collection from a browser/API value.
-    index_profile: IndexProfile = "dense-v1"
+    index_profile: StoredIndexProfile = INDEX_PROFILE
     # LMS placement and display titles, copied into the Qdrant payload
     # (``PAYLOAD_VERSION`` 2).  The titles are for display and the prompt
     # only; no filter or authorization decision may read them.
@@ -406,6 +529,9 @@ class ClaimedIndexContext:
     #: ``None`` for a private upload so the title never reaches Qdrant; this
     #: field is never copied into a payload.
     trace_title: str | None = None
+    #: B6: the display title of the resource's chapter, for the embedding
+    #: text's context header only (never a filter or authorization input).
+    chapter_title: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -420,7 +546,7 @@ class ClaimedCleanupContext:
     indexed_text_digest: str | None
     original_relative_path: str | None
     original_retention: OriginalRetention = "private"
-    index_profile: IndexProfile = "dense-v1"
+    index_profile: StoredIndexProfile = INDEX_PROFILE
 
 
 @dataclass(frozen=True, slots=True)

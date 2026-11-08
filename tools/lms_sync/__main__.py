@@ -16,6 +16,12 @@
   stages each of them again although its LMS content did not change (M13
   F3).  A refusal made under an older extraction policy
   (``LMS_EXTRACTION_POLICY_VERSION``) is retried by every sync on its own.
+  ``run --confirm-mass-withdrawal --yes`` rides on the job and lets that run
+  pass the mass-withdrawal circuit breaker (use it only when the withdrawal
+  is intended); ``run --restage-all --yes`` stages every resource again
+  although its digest is unchanged (a re-index after an embedding-text
+  change; GPU).  Both are stored on the job (``lms_sync_options``) and need
+  ``--yes``.
 * ``status``  the current and the last finished ``lms_sync`` job, and the LMS
   resources by state (active / needs_review / failed / ...).
 * ``report``  per LMS resource: course, lesson, component, accepted and
@@ -50,6 +56,7 @@ from scr.DB.config import DatabaseSettings
 from scr.DB.database import create_session_factory
 from scr.integrations.frappe_rest.composition import raven_integration_from_environment
 from scr.integrations.lms_reader import LmsReaderError
+from scr.stores.library.contracts import LmsSyncOptions
 from scr.stores.library.lms_sync import LmsSyncSettings
 from tools.lms_sync.operations import (
     DEFAULT_SECONDS_PER_CHUNK,
@@ -82,6 +89,10 @@ RUN_WARNING_AR = (
     "تحذير: الأمر ده بيحط job مزامنة كاملة للـLMS. الـlibrary worker هيعمل embedding لكل مورد اتغير "
     "على Modal، وده بيصرف ثواني GPU بتتحسب في فاتورة Modal. "
     "شغّل plan الأول عشان تشوف التقدير، وبعد ما الـjob يخلص شغّل tools/check_modal_runtime_cost.py."
+)
+OPTIONS_WARNING_AR = (
+    "تحذير: --restage-all بيعمل stage وembedding لكل مورد حتى لو ما اتغيرش (GPU على Modal)، "
+    "و--confirm-mass-withdrawal بيعدّي حاجز سحب كمية كبيرة من المكتبة؛ استعملهم بس لو ده المقصود."
 )
 RETRY_WARNING_AR = (
     "تحذير: --retry-needs-review هيعيد استخراج كل مورد LMS حالته needs_review أو اترفض في الاستخراج، "
@@ -131,6 +142,14 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--retry-needs-review", action="store_true",
         help="also stage again every LMS resource refused by extraction (needs_review), once",
+    )
+    run.add_argument(
+        "--confirm-mass-withdrawal", action="store_true",
+        help="let this run pass the mass-withdrawal circuit breaker (needs --yes)",
+    )
+    run.add_argument(
+        "--restage-all", action="store_true",
+        help="stage every resource again although unchanged: a full re-index (GPU; needs --yes)",
     )
     status = commands.add_parser("status", parents=[common], help="current/last lms_sync job and resources by state")
     status.add_argument("--json", action="store_true", help="print the JSON status only")
@@ -189,6 +208,8 @@ def main(
         print(RUN_WARNING_AR, file=err)
         if arguments.retry_needs_review:
             print(RETRY_WARNING_AR, file=err)
+        if arguments.restage_all or arguments.confirm_mass_withdrawal:
+            print(OPTIONS_WARNING_AR, file=err)
         print("مرفوض: run محتاج --yes صريح لأنه بيصرف GPU. ما اتحطش أي job ولا اتعلّم أي مورد.", file=err)
         return EXIT_REFUSED
     variables = os.environ if environ is None else environ
@@ -247,6 +268,11 @@ def main(
         print(RUN_WARNING_AR, file=err)
         if arguments.retry_needs_review:
             print(RETRY_WARNING_AR, file=err)
+        options = LmsSyncOptions(
+            confirm_mass_withdrawal=arguments.confirm_mass_withdrawal, force_restage=arguments.restage_all,
+        )
+        if options.any():
+            print(OPTIONS_WARNING_AR, file=err)
         try:
             settings = LmsSyncSettings.from_environment(environ)
         except RuntimeError as error:
@@ -258,10 +284,12 @@ def main(
         # Only the database step is "nothing done" when it fails: once it
         # returns, the job is committed and the worker will run it.
         try:
+            request_kwargs: dict[str, Any] = {}
             if arguments.retry_needs_review:
-                receipt = request_full_sync(make_sessions(), retry_extraction_refusals=True)
-            else:
-                receipt = request_full_sync(make_sessions())
+                request_kwargs["retry_extraction_refusals"] = True
+            if options.any():
+                request_kwargs["options"] = options
+            receipt = request_full_sync(make_sessions(), **request_kwargs)
         except (RuntimeError, ValueError) as error:
             print(f"مرفوض: إعدادات قاعدة البيانات ناقصة أو غلط: {error}. ما اتحطش أي job.", file=err)
             return EXIT_REFUSED

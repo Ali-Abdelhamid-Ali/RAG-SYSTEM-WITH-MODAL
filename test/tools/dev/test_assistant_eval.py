@@ -82,3 +82,69 @@ def test_an_invalid_questions_file_is_refused(tmp_path: Path):
                                                                   "turns": [{"q": "a", "kind": "casual"}]}]}))
     with pytest.raises(ValueError):
         load_conversations(bad)
+
+
+# -- C4: pacing under the student limit (release 2026-11-08) ---------------------------------------
+
+
+class _FakeTime:
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.slept: list[float] = []
+
+    def clock(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+def test_pacer_sends_the_limit_at_once_then_waits_for_the_window_plus_margin() -> None:
+    from tools.dev.assistant_eval import _Pacer
+
+    t = _FakeTime()
+    pacer = _Pacer(limit=3, window_seconds=300, margin_seconds=2, clock=t.clock, sleep=t.sleep)
+    assert [pacer.wait() for _ in range(3)] == [0, 0, 0]
+    t.now = 10
+    assert pacer.wait() == 292, "the 4th waits until the 1st leaves the window, plus the margin"
+    assert t.slept == [292]
+    # the second one frees at 302 (it was sent at t=0 too): fits now
+    assert pacer.wait() == 0 or t.now >= 302
+
+
+def test_pacer_never_waits_when_asks_are_spread_out() -> None:
+    from tools.dev.assistant_eval import _Pacer
+
+    t = _FakeTime()
+    pacer = _Pacer(limit=2, window_seconds=100, margin_seconds=0, clock=t.clock, sleep=t.sleep)
+    for step in range(6):
+        t.now = step * 60
+        assert pacer.wait() == 0
+    assert t.slept == []
+
+
+def test_pacer_rejects_nonsense() -> None:
+    from tools.dev.assistant_eval import _Pacer
+
+    for kwargs in ({"limit": 0, "window_seconds": 1, "margin_seconds": 0},
+                   {"limit": 1, "window_seconds": 0, "margin_seconds": 0},
+                   {"limit": 1, "window_seconds": 1, "margin_seconds": -1}):
+        with pytest.raises(ValueError):
+            _Pacer(**kwargs)
+
+
+def test_percentile_is_nearest_rank() -> None:
+    from tools.dev.assistant_eval import percentile
+
+    assert percentile([], 0.5) == 0.0
+    assert percentile([1, 2, 3, 4], 0.5) == 2 and percentile(list(range(1, 101)), 0.95) == 95
+
+
+def test_the_summary_reports_p50_p95_cold_and_rate_wait() -> None:
+    from tools.dev.assistant_eval import Row, summary
+
+    rows = [Row("c", "real", i, "k", "q", "r", "answered", s, "a", 0, [], rate_wait_seconds=w, server_seconds=s,
+                cold_wait=s >= 120) for i, (s, w) in enumerate([(10, 0), (20, 5), (200, 0)], 1)]
+    text = summary(rows)
+    assert "p50=20.0" in text and "cold_wait=1" in text and "rate_wait_total=5s" in text

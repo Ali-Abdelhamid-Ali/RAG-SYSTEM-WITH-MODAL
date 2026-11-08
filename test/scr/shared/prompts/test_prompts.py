@@ -20,11 +20,12 @@ from scr.shared.prompts import answer, image, outside, plan, style, summary, tem
 GOLDEN = json.loads(Path(__file__).with_name("golden_prompts.json").read_text(encoding="utf-8"))
 PROMPTS_ROOT = Path(__file__).resolve().parents[4] / "scr" / "shared" / "prompts"
 
-SOURCE_CONTRACT_SHA256 = "8d719e271a20c9063a9c94d4367e16619c6a7fa6df89045e802bf8d3e3ebbf33"
+#: v11 (plan 2026-11-08 A5): the current-question line closes with the language rule.
+SOURCE_CONTRACT_SHA256 = "d60e653d03e646206cf068b1a98f1206bfead318921a3835c1c05e7a6202099f"
 IMAGE_CONTRACT_SHA256 = "d292476bcc7a20973fb2b739c71adc0472b4f913df48bd8709ec3bbd028e865f"
 
 #: Modules whose ``__all__`` holds prompt text and version strings only.
-TEXT_MODULES = ("answer", "image", "memory", "outside", "social", "style", "summary")
+TEXT_MODULES = ("answer", "image", "memory", "outside", "pivot", "social", "style", "summary")
 #: Every module of the package (``plan``, ``settings`` and ``turn`` also hold code).
 PROMPT_MODULES = (*TEXT_MODULES, "plan", "settings", "turn")
 #: Deleted by the owner on 2026-11-02 (prompts v10, part A).
@@ -34,7 +35,10 @@ DELETED_MODULES = ("gateway", "rewrite", "structured", "title")
 TEMPLATES = {
     ("answer", "SOURCED_AR"): {"unsupported"},
     ("answer", "SOURCED_EN"): {"unsupported"},
-    ("answer", "CURRENT_QUESTION"): {"answer_language", "cite_suffix", "question"},
+    ("answer", "CURRENT_QUESTION"): {"answer_language", "cite_suffix", "question", "language_rule"},
+    ("style", "LANGUAGE_RULE"): {"language"},
+    ("answer", "COURSE_OUTLINE_DATA"): {"outline_json"},
+    ("pivot", "TRANSLATE_USER"): {"answer"},
     ("answer", "V10_QUESTION"): {"question"},
     ("answer", "V10_PLAN_BLOCK"): {"plan_json"},
     ("summary", "PRIOR"): {"prior_summary"},
@@ -184,3 +188,22 @@ def test_the_v10_chat_and_outside_prompts_hold_no_conflicting_rule() -> None:
     assert answer.V10_LANGUAGE in answer.CHAT_V10 and answer.V10_SCOPE_SAFETY in answer.CHAT_V10
     assert "not from the course sources" in outside.V10_SYSTEM
     assert "[S#]" in outside.V10_GENERAL and "[S#]" in outside.V10_REMINDER
+
+
+
+# --- plan 2026-11-08 A5: the language rule closes the user turn -----------------------
+
+def test_the_language_rule_closes_every_text_question_line_and_names_english_terms() -> None:
+    from scr.shared.language import language_rule, question_language, with_language_rule
+    from scr.stores.library import retrieval_context as rc
+
+    assert question_language("يعني ايه ؟") == "ar" and question_language("What is it?") == "en"
+    assert language_rule("ar") == "Reply in Arabic. In an Arabic reply keep every medical term and name in English."
+    assert language_rule("en").startswith("Reply in English.")
+    for lang, question in (("ar", "ما هو الجلوكوما؟"), ("en", "What is glaucoma?")):
+        for cite in (False, True):
+            assert rc._current_question_block(question, lang, cite=cite).endswith(language_rule(lang))
+        # An image question keeps the image contract's line.
+        assert language_rule(lang) not in rc._current_question_block(question, lang, cite=True, language_rule=False)
+    assert with_language_rule("لول وجه مين", question="لول وجه مين").endswith("Reply in Arabic. In an Arabic reply keep every medical term and name in English.")
+    assert not _ARABIC.search(style.LANGUAGE_RULE)

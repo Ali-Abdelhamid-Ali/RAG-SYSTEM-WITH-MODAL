@@ -257,6 +257,9 @@ _INBOX_NUMBERS: dict[str, _Bound] = {
     "file_max_bytes": _Bound("RAVEN_INBOX_FILE_MAX_BYTES", 50 * 1024 * 1024, 1, 50 * 1024 * 1024, integer=True),
     "file_status_poll_seconds": _Bound("RAVEN_INBOX_FILE_STATUS_POLL_SECONDS", 15.0, 1.0, 3600.0),
     "file_max_age_seconds": _Bound("RAVEN_INBOX_FILE_MAX_AGE_SECONDS", 6 * 3600.0, 60.0, 7 * 86_400.0),
+    # B9 (release 2026-11-08): files a question may wait for -- the student
+    # files sent in the question's own batch (``message_batch_id``).
+    "max_batch_files": _Bound("RAVEN_INBOX_MAX_BATCH_FILES", 3, 1, 10, integer=True),
     # B3 (2026-11-05): how often answers waiting for a cold model are looked
     # for, so their "⏳" says the model is waking; 0 turns the notice off.
     "cold_start_check_seconds": _Bound("RAVEN_INBOX_COLD_START_CHECK_SECONDS", 15.0, 0.0, 600.0),
@@ -323,6 +326,7 @@ class RavenInboxSettings:
     file_max_bytes: int = 50 * 1024 * 1024
     file_status_poll_seconds: float = 15.0
     file_max_age_seconds: float = 6 * 3600.0
+    max_batch_files: int = 3
     cold_start_check_seconds: float = 15.0
     cold_start_text: str = DEFAULT_COLD_START_TEXT
 

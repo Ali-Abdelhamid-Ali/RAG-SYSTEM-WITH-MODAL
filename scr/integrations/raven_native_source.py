@@ -335,6 +335,7 @@ class RavenNativeJobLifecycle:
     async def accept_verified_source(
         self, source: VerifiedRavenSource, *, library_selection: object | None = None,
         assistant_turn: bool = False, image_needs_course: bool = False,
+        pending_file_keys: tuple[str, ...] = (),
     ) -> object:
         """Persist only a source the caller has already compared to its request.
 
@@ -342,7 +343,8 @@ class RavenNativeJobLifecycle:
         itself (a course command, a choice that cannot be honoured, or --
         ``image_needs_course`` -- an image sent before any course was chosen).
         It is passed only when set, so a job service without it keeps
-        accepting every other message unchanged.
+        accepting every other message unchanged.  ``pending_file_keys`` (B9)
+        is the files the answer waits for; it needs a library selection.
         """
         accept = getattr(self._job_service, "accept_verified_raven_source", None)
         if not callable(accept):
@@ -356,7 +358,12 @@ class RavenNativeJobLifecycle:
                 return await accept(source, assistant_turn=True, image_needs_course=True)
             return await accept(source, assistant_turn=True)
         if library_selection is None:
+            if pending_file_keys:
+                raise RavenNativeSourceError("a question waiting for files needs a chosen course")
             return await accept(source)
+        if pending_file_keys:
+            # B9: passed only when set, like ``assistant_turn``.
+            return await accept(source, library_selection=library_selection, pending_file_keys=pending_file_keys)
         return await accept(source, library_selection=library_selection)
 
     def revalidate_delivery_source(

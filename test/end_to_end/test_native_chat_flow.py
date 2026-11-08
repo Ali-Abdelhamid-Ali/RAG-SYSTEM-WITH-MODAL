@@ -185,7 +185,11 @@ def _fake_provider(request: httpx.Request, calls: list[httpx.Request]) -> httpx.
     assert payload["model"] == "synthetic-model"
     # This integration deliberately uses the non-streaming worker branch.
     assert payload.get("stream") is None
-    assert payload["messages"][-1] == {"role": "user", "content": _QUESTION}
+    # A5 (release 2026-11-08): the user turn is the question followed by the
+    # language rule, so the model reads it last.
+    last = payload["messages"][-1]
+    assert last["role"] == "user" and last["content"].startswith(_QUESTION)
+    assert "Reply in English." in last["content"]
     calls.append(request)
     return httpx.Response(
         200,

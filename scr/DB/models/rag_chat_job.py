@@ -60,6 +60,10 @@ class RagChatJob(Base):
     rag_library_selection_json: Mapped[str | None] = mapped_column(Text(), nullable=True)
     rag_library_selection_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
     rag_library_selection_version: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    # B9 (``20261109_pending_file_keys``): the library staging keys of the
+    # student files this question waits for (``scr.DB.schemas.pending_files``);
+    # NULL waits for nothing.  Keys only, never content.
+    pending_file_keys_json: Mapped[str | None] = mapped_column(Text(), nullable=True)
     # The IDs are deterministic source bindings, so accepting the job does
     # not need to create a chat or answer while the Raven handoff is waiting.
     chat_id: Mapped[UUID | None] = mapped_column(nullable=True)

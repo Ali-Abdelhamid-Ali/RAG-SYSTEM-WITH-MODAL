@@ -41,3 +41,15 @@ def test_revoked_course_refuses_native_pdf_bytes_before_stage(runtime,monkeypatc
             await service.stage_pdf(request,identity=NS(owner_user_id='student'),context=CONTEXT,channel='thread',source='pdf-a',course='course/hash')
         assert denied.value.status_code==403
     asyncio.run(scenario())
+
+
+def test_the_catalogue_tree_bound_is_the_management_setting_not_a_literal():
+    """D4: ``RAVEN_LIBRARY_CATALOG_MAX_COURSES`` (management settings) bounds the tree."""
+    import ast
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[4] / "scr/integrations/library_browser.py").read_text(encoding="utf-8")
+    calls = [node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call)
+             and any(isinstance(arg, ast.Attribute) and arg.attr == "list_tree_for_actor" for arg in node.args)]
+    assert calls, "the tree route no longer lists through list_tree_for_actor"
+    assert all(keyword.arg != "max_courses" for call in calls for keyword in call.keywords)

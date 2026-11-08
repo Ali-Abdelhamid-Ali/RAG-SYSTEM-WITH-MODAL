@@ -9,7 +9,6 @@ from datetime import UTC, datetime
 import json
 from io import BytesIO
 import logging
-import os
 from pathlib import Path
 import re
 import socket
@@ -31,6 +30,7 @@ from scr.integrations.library_access import (
 )
 from scr.integrations.service_auth import error_code_for_status, error_envelope, require_service_request
 from scr.stores.library.contracts import (
+    INDEX_PROFILE,
     LMS_SYNC_APPROVER,
     LibraryAccessDenied,
     LibraryActor,
@@ -43,14 +43,17 @@ from scr.stores.library.contracts import (
     SourceVersionDraft,
     canonical_lms_course_ref,
     is_lms_course_ref,
+    private_content_key,
 )
 from scr.stores.documents.safe_web import SafeWebFetchError, validate_public_url
-from scr.stores.library.core import LibraryRepository
-from scr.stores.library.management import LibraryManagementService
+from scr.stores.library.core import LibraryRepository, run_retried_transaction
+from scr.stores.library.management import LibraryManagementService, StudentFileState
 from scr.DB.schemas.native_library import NativeLibraryCourseSelection
 from scr.shared.service_auth import ServicePurpose
 from scr.shared.student_file import STUDENT_FILE_STATUSES, StudentFileStatus
-from scr.DB.models.rag_library import RagLibraryJob, RagLibraryNode, RagLibraryResource, RagLibraryVersion
+from scr.DB.models.rag_library import (
+    RagLibraryNode, RagLibraryResource, RagLibraryVersion,
+)
 from scr.helper import MAX_UPLOAD_BYTES
 from scr.observability import current_correlation_context
 
@@ -366,14 +369,6 @@ async def resolve_lms_course_preselection(request: Request, *, owner_user_id: st
     raise HTTPException(status_code=403, detail="course_not_allowed")
 
 
-def configured_ingestion_index_profile() -> str:
-    """Server-owned choice for new versions; never supplied by upload clients."""
-    value = os.getenv("RAVEN_LIBRARY_INGEST_INDEX_PROFILE", "dense-v1")
-    if value not in {"dense-v1", "hybrid-v1"}:
-        raise ValueError("RAVEN_LIBRARY_INGEST_INDEX_PROFILE must be dense-v1 or hybrid-v1")
-    return value
-
-
 class LibraryApiService:
     """Stages file bytes only after the signed, server-derived actor is known."""
 
@@ -405,7 +400,7 @@ class LibraryApiService:
             if not isinstance(fresh, LibraryActor) or fresh.owner_user_id != original_owner or not fresh.permits_course(course_ref):
                 raise LibraryAccessDenied("private source access changed")
             return fresh
-        index_profile = configured_ingestion_index_profile()
+        index_profile = INDEX_PROFILE  # the only writable profile (D1)
         media_type = _validate_file(filename=filename, content_type=content_type, content=content)
         if scope not in {"private", "public"}:
             raise BadRequest("library scope is invalid")
@@ -568,14 +563,32 @@ class LibraryApiService:
         lets a retry skip rewriting bytes that are already on disk.
         """
 
-        with self._runtime.session_factory() as session:
-            with session.begin():
-                repository = LibraryRepository(session)
-                existing_count = 0
-                if resource_id is None:
-                    _validate_chapter(
-                        session, scope=scope, course_ref=course_ref, chapter_ref=chapter_ref, lesson_ref=lesson_ref,
+        # B2: a first upload that loses a deadlock to a concurrent one under
+        # the same key runs this short transaction again; the second run
+        # finds the winner's row and replays it.
+        def resolve(session):
+            repository = LibraryRepository(session)
+            existing_count = 0
+            if resource_id is None:
+                _validate_chapter(
+                    session, scope=scope, course_ref=course_ref, chapter_ref=chapter_ref, lesson_ref=lesson_ref,
+                )
+                # B3: the same private file under another key (a Raven message
+                # and the mobile app, or one chat twice) resolves to the first
+                # resource: no bytes are written and no index job is queued.
+                content_key = (
+                    private_content_key(owner_user_id=actor.owner_user_id, course_ref=course_ref, original_digest=digest)
+                    if scope == "private" else None
+                )
+                duplicate = (
+                    repository.find_private_duplicate(
+                        actor=actor, course_ref=course_ref, content_key=content_key, idempotency_key=key,
                     )
+                    if content_key is not None else None
+                )
+                if duplicate is not None and duplicate.idempotency_key != key:
+                    resource = duplicate
+                else:
                     resource = repository.create_resource(
                         actor=actor,
                         draft=ResourceDraft(
@@ -588,48 +601,65 @@ class LibraryApiService:
                             retention="private" if scope == "private" else "academic_ephemeral",
                             idempotency_key=key,
                             request_digest=request_digest,
+                            private_content_key=content_key,
                         ),
                     )
-                else:
-                    resource = repository.get_resource_metadata(actor=actor, resource_id=resource_id)
-                    if (resource.scope, resource.course_ref, resource.chapter_ref, resource.lesson_ref) != (
-                        scope,
-                        course_ref,
-                        chapter_ref,
-                        lesson_ref,
-                    ):
-                        raise LibraryConflict(
-                            "replacement version cannot change resource scope or catalog location"
-                        )
-                existing_count = int(
-                    session.scalar(
-                        select(func.count())
-                        .select_from(RagLibraryVersion)
-                        .where(RagLibraryVersion.resource_id == resource.id)
+                if content_key is not None and resource.idempotency_key != key:
+                    accepted = repository.alias_private_duplicate(
+                        actor=actor, resource_id=resource.id, idempotency_key=key,
                     )
-                    or 0
+                    return resource, False, None, LibraryJobAcceptance(
+                        accepted.job_id, accepted.resource_id, accepted.version_id, accepted.status,
+                    )
+            else:
+                resource = repository.get_resource_metadata(actor=actor, resource_id=resource_id)
+                if (resource.scope, resource.course_ref, resource.chapter_ref, resource.lesson_ref) != (
+                    scope,
+                    course_ref,
+                    chapter_ref,
+                    lesson_ref,
+                ):
+                    raise LibraryConflict(
+                        "replacement version cannot change resource scope or catalog location"
+                    )
+                if scope == "private":
+                    # B11: the replaced file now stands for the new content (B3).
+                    repository.rebind_private_content_key(
+                        actor=actor, resource_id=resource.id,
+                        content_key=private_content_key(
+                            owner_user_id=actor.owner_user_id, course_ref=course_ref, original_digest=digest),
+                    )
+            existing_count = int(
+                session.scalar(
+                    select(func.count())
+                    .select_from(RagLibraryVersion)
+                    .where(RagLibraryVersion.resource_id == resource.id)
                 )
-                replay_acceptance = None
-                replayed = session.scalar(
-                    select(RagLibraryVersion.id).where(
-                        RagLibraryVersion.resource_id == resource.id,
-                        RagLibraryVersion.idempotency_key == key,
-                        RagLibraryVersion.request_digest == request_digest,
-                    )
+                or 0
+            )
+            replay_acceptance = None
+            replayed = session.scalar(
+                select(RagLibraryVersion.id).where(
+                    RagLibraryVersion.resource_id == resource.id,
+                    RagLibraryVersion.idempotency_key == key,
+                    RagLibraryVersion.request_digest == request_digest,
                 )
-                if replayed is not None:
-                    existing = repository.read_existing_upload_acceptance(
-                        actor=actor, resource_id=resource.id, version_id=replayed,
-                        idempotency_key=key, request_digest=request_digest, index_profile=index_profile,
+            )
+            if replayed is not None:
+                existing = repository.read_existing_upload_acceptance(
+                    actor=actor, resource_id=resource.id, version_id=replayed,
+                    idempotency_key=key, request_digest=request_digest, index_profile=index_profile,
+                )
+                if existing is not None:
+                    replay_acceptance = LibraryJobAcceptance(
+                        existing.job_id, existing.resource_id, existing.version_id, existing.status,
                     )
-                    if existing is not None:
-                        replay_acceptance = LibraryJobAcceptance(
-                            existing.job_id, existing.resource_id, existing.version_id, existing.status,
-                        )
             # ``created_resource`` is true only for a resource this call brought
             # into existence with no versions at all; an idempotent hit on an
             # existing row must never be compensated away.
             return resource, resource_id is None and existing_count == 0, replayed, replay_acceptance
+
+        return run_retried_transaction(self._runtime.session_factory, resolve)
 
     def _discard_empty_resource(
         self, *, actor: LibraryActor, resource_id: UUID, created_resource: bool
@@ -704,7 +734,7 @@ class LibraryApiService:
     ) -> LibraryJobAcceptance:
         """Durably stage private or public URL metadata; only the worker fetches it."""
 
-        index_profile = configured_ingestion_index_profile()
+        index_profile = INDEX_PROFILE  # the only writable profile (D1)
         url = _validate_web_url(source_url)
         # Front-line SSRF refusal, before anything is staged.  Defence in
         # depth only: the worker's fetch-time check stays authoritative (see
@@ -1114,24 +1144,6 @@ def student_file_media_type(filename: str) -> str | None:
     return accepted[0] if accepted else None
 
 
-@dataclass(frozen=True, slots=True)
-class StudentFileState:
-    """Where one staged private file stands (W6): its status and, when failed, the job's code."""
-
-    status: StudentFileStatus
-    failure_code: str | None = None
-
-
-#: Library job states as the student's file status (``rag_library_jobs.state``).
-_STATUS_BY_JOB_STATE: dict[str, StudentFileStatus] = {
-    "pending": "processing",
-    "processing": "processing",
-    "completed": "ready",
-    "failed": "failed",
-    "cancelled": "failed",
-}
-
-
 class StudentFiles:
     """Stage, page and delete one student's private files over the library runtime."""
 
@@ -1145,33 +1157,14 @@ class StudentFiles:
         W6 (2026-11-05): a channel that staged a file under a deterministic
         key (Raven: ``raven-<message id>``) learns from it whether the file is
         already in the library, so it never downloads the same file twice, and
-        whether its newest index job finished.  Only the actor's own private
-        resource is read (owner and creator are the actor), so no one learns of
-        another student's file.
+        whether its newest index job finished.  The read itself is the
+        library's (``LibraryManagementService.student_file_state_by_key``),
+        which the waiting answer (B9) shares; only the actor's own file is read.
         """
 
-        key = _idempotency_key(idempotency_key)
-        with self._runtime.session_factory() as session:
-            resource_id = session.scalar(
-                select(RagLibraryResource.id).where(
-                    RagLibraryResource.scope == "private",
-                    RagLibraryResource.owner_user_id == actor.owner_user_id,
-                    RagLibraryResource.created_by_user_id == actor.owner_user_id,
-                    RagLibraryResource.idempotency_key == key,
-                )
-            )
-            if resource_id is None:
-                return None
-            job = session.execute(
-                select(RagLibraryJob.state, RagLibraryJob.failure_code)
-                .where(RagLibraryJob.resource_id == resource_id, RagLibraryJob.kind.in_(("index", "reindex")))
-                .order_by(RagLibraryJob.created_at.desc(), RagLibraryJob.id.desc())
-                .limit(1)
-            ).first()
-        if job is None:
-            return StudentFileState("processing")
-        status = _STATUS_BY_JOB_STATE.get(job.state, "processing")
-        return StudentFileState(status, job.failure_code if status == "failed" else None)
+        return LibraryManagementService(self._runtime.session_factory).student_file_state_by_key(
+            actor=actor, idempotency_key=_idempotency_key(idempotency_key),
+        )
 
     def stage(
         self,
@@ -1184,7 +1177,15 @@ class StudentFiles:
         idempotency_key: str,
         chapter_ref: str | None = None,
         title: str | None = None,
+        replace_file_id: UUID | None = None,
     ) -> LibraryJobAcceptance:
+        """Stage one private file; ``replace_file_id`` (B11) names the student's own file it replaces.
+
+        A replacement is explicit only (decision D6): it stages a new version
+        of that file, which takes its place once indexed -- the old version
+        answers until then, and its vectors and original are then cleaned up.
+        A file is never replaced because a new one has the same name.
+        """
         return self._library.stage_file(
             actor=actor,
             scope="private",
@@ -1195,6 +1196,7 @@ class StudentFiles:
             content_type=content_type,
             content=content,
             idempotency_key=idempotency_key,
+            resource_id=replace_file_id,
         )
 
     def page(

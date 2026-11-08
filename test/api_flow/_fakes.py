@@ -482,6 +482,38 @@ def embed_text(text: str) -> list[float]:
     return [value / norm for value in vector]
 
 
+HYBRID_EMBEDDING_MODEL = "bge-m3-hybrid-v1"
+HYBRID_EMBEDDING_REVISION = "5617a9f61b028005a4858fdac845db406aefb181"
+
+
+def hybrid_dense_text(text: str) -> list[float]:
+    """``embed_text`` plus one shared positive component.
+
+    The weighted hybrid fusion drops a point whose score sum is not positive
+    (no evidence at all).  The shared component keeps every cosine positive,
+    so every authorized chunk still reaches the reranker, as it did when this
+    harness searched the removed dense-v1 profile; shared vocabulary still
+    decides the order.
+    """
+
+    vector = embed_text(text)
+    vector[0] += 0.5
+    norm = math.sqrt(sum(value * value for value in vector)) or 1.0
+    return [value / norm for value in vector]
+
+
+def sparse_embed_text(text: str) -> dict[str, list] | None:
+    """Distinct hashed token ids with weight 1.0 (``None`` when there is no token)."""
+
+    indices = sorted({
+        int.from_bytes(hashlib.sha256(token.encode("utf-8")).digest()[:4], "big") % 250_002
+        for token in _tokens(text)
+    })
+    if not indices:
+        return None
+    return {"indices": indices, "values": [1.0] * len(indices)}
+
+
 def rerank_score(query: str, document: str) -> float:
     query_tokens = set(_tokens(query))
     document_tokens = set(_tokens(document))
@@ -611,6 +643,27 @@ class FakeGateway:
             return json_response(200, {
                 "data": [{"index": index, "embedding": embed_text(text)} for index, text in enumerate(texts)],
                 "model": "bge-m3",
+            })
+        if path == "/v1/hybrid/embeddings":
+            # hybrid-v1 is the library's only index profile (release track D1):
+            # the dense part is the same hashed bag of words, the sparse part
+            # its distinct token ids, so lexical overlap also scores.
+            texts = list(payload["input"])
+            self.embedding_inputs.append(texts)
+            if self.embedding_failure_script:
+                status = self.embedding_failure_script.pop(0)
+                if status == 429:
+                    return json_response(
+                        429, {"error": {"message": "bge-m3 is at capacity; retry shortly"}},
+                        headers={"X-RAG-Dispatch-State": "not-dispatched", "Retry-After": "1"},
+                    )
+                return json_response(status, {"error": {"message": "Modal model service is unreachable"}})
+            return json_response(200, {
+                "data": [
+                    {"index": index, "embedding": hybrid_dense_text(text), "sparse_embedding": sparse_embed_text(text)}
+                    for index, text in enumerate(texts)
+                ],
+                "model": HYBRID_EMBEDDING_MODEL, "model_revision": HYBRID_EMBEDDING_REVISION,
             })
         if path == "/v1/rerank":
             self.rerank_requests.append(payload)

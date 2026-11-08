@@ -354,3 +354,25 @@ def test_canary_lesson_note_with_the_real_langchain_splitter(monkeypatch, mode, 
     with_code = [chunk.page_content for chunk in chunks if "ASSISTANT-CANARY-7Q2K" in chunk.page_content]
     with_path = [chunk.page_content for chunk in chunks if "Assistant Canary Lesson" in chunk.page_content]
     assert (with_code == with_path) is (mode == "merge")
+
+
+# B5 (release 2026-11-08): the Arabic question mark and semicolon end a sentence.
+
+def test_arabic_question_mark_and_semicolon_split_sentences():
+    text = "ما هو القلب؟ هو عضو عضلي؛ يضخ الدم. What is it? A pump! Dose 3.5 mg"
+    assert re.split(module._SENTENCE_SPLIT_REGEX, text) == [
+        "ما هو القلب؟", "هو عضو عضلي؛", "يضخ الدم.", "What is it?", "A pump!", "Dose 3.5 mg",
+    ]
+    assert module.SENTENCE_TERMINATORS == ".?!؟؛"
+
+
+def test_the_hard_cap_boundary_accepts_an_arabic_terminator_but_not_a_decimal():
+    text = "الجملة الأولى؛ الجملة الثانية 3.5 مستمرة"
+    boundary = module._last_sentence_boundary(text, 0, len(text))
+    assert text[:boundary].rstrip().endswith("؛")
+
+
+def test_the_chunker_records_its_sentence_split_version():
+    chunker = SemanticDocumentChunker(embed=lambda texts: [], token_count=len,
+                                      embedding_revision="e", tokenizer_revision="t")
+    assert chunker.provenance["sentence_split"] == module.SENTENCE_SPLIT_VERSION == "latin-arabic-v2"

@@ -36,9 +36,16 @@ from .test_70_course_commands import (
     _send,
 )
 
+# Each page is longer than ``page_kind.SPARSE_PAGE_WORDS`` (40) words, so the
+# hybrid search (B14) reads both as body pages, not as a cover and a title.
+_ATLAS_BODY = (
+    " The atlas describes the clinical course, the bedside examination, the daily weights, the fluid"
+    " balance, the renal function and the electrolytes that guide each adjustment of treatment over"
+    " the following weeks of careful outpatient review."
+)
 HEART_PAGES = (
-    "Heart failure atlas page one. Loop diuretics relieve congestion and breathlessness in heart failure.",
-    "Heart failure atlas page two. ACE inhibitors reduce mortality in chronic heart failure.",
+    "Heart failure atlas page one. Loop diuretics relieve congestion and breathlessness in heart failure." + _ATLAS_BODY,
+    "Heart failure atlas page two. ACE inhibitors reduce mortality in chronic heart failure." + _ATLAS_BODY,
 )
 ARRHYTHMIA_TEXT = "Arrhythmia handbook. Beta blockers slow the ventricular rate in atrial fibrillation."
 VALVE_TEXT = "Valve disease primer. Aortic stenosis causes exertional syncope and angina."

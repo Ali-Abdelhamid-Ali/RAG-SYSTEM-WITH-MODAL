@@ -86,6 +86,11 @@ def _fields(action: str, resource_id: UUID | None, version_id: UUID | None, node
 
 @event.listens_for(Session, "after_commit")
 def _emit_after_commit(session: Session) -> None:
+    # SQLAlchemy also fires ``after_commit`` when a SAVEPOINT is released
+    # (``begin_nested``, B2): the outer transaction can still roll back, so
+    # nothing is emitted until the root commits.
+    if session.in_nested_transaction():
+        return
     pending = session.info.pop(_PENDING, None)
     if not pending:
         return
@@ -98,4 +103,7 @@ def _emit_after_commit(session: Session) -> None:
 
 @event.listens_for(Session, "after_rollback")
 def _discard_after_rollback(session: Session) -> None:
+    # A rolled-back SAVEPOINT keeps the outer transaction's queued events.
+    if session.in_nested_transaction():
+        return
     session.info.pop(_PENDING, None)

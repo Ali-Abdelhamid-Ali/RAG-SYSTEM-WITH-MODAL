@@ -1,8 +1,8 @@
 """Read-only views of a library version's chunks: Qdrant points and the DB manifest.
 
 Chunks live in two places.  The worker writes one Qdrant point per chunk
-(``scr/stores/library/pipeline.py`` ``build_vector_points`` /
-``build_hybrid_vector_points``: ``chunk_index``, ``page``, ``pages``,
+(``scr/stores/library/pipeline.py`` ``build_hybrid_vector_points``:
+``chunk_index``, ``page``, ``pages``,
 ``source_spans``, ``text`` ...), and it persists the same ordered chunk list in
 ``rag_library_versions.extraction_manifest`` (``"chunks"``), which a reindex
 reuses.  This module reads both and writes neither:
@@ -31,12 +31,10 @@ from scr.stores.library.hybrid_qdrant import (
     HYBRID_STUDENT_COLLECTION,
     HYBRID_UNIVERSITY_COLLECTION,
 )
-from scr.stores.library.qdrant import STUDENT_COLLECTION, UNIVERSITY_COLLECTION
 
-#: Every physical library collection and the index profile it serves.
+#: Every physical library collection and the index profile it serves
+#: (hybrid-v1 only since release track D1).
 COLLECTIONS: tuple[tuple[str, str], ...] = (
-    (UNIVERSITY_COLLECTION, "dense-v1"),
-    (STUDENT_COLLECTION, "dense-v1"),
     (HYBRID_UNIVERSITY_COLLECTION, HYBRID_INDEX_PROFILE),
     (HYBRID_STUDENT_COLLECTION, HYBRID_INDEX_PROFILE),
 )

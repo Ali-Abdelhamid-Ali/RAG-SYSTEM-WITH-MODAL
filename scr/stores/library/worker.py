@@ -19,6 +19,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
+import logging
 import os
 import sys
 from time import monotonic, sleep
@@ -42,7 +43,7 @@ from scr.shared.env_flags import (
     library_hybrid_enabled_from_environment as _library_hybrid_enabled_from_environment,
 )
 from scr.DB.database import create_session_factory
-from scr.observability import SafeStageTimer, configure_observability_identity, start_observability_span
+from scr.observability import SafeStageTimer, configure_observability_identity, log_metric, start_observability_span
 from scr.stores.documents.extraction import (
     DocumentExtractionRejected,
     DocumentExtractionUnavailable,
@@ -53,7 +54,6 @@ from scr.stores.embeddings.gateway_admission import GatewayRefusedBeforeDispatch
 from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import (
     BGEProviderResponseError,
     BGEProviderUnavailable,
-    ModalBGEEmbeddingProvider,
 )
 from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import (
     HybridEmbeddingResponseError,
@@ -78,6 +78,7 @@ from .contracts import (
     ClaimedLibraryJob,
     LibraryConflict,
     LibraryNotFound,
+    library_failure_code,
 )
 from .core import LibraryRepository
 from .hybrid_qdrant import (
@@ -87,11 +88,14 @@ from .hybrid_qdrant import (
     HybridQdrantError,
     LibraryHybridQdrantStore,
 )
+from .lms_alert import LmsSyncAlertSink
 from .lms_sync import LmsSyncError, LmsSyncReport, LmsSyncService
 from .model_wait import LibraryModelWaitSettings, ModelReadinessProbe, ModelWaitGate
 from .pipeline import LibraryIndexPipeline, manifest_skipped_pages
-from .qdrant import LibraryQdrantError, LibraryQdrantStore, STUDENT_COLLECTION, UNIVERSITY_COLLECTION
+from .qdrant import LibraryQdrantError, LibraryQdrantSettings
 from .storage import LibraryOriginalStore
+
+LOGGER = logging.getLogger("raven.library.worker")
 
 
 @dataclass(frozen=True, slots=True)
@@ -294,6 +298,17 @@ def library_hybrid_enabled_from_environment() -> bool:
     return _library_hybrid_enabled_from_environment()
 
 
+#: The historical profile name: readable on old rows, never indexed (D1).
+DENSE_V1_HISTORICAL_PROFILE = "dense-v1"
+
+
+def require_library_hybrid_enabled() -> None:
+    """Refuse to run the library without hybrid-v1, its only index profile (D1)."""
+
+    if not library_hybrid_enabled_from_environment():
+        raise RuntimeError("the library indexes only hybrid-v1 and needs RAVEN_LIBRARY_HYBRID_ENABLED=true")
+
+
 def build_library_embedding_http_client(settings: LibraryWorkerRuntimeSettings) -> httpx.Client:
     """Create the long-lived worker client with its bounded ingest timeout.
 
@@ -480,14 +495,14 @@ class LibraryWorker:
         session_factory: sessionmaker[Session],
         pipeline: LibraryIndexPipeline,
         originals: LibraryOriginalStore,
-        qdrant: LibraryQdrantStore,
+        hybrid_qdrant: LibraryHybridQdrantStore,
         lease_seconds: int = 300,
-        hybrid_qdrant: LibraryHybridQdrantStore | None = None,
         allowed_job_ids: frozenset[UUID] | None = None,
         trace_sink=None,
         lms_sync: LmsSyncService | None = None,
         lms_sync_interval_seconds: int | None = None,
         model_gate: ModelWaitGate | None = None,
+        alert_sink: LmsSyncAlertSink | None = None,
     ) -> None:
         if not 1 <= lease_seconds <= 3_600:
             raise ValueError("RAVEN_LIBRARY_JOB_LEASE_SECONDS must be 1..3600")
@@ -499,7 +514,6 @@ class LibraryWorker:
         self._session_factory = session_factory
         self._pipeline = pipeline
         self._originals = originals
-        self._qdrant = qdrant
         self._hybrid_qdrant = hybrid_qdrant
         self._lease_seconds = lease_seconds
         # M8.1: ingestion traces.  The null sink (the default) collects nothing.
@@ -515,6 +529,8 @@ class LibraryWorker:
         self._next_lms_sync_check: float | None = None
         # 2026-11-04: while the GPU starts, claim nothing (``model_wait``).
         self._model_gate = model_gate if model_gate is not None else ModelWaitGate(probe=None)
+        # C2: optional operator alert when an LMS sync fails (locked by default).
+        self._alert_sink = alert_sink
 
     def _begin_ingestion_trace(self, job: ClaimedLibraryJob, context: object) -> None:
         self._active_trace = None
@@ -628,12 +644,14 @@ class LibraryWorker:
                 # completion can be retried idempotently under the same
                 # fenced job. A stale fence remains a non-mutating outcome.
                 return self._failure_result(job, failure_code="cleanup_unavailable", retryable=True)
-            except (LibraryConflict, LibraryNotFound, ValueError, OSError):
+            except (LibraryConflict, LibraryNotFound, ValueError, OSError) as error:
                 # A stale lease must never be converted into a competing mutation.
                 # An LMS sync conflict (two imports racing on a new node) is
                 # retried: the sync re-reads everything and is idempotent.
+                # B4: a conflict's own code (``contracts.LibraryConflictCode``)
+                # says why; anything else stays ``library_contract``.
                 return self._failure_result(
-                    job, failure_code="library_contract", retryable=job.kind == LMS_SYNC_JOB_KIND,
+                    job, failure_code=library_failure_code(error), retryable=job.kind == LMS_SYNC_JOB_KIND,
                 )
             except (LibraryQdrantError, HybridQdrantError, ApiException, ResponseHandlingException):
                 return self._failure_result(job, failure_code="qdrant_unavailable", retryable=True)
@@ -679,7 +697,9 @@ class LibraryWorker:
         self._lms_sync_report = None
         with _LeaseHeartbeat(self, job_id=job.id, lease_fence=job.lease_fence) as lease:
             lease.renew_now()
-            self._lms_sync_report = self._lms_sync.run(job.lms_sync_targets, heartbeat=lease.assert_live)
+            self._lms_sync_report = self._lms_sync.run(
+                job.lms_sync_targets, heartbeat=lease.assert_live, options=job.lms_sync_options,
+            )
             lease.assert_live()
             self._transaction(
                 lambda repository: repository.complete_job(job_id=job.id, lease_fence=job.lease_fence)
@@ -788,18 +808,15 @@ class LibraryWorker:
     def _run_cleanup(self, context: ClaimedCleanupContext, *, trace_id: str) -> None:
         try:
             with _LeaseHeartbeat(self, job_id=context.job_id, lease_fence=context.lease_fence) as lease:
-                if context.index_profile == "dense-v1":
-                    collection = STUDENT_COLLECTION if context.scope == "private" else UNIVERSITY_COLLECTION
-                    qdrant = self._qdrant
-                elif context.index_profile == HYBRID_INDEX_PROFILE:
-                    if self._hybrid_qdrant is None:
-                        raise LibraryConflict("hybrid cleanup worker is unavailable")
+                if context.index_profile == HYBRID_INDEX_PROFILE:
                     collection = HYBRID_STUDENT_COLLECTION if context.scope == "private" else HYBRID_UNIVERSITY_COLLECTION
-                    qdrant = self._hybrid_qdrant
-                else:
+                    with SafeStageTimer.begin("indexing", trace_id=trace_id, job_id=str(context.job_id), provider="qdrant"):
+                        self._hybrid_qdrant.delete_version(collection_name=collection, version_id=context.version_id)
+                elif context.index_profile != DENSE_V1_HISTORICAL_PROFILE:
                     raise LibraryConflict("library cleanup profile is unsupported")
-                with SafeStageTimer.begin("indexing", trace_id=trace_id, job_id=str(context.job_id), provider="qdrant"):
-                    qdrant.delete_version(collection_name=collection, version_id=context.version_id)
+                # A historical dense-v1 version has no Qdrant points left: its
+                # collections were removed (release track D1), so its cleanup
+                # only finishes the database and original-file side below.
                 lease.assert_live()
                 if context.original_relative_path is not None:
                     self._originals.remove_authorized_cleanup_original(
@@ -828,8 +845,21 @@ class LibraryWorker:
         except (OSError, SQLAlchemyError, httpx.HTTPError, LibraryQdrantError, ApiException, ResponseHandlingException) as error:
             raise _CleanupUnavailable("library cleanup dependency is unavailable") from error
 
+    def _gpu_claim_allowed(self) -> bool:
+        """The proactive model-ready gate (C1): index jobs only against a fresh ``ready``.
+
+        A fixture worker pinned to job ids skips it; cleanup and ``lms_sync``
+        jobs never depend on it.
+        """
+
+        if self._allowed_job_ids is not None:
+            return True
+        return self._model_gate.gpu_claim_allowed(
+            lambda: bool(self._transaction(lambda repository: repository.due_gpu_job_exists(datetime.now(UTC))))
+        )
+
     def _claim(self) -> tuple[ClaimedLibraryJob, ClaimedIndexContext | ClaimedCleanupContext | None] | None:
-        ready = local_gpu_gate.local_gpu_ready()
+        ready = local_gpu_gate.local_gpu_ready() and self._gpu_claim_allowed()
         def claim(repository: LibraryRepository):
             options = {"include_lms_sync": True} if self._lms_sync is not None else {}
             if not ready:
@@ -861,6 +891,8 @@ class LibraryWorker:
     ) -> LibraryWorkerResult:
         self._finish_ingestion_trace(outcome="failed", failure_code=failure_code)
         self._finish_lms_sync_trace(job, outcome="failed", failure_code=failure_code)
+        if job.kind == LMS_SYNC_JOB_KIND:
+            _report_lms_sync_failed(job, failure_code=failure_code, retryable=retryable, alert=self._alert_sink)
         transition = self._fail(job, failure_code=failure_code, retryable=retryable, refund_attempt=refund_attempt)
         # A durable-store outage must not stop the supervisor. The current
         # fenced processing lease will expire and be reclaimed by core later;
@@ -901,6 +933,29 @@ class LibraryWorker:
             session.close()
 
 
+def _report_lms_sync_failed(
+    job: ClaimedLibraryJob, *, failure_code: str, retryable: bool, alert: LmsSyncAlertSink | None = None,
+) -> None:
+    """``lms_sync_failed``: an error-level event an alert can match (C2).  Never raises.
+
+    The job id, attempt and closed failure code only -- no content.
+    """
+
+    try:
+        LOGGER.error(
+            "lms_sync_failed job_id=%s attempt=%s failure_code=%s retryable=%s",
+            job.id, job.attempts, failure_code, str(bool(retryable)).lower(),
+        )
+        log_metric("ingestion_failed", outcome="failure", error_code=failure_code, job_id=str(job.id))
+    except Exception:  # noqa: BLE001 - telemetry never fails the worker
+        pass
+    if alert is not None:
+        try:
+            alert(failure_code)
+        except Exception:  # noqa: BLE001 - an alert never fails the worker
+            pass
+
+
 def _configure_worker_observability() -> None:
     """Bind a fixed process identity before the first library metric is emitted."""
 
@@ -912,7 +967,7 @@ def _configure_worker_observability() -> None:
 
 def run_library_worker_from_environment(
     *, lms_sync_factory: Callable[..., tuple[LmsSyncService, int] | None] | None = None,
-    model_probe: ModelReadinessProbe | None = None,
+    model_probe: ModelReadinessProbe | None = None, alert_sink: LmsSyncAlertSink | None = None,
 ) -> None:
     """Run the isolated worker forever; no HTTP route starts this process.
 
@@ -933,29 +988,24 @@ def run_library_worker_from_environment(
     original_root = Path(original_root_value).expanduser()
     runtime = LibraryWorkerRuntimeSettings.from_environment()
     originals = LibraryOriginalStore(original_root)
-    qdrant = LibraryQdrantStore()
-    # Hybrid is explicit and server-owned. A dense-only worker cannot claim a
-    # hybrid version then place its vectors in a dense collection.
-    hybrid_enabled = library_hybrid_enabled_from_environment()
+    # The library indexes only hybrid-v1 (release track D1), so the worker
+    # refuses to start without the server-owned hybrid gate.
+    require_library_hybrid_enabled()
+    # D3: the Qdrant settings are read once, here, and passed to the store.
+    hybrid_qdrant = LibraryHybridQdrantStore(settings=LibraryQdrantSettings.from_environment())
     # The durable worker permits a bounded cold BGE start.  This is separate
     # from interactive embedding callers, which keep their provider default.
-    http_client = build_library_embedding_http_client(runtime)
-    embedder = ModalBGEEmbeddingProvider(http_client=http_client)
-    hybrid_http_client = build_library_embedding_http_client(runtime) if hybrid_enabled else None
-    hybrid_embedder = ModalBGEHybridEmbeddingProvider(http_client=hybrid_http_client) if hybrid_http_client else None
-    hybrid_qdrant = LibraryHybridQdrantStore() if hybrid_enabled else None
+    hybrid_http_client = build_library_embedding_http_client(runtime)
+    hybrid_embedder = ModalBGEHybridEmbeddingProvider(http_client=hybrid_http_client)
     try:
-        # Fail before provisioning or claiming durable work.  These methods
-        # construct and sign a local probe only; they do not contact Gateway
-        # or a model.  A bad replay/key/site configuration must never consume
-        # a one-attempt fixture job merely to discover it.
-        embedder.validate_configuration()
-        embedder = _PacedEmbedder(embedder, minimum_interval_seconds=runtime.embedding_min_interval_seconds)
-        if hybrid_embedder is not None:
-            hybrid_embedder.validate_configuration()
-            hybrid_embedder = _PacedEmbedder(
-                hybrid_embedder, minimum_interval_seconds=runtime.embedding_min_interval_seconds
-            )
+        # Fail before provisioning or claiming durable work.  This constructs
+        # and signs a local probe only; it does not contact Gateway or a
+        # model.  A bad replay/key/site configuration must never consume a
+        # one-attempt fixture job merely to discover it.
+        hybrid_embedder.validate_configuration()
+        hybrid_embedder = _PacedEmbedder(
+            hybrid_embedder, minimum_interval_seconds=runtime.embedding_min_interval_seconds
+        )
         # This process reads the chunking environment exactly once, here at its
         # entry point, and hands the frozen object down.  The ingestion module
         # below no longer reaches for os.getenv while building a graph.
@@ -966,15 +1016,12 @@ def run_library_worker_from_environment(
         lms_sync = None if lms_sync_factory is None else lms_sync_factory(
             session_factory=session_factory, originals=originals,
         )
-        if lms_sync is not None and hybrid_qdrant is None:
-            raise RuntimeError("the LMS sync indexes hybrid-v1 and needs RAVEN_LIBRARY_HYBRID_ENABLED=true")
         worker = LibraryWorker(
             session_factory=session_factory,
             originals=originals,
-            qdrant=qdrant,
             hybrid_qdrant=hybrid_qdrant,
             pipeline=LibraryIndexPipeline(
-                originals=originals, qdrant=qdrant, embedder=embedder,
+                originals=originals,
                 graph=ingestion_graph,
                 hybrid_qdrant=hybrid_qdrant, hybrid_embedder=hybrid_embedder,
                 hybrid_embedding_timeout_seconds=runtime.embedding_timeout_seconds,
@@ -985,10 +1032,9 @@ def run_library_worker_from_environment(
             lms_sync=None if lms_sync is None else lms_sync[0],
             lms_sync_interval_seconds=None if lms_sync is None else lms_sync[1],
             model_gate=ModelWaitGate(probe=model_probe, settings=LibraryModelWaitSettings.from_environment()),
+            alert_sink=alert_sink,
         )
-        qdrant.provision()
-        if hybrid_qdrant is not None:
-            hybrid_qdrant.provision()
+        hybrid_qdrant.provision()
         while True:
             result = worker.run_once()
             if result.outcome != "completed":
@@ -1001,15 +1047,9 @@ def run_library_worker_from_environment(
                 sleep(delay + uniform(0, min(0.25, delay * 0.1)))
     finally:
         trace_sink.close()
-        qdrant.close()
-        embedder.close()
-        http_client.close()
-        if hybrid_embedder is not None:
-            hybrid_embedder.close()
-        if hybrid_http_client is not None:
-            hybrid_http_client.close()
-        if hybrid_qdrant is not None:
-            hybrid_qdrant.close()
+        hybrid_embedder.close()
+        hybrid_http_client.close()
+        hybrid_qdrant.close()
 
 
 #: The one-shot argument the compose init service passes (see
@@ -1019,8 +1059,7 @@ PROVISION_QDRANT_ARGUMENT = "--provision-qdrant"
 
 def provision_library_qdrant_from_environment(
     *,
-    dense_store_factory: Callable[[], LibraryQdrantStore] = LibraryQdrantStore,
-    hybrid_store_factory: Callable[[], LibraryHybridQdrantStore] = LibraryHybridQdrantStore,
+    hybrid_store_factory: Callable[[], LibraryHybridQdrantStore] | None = None,
 ) -> None:
     """Provision the library Qdrant collections once, then exit.
 
@@ -1038,17 +1077,14 @@ def provision_library_qdrant_from_environment(
     finishes before the API serves.
     """
 
-    hybrid_enabled = library_hybrid_enabled_from_environment()
-    qdrant = dense_store_factory()
-    hybrid_qdrant = hybrid_store_factory() if hybrid_enabled else None
+    hybrid_qdrant = (
+        hybrid_store_factory() if hybrid_store_factory is not None
+        else LibraryHybridQdrantStore(settings=LibraryQdrantSettings.from_environment())
+    )
     try:
-        qdrant.provision()
-        if hybrid_qdrant is not None:
-            hybrid_qdrant.provision()
+        hybrid_qdrant.provision()
     finally:
-        qdrant.close()
-        if hybrid_qdrant is not None:
-            hybrid_qdrant.close()
+        hybrid_qdrant.close()
 
 
 def main(argv: list[str] | None = None) -> None:

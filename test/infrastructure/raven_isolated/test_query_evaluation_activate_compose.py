@@ -38,11 +38,12 @@ def test_query_evaluation_uses_the_same_signed_gateway_and_bounded_profile() -> 
         "RAG_QUERY_RERANK_TOP_K_IN": "50",
         "RAG_QUERY_RERANK_TOP_K_OUT": "5",
     }
+    # The dense calibration went with the dense-v1 profile (release track D1).
+    assert "RAVEN_LIBRARY_DENSE_CALIBRATION_ENABLED" not in environment
     assert {key: environment[key] for key in (
         "RAVEN_LIBRARY_HYBRID_ENABLED",
         "RAVEN_LIBRARY_RERANK_ENABLED",
         "RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS",
-        "RAVEN_LIBRARY_DENSE_CALIBRATION_ENABLED",
         "RAVEN_LIBRARY_NEIGHBORS_ENABLED",
         "RAVEN_LIBRARY_DIVERSITY_ENABLED",
         "RAVEN_CHAT_REQUEST_TIMEOUT_SECONDS",
@@ -53,7 +54,6 @@ def test_query_evaluation_uses_the_same_signed_gateway_and_bounded_profile() -> 
         "RAVEN_LIBRARY_HYBRID_ENABLED": "true",
         "RAVEN_LIBRARY_RERANK_ENABLED": "true",
         "RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS": "20",
-        "RAVEN_LIBRARY_DENSE_CALIBRATION_ENABLED": "false",
         "RAVEN_LIBRARY_NEIGHBORS_ENABLED": "false",
         "RAVEN_LIBRARY_DIVERSITY_ENABLED": "false",
         "RAVEN_CHAT_REQUEST_TIMEOUT_SECONDS": "600",

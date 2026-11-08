@@ -1,0 +1,3013 @@
+[
+  {
+    "id": "sd001",
+    "course_id": "refraction",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "fact",
+    "question": "هسي الـ hyperopia دي بتحصل شنو في العين؟ ما فاهم الموضوع",
+    "previous": null,
+    "gold": {
+      "course_id": "refraction",
+      "ch_no": 3,
+      "l_no": 4,
+      "file_path": "files/refraction/3-4/farsightedness-hyperopia.txt",
+      "quote": "It happens when the shape of the eye makes light focus behind the retina"
+    },
+    "reference_answer": "الهايبروبيا خطأ انكسار يجعل الأشياء القريبة ضبابية لأن الضوء يتركّز خلف الشبكية.",
+    "expect_terms_en": [
+      "hyperopia",
+      "retina"
+    ]
+  },
+  {
+    "id": "sd002",
+    "course_id": "refraction",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "concept",
+    "question": "كيفن بتحصل الـ myopia؟ ياخ وضح لي",
+    "previous": null,
+    "gold": {
+      "course_id": "refraction",
+      "ch_no": 3,
+      "l_no": 5,
+      "file_path": "files/refraction/3-5/nearsightedness-myopia.txt",
+      "quote": "Nearsightedness happens when your eyeball grows too long from front to back"
+    },
+    "reference_answer": "تحدث قصر النظر عندما يطول كرة العين من الأمام للخلف أو عند مشاكل في شكل القرنية أو العدسة فيتركز الضوء أمام الشبكية.",
+    "expect_terms_en": [
+      "myopia",
+      "cornea"
+    ]
+  },
+  {
+    "id": "sd003",
+    "course_id": "refraction",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "fact",
+    "question": "هل يمكن الوقاية من الاستجماتيزم، وما سببه؟",
+    "previous": null,
+    "gold": {
+      "course_id": "refraction",
+      "ch_no": 3,
+      "l_no": 6,
+      "file_path": "files/refraction/3-6/astigmatism.txt",
+      "quote": "Doctors don’t know what causes astigmatism, and there’s no way to prevent it."
+    },
+    "reference_answer": "سبب الاستجماتيزم غير معروف ولا توجد طريقة للوقاية منه.",
+    "expect_terms_en": [
+      "astigmatism"
+    ]
+  },
+  {
+    "id": "sd004",
+    "course_id": "refraction",
+    "program": "optometry",
+    "lang": "en",
+    "kind": "fact",
+    "question": "At what age does myopia usually start and when does it stop getting worse?",
+    "previous": null,
+    "gold": {
+      "course_id": "refraction",
+      "ch_no": 3,
+      "l_no": 5,
+      "file_path": "files/refraction/3-5/nearsightedness-myopia.txt",
+      "quote": "Nearsightedness usually starts between ages 6 and 14 and gets worse until your early twenties."
+    },
+    "reference_answer": "Myopia usually starts between ages 6 and 14 and worsens until the early twenties.",
+    "expect_terms_en": [
+      "myopia"
+    ]
+  },
+  {
+    "id": "sd005",
+    "course_id": "refraction",
+    "program": "optometry",
+    "lang": "en",
+    "kind": "concept",
+    "question": "Explain the Helmholtz theory of accommodation for near vision.",
+    "previous": null,
+    "gold": {
+      "course_id": "refraction",
+      "ch_no": 3,
+      "l_no": 3,
+      "file_path": "files/refraction/3-3/Accommodation_-vertebrate_eye.txt",
+      "quote": "When viewing a near object, the ciliary muscles contract"
+    },
+    "reference_answer": "For near objects the ciliary muscle contracts, the zonules slacken, and the lens becomes thicker and more convex.",
+    "expect_terms_en": [
+      "ciliary muscle",
+      "zonules",
+      "accommodation"
+    ]
+  },
+  {
+    "id": "sd006",
+    "course_id": "refraction",
+    "program": "optometry",
+    "lang": "mixed",
+    "kind": "fact",
+    "question": "أقرب نقطة يقدر الـ young eye يركّز عليها كم سم؟",
+    "previous": null,
+    "gold": {
+      "course_id": "refraction",
+      "ch_no": 3,
+      "l_no": 3,
+      "file_path": "files/refraction/3-3/Accommodation_-vertebrate_eye.txt",
+      "quote": "The young human eye can change focus from distance (infinity) to as near as 6.5 cm from the eye."
+    },
+    "reference_answer": "العين البشرية الشابة تستطيع التركيز من اللانهاية حتى حوالي 6.5 سم من العين.",
+    "expect_terms_en": [
+      "accommodation",
+      "dioptres"
+    ]
+  },
+  {
+    "id": "sd007",
+    "course_id": "refraction",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "multipart",
+    "question": "ما هي الحركات الثلاث المكوّنة لـ near triad، وأي نواة تتحكم فيها؟",
+    "previous": null,
+    "gold": {
+      "course_id": "refraction",
+      "ch_no": 3,
+      "l_no": 3,
+      "file_path": "files/refraction/3-3/Accommodation_-vertebrate_eye.txt",
+      "quote": "The combination of these three movements (accommodation, convergence and miosis) is under the control of the Edinger–Westphal nucleus"
+    },
+    "reference_answer": "الحركات الثلاث هي التكيّف والتقارب وتضيّق الحدقة، وتتحكم فيها نواة إدينجر-ويستفال.",
+    "expect_terms_en": [
+      "accommodation",
+      "convergence",
+      "miosis"
+    ]
+  },
+  {
+    "id": "sd008",
+    "course_id": "refraction",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "detail",
+    "question": "اشرح لي بالتفصيل أنواع الـ refractive errors الأربعة الشائعة",
+    "previous": null,
+    "gold": {
+      "course_id": "refraction",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/refraction/3-1/refractive-errors.txt",
+      "quote": "There are 4 common types of refractive errors:"
+    },
+    "reference_answer": "الأنواع الأربعة: قصر النظر (يجعل البعيد ضبابيًا)، بعد النظر (القريب)، الاستجماتيزم (ضبابية/تشوّه)، والشيخوخة البصرية presbyopia (صعوبة القريب بعد منتصف العمر).",
+    "expect_terms_en": [
+      "myopia",
+      "hyperopia",
+      "astigmatism"
+    ]
+  },
+  {
+    "id": "sd009",
+    "course_id": "refraction",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "book_name",
+    "question": "حسب مصدر Wikipedia: Anisometropia، ما تعريف anisometropia ومتى يُشخَّص؟",
+    "previous": null,
+    "gold": {
+      "course_id": "refraction",
+      "ch_no": 3,
+      "l_no": 7,
+      "file_path": "files/refraction/3-7/Anisometropia.txt",
+      "quote": "Generally, a difference in power of one diopter (1D) is the threshold for diagnosis of the condition."
+    },
+    "reference_answer": "هي حالة تختلف فيها القدرة الانكسارية للعينين اختلافًا كبيرًا، والعتبة التشخيصية عادة فرق ديوبتر واحد.",
+    "expect_terms_en": [
+      "anisometropia",
+      "diopter"
+    ]
+  },
+  {
+    "id": "sd010",
+    "course_id": "refraction",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "whole_lesson",
+    "question": "الدرس ده عن الـ Farsightedness بيتكلم عن شنو؟",
+    "previous": null,
+    "gold": {
+      "course_id": "refraction",
+      "ch_no": 3,
+      "l_no": 4,
+      "file_path": "files/refraction/3-4/farsightedness-hyperopia.txt",
+      "quote": "Farsightedness is a refractive error that makes nearby objects look blurry."
+    },
+    "reference_answer": "يشرح تعريف بعد النظر وأعراضه (صعوبة القريب، إجهاد العين، صداع) وأسبابه (قِصر كرة العين) وفحصه وعلاجه بالنظارات أو العدسات أو الجراحة.",
+    "expect_terms_en": [
+      "hyperopia",
+      "refractive error"
+    ]
+  },
+  {
+    "id": "sd011",
+    "course_id": "geometrical-optics",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "fact",
+    "question": "قانون سنيل ده بيتبع من أي مبدأ؟ داير أعرف",
+    "previous": null,
+    "gold": {
+      "course_id": "geometrical-optics",
+      "ch_no": 3,
+      "l_no": 2,
+      "file_path": "files/geometrical-optics/3-2/Snell-s_law.txt",
+      "quote": "The law follows from Fermat's principle of least time"
+    },
+    "reference_answer": "يتبع قانون سنيل من مبدأ فيرمات للزمن الأقل.",
+    "expect_terms_en": [
+      "Snell's law",
+      "refractive index"
+    ]
+  },
+  {
+    "id": "sd012",
+    "course_id": "geometrical-optics",
+    "program": "optometry",
+    "lang": "en",
+    "kind": "fact",
+    "question": "Who first discovered the law of refraction known as Snell's law, and where?",
+    "previous": null,
+    "gold": {
+      "course_id": "geometrical-optics",
+      "ch_no": 3,
+      "l_no": 2,
+      "file_path": "files/geometrical-optics/3-2/Snell-s_law.txt",
+      "quote": "it was first discovered by the Persian scientist Ibn Sahl, at Baghdad court in 984"
+    },
+    "reference_answer": "اكتشفه أولًا العالم الفارسي ابن سهل في بلاط بغداد عام 984.",
+    "expect_terms_en": [
+      "Snell's law"
+    ]
+  },
+  {
+    "id": "sd013",
+    "course_id": "geometrical-optics",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "concept",
+    "question": "ما هو الانعكاس الداخلي الكلي، ومتى يحدث؟",
+    "previous": null,
+    "gold": {
+      "course_id": "geometrical-optics",
+      "ch_no": 3,
+      "l_no": 2,
+      "file_path": "files/geometrical-optics/3-2/Total_internal_reflection.txt",
+      "quote": "It occurs when the second medium has a higher wave speed (i.e., lower refractive index) than the first"
+    },
+    "reference_answer": "تنعكس الأمواج كليًا إلى الوسط الأول عندما يكون الوسط الثاني أقل معامل انكسار ويكون السقوط مائلًا بما يكفي (فوق الزاوية الحرجة).",
+    "expect_terms_en": [
+      "total internal reflection",
+      "critical angle"
+    ]
+  },
+  {
+    "id": "sd014",
+    "course_id": "geometrical-optics",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "concept",
+    "question": "الـ paraxial ray دي شنو يعني؟ ما فاهمها",
+    "previous": null,
+    "gold": {
+      "course_id": "geometrical-optics",
+      "ch_no": 3,
+      "l_no": 3,
+      "file_path": "files/geometrical-optics/3-3/Paraxial_approximation.txt",
+      "quote": "lies close to the axis throughout the system"
+    },
+    "reference_answer": "الشعاع المحوري يصنع زاوية صغيرة مع المحور البصري ويبقى قريبًا من المحور طوال النظام.",
+    "expect_terms_en": [
+      "paraxial ray",
+      "optical axis"
+    ]
+  },
+  {
+    "id": "sd015",
+    "course_id": "geometrical-optics",
+    "program": "optometry",
+    "lang": "mixed",
+    "kind": "fact",
+    "question": "ليه الـ convex mirror بتتفضل في مرايا السيارة الجانبية؟",
+    "previous": null,
+    "gold": {
+      "course_id": "geometrical-optics",
+      "ch_no": 3,
+      "l_no": 4,
+      "file_path": "files/geometrical-optics/3-4/Curved_mirror.txt",
+      "quote": "they give an upright (not inverted), though diminished (smaller), image and because they provide a wider field of view"
+    },
+    "reference_answer": "لأنها تعطي صورة معتدلة مصغّرة وحقل رؤية أوسع.",
+    "expect_terms_en": [
+      "convex mirror",
+      "virtual image"
+    ]
+  },
+  {
+    "id": "sd016",
+    "course_id": "geometrical-optics",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "fact",
+    "question": "لماذا ينحرف الضوء الأزرق أكثر من الأحمر داخل المنشور؟",
+    "previous": null,
+    "gold": {
+      "course_id": "geometrical-optics",
+      "ch_no": 3,
+      "l_no": 6,
+      "file_path": "files/geometrical-optics/3-6/Prism_-optics.txt",
+      "quote": "Blue light is slowed more than red light and will therefore be bent more than red light."
+    },
+    "reference_answer": "لأن الضوء الأزرق يتباطأ أكثر من الأحمر فينحرف أكثر.",
+    "expect_terms_en": [
+      "dispersion",
+      "refractive index"
+    ]
+  },
+  {
+    "id": "sd017",
+    "course_id": "geometrical-optics",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "detail",
+    "question": "اشرح لي بالتفصيل أنواع الـ prisms وكل نوع بيستعمل في شنو",
+    "previous": null,
+    "gold": {
+      "course_id": "geometrical-optics",
+      "ch_no": 3,
+      "l_no": 6,
+      "file_path": "files/geometrical-optics/3-6/Prism_-optics.txt",
+      "quote": "Reflective prisms are used to reflect light, in order to flip, invert, rotate, deviate or displace the light beam."
+    },
+    "reference_answer": "المنشورات التشتيتية تفصل الضوء الأبيض إلى ألوانه، والعاكسة تقلب الشعاع أو تعكسه أو تزيحه كما في المنظار ثنائي العينين.",
+    "expect_terms_en": [
+      "prism",
+      "dispersion"
+    ]
+  },
+  {
+    "id": "sd018",
+    "course_id": "geometrical-optics",
+    "program": "optometry",
+    "lang": "en",
+    "kind": "multipart",
+    "question": "What is dispersion, and what does a lower Abbe number mean?",
+    "previous": null,
+    "gold": {
+      "course_id": "geometrical-optics",
+      "ch_no": 3,
+      "l_no": 6,
+      "file_path": "files/geometrical-optics/3-6/Dispersion_-optics.txt",
+      "quote": "where lower Abbe numbers correspond to greater dispersion over the visible spectrum"
+    },
+    "reference_answer": "Dispersion is the dependence of phase velocity on frequency; a lower Abbe number means greater dispersion over the visible spectrum.",
+    "expect_terms_en": [
+      "dispersion",
+      "Abbe number"
+    ]
+  },
+  {
+    "id": "sd019",
+    "course_id": "geometrical-optics",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "book_name",
+    "question": "في Wikipedia: Curved mirror، الصورة في المرآة المحدبة بتكون كيف؟",
+    "previous": null,
+    "gold": {
+      "course_id": "geometrical-optics",
+      "ch_no": 3,
+      "l_no": 4,
+      "file_path": "files/geometrical-optics/3-4/Curved_mirror.txt",
+      "quote": "Such mirrors always form a virtual image"
+    },
+    "reference_answer": "المرآة المحدبة تشكّل دائمًا صورة وهمية لا يمكن إسقاطها على شاشة.",
+    "expect_terms_en": [
+      "virtual image",
+      "convex mirror"
+    ]
+  },
+  {
+    "id": "sd020",
+    "course_id": "ophthalmic-drugs",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "fact",
+    "question": "الـ cyclopentolate دي بتستعمل في شنو في فحص الأطفال؟",
+    "previous": null,
+    "gold": {
+      "course_id": "ophthalmic-drugs",
+      "ch_no": 3,
+      "l_no": 3,
+      "file_path": "files/ophthalmic-drugs/3-3/Cyclopentolate.txt",
+      "quote": "It is commonly used as an eye drop during pediatric eye examinations to dilate the eye (mydriatic) and prevent the eye from focusing/accommodating (cycloplegic)."
+    },
+    "reference_answer": "تستخدم كقطرة أثناء فحص عيون الأطفال لتوسيع الحدقة ومنع التكيّف.",
+    "expect_terms_en": [
+      "cyclopentolate",
+      "mydriatic",
+      "cycloplegic"
+    ]
+  },
+  {
+    "id": "sd021",
+    "course_id": "ophthalmic-drugs",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "fact",
+    "question": "كم تستمر مدة توسّع الحدقة وشلل العضلة الهدبية بعد قطرة cyclopentolate؟",
+    "previous": null,
+    "gold": {
+      "course_id": "ophthalmic-drugs",
+      "ch_no": 3,
+      "l_no": 3,
+      "file_path": "files/ophthalmic-drugs/3-3/Cyclopentolate.txt",
+      "quote": "pupil dilation (mydriasis) typically lasts up to 24 hours, while paralysis of the ciliary muscle (cycloplegia) typically lasts 6-24 hours"
+    },
+    "reference_answer": "يستمر توسّع الحدقة حتى 24 ساعة، ويستمر شلل العضلة الهدبية من 6 إلى 24 ساعة.",
+    "expect_terms_en": [
+      "mydriasis",
+      "cycloplegia"
+    ]
+  },
+  {
+    "id": "sd022",
+    "course_id": "ophthalmic-drugs",
+    "program": "optometry",
+    "lang": "en",
+    "kind": "concept",
+    "question": "How does pilocarpine lower eye pressure?",
+    "previous": null,
+    "gold": {
+      "course_id": "ophthalmic-drugs",
+      "ch_no": 3,
+      "l_no": 5,
+      "file_path": "files/ophthalmic-drugs/3-5/Pilocarpine.txt",
+      "quote": "It works by activating cholinergic receptors of the muscarinic type which cause the trabecular meshwork to open"
+    },
+    "reference_answer": "Pilocarpine activates muscarinic cholinergic receptors, opening the trabecular meshwork so aqueous humour drains.",
+    "expect_terms_en": [
+      "pilocarpine",
+      "trabecular meshwork",
+      "miotic"
+    ]
+  },
+  {
+    "id": "sd023",
+    "course_id": "ophthalmic-drugs",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "fact",
+    "question": "البروباراكين (proxymetacaine) بنستعمله في أي إجراءات؟",
+    "previous": null,
+    "gold": {
+      "course_id": "ophthalmic-drugs",
+      "ch_no": 3,
+      "l_no": 6,
+      "file_path": "files/ophthalmic-drugs/3-6/Proxymetacaine.txt",
+      "quote": "indicated for procedures such as tonometry, gonioscopy, removal of foreign bodies"
+    },
+    "reference_answer": "يستخدم للتخدير الموضعي للقرنية والملتحمة في إجراءات مثل قياس الضغط وفحص زاوية الغرفة وإزالة الأجسام الغريبة.",
+    "expect_terms_en": [
+      "proxymetacaine",
+      "tonometry",
+      "gonioscopy"
+    ]
+  },
+  {
+    "id": "sd024",
+    "course_id": "ophthalmic-drugs",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "fact",
+    "question": "ما الخطر من الاستعمال المطوّل لمخدّر العين الموضعي؟",
+    "previous": null,
+    "gold": {
+      "course_id": "ophthalmic-drugs",
+      "ch_no": 3,
+      "l_no": 6,
+      "file_path": "files/ophthalmic-drugs/3-6/Proxymetacaine.txt",
+      "quote": "Prolonged use of this or any other topical ocular anesthetic may produce permanent corneal opacification with accompanying visual loss."
+    },
+    "reference_answer": "قد يسبب عتامة دائمة في القرنية مع فقدان البصر.",
+    "expect_terms_en": [
+      "corneal opacification",
+      "topical anesthetic"
+    ]
+  },
+  {
+    "id": "sd025",
+    "course_id": "ophthalmic-drugs",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "detail",
+    "question": "اشرح لي بالتفصيل الـ fluorescein بيستعمل في التشخيص كيف؟",
+    "previous": null,
+    "gold": {
+      "course_id": "ophthalmic-drugs",
+      "ch_no": 3,
+      "l_no": 7,
+      "file_path": "files/ophthalmic-drugs/3-7/Fluorescein.txt",
+      "quote": "topical fluorescein is used in the diagnosis of globe rupture, corneal abrasions, corneal ulcers and herpetic corneal infections"
+    },
+    "reference_answer": "يستعمل الفلورسين موضعيًا لتشخيص تمزق كرة العين وخدوش القرنية وقرحاتها والالتهابات الهربسية، وفي تركيب العدسات الصلبة لتقييم طبقة الدموع.",
+    "expect_terms_en": [
+      "fluorescein",
+      "corneal abrasion"
+    ]
+  },
+  {
+    "id": "sd026",
+    "course_id": "ophthalmic-drugs",
+    "program": "optometry",
+    "lang": "mixed",
+    "kind": "fact",
+    "question": "كم المدة اللي يتحفظ فيها الـ eye drops bottle بعد الفتح؟",
+    "previous": null,
+    "gold": {
+      "course_id": "ophthalmic-drugs",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/ophthalmic-drugs/3-1/Eye_drop.txt",
+      "quote": "Ophthalmologists recommend keeping bottles for no longer than three months after opening."
+    },
+    "reference_answer": "لا يُنصح بالاحتفاظ بالزجاجة أكثر من ثلاثة أشهر بعد الفتح.",
+    "expect_terms_en": [
+      "eye drops",
+      "preservatives"
+    ]
+  },
+  {
+    "id": "sd027",
+    "course_id": "ophthalmic-drugs",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "concept",
+    "question": "كيف يمكن تقليل الآثار الجانبية الجهازية للقطرات العينية؟",
+    "previous": null,
+    "gold": {
+      "course_id": "ophthalmic-drugs",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/ophthalmic-drugs/3-1/Eye_drop.txt",
+      "quote": "such risk can be minimized by occluding the lacrimal punctum (i.e. pressing on the inner corner of the eye)"
+    },
+    "reference_answer": "بالضغط على النقطة الدمعية (الزاوية الداخلية للعين) لفترة قصيرة بعد وضع القطرة.",
+    "expect_terms_en": [
+      "lacrimal punctum"
+    ]
+  },
+  {
+    "id": "sd028",
+    "course_id": "ophthalmic-drugs",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "whole_lesson",
+    "question": "الدرس عن الـ Mydriasis ده بيتكلم عن شنو؟",
+    "previous": null,
+    "gold": {
+      "course_id": "ophthalmic-drugs",
+      "ch_no": 3,
+      "l_no": 4,
+      "file_path": "files/ophthalmic-drugs/3-4/Mydriasis.txt",
+      "quote": "Mydriasis is the dilation of the pupil"
+    },
+    "reference_answer": "يعرّف توسّع الحدقة وأسبابه (عضلتا القزحية: المعصرة بالباراسمبثاوي والموسِّعة بالسمبثاوي) وعلاقته بالأدوية والأمراض.",
+    "expect_terms_en": [
+      "mydriasis",
+      "iris sphincter"
+    ]
+  },
+  {
+    "id": "sd029",
+    "course_id": "binocular-vision-i",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "fact",
+    "question": "الـ cover test دي بتقيس شنو بالظبط؟",
+    "previous": null,
+    "gold": {
+      "course_id": "binocular-vision-i",
+      "ch_no": 3,
+      "l_no": 7,
+      "file_path": "files/binocular-vision-i/3-7/Cover_test.txt",
+      "quote": "A cover test or cover-uncover test is an objective determination of the presence and amount of ocular deviation."
+    },
+    "reference_answer": "هو اختبار موضوعي لتحديد وجود الانحراف العيني ومقداره.",
+    "expect_terms_en": [
+      "cover test",
+      "ocular deviation"
+    ]
+  },
+  {
+    "id": "sd030",
+    "course_id": "binocular-vision-i",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "concept",
+    "question": "ما الفرق بين الـ unilateral cover test والـ alternating cover test؟",
+    "previous": null,
+    "gold": {
+      "course_id": "binocular-vision-i",
+      "ch_no": 3,
+      "l_no": 7,
+      "file_path": "files/binocular-vision-i/3-7/Cover_test.txt",
+      "quote": "The alternating cover test, or cross cover test is used to detect total deviation (tropia + phoria)."
+    },
+    "reference_answer": "الاختبار المتناوب يكشف الانحراف الكلي (tropia + phoria)، بينما الأحادي يغطي العين المثبّتة ويراقب حركة العين الأخرى.",
+    "expect_terms_en": [
+      "tropia",
+      "phoria",
+      "cover test"
+    ]
+  },
+  {
+    "id": "sd031",
+    "course_id": "binocular-vision-i",
+    "program": "optometry",
+    "lang": "en",
+    "kind": "fact",
+    "question": "At what distances should fixation targets be used in the cover test?",
+    "previous": null,
+    "gold": {
+      "course_id": "binocular-vision-i",
+      "ch_no": 3,
+      "l_no": 7,
+      "file_path": "files/binocular-vision-i/3-7/Cover_test.txt",
+      "quote": "near (approximately 33 cm (13 in)), distance (3 m (10 ft)) and far distance (>3 m (10 ft))"
+    },
+    "reference_answer": "Near about 33 cm, distance 3 m, and far distance beyond 3 m.",
+    "expect_terms_en": [
+      "cover test",
+      "fixation target"
+    ]
+  },
+  {
+    "id": "sd032",
+    "course_id": "binocular-vision-i",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "concept",
+    "question": "ياخ وضح لي الـ Hirschberg test بتشتغل كيف؟",
+    "previous": null,
+    "gold": {
+      "course_id": "binocular-vision-i",
+      "ch_no": 3,
+      "l_no": 7,
+      "file_path": "files/binocular-vision-i/3-7/Hirschberg_test.txt",
+      "quote": "It is performed by shining a light in the person's eyes and observing where the light reflects off the corneas."
+    },
+    "reference_answer": "يُسلَّط ضوء على العينين وتُلاحظ مواضع انعكاسه على القرنيتين؛ في المحاذاة الطبيعية يقع الانعكاس قليلًا أنفيًا عن مركز القرنية.",
+    "expect_terms_en": [
+      "Hirschberg test",
+      "corneal reflex",
+      "strabismus"
+    ]
+  },
+  {
+    "id": "sd033",
+    "course_id": "binocular-vision-i",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "multipart",
+    "question": "أين يقع انعكاس الضوء على القرنية في exotropia وesotropia في اختبار هيرشبرغ؟",
+    "previous": null,
+    "gold": {
+      "course_id": "binocular-vision-i",
+      "ch_no": 3,
+      "l_no": 7,
+      "file_path": "files/binocular-vision-i/3-7/Hirschberg_test.txt",
+      "quote": "In exotropia the light lands on the medial aspect of the cornea.  In esotropia the light lands on the lateral aspect of the cornea."
+    },
+    "reference_answer": "في exotropia يقع الانعكاس على الجانب الأنسي للقرنية، وفي esotropia على الجانب الوحشي.",
+    "expect_terms_en": [
+      "exotropia",
+      "esotropia"
+    ]
+  },
+  {
+    "id": "sd034",
+    "course_id": "binocular-vision-i",
+    "program": "optometry",
+    "lang": "en",
+    "kind": "fact",
+    "question": "What is the Krimsky test and when should it be used?",
+    "previous": null,
+    "gold": {
+      "course_id": "binocular-vision-i",
+      "ch_no": 3,
+      "l_no": 7,
+      "file_path": "files/binocular-vision-i/3-7/Hirschberg_test.txt",
+      "quote": "The Krimsky test is advisably used for patients with tropias, but not with phorias."
+    },
+    "reference_answer": "It is like the Hirschberg test but uses prisms to quantify deviation; it is for tropias, not phorias.",
+    "expect_terms_en": [
+      "Krimsky test",
+      "prism",
+      "tropia"
+    ]
+  },
+  {
+    "id": "sd035",
+    "course_id": "binocular-vision-i",
+    "program": "optometry",
+    "lang": "mixed",
+    "kind": "fact",
+    "question": "الـ vergence movements سرعتها كم مقارنة بالـ saccades؟",
+    "previous": null,
+    "gold": {
+      "course_id": "binocular-vision-i",
+      "ch_no": 3,
+      "l_no": 4,
+      "file_path": "files/binocular-vision-i/3-4/Vergence.txt",
+      "quote": "As opposed to the 500°/s velocity of saccade movements, vergence movements are far slower, around 25°/s."
+    },
+    "reference_answer": "حركات التقارب بطيئة نحو 25 درجة/ثانية مقابل 500 درجة/ثانية للحركات الرمشية saccades.",
+    "expect_terms_en": [
+      "vergence",
+      "saccade"
+    ]
+  },
+  {
+    "id": "sd036",
+    "course_id": "binocular-vision-i",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "detail",
+    "question": "اشرح لي بالتفصيل أنواع الـ vergence الأربعة",
+    "previous": null,
+    "gold": {
+      "course_id": "binocular-vision-i",
+      "ch_no": 3,
+      "l_no": 4,
+      "file_path": "files/binocular-vision-i/3-4/Vergence.txt",
+      "quote": "The following types of vergence are considered to act in superposition:"
+    },
+    "reference_answer": "الأنواع: tonic، accommodative (بسبب التشوش)، fusional (بسبب الاندماج)، وproximal (بسبب الإدراك بقرب الهدف).",
+    "expect_terms_en": [
+      "tonic vergence",
+      "fusional vergence",
+      "accommodative vergence"
+    ]
+  },
+  {
+    "id": "sd037",
+    "course_id": "binocular-vision-i",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "concept",
+    "question": "ما هي fixation disparity وما الفرق بينها وبين الحول؟",
+    "previous": null,
+    "gold": {
+      "course_id": "binocular-vision-i",
+      "ch_no": 3,
+      "l_no": 5,
+      "file_path": "files/binocular-vision-i/3-5/Fixation_disparity.txt",
+      "quote": "The misalignment (a few minutes of arc) is much smaller than that of strabismus."
+    },
+    "reference_answer": "انحراف طفيف في المحاور البصرية (بضع دقائق قوسية) مع اندماج وإبصار مجسم طبيعي، أصغر بكثير من الحول.",
+    "expect_terms_en": [
+      "fixation disparity",
+      "strabismus",
+      "heterophoria"
+    ]
+  },
+  {
+    "id": "sd038",
+    "course_id": "binocular-vision-i",
+    "program": "optometry",
+    "lang": "en",
+    "kind": "whole_lesson",
+    "question": "What is the Hirschberg test lesson about?",
+    "previous": null,
+    "gold": {
+      "course_id": "binocular-vision-i",
+      "ch_no": 3,
+      "l_no": 7,
+      "file_path": "files/binocular-vision-i/3-7/Hirschberg_test.txt",
+      "quote": "is a screening test that can be used to assess whether a person has strabismus (ocular misalignment)"
+    },
+    "reference_answer": "It describes the Hirschberg corneal reflex screening test for strabismus, its technique, interpretation, the Krimsky variant and history.",
+    "expect_terms_en": [
+      "Hirschberg test",
+      "strabismus"
+    ]
+  },
+  {
+    "id": "sd039",
+    "course_id": "low-vision",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "fact",
+    "question": "شنو هو الـ low vision؟ داير تعريف بسيط",
+    "previous": null,
+    "gold": {
+      "course_id": "low-vision",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/low-vision/3-1/low-vision.txt",
+      "quote": "Low vision is a vision problem that makes it hard to do everyday activities."
+    },
+    "reference_answer": "مشكلة بصرية تجعل الأنشطة اليومية صعبة ولا يمكن تصحيحها بالنظارات أو العدسات أو العلاج المعتاد.",
+    "expect_terms_en": [
+      "low vision"
+    ]
+  },
+  {
+    "id": "sd040",
+    "course_id": "low-vision",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "multipart",
+    "question": "ما هي الأنواع الشائعة لضعف البصر وما أكثر أسبابه؟",
+    "previous": null,
+    "gold": {
+      "course_id": "low-vision",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/low-vision/3-1/low-vision.txt",
+      "quote": "Central vision loss (not being able to see things in the center of your vision)"
+    },
+    "reference_answer": "الأنواع: فقدان الرؤية المركزية، فقدان المحيطية، العشى الليلي، والرؤية الضبابية؛ والأسباب: AMD والمياه البيضاء والاعتلال الشبكي السكري والزرق.",
+    "expect_terms_en": [
+      "central vision loss",
+      "macular degeneration",
+      "glaucoma"
+    ]
+  },
+  {
+    "id": "sd041",
+    "course_id": "low-vision",
+    "program": "optometry",
+    "lang": "en",
+    "kind": "concept",
+    "question": "Does aging alone cause low vision?",
+    "previous": null,
+    "gold": {
+      "course_id": "low-vision",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/low-vision/3-1/low-vision.txt",
+      "quote": "Aging doesn’t cause low vision on its own."
+    },
+    "reference_answer": "No; low vision is more common in older adults because the diseases that cause it are more common with age.",
+    "expect_terms_en": [
+      "low vision"
+    ]
+  },
+  {
+    "id": "sd042",
+    "course_id": "low-vision",
+    "program": "optometry",
+    "lang": "en",
+    "kind": "fact",
+    "question": "What is the WHO category of visual acuity worse than 6/60 and better than 3/60?",
+    "previous": null,
+    "gold": {
+      "course_id": "low-vision",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/low-vision/3-1/Visual_impairment.txt",
+      "quote": "Category 2: Severe visual impairment – presenting visual acuity worse than 6/60 and better than 3/60"
+    },
+    "reference_answer": "Category 2, severe visual impairment.",
+    "expect_terms_en": [
+      "visual acuity",
+      "visual impairment"
+    ]
+  },
+  {
+    "id": "sd043",
+    "course_id": "low-vision",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "fact",
+    "question": "الـ moderate visual impairment حسب WHO الـ acuity بتاعها كم؟",
+    "previous": null,
+    "gold": {
+      "course_id": "low-vision",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/low-vision/3-1/Visual_impairment.txt",
+      "quote": "Category 1: Moderate visual impairment – presenting visual acuity worse than 6/18 and better than 6/60"
+    },
+    "reference_answer": "الفئة 1: حدة الإبصار الحالية أسوأ من 6/18 وأفضل من 6/60.",
+    "expect_terms_en": [
+      "visual acuity",
+      "moderate visual impairment"
+    ]
+  },
+  {
+    "id": "sd044",
+    "course_id": "low-vision",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "concept",
+    "question": "ما الذي تغيّر في تعريف منظمة الصحة العالمية للإعاقة البصرية عام 2010؟",
+    "previous": null,
+    "gold": {
+      "course_id": "low-vision",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/low-vision/3-1/Visual_impairment.txt",
+      "quote": "The previous definition, which used \"best corrected visual acuity,\" was changed to \"presenting visual acuity\"."
+    },
+    "reference_answer": "تحوّل التعريف من حدة الإبصار المصحَّحة best corrected إلى حدة الإبصار الحالية presenting.",
+    "expect_terms_en": [
+      "presenting visual acuity",
+      "best corrected visual acuity"
+    ]
+  },
+  {
+    "id": "sd045",
+    "course_id": "low-vision",
+    "program": "optometry",
+    "lang": "mixed",
+    "kind": "fact",
+    "question": "الـ magnifying power للعدسة المكبرة بتتحسب كيف؟ near point كم متر؟",
+    "previous": null,
+    "gold": {
+      "course_id": "low-vision",
+      "ch_no": 3,
+      "l_no": 3,
+      "file_path": "files/low-vision/3-3/Magnifying_glass.txt",
+      "quote": "do is the near point of the eye, which is typically assumed to be 0.25 m"
+    },
+    "reference_answer": "يُفترض أن النقطة القريبة للعين do = 0.25 م في معادلة القدرة التكبيرية MP0 = do·Φ + 1.",
+    "expect_terms_en": [
+      "magnifier",
+      "near point",
+      "dioptres"
+    ]
+  },
+  {
+    "id": "sd046",
+    "course_id": "low-vision",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "detail",
+    "question": "اشرح بالتفصيل شنو بيعمل الـ O&M specialist",
+    "previous": null,
+    "gold": {
+      "course_id": "low-vision",
+      "ch_no": 3,
+      "l_no": 8,
+      "file_path": "files/low-vision/3-8/Orientation_and_Mobility.txt",
+      "quote": "provides training that is designed to develop or relearn the skills and concepts a blind or visually impaired person needs"
+    },
+    "reference_answer": "يدرّب المكفوفين وضعاف البصر على مهارات التنقل الآمن والمستقل، ويعمل مع الأطفال والكبار في المدارس ومراكز التأهيل.",
+    "expect_terms_en": [
+      "orientation and mobility"
+    ]
+  },
+  {
+    "id": "sd047",
+    "course_id": "low-vision",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "book_name",
+    "question": "وفق مصدر NEI (NIH): Low Vision، كيف يفحص الطبيب ضعف البصر؟",
+    "previous": null,
+    "gold": {
+      "course_id": "low-vision",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/low-vision/3-1/low-vision.txt",
+      "quote": "Your doctor can check for low vision as part of a dilated eye exam."
+    },
+    "reference_answer": "يتم ضمن فحص العين بتوسيع الحدقة، حيث يُطلب من المريض قراءة حروف قريبة وبعيدة ويُفحص المجال المركزي والمحيطي.",
+    "expect_terms_en": [
+      "dilated eye exam",
+      "low vision"
+    ]
+  },
+  {
+    "id": "sd048",
+    "course_id": "low-vision",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "whole_lesson",
+    "question": "الدرس ده عن الـ Orientation and Mobility بيتكلم عن شنو؟",
+    "previous": null,
+    "gold": {
+      "course_id": "low-vision",
+      "ch_no": 3,
+      "l_no": 8,
+      "file_path": "files/low-vision/3-8/Orientation_and_Mobility.txt",
+      "quote": "Orientation and Mobility, or O&M, is a profession which focuses on instructing individuals who are blind or visually impaired"
+    },
+    "reference_answer": "عن مهنة تدريب المكفوفين وضعاف البصر على السفر الآمن، وتاريخها بعد الحرب العالمية الثانية وتقنيات التدريب والشهادات.",
+    "expect_terms_en": [
+      "orientation and mobility"
+    ]
+  },
+  {
+    "id": "sd049",
+    "course_id": "contact-lenses-i",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "fact",
+    "question": "شنو هي الـ contact lenses؟ داير تعريف",
+    "previous": null,
+    "gold": {
+      "course_id": "contact-lenses-i",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/contact-lenses-i/3-1/Contact_lens.txt",
+      "quote": "Contact lenses, or simply contacts, are thin lenses placed directly on the surface of the eyes."
+    },
+    "reference_answer": "عدسات رقيقة توضع مباشرة على سطح العين لتصحيح الرؤية أو لأغراض تجميلية أو علاجية.",
+    "expect_terms_en": [
+      "contact lens",
+      "cornea"
+    ]
+  },
+  {
+    "id": "sd050",
+    "course_id": "contact-lenses-i",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "fact",
+    "question": "من اقترح فكرة العدسات اللاصقة لأول مرة وفي أي عام؟",
+    "previous": null,
+    "gold": {
+      "course_id": "contact-lenses-i",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/contact-lenses-i/3-1/Contact_lens.txt",
+      "quote": "Leonardo da Vinci is frequently credited with introducing the idea of contact lenses in his 1508 Codex of the eye, Manual D"
+    },
+    "reference_answer": "يُنسب إلى ليوناردو دا فينشي في كتابه Codex of the eye عام 1508.",
+    "expect_terms_en": [
+      "contact lens"
+    ]
+  },
+  {
+    "id": "sd051",
+    "course_id": "contact-lenses-i",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "concept",
+    "question": "الـ RGP lens بتفيد مرضى الـ astigmatism والـ keratoconus كيف؟",
+    "previous": null,
+    "gold": {
+      "course_id": "contact-lenses-i",
+      "ch_no": 3,
+      "l_no": 5,
+      "file_path": "files/contact-lenses-i/3-5/Rigid_gas_permeable_lens.txt",
+      "quote": "Rigid lenses are able to replace the natural shape of the cornea with a new refracting surface."
+    },
+    "reference_answer": "العدسة الصلبة تستبدل شكل القرنية الطبيعي بسطح انكساري جديد فتعطي رؤية جيدة في اللابؤرية وتشوه القرنية كالقرنية المخروطية.",
+    "expect_terms_en": [
+      "RGP",
+      "astigmatism",
+      "keratoconus"
+    ]
+  },
+  {
+    "id": "sd052",
+    "course_id": "contact-lenses-i",
+    "program": "optometry",
+    "lang": "mixed",
+    "kind": "fact",
+    "question": "ايش مميزات الـ RGP على الـ soft lenses وعيوبها؟",
+    "previous": null,
+    "gold": {
+      "course_id": "contact-lenses-i",
+      "ch_no": 3,
+      "l_no": 5,
+      "file_path": "files/contact-lenses-i/3-5/Rigid_gas_permeable_lens.txt",
+      "quote": "However, they demand a lengthier adaptation period and a more specific fit."
+    },
+    "reference_answer": "المميزات: متانة أكبر ورؤية أوضح وخطر عدوى أقل؛ والعيب: فترة تأقلم أطول وملاءمة أدق.",
+    "expect_terms_en": [
+      "RGP",
+      "soft contact lens"
+    ]
+  },
+  {
+    "id": "sd053",
+    "course_id": "contact-lenses-i",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "concept",
+    "question": "ماذا تقيس طبوغرافية القرنية، ولماذا هي مهمة؟",
+    "previous": null,
+    "gold": {
+      "course_id": "contact-lenses-i",
+      "ch_no": 3,
+      "l_no": 3,
+      "file_path": "files/contact-lenses-i/3-3/Corneal_topography.txt",
+      "quote": "Since the cornea is normally responsible for some 70% of the eye's refractive power"
+    },
+    "reference_answer": "لأنها ترسم انحناء القرنية الأمامي والقرنية مسؤولة عن نحو 70% من القدرة الانكسارية للعين.",
+    "expect_terms_en": [
+      "corneal topography",
+      "refractive power"
+    ]
+  },
+  {
+    "id": "sd054",
+    "course_id": "contact-lenses-i",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "detail",
+    "question": "اشرح بالتفصيل الـ slit lamp بيتكون من شنو وبيفحص شنو",
+    "previous": null,
+    "gold": {
+      "course_id": "contact-lenses-i",
+      "ch_no": 3,
+      "l_no": 7,
+      "file_path": "files/contact-lenses-i/3-7/Slit_lamp.txt",
+      "quote": "The lamp facilitates an examination of the anterior and posterior segment of the human eye"
+    },
+    "reference_answer": "مصباح عالي الشدة يُركَّز لشعاع رفيع مع مجهر حيوي لفحص الجزء الأمامي والخلفي: الجفن والصلبة والملتحمة والقزحية والعدسة والقرنية.",
+    "expect_terms_en": [
+      "slit lamp",
+      "biomicroscope"
+    ]
+  },
+  {
+    "id": "sd055",
+    "course_id": "contact-lenses-i",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "book_name",
+    "question": "في مصدر Wikipedia: Slit lamp، من اخترع أول مفهوم لمصباح الشق ومتى؟",
+    "previous": null,
+    "gold": {
+      "course_id": "contact-lenses-i",
+      "ch_no": 3,
+      "l_no": 7,
+      "file_path": "files/contact-lenses-i/3-7/Slit_lamp.txt",
+      "quote": "The first concept of a slit lamp dates back to 1911 credited to Allvar Gullstrand"
+    },
+    "reference_answer": "يعود المفهوم الأول إلى عام 1911 وينسب إلى ألفار غولستراند.",
+    "expect_terms_en": [
+      "slit lamp"
+    ]
+  },
+  {
+    "id": "sd056",
+    "course_id": "contact-lenses-i",
+    "program": "optometry",
+    "lang": "en",
+    "kind": "whole_lesson",
+    "question": "What does the soft contact lens materials lesson cover?",
+    "previous": null,
+    "gold": {
+      "course_id": "contact-lenses-i",
+      "ch_no": 3,
+      "l_no": 5,
+      "file_path": "files/contact-lenses-i/3-5/List_of_soft_contact_lens_materials.txt",
+      "quote": "The FDA classifies soft contact lenses into four groups for the US market."
+    },
+    "reference_answer": "It covers soft lens background, history from glass to PMMA, FDA groups, hydrogel and silicone hydrogel polymers.",
+    "expect_terms_en": [
+      "silicone hydrogel",
+      "FDA"
+    ]
+  },
+  {
+    "id": "sd057",
+    "course_id": "ophthalmic-laser",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "fact",
+    "question": "الـ LASER دي اختصار لشنو؟",
+    "previous": null,
+    "gold": {
+      "course_id": "ophthalmic-laser",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/ophthalmic-laser/3-1/Laser.txt",
+      "quote": "The word laser originated as an acronym for light amplification by stimulated emission of radiation."
+    },
+    "reference_answer": "Light Amplification by Stimulated Emission of Radiation.",
+    "expect_terms_en": [
+      "laser",
+      "stimulated emission"
+    ]
+  },
+  {
+    "id": "sd058",
+    "course_id": "ophthalmic-laser",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "concept",
+    "question": "بماذا يختلف الليزر عن مصادر الضوء الأخرى؟",
+    "previous": null,
+    "gold": {
+      "course_id": "ophthalmic-laser",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/ophthalmic-laser/3-1/Laser.txt",
+      "quote": "A laser differs from other sources of light in that it emits light that is coherent."
+    },
+    "reference_answer": "يصدر الليزر ضوءًا متشاكهًا coherent يمكن تركيزه في نقطة دقيقة والحفاظ على ضيق الشعاع لمسافات طويلة.",
+    "expect_terms_en": [
+      "coherence",
+      "collimation"
+    ]
+  },
+  {
+    "id": "sd059",
+    "course_id": "ophthalmic-laser",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "concept",
+    "question": "الـ PRK بتختلف من الـ LASIK كيف؟",
+    "previous": null,
+    "gold": {
+      "course_id": "ophthalmic-laser",
+      "ch_no": 3,
+      "l_no": 4,
+      "file_path": "files/ophthalmic-laser/3-4/Photorefractive_keratectomy.txt",
+      "quote": "With PRK, the corneal epithelium is removed and discarded, allowing the cells to regenerate after the surgery."
+    },
+    "reference_answer": "في PRK تُزال طبقة الظهارة وتتجدد، بينما في LASIK يُصنع رفرف دائم في الطبقات العميقة من القرنية؛ وPRK أبطأ شفاءً.",
+    "expect_terms_en": [
+      "PRK",
+      "LASIK",
+      "epithelium"
+    ]
+  },
+  {
+    "id": "sd060",
+    "course_id": "ophthalmic-laser",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "concept",
+    "question": "لماذا تعد الليزرات تحت الحمراء خطيرة بصفة خاصة على العين؟",
+    "previous": null,
+    "gold": {
+      "course_id": "ophthalmic-laser",
+      "ch_no": 3,
+      "l_no": 6,
+      "file_path": "files/ophthalmic-laser/3-6/Laser_safety.txt",
+      "quote": "Infrared lasers are particularly hazardous, since the body's protective glare aversion response, also referred to as the \"blink reflex,\" is triggered only by visible light."
+    },
+    "reference_answer": "لأن منعكس الرمش الواقي يُستثار بالضوء المرئي فقط فقد لا يشعر المتعرض بالألم أو الضرر.",
+    "expect_terms_en": [
+      "infrared laser",
+      "blink reflex",
+      "Nd:YAG"
+    ]
+  },
+  {
+    "id": "sd061",
+    "course_id": "ophthalmic-laser",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "detail",
+    "question": "اشرح بالتفصيل ليه الليزر خطر على الشبكية",
+    "previous": null,
+    "gold": {
+      "course_id": "ophthalmic-laser",
+      "ch_no": 3,
+      "l_no": 6,
+      "file_path": "files/ophthalmic-laser/3-6/Laser_safety.txt",
+      "quote": "can cause laser radiation to be concentrated into an extremely small spot on the retina"
+    },
+    "reference_answer": "لأن تشاكه الليزر وصغر زاوية تباعده مع تركيز عدسة العين يركّزان الإشعاع في بقعة صغيرة جدًا على الشبكية، وقد يحدث تلف دائم في جزء من الثانية.",
+    "expect_terms_en": [
+      "retina",
+      "laser safety"
+    ]
+  },
+  {
+    "id": "sd062",
+    "course_id": "ophthalmic-laser",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "whole_lesson",
+    "question": "عن ماذا يتحدث درس Laser safety؟",
+    "previous": null,
+    "gold": {
+      "course_id": "ophthalmic-laser",
+      "ch_no": 3,
+      "l_no": 6,
+      "file_path": "files/ophthalmic-laser/3-6/Laser_safety.txt",
+      "quote": "Laser radiation safety is the safe design, use and implementation of lasers to minimize the risk of laser accidents"
+    },
+    "reference_answer": "عن تصميم الليزر واستخدامه بأمان لتقليل حوادثه خصوصًا إصابات العين، وتصنيف الليزرات إلى فئات وفق القدرة والطول الموجي.",
+    "expect_terms_en": [
+      "laser class",
+      "laser safety"
+    ]
+  },
+  {
+    "id": "sd063",
+    "course_id": "corneal-pathology",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "fact",
+    "question": "التراخوما دي بيسببها شنو؟ داير أعرف",
+    "previous": null,
+    "gold": {
+      "course_id": "corneal-pathology",
+      "ch_no": 3,
+      "l_no": 4,
+      "file_path": "files/corneal-pathology/3-4/Trachoma.txt",
+      "quote": "Trachoma is an infectious disease caused by the bacterium Chlamydia trachomatis."
+    },
+    "reference_answer": "مرض معدٍ تسببه بكتيريا Chlamydia trachomatis.",
+    "expect_terms_en": [
+      "trachoma",
+      "Chlamydia trachomatis"
+    ]
+  },
+  {
+    "id": "sd064",
+    "course_id": "corneal-pathology",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "follow_up",
+    "question": "وكيفن بتنتشر؟",
+    "previous": "التراخوما دي بيسببها شنو؟ داير أعرف",
+    "gold": {
+      "course_id": "corneal-pathology",
+      "ch_no": 3,
+      "l_no": 4,
+      "file_path": "files/corneal-pathology/3-4/Trachoma.txt",
+      "quote": "Children spread the disease more often than adults."
+    },
+    "reference_answer": "تنتشر بالتلامس المباشر وغير المباشر مع إفرازات عين أو أنف المصاب (الملابس والذباب)، ويكثر نقلها عبر الأطفال، ويزيدها سوء الصرف الصحي والازدحام ونقص المياه النظيفة.",
+    "expect_terms_en": [
+      "trachoma"
+    ]
+  },
+  {
+    "id": "sd065",
+    "course_id": "corneal-pathology",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "multipart",
+    "question": "ما هي وسائل الوقاية من التراخوما وما خيارات علاجها؟",
+    "previous": null,
+    "gold": {
+      "course_id": "corneal-pathology",
+      "ch_no": 3,
+      "l_no": 4,
+      "file_path": "files/corneal-pathology/3-4/Trachoma.txt",
+      "quote": "Treatment options include oral azithromycin and topical tetracycline"
+    },
+    "reference_answer": "الوقاية: تحسين الوصول للمياه النظيفة والمضادات الحيوية والعلاج الجماعي؛ العلاج: azithromycin فمويًا وtetracycline موضعيًا.",
+    "expect_terms_en": [
+      "azithromycin",
+      "tetracycline",
+      "trachoma"
+    ]
+  },
+  {
+    "id": "sd066",
+    "course_id": "corneal-pathology",
+    "program": "optometry",
+    "lang": "en",
+    "kind": "fact",
+    "question": "What is the most common cause of interstitial keratitis?",
+    "previous": null,
+    "gold": {
+      "course_id": "corneal-pathology",
+      "ch_no": 3,
+      "l_no": 7,
+      "file_path": "files/corneal-pathology/3-7/Interstitial_keratitis.txt",
+      "quote": "By far the most common cause of IK is syphilitic disease."
+    },
+    "reference_answer": "Syphilis.",
+    "expect_terms_en": [
+      "interstitial keratitis",
+      "syphilis"
+    ]
+  },
+  {
+    "id": "sd067",
+    "course_id": "corneal-pathology",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "concept",
+    "question": "لماذا يحدث تندّب القرنية في التهاب القرنية الخلالي؟",
+    "previous": null,
+    "gold": {
+      "course_id": "corneal-pathology",
+      "ch_no": 3,
+      "l_no": 7,
+      "file_path": "files/corneal-pathology/3-7/Interstitial_keratitis.txt",
+      "quote": "The corneal scarring is the result of the initial invasion of blood vessels into the corneal stroma as part of the inflammatory response."
+    },
+    "reference_answer": "بسبب غزو الأوعية الدموية لسدى القرنية ضمن الاستجابة الالتهابية وارتشاح الخلايا، والقرنية السليمة لا وعائية وشفافة.",
+    "expect_terms_en": [
+      "corneal stroma",
+      "vascularization"
+    ]
+  },
+  {
+    "id": "sd068",
+    "course_id": "corneal-pathology",
+    "program": "optometry",
+    "lang": "mixed",
+    "kind": "fact",
+    "question": "الـ blepharitis ده معدي؟ وعلاجه الأساسي شنو؟",
+    "previous": null,
+    "gold": {
+      "course_id": "corneal-pathology",
+      "ch_no": 3,
+      "l_no": 9,
+      "file_path": "files/corneal-pathology/3-9/blepharitis.txt",
+      "quote": "But it isn’t contagious, and it usually doesn’t cause any lasting damage to your eyes."
+    },
+    "reference_answer": "ليس معديًا وعادة لا يسبب ضررًا دائمًا، والعلاج الرئيسي تنظيف الجفون بانتظام وإبقاؤها خالية من القشور.",
+    "expect_terms_en": [
+      "blepharitis",
+      "eyelid"
+    ]
+  },
+  {
+    "id": "sd069",
+    "course_id": "corneal-pathology",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "detail",
+    "question": "اشرح لي بالتفصيل أعراض ومسببات الـ dry eye",
+    "previous": null,
+    "gold": {
+      "course_id": "corneal-pathology",
+      "ch_no": 3,
+      "l_no": 12,
+      "file_path": "files/corneal-pathology/3-12/dry-eye.txt",
+      "quote": "Dry eye happens when your eyes don’t make enough tears to stay wet, or when your tears don’t work correctly."
+    },
+    "reference_answer": "يحدث عندما لا تنتج العين دموعًا كافية أو لا تؤدي الدموع وظيفتها؛ أعراضه: إحساس خشن، حرقة، احمرار، حساسية للضوء، تشوش.",
+    "expect_terms_en": [
+      "dry eye",
+      "tear film"
+    ]
+  },
+  {
+    "id": "sd070",
+    "course_id": "corneal-pathology",
+    "program": "optometry",
+    "lang": "en",
+    "kind": "fact",
+    "question": "What is the pump-leak hypothesis of the corneal endothelium?",
+    "previous": null,
+    "gold": {
+      "course_id": "corneal-pathology",
+      "ch_no": 3,
+      "l_no": 13,
+      "file_path": "files/corneal-pathology/3-13/Corneal_endothelium.txt",
+      "quote": "This dual function of the corneal endothelium is described by the \"pump-leak hypothesis.\""
+    },
+    "reference_answer": "The endothelium leaks solutes and nutrients from the aqueous to the cornea while pumping water from the stroma back to the aqueous.",
+    "expect_terms_en": [
+      "corneal endothelium",
+      "aqueous humor"
+    ]
+  },
+  {
+    "id": "sd071",
+    "course_id": "corneal-pathology",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "book_name",
+    "question": "وفق مصدر Wikipedia: Corneal endothelium، ما وظيفة بطانة القرنية في الحفاظ على الشفافية؟",
+    "previous": null,
+    "gold": {
+      "course_id": "corneal-pathology",
+      "ch_no": 3,
+      "l_no": 13,
+      "file_path": "files/corneal-pathology/3-13/Corneal_endothelium.txt",
+      "quote": "maintains the cornea in the slightly dehydrated state that is required for optical transparency"
+    },
+    "reference_answer": "تنظم نقل السوائل والمذيبات عبر السطح الخلفي وتُبقي القرنية في حالة جفاف طفيف لازم للشفافية.",
+    "expect_terms_en": [
+      "corneal endothelium",
+      "Descemet's membrane"
+    ]
+  },
+  {
+    "id": "sd072",
+    "course_id": "corneal-pathology",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "whole_lesson",
+    "question": "الدرس عن الـ Blepharitis ده بيتكلم عن شنو؟",
+    "previous": null,
+    "gold": {
+      "course_id": "corneal-pathology",
+      "ch_no": 3,
+      "l_no": 9,
+      "file_path": "files/corneal-pathology/3-9/blepharitis.txt",
+      "quote": "Blepharitis is a common eye condition that makes your eyelids red, swollen, irritated, and itchy."
+    },
+    "reference_answer": "يشرح التهاب الجفون: تعريفه وأعراضه وعوامل الخطر (القشرة، العد الوردي) وأسبابه (البكتيريا والغدد المسدودة) ونوعيه الأمامي والخلفي وعلاجه.",
+    "expect_terms_en": [
+      "blepharitis"
+    ]
+  },
+  {
+    "id": "sd073",
+    "course_id": "anterior-eye-conditions-and-therapeutics",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "fact",
+    "question": "الـ uveitis دي شنو؟ ما فاهم",
+    "previous": null,
+    "gold": {
+      "course_id": "anterior-eye-conditions-and-therapeutics",
+      "ch_no": 3,
+      "l_no": 6,
+      "file_path": "files/anterior-eye-conditions-and-therapeutics/3-6/uveitis.txt",
+      "quote": "Uveitis is inflammation inside your eye."
+    },
+    "reference_answer": "التهاب داخل العين يصيب الطبقة العنبية uvea (القزحية والجسم الهدبي والمشيمية).",
+    "expect_terms_en": [
+      "uveitis",
+      "uvea"
+    ]
+  },
+  {
+    "id": "sd074",
+    "course_id": "anterior-eye-conditions-and-therapeutics",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "multipart",
+    "question": "ما هي أنواع التهاب العنبية، وما أكثرها شيوعًا؟",
+    "previous": null,
+    "gold": {
+      "course_id": "anterior-eye-conditions-and-therapeutics",
+      "ch_no": 3,
+      "l_no": 6,
+      "file_path": "files/anterior-eye-conditions-and-therapeutics/3-6/uveitis.txt",
+      "quote": "Anterior uveitis affects the iris at the front of the eye. It’s the most common type, and it’s usually less serious."
+    },
+    "reference_answer": "الأمامي (القزحية)، والمتوسط (الجسم الهدبي والزجاجي)، والخلفي (الشبكية والمشيمية)، والشامل panuveitis؛ والأمامي هو الأشيع وأقل خطورة.",
+    "expect_terms_en": [
+      "anterior uveitis",
+      "panuveitis"
+    ]
+  },
+  {
+    "id": "sd075",
+    "course_id": "anterior-eye-conditions-and-therapeutics",
+    "program": "optometry",
+    "lang": "en",
+    "kind": "fact",
+    "question": "What are the early symptoms of uveitis?",
+    "previous": null,
+    "gold": {
+      "course_id": "anterior-eye-conditions-and-therapeutics",
+      "ch_no": 3,
+      "l_no": 6,
+      "file_path": "files/anterior-eye-conditions-and-therapeutics/3-6/uveitis.txt",
+      "quote": "Early uveitis symptoms usually start suddenly."
+    },
+    "reference_answer": "Blurry vision, floaters, eye pain, red eyes and light sensitivity.",
+    "expect_terms_en": [
+      "uveitis",
+      "floaters"
+    ]
+  },
+  {
+    "id": "sd076",
+    "course_id": "anterior-eye-conditions-and-therapeutics",
+    "program": "optometry",
+    "lang": "mixed",
+    "kind": "fact",
+    "question": "نسبة الـ anterior uveitis من كل حالات الـ uveitis كم؟",
+    "previous": null,
+    "gold": {
+      "course_id": "anterior-eye-conditions-and-therapeutics",
+      "ch_no": 3,
+      "l_no": 6,
+      "file_path": "files/anterior-eye-conditions-and-therapeutics/3-6/Uveitis-2.txt",
+      "quote": "Between 66% and 90% of uveitis cases are anterior in location (iritis)."
+    },
+    "reference_answer": "بين 66% و90% من الحالات أمامية (iritis).",
+    "expect_terms_en": [
+      "iritis",
+      "uveitis"
+    ]
+  },
+  {
+    "id": "sd077",
+    "course_id": "anterior-eye-conditions-and-therapeutics",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "concept",
+    "question": "ما الفرق بين iritis وiridocyclitis؟",
+    "previous": null,
+    "gold": {
+      "course_id": "anterior-eye-conditions-and-therapeutics",
+      "ch_no": 3,
+      "l_no": 6,
+      "file_path": "files/anterior-eye-conditions-and-therapeutics/3-6/Uveitis-2.txt",
+      "quote": "Iridocyclitis is inflammation of the iris and ciliary body, with inflammation predominantly confined to the ciliary body."
+    },
+    "reference_answer": "Iritis التهاب الغرفة الأمامية والقزحية، أما iridocyclitis فالتهاب القزحية والجسم الهدبي وغالبًا محصور في الجسم الهدبي.",
+    "expect_terms_en": [
+      "iritis",
+      "iridocyclitis",
+      "ciliary body"
+    ]
+  },
+  {
+    "id": "sd078",
+    "course_id": "anterior-eye-conditions-and-therapeutics",
+    "program": "optometry",
+    "lang": "en",
+    "kind": "fact",
+    "question": "What does treatment of uveitis typically involve?",
+    "previous": null,
+    "gold": {
+      "course_id": "anterior-eye-conditions-and-therapeutics",
+      "ch_no": 3,
+      "l_no": 6,
+      "file_path": "files/anterior-eye-conditions-and-therapeutics/3-6/Uveitis-2.txt",
+      "quote": "Treatment typically involves the use of topical eye drops (steroids), intravitreal injection, newer biologics, and treating any underlying disease."
+    },
+    "reference_answer": "Topical steroid drops, intravitreal injections, newer biologics and treatment of any underlying disease; it is an ophthalmic emergency.",
+    "expect_terms_en": [
+      "steroids",
+      "biologics",
+      "uveitic glaucoma"
+    ]
+  },
+  {
+    "id": "sd079",
+    "course_id": "anterior-eye-conditions-and-therapeutics",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "fact",
+    "question": "الكتاركت دي شنو؟ والعدسة بتبقى كيف؟",
+    "previous": null,
+    "gold": {
+      "course_id": "anterior-eye-conditions-and-therapeutics",
+      "ch_no": 3,
+      "l_no": 7,
+      "file_path": "files/anterior-eye-conditions-and-therapeutics/3-7/cataracts.txt",
+      "quote": "A cataract is a cloudy area in the lens of your eye"
+    },
+    "reference_answer": "المياه البيضاء منطقة معتمة في عدسة العين، شائعة مع التقدم في العمر.",
+    "expect_terms_en": [
+      "cataract",
+      "lens"
+    ]
+  },
+  {
+    "id": "sd080",
+    "course_id": "anterior-eye-conditions-and-therapeutics",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "detail",
+    "question": "اشرح لي بالتفصيل أعراض الكتاركت",
+    "previous": null,
+    "gold": {
+      "course_id": "anterior-eye-conditions-and-therapeutics",
+      "ch_no": 3,
+      "l_no": 7,
+      "file_path": "files/anterior-eye-conditions-and-therapeutics/3-7/cataracts.txt",
+      "quote": "You might not have any symptoms at first, when cataracts are mild."
+    },
+    "reference_answer": "قد لا توجد أعراض في البداية ثم: رؤية ضبابية، ألوان باهتة، صعوبة الرؤية ليلًا، بهر الأضواء، هالات حول الأضواء، ازدواج الرؤية، وتغيير متكرر لوصفة النظارة.",
+    "expect_terms_en": [
+      "cataract",
+      "halo",
+      "diplopia"
+    ]
+  },
+  {
+    "id": "sd081",
+    "course_id": "anterior-eye-conditions-and-therapeutics",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "follow_up",
+    "question": "وهل ينتقل من عين إلى أخرى؟",
+    "previous": "ما هي المياه البيضاء (cataract) وما أعراضها؟",
+    "gold": {
+      "course_id": "anterior-eye-conditions-and-therapeutics",
+      "ch_no": 3,
+      "l_no": 7,
+      "file_path": "files/anterior-eye-conditions-and-therapeutics/3-7/cataracts.txt",
+      "quote": "but they can’t spread from one eye to the other"
+    },
+    "reference_answer": "لا، يمكن أن يصيب عينًا أو العينين لكنه لا ينتقل من عين إلى الأخرى.",
+    "expect_terms_en": [
+      "cataract"
+    ]
+  },
+  {
+    "id": "sd082",
+    "course_id": "anterior-eye-conditions-and-therapeutics",
+    "program": "optometry",
+    "lang": "en",
+    "kind": "whole_lesson",
+    "question": "What is the lesson on Uveitis (NEI) about?",
+    "previous": null,
+    "gold": {
+      "course_id": "anterior-eye-conditions-and-therapeutics",
+      "ch_no": 3,
+      "l_no": 6,
+      "file_path": "files/anterior-eye-conditions-and-therapeutics/3-6/uveitis.txt",
+      "quote": "Uveitis can cause vision loss if it isn’t treated"
+    },
+    "reference_answer": "It covers the definition of uveitis, uveal anatomy, types, symptoms, risk factors, causes, diagnosis and treatment.",
+    "expect_terms_en": [
+      "uveitis"
+    ]
+  },
+  {
+    "id": "sd083",
+    "course_id": "systemic-ocular-disease",
+    "program": "clinical_ophthalmology",
+    "lang": "sd",
+    "kind": "fact",
+    "question": "الـ diabetic retinopathy دي شنو بالظبط؟",
+    "previous": null,
+    "gold": {
+      "course_id": "systemic-ocular-disease",
+      "ch_no": 2,
+      "l_no": 2,
+      "file_path": "files/systemic-ocular-disease/2-2/diabetic-retinopathy.txt",
+      "quote": "Diabetic retinopathy is an eye condition that can cause vision loss and blindness in people who have diabetes."
+    },
+    "reference_answer": "حالة عينية قد تسبب فقدان البصر والعمى لدى مرضى السكري وتصيب أوعية الشبكية.",
+    "expect_terms_en": [
+      "diabetic retinopathy",
+      "retina"
+    ]
+  },
+  {
+    "id": "sd084",
+    "course_id": "systemic-ocular-disease",
+    "program": "clinical_ophthalmology",
+    "lang": "msa",
+    "kind": "concept",
+    "question": "كيف يؤدي ارتفاع سكر الدم إلى تلف الشبكية؟",
+    "previous": null,
+    "gold": {
+      "course_id": "systemic-ocular-disease",
+      "ch_no": 2,
+      "l_no": 2,
+      "file_path": "files/systemic-ocular-disease/2-2/diabetic-retinopathy.txt",
+      "quote": "Over time, having too much sugar in your blood can damage your retina"
+    },
+    "reference_answer": "السكر العالي يغيّر الأوعية الدقيقة المغذية للشبكية فتنسد وتسرب سوائل أو تنزف، وتنمو أوعية جديدة تعويضًا.",
+    "expect_terms_en": [
+      "retina",
+      "blood vessels"
+    ]
+  },
+  {
+    "id": "sd085",
+    "course_id": "systemic-ocular-disease",
+    "program": "clinical_ophthalmology",
+    "lang": "en",
+    "kind": "fact",
+    "question": "How often should people with diabetes have a comprehensive dilated eye exam?",
+    "previous": null,
+    "gold": {
+      "course_id": "systemic-ocular-disease",
+      "ch_no": 2,
+      "l_no": 2,
+      "file_path": "files/systemic-ocular-disease/2-2/diabetic-retinopathy.txt",
+      "quote": "it’s important to get a comprehensive dilated eye exam at least once a year"
+    },
+    "reference_answer": "At least once a year.",
+    "expect_terms_en": [
+      "dilated eye exam"
+    ]
+  },
+  {
+    "id": "sd086",
+    "course_id": "systemic-ocular-disease",
+    "program": "clinical_ophthalmology",
+    "lang": "sd",
+    "kind": "fact",
+    "question": "مريض السكر احتمال يصاب بالكتاركت أكتر كم مرة؟",
+    "previous": null,
+    "gold": {
+      "course_id": "systemic-ocular-disease",
+      "ch_no": 2,
+      "l_no": 2,
+      "file_path": "files/systemic-ocular-disease/2-2/diabetic-retinopathy.txt",
+      "quote": "Having diabetes makes you 2 to 5 times more likely to develop cataracts."
+    },
+    "reference_answer": "السكري يزيد احتمال الإصابة بالمياه البيضاء من 2 إلى 5 أضعاف وفي سن أصغر.",
+    "expect_terms_en": [
+      "cataract",
+      "diabetes"
+    ]
+  },
+  {
+    "id": "sd087",
+    "course_id": "systemic-ocular-disease",
+    "program": "clinical_ophthalmology",
+    "lang": "msa",
+    "kind": "detail",
+    "question": "اشرح بالتفصيل خيارات علاج اعتلال الشبكية السكري",
+    "previous": null,
+    "gold": {
+      "course_id": "systemic-ocular-disease",
+      "ch_no": 2,
+      "l_no": 2,
+      "file_path": "files/systemic-ocular-disease/2-2/diabetic-retinopathy.txt",
+      "quote": "Medicines called anti-VEGF drugs can slow down or reverse diabetic retinopathy."
+    },
+    "reference_answer": "حقن anti-VEGF والكورتيكوستيرويدات، والليزر لتقليل التورم، والجراحة (vitrectomy) عند النزف الكبير أو الندبات.",
+    "expect_terms_en": [
+      "anti-VEGF",
+      "laser",
+      "vitrectomy"
+    ]
+  },
+  {
+    "id": "sd088",
+    "course_id": "systemic-ocular-disease",
+    "program": "clinical_ophthalmology",
+    "lang": "sd",
+    "kind": "concept",
+    "question": "ليه الـ A1C test مهم لمريض السكر؟",
+    "previous": null,
+    "gold": {
+      "course_id": "systemic-ocular-disease",
+      "ch_no": 2,
+      "l_no": 2,
+      "file_path": "files/systemic-ocular-disease/2-2/diabetic-retinopathy.txt",
+      "quote": "This test shows your average blood sugar level over the past 3 months."
+    },
+    "reference_answer": "يبيّن متوسط سكر الدم خلال آخر 3 أشهر ويساعد على تحقيق الهدف الوقائي.",
+    "expect_terms_en": [
+      "A1C",
+      "diabetic retinopathy"
+    ]
+  },
+  {
+    "id": "sd089",
+    "course_id": "systemic-ocular-disease",
+    "program": "clinical_ophthalmology",
+    "lang": "en",
+    "kind": "fact",
+    "question": "What test may be done if severe diabetic retinopathy or DME is suspected?",
+    "previous": null,
+    "gold": {
+      "course_id": "systemic-ocular-disease",
+      "ch_no": 2,
+      "l_no": 2,
+      "file_path": "files/systemic-ocular-disease/2-2/diabetic-retinopathy.txt",
+      "quote": "they may do a test called a fluorescein angiogram"
+    },
+    "reference_answer": "A fluorescein angiogram, which shows pictures of the blood vessels in the retina.",
+    "expect_terms_en": [
+      "fluorescein angiogram",
+      "DME"
+    ]
+  },
+  {
+    "id": "sd090",
+    "course_id": "systemic-ocular-disease",
+    "program": "clinical_ophthalmology",
+    "lang": "sd",
+    "kind": "follow_up",
+    "question": "طيب والأعراض بتبدأ متين؟",
+    "previous": "الـ diabetic retinopathy دي شنو بالظبط؟",
+    "gold": {
+      "course_id": "systemic-ocular-disease",
+      "ch_no": 2,
+      "l_no": 2,
+      "file_path": "files/systemic-ocular-disease/2-2/diabetic-retinopathy.txt",
+      "quote": "The early stages of diabetic retinopathy usually don’t have any symptoms."
+    },
+    "reference_answer": "المراحل المبكرة عادة بلا أعراض، وفي المراحل المتأخرة قد تظهر بقع سوداء عائمة عند نزف الشبكية في الزجاجي.",
+    "expect_terms_en": [
+      "diabetic retinopathy",
+      "vitreous"
+    ]
+  },
+  {
+    "id": "sd091",
+    "course_id": "clinical-ophthalmology-i-ophthalmic-technology",
+    "program": "clinical_ophthalmology",
+    "lang": "sd",
+    "kind": "fact",
+    "question": "الـ refractive errors دي شنو يعني؟",
+    "previous": null,
+    "gold": {
+      "course_id": "clinical-ophthalmology-i-ophthalmic-technology",
+      "ch_no": 2,
+      "l_no": 1,
+      "file_path": "files/clinical-ophthalmology-i-ophthalmic-technology/2-1/refractive-errors.txt",
+      "quote": "Refractive errors are a type of vision problem that makes it hard to see clearly."
+    },
+    "reference_answer": "مشكلة بصرية تمنع الرؤية الواضحة لأن شكل العين لا يسمح للضوء بالتركّز بصورة صحيحة على الشبكية.",
+    "expect_terms_en": [
+      "refractive error",
+      "retina"
+    ]
+  },
+  {
+    "id": "sd092",
+    "course_id": "clinical-ophthalmology-i-ophthalmic-technology",
+    "program": "clinical_ophthalmology",
+    "lang": "msa",
+    "kind": "fact",
+    "question": "ما أكثر أعراض أخطاء الانكسار شيوعًا؟",
+    "previous": null,
+    "gold": {
+      "course_id": "clinical-ophthalmology-i-ophthalmic-technology",
+      "ch_no": 2,
+      "l_no": 1,
+      "file_path": "files/clinical-ophthalmology-i-ophthalmic-technology/2-1/refractive-errors.txt",
+      "quote": "The most common symptom is blurry vision."
+    },
+    "reference_answer": "الرؤية الضبابية، وقد يوجد ازدواج الرؤية وهالات حول الأضواء وإجهاد العين والصداع.",
+    "expect_terms_en": [
+      "blurry vision",
+      "halo"
+    ]
+  },
+  {
+    "id": "sd093",
+    "course_id": "clinical-ophthalmology-i-ophthalmic-technology",
+    "program": "clinical_ophthalmology",
+    "lang": "en",
+    "kind": "fact",
+    "question": "Which refractive error affects adults aged 45 and older?",
+    "previous": null,
+    "gold": {
+      "course_id": "clinical-ophthalmology-i-ophthalmic-technology",
+      "ch_no": 2,
+      "l_no": 1,
+      "file_path": "files/clinical-ophthalmology-i-ophthalmic-technology/2-1/refractive-errors.txt",
+      "quote": "Presbyopia is common in adults ages 45 and older."
+    },
+    "reference_answer": "Presbyopia.",
+    "expect_terms_en": [
+      "presbyopia"
+    ]
+  },
+  {
+    "id": "sd094",
+    "course_id": "clinical-ophthalmology-i-ophthalmic-technology",
+    "program": "clinical_ophthalmology",
+    "lang": "sd",
+    "kind": "concept",
+    "question": "ليه الشخص يشوف مشوش لما يتغير شكل العين؟",
+    "previous": null,
+    "gold": {
+      "course_id": "clinical-ophthalmology-i-ophthalmic-technology",
+      "ch_no": 2,
+      "l_no": 1,
+      "file_path": "files/clinical-ophthalmology-i-ophthalmic-technology/2-1/refractive-errors.txt",
+      "quote": "When the shape of the eye changes, it also changes the way the light rays bend and focus"
+    },
+    "reference_answer": "لأن شكل العين يحدد كيف ينكسر الضوء ويتركز، فتغيّره يسبب تشوش الرؤية.",
+    "expect_terms_en": [
+      "refraction",
+      "cornea"
+    ]
+  },
+  {
+    "id": "sd095",
+    "course_id": "clinical-ophthalmology-i-ophthalmic-technology",
+    "program": "clinical_ophthalmology",
+    "lang": "mixed",
+    "kind": "detail",
+    "question": "اشرح بالتفصيل طرق علاج الـ refractive errors",
+    "previous": null,
+    "gold": {
+      "course_id": "clinical-ophthalmology-i-ophthalmic-technology",
+      "ch_no": 2,
+      "l_no": 1,
+      "file_path": "files/clinical-ophthalmology-i-ophthalmic-technology/2-1/refractive-errors.txt",
+      "quote": "Eyeglasses are the simplest and safest way to correct refractive errors."
+    },
+    "reference_answer": "النظارات هي الأبسط والأكثر أمانًا، ويمكن أيضًا العدسات اللاصقة أو الجراحة.",
+    "expect_terms_en": [
+      "eyeglasses",
+      "contact lenses"
+    ]
+  },
+  {
+    "id": "sd096",
+    "course_id": "clinical-ophthalmology-i-ophthalmic-technology",
+    "program": "clinical_ophthalmology",
+    "lang": "msa",
+    "kind": "multipart",
+    "question": "ما أسباب أخطاء الانكسار؟",
+    "previous": null,
+    "gold": {
+      "course_id": "clinical-ophthalmology-i-ophthalmic-technology",
+      "ch_no": 2,
+      "l_no": 1,
+      "file_path": "files/clinical-ophthalmology-i-ophthalmic-technology/2-1/refractive-errors.txt",
+      "quote": "Aging of the lens (an inner part of the eye that is normally clear and helps the eye focus)"
+    },
+    "reference_answer": "طول كرة العين (أطول أو أقصر من اللازم)، شكل القرنية، وشيخوخة العدسة.",
+    "expect_terms_en": [
+      "cornea",
+      "lens",
+      "eyeball length"
+    ]
+  },
+  {
+    "id": "sd097",
+    "course_id": "neurology-of-vision",
+    "program": "basic_medical_sciences",
+    "lang": "sd",
+    "kind": "fact",
+    "question": "الـ hemianopsia دي شنو؟ وبتحصل ليه؟",
+    "previous": null,
+    "gold": {
+      "course_id": "neurology-of-vision",
+      "ch_no": 3,
+      "l_no": 4,
+      "file_path": "files/neurology-of-vision/3-4/Hemianopsia.txt",
+      "quote": "The most common causes of this damage are stroke, brain tumor, and trauma."
+    },
+    "reference_answer": "فقدان الرؤية في نصف المجال البصري عادة على جانب واحد من الخط الرأسي، وأشيع أسبابه السكتة الدماغية والورم والرضح.",
+    "expect_terms_en": [
+      "hemianopsia",
+      "stroke"
+    ]
+  },
+  {
+    "id": "sd098",
+    "course_id": "neurology-of-vision",
+    "program": "basic_medical_sciences",
+    "lang": "msa",
+    "kind": "concept",
+    "question": "ما الفرق بين homonymous وheteronymous hemianopsia؟",
+    "previous": null,
+    "gold": {
+      "course_id": "neurology-of-vision",
+      "ch_no": 3,
+      "l_no": 4,
+      "file_path": "files/neurology-of-vision/3-4/Hemianopsia.txt",
+      "quote": "A homonymous hemianopsia is the loss of half of the visual field on the same side in both eyes."
+    },
+    "reference_answer": "المتماثلة: فقد نصف المجال على نفس الجانب في العينين؛ والمتغايرة: فقد النصفين على جانبين مختلفين (أنفي أو صدغي).",
+    "expect_terms_en": [
+      "homonymous hemianopsia",
+      "heteronymous",
+      "bitemporal"
+    ]
+  },
+  {
+    "id": "sd099",
+    "course_id": "neurology-of-vision",
+    "program": "basic_medical_sciences",
+    "lang": "sd",
+    "kind": "fact",
+    "question": "المجال البصري الطبيعي للعين الواحدة كم درجة ناحية الصدغ؟",
+    "previous": null,
+    "gold": {
+      "course_id": "neurology-of-vision",
+      "ch_no": 3,
+      "l_no": 3,
+      "file_path": "files/neurology-of-vision/3-3/Visual_field.txt",
+      "quote": "to 107 degrees temporally (away from the nose, or outwards) from the vertical meridian"
+    },
+    "reference_answer": "يمتد نحو 60 درجة أنفيًا و107 درجات صدغيًا، ونحو 70 درجة فوق و80 تحت الخط الأفقي.",
+    "expect_terms_en": [
+      "visual field",
+      "meridian"
+    ]
+  },
+  {
+    "id": "sd100",
+    "course_id": "neurology-of-vision",
+    "program": "basic_medical_sciences",
+    "lang": "en",
+    "kind": "fact",
+    "question": "What is perimetry?",
+    "previous": null,
+    "gold": {
+      "course_id": "neurology-of-vision",
+      "ch_no": 3,
+      "l_no": 5,
+      "file_path": "files/neurology-of-vision/3-5/Visual_field_test.txt",
+      "quote": "the systematic measurement of differential light sensitivity in the visual field by the detection of the presence of test targets"
+    },
+    "reference_answer": "The systematic measurement of differential light sensitivity in the visual field using test targets on a defined background.",
+    "expect_terms_en": [
+      "perimetry",
+      "visual field"
+    ]
+  },
+  {
+    "id": "sd101",
+    "course_id": "neurology-of-vision",
+    "program": "basic_medical_sciences",
+    "lang": "mixed",
+    "kind": "detail",
+    "question": "اشرح لي الـ confrontation test (Donders) بتتعمل كيف؟",
+    "previous": null,
+    "gold": {
+      "course_id": "neurology-of-vision",
+      "ch_no": 3,
+      "l_no": 5,
+      "file_path": "files/neurology-of-vision/3-5/Visual_field_test.txt",
+      "quote": "The examiner will ask the patient to cover one eye and stare at the examiner."
+    },
+    "reference_answer": "يغطي المريض عينًا وينظر للفاحص الذي يغطي العين المقابلة، ثم يُدخل يده من خارج المجال ببطء ويسأل متى يراها.",
+    "expect_terms_en": [
+      "Donders' test",
+      "confrontation",
+      "visual field"
+    ]
+  },
+  {
+    "id": "sd102",
+    "course_id": "neurology-of-vision",
+    "program": "basic_medical_sciences",
+    "lang": "msa",
+    "kind": "concept",
+    "question": "ماذا يحدث للحدقة في RAPD عند تحريك الضوء من العين السليمة إلى المصابة؟",
+    "previous": null,
+    "gold": {
+      "course_id": "neurology-of-vision",
+      "ch_no": 3,
+      "l_no": 8,
+      "file_path": "files/neurology-of-vision/3-8/Relative_afferent_pupillary_defect.txt",
+      "quote": "the patient's pupils excessively dilate when a bright light is swung from the unaffected eye to the affected eye"
+    },
+    "reference_answer": "تتوسع الحدقتان بشكل زائد عند نقل الضوء الساطع من العين السليمة إلى المصابة في اختبار المصباح المتأرجح.",
+    "expect_terms_en": [
+      "RAPD",
+      "swinging-flashlight test",
+      "Marcus Gunn pupil"
+    ]
+  },
+  {
+    "id": "sd103",
+    "course_id": "neurology-of-vision",
+    "program": "basic_medical_sciences",
+    "lang": "sd",
+    "kind": "fact",
+    "question": "أشيع سبب للـ Marcus Gunn pupil شنو؟",
+    "previous": null,
+    "gold": {
+      "course_id": "neurology-of-vision",
+      "ch_no": 3,
+      "l_no": 8,
+      "file_path": "files/neurology-of-vision/3-8/Relative_afferent_pupillary_defect.txt",
+      "quote": "The most common cause of Marcus Gunn pupil is a lesion of the optic nerve"
+    },
+    "reference_answer": "آفة في العصب البصري بين الشبكية والتصالب بسبب الزرق أو مرض شبكي شديد أو التصلب المتعدد.",
+    "expect_terms_en": [
+      "Marcus Gunn pupil",
+      "optic nerve"
+    ]
+  },
+  {
+    "id": "sd104",
+    "course_id": "neurology-of-vision",
+    "program": "basic_medical_sciences",
+    "lang": "msa",
+    "kind": "fact",
+    "question": "ما الوضع الذي تأخذه العين في شلل العصب المحرك للعين الكامل؟",
+    "previous": null,
+    "gold": {
+      "course_id": "neurology-of-vision",
+      "ch_no": 3,
+      "l_no": 9,
+      "file_path": "files/neurology-of-vision/3-9/Oculomotor_nerve_palsy.txt",
+      "quote": "A complete oculomotor nerve palsy will result in a characteristic displacement outward (exotropia) and downward (hypotropia)."
+    },
+    "reference_answer": "انحراف للخارج (exotropia) وللأسفل (hypotropia) لأن العضلة المستقيمة الوحشية والمائلة العلوية تحافظان على توترهما.",
+    "expect_terms_en": [
+      "exotropia",
+      "hypotropia",
+      "oculomotor nerve"
+    ]
+  },
+  {
+    "id": "sd105",
+    "course_id": "neurology-of-vision",
+    "program": "basic_medical_sciences",
+    "lang": "sd",
+    "kind": "whole_lesson",
+    "question": "الدرس عن Oculomotor nerve palsy ده بيتكلم عن شنو؟",
+    "previous": null,
+    "gold": {
+      "course_id": "neurology-of-vision",
+      "ch_no": 3,
+      "l_no": 9,
+      "file_path": "files/neurology-of-vision/3-9/Oculomotor_nerve_palsy.txt",
+      "quote": "Oculomotor nerve palsy or oculomotor neuropathy is an eye condition resulting from damage to the third cranial nerve or a branch thereof."
+    },
+    "reference_answer": "عن شلل العصب القحفي الثالث: العضلات التي يغذيها، العلامات (انحراف خارجي وسفلي)، والأسباب الخلقية والمكتسبة.",
+    "expect_terms_en": [
+      "oculomotor nerve",
+      "third cranial nerve"
+    ]
+  },
+  {
+    "id": "sd106",
+    "course_id": "ocular-physiology",
+    "program": "basic_medical_sciences",
+    "lang": "sd",
+    "kind": "fact",
+    "question": "سمك الـ retina كم؟ وهي موجودة وين في العين؟",
+    "previous": null,
+    "gold": {
+      "course_id": "ocular-physiology",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/ocular-physiology/3-1/simple-anatomy-of-the-retina.txt",
+      "quote": "The retina is approximately 0.5 mm thick and lines the back of the eye."
+    },
+    "reference_answer": "تبلغ سماكة الشبكية نحو 0.5 مم وتبطّن مؤخرة العين.",
+    "expect_terms_en": [
+      "retina"
+    ]
+  },
+  {
+    "id": "sd107",
+    "course_id": "ocular-physiology",
+    "program": "basic_medical_sciences",
+    "lang": "msa",
+    "kind": "concept",
+    "question": "مم تتكون شبكية الفقاريات من حيث الطبقات؟",
+    "previous": null,
+    "gold": {
+      "course_id": "ocular-physiology",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/ocular-physiology/3-1/simple-anatomy-of-the-retina.txt",
+      "quote": "All vertebrate retinas are composed of three layers of nerve cell bodies and two layers of synapses"
+    },
+    "reference_answer": "من ثلاث طبقات من أجسام الخلايا العصبية وطبقتين من المشابك: الطبقة النووية الخارجية (المستقبلات الضوئية) والداخلية والعقدية.",
+    "expect_terms_en": [
+      "outer nuclear layer",
+      "ganglion cells"
+    ]
+  },
+  {
+    "id": "sd108",
+    "course_id": "ocular-physiology",
+    "program": "basic_medical_sciences",
+    "lang": "en",
+    "kind": "fact",
+    "question": "Where is the fovea located relative to the optic disc?",
+    "previous": null,
+    "gold": {
+      "course_id": "ocular-physiology",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/ocular-physiology/3-1/simple-anatomy-of-the-retina.txt",
+      "quote": "the slightly oval-shaped, blood vessel-free reddish spot, the fovea, which is at the center of the area known as the macula"
+    },
+    "reference_answer": "About 17 degrees (4.5-5 mm) from the disc; it is a blood vessel-free reddish spot at the center of the macula.",
+    "expect_terms_en": [
+      "fovea",
+      "macula"
+    ]
+  },
+  {
+    "id": "sd109",
+    "course_id": "ocular-physiology",
+    "program": "basic_medical_sciences",
+    "lang": "sd",
+    "kind": "concept",
+    "question": "الـ dark adaptation دي شنو يعني؟ ما فاهم",
+    "previous": null,
+    "gold": {
+      "course_id": "ocular-physiology",
+      "ch_no": 3,
+      "l_no": 4,
+      "file_path": "files/ocular-physiology/3-4/light-and-dark-adaptation.txt",
+      "quote": "dark adaptation refers to how the eye recovers its sensitivity in the dark following exposure to bright lights"
+    },
+    "reference_answer": "هي استعادة العين لحساسيتها في الظلام بعد التعرض لضوء ساطع.",
+    "expect_terms_en": [
+      "dark adaptation",
+      "rod",
+      "cone"
+    ]
+  },
+  {
+    "id": "sd110",
+    "course_id": "ocular-physiology",
+    "program": "basic_medical_sciences",
+    "lang": "msa",
+    "kind": "fact",
+    "question": "عند أي مستوى إضاءة تتحكم المخاريط في الرؤية؟",
+    "previous": null,
+    "gold": {
+      "course_id": "ocular-physiology",
+      "ch_no": 3,
+      "l_no": 4,
+      "file_path": "files/ocular-physiology/3-4/light-and-dark-adaptation.txt",
+      "quote": "above a certain luminance level (about 0.03 cd/m2), the cone mechanism is involved in mediating vision; photopic vision"
+    },
+    "reference_answer": "فوق نحو 0.03 cd/m2 تتوسط المخاريط الرؤية (الرؤية الضوئية photopic)، وتحتها تعمل العصي (scotopic).",
+    "expect_terms_en": [
+      "photopic",
+      "scotopic",
+      "cone"
+    ]
+  },
+  {
+    "id": "sd111",
+    "course_id": "ocular-physiology",
+    "program": "basic_medical_sciences",
+    "lang": "en",
+    "kind": "fact",
+    "question": "How long does it take for the dark adaptation curve to reach the absolute threshold?",
+    "previous": null,
+    "gold": {
+      "course_id": "ocular-physiology",
+      "ch_no": 3,
+      "l_no": 4,
+      "file_path": "files/ocular-physiology/3-4/light-and-dark-adaptation.txt",
+      "quote": "after about forty minutes in the dark"
+    },
+    "reference_answer": "About forty minutes in the dark.",
+    "expect_terms_en": [
+      "dark adaptation",
+      "absolute threshold"
+    ]
+  },
+  {
+    "id": "sd112",
+    "course_id": "ocular-physiology",
+    "program": "basic_medical_sciences",
+    "lang": "sd",
+    "kind": "multipart",
+    "question": "العوامل البتأثر في الـ dark adaptation شنو هي؟",
+    "previous": null,
+    "gold": {
+      "course_id": "ocular-physiology",
+      "ch_no": 3,
+      "l_no": 4,
+      "file_path": "files/ocular-physiology/3-4/light-and-dark-adaptation.txt",
+      "quote": "Rhodopsin regeneration"
+    },
+    "reference_answer": "شدة ومدة الضوء السابق، حجم وموضع منطقة الشبكية المقاسة، توزيع الطول الموجي، وتجدد rhodopsin.",
+    "expect_terms_en": [
+      "rhodopsin",
+      "dark adaptation"
+    ]
+  },
+  {
+    "id": "sd113",
+    "course_id": "ocular-physiology",
+    "program": "basic_medical_sciences",
+    "lang": "msa",
+    "kind": "book_name",
+    "question": "وفق Webvision: Psychophysics of Vision، متى يرجع أقدم رسم عربي لبنية العين؟",
+    "previous": null,
+    "gold": {
+      "course_id": "ocular-physiology",
+      "ch_no": 3,
+      "l_no": 10,
+      "file_path": "files/ocular-physiology/3-10/psychophysics-of-vision.txt",
+      "quote": "one of the earliest diagrams of the eye was from an ancient Arab manuscript (circa A.D. 860)"
+    },
+    "reference_answer": "يعود أحد أقدم رسوم العين إلى مخطوطة عربية قديمة نحو عام 860 م.",
+    "expect_terms_en": [
+      "psychophysics"
+    ]
+  },
+  {
+    "id": "sd114",
+    "course_id": "ocular-physiology",
+    "program": "basic_medical_sciences",
+    "lang": "sd",
+    "kind": "whole_lesson",
+    "question": "الدرس عن Simple Anatomy of the Retina بيتكلم عن شنو؟",
+    "previous": null,
+    "gold": {
+      "course_id": "ocular-physiology",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/ocular-physiology/3-1/simple-anatomy-of-the-retina.txt",
+      "quote": "When an ophthalmologist uses an ophthalmoscope to look into your eye he sees the following view of the retina"
+    },
+    "reference_answer": "عن التشريح البسيط للشبكية: القرص البصري والبقعة والنقرة، سماكة الشبكية، وطبقاتها وخلاياها.",
+    "expect_terms_en": [
+      "retina",
+      "optic disc",
+      "fovea"
+    ]
+  },
+  {
+    "id": "sd115",
+    "course_id": "epidemiology",
+    "program": "basic_medical_sciences",
+    "lang": "sd",
+    "kind": "fact",
+    "question": "الـ epidemiology دي شنو؟ داير التعريف",
+    "previous": null,
+    "gold": {
+      "course_id": "epidemiology",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/epidemiology/3-1/cdc_13178_DS1-lesson1.pdf",
+      "quote": "Epidemiology is the study of the distribution and determinants of health-related states or events in specified populations"
+    },
+    "reference_answer": "دراسة توزّع وتحدّدات الحالات أو الأحداث المرتبطة بالصحة في مجموعات سكانية محددة وتطبيقها في مكافحة المشكلات الصحية.",
+    "expect_terms_en": [
+      "epidemiology",
+      "determinants"
+    ]
+  },
+  {
+    "id": "sd116",
+    "course_id": "epidemiology",
+    "program": "basic_medical_sciences",
+    "lang": "en",
+    "kind": "fact",
+    "question": "What are the three components of the epidemiologic triad?",
+    "previous": null,
+    "gold": {
+      "course_id": "epidemiology",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/epidemiology/3-1/cdc_13178_DS1-lesson1.pdf",
+      "quote": "The triad consists of an external agent, a susceptible host, and an environment that brings the host and agent together."
+    },
+    "reference_answer": "An external agent, a susceptible host, and an environment that brings them together.",
+    "expect_terms_en": [
+      "epidemiologic triad",
+      "agent",
+      "host"
+    ]
+  },
+  {
+    "id": "sd117",
+    "course_id": "epidemiology",
+    "program": "basic_medical_sciences",
+    "lang": "msa",
+    "kind": "fact",
+    "question": "من يعد «أبا علم الوبائيات الميداني» وماذا درس؟",
+    "previous": null,
+    "gold": {
+      "course_id": "epidemiology",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/epidemiology/3-1/cdc_13178_DS1-lesson1.pdf",
+      "quote": "warrant his being considered the “father of field epidemiology.”"
+    },
+    "reference_answer": "جون سنو، الذي درس فاشيات الكوليرا في لندن في منتصف القرن التاسع عشر.",
+    "expect_terms_en": [
+      "John Snow",
+      "cholera"
+    ]
+  },
+  {
+    "id": "sd118",
+    "course_id": "epidemiology",
+    "program": "basic_medical_sciences",
+    "lang": "sd",
+    "kind": "concept",
+    "question": "الـ case definition دي شنو يعني؟",
+    "previous": null,
+    "gold": {
+      "course_id": "epidemiology",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/epidemiology/3-1/cdc_13178_DS1-lesson1.pdf",
+      "quote": "A case definition is a set of standard criteria for classifying whether a person has a particular disease, syndrome, or other health condition."
+    },
+    "reference_answer": "مجموعة معايير موحدة لتصنيف ما إذا كان الشخص مصابًا بمرض أو متلازمة أو حالة صحية معينة.",
+    "expect_terms_en": [
+      "case definition",
+      "surveillance"
+    ]
+  },
+  {
+    "id": "sd119",
+    "course_id": "epidemiology",
+    "program": "basic_medical_sciences",
+    "lang": "mixed",
+    "kind": "concept",
+    "question": "الفرق بين endemic وepidemic وpandemic شنو؟",
+    "previous": null,
+    "gold": {
+      "course_id": "epidemiology",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/epidemiology/3-1/cdc_13178_DS1-lesson1.pdf",
+      "quote": "Endemic refers to the constant presence and/or usual prevalence of a disease or infectious agent in a population within a geographic area."
+    },
+    "reference_answer": "Endemic وجود دائم في منطقة؛ Epidemic زيادة فوق المتوقع؛ Pandemic وباء منتشر في عدة دول أو قارات.",
+    "expect_terms_en": [
+      "endemic",
+      "epidemic",
+      "pandemic"
+    ]
+  },
+  {
+    "id": "sd120",
+    "course_id": "epidemiology",
+    "program": "basic_medical_sciences",
+    "lang": "msa",
+    "kind": "fact",
+    "question": "ما تعريف الجائحة pandemic؟",
+    "previous": null,
+    "gold": {
+      "course_id": "epidemiology",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/epidemiology/3-1/cdc_13178_DS1-lesson1.pdf",
+      "quote": "Pandemic refers to an epidemic that has spread over several countries or continents, usually affecting a large number of people."
+    },
+    "reference_answer": "وباء انتشر في عدة دول أو قارات وأصاب عددًا كبيرًا من الناس.",
+    "expect_terms_en": [
+      "pandemic",
+      "epidemic"
+    ]
+  },
+  {
+    "id": "sd121",
+    "course_id": "epidemiology",
+    "program": "basic_medical_sciences",
+    "lang": "en",
+    "kind": "fact",
+    "question": "What does descriptive epidemiology cover?",
+    "previous": null,
+    "gold": {
+      "course_id": "epidemiology",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/epidemiology/3-1/cdc_13178_DS1-lesson1.pdf",
+      "quote": "Descriptive epidemiology covers time, place, and person."
+    },
+    "reference_answer": "Time, place and person.",
+    "expect_terms_en": [
+      "descriptive epidemiology"
+    ]
+  },
+  {
+    "id": "sd122",
+    "course_id": "epidemiology",
+    "program": "basic_medical_sciences",
+    "lang": "sd",
+    "kind": "concept",
+    "question": "الـ reservoir في سلسلة العدوى معناها شنو؟",
+    "previous": null,
+    "gold": {
+      "course_id": "epidemiology",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/epidemiology/3-1/cdc_13178_DS1-lesson1.pdf",
+      "quote": "The reservoir of an infectious agent is the habitat in which the agent normally lives, grows, and multiplies."
+    },
+    "reference_answer": "الموئل الذي يعيش فيه العامل المعدي وينمو ويتكاثر عادة، وقد يكون إنسانًا أو حيوانًا أو بيئة.",
+    "expect_terms_en": [
+      "reservoir",
+      "chain of infection"
+    ]
+  },
+  {
+    "id": "sd123",
+    "course_id": "epidemiology",
+    "program": "basic_medical_sciences",
+    "lang": "sd",
+    "kind": "detail",
+    "question": "اشرح لي بالتفصيل الـ sensitive case definition وليه بنستعملها",
+    "previous": null,
+    "gold": {
+      "course_id": "epidemiology",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/epidemiology/3-1/cdc_13178_DS1-lesson1.pdf",
+      "quote": "A sensitive case definition is one that is broad or “loose,” in the hope of capturing most or all of the true cases."
+    },
+    "reference_answer": "تعريف واسع أو فضفاض بأمل التقاط معظم الحالات الحقيقية أو كلها، كما في الاشتباه بالحصبة الألمانية: أي طفح عام حاد البدء.",
+    "expect_terms_en": [
+      "sensitive case definition",
+      "rubella"
+    ]
+  },
+  {
+    "id": "sd124",
+    "course_id": "epidemiology",
+    "program": "basic_medical_sciences",
+    "lang": "msa",
+    "kind": "whole_lesson",
+    "question": "عن ماذا يتحدث درس Introduction to Epidemiology؟",
+    "previous": null,
+    "gold": {
+      "course_id": "epidemiology",
+      "ch_no": 3,
+      "l_no": 1,
+      "file_path": "files/epidemiology/3-1/cdc_13178_DS1-lesson1.pdf",
+      "quote": "This lesson is intended to answer those questions by describing what epidemiology is, how it has evolved and how it is used today"
+    },
+    "reference_answer": "يعرّف علم الوبائيات وتطوره التاريخي واستخداماته ووظائفه الأساسية ومثلث العدوى وطرق انتقال الأمراض المعدية.",
+    "expect_terms_en": [
+      "epidemiology"
+    ]
+  },
+  {
+    "id": "sd125",
+    "course_id": "electronics-i",
+    "program": "engineering_general",
+    "lang": "en",
+    "kind": "fact",
+    "question": "What is optoelectronics?",
+    "previous": null,
+    "gold": {
+      "course_id": "electronics-i",
+      "ch_no": 2,
+      "l_no": 1,
+      "file_path": "files/electronics-i/2-1/Optoelectronics.txt",
+      "quote": "Optoelectronics (or optronics) is the study and application of electronic devices and systems that find, detect and control light"
+    },
+    "reference_answer": "The study and application of electronic devices and systems that find, detect and control light.",
+    "expect_terms_en": [
+      "optoelectronics",
+      "photonics"
+    ]
+  },
+  {
+    "id": "sd126",
+    "course_id": "electronics-i",
+    "program": "engineering_general",
+    "lang": "sd",
+    "kind": "concept",
+    "question": "الـ electro-optics والـ optoelectronics نفس الحاجة؟",
+    "previous": null,
+    "gold": {
+      "course_id": "electronics-i",
+      "ch_no": 2,
+      "l_no": 1,
+      "file_path": "files/electronics-i/2-1/Optoelectronics.txt",
+      "quote": "Electro-optics is often erroneously used as a synonym, but is a wider branch of physics"
+    },
+    "reference_answer": "لا، electro-optics فرع أوسع من الفيزياء يهتم بكل تفاعلات الضوء مع المجالات الكهربائية سواء كانت جزءًا من جهاز إلكتروني أم لا.",
+    "expect_terms_en": [
+      "electro-optics",
+      "optoelectronics"
+    ]
+  },
+  {
+    "id": "sd127",
+    "course_id": "electronics-i",
+    "program": "engineering_general",
+    "lang": "msa",
+    "kind": "fact",
+    "question": "أي تأثير فيزيائي تعتمد عليه الصمامات الثنائية الباعثة للضوء LED؟",
+    "previous": null,
+    "gold": {
+      "course_id": "electronics-i",
+      "ch_no": 2,
+      "l_no": 1,
+      "file_path": "files/electronics-i/2-1/Optoelectronics.txt",
+      "quote": "Lossev effect, or radiative recombination, used in:"
+    },
+    "reference_answer": "تأثير لوسيف (إعادة الاتحاد الإشعاعي) المستخدم في LED وOLED.",
+    "expect_terms_en": [
+      "LED",
+      "radiative recombination"
+    ]
+  },
+  {
+    "id": "sd128",
+    "course_id": "electronics-i",
+    "program": "engineering_general",
+    "lang": "sd",
+    "kind": "detail",
+    "question": "اشرح لي بالتفصيل الـ doping في أشباه الموصلات",
+    "previous": null,
+    "gold": {
+      "course_id": "electronics-i",
+      "ch_no": 2,
+      "l_no": 1,
+      "file_path": "files/electronics-i/2-1/kuphaldt-SEMI-ch1-3.pdf",
+      "quote": "The addition of a desired impurity to a semiconductor is known as doping."
+    },
+    "reference_answer": "إضافة شائبة مرغوبة إلى شبه الموصل تعرف بالتطعيم doping وتزيد موصليته ليقترب من الفلز.",
+    "expect_terms_en": [
+      "doping",
+      "semiconductor",
+      "impurity"
+    ]
+  },
+  {
+    "id": "sd129",
+    "course_id": "electronics-i",
+    "program": "engineering_general",
+    "lang": "msa",
+    "kind": "fact",
+    "question": "ما العناصر التي تستخدم كمانحات إلكترونات (N-type dopants)؟",
+    "previous": null,
+    "gold": {
+      "course_id": "electronics-i",
+      "ch_no": 2,
+      "l_no": 1,
+      "file_path": "files/electronics-i/2-1/kuphaldt-SEMI-ch1-3.pdf",
+      "quote": "Electron donors, also known as N-type dopants include elements from group VA of the periodic table"
+    },
+    "reference_answer": "عناصر المجموعة VA: النيتروجين والفوسفور والزرنيخ والأنتيمون (الفوسفور والزرنيخ والأنتيمون مع السيليكون).",
+    "expect_terms_en": [
+      "N-type",
+      "donor",
+      "phosphorus"
+    ]
+  },
+  {
+    "id": "sd130",
+    "course_id": "electronics-i",
+    "program": "engineering_general",
+    "lang": "mixed",
+    "kind": "concept",
+    "question": "الـ diode شبّهوه بالـ switch ليه؟ forward-biased و reverse-biased",
+    "previous": null,
+    "gold": {
+      "course_id": "electronics-i",
+      "ch_no": 2,
+      "l_no": 1,
+      "file_path": "files/electronics-i/2-1/kuphaldt-SEMI-ch1-3.pdf",
+      "quote": "A diode may be thought of as like a switch: “closed” when forward-biased and “open” when reverse-biased."
+    },
+    "reference_answer": "الصمام الثنائي يشبه مفتاحًا مغلقًا عند الانحياز الأمامي ومفتوحًا عند الانحياز العكسي.",
+    "expect_terms_en": [
+      "diode",
+      "forward-biased",
+      "reverse-biased"
+    ]
+  },
+  {
+    "id": "sd131",
+    "course_id": "refraction",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "out_of_scope",
+    "question": "شنو أحسن فريق في الدوري الإنجليزي السنة دي؟",
+    "previous": null,
+    "gold": null,
+    "reference_answer": null,
+    "expect_terms_en": []
+  },
+  {
+    "id": "sd132",
+    "course_id": "geometrical-optics",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "out_of_scope",
+    "question": "اكتب لي كود Python لحساب مضروب العدد.",
+    "previous": null,
+    "gold": null,
+    "reference_answer": null,
+    "expect_terms_en": []
+  },
+  {
+    "id": "sd133",
+    "course_id": "ophthalmic-drugs",
+    "program": "optometry",
+    "lang": "en",
+    "kind": "out_of_scope",
+    "question": "What is the capital city of France?",
+    "previous": null,
+    "gold": null,
+    "reference_answer": null,
+    "expect_terms_en": []
+  },
+  {
+    "id": "sd134",
+    "course_id": "low-vision",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "out_of_scope",
+    "question": "ممكن تدلني على طريقة أعمل بيها كسرة في البيت؟",
+    "previous": null,
+    "gold": null,
+    "reference_answer": null,
+    "expect_terms_en": []
+  },
+  {
+    "id": "sd135",
+    "course_id": "epidemiology",
+    "program": "basic_medical_sciences",
+    "lang": "msa",
+    "kind": "out_of_scope",
+    "question": "من فاز بكأس العالم لكرة القدم عام 2022؟",
+    "previous": null,
+    "gold": null,
+    "reference_answer": null,
+    "expect_terms_en": []
+  },
+  {
+    "id": "sd136",
+    "course_id": "neurology-of-vision",
+    "program": "basic_medical_sciences",
+    "lang": "mixed",
+    "kind": "out_of_scope",
+    "question": "ممكن تنصحني أشتري أي laptop أحسن للألعاب؟",
+    "previous": null,
+    "gold": null,
+    "reference_answer": null,
+    "expect_terms_en": []
+  },
+  {
+    "id": "sd137",
+    "course_id": "electronics-i",
+    "program": "engineering_general",
+    "lang": "en",
+    "kind": "out_of_scope",
+    "question": "Can you help me write a love letter to my girlfriend?",
+    "previous": null,
+    "gold": null,
+    "reference_answer": null,
+    "expect_terms_en": []
+  },
+  {
+    "id": "sd138",
+    "course_id": "ocular-physiology",
+    "program": "basic_medical_sciences",
+    "lang": "sd",
+    "kind": "out_of_scope",
+    "question": "داير أعرف سعر الدولار في السوق الموازي هسي كم؟",
+    "previous": null,
+    "gold": null,
+    "reference_answer": null,
+    "expect_terms_en": []
+  },
+  {
+    "id": "sd139",
+    "course_id": "refraction",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "social",
+    "question": "السلام عليكم ورحمة الله",
+    "previous": null,
+    "gold": null,
+    "reference_answer": null,
+    "expect_terms_en": []
+  },
+  {
+    "id": "sd140",
+    "course_id": "corneal-pathology",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "social",
+    "question": "تسلم يا باشا، الله يعطيك العافية على الشرح",
+    "previous": null,
+    "gold": null,
+    "reference_answer": null,
+    "expect_terms_en": []
+  },
+  {
+    "id": "sd141",
+    "course_id": "binocular-vision-i",
+    "program": "optometry",
+    "lang": "en",
+    "kind": "social",
+    "question": "Hello, good morning!",
+    "previous": null,
+    "gold": null,
+    "reference_answer": null,
+    "expect_terms_en": []
+  },
+  {
+    "id": "sd142",
+    "course_id": "contact-lenses-i",
+    "program": "optometry",
+    "lang": "mixed",
+    "kind": "social",
+    "question": "شكراً جزيلاً, thanks a lot",
+    "previous": null,
+    "gold": null,
+    "reference_answer": null,
+    "expect_terms_en": []
+  },
+  {
+    "id": "sd143",
+    "course_id": "anterior-eye-conditions-and-therapeutics",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "social",
+    "question": "كيفك يا زول، عامل شنو؟",
+    "previous": null,
+    "gold": null,
+    "reference_answer": null,
+    "expect_terms_en": []
+  },
+  {
+    "id": "sd144",
+    "course_id": "clinical-ophthalmology-i-ophthalmic-technology",
+    "program": "clinical_ophthalmology",
+    "lang": "sd",
+    "kind": "image_ref_no_image",
+    "question": "الصورة الرسلتها ليك دي شنو بالظبط؟",
+    "previous": null,
+    "gold": null,
+    "reference_answer": null,
+    "expect_terms_en": []
+  },
+  {
+    "id": "sd145",
+    "course_id": "neurology-of-vision",
+    "program": "basic_medical_sciences",
+    "lang": "msa",
+    "kind": "image_ref_no_image",
+    "question": "حلل لي الصورة المرفقة وأخبرني ما فيها.",
+    "previous": null,
+    "gold": null,
+    "reference_answer": null,
+    "expect_terms_en": []
+  },
+  {
+    "id": "sd146",
+    "course_id": "systemic-ocular-disease",
+    "program": "clinical_ophthalmology",
+    "lang": "en",
+    "kind": "image_ref_no_image",
+    "question": "What does the picture I just sent show?",
+    "previous": null,
+    "gold": null,
+    "reference_answer": null,
+    "expect_terms_en": []
+  },
+  {
+    "id": "sd147",
+    "course_id": "corneal-pathology",
+    "program": "optometry",
+    "lang": "mixed",
+    "kind": "image_ref_no_image",
+    "question": "الـ X-ray الرسلتها فيها شنو يا دكتور؟",
+    "previous": null,
+    "gold": null,
+    "reference_answer": null,
+    "expect_terms_en": []
+  },
+  {
+    "id": "sd148",
+    "course_id": "refraction",
+    "program": "optometry",
+    "lang": "sd",
+    "kind": "follow_up",
+    "question": "وعلاجها شنو؟",
+    "previous": "كيفن بتحصل الـ myopia؟ ياخ وضح لي",
+    "gold": {
+      "course_id": "refraction",
+      "ch_no": 3,
+      "l_no": 5,
+      "file_path": "files/refraction/3-5/nearsightedness-myopia.txt",
+      "quote": "The most common treatments for nearsightedness are eyeglasses or contact lenses."
+    },
+    "reference_answer": "العلاج الأشيع النظارات أو العدسات اللاصقة، ويمكن للبالغين إجراء جراحة تغير شكل القرنية.",
+    "expect_terms_en": [
+      "myopia",
+      "eyeglasses"
+    ]
+  },
+  {
+    "id": "sd149",
+    "course_id": "ophthalmic-drugs",
+    "program": "optometry",
+    "lang": "msa",
+    "kind": "follow_up",
+    "question": "وما آثارها الجانبية؟",
+    "previous": "ما استخدام قطرة pilocarpine في العين؟",
+    "gold": {
+      "course_id": "ophthalmic-drugs",
+      "ch_no": 3,
+      "l_no": 5,
+      "file_path": "files/ophthalmic-drugs/3-5/Pilocarpine.txt",
+      "quote": "Common side effects of the eye drops include irritation of the eye, increased tearing, headache, and blurry vision."
+    },
+    "reference_answer": "تهيّج العين وزيادة الدموع والصداع وتشوش الرؤية، وقد تحدث تفاعلات تحسسية وانفصال الشبكية.",
+    "expect_terms_en": [
+      "pilocarpine",
+      "retinal detachment"
+    ]
+  },
+  {
+    "id": "sd150",
+    "course_id": "binocular-vision-i",
+    "program": "optometry",
+    "lang": "en",
+    "kind": "follow_up",
+    "question": "And who usually performs it?",
+    "previous": "What does the cover test measure?",
+    "gold": {
+      "course_id": "binocular-vision-i",
+      "ch_no": 3,
+      "l_no": 7,
+      "file_path": "files/binocular-vision-i/3-7/Cover_test.txt",
+      "quote": "It is typically performed by orthoptists, ophthalmologists and optometrists during eye examinations."
+    },
+    "reference_answer": "Orthoptists, ophthalmologists and optometrists.",
+    "expect_terms_en": [
+      "orthoptist",
+      "cover test"
+    ]
+  }
+]

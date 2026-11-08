@@ -170,3 +170,25 @@ def test_short_text_is_one_chunk_without_a_model_call(tmp_path, monkeypatch):
     assert [chunk.page_content for chunk in chunks] == [original]
     assert chunks[0].metadata['boundary_reason'] == 'whole_document'
     assert provider.calls == []
+
+
+def test_semantic_settings_are_typed_once_at_construction(monkeypatch):
+    """D3: env strings become typed values when the settings are built."""
+    from scr.stores.library.semantic_ingestion import LibrarySemanticIngestionSettings
+
+    for name in ('RAVEN_LIBRARY_CHUNKING_MODE', 'RAVEN_LIBRARY_SEMANTIC_MIN_TOKENS', 'RAVEN_LIBRARY_SEMANTIC_MAX_TOKENS'):
+        monkeypatch.delenv(name, raising=False)
+    settings = LibrarySemanticIngestionSettings.from_environment()
+    assert settings.chunking_mode == 'legacy'
+    assert (settings.min_tokens, settings.max_tokens, settings.buffer_size) == (64, 256, 1)
+    assert settings.document_timeout_seconds == 600.0 and settings.breakpoint_threshold_amount == 95.0
+    assert (settings.max_units, settings.max_characters) == (10_000, 4_000_000)
+    monkeypatch.setenv('RAVEN_LIBRARY_SEMANTIC_MAX_TOKENS', 'many')
+    with pytest.raises(ValueError, match='RAVEN_LIBRARY_SEMANTIC_MAX_TOKENS must be an integer'):
+        LibrarySemanticIngestionSettings.from_environment()
+    monkeypatch.setenv('RAVEN_LIBRARY_SEMANTIC_MAX_TOKENS', '256')
+    monkeypatch.setenv('RAVEN_LIBRARY_CHUNKING_MODE', 'fancy')
+    with pytest.raises(ValueError, match='legacy or semantic'):
+        LibrarySemanticIngestionSettings.from_environment()
+    # A raw expected value compares in its typed form (the preflight gate).
+    assert LibrarySemanticIngestionSettings.coerce('document_timeout_seconds', '600') == 600.0

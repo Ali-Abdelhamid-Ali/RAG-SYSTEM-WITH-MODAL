@@ -25,6 +25,8 @@ _CITED_LITERAL_REFUSAL_PROMPT_VERSIONS = frozenset({
     "raven-native-library-answer-v8", "raven-native-library-answer-v9",
     # v10 (2026-11-02) keeps the excerpt-proof rule for document values.
     "raven-native-library-answer-v10",
+    # v11 (plan 2026-11-08 A5) only adds the language rule to the user turn.
+    "raven-native-library-answer-v11",
 })
 
 

@@ -18,13 +18,13 @@ from scr.DB.external_user import external_user_table
 from scr.DB.models.base import utc_now
 from scr.DB.models.rag_library import RagLibraryJob, RagLibraryNode, RagLibraryResource, RagLibrarySearchLease, RagLibraryVersion
 from scr.stores.library.contracts import LibraryAccessDenied, LibraryActor, LibraryConflict, LibraryNotFound, ResourceDraft, SourceVersionDraft, VersionDraft
-from scr.stores.library.core import LibraryRepository
+from scr.stores.library.core import LibraryRepository, run_retried_transaction
 from scr.stores.library.hybrid_qdrant import (
     HYBRID_INDEX_PROFILE, HYBRID_MODEL, HYBRID_MODEL_REVISION, HYBRID_STUDENT_COLLECTION,
-    HybridLibraryVectorPoint, LibraryHybridQdrantStore,
+    HYBRID_UNIVERSITY_COLLECTION, HybridLibraryVectorPoint, LibraryHybridQdrantStore,
 )
 from scr.stores.library.pipeline import LibraryExtractedChunk, LibraryIndexPipeline
-from scr.stores.library.qdrant import STUDENT_COLLECTION, UNIVERSITY_COLLECTION, VECTOR_SIZE, LibraryQdrantStore
+from scr.stores.library.qdrant import VECTOR_SIZE
 from scr.stores.library.storage import LibraryOriginalStore
 from scr.stores.library.worker import LibraryWorker
 
@@ -75,7 +75,7 @@ def test_source_staged_job_is_fenced_and_cannot_activate_before_verified_index(l
     repository = LibraryRepository(session)
     resource = repository.create_resource(actor=student, draft=ResourceDraft("private", "course/a", None, "Anatomy", _digest("original"), "private"))
     version = repository.stage_source_version(actor=student, resource_id=resource.id, version_id=uuid4(), draft=SourceVersionDraft("private/x/y/file.txt", _digest("original"), "file.txt", "text/plain"))
-    assert version.index_profile == "dense-v1"
+    assert version.index_profile == "hybrid-v1"
     job = repository.accept_index_job(actor=student, resource_id=resource.id, version_id=version.id)
     claimed = repository.claim_next_job(lease_seconds=30)
     assert claimed is not None and claimed.id == job.id
@@ -119,17 +119,23 @@ def test_hybrid_reindex_is_a_new_profiled_version_and_requires_matching_fenced_p
     context = repository.get_claimed_index_context(job_id=reindex.id, lease_fence=claim.lease_fence)
     assert context.index_profile == "hybrid-v1"
     assert context.extraction_manifest == '{"chunks":[]}'
+    # A worker that claims the retired dense-v1 profile is refused (D1);
+    # omitting it means the one writable profile, hybrid-v1.
     with pytest.raises(LibraryConflict, match="profile"):
-        repository.verify_claimed_index(job_id=reindex.id, lease_fence=claim.lease_fence, indexed_text_digest=_digest(content))
+        repository.verify_claimed_index(
+            job_id=reindex.id, lease_fence=claim.lease_fence, indexed_text_digest=_digest(content), index_profile="dense-v1",
+        )
     repository.verify_claimed_index(
         job_id=reindex.id, lease_fence=claim.lease_fence, indexed_text_digest=_digest(content), index_profile="hybrid-v1",
     )
     with pytest.raises(LibraryConflict, match="profile"):
-        repository.complete_job(job_id=reindex.id, lease_fence=claim.lease_fence, indexed_text_digest=_digest(content))
+        repository.complete_job(
+            job_id=reindex.id, lease_fence=claim.lease_fence, indexed_text_digest=_digest(content), index_profile="dense-v1",
+        )
     repository.complete_job(
         job_id=reindex.id, lease_fence=claim.lease_fence, indexed_text_digest=_digest(content), index_profile="hybrid-v1",
     )
-    # M13 T10: the superseded dense version is queued for cleanup at once.
+    # M13 T10: the superseded version is queued for cleanup at once.
     assert session.get(RagLibraryVersion, dense.id).state == "deletion_pending"
     assert session.get(RagLibraryVersion, hybrid.id).state == "active"
 
@@ -813,15 +819,8 @@ def test_sqlite_accepted_a_resource_owner_mariadb_rejects(migrated_native_schema
 #
 # These drive the real repository on MariaDB, the real ``LibraryWorker`` for
 # the cleanup job, a real ``LibraryOriginalStore`` on ``tmp_path`` and the
-# real dense Qdrant store over a local in-memory ``QdrantClient``; only the
+# real hybrid Qdrant store over a local in-memory ``QdrantClient``; only the
 # embedder is a deterministic text hash (no paid call, no network).
-
-
-class _MemoryDenseStore(LibraryQdrantStore):
-    # qdrant-client local mode does not persist payload indexes, so the index
-    # schema check is skipped exactly as in ``test_search_pipeline.py``.
-    def _validate_indexes(self, *_args) -> None:
-        return None
 
 
 class _MemoryHybridStore(LibraryHybridQdrantStore):
@@ -831,13 +830,15 @@ class _MemoryHybridStore(LibraryHybridQdrantStore):
 
 
 class _HashEmbedder:
-    def embed_texts(self, texts):
-        vectors = []
+    def embed_texts(self, texts, *, timeout_seconds=660):
+        embeddings = []
         for value in texts:
             raw = [(byte / 255.0) - 0.5 for byte in sha256(value.encode("utf-8")).digest() * 32][:VECTOR_SIZE]
             norm = sum(item * item for item in raw) ** 0.5
-            vectors.append([item / norm for item in raw])
-        return vectors
+            embeddings.append(SimpleNamespace(
+                dense=tuple(item / norm for item in raw), sparse_indices=(1,), sparse_values=(0.5,),
+            ))
+        return embeddings
 
     def validate_configuration(self) -> None:
         pass
@@ -860,22 +861,16 @@ def cleanup_env(migrated_native_schema, tmp_path, monkeypatch):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)  # local mode: "Payload indexes have no effect"
         client = QdrantClient(":memory:")
-        store = _MemoryDenseStore(client=client)
-        store.provision()
         hybrid = _MemoryHybridStore(client=client)
         hybrid.provision()
     originals = LibraryOriginalStore(tmp_path)
+    worker = LibraryWorker(
+        session_factory=factory, pipeline=SimpleNamespace(), originals=originals, hybrid_qdrant=hybrid, lease_seconds=60,
+    )
     env = SimpleNamespace(
-        factory=factory, client=client, store=store, originals=originals, root=tmp_path,
-        writer=LibraryIndexPipeline(originals=SimpleNamespace(), qdrant=store, embedder=_HashEmbedder()),
-        worker=LibraryWorker(
-            session_factory=factory, pipeline=SimpleNamespace(), originals=originals, qdrant=store, lease_seconds=60,
-        ),
-        hybrid=hybrid,
-        hybrid_worker=LibraryWorker(
-            session_factory=factory, pipeline=SimpleNamespace(), originals=originals, qdrant=store,
-            hybrid_qdrant=hybrid, lease_seconds=60,
-        ),
+        factory=factory, client=client, originals=originals, root=tmp_path,
+        writer=LibraryIndexPipeline(originals=SimpleNamespace(), hybrid_qdrant=hybrid, hybrid_embedder=_HashEmbedder()),
+        worker=worker, hybrid=hybrid, hybrid_worker=worker,
         student=LibraryActor("student", frozenset(), frozenset({"course/a"})),
         moderator=LibraryActor("moderator", frozenset({"moderator"}), frozenset({"course/a"})),
     )
@@ -967,13 +962,13 @@ def test_a_private_replacement_cleans_up_the_superseded_version_vectors_and_orig
     with env.factory.begin() as session:
         assert session.get(RagLibraryVersion, old_id).state == "deletion_pending"
         assert session.get(RagLibraryResource, resource_id).active_version_id == new_id
-    assert _points(env, STUDENT_COLLECTION, old_id) > 0
+    assert _points(env, HYBRID_STUDENT_COLLECTION, old_id) > 0
 
     result = env.worker.run_once()
 
     assert (result.outcome, result.kind, result.job_id) == ("completed", "cleanup", str(job.id))
-    assert _points(env, STUDENT_COLLECTION, old_id) == 0
-    assert _points(env, STUDENT_COLLECTION, new_id) > 0
+    assert _points(env, HYBRID_STUDENT_COLLECTION, old_id) == 0
+    assert _points(env, HYBRID_STUDENT_COLLECTION, new_id) > 0
     assert not (env.root / old_path).exists()
     assert (env.root / new_path).exists()
     with env.factory.begin() as session:
@@ -1002,13 +997,13 @@ def test_a_public_activation_cleans_up_the_version_it_supersedes(cleanup_env) ->
 
     job = _cleanup_job(env, old_id)
     assert job is not None and job.state == "pending"
-    assert _points(env, UNIVERSITY_COLLECTION, old_id) > 0
+    assert _points(env, HYBRID_UNIVERSITY_COLLECTION, old_id) > 0
 
     result = env.worker.run_once()
 
     assert (result.outcome, result.kind) == ("completed", "cleanup")
-    assert _points(env, UNIVERSITY_COLLECTION, old_id) == 0
-    assert _points(env, UNIVERSITY_COLLECTION, new_id) > 0
+    assert _points(env, HYBRID_UNIVERSITY_COLLECTION, old_id) == 0
+    assert _points(env, HYBRID_UNIVERSITY_COLLECTION, new_id) > 0
     assert not (env.root / old_path).exists()
     with env.factory.begin() as session:
         assert session.get(RagLibraryVersion, old_id).state == "deleted"
@@ -1034,7 +1029,7 @@ def test_a_live_search_lease_defers_the_superseded_version_cleanup(cleanup_env) 
 
     # The search that still reads the superseded version keeps its vectors.
     assert env.worker.run_once().outcome == "idle"
-    assert _points(env, STUDENT_COLLECTION, old_id) > 0
+    assert _points(env, HYBRID_STUDENT_COLLECTION, old_id) > 0
     assert (env.root / old_path).exists()
     with env.factory.begin() as session:
         assert session.get(RagLibraryVersion, old_id).state == "deletion_pending"
@@ -1047,8 +1042,8 @@ def test_a_live_search_lease_defers_the_superseded_version_cleanup(cleanup_env) 
         session.get(RagLibraryJob, job.id).available_at = past
     result = env.worker.run_once()
     assert (result.outcome, result.kind) == ("completed", "cleanup")
-    assert _points(env, STUDENT_COLLECTION, old_id) == 0
-    assert _points(env, STUDENT_COLLECTION, new_id) > 0
+    assert _points(env, HYBRID_STUDENT_COLLECTION, old_id) == 0
+    assert _points(env, HYBRID_STUDENT_COLLECTION, new_id) > 0
     assert not (env.root / old_path).exists()
 
 
@@ -1067,8 +1062,8 @@ def test_a_reindex_cleans_up_the_old_vectors_but_keeps_the_shared_original(clean
 
     assert env.worker.run_once().outcome == "completed"
 
-    assert _points(env, STUDENT_COLLECTION, source_id) == 0
-    assert _points(env, STUDENT_COLLECTION, reindexed_id) > 0
+    assert _points(env, HYBRID_STUDENT_COLLECTION, source_id) == 0
+    assert _points(env, HYBRID_STUDENT_COLLECTION, reindexed_id) > 0
     # The active reindexed version still references the same original.
     assert (env.root / path).exists()
     with env.factory.begin() as session:
@@ -1092,8 +1087,8 @@ def test_resource_deletion_after_a_replacement_reuses_the_queued_cleanup(cleanup
     assert env.worker.run_once().outcome == "completed"
     assert env.worker.run_once().outcome == "completed"
 
-    assert _points(env, STUDENT_COLLECTION, old_id) == 0
-    assert _points(env, STUDENT_COLLECTION, new_id) == 0
+    assert _points(env, HYBRID_STUDENT_COLLECTION, old_id) == 0
+    assert _points(env, HYBRID_STUDENT_COLLECTION, new_id) == 0
     assert not (env.root / old_path).exists() and not (env.root / new_path).exists()
     with env.factory.begin() as session:
         assert session.get(RagLibraryResource, resource_id).publication_state == "deleted"
@@ -1138,8 +1133,8 @@ def test_resource_deletion_requeues_a_dead_automatic_cleanup_and_finishes(cleanu
     assert env.worker.run_once().outcome == "completed"
     assert env.worker.run_once().outcome == "idle"
 
-    assert _points(env, STUDENT_COLLECTION, old_id) == 0
-    assert _points(env, STUDENT_COLLECTION, new_id) == 0
+    assert _points(env, HYBRID_STUDENT_COLLECTION, old_id) == 0
+    assert _points(env, HYBRID_STUDENT_COLLECTION, new_id) == 0
     assert not (env.root / old_path).exists() and not (env.root / new_path).exists()
     with env.factory.begin() as session:
         old = session.get(RagLibraryVersion, old_id)
@@ -1209,9 +1204,9 @@ def test_an_older_reindex_finishing_late_never_replaces_or_cleans_a_newer_upload
     while env.worker.run_once().outcome != "idle":
         pass
 
-    assert _points(env, STUDENT_COLLECTION, newer_id) > 0
-    assert _points(env, STUDENT_COLLECTION, reindexed_id) == 0
-    assert _points(env, STUDENT_COLLECTION, source_id) == 0
+    assert _points(env, HYBRID_STUDENT_COLLECTION, newer_id) > 0
+    assert _points(env, HYBRID_STUDENT_COLLECTION, reindexed_id) == 0
+    assert _points(env, HYBRID_STUDENT_COLLECTION, source_id) == 0
     assert (env.root / newer_path).exists()
     assert not (env.root / source_path).exists()
     with env.factory.begin() as session:
@@ -1276,39 +1271,6 @@ def test_a_hybrid_replacement_cleans_the_superseded_hybrid_points(cleanup_env) -
         assert session.get(RagLibraryVersion, new_id).state == "active"
 
 
-def test_a_hybrid_cleanup_on_a_dense_only_worker_fails_and_resource_deletion_recovers_it(cleanup_env) -> None:
-    env = cleanup_env
-    resource_id = _private_resource(env)
-    old_id, old_path = _upload_hybrid_version(env, resource_id=resource_id, content="hybrid notes on the pupillary reflex")
-    new_id, new_path = _upload_hybrid_version(env, resource_id=resource_id, content="hybrid notes on colour vision")
-    queued = _cleanup_job(env, old_id)
-
-    # A worker without the hybrid store cannot clean a hybrid version: the
-    # job fails as a non-retryable contract error and nothing is removed.
-    result = env.worker.run_once()
-    assert (result.outcome, result.kind, result.job_id) == ("failed", "cleanup", str(queued.id))
-    with env.factory.begin() as session:
-        job = session.get(RagLibraryJob, queued.id)
-        assert (job.state, job.failure_code) == ("failed", "library_contract")
-        assert session.get(RagLibraryVersion, old_id).state == "deletion_pending"
-    assert _points(env, HYBRID_STUDENT_COLLECTION, old_id) == 1
-    assert (env.root / old_path).exists()
-
-    # Deleting the resource requeues that failed job, and a hybrid worker
-    # finishes it, so the resource reaches its tombstone.
-    with env.factory.begin() as session:
-        jobs = LibraryRepository(session).request_resource_deletion(actor=env.student, resource_id=resource_id)
-        assert next(item for item in jobs if item.version_id == old_id).state == "pending"
-    while env.hybrid_worker.run_once().outcome != "idle":
-        pass
-
-    assert _points(env, HYBRID_STUDENT_COLLECTION, old_id) == 0
-    assert _points(env, HYBRID_STUDENT_COLLECTION, new_id) == 0
-    assert not (env.root / old_path).exists() and not (env.root / new_path).exists()
-    with env.factory.begin() as session:
-        assert session.get(RagLibraryResource, resource_id).publication_state == "deleted"
-
-
 def test_a_cold_model_failure_gives_the_attempt_back_and_requeues_at_once(library_session) -> None:
     """2026-11-04: an attempt spent on a booting GPU is refunded; any other failure still counts."""
 
@@ -1328,3 +1290,94 @@ def test_a_cold_model_failure_gives_the_attempt_back_and_requeues_at_once(librar
     assert second is not None and second.attempts == 1, "a one-attempt job is still claimable"
     repository.fail_job(job_id=job.id, lease_fence=second.lease_fence, failure_code="embedding_unavailable", retryable=True)
     assert session.get(RagLibraryJob, job.id).state == "failed", "without the refund the budget is spent"
+
+
+# B2 (release 2026-11-08): two first uploads under one key raced to the
+# resource insert; the loser surfaced a raw IntegrityError (a 503).
+
+def _first_upload_draft(request: str = "race-request") -> ResourceDraft:
+    return ResourceDraft("private", "course/a", None, "Notes", _digest("race-src"), "private", "race-key", _digest(request))
+
+
+def test_a_first_upload_that_loses_the_insert_race_replays_the_winner(migrated_native_schema) -> None:
+    engine = migrated_native_schema
+    with Session(engine) as session, session.begin():
+        session.execute(text("INSERT IGNORE INTO tabUser (name) VALUES ('student')"))
+    actor = LibraryActor("student", frozenset(), frozenset({"course/a"}))
+    winner: dict = {}
+
+    with Session(engine) as session, session.begin():
+        repository = LibraryRepository(session)
+        real_scalar = session.scalar
+        calls = {"n": 0}
+
+        def scalar_after_a_concurrent_commit(statement, *args, **kwargs):
+            # The loser's lookup runs, *then* the winner commits: exactly the
+            # interleaving the unique key has to settle.
+            calls["n"] += 1
+            if calls["n"] == 1:
+                with Session(engine) as other, other.begin():
+                    winner["id"] = LibraryRepository(other).create_resource(actor=actor, draft=_first_upload_draft()).id
+                return None
+            return real_scalar(statement, *args, **kwargs)
+
+        session.scalar = scalar_after_a_concurrent_commit  # type: ignore[method-assign]
+        replayed = repository.create_resource(actor=actor, draft=_first_upload_draft())
+        session.scalar = real_scalar  # type: ignore[method-assign]
+        assert replayed.id == winner["id"]
+        # The transaction is still usable after the rolled-back savepoint.
+        assert session.execute(select(RagLibraryResource.id).where(RagLibraryResource.idempotency_key == "race-key")).scalar_one() == winner["id"]
+
+
+def test_a_losing_first_upload_with_another_request_is_a_conflict_not_a_raw_error(migrated_native_schema) -> None:
+    engine = migrated_native_schema
+    with Session(engine) as session, session.begin():
+        session.execute(text("INSERT IGNORE INTO tabUser (name) VALUES ('student')"))
+    actor = LibraryActor("student", frozenset(), frozenset({"course/a"}))
+    with Session(engine) as session, session.begin():
+        real_scalar = session.scalar
+        calls = {"n": 0}
+
+        def scalar_after_a_concurrent_commit(statement, *args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                with Session(engine) as other, other.begin():
+                    LibraryRepository(other).create_resource(actor=actor, draft=_first_upload_draft("other-request"))
+                return None
+            return real_scalar(statement, *args, **kwargs)
+
+        session.scalar = scalar_after_a_concurrent_commit  # type: ignore[method-assign]
+        with pytest.raises(LibraryConflict, match="different request"):
+            LibraryRepository(session).create_resource(actor=actor, draft=_first_upload_draft())
+
+
+def test_two_simultaneous_first_uploads_return_the_same_resource(migrated_native_schema) -> None:
+    import threading
+
+    engine = migrated_native_schema
+    with Session(engine) as session, session.begin():
+        session.execute(text("INSERT IGNORE INTO tabUser (name) VALUES ('student')"))
+    actor = LibraryActor("student", frozenset(), frozenset({"course/a"}))
+    for attempt in range(5):
+        barrier, results, errors = threading.Barrier(2), [], []
+        draft = ResourceDraft("private", "course/a", None, "Notes", _digest("src"), "private",
+                              f"simultaneous-{attempt}", _digest("request"))
+
+        def upload() -> None:
+            try:
+                barrier.wait(timeout=5)
+                # The upload path's own short transaction: a deadlock victim
+                # runs again and replays the winner.
+                results.append(run_retried_transaction(
+                    lambda: Session(engine),
+                    lambda session: LibraryRepository(session).create_resource(actor=actor, draft=draft).id,
+                ))
+            except Exception as error:  # pragma: no cover - asserted below
+                errors.append(error)
+
+        threads = [threading.Thread(target=upload) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        assert errors == [] and len(results) == 2 and results[0] == results[1]

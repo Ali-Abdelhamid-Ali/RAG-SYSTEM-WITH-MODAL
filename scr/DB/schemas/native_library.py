@@ -46,7 +46,19 @@ _QUERY_STATUSES = frozenset({"deterministic_baseline", "rewrite_used", "rewrite_
 _FALLBACK_STATUSES = VALID_ANSWER_FALLBACK_STATUSES
 #: Why an answer was regenerated once; mirrors ``scr.shared.answer_quality.DegenerateReason``
 #: (platform), pinned by a test.
-REGENERATION_REASONS = frozenset({"empty", "repetitive", "echo"})
+REGENERATION_REASONS = frozenset({"empty", "repetitive", "echo", "incomplete"})
+#: Whether the cited sentences were scored against their sources (plan
+#: 2026-11-08 A6, record only): ``off`` (enabled, nothing cited), ``scored``,
+#: ``unavailable`` (the scorer failed or timed out).  Absent when disabled.
+CITATION_SUPPORT_STATUSES = frozenset({"off", "scored", "unavailable"})
+#: How an Arabic question's English draft ended (plan 2026-11-08 A8, off by
+#: default); mirrors ``raven_answer_pivot.PivotStatus``, pinned by a test.
+PIVOT_STATUSES = frozenset({"translated", "rejected", "failed"})
+#: The optional decision fields that may accompany any decision shape.
+_OPTIONAL_DECISION_FIELDS = frozenset({
+    "regeneration_reason", "answer_incomplete",
+    "citation_support_status", "citation_supported_count", "citation_low_support_count", "pivot_status",
+})
 _IMAGE_V3_PROMPT_VERSIONS = frozenset({"raven-native-image-interpretation-v3", "raven-native-image-interpretation-mixed-v3"})
 _PROMPT_VERSIONS = frozenset({
     "raven-native-answer-v1", "raven-native-answer-v2", "raven-native-library-answer-v1", "raven-native-library-answer-v2",
@@ -55,6 +67,10 @@ _PROMPT_VERSIONS = frozenset({
     "raven-native-library-answer-v9", "raven-native-library-answer-v10", "raven-native-chat-v10",
     # The turn-analysis routes (2026-11-05, plan C1).
     "raven-native-social-v1", "raven-native-clarify-v1",
+    # Plan 2026-11-08 (track A): the language rule moved into the user turn
+    # (A5) and the whole-course outline answer (A7).
+    "raven-native-library-answer-v11", "raven-native-answer-v3", "raven-native-social-v2", "raven-native-clarify-v2",
+    "raven-native-course-outline-v1",
     "raven-native-image-interpretation-v3", "raven-native-image-interpretation-mixed-v3",
     "raven-native-image-interpretation-v4", "raven-native-image-interpretation-mixed-v4",
     "raven-native-image-interpretation-v5", "raven-native-image-interpretation-mixed-v5",
@@ -74,6 +90,8 @@ _OUTSIDE_SOURCES_PROMPT_VERSIONS = frozenset({
     "raven-native-image-interpretation-mixed-v5", "raven-native-image-educational-mixed-v1",
     "raven-native-library-answer-v5", "raven-native-library-answer-v6", "raven-native-library-answer-v7", "raven-native-library-answer-v8",
     "raven-native-library-answer-v9", "raven-native-library-answer-v10",
+    # v11 (plan 2026-11-08 A5): the language rule also closes the user turn.
+    "raven-native-library-answer-v11",
 })
 _OUTSIDE_SOURCES_FALLBACK_STATUSES = frozenset({"none", "reranker_fallback", "rewrite_fallback", "no_context"})
 _OUTSIDE_SOURCES_SOURCED_CITATION_STATUSES = frozenset({"missing", "unknown_stripped", "unknown_stripped_overflow"})
@@ -121,6 +139,12 @@ GENERAL_KNOWLEDGE_FOOTERS: Mapping[str, Mapping[str, str]] = MappingProxyType({
     "no_match": MappingProxyType({
         "ar": "مالقيتش الجزء ده في المادة المختارة، فالإجابة دي من المعرفة الطبية العامة للمساعد.",
         "en": "This was not found in the selected material, so this answer comes from the assistant's general medical knowledge.",
+    }),
+    # Plan 2026-11-08 A7 (G7b): a whole-course question answered from the
+    # course's chapter and lesson titles, never from a lesson's text.
+    "course_outline": MappingProxyType({
+        "ar": "الإجابة دي من فهرس دروس المقرر المختار.",
+        "en": "This answer comes from the lesson list of the selected course.",
     }),
 })
 #: Every footer an uncited answer may close with, old and current.
@@ -611,6 +635,68 @@ class NativeLibrarySelection:
         return selection
 
 
+# B9 (release 2026-11-08): a question sent with files (``rag_chat_jobs.
+# pending_file_keys_json``) waits for them, then answers from its one chosen
+# course widened by their private resources.
+
+
+def require_single_course(selection: NativeLibrarySelection | None) -> NativeLibrarySelection:
+    """The selection a waiting question must carry: exactly one chosen course.
+
+    The files are staged into one course (the inbox's ``FileCourse``), so a
+    question that waits for them is answered from that one course; anything
+    else is refused at acceptance (422) rather than guessed at dispatch.
+    """
+
+    if not isinstance(selection, NativeLibrarySelection) or len(selection.course_entries) != 1:
+        raise ValueError("a question waiting for files needs exactly one chosen course")
+    return selection
+
+
+def widen_selection_with_files(
+    selection: NativeLibrarySelection, resource_ids: tuple[UUID | str, ...] | list[UUID | str] | set[UUID | str],
+) -> NativeLibrarySelection:
+    """``selection`` with the ready files' private resources added to its one course.
+
+    The shape (v1 fields or v2 ``course_selections``) and the images are kept,
+    so the result's ``digest`` is the acceptance digest of the wider choice.
+    """
+
+    selection = require_single_course(selection)
+    added = {str(UUID(str(value))) for value in resource_ids}
+    if selection.course_selections:
+        entry = selection.course_selections[0]
+        widened_entry = NativeLibraryCourseSelection.from_values(
+            course_ref=entry.course_ref, chapter_refs=entry.chapter_refs,
+            private_resource_ids=tuple(set(entry.private_resource_ids) | added),
+            public_resource_ids=entry.public_resource_ids, lesson_refs=entry.lesson_refs,
+        )
+        return NativeLibrarySelection.from_course_selections(
+            course_selections=(widened_entry,), images=selection.images,
+        )
+    return NativeLibrarySelection.from_values(
+        course_ref=selection.course_ref, chapter_refs=selection.chapter_refs,
+        private_resource_ids=tuple(set(selection.private_resource_ids) | added), images=selection.images,
+    )
+
+
+def is_widened_selection(
+    stored: NativeLibrarySelection, accepted: NativeLibrarySelection, *, pending_keys: tuple[str, ...] | list[str],
+) -> bool:
+    """Whether ``stored`` is ``accepted`` widened by at most one file per pending key.
+
+    An acceptance replayed after the dispatcher widened its job (the files
+    became ready) is the same question, not a conflicting one.
+    """
+
+    if len(stored.course_entries) != 1 or len(accepted.course_entries) != 1:
+        return False
+    added = set(stored.course_entries[0].private_resource_ids) - set(accepted.course_entries[0].private_resource_ids)
+    if not added or len(added) > len(pending_keys):
+        return False
+    return widen_selection_with_files(accepted, added).canonical_json == stored.canonical_json
+
+
 @dataclass(frozen=True, slots=True)
 class NativeAnswerDecision:
     """Small server-derived terminal quality snapshot for a native answer.
@@ -645,12 +731,37 @@ class NativeAnswerDecision:
     lms_access_contract: str | None = None
     lms_source_lessons: tuple[LmsSourceLessons, ...] | None = None
     #: Why the first answer was rejected and regenerated once (2026-11-08):
-    #: ``empty``, ``repetitive`` or ``echo``; ``None`` when it was not.
+    #: ``empty``, ``repetitive``, ``echo`` or ``incomplete``; ``None`` when it was not.
     regeneration_reason: str | None = None
+    #: Whether the delivered answer is still one the model stopped too early
+    #: (plan 2026-11-08 A3); ``None`` when the check did not apply.  Such an
+    #: answer never re-enters a later prompt (A4).
+    answer_incomplete: bool | None = None
+    #: The record-only citation-support check (plan 2026-11-08 A6).
+    citation_support_status: str | None = None
+    citation_supported_count: int | None = None
+    citation_low_support_count: int | None = None
+    #: "English then Arabic" (plan 2026-11-08 A8); ``None`` when it did not run.
+    pivot_status: str | None = None
 
     def __post_init__(self) -> None:
+        if self.pivot_status is not None and self.pivot_status not in PIVOT_STATUSES:
+            raise ValueError("native answer pivot status is invalid")
         if self.regeneration_reason is not None and self.regeneration_reason not in REGENERATION_REASONS:
             raise ValueError("native answer decision regeneration reason is invalid")
+        if self.answer_incomplete is not None and not isinstance(self.answer_incomplete, bool):
+            raise ValueError("native answer decision incomplete flag is invalid")
+        if self.citation_support_status is not None and self.citation_support_status not in CITATION_SUPPORT_STATUSES:
+            raise ValueError("native answer citation support status is invalid")
+        support_counts = (self.citation_supported_count, self.citation_low_support_count)
+        if self.citation_support_status == "scored":
+            if any(
+                not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 20
+                for value in support_counts
+            ):
+                raise ValueError("native answer citation support counts are invalid")
+        elif any(value is not None for value in support_counts):
+            raise ValueError("native answer citation support counts need a scored status")
         if self.lms_access_contract is not None or self.lms_source_lessons is not None:
             if self.lms_access_contract != LMS_ACCESS_CONTRACT or self.lms_source_lessons is None:
                 raise ValueError("native answer LMS provenance is invalid")
@@ -817,6 +928,12 @@ class NativeAnswerDecision:
             value["service_grounding_outcome"] = self.service_grounding_outcome
         if self.regeneration_reason is not None:
             value["regeneration_reason"] = self.regeneration_reason
+        for name in (
+            "answer_incomplete", "citation_support_status", "citation_supported_count", "citation_low_support_count",
+            "pivot_status",
+        ):
+            if getattr(self, name) is not None:
+                value[name] = getattr(self, name)
         return json.dumps(
             value,
             ensure_ascii=False, separators=(",", ":"), sort_keys=True,
@@ -843,8 +960,8 @@ class NativeAnswerDecision:
                 raise ValueError("native answer decision LMS provenance is incomplete")
             expected |= provenance
             payload["lms_source_lessons"] = parse_lms_groups(payload["lms_source_lessons"])
-        # ``regeneration_reason`` (2026-11-08) may accompany any shape.
-        shape = set(payload) - {"regeneration_reason"}
+        # ``regeneration_reason`` and the plan 2026-11-08 fields may accompany any shape.
+        shape = set(payload) - _OPTIONAL_DECISION_FIELDS
         if shape not in (expected, expected | {"observation_kind"}, expected | {"response_kind"}, expected | {"response_kind", "service_grounding_outcome"}):
             raise ValueError("native answer decision JSON has an invalid shape")
         try:

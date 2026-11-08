@@ -42,6 +42,8 @@ RETAINED_TABLES = {
     "rag_browser_auth_families", "rag_browser_auth_refresh", "rag_browser_auth_access",
     "rag_browser_auth_gate", "rag_student_feedback_events", "rag_student_feedback_gate",
     "rag_raven_inbox_cursors", "rag_mobile_assistant_turns",
+    # Release 2026-11-08 (B3): a private file's other staging keys.
+    "rag_library_resource_key_aliases",
 
     "rag_chat_jobs",
     "user_memory_facts",
@@ -85,5 +87,5 @@ def test_current_native_head_retains_owned_tables_and_preserves_external_fixture
     # The fixture sentinel and ERP-shaped user table survive; no cutover test
     # is allowed to touch either.
     assert {"tabUser", "rag_nonrag_test_sentinel", "rag_alembic_version"} <= tables
-    assert revision == "20261024_mobile_conversations"
+    assert revision == "20261109_owner_epoch"
     assert "rag_memory_facts_owner_insert" in set(trigger_rows)

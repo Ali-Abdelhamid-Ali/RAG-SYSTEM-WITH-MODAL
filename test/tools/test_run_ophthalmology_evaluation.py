@@ -28,7 +28,7 @@ def test_cli_preflight_never_opens_runtime_or_dispatches_paid_cases(tmp_path: Pa
         "injected_controls_by_case": {"oph-v1-001": {
             "resource_id": "22222222-2222-2222-2222-222222222222",
             "version_id": "33333333-3333-3333-3333-333333333333",
-            "chunk_index": 0, "collection_name": "student_materials",
+            "chunk_index": 0, "collection_name": "student_materials_hybrid_v1",
         }},
     }), encoding="utf-8")
 
@@ -90,7 +90,7 @@ def test_cli_retrieval_only_requires_a_separate_explicit_network_arm(tmp_path: P
         "injected_controls_by_case": {"oph-v1-001": {
             "resource_id": "22222222-2222-2222-2222-222222222222",
             "version_id": "33333333-3333-3333-3333-333333333333",
-            "chunk_index": 0, "collection_name": "student_materials",
+            "chunk_index": 0, "collection_name": "student_materials_hybrid_v1",
         }},
     }), encoding="utf-8")
 
@@ -469,7 +469,7 @@ def test_ui_evidence_import_is_retired_and_reads_nothing(tmp_path: Path, capsys,
         "selections_by_case": {"oph-v1-001": {"course_ref": "course/" + "a" * 64}},
         "injected_controls_by_case": {"oph-v1-001": {
             "resource_id": "22222222-2222-2222-2222-222222222222", "version_id": "33333333-3333-3333-3333-333333333333",
-            "chunk_index": 0, "collection_name": "student_materials",
+            "chunk_index": 0, "collection_name": "student_materials_hybrid_v1",
         }},
     }), encoding="utf-8")
     evidence = tmp_path / "evidence.json"

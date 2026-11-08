@@ -58,7 +58,7 @@ _RESERVED_UI_CASES = frozenset({"oph-v1-013", "oph-v1-040"})
 # ``20261019_library_lms_sync_job`` (M13 T12) adds the LMS sync job scope
 # column the ORM now loads with every library job row.
 # The owned browser-session migration is the current complete schema head.
-_EVALUATION_SCHEMA_HEAD = "20261024_mobile_conversations"
+_EVALUATION_SCHEMA_HEAD = "20261109_owner_epoch"
 _EVALUATION_SCHEMA_HEADS = frozenset({_EVALUATION_SCHEMA_HEAD})
 _EVALUATION_REQUIRED_SCOPE_COLUMN = "rag_library_selection_scope_digest"
 _EVALUATION_POLICY_PATH_ENV = "RAVEN_EVALUATION_POLICY_PATH"
@@ -149,7 +149,7 @@ class IsolatedEvaluationMapping:
     source_bindings_by_version: dict[UUID, FrozenSourceVersionBinding]
     default_selection: NativeLibrarySelection
     selections_by_case: dict[str, NativeLibrarySelection]
-    collection_policy_version: str = "qdrant-v1"
+    collection_policy_version: str = "hybrid-v1"
     injected_controls_by_case: dict[str, InjectedControlBinding] | None = None
 
     @classmethod
@@ -174,7 +174,7 @@ class IsolatedEvaluationMapping:
                 raise EvaluationContractError("isolated evaluation case selection is invalid")
             per_case[case_id] = _selection(selection)
         controls = _injected_control_bindings(value.get("injected_controls_by_case", {}))
-        policy = value.get("collection_policy_version", "qdrant-v1")
+        policy = value.get("collection_policy_version", "hybrid-v1")
         approved_collections = approved_evaluation_collections(policy)
         if any(binding.collection_name not in approved_collections for binding in controls.values()):
             raise EvaluationContractError("isolated evaluation control binding uses an unapproved collection")
@@ -272,12 +272,13 @@ def _normalize_runtime_policy(value: object, *, require_image_prompt: bool = Fal
         "local_query", "reranker_calibration", "structured_answer", "image_prompt",
         "prompt_tokenizer",
     } != {
-        "collection_policy_version", "prompt_contract", "extraction_quality_policy", "dense_calibration", "rerank", "hybrid", "neighbors", "diversity", "query_rewrite",
+        "collection_policy_version", "prompt_contract", "extraction_quality_policy", "rerank", "hybrid", "neighbors", "diversity", "query_rewrite",
         "retrieval_cycle",
     }:
         raise EvaluationContractError("paid evaluation runtime policy is invalid")
     collection_policy = value.get("collection_policy_version")
-    if collection_policy not in {"qdrant-v1", "hybrid-v1"}:
+    # hybrid-v1 is the only runtime index profile (release track D1).
+    if collection_policy != "hybrid-v1":
         raise EvaluationContractError("paid evaluation runtime policy is invalid")
     prompt_contract = value.get("prompt_contract")
     try:
@@ -298,20 +299,6 @@ def _normalize_runtime_policy(value: object, *, require_image_prompt: bool = Fal
     extraction_policy = pdf_extraction_quality_policy_evidence()
     if value.get("extraction_quality_policy") != extraction_policy:
         raise EvaluationContractError("paid evaluation extraction quality policy does not match the reviewed source policy")
-    dense = _normalize_feature(
-        value.get("dense_calibration"),
-        enabled_fields={"sha256", "calibration_version", "min_score"},
-    )
-    if dense["enabled"]:
-        if (
-            not isinstance(dense["sha256"], str)
-            or _SHA256.fullmatch(dense["sha256"]) is None
-            or not isinstance(dense["calibration_version"], str)
-            or _CALIBRATION_VERSION.fullmatch(dense["calibration_version"]) is None
-            or not _bounded_number(dense["min_score"], lower=-1.0, upper=1.0)
-        ):
-            raise EvaluationContractError("paid evaluation runtime policy is invalid")
-        dense["min_score"] = float(dense["min_score"])
     # Raw reranker scores depend on the query text (M9.7), so an enabled
     # reranker must declare the reviewed bare-question construction.  A
     # receipt from before it (no ``query_construction``) refuses.
@@ -381,14 +368,10 @@ def _normalize_runtime_policy(value: object, *, require_image_prompt: bool = Fal
         _normalize_evaluation_hash(rewrite)
     if (collection_policy == "hybrid-v1") != hybrid["enabled"]:
         raise EvaluationContractError("paid evaluation runtime policy is invalid")
-    # A dense cosine cutoff cannot be applied to RRF/hybrid scores.
-    if hybrid["enabled"] and dense["enabled"]:
-        raise EvaluationContractError("paid evaluation runtime policy is invalid")
     normalized = {
         "collection_policy_version": collection_policy,
         "prompt_contract": expected_prompt_contract,
         "extraction_quality_policy": extraction_policy,
-        "dense_calibration": dense,
         "rerank": rerank,
         "hybrid": hybrid,
         "neighbors": neighbors,

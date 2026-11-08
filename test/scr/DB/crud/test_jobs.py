@@ -1765,3 +1765,61 @@ def test_a_second_dispatcher_keeps_the_waited_before_guarantee_from_the_durable_
     assert asyncio.run(fresh._defer_for_cold_model(claimed)) is True
     assert readiness.asked == [True]
     assert calls == ["reschedule_pre_dispatch"]
+
+
+@pytest.mark.non_rag_mariadb
+def test_incomplete_answer_replies_are_found_in_the_channel_only(migrated_native_schema) -> None:
+    """Plan 2026-11-08 A4: an answer stored incomplete never re-enters a prompt (148bf2a7)."""
+
+    import dataclasses
+
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    site, channel = "synthetic-incomplete.test", f"thread-{uuid4().hex}"
+    decisions = {
+        "reply-incomplete": dataclasses.replace(_model_decision(), answer_incomplete=True, regeneration_reason="incomplete"),
+        "reply-complete": dataclasses.replace(_model_decision(), answer_incomplete=False),
+        "reply-unchecked": _model_decision(),
+    }
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        for index, (reply_id, decision) in enumerate(decisions.items()):
+            job_id = uuid4()
+            question = f"synthetic question {index}"
+            repository.accept_native_answer_in_transaction(
+                access=access, job_id=job_id, site=site, channel_id=channel,
+                question_message_id=f"source-{job_id.hex}", source_revision=1,
+                question=question, question_digest=sha256(question.encode()).hexdigest(),
+                raven_reply_message_id=None, global_queue_limit=100, owner_queue_limit=100,
+            )
+            claim = repository.claim_next_generation(lease_seconds=30, native_only=True)
+            assert claim is not None and claim.id == job_id
+            repository.mark_generation_started(job_id=job_id, lease_fence=claim.lease_fence)
+            repository.persist_native_answer_if_fenced(
+                job_id=job_id, lease_fence=claim.lease_fence, access=access,
+                content="The layers of the cornea that can regenerate are", answer_decision=decision,
+            )
+            delivery = repository.claim_next_delivery(lease_seconds=30, native_only=True)
+            assert delivery is not None and delivery.id == job_id
+            repository.record_native_delivery_receipt(
+                job_id=job_id, lease_fence=delivery.lease_fence, actual_raven_reply_message_id=reply_id,
+            )
+            session.flush()
+        session.commit()
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        assert repository.incomplete_answer_reply_message_ids(
+            access=access, site=site, channel_id=channel,
+        ) == frozenset({"reply-incomplete"})
+        assert repository.incomplete_answer_reply_message_ids(
+            access=access, site=site, channel_id="another-thread",
+        ) == frozenset()
+        assert repository.incomplete_answer_reply_message_ids(
+            access=StudentAccessContext("foreign.synthetic@example.invalid", "student", ()),
+            site=site, channel_id=channel,
+        ) == frozenset()
+        # Bounded to the newest answers: the incomplete one is the oldest.
+        assert repository.incomplete_answer_reply_message_ids(
+            access=access, site=site, channel_id=channel, limit=2,
+        ) == frozenset()
+        with pytest.raises(ValueError):
+            repository.incomplete_answer_reply_message_ids(access=access, site=site, channel_id=channel, limit=0)

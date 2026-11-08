@@ -207,6 +207,7 @@ def test_the_failure_notice_is_a_closed_deterministic_arabic_vocabulary() -> Non
     """First-question fixes: a failed job tells Raven, in Arabic, with no detail."""
 
     from scr.integrations.raven_job_contract import (
+        FAILURE_NOTICE_FILE_STAGING,
         FAILURE_NOTICE_GENERAL,
         FAILURE_NOTICE_LIBRARY,
         FAILURE_NOTICE_TEXTS,
@@ -215,7 +216,9 @@ def test_the_failure_notice_is_a_closed_deterministic_arabic_vocabulary() -> Non
         failure_notice_text,
     )
 
-    assert FAILURE_NOTICE_TEXTS == {FAILURE_NOTICE_GENERAL, FAILURE_NOTICE_LIBRARY}
+    assert FAILURE_NOTICE_TEXTS == {FAILURE_NOTICE_GENERAL, FAILURE_NOTICE_LIBRARY, FAILURE_NOTICE_FILE_STAGING}
+    # B9 (release 2026-11-08): a file the student sent with the question could not be read.
+    assert failure_notice_text("file_staging_failed") == FAILURE_NOTICE_FILE_STAGING
     assert failure_notice_text("library_context_unavailable") == FAILURE_NOTICE_LIBRARY
     assert failure_notice_text("library_context_invalid") == FAILURE_NOTICE_LIBRARY
     for kind in ("pre_dispatch_retry_exhausted", "invalid_structured_answer_output", None, "", "unexpected"):

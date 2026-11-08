@@ -44,13 +44,13 @@ from scr.integrations.library_access import (
 from scr.integrations.service_auth import SignedServiceAuthMiddleware
 from scr.routes import data, project
 from scr.shared.service_auth import ServiceAuthRequest, ServiceAuthSettings, ServiceKey, ServicePurpose, sign_http_request
-from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import ModalBGEEmbeddingProvider
+from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import ModalBGEHybridEmbeddingProvider
 from scr.stores.library.contracts import AcademicNodeInput, LibraryAccessDenied, LibraryNotFound, canonical_course_ref
 from scr.stores.library.core import LibraryRepository
 from scr.stores.library.management import LibraryManagementService
 from scr.stores.library.pipeline import LibraryIndexPipeline
-from scr.stores.library.search_pipeline import LibraryPipelineReadiness, LibrarySearchPipeline
-from scr.stores.library.qdrant import LibraryQdrantStore, STUDENT_COLLECTION, UNIVERSITY_COLLECTION
+from scr.stores.library.hybrid_qdrant import HYBRID_STUDENT_COLLECTION, HYBRID_UNIVERSITY_COLLECTION, LibraryHybridQdrantStore
+from scr.stores.library.search_pipeline import HybridLibraryPipelineReadiness, HybridLibrarySearchPipeline
 from scr.stores.library.storage import LibraryOriginalStore
 from scr.stores.library.pipeline import extract_staged_file
 from scr.stores.library.worker import LibraryWorker, LibraryWorkerRuntimeSettings, build_library_embedding_http_client
@@ -285,7 +285,7 @@ def test_signed_library_files_cross_real_resolver_worker_bge_qdrant_and_isolatio
     _require_real_e2e()
     sessions = sessionmaker(bind=migrated_native_schema, autoflush=False, expire_on_commit=False)
     _fixture_schema(migrated_native_schema)
-    qdrant = LibraryQdrantStore()
+    qdrant = LibraryHybridQdrantStore()
     originals = LibraryOriginalStore(tmp_path / "library-originals")
     embedder = None
     created_versions: list[tuple[str, UUID]] = []
@@ -298,17 +298,17 @@ def test_signed_library_files_cross_real_resolver_worker_bge_qdrant_and_isolatio
         runtime = IsolatedLibraryRuntime(session_factory=sessions, identity_resolver=resolver, original_store=originals)
         # This provider reads only the mounted isolated service-auth configuration.
         provider_settings = ServiceAuthSettings.from_environment()
-        embedder = ModalBGEEmbeddingProvider(
+        embedder = ModalBGEHybridEmbeddingProvider(
             http_client=build_library_embedding_http_client(LibraryWorkerRuntimeSettings(
                 poll_seconds=1, lease_seconds=720, embedding_timeout_seconds=660
             )),
             service_auth_settings=provider_settings,
         )
-        readiness = LibraryPipelineReadiness(qdrant=qdrant, embedder=embedder)
+        readiness = HybridLibraryPipelineReadiness(qdrant=qdrant, embedder=embedder)
         readiness.check_ready()  # non-mutating: collections must have been provisioned already.
-        search = LibrarySearchPipeline(qdrant=qdrant, embedder=embedder)
-        pipeline = LibraryIndexPipeline(originals=originals, qdrant=qdrant, embedder=embedder)
-        worker = LibraryWorker(session_factory=sessions, pipeline=pipeline, originals=originals, qdrant=qdrant, lease_seconds=720)
+        search = HybridLibrarySearchPipeline(qdrant=qdrant, embedder=embedder)
+        pipeline = LibraryIndexPipeline(originals=originals, hybrid_qdrant=qdrant, hybrid_embedder=embedder)
+        worker = LibraryWorker(session_factory=sessions, pipeline=pipeline, originals=originals, hybrid_qdrant=qdrant, lease_seconds=720)
         settings, keys = _signed_settings()
         app = _app(runtime=runtime, sessions=sessions, settings=settings, replay=_ReplayStore())
 
@@ -330,7 +330,7 @@ def test_signed_library_files_cross_real_resolver_worker_bge_qdrant_and_isolatio
             public_data, private_data = public.json(), private.json()
             public_resource, public_version = UUID(public_data["resource_id"]), UUID(public_data["version_id"])
             private_resource, private_version = UUID(private_data["resource_id"]), UUID(private_data["version_id"])
-            created_versions.extend(((UNIVERSITY_COLLECTION, public_version), (STUDENT_COLLECTION, private_version)))
+            created_versions.extend(((HYBRID_UNIVERSITY_COLLECTION, public_version), (HYBRID_STUDENT_COLLECTION, private_version)))
 
             # An unpublished public source is absent before invoking BGE search:
             # SQL authorization leases no candidate, so no query is embedded.
@@ -354,7 +354,7 @@ def test_signed_library_files_cross_real_resolver_worker_bge_qdrant_and_isolatio
             rows = [dict(hit.payload) for hit in hits]
             assert {row["resource_id"] for row in rows} == {str(public_resource), str(private_resource)}
             assert {row["version_id"] for row in rows} == {str(public_version), str(private_version)}
-            assert all(isinstance(hit.score, float) and hit.score == hit.score for hit in hits)
+            assert all(isinstance(hit.fused_rank_score, float) and hit.fused_rank_score > 0 for hit in hits)
             assert any(row["resource_id"] == str(public_resource) and row.get("page") == 0 for row in rows)
             # Private evidence is A's own; public evidence carries no owner.
             for row in rows:
@@ -529,21 +529,19 @@ def _owned_authreview_qdrant_url():
 
 
 @pytest.mark.skipif(os.getenv("RAVEN_LIBRARY_AUTH_REVIEW") != "1", reason="explicit disposable deletion review only")
-@pytest.mark.parametrize("index_profile", ["dense-v1", "hybrid-v1"])
-def test_disposable_cleanup_worker_retry_preserves_other_owner(migrated_native_schema, tmp_path, monkeypatch, index_profile):
+def test_disposable_cleanup_worker_retry_preserves_other_owner(migrated_native_schema, tmp_path, monkeypatch):
     """Real filesystem/SQL/Qdrant cleanup including a failure between stores."""
     from scr.stores.library.contracts import LibraryActor, ResourceDraft, SourceVersionDraft, VersionDraft
-    from scr.stores.library.qdrant import LibraryVectorPoint
     from scr.DB.models.rag_library import RagLibraryJob
     from scr.DB.models.base import utc_now
 
     url = _owned_authreview_qdrant_url()
     sessions = sessionmaker(bind=migrated_native_schema, expire_on_commit=False)
     originals = LibraryOriginalStore(tmp_path / "originals")
-    from scr.stores.library.hybrid_qdrant import LibraryHybridQdrantStore, HybridLibraryVectorPoint, HYBRID_STUDENT_COLLECTION
-    hybrid = index_profile == "hybrid-v1"
-    store = LibraryHybridQdrantStore(url=url) if hybrid else LibraryQdrantStore(url=url)
-    collection = HYBRID_STUDENT_COLLECTION if hybrid else STUDENT_COLLECTION
+    from scr.stores.library.hybrid_qdrant import HybridLibraryVectorPoint
+    index_profile = "hybrid-v1"  # the only profile since release track D1
+    store = LibraryHybridQdrantStore(url=url)
+    collection = HYBRID_STUDENT_COLLECTION
     store.provision()
     content = b"identical raw source that must be deleted for one owner only"
     digest = sha256(content).hexdigest()
@@ -563,11 +561,8 @@ def test_disposable_cleanup_worker_retry_preserves_other_owner(migrated_native_s
                 claim = repo.claim_next_job(lease_seconds=30)
                 repo.record_extracted_text(job_id=job.id, lease_fence=claim.lease_fence, draft=VersionDraft(content.decode(), digest, '{"synthetic":true}'))
                 payload = {"resource_id":str(resource.id), "version_id":str(vid), "owner_user_id":owner, "course_ref":_COURSE_REF, "scope":"private", "text":content.decode(), "text_digest":digest, "chunk_index":0}
-                if hybrid:
-                    payload.update(index_profile="hybrid-v1", embedding_model="bge-m3-hybrid-v1", embedding_model_revision="5617a9f61b028005a4858fdac845db406aefb181", extraction_manifest_digest=digest, page=0)
-                    point = HybridLibraryVectorPoint(uuid4(), (.1,) * 1024, (3,7), (.2,.4), payload)
-                else:
-                    point = LibraryVectorPoint(uuid4(), (.1,) * 1024, payload)
+                payload.update(index_profile="hybrid-v1", embedding_model="bge-m3-hybrid-v1", embedding_model_revision="5617a9f61b028005a4858fdac845db406aefb181", extraction_manifest_digest=digest, page=0)
+                point = HybridLibraryVectorPoint(uuid4(), (.1,) * 1024, (3,7), (.2,.4), payload)
                 store.upsert_verified(collection_name=collection, points=[point])
                 repo.complete_job(job_id=job.id, lease_fence=claim.lease_fence, indexed_text_digest=digest, index_profile=index_profile)
                 created.append((actor, resource.id, vid, path))
@@ -575,7 +570,7 @@ def test_disposable_cleanup_worker_retry_preserves_other_owner(migrated_native_s
         with sessions.begin() as session:
             cleanup = LibraryRepository(session).request_resource_deletion(actor=actor, resource_id=rid)[0]
             cleanup_id = cleanup.id
-        worker = LibraryWorker(session_factory=sessions, pipeline=None, originals=originals, qdrant=store, hybrid_qdrant=store if hybrid else None, lease_seconds=30)
+        worker = LibraryWorker(session_factory=sessions, pipeline=None, originals=originals, hybrid_qdrant=store, lease_seconds=30)
         real_remove = originals.remove_authorized_cleanup_original
         def unavailable(**kwargs):
             raise OSError("synthetic original-store outage")
@@ -602,11 +597,8 @@ def test_disposable_cleanup_worker_retry_preserves_other_owner(migrated_native_s
         assert originals.read_original(relative_path=created[1][3], max_bytes=1024) == content
         for index, (owner, resource, version, original) in enumerate(created):
             common = dict(collection_name=collection, version_id=version, course_ref=_COURSE_REF, owner_user_id=owner.owner_user_id, limit=5)
-            if hybrid:
-                for vector in ("dense", "sparse"):
-                    hits = store.search_authorized_version(**common, vector_name=vector, dense_query=(.1,) * 1024, sparse_indices=(3,7), sparse_values=(.2,.4))
-                    assert len(hits) == index
-            else:
-                assert len(store.search_authorized_version(**common, query_vector=(.1,) * 1024)) == index
+            for vector in ("dense", "sparse"):
+                hits = store.search_authorized_version(**common, vector_name=vector, dense_query=(.1,) * 1024, sparse_indices=(3,7), sparse_values=(.2,.4))
+                assert len(hits) == index
     finally:
         store.close()
