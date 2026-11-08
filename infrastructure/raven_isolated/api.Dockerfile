@@ -33,6 +33,11 @@ COPY --chown=appuser:appuser tools/production/semantic_preflight.py /app/tools/p
 # (production: `dc exec dispatcher ...`, RUNBOOK §12).
 # It imports scr/ and itself only, and writes nothing to disk.
 COPY --chown=appuser:appuser tools/chat_jobs /app/tools/chat_jobs
+# Release 2026-11-08: the content upload (`dc exec api python -m tools.lms_content ... --target library-local`)
+# and the private re-stage (`dc exec library-worker python -m tools.library_restage_private`). Both import
+# scr/, httpx and themselves only; the 2026-11-08 deploy had to mount them from the release.
+COPY --chown=appuser:appuser tools/lms_content /app/tools/lms_content
+COPY --chown=appuser:appuser tools/library_restage_private.py /app/tools/library_restage_private.py
 RUN install -d -m 0700 -o appuser -g appuser /var/lib/raven-lms-sync
 
 USER 10001

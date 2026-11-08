@@ -14,6 +14,10 @@
 # M13 F4: the stuck-answer operator tool.
 !tools/chat_jobs/
 !tools/chat_jobs/**
+# Release 2026-11-08: the content upload and the private re-stage operator tools.
+!tools/lms_content/
+!tools/lms_content/**
+!tools/library_restage_private.py
 # Defense in depth for any future broad allowlist change.
 **/.env*
 **/*.runtime.env

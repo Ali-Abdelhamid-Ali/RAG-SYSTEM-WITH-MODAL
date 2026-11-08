@@ -140,6 +140,7 @@ for required in \
   tools/production/backup.sh \
   tools/production/backup-lib.sh \
   tools/production/restore.sh \
+  tools/production/qdrant_rebuild.sh \
   Makefile; do
   [ -f "$src/$required" ] || die "commit $commit has no $required"
 done
@@ -336,6 +337,8 @@ SERVER_FILES = (
     "tools/production/backup.sh",
     "tools/production/backup-lib.sh",
     "tools/production/restore.sh",
+    # Release 2026-11-08: RUNBOOK §5.5 runs it from the installed release (it sources backup-lib.sh).
+    "tools/production/qdrant_rebuild.sh",
 )
 for relative in SERVER_FILES:
     origin = os.path.join(source, relative)
