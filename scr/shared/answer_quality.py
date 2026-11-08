@@ -22,6 +22,7 @@ import re
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Literal
 
 __all__ = [
     "AnswerQualitySettings",
@@ -30,8 +31,12 @@ __all__ = [
     "LOOP_MIN_REPEATS_ENV",
     "LOOP_NGRAM_WORDS_ENV",
     "LoopCheck",
+    "DegenerateReason",
     "check_loop",
     "condense_to_words",
+    "degenerate_history_answer",
+    "new_word_count",
+    "repetition_rate",
     "remove_presentation_marks",
     "truncate_loop",
 ]
@@ -44,7 +49,13 @@ DEFAULT_LOOP_MIN_REPEATS = 3
 #: can carry: LRM/RLM, the embeddings/overrides, the isolates, zero-width
 #: space/joiners, word joiner and BOM.
 _PRESENTATION_MARKS = re.compile("[​-‏‪-‮⁠⁦-⁩﻿]")
-_WORD = re.compile(r"[^\W_]+", re.UNICODE)
+#: Combining marks inside a word: Arabic tashkeel and Quranic marks, and Latin
+#: combining diacritics.  ``\w`` excludes them (Unicode Mn), so "يُعرف" was
+#: split into "ي" and "عرف" (2026-11-08); they belong to the word and are
+#: dropped from its comparison key.
+_COMBINING_MARKS = "\u0300-\u036f\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06ed"
+_WORD = re.compile(rf"(?:[^\W_]|[{_COMBINING_MARKS}])+", re.UNICODE)
+_MARK_CHARS = re.compile(rf"[{_COMBINING_MARKS}]")
 #: Sentence ends: Latin and Arabic punctuation, a line break, or the start of
 #: a numbered item ("2." / "٢." / "2-").
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?؟؛])(?<![0-9٠-٩][.])\s+|\n+|\s+(?=(?:[0-9٠-٩]{1,3}[.)\-]\s))")
@@ -54,6 +65,23 @@ _ITEM_NUMBER = re.compile(r"^\s*(?:[0-9٠-٩]{1,3}[.)\-]|[-*•])\s*")
 LOOP_NGRAM_WORDS_ENV = "RAVEN_ANSWER_LOOP_NGRAM_WORDS"
 LOOP_MIN_REPEATS_ENV = "RAVEN_ANSWER_LOOP_MIN_REPEATS"
 HISTORY_ASSISTANT_MAX_WORDS_ENV = "RAVEN_HISTORY_ASSISTANT_MAX_WORDS"
+HISTORY_MAX_REPETITION_RATE_ENV = "RAVEN_HISTORY_MAX_REPETITION_RATE"
+HISTORY_REPETITION_NGRAM_ENV = "RAVEN_HISTORY_REPETITION_NGRAM_WORDS"
+HISTORY_ECHO_MIN_NEW_WORDS_ENV = "RAVEN_HISTORY_ECHO_MIN_NEW_WORDS"
+#: An earlier answer whose share of repeated word n-grams (seq-rep-n, Welleck
+#: et al. 2020; human text ~0.006) exceeds this never re-enters a prompt.
+#: Measured 2026-11-08 on 96 production answers plus three sound parallel
+#: lists ("Superior rectus: moves the eye up", ...), judged as generated:
+#: seq-rep-4 is the only size that separates them -- every degenerate answer
+#: >= 0.122 (the screenshot loop), every sound one <= 0.098 (n=3 flagged the
+#: muscle list at 0.208).  The limit sits midway; each drop is logged with its
+#: reason so it can be recalibrated.  A repeated answer in context makes the
+#: model repeat it (self-reinforcement, Xu et al. 2022); 1.0 turns it off.
+DEFAULT_HISTORY_MAX_REPETITION_RATE = 0.11
+DEFAULT_HISTORY_REPETITION_NGRAM_WORDS = 4
+#: An earlier answer that adds fewer words than this beyond its question (an
+#: echo: "يعني ايه؟" answered "يعني ايه؟") never re-enters a prompt; 0 is off.
+DEFAULT_HISTORY_ECHO_MIN_NEW_WORDS = 1
 #: How much of an earlier assistant answer the next prompt sees (2026-11-05):
 #: a small model copies long context verbatim, so a prior answer is kept to
 #: its first sentences.  0 keeps answers whole.
@@ -67,8 +95,18 @@ class AnswerQualitySettings:
     loop_ngram_words: int = DEFAULT_LOOP_NGRAM_WORDS
     loop_min_repeats: int = DEFAULT_LOOP_MIN_REPEATS
     history_assistant_max_words: int = DEFAULT_HISTORY_ASSISTANT_MAX_WORDS
+    history_max_repetition_rate: float = DEFAULT_HISTORY_MAX_REPETITION_RATE
+    history_repetition_ngram_words: int = DEFAULT_HISTORY_REPETITION_NGRAM_WORDS
+    history_echo_min_new_words: int = DEFAULT_HISTORY_ECHO_MIN_NEW_WORDS
 
     def __post_init__(self) -> None:
+        rate = self.history_max_repetition_rate
+        if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not 0 < float(rate) <= 1:
+            raise ValueError(f"{HISTORY_MAX_REPETITION_RATE_ENV} must be a number above 0 and at most 1")
+        if type(self.history_repetition_ngram_words) is not int or not 2 <= self.history_repetition_ngram_words <= 10:
+            raise ValueError(f"{HISTORY_REPETITION_NGRAM_ENV} must be an integer from 2 through 10")
+        if type(self.history_echo_min_new_words) is not int or not 0 <= self.history_echo_min_new_words <= 20:
+            raise ValueError(f"{HISTORY_ECHO_MIN_NEW_WORDS_ENV} must be an integer from 0 through 20")
         if type(self.history_assistant_max_words) is not int or not 0 <= self.history_assistant_max_words <= 2000:
             raise ValueError(f"{HISTORY_ASSISTANT_MAX_WORDS_ENV} must be an integer from 0 through 2000")
         if type(self.loop_ngram_words) is not int or not 2 <= self.loop_ngram_words <= 50:
@@ -89,10 +127,22 @@ class AnswerQualitySettings:
             except ValueError:
                 raise ValueError(f"{name} must be an integer") from None
 
+        def decimal(name: str, default: float) -> float:
+            raw = (env.get(name) or "").strip()
+            if not raw:
+                return default
+            try:
+                return float(raw)
+            except ValueError:
+                raise ValueError(f"{name} must be a number") from None
+
         return cls(
             loop_ngram_words=number(LOOP_NGRAM_WORDS_ENV, DEFAULT_LOOP_NGRAM_WORDS),
             loop_min_repeats=number(LOOP_MIN_REPEATS_ENV, DEFAULT_LOOP_MIN_REPEATS),
             history_assistant_max_words=number(HISTORY_ASSISTANT_MAX_WORDS_ENV, DEFAULT_HISTORY_ASSISTANT_MAX_WORDS),
+            history_max_repetition_rate=decimal(HISTORY_MAX_REPETITION_RATE_ENV, DEFAULT_HISTORY_MAX_REPETITION_RATE),
+            history_repetition_ngram_words=number(HISTORY_REPETITION_NGRAM_ENV, DEFAULT_HISTORY_REPETITION_NGRAM_WORDS),
+            history_echo_min_new_words=number(HISTORY_ECHO_MIN_NEW_WORDS_ENV, DEFAULT_HISTORY_ECHO_MIN_NEW_WORDS),
         )
 
 
@@ -102,8 +152,14 @@ def remove_presentation_marks(text: str) -> str:
     return _PRESENTATION_MARKS.sub("", text)
 
 
+def _word_key(token: str) -> str:
+    """A word as it is compared: lower case, without combining marks."""
+
+    return _MARK_CHARS.sub("", token.lower())
+
+
 def _words(text: str) -> list[str]:
-    return _WORD.findall(text.lower())
+    return [key for key in (_word_key(token) for token in _WORD.findall(text)) if key]
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,7 +216,7 @@ def truncate_loop(
             return text[:start].rstrip(), True
         seen.add(key)
     words = list(_WORD.finditer(text))
-    keys = [match.group(0).lower() for match in words]
+    keys = [_word_key(match.group(0)) for match in words]
     first_seen: dict[tuple[str, ...], int] = {}
     for index in range(len(keys) - ngram_words + 1):
         gram = tuple(keys[index:index + ngram_words])
@@ -191,3 +247,45 @@ def condense_to_words(text: str, *, max_words: int) -> str:
         words = list(_WORD.finditer(text))
         kept_end = words[max_words - 1].end()
     return text[:kept_end].rstrip() + " …"
+
+
+def repetition_rate(text: str, *, ngram_words: int) -> float:
+    """seq-rep-n (Welleck et al. 2020): the share of the text's word n-grams that repeat an earlier one."""
+
+    if ngram_words < 1:
+        raise ValueError("repetition n-gram size is invalid")
+    words = _words(text)
+    grams = [tuple(words[index:index + ngram_words]) for index in range(len(words) - ngram_words + 1)]
+    return 0.0 if not grams else 1 - len(set(grams)) / len(grams)
+
+
+def new_word_count(answer: str, question: str) -> int:
+    """How many distinct words of ``answer`` its question did not already contain."""
+
+    return len(set(_words(answer)) - set(_words(question)))
+
+
+DegenerateReason = Literal["empty", "repetitive", "echo"]
+
+
+def degenerate_history_answer(
+    answer: str, *, question: str | None, settings: AnswerQualitySettings
+) -> DegenerateReason | None:
+    """Why an earlier (already cleaned) answer must stay out of the next prompt, or ``None``.
+
+    Structural measures only, never words: no content, a repetition rate above
+    the measured limit, or nothing added beyond the question it answered.
+    """
+
+    if not _words(answer):
+        return "empty"
+    if settings.history_max_repetition_rate < 1 and repetition_rate(
+        answer, ngram_words=settings.history_repetition_ngram_words,
+    ) > settings.history_max_repetition_rate:
+        return "repetitive"
+    if (
+        question is not None and settings.history_echo_min_new_words > 0
+        and new_word_count(answer, question) < settings.history_echo_min_new_words
+    ):
+        return "echo"
+    return None

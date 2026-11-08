@@ -79,3 +79,66 @@ def test_the_history_limit_is_a_bounded_setting():
     assert AnswerQualitySettings.from_environment({"RAVEN_HISTORY_ASSISTANT_MAX_WORDS": "0"}).history_assistant_max_words == 0
     with pytest.raises(ValueError):
         AnswerQualitySettings.from_environment({"RAVEN_HISTORY_ASSISTANT_MAX_WORDS": "-1"})
+
+
+#: Production job 2304dd01 (2026-11-08), copied from two earlier identical answers.
+SCREENSHOT_LOOP = (
+    'العين هي عضو حسي يُستخدم في الرؤية. وتتكون العين من جزئين: جزء خارجي وجزء داخلي. الجزء الخارجي يُعرف '
+    'باسم "القزحية" ويتكون من جزء خارجي يُعرف باسم "القزحية" وجزء داخلي يُعرف باسم "القرنية". الجزء الداخلي '
+    'يُعرف باسم "الجسم البصري" ويتكون من جزء خارجي يُعرف باسم "الجسم البصري" وجزء داخلي يُعرف باسم "الجسم البصري".'
+)
+SOUND_LISTS = (
+    "The extraocular muscles are:\n1. Superior rectus: moves the eye up.\n2. Inferior rectus: moves the eye down.\n"
+    "3. Medial rectus: moves the eye in.\n4. Lateral rectus: moves the eye out.\n"
+    "5. Superior oblique: rotates the eye down and out.\n6. Inferior oblique: rotates the eye up and out.",
+    "عضلات العين الخارجية ست عضلات:\n1. الـ Superior rectus: بتحرك العين لفوق.\n2. الـ Inferior rectus: بتحرك العين لتحت.\n"
+    "3. الـ Medial rectus: بتحرك العين للداخل.\n4. الـ Lateral rectus: بتحرك العين للخارج.",
+)
+
+
+def test_arabic_diacritics_stay_inside_their_word():
+    from scr.shared.answer_quality import _words
+
+    assert _words("يُعرف باسمِ الجسمُ") == ["يعرف", "باسم", "الجسم"]
+    assert _words("يُعرف") == _words("يعرف")
+
+
+def test_the_repetition_rate_is_seq_rep_n():
+    from scr.shared.answer_quality import repetition_rate
+
+    assert repetition_rate("a b c d", ngram_words=2) == 0.0
+    assert repetition_rate("a b a b a b", ngram_words=2) == pytest.approx(1 - 2 / 5)
+    assert repetition_rate("", ngram_words=4) == 0.0
+
+
+def test_the_screenshot_loop_is_degenerate_and_sound_lists_are_not():
+    from scr.shared.answer_quality import degenerate_history_answer
+
+    settings = AnswerQualitySettings()
+    assert degenerate_history_answer(SCREENSHOT_LOOP, question="اشرح تشريح العين", settings=settings) == "repetitive"
+    for text in SOUND_LISTS:
+        assert degenerate_history_answer(text, question="List the extraocular muscles", settings=settings) is None
+
+
+@pytest.mark.parametrize(("question", "answer"), [("يعني ايه ؟", "يعني ايه؟"), ("لول وجه مين 😂", "لول وجه مين")])
+def test_an_answer_that_adds_nothing_to_its_question_is_an_echo(question, answer):
+    from scr.shared.answer_quality import degenerate_history_answer
+
+    assert degenerate_history_answer(answer, question=question, settings=AnswerQualitySettings()) == "echo"
+
+
+def test_a_short_real_reply_is_kept():
+    from scr.shared.answer_quality import degenerate_history_answer
+
+    assert degenerate_history_answer("You're welcome", question="شكرا", settings=AnswerQualitySettings()) is None
+    assert degenerate_history_answer("", question="x", settings=AnswerQualitySettings()) == "empty"
+
+
+def test_the_history_limits_are_bounded_settings():
+    settings = AnswerQualitySettings.from_environment({})
+    assert (settings.history_max_repetition_rate, settings.history_repetition_ngram_words,
+            settings.history_echo_min_new_words) == (0.11, 4, 1)
+    for name, value in (("RAVEN_HISTORY_MAX_REPETITION_RATE", "0"), ("RAVEN_HISTORY_MAX_REPETITION_RATE", "x"),
+                        ("RAVEN_HISTORY_REPETITION_NGRAM_WORDS", "1"), ("RAVEN_HISTORY_ECHO_MIN_NEW_WORDS", "-1")):
+        with pytest.raises(ValueError):
+            AnswerQualitySettings.from_environment({name: value})

@@ -5180,8 +5180,9 @@ def test_history_drops_the_outside_sources_declaration_of_replies_only() -> None
     assert stripped[0] is question
     assert stripped[1] == Item("assistant", "الضغط داخل العين هو عامل الخطر الأساسي.")
     assert stripped[2] == Item("assistant", "Salbutamol first.")
-    # Nothing would be left: the item is kept as it was rather than emptied.
-    assert stripped[3] is only
+    # 2026-11-08: nothing would be left, so the reply stays out of the prompt
+    # (fed back alone, the declaration was copied as a whole answer, T17).
+    assert len(stripped) == 3
 
 
 # ---------------------------------------------------------------------------

@@ -198,6 +198,19 @@ def strip_trailing_sources_lines(text: str) -> str:
         cleaned = shorter
 
 
+def history_answer_text(text: str) -> str:
+    """An assistant message without the service's presentation: marks, sources lines, declarations.
+
+    The model's own words are left exactly as generated, so a caller can judge
+    them before ``clean_history_answer`` cuts a loop out of them.
+    """
+
+    if not isinstance(text, str):
+        raise ValueError("history answer text is invalid")
+    cleaned = strip_trailing_sources_lines(remove_presentation_marks(text))
+    return strip_outside_sources_declarations(strip_cited_sources_block(cleaned)).strip()
+
+
 def clean_history_answer(text: str, *, loop_ngram_words: int, loop_min_repeats: int) -> str:
     """An assistant message as the next prompt and summary may see it (plan W1, 2026-11-05).
 
@@ -210,11 +223,7 @@ def clean_history_answer(text: str, *, loop_ngram_words: int, loop_min_repeats: 
     stored and delivered answers are not changed.
     """
 
-    if not isinstance(text, str):
-        raise ValueError("history answer text is invalid")
-    cleaned = strip_trailing_sources_lines(remove_presentation_marks(text))
-    cleaned = strip_outside_sources_declarations(strip_cited_sources_block(cleaned)).strip()
-    cleaned, _ = truncate_loop(cleaned, ngram_words=loop_ngram_words, min_repeats=loop_min_repeats)
+    cleaned, _ = truncate_loop(history_answer_text(text), ngram_words=loop_ngram_words, min_repeats=loop_min_repeats)
     return cleaned
 
 

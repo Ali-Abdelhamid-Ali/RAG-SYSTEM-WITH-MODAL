@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from scr.shared import local_gpu_gate
 from scr.shared.image_type import MAX_QUESTION_IMAGES
-from scr.shared.answer_quality import AnswerQualitySettings, condense_to_words, remove_presentation_marks, truncate_loop
+from scr.shared.answer_quality import (
+    AnswerQualitySettings, condense_to_words, degenerate_history_answer, remove_presentation_marks, truncate_loop,
+)
 from scr.shared.answer_check import AnswerCheck, check_answer, record_answer_check
 from scr.shared.answer_style import STYLE_INSTRUCTION, without_emoji
 
@@ -173,7 +175,7 @@ from scr.DB.schemas.native_library import (
     IMAGE_EDUCATIONAL_DECLARATIONS,
     NativeAnswerDecision,
     NativeLibrarySelection,
-    clean_history_answer,
+    history_answer_text,
 )
 from scr.stores.library.literal_grounding import (
     validate_cited_literals, insufficient_literal_response,
@@ -889,6 +891,7 @@ def _without_cited_sources_blocks(items: Sequence[Any], quality: AnswerQualitySe
 
     limits = quality if quality is not None else AnswerQualitySettings()
     stripped = []
+    question: str | None = None
     for item in items:
         content = getattr(item, "content", None)
         if isinstance(content, str):
@@ -897,17 +900,37 @@ def _without_cited_sources_blocks(items: Sequence[Any], quality: AnswerQualitySe
                 # and keeps the bidi marks, so the strict strips missed the
                 # sources line and the model copied it; a looping answer is
                 # cut so the next answer does not continue the loop.
+                generated = history_answer_text(content)
+                # 2026-11-08 (production job 2304dd01): a short repetitive
+                # answer sat twice in the history and greedy decoding copied
+                # it word for word (self-reinforcement, Xu et al. 2022).  An
+                # earlier answer that is empty, repetitive or an echo of its
+                # question never re-enters a prompt; the question stays.  It
+                # is judged as generated: the prefix of a degenerate answer
+                # is degraded too, not only its repeated tail.
+                reason = degenerate_history_answer(generated, question=question, settings=limits)
+                if reason is not None:
+                    log_metric(
+                        "stage_end", stage="job_generation", outcome="success", duration_ms=0,
+                        error_code=f"history_answer_dropped_{reason}",
+                    )
+                    question = None
+                    continue
+                cleaned, _ = truncate_loop(
+                    generated, ngram_words=limits.loop_ngram_words, min_repeats=limits.loop_min_repeats,
+                )
                 body = condense_to_words(
-                    clean_history_answer(
-                        content, loop_ngram_words=limits.loop_ngram_words, loop_min_repeats=limits.loop_min_repeats,
-                    ),
+                    cleaned,
                     # 2026-11-05: a small model copies a long earlier answer
                     # verbatim ("المياه البيضاء" answered with the lens text);
                     # the student's turns stay whole.
                     max_words=limits.history_assistant_max_words,
                 )
+                question = None
             else:
                 body = remove_presentation_marks(content)
+                if getattr(item, "role", None) == "user":
+                    question = body
             if body != content and body.strip():
                 item = _dataclass_replace(item, content=body)
         stripped.append(item)
