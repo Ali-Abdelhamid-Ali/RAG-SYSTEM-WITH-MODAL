@@ -123,6 +123,9 @@ class VerificationLifecycle:
     expected_final_invocation_id: UUID | None = None
     final_binding_id: UUID | None = None
     no_answer_reason: str | None = None
+    #: Answer runs the dispatcher rejected as degenerate and regenerated once
+    #: (2026-11-08); a rejected run is a legitimate non-final answer run.
+    rejected_answer_ids: list[UUID] = field(default_factory=list, repr=False)
 
     def claim(self, *, attempts, lease_fence):
         valid = type(attempts) is int and 1 <= attempts <= 2**31 - 1
@@ -187,6 +190,17 @@ class VerificationLifecycle:
             return
         self.final_binding_id = run_id
 
+    def reject_answer(self, token, run_id):
+        """Record that a started answer run was rejected as degenerate (at most 2)."""
+        if not self._accept(token):
+            return
+        started = any(item.run_id == run_id and item.kind == "answer" for item in self.starts)
+        if type(run_id) is not UUID or not started or run_id in self.rejected_answer_ids \
+                or self.final_binding_id is not None or len(self.rejected_answer_ids) >= 2:
+            self.loss_detected = True
+            return
+        self.rejected_answer_ids.append(run_id)
+
     def no_answer(self, token, reason):
         if not self._accept(token):
             return
@@ -204,6 +218,7 @@ class VerificationLifecycle:
             "expected_final_invocation_id": str(self.expected_final_invocation_id) if self.expected_final_invocation_id else None,
             "final_binding_id": str(self.final_binding_id) if self.final_binding_id else None,
             "no_answer_reason": self.no_answer_reason,
+            "rejected_answer_ids": [str(run_id) for run_id in self.rejected_answer_ids],
             "question": digest(question) if type(question) is str else None,
             "final_answer": digest(final_answer) if type(final_answer) is str else None,
             "starts": [{"run_id": str(fact.run_id), "kind": fact.kind,
@@ -440,6 +455,8 @@ class JobTraceRecord:
     citation_status: str | None = None
     response_kind: str | None = None
     service_grounding_outcome: str | None = None
+    #: Why the first answer was regenerated once (2026-11-08), else ``None``.
+    regeneration_reason: str | None = None
     valid_citation_count: int | None = None
     unknown_citation_count: int | None = None
     source_count: int | None = None
@@ -521,6 +538,7 @@ def build_job_trace(record: JobTraceRecord) -> RawTrace:
                 "citation_status": record.citation_status,
                 "response_kind": record.response_kind,
                 "service_grounding_outcome": record.service_grounding_outcome,
+                "regeneration_reason": record.regeneration_reason,
                 "valid_citation_count": record.valid_citation_count,
                 "unknown_citation_count": record.unknown_citation_count,
                 "evidence_selected": record.source_count,
@@ -1130,6 +1148,8 @@ class JobTraceFactBuffer:
                     state.bind(values.get("token"), values.get("run_id"))
                 elif event == "no_answer":
                     state.no_answer(values.get("token"), values.get("reason"))
+                elif event == "reject":
+                    state.reject_answer(values.get("token"), values.get("run_id"))
                 else:
                     state.loss_detected = True
         except Exception:

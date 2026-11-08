@@ -1172,3 +1172,14 @@ def test_a_medmo_download_with_different_bytes_is_refused(monkeypatch, isolated_
     with pytest.raises(RuntimeError, match="verification failed"):
         module.prepare_artifact_at(spec, tmp_path, download=_writer(tampered, []))
     assert not module.manifest_path(tmp_path, spec["path"]).exists()
+
+
+def test_a_deploy_value_that_conflicts_with_the_profile_is_refused_before_contacting_anything(
+    monkeypatch, isolated_modules,
+) -> None:
+    """2026-11-08: L4 can no longer reach production by a forgotten or wrong variable."""
+    module, log = _load(monkeypatch)
+    out = _Out()
+    code = module.main(["run", "--yes"], ops=_forbidden(module), out=out, environ={"RAG_QUERY_MODAL_GPU": "L4"})
+    assert code == module.EXIT_REFUSED and "conflicts with deploy profile production" in out.text
+    assert log == []

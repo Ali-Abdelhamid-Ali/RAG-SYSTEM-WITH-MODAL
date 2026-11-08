@@ -1208,3 +1208,58 @@ def test_the_text_chat_body_limit_follows_the_serving_window() -> None:
     # The former fixed 98,304 bytes is exactly the 8,192-token window.
     assert max_non_image_chat_bytes(QueryPathSettings(sglang_context_length=8_192)) == 98_304
     assert max_non_image_chat_bytes(settings) == 393_216
+
+
+def _guard_settings(**values) -> QueryPathSettings:
+    return QueryPathSettings(**{"sglang_enable_custom_logit_processor": True, "decoding_guard_ngram_size": 12,
+                                "decoding_guard_window_size": 1024, **values})
+
+
+def _chat(app, body):
+    return asyncio.run(_request(app, "POST", "/v1/chat/completions", json={
+        "model": "medmo-8b-fp8", "messages": [{"role": "user", "content": "hello"}], **body,
+    }))
+
+
+@pytest.mark.parametrize("field", ["custom_logit_processor", "custom_params"])
+def test_a_client_logit_processor_is_refused_before_sglang(field) -> None:
+    seen: list[dict[str, Any]] = []
+    upstream = _sglang_client(seen)
+    app = create_app(runtime=_Runtime(), sglang_client=upstream, settings=_guard_settings())
+    try:
+        response = _chat(app, {field: "x"})
+    finally:
+        asyncio.run(upstream.aclose())
+    assert response.status_code == 400 and seen == []
+
+
+def test_the_named_guard_is_replaced_by_the_servers_own_processor_and_limits() -> None:
+    seen: list[dict[str, Any]] = []
+    upstream = _sglang_client(seen)
+    app = create_app(runtime=_Runtime(), sglang_client=upstream, settings=_guard_settings(),
+                     guard_processor=lambda: "SERVER-PROCESSOR")
+    try:
+        response = _chat(app, {"decoding_guard": "raven_no_repeat_ngram_v1"})
+    finally:
+        asyncio.run(upstream.aclose())
+    assert response.status_code == 200
+    forwarded = json.loads(seen[0]["body"])
+    assert forwarded["custom_logit_processor"] == "SERVER-PROCESSOR"
+    assert forwarded["custom_params"] == {"ngram_size": 12, "window_size": 1024}
+    assert "decoding_guard" not in forwarded
+
+
+@pytest.mark.parametrize(("settings", "name"), [
+    (QueryPathSettings(), "raven_no_repeat_ngram_v1"),
+    (_guard_settings(), "other_guard"),
+])
+def test_a_guard_the_server_does_not_run_is_refused(settings, name) -> None:
+    seen: list[dict[str, Any]] = []
+    upstream = _sglang_client(seen)
+    app = create_app(runtime=_Runtime(), sglang_client=upstream, settings=settings,
+                     guard_processor=lambda: "SERVER-PROCESSOR")
+    try:
+        response = _chat(app, {"decoding_guard": name})
+    finally:
+        asyncio.run(upstream.aclose())
+    assert response.status_code == 400 and seen == []

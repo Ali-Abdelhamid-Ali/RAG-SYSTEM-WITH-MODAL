@@ -356,6 +356,7 @@ IDENTIFIER_FIELDS: Mapping[str, _FieldKind] = MappingProxyType({
     "citation_status": "enum:citation_status",
     "response_kind": "enum:image_response_kind",
     "service_grounding_outcome": "enum:image_grounding_outcome",
+    "regeneration_reason": "enum:regeneration_reason",
     "prompt_version": "enum:prompt_version",
     "configured_model": "enum:model_name",
     "returned_model": "enum:model_name",
@@ -461,6 +462,8 @@ _ENUMS: Mapping[str, frozenset[str]] = MappingProxyType({
     "answer_outcome": _ANSWER_OUTCOMES,
     "citation_status": _CITATION_STATUSES,
     "image_grounding_outcome": frozenset({"material_rejected"}),
+    # Mirrors ``native_library.REGENERATION_REASONS`` (2026-11-08), pinned by a test.
+    "regeneration_reason": frozenset({"empty", "repetitive", "echo"}),
     "image_response_kind": frozenset({"image_interpretation", "answer", "clarification"}),
     "prompt_version": _PROMPT_VERSIONS,
     "model_name": _MODEL_NAMES,
@@ -1288,8 +1291,12 @@ def _verification_context(value):
 
 def verification_expectation_payload(value):
     """Explicit shape, enums, numeric counts and hashes only; no text fallback."""
-    value = _verification_shape(value, ("lifecycle_started", "loss_detected", "expected_final_invocation_id",
-        "final_binding_id", "no_answer_reason", "question", "final_answer", "starts", "completions"))
+    base_keys = ("lifecycle_started", "loss_detected", "expected_final_invocation_id",
+        "final_binding_id", "no_answer_reason", "question", "final_answer", "starts", "completions")
+    # ``rejected_answer_ids`` (2026-11-08) is optional so older receipts verify.
+    value = _verification_shape(value, base_keys + (("rejected_answer_ids",) if
+        isinstance(value, Mapping) and "rejected_answer_ids" in value else ()))
+    rejected = [_verification_id(item) for item in _verification_list(value.get("rejected_answer_ids", ()), 2)]
     if type(value["lifecycle_started"]) is not bool or type(value["loss_detected"]) is not bool:
         raise ValueError("invalid verification flags")
     reason = value["no_answer_reason"]
@@ -1321,6 +1328,7 @@ def verification_expectation_payload(value):
     return {"lifecycle_started": value["lifecycle_started"], "loss_detected": value["loss_detected"],
             "expected_final_invocation_id": _verification_id(value["expected_final_invocation_id"], nullable=True),
             "final_binding_id": _verification_id(value["final_binding_id"], nullable=True), "no_answer_reason": reason,
+            "rejected_answer_ids": rejected,
             "question": _verification_digest(value["question"], nullable=True),
             "final_answer": _verification_digest(value["final_answer"], nullable=True), "starts": starts, "completions": completions}
 

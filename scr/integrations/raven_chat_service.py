@@ -401,6 +401,42 @@ def is_usable_summary(value: str, *, min_words: int = DEFAULT_SUMMARY_MIN_WORDS)
 
 
 @dataclass(frozen=True)
+class SamplingProfile:
+    """One named set of answer sampling fields sent to the model (plan 2026-11-08).
+
+    Used for the single regeneration of a degenerate answer: its fields
+    replace the answer's own ``temperature`` and ``sampling_extras`` for that
+    call only.  ``None`` fields are not sent.
+    """
+
+    name: str
+    temperature: float | None = None
+    top_p: float | None = None
+    top_k: int | None = None
+    presence_penalty: float | None = None
+    frequency_penalty: float | None = None
+    repetition_penalty: float | None = None
+
+    def fields(self) -> dict[str, float | int]:
+        values = {
+            "temperature": self.temperature, "top_p": self.top_p, "top_k": self.top_k,
+            "presence_penalty": self.presence_penalty, "frequency_penalty": self.frequency_penalty,
+            "repetition_penalty": self.repetition_penalty,
+        }
+        return {name: value for name, value in values.items() if value is not None}
+
+
+#: Decoding guards the GPU server accepts by name (mirrors its
+#: ``DECODING_GUARDS``, pinned by a test); the server builds the processor.
+DECODING_GUARDS = frozenset({"raven_no_repeat_ngram_v1"})
+
+#: The regeneration profile's settings; defaults are the served model card's
+#: sampling with the measured repetition penalty, until the replay measurement
+#: (tools/dev/answer_replay.py) chooses otherwise.
+RETRY_SAMPLING_DEFAULTS = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "repetition_penalty": 1.1}
+
+
+@dataclass(frozen=True)
 class RavenChatServiceSettings:
     """Production settings for this standalone service only."""
 
@@ -436,6 +472,12 @@ class RavenChatServiceSettings:
     answer_repetition_penalty: float | None = None
     answer_top_p: float | None = None
     answer_top_k: int | None = None
+    #: The sampling of the one regeneration of a degenerate answer
+    #: (``RAVEN_ANSWER_RETRY_*``, plan 2026-11-08 phase 3).
+    retry_sampling: SamplingProfile = SamplingProfile(name="retry", **RETRY_SAMPLING_DEFAULTS)
+    #: A server-side decoding guard named on answer calls
+    #: (``RAVEN_CHAT_ANSWER_DECODING_GUARD``, off until measured, 2026-11-08).
+    answer_decoding_guard: str | None = None
     lock_lease_seconds: float = 460.0
     memory_token_budget: int = 6_000
     summary_source_limit: int = 12
@@ -484,6 +526,16 @@ class RavenChatServiceSettings:
             answer_repetition_penalty=_optional_number("RAVEN_CHAT_ANSWER_REPETITION_PENALTY", 0.5, 2.0),
             answer_top_p=_optional_number("RAVEN_CHAT_ANSWER_TOP_P", 0.01, 1.0),
             answer_top_k=_optional_integer("RAVEN_CHAT_ANSWER_TOP_K", 1, 1000),
+            answer_decoding_guard=_optional_choice("RAVEN_CHAT_ANSWER_DECODING_GUARD", DECODING_GUARDS),
+            retry_sampling=SamplingProfile(
+                name="retry",
+                temperature=_number_or_default("RAVEN_ANSWER_RETRY_TEMPERATURE", RETRY_SAMPLING_DEFAULTS["temperature"], 0.0, 2.0),
+                top_p=_number_or_default("RAVEN_ANSWER_RETRY_TOP_P", RETRY_SAMPLING_DEFAULTS["top_p"], 0.01, 1.0),
+                top_k=int(_number_or_default("RAVEN_ANSWER_RETRY_TOP_K", RETRY_SAMPLING_DEFAULTS["top_k"], 1, 1000)),
+                repetition_penalty=_number_or_default(
+                    "RAVEN_ANSWER_RETRY_REPETITION_PENALTY", RETRY_SAMPLING_DEFAULTS["repetition_penalty"], 0.5, 2.0,
+                ),
+            ),
             lock_lease_seconds=_positive_float("RAVEN_CHAT_LOCK_LEASE_SECONDS", "460"),
             memory_token_budget=_positive_int("RAVEN_CHAT_MEMORY_TOKEN_BUDGET", "6000"),
             summary_source_limit=_positive_int("RAVEN_CHAT_SUMMARY_SOURCE_LIMIT", "12"),
@@ -893,10 +945,12 @@ class MedMoHttpChatClient:
         invocation: ModelInvocation,
         on_delta: StreamDeltaCallback | None = None,
         response_format: dict[str, Any] | None = None,
+        sampling: SamplingProfile | None = None,
     ) -> ModelAnswer:
         """Generate one answer, using SSE only when an ordered delta sink is supplied."""
         return await self._generate(
             messages=messages, invocation=invocation, on_delta=on_delta, response_format=response_format,
+            sampling=sampling,
         )
 
     async def _generate(
@@ -906,6 +960,7 @@ class MedMoHttpChatClient:
         invocation: ModelInvocation | None,
         on_delta: StreamDeltaCallback | None = None,
         response_format: dict[str, Any] | None = None,
+        sampling: SamplingProfile | None = None,
     ) -> ModelAnswer:
         """Run one answer POST.  A replay never reaches this method."""
         payload = {
@@ -923,6 +978,15 @@ class MedMoHttpChatClient:
         if self._settings.answer_temperature is not None:
             payload["temperature"] = self._settings.answer_temperature
         payload.update(self._settings.sampling_extras())
+        if self._settings.answer_decoding_guard is not None:
+            # The GPU server swaps this name for its own processor (2026-11-08).
+            payload["decoding_guard"] = self._settings.answer_decoding_guard
+        if sampling is not None:
+            # One regeneration of a degenerate answer (plan 2026-11-08): its
+            # profile replaces the answer's own sampling for this call only.
+            for name in ("temperature", "top_p", "top_k", "presence_penalty", "frequency_penalty", "repetition_penalty"):
+                payload.pop(name, None)
+            payload.update(sampling.fields())
         if invocation is not None:
             # The durable run UUID is server-generated before the signed POST.
             # The co-resident Gateway maps this opaque field to SGLang's
@@ -1866,6 +1930,7 @@ async def _generate_with_telemetry(
     invocation: ModelInvocation,
     on_delta: StreamDeltaCallback | None = None,
     response_format: dict[str, Any] | None = None,
+    sampling: SamplingProfile | None = None,
 ) -> ModelAnswer | str:
     method = getattr(llm, "generate_with_telemetry", None)
     if callable(method):
@@ -1879,7 +1944,11 @@ async def _generate_with_telemetry(
             arguments["on_delta"] = on_delta
         if response_format is not None:
             arguments["response_format"] = response_format
+        if sampling is not None:
+            arguments["sampling"] = sampling
         return await method(**arguments)
+    if sampling is not None:
+        raise ModelUnavailableError("This model client does not support a sampling profile")
     if response_format is not None:
         raise ModelUnavailableError("This model client does not support structured output")
     if on_delta is not None:
@@ -2673,6 +2742,22 @@ def _optional_number(name: str, low: float, high: float) -> float | None:
     if not math.isfinite(value) or not low <= value <= high:
         raise ServiceConfigurationError(f"{name} must be a number from {low:g} to {high:g}")
     return value
+
+
+def _optional_choice(name: str, allowed: frozenset[str]) -> str | None:
+    """An optional value from a closed set; unset or empty is ``None``."""
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return None
+    if raw not in allowed:
+        raise ServiceConfigurationError(f"{name} must be one of {', '.join(sorted(allowed))}")
+    return raw
+
+
+def _number_or_default(name: str, default: float, low: float, high: float) -> float:
+    """A bounded number from ``name``, or ``default`` when unset."""
+    value = _optional_number(name, low, high)
+    return float(default) if value is None else value
 
 
 def _optional_integer(name: str, low: int, high: int) -> int | None:

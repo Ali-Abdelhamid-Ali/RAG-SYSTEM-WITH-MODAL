@@ -281,8 +281,14 @@ def validate_export_receipt(raw, name):
     invocations = {row["invocation_id"]: row["invocation_kind"] for row in data["runs"] if row["invocation_id"] is not None}
     complete = data["completeness"]
     require(complete["complete"] is True and complete["reasons"] == [], "receipt_incomplete")
-    expected = keys(complete["expected"], {"lifecycle_started", "loss_detected", "expected_final_invocation_id",
-        "final_binding_id", "no_answer_reason", "question", "final_answer", "starts", "completions"})
+    raw_expected = complete["expected"]
+    # ``rejected_answer_ids`` (2026-11-08) is optional so older receipts verify.
+    optional = {"rejected_answer_ids"} if type(raw_expected) is dict and "rejected_answer_ids" in raw_expected else set()
+    expected = keys(raw_expected, {"lifecycle_started", "loss_detected", "expected_final_invocation_id",
+        "final_binding_id", "no_answer_reason", "question", "final_answer", "starts", "completions"} | optional)
+    rejected_ids = expected.get("rejected_answer_ids") or []
+    require(type(rejected_ids) is list and len(rejected_ids) <= 2, "rejected_bound")
+    rejected = {uuid_text(rid) for rid in rejected_ids}
     require(expected["lifecycle_started"] is True and expected["loss_detected"] is False, "lifecycle_incomplete")
     _text_summary(expected["question"]); _text_summary(expected["final_answer"])
     starts, finishes = {}, {}
@@ -323,7 +329,7 @@ def validate_export_receipt(raw, name):
         require(binding == final and final in answers and expected["no_answer_reason"] is None
                 and starts[final]["prompt"] is not None and starts[final]["context"] is not None
                 and finishes[final]["raw_completion"] is not None and finishes[final]["outcome"] == "succeeded"
-                and all(finishes[rid]["outcome"] == "failed" for rid in answers - {final}), "final_binding")
+                and all(finishes[rid]["outcome"] == "failed" or rid in rejected for rid in answers - {final}), "final_binding")
     return data
 
 

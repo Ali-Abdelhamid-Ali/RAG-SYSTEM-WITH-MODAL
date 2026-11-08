@@ -1909,6 +1909,8 @@ def _run_m53_library_answer(
     turn: str | None = None,
     summary: str | None = None,
     epoch_message_ids: frozenset[str] | None = None,
+    answer_quality=None,
+    retry_sampling=None,
 ):
     """Drive one native answer for M5.3 without a database.
 
@@ -2043,13 +2045,20 @@ def _run_m53_library_answer(
 
     generated: list[dict] = []
 
+    # ``raw`` may be a sequence: one answer per model call (plan 2026-11-08,
+    # the regeneration of a degenerate answer); an Exception item raises.
+    answers = iter(raw) if isinstance(raw, (list, tuple)) else None
+
     async def fake_generate(_llm, **kwargs):
         if raw is None:
             raise AssertionError("this branch must not call the model")
         generated.append(kwargs)
         if generate_error is not None:
             raise generate_error
-        return ModelAnswer(text=raw, finish_reason="stop")
+        text = next(answers) if answers is not None else raw
+        if isinstance(text, Exception):
+            raise text
+        return ModelAnswer(text=text, finish_reason="stop")
 
     monkeypatch.setattr(jobs, "_generate_with_telemetry", fake_generate)
     analyses: list[dict] = []
@@ -2066,8 +2075,10 @@ def _run_m53_library_answer(
             _leases=Leases(), _memory=SQLChatMemoryOrchestrator(token_budget=6_000), _llm=llm,
             _settings=SimpleNamespace(
                 history_limit=20, request_timeout_seconds=60, medmo_model="medmo-test", max_new_tokens=512,
+                retry_sampling=retry_sampling,
             ),
         ),
+        answer_quality=answer_quality,
         history_provider=History(),
         native_store_factory=lambda: SimpleNamespace() if epoch_message_ids is None else SimpleNamespace(
             native_selection_epoch_message_ids=lambda **_kwargs: epoch_message_ids),

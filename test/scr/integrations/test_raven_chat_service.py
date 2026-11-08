@@ -1560,3 +1560,45 @@ def test_answer_temperature_setting_defaults_to_greedy_and_accepts_none(monkeypa
         monkeypatch.setenv("RAVEN_CHAT_ANSWER_TEMPERATURE", bad)
         with pytest.raises(ServiceConfigurationError, match="RAVEN_CHAT_ANSWER_TEMPERATURE"):
             _optional_temperature("RAVEN_CHAT_ANSWER_TEMPERATURE", "0")
+
+
+def test_the_retry_profile_and_the_guard_reach_the_answer_request() -> None:
+    """2026-11-08: the regeneration's sampling replaces the answer's; the guard is named only when set."""
+    import dataclasses
+    import json as _json
+
+    from scr.integrations.raven_chat_service import SamplingProfile
+    from scr.integrations.raven_job_service import _generate_with_telemetry
+
+    bodies = []
+
+    async def handler(request):
+        bodies.append(_json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]})
+
+    settings = dataclasses.replace(_chat_settings(), answer_repetition_penalty=1.1, answer_decoding_guard="raven_no_repeat_ngram_v1")
+    profile = SamplingProfile(name="retry", temperature=0.7, top_p=0.8, top_k=20, repetition_penalty=1.05)
+
+    key = ServiceKey(key_id="api-gateway-a", purpose=ServicePurpose.GATEWAY, site="raven.localhost", secret=b"g" * 32)
+    auth = ServiceAuthSettings(
+        mode="signed", environment="isolated", authority="api.internal:8080", keys=(key,),
+        replay_redis_url="redis://replay:6379/0", allow_insecure_same_host_http=True,
+    )
+
+    async def scenario():
+        client = MedMoHttpChatClient(settings, http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+                                     service_auth_settings=auth)
+        try:
+            for sampling in (None, profile):
+                await _generate_with_telemetry(client, user_id="student-a", chat_id=None,
+                    messages=[ChatMessage(role="user", content="question")], invocation=None, sampling=sampling)
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+    first, second = bodies
+    assert (first["temperature"], first["repetition_penalty"]) == (0.0, 1.1) and "top_k" not in first
+    assert {key: second[key] for key in ("temperature", "top_p", "top_k", "repetition_penalty")} == {
+        "temperature": 0.7, "top_p": 0.8, "top_k": 20, "repetition_penalty": 1.05}
+    assert first["decoding_guard"] == second["decoding_guard"] == "raven_no_repeat_ngram_v1"
+    assert _chat_settings().answer_decoding_guard is None

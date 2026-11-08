@@ -188,3 +188,17 @@ def test_measurements_do_not_report_configured_auto_as_a_resolved_kv_dtype(
 
     monkeypatch.setattr(runtime_module, "_read_server_info", lambda port: {"max_total_num_tokens": 7, "kv_cache_dtype": "bfloat16"})
     assert runtime._collect_measurements().resolved_kv_cache_dtype == "bfloat16"
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_the_custom_logit_processor_flag_follows_its_setting(tmp_path: Path, enabled: bool) -> None:
+    """2026-11-08: only the server-injected decoding guard needs it; off by default."""
+    paths = QueryModelPaths(
+        medmo_model=tmp_path / "medmo", embedding_model=tmp_path / "embedding", reranker_model=tmp_path / "reranker",
+        embedding_metadata=tmp_path / "embedding.metadata", reranker_metadata=tmp_path / "reranker.metadata",
+        contract_manifest=Path("scr/gpu_modal/query_path_inference/model_contract.json"),
+    )
+    settings = QueryPathSettings(sglang_enable_custom_logit_processor=enabled)
+    command = QueryRuntime(settings=settings, paths=paths, port=8000).sglang_command()
+    assert ("--enable-custom-logit-processor" in command) is enabled
+    assert QueryPathSettings().sglang_enable_custom_logit_processor is False

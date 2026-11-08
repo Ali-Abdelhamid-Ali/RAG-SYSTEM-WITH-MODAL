@@ -1137,3 +1137,28 @@ def test_the_fact_buffer_and_the_sinks_keep_the_answer_check() -> None:
     bounded.record_answer_check(job_id, _check(), run_id=None)
     assert bounded.facts.take(job_id).answer_check.run_id is None
     assert NULL_JOB_TRACE_SINK.record_answer_check(job_id, _check(), run_id=run_id) is None
+
+
+def test_a_rejected_answer_run_must_be_a_started_answer_and_at_most_two():
+    """2026-11-08: the dispatcher rejects a degenerate answer run before its one regeneration."""
+    from uuid import UUID as _UUID
+
+    from scr.trace_export import JobTraceFactBuffer, ModelStartFact
+
+    buffer = JobTraceFactBuffer()
+    job = _UUID(int=501)
+    token = buffer.verification_event(job, "claim", attempts=1, lease_fence=1)
+    state = buffer._facts_for(job).verification
+    for number in (1, 2, 3):
+        buffer.verification_event(job, "plan", token=token, run_id=_UUID(int=number))
+        buffer.verification_event(job, "start", token=token, fact=ModelStartFact(run_id=_UUID(int=number), kind="answer", prompt_snapshot_complete=True))
+    buffer.verification_event(job, "reject", token=token, run_id=_UUID(int=1))
+    buffer.verification_event(job, "reject", token=token, run_id=_UUID(int=2))
+    assert state.rejected_answer_ids == [_UUID(int=1), _UUID(int=2)] and not state.loss_detected
+    buffer.verification_event(job, "reject", token=token, run_id=_UUID(int=3))
+    assert state.loss_detected
+
+    other = _UUID(int=502)
+    token = buffer.verification_event(other, "claim", attempts=1, lease_fence=1)
+    buffer.verification_event(other, "reject", token=token, run_id=_UUID(int=9))
+    assert buffer._facts_for(other).verification.loss_detected

@@ -1,0 +1,8 @@
+{
+  "description": "Decoding profiles measured by tools/dev/answer_replay.py (plan 2026-11-08, phase 2). Fields are SGLang OpenAI-compatible sampling fields sent as they are.",
+  "profiles": {
+    "current": {"temperature": 0.0, "repetition_penalty": 1.1},
+    "model_card": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "repetition_penalty": 1.1},
+    "nucleus": {"temperature": 0.6, "top_p": 0.9, "repetition_penalty": 1.05}
+  }
+}

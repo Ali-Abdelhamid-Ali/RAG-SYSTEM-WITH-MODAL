@@ -163,7 +163,8 @@ class ContextContract(unittest.TestCase):
         self.assertEqual(full.redact_attributes({"prompt_context": {"text": "CANARY"}}), {})
 
 
-def pipeline(*, prior=None, no_answer=False, mode="full", raw="RAW JSON CANARY", question="Exact question?", final="Final <answer> [S1]"):
+def pipeline(*, prior=None, no_answer=False, mode="full", raw="RAW JSON CANARY", question="Exact question?", final="Final <answer> [S1]",
+             regenerated=False):
     job = UUID(int=91)
     buffer = JobTraceFactBuffer()
     token = buffer.verification_event(job, "claim", attempts=1, lease_fence=10)
@@ -184,6 +185,11 @@ def pipeline(*, prior=None, no_answer=False, mode="full", raw="RAW JSON CANARY",
             asyncio.run(invoke(1, prior, None if prior == "failed" else "PRIOR RAW"))
             buffer.verification_event(job, "requeue", lease_fence=10)
             buffer.verification_event(job, "claim", attempts=2, lease_fence=11)
+        if regenerated:
+            # 2026-11-08: a degenerate first answer, rejected and regenerated
+            # once in the same claim (no requeue).
+            asyncio.run(invoke(2, "succeeded", "DEGENERATE RAW"))
+            buffer.verification_event(job, "reject", token=token, run_id=UUID(int=2))
         asyncio.run(invoke(3, "succeeded", raw))
         buffer.verification_event(job, "bind", token=token, run_id=UUID(int=3))
     facts = buffer.take(job)
@@ -235,6 +241,17 @@ class ReceiptPipeline(unittest.TestCase):
             root, observation = readback(payloads, receipt)
             with self.assertRaises(verifier.LinkageRefused):
                 verifier._verify_trace(root, receipt, "Exact question?", observation)
+
+    def test_a_rejected_then_regenerated_answer_agrees_with_verifier(self):
+        payloads, receipt, _ = pipeline(regenerated=True)
+        self.assertTrue(receipt["completeness"]["complete"], receipt["completeness"]["reasons"])
+        self.assertEqual(receipt["completeness"]["expected"]["rejected_answer_ids"], [str(UUID(int=2))])
+        root, observation = readback(payloads, receipt)
+        verifier._verify_trace(root, receipt, "Exact question?", observation)
+
+    def test_an_unrejected_prior_success_in_the_same_claim_is_still_refused(self):
+        payloads, receipt, _ = pipeline(prior="succeeded")
+        self.assertIn("prior_answer_outcome_invalid", receipt["completeness"]["reasons"])
 
     def test_explicit_no_answer_does_not_fabricate_model_invocation(self):
         payloads, receipt, _ = pipeline(no_answer=True)

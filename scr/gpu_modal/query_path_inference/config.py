@@ -171,6 +171,22 @@ class QueryPathSettings(BaseModel):
     sglang_schedule_conservativeness: float = Field(1.0, gt=0, description="SGLang scheduler OOM-safety conservativeness.")
     sglang_cuda_graph_max_batch_size: int = Field(32, ge=1, description="Largest batch covered by CUDA graph execution.")
     sglang_enable_metrics: bool = Field(True, description="Require SGLang queue/token metrics.")
+    # The decoding guard (plan 2026-11-08, phase 4): SGLang's built-in
+    # ``DeepseekOCRNoRepeatNGramLogitProcessor`` bans any token that would
+    # repeat an n-gram of the last ``window`` tokens of prompt + answer, so a
+    # loop and a long copy from the history cannot be decoded.  It needs
+    # SGLang's ``--enable-custom-logit-processor`` (off by default because a
+    # processor string is executable); this server injects the one allowlisted
+    # processor itself and refuses any client value.  Off until measured.
+    sglang_enable_custom_logit_processor: bool = Field(
+        False, description="Launch SGLang with --enable-custom-logit-processor (server-injected guard only).",
+    )
+    decoding_guard_ngram_size: int = Field(
+        0, ge=0, le=64, description="Token n-gram the guard forbids repeating; 0 turns the guard off.",
+    )
+    decoding_guard_window_size: int = Field(
+        0, ge=0, le=8_192, description="Trailing prompt+answer tokens the guard searches (its per-token cost).",
+    )
 
     # Query-only FlagEmbedding and reranking policy.
     embedding_max_length: int = Field(8_192, ge=1, description="BGE query token limit; must equal the active index contract.")
@@ -270,6 +286,20 @@ class QueryPathSettings(BaseModel):
             raise ValueError("vision diagnostic request ID must be a canonical UUID")
         return value
 
+    @field_validator("sglang_enable_custom_logit_processor", mode="before")
+    @classmethod
+    def _strict_custom_logit_processor_gate(cls, value: object) -> object:
+        """Only ``true``/``false``: this flag lets SGLang execute a processor string."""
+
+        if not isinstance(value, str):
+            return value
+        normalized = value.strip().lower()
+        if normalized in STRICT_TRUE_VALUES:
+            return True
+        if normalized in STRICT_FALSE_VALUES:
+            return False
+        raise ValueError("sglang_enable_custom_logit_processor must be exactly 'true' or 'false'")
+
     @field_validator("allow_scale_to_zero", mode="before")
     @classmethod
     def _strict_scale_to_zero_gate(cls, value: object) -> object:
@@ -305,6 +335,10 @@ class QueryPathSettings(BaseModel):
             raise ValueError("sglang_tensor_parallel_size must be exactly one")
         if self.uvicorn_workers != 1:
             raise ValueError("uvicorn_workers must be exactly one")
+        if self.decoding_guard_ngram_size and not self.sglang_enable_custom_logit_processor:
+            raise ValueError("the decoding guard needs sglang_enable_custom_logit_processor")
+        if self.decoding_guard_ngram_size and self.decoding_guard_window_size < self.decoding_guard_ngram_size:
+            raise ValueError("decoding_guard_window_size must be at least decoding_guard_ngram_size")
         if self.min_containers > self.max_containers:
             raise ValueError("min_containers cannot exceed max_containers")
         if self.buffer_containers > self.max_containers:
@@ -471,6 +505,7 @@ QUERY_PARAMETER_DOCS: tuple[ParameterDoc, ...] = (
     ParameterDoc("sglang_chunked_prefill_size / sglang_max_prefill_tokens", "Prefill chunk and batch limits.", "Increase for larger prefill throughput after memory tests.", "Decrease to reduce prefill OOM risk and decode interference.", "Must be validated against pinned SGLang help and live measurements."),
     ParameterDoc("sglang_schedule_policy / sglang_schedule_conservativeness", "SGLang queue ordering and OOM-safety bias.", "Increase conservativeness when retractions/OOM occur.", "Decrease only after stable queue measurements.", "fcfs is the starting policy; lpm is a measured cache-policy alternative."),
     ParameterDoc("sglang_quantization / requested_sglang_quantization_override / enable_sglang_quantization_override", "Checkpoint-compatible quantization mode and separately gated FP8 request.", "Enable the override only after image-local help and checkpoint compatibility tests.", "Keep auto when compatibility is unproven.", "Existing launch omits quantization; an FP8 request cannot alter it without the explicit gate."),
+    ParameterDoc("sglang_enable_custom_logit_processor / decoding_guard_ngram_size / decoding_guard_window_size", "Server-injected no-repeat n-gram guard over prompt+answer.", "Enable after the replay measurement shows no loop and no blocked medical term.", "Disable (ngram 0) if answers lose legitimate repeated terms or decoding slows.", "The window is scanned in Python every token: measure latency with the window size."),
     ParameterDoc("sglang_kv_cache_dtype / sglang_cuda_graph_max_batch_size", "KV representation and CUDA-graph batch ceiling.", "Increase graph batch only after memory/performance tests.", "Use smaller graph batches or auto KV mode for compatibility/OOM recovery.", "Exact flags require pinned-image help verification."),
     ParameterDoc("embedding_max_length / index_embedding_max_length / index_embedding_repository / index_embedding_revision / index_embeddings_l2_normalized / flag_embedding_version", "Query BGE token, repository, revision, normalization, and library-version contracts for the immutable active index.", "Change only with a separately indexed compatible profile.", "Change only with a separately indexed compatible profile.", "Length must match exactly and the local model must prove the same immutable repository/revision, dimensions, normalization, and pinned FlagEmbedding behavior; mismatch fails closed."),
     ParameterDoc("embedding_batch_size / rerank_batch_size / rerank_max_length", "FlagEmbedding work per GPU invocation and reranker pair limit.", "Increase after L4 memory/latency measurement.", "Decrease on GPU contention or latency growth.", "Compete with SGLang under gpu_semaphore."),

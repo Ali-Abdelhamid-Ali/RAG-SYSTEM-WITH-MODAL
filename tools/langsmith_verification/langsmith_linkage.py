@@ -325,8 +325,12 @@ def _prompt_expectation(messages: object) -> list[dict]:
 
 
 def _expectations(receipt: dict, actual: dict[str, object], question: str) -> None:
-    expected = _keys(receipt["completeness"]["expected"], {"lifecycle_started", "loss_detected",
-        "expected_final_invocation_id", "final_binding_id", "no_answer_reason", "question", "final_answer", "starts", "completions"})
+    raw_expected = receipt["completeness"]["expected"]
+    base_keys = {"lifecycle_started", "loss_detected", "expected_final_invocation_id", "final_binding_id",
+                 "no_answer_reason", "question", "final_answer", "starts", "completions"}
+    # ``rejected_answer_ids`` (2026-11-08) is optional so older receipts verify.
+    optional = {"rejected_answer_ids"} if type(raw_expected) is dict and "rejected_answer_ids" in raw_expected else set()
+    expected = _keys(raw_expected, base_keys | optional)
     _require(expected["lifecycle_started"] is True and expected["loss_detected"] is False, "lifecycle_incomplete")
     root = actual[receipt["root_run_id"]]
     inputs, outputs = _get(root, "inputs"), _get(root, "outputs")
@@ -381,7 +385,9 @@ def _expectations(receipt: dict, actual: dict[str, object], question: str) -> No
                  and not answer_ids, "no_answer_unproven")
     else:
         _require(binding == final and expected["no_answer_reason"] is None and final in answer_ids, "final_binding_mismatch")
-        _require(all(by_finish[rid]["outcome"] == "failed" for rid in answer_ids - {final}), "prior_answer_outcome_invalid")
+        rejected = {_uuid(rid) for rid in expected.get("rejected_answer_ids") or ()}
+        _require(all(by_finish[rid]["outcome"] == "failed" or rid in rejected for rid in answer_ids - {final}),
+                 "prior_answer_outcome_invalid")
         start, finish = by_start[final], by_finish[final]
         _require(start["prompt_snapshot_complete"] is True and start["prompt"] is not None
                  and start["context"] is not None and finish["raw_completion"] is not None

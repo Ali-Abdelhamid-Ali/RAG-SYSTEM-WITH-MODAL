@@ -10,6 +10,7 @@ it reaches this server.
 from __future__ import annotations
 
 import asyncio
+import functools
 from contextlib import asynccontextmanager
 import base64
 from collections.abc import Awaitable, Callable, Sequence
@@ -266,6 +267,7 @@ def create_app(
     settings: QueryPathSettings | None = None,
     sglang_client: httpx.AsyncClient | None = None,
     runtime_factory: Callable[[], _StartableRuntime] | None = None,
+    guard_processor: Callable[[], str] | None = None,
 ) -> FastAPI:
     """Create the private query model HTTP application.
 
@@ -317,6 +319,8 @@ def create_app(
     app.state.hybrid_parity = _HybridParityCache()
     app.state.sglang_client = sglang_client
     app.state.owns_sglang_client = sglang_client is None
+    # The serialized built-in no-repeat processor; tests inject a stand-in.
+    app.state.guard_processor = guard_processor or no_repeat_ngram_processor
     app.state.admission_tokens = asyncio.Queue(maxsize=app.state.settings.max_inputs)
     for _ in range(app.state.settings.max_inputs):
         app.state.admission_tokens.put_nowait(object())
@@ -481,6 +485,7 @@ def create_app(
     async def chat_completions(request: Request) -> Response:
         body = await _read_json_body(request, MAX_CHAT_REQUEST_BYTES)
         stream = await _validate_chat_payload(body, max_new_tokens=request.app.state.settings.max_new_tokens)
+        _apply_decoding_guard(body, settings=request.app.state.settings, processor=request.app.state.guard_processor)
         from .vision_contract import consolidate_system_messages
         try:
             body["messages"] = consolidate_system_messages(body["messages"])
@@ -910,6 +915,42 @@ def _safe_readiness_value(value: object) -> bool:
     return isinstance(value, (str, int, bool))
 
 
+#: Request fields only this server may set (2026-11-08).  SGLang deserializes
+#: a ``custom_logit_processor`` string with dill, i.e. runs it, so a client
+#: value is refused before it can reach the model process; the one allowlisted
+#: decoding guard is injected by the server itself.
+SERVER_ONLY_CHAT_FIELDS = frozenset({"custom_logit_processor", "custom_params"})
+
+
+#: The decoding guards a client may name; the server builds the processor.
+DECODING_GUARDS = frozenset({"raven_no_repeat_ngram_v1"})
+
+
+@functools.lru_cache(maxsize=1)
+def no_repeat_ngram_processor() -> str:
+    """SGLang's built-in no-repeat n-gram processor, serialized once (v0.5.19)."""
+
+    from sglang.srt.sampling.custom_logit_processor import DeepseekOCRNoRepeatNGramLogitProcessor
+
+    return DeepseekOCRNoRepeatNGramLogitProcessor.to_str()
+
+
+def _apply_decoding_guard(body: dict[str, Any], *, settings: QueryPathSettings, processor: Callable[[], str]) -> None:
+    """Replace an allowlisted ``decoding_guard`` name with the server's own processor and limits."""
+
+    name = body.pop("decoding_guard", None)
+    if name is None:
+        return
+    if name not in DECODING_GUARDS:
+        raise HTTPException(status_code=400, detail="unknown decoding guard")
+    if not settings.sglang_enable_custom_logit_processor or settings.decoding_guard_ngram_size <= 0:
+        raise HTTPException(status_code=400, detail="the decoding guard is not enabled on this server")
+    body["custom_logit_processor"] = processor()
+    body["custom_params"] = {
+        "ngram_size": settings.decoding_guard_ngram_size, "window_size": settings.decoding_guard_window_size,
+    }
+
+
 async def _validate_chat_payload(body: dict[str, Any], *, max_new_tokens: int) -> bool:
     model = body.get("model", LOCAL_CHAT_MODEL)
     if model not in _COMPATIBLE_CHAT_MODELS:
@@ -917,6 +958,8 @@ async def _validate_chat_payload(body: dict[str, Any], *, max_new_tokens: int) -
     body["model"] = LOCAL_CHAT_MODEL
     if "rid" in body:
         raise HTTPException(status_code=400, detail="request_id is required for cancellation correlation")
+    if SERVER_ONLY_CHAT_FIELDS & set(body):
+        raise HTTPException(status_code=400, detail="custom logit processors are set by the server only")
     request_id = body.pop("request_id", None)
     if request_id is not None:
         if not isinstance(request_id, str) or _REQUEST_ID.fullmatch(request_id) is None:

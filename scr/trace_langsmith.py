@@ -675,7 +675,11 @@ def _receipt_completeness(payloads, *, mode):
     elif final_id is None or final_id != expected["final_binding_id"]:
         reasons.add("final_binding_missing")
     else:
+        # A non-final answer run failed, or was rejected as degenerate and
+        # regenerated once (2026-11-08, recorded by the dispatcher).
+        rejected = set(expected.get("rejected_answer_ids") or ())
         if any(value["kind"] == "answer" and run_id != final_id and value["outcome"] != "failed"
+               and run_id not in rejected
                for run_id, value in finishes.items()):
             reasons.add("prior_answer_outcome_invalid")
         start, finish, model = starts.get(final_id), finishes.get(final_id), models.get(final_id)

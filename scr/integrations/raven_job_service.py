@@ -10,7 +10,8 @@ from __future__ import annotations
 from scr.shared import local_gpu_gate
 from scr.shared.image_type import MAX_QUESTION_IMAGES
 from scr.shared.answer_quality import (
-    AnswerQualitySettings, condense_to_words, degenerate_history_answer, remove_presentation_marks, truncate_loop,
+    AnswerQualitySettings, condense_to_words, degenerate_answer, degenerate_history_answer, remove_presentation_marks,
+    repetition_rate, truncate_loop,
 )
 from scr.shared.answer_check import AnswerCheck, check_answer, record_answer_check
 from scr.shared.answer_style import STYLE_INSTRUCTION, without_emoji
@@ -1821,6 +1822,22 @@ class NativeRavenJobGenerationHandler:
                 )
             _stage_timing(job.id, stage, stage_started, run_id=run_id)
             answer, _ = _answer_fields(outcome)
+            # Plan 2026-11-08 (phase 3): an answer that is empty, repetitive or
+            # an echo of the question, judged as generated, is regenerated
+            # once with the retry sampling profile; the student always gets
+            # the better of the two.  Text answers of the normal route only.
+            regeneration_reason: str | None = None
+            if (
+                self._answer_quality.regeneration_enabled and not structured_answer_enabled
+                and selected_image is None and v10_prompt is None and turn_route == "answer"
+            ):
+                regenerated = await self._regenerate_degenerate_answer(
+                    job=job, trace_token=trace_token, invocation=invocation, outcome=outcome, answer=answer,
+                    question=source.content, generation_arguments=generation_arguments, call_started=started,
+                )
+                if regenerated is not None:
+                    outcome, answer, invocation, regeneration_reason = regenerated
+                    run_id = invocation.run_id
             if not structured_answer_enabled:
                 # Plan W3 (2026-11-05): a looping answer ("الجسم النقطي" twenty
                 # times, finish_reason=length) is cut before its first
@@ -2100,6 +2117,7 @@ class NativeRavenJobGenerationHandler:
                 finish_reason=_native_finish_reason(getattr(outcome, "finish_reason", None)),
                 observation_kind=observation_kind, response_kind=response_kind,
                 service_grounding_outcome="material_rejected" if selected_image is not None and literal_grounding_rejected else None,
+                regeneration_reason=regeneration_reason,
             )
             # Delivery can observe persistence before this coroutine resumes.
             # Bind the chosen generation now; durable/readback gates stay separate.
@@ -2428,6 +2446,71 @@ class NativeRavenJobGenerationHandler:
                 with suppress(Exception):
                     await delta_buffer.close()
             await lease.release()
+
+    async def _regenerate_degenerate_answer(
+        self, *, job: Any, trace_token: Any, invocation: ModelInvocation, outcome: Any, answer: Any,
+        question: str, generation_arguments: Mapping[str, Any], call_started: float,
+    ) -> tuple[Any, Any, ModelInvocation, str] | None:
+        """One regeneration of a degenerate answer; ``None`` when the first answer stands.
+
+        Returns ``(outcome, answer, invocation, reason)`` of the answer to keep
+        (the first one when the second is not better).  The second call never
+        streams, starts only when both calls fit within one model call's time
+        (so every existing lease still covers it), and its failure keeps the
+        first answer: the student is never failed because of it.
+        """
+
+        quality = self._answer_quality
+        first_text = strip_outside_sources_declarations(answer) if isinstance(answer, str) else ""
+        reason = degenerate_answer(first_text, question=question, settings=quality)
+        if reason is None:
+            return None
+        sampling = getattr(self._chat._settings, "retry_sampling", None)
+        budget = float(getattr(self._chat._settings, "request_timeout_seconds", 0) or 0) - (time.monotonic() - call_started)
+        remaining = _native_library_remaining_seconds(job)
+        if remaining is not None:
+            budget = min(budget, remaining)
+        if sampling is None or budget < quality.regeneration_timeout_seconds:
+            log_metric("stage_end", stage="generation", job_id=str(job.id), outcome="success", duration_ms=0,
+                       error_code=f"answer_regeneration_skipped_{reason}")
+            return None
+        sink = getattr(self, "_trace_sink", None)
+        # The first run is recorded as rejected, the second becomes the
+        # expected final one (the LangSmith verifier accepts a rejected run).
+        _trace_verification_event(sink, job.id, "reject", token=trace_token, run_id=invocation.run_id)
+        retry_invocation = _dataclass_replace(invocation, run_id=uuid4())
+        _trace_verification_event(sink, job.id, "plan", token=trace_token, run_id=retry_invocation.run_id)
+        arguments = {**generation_arguments, "invocation": retry_invocation, "on_delta": None, "sampling": sampling}
+        started = time.monotonic()
+        try:
+            with anyio.fail_after(min(budget, quality.regeneration_timeout_seconds)):
+                retry_outcome = await _generate_with_telemetry(self._chat._llm, **arguments)
+        except Exception as error:  # noqa: BLE001 - the second attempt is optional; cancellation still propagates
+            _trace_verification_event(sink, job.id, "plan", token=trace_token, run_id=invocation.run_id)
+            log_metric("stage_failure", stage="generation", job_id=str(job.id), outcome="failure",
+                       duration_ms=max(0, int((time.monotonic() - started) * 1000)),
+                       error_class=type(error).__name__, error_code=f"answer_regeneration_failed_{reason}")
+            return outcome, answer, invocation, reason
+        retry_answer, _ = _answer_fields(retry_outcome)
+        retry_text = strip_outside_sources_declarations(retry_answer) if isinstance(retry_answer, str) else ""
+        retry_reason = degenerate_answer(retry_text, question=question, settings=quality)
+        ngram = quality.history_repetition_ngram_words
+        second_is_better = retry_reason is None or (
+            retry_reason != "empty"
+            and (reason == "empty" or repetition_rate(retry_text, ngram_words=ngram) < repetition_rate(first_text, ngram_words=ngram))
+        )
+        duration_ms = max(0, int((time.monotonic() - started) * 1000))
+        if second_is_better:
+            log_metric("stage_end", stage="generation", job_id=str(job.id), outcome="success",
+                       duration_ms=duration_ms, error_code=f"answer_regenerated_{reason}")
+            return retry_outcome, retry_answer, retry_invocation, reason
+        # Both degenerate and the first is no worse: keep it; the second run
+        # is recorded as rejected and the first becomes final again.
+        _trace_verification_event(sink, job.id, "reject", token=trace_token, run_id=retry_invocation.run_id)
+        _trace_verification_event(sink, job.id, "plan", token=trace_token, run_id=invocation.run_id)
+        log_metric("stage_end", stage="generation", job_id=str(job.id), outcome="success",
+                   duration_ms=duration_ms, error_code=f"answer_regeneration_kept_first_{reason}")
+        return outcome, answer, invocation, reason
 
     async def _v10_answer(
         self, *, job: Any, access: StudentAccessContext, source: Any, prompt: Any,
@@ -4281,6 +4364,7 @@ def _native_answer_decision(
     observation_kind: str | None = None,
     response_kind: str | None = None,
     service_grounding_outcome: str | None = None,
+    regeneration_reason: str | None = None,
 ):
     """Build a bounded terminal snapshot from server-derived worker state."""
 
@@ -4332,6 +4416,7 @@ def _native_answer_decision(
             answer_sentence_count=answer_sentence_count,
             sentence_count_overflow=sentence_count_overflow,
             observation_kind=None, response_kind=response_kind, service_grounding_outcome=service_grounding_outcome,
+            regeneration_reason=regeneration_reason,
         )
     cited_sentence_count, answer_sentence_count, sentence_count_overflow = _citation_sentence_coverage(
         answer_text, citation_valid_labels,
@@ -4354,6 +4439,7 @@ def _native_answer_decision(
         answer_sentence_count=answer_sentence_count,
         sentence_count_overflow=sentence_count_overflow,
         observation_kind=observation_kind, response_kind=response_kind,
+        regeneration_reason=regeneration_reason,
     )
 
 
@@ -4439,12 +4525,16 @@ async def _generate_with_telemetry(
     invocation: ModelInvocation,
     on_delta: Callable[[str], Any] | None = None,
     response_format: dict[str, Any] | None = None,
+    sampling: Any | None = None,
 ) -> Any:
     arguments: dict[str, Any] = {
         "user_id": user_id, "chat_id": chat_id, "messages": messages, "invocation": invocation,
     }
     if response_format is not None:
         arguments["response_format"] = response_format
+    if sampling is not None:
+        # The one regeneration never streams (plan 2026-11-08).
+        arguments["sampling"] = sampling
     if on_delta is not None:
         # The chat-only LangGraph adapter owns the streaming transport shape;
         # the durable worker remains responsible only for fences and storage.

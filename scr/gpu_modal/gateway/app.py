@@ -253,6 +253,11 @@ async def _json_body(request: Request) -> dict[str, Any]:
     return parsed
 
 
+#: Fields the GPU server alone may set (mirrors its ``SERVER_ONLY_CHAT_FIELDS``,
+#: pinned by a test): refused here too, as a second line (2026-11-08).
+SERVER_ONLY_CHAT_FIELDS = frozenset({"custom_logit_processor", "custom_params"})
+
+
 def _validate_chat_image_payload(request: Request, body: dict[str, Any]) -> None:
     """Permit exactly one verified inline image in an otherwise normal chat body.
 
@@ -1206,6 +1211,8 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request, _: None = Depends(throttle)) -> Response:
         body = await _json_body(request)
+        if SERVER_ONLY_CHAT_FIELDS & set(body):
+            raise _error(400, "custom logit processors are set by the model server only", "invalid_request_error")
         _validate_chat_image_payload(request, body)
         if body.setdefault("model", MEDMO_MODEL) != MEDMO_MODEL:
             raise _model_error(MEDMO_MODEL)

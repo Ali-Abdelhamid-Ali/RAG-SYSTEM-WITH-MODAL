@@ -44,6 +44,9 @@ _POST_PROCESSING_STATUSES = frozenset({
 })
 _QUERY_STATUSES = frozenset({"deterministic_baseline", "rewrite_used", "rewrite_unavailable_fallback", "rewrite_fallback", "not_applicable"})
 _FALLBACK_STATUSES = VALID_ANSWER_FALLBACK_STATUSES
+#: Why an answer was regenerated once; mirrors ``scr.shared.answer_quality.DegenerateReason``
+#: (platform), pinned by a test.
+REGENERATION_REASONS = frozenset({"empty", "repetitive", "echo"})
 _IMAGE_V3_PROMPT_VERSIONS = frozenset({"raven-native-image-interpretation-v3", "raven-native-image-interpretation-mixed-v3"})
 _PROMPT_VERSIONS = frozenset({
     "raven-native-answer-v1", "raven-native-answer-v2", "raven-native-library-answer-v1", "raven-native-library-answer-v2",
@@ -641,8 +644,13 @@ class NativeAnswerDecision:
     # None identifies legacy answers whose prompt access cannot be proved.
     lms_access_contract: str | None = None
     lms_source_lessons: tuple[LmsSourceLessons, ...] | None = None
+    #: Why the first answer was rejected and regenerated once (2026-11-08):
+    #: ``empty``, ``repetitive`` or ``echo``; ``None`` when it was not.
+    regeneration_reason: str | None = None
 
     def __post_init__(self) -> None:
+        if self.regeneration_reason is not None and self.regeneration_reason not in REGENERATION_REASONS:
+            raise ValueError("native answer decision regeneration reason is invalid")
         if self.lms_access_contract is not None or self.lms_source_lessons is not None:
             if self.lms_access_contract != LMS_ACCESS_CONTRACT or self.lms_source_lessons is None:
                 raise ValueError("native answer LMS provenance is invalid")
@@ -807,6 +815,8 @@ class NativeAnswerDecision:
             value["response_kind"] = self.response_kind
         if self.service_grounding_outcome is not None:
             value["service_grounding_outcome"] = self.service_grounding_outcome
+        if self.regeneration_reason is not None:
+            value["regeneration_reason"] = self.regeneration_reason
         return json.dumps(
             value,
             ensure_ascii=False, separators=(",", ":"), sort_keys=True,
@@ -833,7 +843,9 @@ class NativeAnswerDecision:
                 raise ValueError("native answer decision LMS provenance is incomplete")
             expected |= provenance
             payload["lms_source_lessons"] = parse_lms_groups(payload["lms_source_lessons"])
-        if set(payload) not in (expected, expected | {"observation_kind"}, expected | {"response_kind"}, expected | {"response_kind", "service_grounding_outcome"}):
+        # ``regeneration_reason`` (2026-11-08) may accompany any shape.
+        shape = set(payload) - {"regeneration_reason"}
+        if shape not in (expected, expected | {"observation_kind"}, expected | {"response_kind"}, expected | {"response_kind", "service_grounding_outcome"}):
             raise ValueError("native answer decision JSON has an invalid shape")
         try:
             decision = cls(**payload)

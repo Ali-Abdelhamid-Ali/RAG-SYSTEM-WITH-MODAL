@@ -961,3 +961,21 @@ def test_timed_stream_logs_client_cancellation_and_releases_admission(monkeypatc
     assert terminal["outcome"] == "cancelled"
     assert sum(fields.get("stage") == "stream_closed" for _, fields in metrics) == 1
     assert stream.closed is True
+
+
+@pytest.mark.parametrize("field", ["custom_logit_processor", "custom_params"])
+def test_chat_refuses_a_client_logit_processor_before_any_upstream_call(field) -> None:
+    """2026-11-08: a processor string is executable in SGLang; only the GPU server sets it."""
+    transport = _RecordingTransport([httpx.Response(200, json={"status": "ready"})])
+    payload = {"messages": [{"role": "user", "content": "hi"}], field: "anything"}
+    with TestClient(create_app(_gateway_settings(), transport=transport)) as client:
+        response = client.post("/v1/chat/completions", headers=_auth_headers(), json=payload)
+    assert response.status_code == 400
+    assert transport.requests == []
+
+
+def test_the_gateway_and_the_gpu_server_refuse_the_same_fields() -> None:
+    from scr.gpu_modal.gateway.app import SERVER_ONLY_CHAT_FIELDS as gateway_fields
+    from scr.gpu_modal.query_path_inference.http_server import SERVER_ONLY_CHAT_FIELDS as server_fields
+
+    assert gateway_fields == server_fields

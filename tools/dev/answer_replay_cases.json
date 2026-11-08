@@ -1,0 +1,26 @@
+{
+  "description": "Extra replay cases beyond tools/dev/eval_questions.json (plan 2026-11-08). 'path' is the production prompt the case is built with: 'plain' (no material) or 'outside' (material chosen, no excerpt passed the floor). 'history' is the earlier conversation, oldest first.",
+  "cases": [
+    {
+      "id": "poisoned-2304dd01",
+      "kind": "detail",
+      "path": "outside",
+      "question": "ممكن تشرحلي تشريح العيون و كل مكوناتها بالتفصيل الدقيق",
+      "history": [
+        ["user", "يعني ايه ؟"],
+        ["assistant", "يعني ايه؟"],
+        ["user", "ممكن تشرحلي تشريح العيون و كل مكوناتها بالتفصيل الدقيق"],
+        ["assistant", "العين هي عضو حسي يُستخدم في الرؤية. وتتكون العين من جزئين: جزء خارجي وجزء داخلي. الجزء الخارجي يُعرف باسم \"القزحية\" ويتكون من جزء خارجي يُعرف باسم \"القزحية\" وجزء داخلي يُعرف باسم \"القرنية\". الجزء الداخلي يُعرف باسم \"الجسم البصري\" ويتكون من جزء خارجي يُعرف باسم \"الجسم البصري\" وجزء داخلي يُعرف باسم \"الجسم البصري\".\n\nمالقيتش الجزء ده في المادة المختارة، فالإجابة دي من المعرفة الطبية العامة للمساعد."],
+        ["user", "يعني ايه عين ؟"],
+        ["assistant", "العين هي عضو حسي يُستخدم في الرؤية. وتتكون العين من جزئين: جزء خارجي وجزء داخلي. الجزء الخارجي يُعرف باسم \"القزحية\" ويتكون من جزء خارجي يُعرف باسم \"القزحية\" وجزء داخلي يُعرف باسم \"القرنية\". الجزء الداخلي يُعرف باسم \"الجسم البصري\" ويتكون من جزء خارجي يُعرف باسم \"الجسم البصري\" وجزء داخلي يُعرف باسم \"الجسم البصري\".\n\nمالقيتش الجزء ده في المادة المختارة، فالإجابة دي من المعرفة الطبية العامة للمساعد."]
+      ]
+    },
+    {"id": "detail-ar-retina", "kind": "detail", "path": "plain", "question": "اشرحلي طبقات الشبكية بالتفصيل وكل طبقة وظيفتها ايه", "history": []},
+    {"id": "detail-ar-muscles", "kind": "detail", "path": "plain", "question": "عدّد كل عضلات العين الخارجية وأعصابها ووظيفة كل عضلة", "history": []},
+    {"id": "detail-ar-lens", "kind": "detail", "path": "outside", "question": "اشرحلي العدسة البلورية بالتفصيل: تركيبها ووظيفتها وإزاي بتتغير مع السن", "history": []},
+    {"id": "detail-ar-glaucoma", "kind": "multipart", "path": "plain", "question": "ايه الفرق بين الجلوكوما مفتوحة الزاوية ومغلقة الزاوية وازاي بيتعالجوا؟", "history": []},
+    {"id": "detail-en-cornea", "kind": "detail", "path": "plain", "question": "Explain in detail all the layers of the cornea and the role of each one.", "history": []},
+    {"id": "detail-en-pathway", "kind": "detail", "path": "outside", "question": "Explain the visual pathway from the retina to the occipital cortex in detail.", "history": []},
+    {"id": "detail-en-nerves", "kind": "detail", "path": "plain", "question": "List all the cranial nerves involved in eye movement and what each one controls.", "history": []}
+  ]
+}

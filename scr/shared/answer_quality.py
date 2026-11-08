@@ -34,6 +34,7 @@ __all__ = [
     "DegenerateReason",
     "check_loop",
     "condense_to_words",
+    "degenerate_answer",
     "degenerate_history_answer",
     "new_word_count",
     "repetition_rate",
@@ -82,6 +83,14 @@ DEFAULT_HISTORY_REPETITION_NGRAM_WORDS = 4
 #: An earlier answer that adds fewer words than this beyond its question (an
 #: echo: "يعني ايه؟" answered "يعني ايه؟") never re-enters a prompt; 0 is off.
 DEFAULT_HISTORY_ECHO_MIN_NEW_WORDS = 1
+ANSWER_MAX_REPETITION_RATE_ENV = "RAVEN_ANSWER_MAX_REPETITION_RATE"
+ANSWER_REGENERATION_ENABLED_ENV = "RAVEN_ANSWER_REGENERATION_ENABLED"
+ANSWER_REGENERATION_TIMEOUT_ENV = "RAVEN_ANSWER_REGENERATION_TIMEOUT_SECONDS"
+#: A new answer above this seq-rep-4 (the same measurement as the history
+#: limit) is degenerate and regenerated once (plan 2026-11-08, phase 3).
+DEFAULT_ANSWER_MAX_REPETITION_RATE = 0.11
+#: The second attempt starts only if this much of the job's window remains.
+DEFAULT_ANSWER_REGENERATION_TIMEOUT_SECONDS = 120.0
 #: How much of an earlier assistant answer the next prompt sees (2026-11-05):
 #: a small model copies long context verbatim, so a prior answer is kept to
 #: its first sentences.  0 keeps answers whole.
@@ -98,8 +107,19 @@ class AnswerQualitySettings:
     history_max_repetition_rate: float = DEFAULT_HISTORY_MAX_REPETITION_RATE
     history_repetition_ngram_words: int = DEFAULT_HISTORY_REPETITION_NGRAM_WORDS
     history_echo_min_new_words: int = DEFAULT_HISTORY_ECHO_MIN_NEW_WORDS
+    answer_max_repetition_rate: float = DEFAULT_ANSWER_MAX_REPETITION_RATE
+    regeneration_enabled: bool = True
+    regeneration_timeout_seconds: float = DEFAULT_ANSWER_REGENERATION_TIMEOUT_SECONDS
 
     def __post_init__(self) -> None:
+        answer_rate = self.answer_max_repetition_rate
+        if isinstance(answer_rate, bool) or not isinstance(answer_rate, (int, float)) or not 0 < float(answer_rate) <= 1:
+            raise ValueError(f"{ANSWER_MAX_REPETITION_RATE_ENV} must be a number above 0 and at most 1")
+        if not isinstance(self.regeneration_enabled, bool):
+            raise ValueError(f"{ANSWER_REGENERATION_ENABLED_ENV} must be true or false")
+        timeout = self.regeneration_timeout_seconds
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 5 <= float(timeout) <= 420:
+            raise ValueError(f"{ANSWER_REGENERATION_TIMEOUT_ENV} must be from 5 to 420 seconds")
         rate = self.history_max_repetition_rate
         if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not 0 < float(rate) <= 1:
             raise ValueError(f"{HISTORY_MAX_REPETITION_RATE_ENV} must be a number above 0 and at most 1")
@@ -127,6 +147,14 @@ class AnswerQualitySettings:
             except ValueError:
                 raise ValueError(f"{name} must be an integer") from None
 
+        def flag(name: str, default: bool) -> bool:
+            raw = (env.get(name) or "").strip().lower()
+            if not raw:
+                return default
+            if raw not in {"true", "false"}:
+                raise ValueError(f"{name} must be true or false")
+            return raw == "true"
+
         def decimal(name: str, default: float) -> float:
             raw = (env.get(name) or "").strip()
             if not raw:
@@ -143,6 +171,9 @@ class AnswerQualitySettings:
             history_max_repetition_rate=decimal(HISTORY_MAX_REPETITION_RATE_ENV, DEFAULT_HISTORY_MAX_REPETITION_RATE),
             history_repetition_ngram_words=number(HISTORY_REPETITION_NGRAM_ENV, DEFAULT_HISTORY_REPETITION_NGRAM_WORDS),
             history_echo_min_new_words=number(HISTORY_ECHO_MIN_NEW_WORDS_ENV, DEFAULT_HISTORY_ECHO_MIN_NEW_WORDS),
+            answer_max_repetition_rate=decimal(ANSWER_MAX_REPETITION_RATE_ENV, DEFAULT_ANSWER_MAX_REPETITION_RATE),
+            regeneration_enabled=flag(ANSWER_REGENERATION_ENABLED_ENV, True),
+            regeneration_timeout_seconds=decimal(ANSWER_REGENERATION_TIMEOUT_ENV, DEFAULT_ANSWER_REGENERATION_TIMEOUT_SECONDS),
         )
 
 
@@ -268,6 +299,29 @@ def new_word_count(answer: str, question: str) -> int:
 DegenerateReason = Literal["empty", "repetitive", "echo"]
 
 
+def _degenerate(
+    text: str, *, question: str | None, max_repetition_rate: float, ngram_words: int, min_new_words: int,
+) -> "DegenerateReason | None":
+    if not _words(text):
+        return "empty"
+    if max_repetition_rate < 1 and repetition_rate(text, ngram_words=ngram_words) > max_repetition_rate:
+        return "repetitive"
+    if question is not None and min_new_words > 0 and new_word_count(text, question) < min_new_words:
+        return "echo"
+    return None
+
+
+def degenerate_answer(
+    answer: str, *, question: str | None, settings: AnswerQualitySettings
+) -> "DegenerateReason | None":
+    """Why a new answer, as generated, is degenerate and worth one regeneration, or ``None``."""
+
+    return _degenerate(
+        answer, question=question, max_repetition_rate=settings.answer_max_repetition_rate,
+        ngram_words=settings.history_repetition_ngram_words, min_new_words=settings.history_echo_min_new_words,
+    )
+
+
 def degenerate_history_answer(
     answer: str, *, question: str | None, settings: AnswerQualitySettings
 ) -> DegenerateReason | None:
@@ -277,15 +331,7 @@ def degenerate_history_answer(
     the measured limit, or nothing added beyond the question it answered.
     """
 
-    if not _words(answer):
-        return "empty"
-    if settings.history_max_repetition_rate < 1 and repetition_rate(
-        answer, ngram_words=settings.history_repetition_ngram_words,
-    ) > settings.history_max_repetition_rate:
-        return "repetitive"
-    if (
-        question is not None and settings.history_echo_min_new_words > 0
-        and new_word_count(answer, question) < settings.history_echo_min_new_words
-    ):
-        return "echo"
-    return None
+    return _degenerate(
+        answer, question=question, max_repetition_rate=settings.history_max_repetition_rate,
+        ngram_words=settings.history_repetition_ngram_words, min_new_words=settings.history_echo_min_new_words,
+    )

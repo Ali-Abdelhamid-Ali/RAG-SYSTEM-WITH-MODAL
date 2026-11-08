@@ -213,3 +213,20 @@ def test_vision_wire_diagnostic_defaults_off_and_explicit_uuid_roundtrips():
 def test_vision_wire_diagnostic_rejects_noncanonical_id(value):
     with pytest.raises(ValidationError):
         QueryPathSettings(vision_wire_diagnostic_request_id=value)
+
+
+def test_the_decoding_guard_needs_its_flag_and_a_window_at_least_its_ngram() -> None:
+    import pytest
+
+    from scr.gpu_modal.query_path_inference.config import QueryPathSettings
+
+    with pytest.raises(ValueError):
+        QueryPathSettings(decoding_guard_ngram_size=12, decoding_guard_window_size=1024)
+    with pytest.raises(ValueError):
+        QueryPathSettings(sglang_enable_custom_logit_processor=True, decoding_guard_ngram_size=12, decoding_guard_window_size=8)
+    ok = QueryPathSettings(sglang_enable_custom_logit_processor=True, decoding_guard_ngram_size=12, decoding_guard_window_size=1024)
+    assert ok.decoding_guard_window_size == 1024
+    for spelling in ("1", "yes", "on"):
+        with pytest.raises(ValueError):
+            QueryPathSettings.from_env({"RAG_QUERY_SGLANG_ENABLE_CUSTOM_LOGIT_PROCESSOR": spelling})
+    assert QueryPathSettings.from_env({"RAG_QUERY_SGLANG_ENABLE_CUSTOM_LOGIT_PROCESSOR": "true"}).sglang_enable_custom_logit_processor

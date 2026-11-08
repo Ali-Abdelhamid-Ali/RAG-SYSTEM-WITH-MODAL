@@ -38,3 +38,25 @@ def test_only_the_set_fields_join_the_answer_payload():
         "answer_top_p": 0.8, "answer_top_k": 20,
     })()
     assert rcs.RavenChatServiceSettings.sampling_extras(probe) == {"presence_penalty": 1.5, "top_p": 0.8, "top_k": 20}
+
+
+def test_the_client_names_only_guards_the_gpu_server_accepts(monkeypatch) -> None:
+    import pytest
+
+    from scr.gpu_modal.query_path_inference.http_server import DECODING_GUARDS as server_guards
+    from scr.integrations.raven_chat_service import DECODING_GUARDS, _optional_choice, ServiceConfigurationError
+
+    assert DECODING_GUARDS == server_guards
+    monkeypatch.setenv("RAVEN_CHAT_ANSWER_DECODING_GUARD", "raven_no_repeat_ngram_v1")
+    assert _optional_choice("RAVEN_CHAT_ANSWER_DECODING_GUARD", DECODING_GUARDS) == "raven_no_repeat_ngram_v1"
+    monkeypatch.setenv("RAVEN_CHAT_ANSWER_DECODING_GUARD", "custom")
+    with pytest.raises(ServiceConfigurationError):
+        _optional_choice("RAVEN_CHAT_ANSWER_DECODING_GUARD", DECODING_GUARDS)
+
+
+def test_the_retry_profile_replaces_the_answer_sampling_for_its_call_only() -> None:
+    from scr.integrations.raven_chat_service import SamplingProfile
+
+    profile = SamplingProfile(name="retry", temperature=0.7, top_p=0.8, top_k=20, repetition_penalty=1.1)
+    assert profile.fields() == {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "repetition_penalty": 1.1}
+    assert SamplingProfile(name="empty").fields() == {}

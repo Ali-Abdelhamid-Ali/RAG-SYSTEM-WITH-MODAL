@@ -78,6 +78,8 @@ from . import account_names as ACCOUNT
 from .bge_m3_hybrid_inference import model_provenance as hybrid_provenance
 from .bge_reranker_v2_m3_inference import model_provenance as reranker_provenance
 from .query_path_inference.config import _ENV_PREFIX as QUERY_ENV_PREFIX, QueryPathSettings
+from .query_path_inference.profiles import DEFAULT_PROFILE as DEFAULT_DEPLOY_PROFILE, PROFILES as DEPLOY_PROFILES
+from .query_path_inference.profiles import apply_profile as apply_deploy_profile
 from .query_path_inference.runtime import default_query_model_paths
 from .shared.model_files import validate_model_artifacts, verify_model_content
 
@@ -1420,6 +1422,8 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--force", action="store_true", help="re-download even when an artifact is current")
     run.add_argument("--only", action="append", default=[], metavar="KEY", help="prepare only this artifact key")
     for sub in (plan, run):
+        sub.add_argument("--profile", choices=sorted(DEPLOY_PROFILES), default=DEFAULT_DEPLOY_PROFILE,
+                         help="tracked deploy profile (query_path_inference/profiles.py) applied to RAG_QUERY_*")
         sub.add_argument("--medmo-source", choices=MEDMO_SOURCES, default="mirror")
         sub.add_argument("--verify-load", action="store_true",
                          help="after preparing, load every model once on one GPU (costs GPU seconds)")
@@ -1437,6 +1441,13 @@ def main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, ou
     out = out or sys.stdout
     environ = dict(os.environ if environ is None else environ)
     args = _parser().parse_args(argv)
+    try:
+        # 2026-11-08: the production GPU class and measured serving settings
+        # come from a tracked profile, never only from the command line.
+        environ = apply_deploy_profile(environ, args.profile)
+    except ValueError as error:
+        _say(out, f"REFUSED: {error}")
+        return EXIT_REFUSED
     if args.command == "plan":
         try:
             plan = build_plan(NAMES, medmo_source=args.medmo_source, verify_load=args.verify_load, environ=environ)
