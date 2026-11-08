@@ -21,7 +21,7 @@ GOLDEN = json.loads(Path(__file__).with_name("golden_prompts.json").read_text(en
 PROMPTS_ROOT = Path(__file__).resolve().parents[4] / "scr" / "shared" / "prompts"
 
 #: v11 (plan 2026-11-08 A5): the current-question line closes with the language rule.
-SOURCE_CONTRACT_SHA256 = "d60e653d03e646206cf068b1a98f1206bfead318921a3835c1c05e7a6202099f"
+SOURCE_CONTRACT_SHA256 = "a541cff67e3ba708d15983cf6037c05336159b4701db58921633994da6d2504f"
 IMAGE_CONTRACT_SHA256 = "d292476bcc7a20973fb2b739c71adc0472b4f913df48bd8709ec3bbd028e865f"
 
 #: Modules whose ``__all__`` holds prompt text and version strings only.
@@ -198,12 +198,12 @@ def test_the_language_rule_closes_every_text_question_line_and_names_english_ter
     from scr.stores.library import retrieval_context as rc
 
     assert question_language("يعني ايه ؟") == "ar" and question_language("What is it?") == "en"
-    assert language_rule("ar") == "Reply in Arabic. In an Arabic reply keep every medical term and name in English."
-    assert language_rule("en").startswith("Reply in English.")
+    assert language_rule("ar") == "(No image was sent with this message.) Reply in Arabic. In an Arabic reply keep every medical term and name in English."
+    assert language_rule("en").startswith("(No image was sent with this message.) Reply in English.")
     for lang, question in (("ar", "ما هو الجلوكوما؟"), ("en", "What is glaucoma?")):
         for cite in (False, True):
             assert rc._current_question_block(question, lang, cite=cite).endswith(language_rule(lang))
         # An image question keeps the image contract's line.
         assert language_rule(lang) not in rc._current_question_block(question, lang, cite=True, language_rule=False)
-    assert with_language_rule("لول وجه مين", question="لول وجه مين").endswith("Reply in Arabic. In an Arabic reply keep every medical term and name in English.")
+    assert with_language_rule("لول وجه مين", question="لول وجه مين").endswith("(No image was sent with this message.) Reply in Arabic. In an Arabic reply keep every medical term and name in English.")
     assert not _ARABIC.search(style.LANGUAGE_RULE)

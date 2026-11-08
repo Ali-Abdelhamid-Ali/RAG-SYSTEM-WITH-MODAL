@@ -35,7 +35,7 @@ def test_prompts_are_the_production_builders():
     plain = replay.build_messages(path="plain", question="What is the cornea?", history=[])
     assert plain[0] == {"role": "system", "content": style.PLAIN_SYSTEM}
     # The same builder as the dispatcher (plan 2026-11-08 A5): the turn closes with the language rule.
-    assert plain[-1]["content"] == "What is the cornea?\n\nReply in English. In an Arabic reply keep every medical term and name in English."
+    assert plain[-1]["content"] == "What is the cornea?\n\n(No image was sent with this message.) Reply in English. In an Arabic reply keep every medical term and name in English."
     outside = replay.build_messages(path="outside", question="ما هي القرنية؟", history=[("user", "سؤال")])
     assert outside[0]["role"] == "system" and outside[-1]["role"] == "user" and "ما هي القرنية؟" in outside[-1]["content"]
 

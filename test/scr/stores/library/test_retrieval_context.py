@@ -1124,7 +1124,7 @@ def test_source_grounded_prompt_v5_requires_direct_language_matched_cited_answer
     assert "<source_data_json>\n[S1] " in user
     assert "end each sentence taken from a source with its label, e.g. [S1]" in user.splitlines()[-3]
     # v11 (plan 2026-11-08 A5): the language rule is the turn's last line.
-    assert user.splitlines()[-1] == "Reply in Arabic. In an Arabic reply keep every medical term and name in English."
+    assert user.splitlines()[-1] == "(No image was sent with this message.) Reply in Arabic. In an Arabic reply keep every medical term and name in English."
     assert "لا تخمّن ولا تخترع حقائق، وإن لم تتأكد فقل ذلك" in instructions
     assert "العلامات المعروضة" in instructions
     assert prompt.sources[0].label == "S1"
@@ -1612,7 +1612,7 @@ def test_outside_sources_prompt_carries_no_source_and_keeps_the_question_last(qu
     assert '"content":"earlier answer"' in user
     # v11 (plan 2026-11-08 A5): the language rule closes the turn.
     assert user.splitlines()[-3] == f"CURRENT QUESTION (answer only this request, in {answer_language}):"
-    assert user.splitlines()[-1].startswith(f"Reply in {answer_language}.")
+    assert user.splitlines()[-1].startswith(f"(No image was sent with this message.) Reply in {answer_language}.")
     assert _prompt_tokens(prompt.messages, ConservativeUtf8TokenCounter(), 128) + prompt.max_answer_tokens <= SERVING_CONTEXT_TOKENS
 
 

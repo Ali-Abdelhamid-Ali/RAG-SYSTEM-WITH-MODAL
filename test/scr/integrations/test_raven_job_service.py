@@ -5542,8 +5542,8 @@ def test_the_incomplete_lookup_is_bounded_by_the_history_limit() -> None:
 
 # --- plan 2026-11-08 A5 (G3): the last user turn carries the language rule -----------
 
-_AR_RULE = "Reply in Arabic. In an Arabic reply keep every medical term and name in English."
-_EN_RULE = "Reply in English. In an Arabic reply keep every medical term and name in English."
+_AR_RULE = "(No image was sent with this message.) Reply in Arabic. In an Arabic reply keep every medical term and name in English."
+_EN_RULE = "(No image was sent with this message.) Reply in English. In an Arabic reply keep every medical term and name in English."
 
 
 @pytest.mark.parametrize(("mode", "turn_type", "raw"), [

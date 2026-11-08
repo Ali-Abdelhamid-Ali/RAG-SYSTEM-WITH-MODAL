@@ -14,7 +14,15 @@ VERSION = "raven-native-answer-v3"
 
 #: The language rule that closes the user turn of a plain, social, clarify,
 #: sourced (v9) or outside-sources answer; field ``language`` (Arabic/English).
-LANGUAGE_RULE = "Reply in {language}. In an Arabic reply keep every medical term and name in English."
+#: The rule also states the one structural fact the 8B model must not invent past:
+#: no image came with this message (it closes text routes only; an image route
+#: keeps its own contract).  Measured 2026-11-08 on 14 "the image I sent"
+#: phrasings: invented content fell from 5/14 to 1/14, ordinary questions unchanged
+#: (design/review/eval/IMAGE-FACT-RULE2-20261108.jsonl).
+LANGUAGE_RULE = (
+    "(No image was sent with this message.) "
+    "Reply in {language}. In an Arabic reply keep every medical term and name in English."
+)
 
 #: Language, short replies to remarks, unsent images, no emoji and no sources footer.
 STYLE = (
