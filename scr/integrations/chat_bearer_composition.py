@@ -25,6 +25,8 @@ start unless ``RAVEN_INTEGRATION_MODE=rest``.
 
 from __future__ import annotations
 
+import os
+
 from collections.abc import Callable
 from typing import Any
 from uuid import UUID
@@ -40,7 +42,7 @@ from scr.integrations.assistant_mobile.auth import (
     MobileAuthThrottled,
     MobileAuthUnavailable,
 )
-from scr.integrations.assistant_mobile.failed_auth_limit import InProcessFailedAuthLimiter
+from scr.integrations.assistant_mobile.shared_auth_state import SharedAuthStateSettings, bearer_auth_state
 from scr.integrations.assistant_mobile.settings import AssistantMobileSettings
 from scr.integrations.chat_access import (
     CHAT_BEARER_AUTHENTICATOR_STATE,
@@ -65,11 +67,13 @@ class FrappeBearerChatAuthenticator:
         *,
         max_channels: int,
         client_ip_header: str = "",
+        client_ip_trusted_hops: int = 1,
     ) -> None:
         self._verifier = verifier
         self._session_factory = session_factory
         self._max_channels = max_channels
         self.client_ip_header = client_ip_header
+        self.client_ip_trusted_hops = client_ip_trusted_hops
 
     async def owner_for_token(self, token: str, *, client_ip: str) -> str:
         try:
@@ -108,10 +112,15 @@ class FrappeBearerChatAuthenticator:
 
 
 def chat_bearer_verifier(
-    client: Any, settings: ChatApiAuthSettings, mobile: AssistantMobileSettings
+    client: Any, settings: ChatApiAuthSettings, mobile: AssistantMobileSettings, *, redis_url: str = "",
+    auth_state: SharedAuthStateSettings | None = None,
 ) -> BearerIdentityVerifier:
-    """The chat routes' token check: the mobile bounds with the chat cache window."""
+    """The chat routes' token check: the mobile bounds with the chat cache window (state as B3)."""
 
+    state = bearer_auth_state(
+        auth_state if auth_state is not None else SharedAuthStateSettings.from_environment(os.environ),
+        channel="web", per_minute=mobile.failed_auth_per_minute, redis_url=redis_url,
+    )
     return BearerIdentityVerifier(
         client,
         policy=BearerVerificationPolicy(
@@ -120,7 +129,9 @@ def chat_bearer_verifier(
             negative_cache_seconds=mobile.token_negative_cache_seconds,
             channel="web",
         ),
-        limiter=InProcessFailedAuthLimiter(per_minute=mobile.failed_auth_per_minute),
+        limiter=state.limiter,
+        positive_cache=state.positive,
+        negative_cache=state.negative,
     )
 
 
@@ -140,8 +151,12 @@ def install_chat_bearer_authenticator(
         raise RuntimeError("CHAT_API_AUTH_MODE=frappe_bearer requires the native chat runtime")
     mobile = mobile if mobile is not None else AssistantMobileSettings.from_environment()
     setattr(app.state, CHAT_BEARER_AUTHENTICATOR_STATE, FrappeBearerChatAuthenticator(
-        chat_bearer_verifier(integration.rest_client(), settings, mobile),
+        chat_bearer_verifier(
+            integration.rest_client(), settings, mobile,
+            redis_url=getattr(getattr(app.state, "raven_chat_settings", None), "redis_url", "") or "",
+        ),
         session_factory,
         max_channels=settings.max_channels,
         client_ip_header=mobile.client_ip_header,
+        client_ip_trusted_hops=mobile.client_ip_trusted_hops,
     ))

@@ -83,6 +83,23 @@ x-app-environment: &app-environment
   DATABASE_CONNECTION_MODE: direct
   DB_POOL_TIMEOUT: "30"
   DB_POOL_RECYCLE: "1800"
+  # Capacity review 2026-11-09 (L1): an SQL stage reaches the log only when it
+  # is slow or fails (370 lines per question were 35% of the CPU); the stage
+  # metrics and trace timings still see every one.  `full` restores all lines.
+  RAG_SQL_STAGE_LOG: ${RAG_SQL_STAGE_LOG:-slow}
+  RAG_SQL_STAGE_LOG_SLOW_MS: ${RAG_SQL_STAGE_LOG_SLOW_MS:-100}
+  # Capacity review 2026-11-09 (B9): a mobile question's images wait on a
+  # volume the API and the dispatcher share, not in the chat Redis, whose
+  # noeviction memory a burst of images would fill and so refuse every
+  # question's leases.  The floor keeps this disk (shared with the
+  # university's MariaDB) from going below 50 GiB free; a refused image is a 503.
+  ASSISTANT_MOBILE_IMAGE_STORE: ${RAG_MOBILE_IMAGE_STORE:-file}
+  ASSISTANT_MOBILE_IMAGE_DIR: /var/lib/rag-mobile-images
+  ASSISTANT_MOBILE_IMAGE_MIN_FREE_BYTES: ${RAG_MOBILE_IMAGE_MIN_FREE_BYTES:-53687091200}
+  # Capacity review 2026-11-09 (B3): the bearer verdict caches and the failed
+  # check budget live in the chat Redis, so more API workers mean neither more
+  # Frappe token checks nor a looser budget.  A Redis error reads as a miss.
+  ASSISTANT_MOBILE_AUTH_STATE: ${RAG_MOBILE_AUTH_STATE:-redis}
   RAVEN_NATIVE_PERSISTENCE_ENABLED: "true"
   RAVEN_CHAT_ENABLE_LOCAL_ANONYMOUS: "0"
   RAVEN_CHAT_SITE: ${RAG_FRAPPE_SITE:?set the Frappe site name, e.g. motc.albasarcamp.org}
@@ -105,6 +122,10 @@ x-app-environment: &app-environment
   # The proxy appends the student's address; without it every student would
   # share the proxy's failed-token budget.
   ASSISTANT_MOBILE_CLIENT_IP_HEADER: ${RAG_ASSISTANT_CLIENT_IP_HEADER:-x-forwarded-for}
+  # How many trusted proxies append to that header (2026-11-09).  1 takes the
+  # right-most entry; with a front proxy before the bench nginx the right-most
+  # entry is that proxy for every student, so the owner sets the real chain.
+  ASSISTANT_MOBILE_CLIENT_IP_TRUSTED_HOPS: ${RAG_ASSISTANT_CLIENT_IP_TRUSTED_HOPS:-1}
   ASSISTANT_MOBILE_TIME_ZONE: ${RAG_FRAPPE_TIMEZONE:?set the site time zone from System Settings, e.g. Africa/Khartoum}
   # Signed service auth, production.  No Host override and no plain HTTP.
   RAVEN_SERVICE_AUTH_MODE: signed
@@ -124,7 +145,10 @@ x-app-environment: &app-environment
   # Chat tuning: the isolated stack's reviewed defaults, as literals.
   RAVEN_CHAT_REQUEST_TIMEOUT_SECONDS: "420"
   RAVEN_CHAT_CONNECT_TIMEOUT_SECONDS: "10"
-  RAVEN_CHAT_MAX_INFLIGHT: "2"
+  # Capacity plan 2026-11-09: 300 questions at once.  Every concurrency value
+  # below is ${RAG_*:-default} so phase 4's measurement can move it without
+  # editing this file; the defaults are the plan's values.
+  RAVEN_CHAT_MAX_INFLIGHT: ${RAG_CHAT_MAX_INFLIGHT:-300}
   RAVEN_CHAT_HISTORY_LIMIT: "20"
   RAVEN_CHAT_HISTORY_CHAR_BUDGET: "24000"
   RAVEN_CHAT_MAX_NEW_TOKENS: "2048"
@@ -193,9 +217,26 @@ x-app-environment: &app-environment
   RAVEN_JOB_GENERATION_LEASE_SECONDS: "460"
   RAVEN_JOB_DELIVERY_LEASE_SECONDS: "45"
   RAVEN_JOB_POLLING_SECONDS: "0.25"
-  RAVEN_JOB_DISPATCH_CONCURRENCY: "2"
-  RAVEN_JOB_GLOBAL_QUEUE_LIMIT: "120"
-  RAVEN_JOB_OWNER_QUEUE_LIMIT: "8"
+  # Capacity plan 2026-11-09 (scr/integrations/raven_job_capacity.py): 300
+  # answers at once, 8 deliveries at once (protects the university's Frappe),
+  # retrieval and Frappe reads on their own threads, database threads = the
+  # dispatcher's pool (0), the gpu-control answer reused 5 s, and a burst
+  # waiting 30 s for the acceptance locks instead of a false 503.
+  # Capacity review 2026-11-09 (S4): 3500 questions in the same second are all
+  # queued; measured locally, 3500 acceptances took 10 s (350/s) and 600
+  # refused 2900 of them (design/review/load/CAPACITY-3500-REVIEW-20261109.ar.md).
+  RAVEN_JOB_DISPATCH_CONCURRENCY: ${RAG_JOB_DISPATCH_CONCURRENCY:-300}
+  RAVEN_JOB_GLOBAL_QUEUE_LIMIT: ${RAG_JOB_GLOBAL_QUEUE_LIMIT:-4000}
+  RAVEN_JOB_OWNER_QUEUE_LIMIT: ${RAG_JOB_OWNER_QUEUE_LIMIT:-8}
+  RAVEN_JOB_DELIVERY_CONCURRENCY: ${RAG_JOB_DELIVERY_CONCURRENCY:-8}
+  RAVEN_JOB_RETRIEVAL_THREADS: ${RAG_JOB_RETRIEVAL_THREADS:-320}
+  RAVEN_JOB_RAVEN_THREADS: ${RAG_JOB_RAVEN_THREADS:-10}
+  RAVEN_JOB_DB_THREADS: ${RAG_JOB_DB_THREADS:-0}
+  RAVEN_JOB_GPU_GATE_CACHE_SECONDS: ${RAG_JOB_GPU_GATE_CACHE_SECONDS:-5}
+  RAVEN_JOB_ACCEPT_LOCK_WAIT_SECONDS: ${RAG_JOB_ACCEPT_LOCK_WAIT_SECONDS:-30}
+  # The search-embedding and rerank clients to the gateway: one connection
+  # per concurrent retrieval (httpx's own 100 would refuse the 101st).
+  RAVEN_LIBRARY_GATEWAY_MAX_CONNECTIONS: ${RAG_LIBRARY_GATEWAY_MAX_CONNECTIONS:-320}
   # Library (library.activate.compose.yml).  Hybrid is the reviewed default.
   RAG_LIBRARY_ENABLED: "true"
   RAVEN_LIBRARY_QDRANT_URL: http://qdrant:6333
@@ -220,7 +261,9 @@ x-app-environment: &app-environment
   RAVEN_LIBRARY_EMBED_CONTEXT_HEADER: ${RAG_LIBRARY_EMBED_CONTEXT_HEADER:-on}
   # Query policy (library.hybrid.policy.activate.compose.yml), literals.
   RAVEN_LIBRARY_RERANK_ENABLED: "true"
-  RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS: "20"
+  # Configurable for the capacity measurement (plan 2026-11-09 phase 4);
+  # 20 stays the reviewed value of the isolated overlay until it is measured.
+  RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS: ${RAG_LIBRARY_RERANK_TIMEOUT_SECONDS:-20}
   # The retrieval cycle (M13 T18): rerank the best 20 hybrid candidates, keep
   # 3, and merge the chunk before and after each of those 3 into its label.
   # The retired RAVEN_LIBRARY_NEIGHBORS_ENABLED gate refuses startup when true
@@ -292,6 +335,12 @@ services:
       # spool to disk (a directory of the originals volume, made by
       # originals-init), not to the memory-backed /tmp.
       TMPDIR: /var/lib/raven-library/originals/.spool
+      # Capacity plan 2026-11-09: the request threads equal the API's
+      # database pool (10 + 30), so a burst waits for a thread, never for a
+      # pooled connection (DB_POOL_TIMEOUT).
+      RAG_API_THREADS: ${RAG_API_THREADS:-40}
+      DB_POOL_SIZE: ${RAG_API_DB_POOL_SIZE:-10}
+      DB_MAX_OVERFLOW: ${RAG_API_DB_MAX_OVERFLOW:-30}
     env_file: *app-env-files
     # The only published port: one explicit host address (never 0.0.0.0),
     # and the host firewall admits the bench server only (RUNBOOK.md §3).
@@ -301,12 +350,14 @@ services:
       - rag-app-secrets:/run/rag-secrets:ro
       - rag-api-tls:/run/api-tls:ro
       - rag-library-originals:/var/lib/raven-library/originals
+      - rag-mobile-images:/var/lib/rag-mobile-images
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=256m
-    mem_limit: 2g
-    cpus: 2.0
-    pids_limit: 512
+    # Capacity plan 2026-11-09: 300 open requests and up to 40 threads.
+    mem_limit: ${RAG_API_MEM_LIMIT:-3g}
+    cpus: ${RAG_API_CPUS:-2.0}
+    pids_limit: 1024
     logging: *logging
     restart: unless-stopped
     stop_grace_period: 660s
@@ -333,15 +384,21 @@ services:
     environment:
       <<: *app-environment
       RAG_RUN_MODE: job-dispatcher
+      # Short transactions only; its database threads default to this total.
+      DB_POOL_SIZE: ${RAG_DISPATCHER_DB_POOL_SIZE:-20}
+      DB_MAX_OVERFLOW: ${RAG_DISPATCHER_DB_MAX_OVERFLOW:-20}
     env_file: *app-env-files
     volumes:
       - rag-app-secrets:/run/rag-secrets:ro
+      - rag-mobile-images:/var/lib/rag-mobile-images
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=128m
-    mem_limit: 1g
-    cpus: 1.0
-    pids_limit: 256
+    # Capacity plan 2026-11-09: 300 answers in flight, up to 320 retrieval +
+    # 10 Frappe + 40 database threads (each thread counts against pids_limit).
+    mem_limit: ${RAG_DISPATCHER_MEM_LIMIT:-2g}
+    cpus: ${RAG_DISPATCHER_CPUS:-2.0}
+    pids_limit: 1024
     logging: *logging
     restart: unless-stopped
     stop_grace_period: 660s
@@ -372,10 +429,14 @@ services:
       <<: *app-environment
       RAG_RUN_MODE: api
       RAVEN_LIBRARY_ORIGINAL_ROOT: /var/lib/raven-library/originals
+      # Capacity plan 2026-11-09: students handled (and DMs read) at once per
+      # poll; small, because each is a call to the university's Frappe.
+      RAVEN_INBOX_CONCURRENCY: ${RAG_INBOX_CONCURRENCY:-8}
     env_file: *app-env-files
     volumes:
       - rag-app-secrets:/run/rag-secrets:ro
       - rag-library-originals:/var/lib/raven-library/originals
+      - rag-mobile-images:/var/lib/rag-mobile-images
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=128m
@@ -509,13 +570,31 @@ services:
       # A short cold-start retry, then a clear not_ready / not-dispatched
       # answer: the dispatcher's durable queue does the long wait (2026-11-01).
       GATEWAY_COLD_START_RETRY_BUDGET_SECONDS: "20"
+      # Capacity plan 2026-11-09 (phase 2): one Modal container serves chat,
+      # embedding and rerank, so the three routes form one pool of 400 in
+      # which each route may hold 320 (the GPU batches and queues the rest);
+      # a full pool waits about a minute in a queue of 400 instead of a 503;
+      # about four model calls per question make 300 questions about 1200
+      # requests, inside 3000 a minute (a quarter reserved for interactive,
+      # the same ratio as 30 of 120); and one upstream connection per request.
+      GATEWAY_MAX_INFLIGHT_REQUESTS: ${RAG_GATEWAY_MAX_INFLIGHT_REQUESTS:-400}
+      GATEWAY_POOL_MAX_INFLIGHT: ${RAG_GATEWAY_POOL_MAX_INFLIGHT:-400}
+      GATEWAY_POOL_INTERACTIVE_RESERVE: ${RAG_GATEWAY_POOL_INTERACTIVE_RESERVE:-100}
+      GATEWAY_MAX_INFLIGHT_CHAT: ${RAG_GATEWAY_MAX_INFLIGHT_CHAT:-320}
+      GATEWAY_MAX_INFLIGHT_EMBEDDING: ${RAG_GATEWAY_MAX_INFLIGHT_EMBEDDING:-320}
+      GATEWAY_MAX_INFLIGHT_RERANK: ${RAG_GATEWAY_MAX_INFLIGHT_RERANK:-320}
+      GATEWAY_POOL_QUEUE_MAX_WAITERS: ${RAG_GATEWAY_POOL_QUEUE_MAX_WAITERS:-400}
+      GATEWAY_POOL_QUEUE_WAIT_SECONDS: ${RAG_GATEWAY_POOL_QUEUE_WAIT_SECONDS:-60}
+      GATEWAY_RATE_LIMIT_REQUESTS_PER_MINUTE: ${RAG_GATEWAY_RATE_LIMIT_PER_MINUTE:-3000}
+      GATEWAY_RATE_LIMIT_INTERACTIVE_RESERVE_PER_MINUTE: ${RAG_GATEWAY_RATE_LIMIT_RESERVE_PER_MINUTE:-750}
+      GATEWAY_UPSTREAM_MAX_CONNECTIONS: ${RAG_GATEWAY_UPSTREAM_MAX_CONNECTIONS:-400}
     volumes:
       - rag-gateway-secrets:/run/gateway-secrets:ro
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=64m
-    mem_limit: 512m
-    cpus: 1.0
+    mem_limit: ${RAG_GATEWAY_MEM_LIMIT:-1g}
+    cpus: ${RAG_GATEWAY_CPUS:-2.0}
     pids_limit: 256
     logging: *logging
     restart: unless-stopped
@@ -566,7 +645,10 @@ services:
       - --collation-server=utf8mb4_unicode_ci
       - --skip-character-set-client-handshake
       - --innodb-buffer-pool-size=1G
-      - --max-connections=120
+      # Capacity plan 2026-11-09: the pools' sum with margin -- api 40 +
+      # raven-inbox 15 + dispatcher 40 + library-worker 1 + a migrate or
+      # operator session 15 = 111, so 200.
+      - --max-connections=${RAG_MARIADB_MAX_CONNECTIONS:-200}
     environment:
       MARIADB_DATABASE: ${RAG_DB_NAME:-rag_assistant}
       MARIADB_USER: ${RAG_DB_USER:-rag_app}
@@ -596,11 +678,15 @@ services:
     image: ${RAG_REDIS_IMAGE:-redis:7-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499}
     pull_policy: never
     user: redis
-    command: ["redis-server", "--appendonly", "no", "--save", "", "--maxmemory", "200mb", "--maxmemory-policy", "noeviction"]
+    # Capacity plan 2026-11-09: 300 text questions need only their locks and
+    # leases (well under 10 MB); a mobile question's images wait here until
+    # answered (lossless PNG up to 2.5 MiB each), so 512 MB holds about 200
+    # one-image questions at the largest size at once.
+    command: ["redis-server", "--appendonly", "no", "--save", "", "--maxmemory", "${RAG_REDIS_MAXMEMORY:-512mb}", "--maxmemory-policy", "noeviction"]
     read_only: true
     volumes:
       - rag-redis-data:/data
-    mem_limit: 256m
+    mem_limit: ${RAG_REDIS_MEM_LIMIT:-640m}
     cpus: 0.5
     pids_limit: 64
     logging: *logging
@@ -744,8 +830,11 @@ services:
         /var/lib/raven-library/originals/.spool
         && chown 10001:10001 /var/lib/raven-library/originals
         && chmod 0700 /var/lib/raven-library/originals
+        && chown 10001:10001 /var/lib/rag-mobile-images
+        && chmod 0700 /var/lib/rag-mobile-images
     volumes:
       - rag-library-originals:/var/lib/raven-library/originals
+      - rag-mobile-images:/var/lib/rag-mobile-images
     mem_limit: 64m
     cpus: 0.5
     pids_limit: 32
@@ -837,6 +926,7 @@ volumes:
   rag-qdrant-data: {name: rag-assistant-qdrant-data}
   rag-qdrant-snapshots: {name: rag-assistant-qdrant-snapshots}
   rag-library-originals: {name: rag-assistant-library-originals}
+  rag-mobile-images: {name: rag-assistant-mobile-images}
   rag-lms-sync-reports: {name: rag-assistant-lms-sync-reports}
   rag-app-secrets: {name: rag-assistant-app-secrets}
   rag-api-tls: {name: rag-assistant-api-tls}

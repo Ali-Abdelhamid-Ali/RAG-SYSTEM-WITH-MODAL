@@ -237,7 +237,7 @@ def test_a_question_with_an_image_is_answered_from_that_image_and_the_image_is_t
     import scr.integrations.frappe_rest.composition as rest_composition
 
     _MemoryImages.values = {}
-    monkeypatch.setattr(rest_composition, "RedisMobileImageStore", _MemoryImages)
+    monkeypatch.setattr(rest_composition, "mobile_image_store", lambda _settings, *, redis_url: _MemoryImages(redis_url))
     ctx = _mobile(start_api, api_flow_world, tmp_path)
     png = _png()
     seen: list[bytes] = []
@@ -297,7 +297,7 @@ def test_a_question_with_two_images_sends_both_in_order_and_deletes_both(
     from scr.shared.image_input import prepare_question_image
 
     _MemoryImages.values = {}
-    monkeypatch.setattr(rest_composition, "RedisMobileImageStore", _MemoryImages)
+    monkeypatch.setattr(rest_composition, "mobile_image_store", lambda _settings, *, redis_url: _MemoryImages(redis_url))
     ctx = _mobile(start_api, api_flow_world, tmp_path)
 
     def png(colour) -> bytes:

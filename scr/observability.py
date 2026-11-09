@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 import asyncio
 import json
 import logging
+import os
 from pathlib import Path
 from queue import Empty, Full, Queue
 import re
@@ -85,7 +86,7 @@ _INBOX_EVENTS = frozenset({"raven_inbox_poll", "raven_inbox_reconcile", "raven_i
 _INBOX_INTEGER_FIELDS = frozenset({
     "inbox_read", "inbox_accepted", "inbox_skipped", "inbox_placeholders", "inbox_notices",
     "inbox_files_staged", "inbox_files_finished", "inbox_open_jobs", "inbox_cancelled", "inbox_superseded",
-    "inbox_waiting_jobs", "inbox_cold_start_notices",
+    "inbox_waiting_jobs", "inbox_cold_start_notices", "inbox_threads_opened",
 })
 _INBOX_BOOLEAN_FIELDS = frozenset({"inbox_leased", "inbox_unavailable"})
 _EVENTS = _EVENTS | _INBOX_EVENTS
@@ -459,6 +460,7 @@ def configure_observability_identity(*, service_name: str, environment: str) -> 
     global _SERVICE_NAME, _ENVIRONMENT
     _SERVICE_NAME = service_name if isinstance(service_name, str) and _SAFE_OPAQUE_ID.fullmatch(service_name) else "unknown"
     _ENVIRONMENT = environment if environment in {"production", "isolated", "development"} else "unknown"
+    configure_sql_stage_log(SqlStageLogSettings.from_env(os.environ))
     from scr.operational_metrics import configure_private_exporter
     configure_private_exporter()
 
@@ -604,6 +606,74 @@ def safe_field_value(key: str, value: Any) -> int | str | bool | None:
     return None if safe is None or safe == _REDACTED else safe
 
 
+#: The per-SQL stages ``scr.DB.database`` times (connection, query, transaction).
+_SQL_STAGES = frozenset({"sql_connection_acquire", "sql_pool_wait", "sql_query", "sql_transaction", "sql_transaction_scope"})
+SqlStageLogMode = Literal["full", "slow"]
+_SQL_STAGE_LOG_MODES: tuple[SqlStageLogMode, ...] = ("full", "slow")
+_SQL_STAGE_LOG_SLOW_MS_MAX = 60_000
+
+
+@dataclass(frozen=True, slots=True)
+class SqlStageLogSettings:
+    """Which per-SQL stage records reach the log (capacity review 2026-11-09, L1).
+
+    Measured: every query, pool checkout and transaction wrote a begin and an
+    end JSON line, about 370 lines and 35% of the application's CPU per
+    question (``design/review/load/CAPACITY-3500-REVIEW-20261109.ar.md`` §9.2).
+    ``slow`` (default) logs an SQL stage only when it ends at or above
+    ``slow_ms`` or fails; ``full`` logs every begin and end as before.  Either
+    way every record still reaches ``scr.operational_metrics`` (the stage
+    counters and duration histograms) and the trace stage timings, so only the
+    log line is skipped.
+    """
+
+    mode: SqlStageLogMode = "slow"
+    #: Two orders of magnitude above the measured query time (0-1 ms locally).
+    slow_ms: int = 100
+
+    def __post_init__(self) -> None:
+        if self.mode not in _SQL_STAGE_LOG_MODES:
+            raise ValueError(f"RAG_SQL_STAGE_LOG must be one of {', '.join(_SQL_STAGE_LOG_MODES)}")
+        if isinstance(self.slow_ms, bool) or not isinstance(self.slow_ms, int) or not 0 <= self.slow_ms <= _SQL_STAGE_LOG_SLOW_MS_MAX:
+            raise ValueError(f"RAG_SQL_STAGE_LOG_SLOW_MS must be an integer 0..{_SQL_STAGE_LOG_SLOW_MS_MAX}")
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str]) -> "SqlStageLogSettings":
+        mode = (environ.get("RAG_SQL_STAGE_LOG") or "slow").strip()
+        raw = (environ.get("RAG_SQL_STAGE_LOG_SLOW_MS") or "100").strip()
+        try:
+            slow_ms = int(raw)
+        except ValueError:
+            raise ValueError(f"RAG_SQL_STAGE_LOG_SLOW_MS must be an integer 0..{_SQL_STAGE_LOG_SLOW_MS_MAX}") from None
+        return cls(mode=mode, slow_ms=slow_ms)  # type: ignore[arg-type]
+
+
+_SQL_STAGE_LOG = SqlStageLogSettings()
+
+
+def configure_sql_stage_log(settings: SqlStageLogSettings) -> None:
+    """Set the process's SQL stage log policy (read once at the entry point)."""
+
+    global _SQL_STAGE_LOG
+    if not isinstance(settings, SqlStageLogSettings):
+        raise TypeError("configure_sql_stage_log needs SqlStageLogSettings")
+    _SQL_STAGE_LOG = settings
+
+
+def _sql_stage_line_skipped(event: str, payload: Mapping[str, Any]) -> bool:
+    """Whether ``slow`` mode leaves this SQL stage record out of the log."""
+
+    settings = _SQL_STAGE_LOG
+    if settings.mode == "full" or payload.get("stage") not in _SQL_STAGES or event == "stage_failure":
+        return False
+    if event == "stage_begin":
+        return True
+    duration = payload.get("duration_ms")
+    if isinstance(duration, bool) or not isinstance(duration, int):
+        return True
+    return duration < settings.slow_ms
+
+
 def log_metric(event: str, **fields: Any) -> bool:
     """Emit allowlisted scalar metadata and never raise on handler failure."""
     try:
@@ -613,9 +683,11 @@ def log_metric(event: str, **fields: Any) -> bool:
         payload = _safe_payload(event, fields)
         from scr.operational_metrics import observe_safe_event
         observe_safe_event(payload)
+        if _sql_stage_line_skipped(event, payload):
+            return True
         is_failure = event == "stage_failure" or payload.get("outcome") == "failure"
         idle_sql = (
-            payload.get("stage") in {"sql_connection_acquire", "sql_pool_wait", "sql_query", "sql_transaction", "sql_transaction_scope"}
+            payload.get("stage") in _SQL_STAGES
             and "request_id" not in payload
             and "job_id" not in payload
         )

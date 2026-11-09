@@ -19,6 +19,11 @@ import itself:
   DM's chosen courses through the existing M13 T16
   ``inherit_native_course_selection`` (copied only while the thread holds no
   job and no choice of its own).
+* **A thread per question (2026-11-09).**  With
+  ``RAVEN_INBOX_REPLY_IN_NEW_THREAD`` on, the poller's ``ReplyThreads`` opens
+  a thread on each new DM question; ``NativeAnsweredQuestions`` tells it a
+  question already answered in the DM, and ``parse_assistant_command`` keeps
+  commands in the DM.
 * **Student files (W6).**  ``LibraryInboxFileIntake`` is the inbox's
   ``InboxFileIntake`` over ``library_api.StudentFiles`` -- the private-file
   path the mobile upload uses -- with the student's actor from
@@ -61,6 +66,7 @@ from scr.integrations.frappe_rest.inbox import (
     RavenInboxService,
 )
 from scr.integrations.frappe_rest.raven_source import FrappeRestRavenReader
+from scr.integrations.frappe_rest.reply_threads import ReplyThreads
 from scr.integrations.frappe_rest.settings import RavenInboxSettings
 from scr.integrations.library_api import (
     LibraryApiService,
@@ -78,6 +84,7 @@ from scr.stores.library.contracts import canonical_lms_course_ref
 
 __all__ = [
     "LibraryInboxFileIntake",
+    "NativeAnsweredQuestions",
     "NativeAnswerJobsAdapter",
     "NativeJobInboxAcceptor",
     "RavenInboxRuntime",
@@ -364,6 +371,19 @@ class NativeAnswerJobsAdapter:
                 return RagChatJobRepository(session).cancel_native_answer_for_deleted_source(job_id=UUID(job_id))
 
 
+class NativeAnsweredQuestions:
+    """``AnsweredQuestions`` over the answer jobs: the job id is deterministic in its question."""
+
+    def __init__(self, session_factory: Callable[[], Any], *, site: str) -> None:
+        self._session_factory = session_factory
+        self._site = site
+
+    def answered_in(self, *, channel_id: str, message_id: str, source_revision: int) -> bool:
+        job_id = deterministic_job_id(self._site, channel_id, message_id, source_revision)
+        with self._session_factory() as session:
+            return RagChatJobRepository(session).answer_job_exists(job_id=job_id)
+
+
 @dataclass
 class RavenInboxRuntime:
     poller: RavenInboxPoller
@@ -405,6 +425,11 @@ def build_raven_inbox(
         site=chat_settings.site,
         owner=owner,
         file_intake=LibraryInboxFileIntake(app),
+        reply_threads=ReplyThreads(
+            client,
+            answered=NativeAnsweredQuestions(session_factory, site=chat_settings.site),
+            is_command=lambda text: parse_assistant_command(text) is not None,
+        ),
     )
     reconciler = RavenInboxReconciler(
         poller=poller,

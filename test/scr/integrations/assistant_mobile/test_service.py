@@ -357,7 +357,8 @@ def test_ask_waits_without_a_thread_until_the_answer_or_the_deadline() -> None:
             module.anyio.sleep = original
 
     assert _data(anyio.run(scenario))["status"] == "answered"
-    assert sleeps == [0.05, 0.05, 0.05]
+    # Capacity review 2026-11-09 (B10): each gap doubles (ASSISTANT_SYNC_POLL_BACKOFF).
+    assert sleeps == pytest.approx([0.05, 0.1, 0.2])
 
 
 def test_the_wait_ends_at_the_deadline_with_request_in_progress() -> None:

@@ -246,10 +246,24 @@ class QueryPathSettings(BaseModel):
     # embedding/rerank call shares the one GPU with SGLang, so many at once can
     # exhaust memory and take the whole container down.  In practice concurrency
     # is also capped by max_inputs and the gateway's in-flight limits.
+    # Since the model lanes (2026-11-09) each model runs one call at a time,
+    # so at most one slot per lane is ever held; ``gpu_semaphore +
+    # max_queue_depth`` is now the number of requests that may wait in the lanes.
     gpu_semaphore: int = Field(200, ge=1, description="Maximum simultaneous local FlagEmbedding GPU calls.")
     thread_pool_size: int = Field(200, ge=1, description="Bounded worker-thread count for synchronous FlagEmbedding calls.")
-    microbatch_enabled: bool = Field(False, description="Optional embedding micro-batching gate; disabled pending measurement.")
-    microbatch_window_ms: int = Field(10, ge=1, description="Embedding micro-batch collection window in milliseconds.")
+    # Model lanes (2026-11-09, capacity plan for 300 simultaneous questions):
+    # each local model and its tokenizer run on one dedicated thread fed by a
+    # coalescing queue, replacing up to 200 threads that shared one fast
+    # tokenizer (the 2026-11-08 load test failed above 24 users with a hidden
+    # RuntimeError).  A lane call takes every queued request up to its unit
+    # cap; FlagEmbedding still splits that call into ``*_batch_size`` chunks
+    # on the GPU, so GPU memory is bounded by the batch sizes, not by the caps.
+    model_lane_window_ms: int = Field(
+        0, ge=0, le=1_000,
+        description="Extra wait before a lane call to collect more requests; 0 takes what queued while the model was busy.",
+    )
+    embedding_lane_max_texts: int = Field(256, ge=1, description="Most texts one embedding lane call encodes.")
+    rerank_lane_max_pairs: int = Field(256, ge=1, description="Most query-document pairs one rerank lane call scores.")
 
     # Gateway/query request budgets.  B's app maps queue rejection to an honest 503/Retry-After.
     uvicorn_workers: int = Field(1, ge=1, description="Exactly one worker because models share one process/GPU.")
@@ -366,6 +380,8 @@ class QueryPathSettings(BaseModel):
             raise ValueError("rerank_top_k_out cannot exceed rerank_top_k_in")
         if self.thread_pool_size < self.gpu_semaphore:
             raise ValueError("thread_pool_size must be at least gpu_semaphore")
+        if self.rerank_lane_max_pairs < self.rerank_top_k_in:
+            raise ValueError("rerank_lane_max_pairs must hold at least one full rerank request (rerank_top_k_in)")
         if self.embedding_max_length != self.index_embedding_max_length:
             raise ValueError(
                 "embedding_max_length must exactly match index_embedding_max_length; "
@@ -390,10 +406,10 @@ class QueryPathSettings(BaseModel):
         return self.sglang_quantization
 
     @property
-    def microbatch_window_seconds(self) -> float:
+    def model_lane_window_seconds(self) -> float:
         """Convert the configured millisecond collection window once at the boundary."""
 
-        return self.microbatch_window_ms / 1_000
+        return self.model_lane_window_ms / 1_000
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "QueryPathSettings":
@@ -511,7 +527,7 @@ QUERY_PARAMETER_DOCS: tuple[ParameterDoc, ...] = (
     ParameterDoc("embedding_batch_size / rerank_batch_size / rerank_max_length", "FlagEmbedding work per GPU invocation and reranker pair limit.", "Increase after L4 memory/latency measurement.", "Decrease on GPU contention or latency growth.", "Compete with SGLang under gpu_semaphore."),
     ParameterDoc("rerank_top_k_in / rerank_top_k_out", "Candidates scored and retained.", "Increase input only after relevance/latency evidence.", "Decrease to reduce cross-encoder work.", "Output cannot exceed input; scores retain source order/provenance."),
     ParameterDoc("gpu_semaphore / thread_pool_size", "Concurrent local GPU calls and workers dispatching synchronous model code.", "Increase only after combined L4 contention measurements.", "Decrease to protect SGLang latency.", "Thread pool is at least the semaphore; work stays off the event loop."),
-    ParameterDoc("microbatch_enabled / microbatch_window_ms", "Optional query embedding coalescing gate/window.", "Enable or enlarge only after measured throughput benefit.", "Disable or shorten for lower individual request latency.", "Off by default; each request still consumes bounded queue capacity."),
+    ParameterDoc("model_lane_window_ms / embedding_lane_max_texts / rerank_lane_max_pairs", "One thread per local model; concurrent requests coalesce into its next call.", "Raise the caps after a measured throughput gain under load.", "Lower them (or add a window of 0) for lower single-request latency.", "Each request still holds one bounded queue reservation; GPU memory stays bounded by the batch sizes."),
     ParameterDoc("max_queue_depth", "Local model requests allowed to wait behind GPU work.", "Increase only if queue wait remains within E2E budget.", "Decrease to shed load earlier.", "Overflow is an explicit 503/Retry-After, never unbounded accumulation."),
     ParameterDoc("qdrant_timeout_seconds / retrieval_timeout_seconds / llm_timeout_seconds / end_to_end_timeout_seconds / lease_seconds", "Per-stage, lease, and whole-query deadlines.", "Increase only after measured healthy tail latency.", "Decrease to bound stalled work.", "The test profile uses Qdrant 3s, retrieval 60s, E2E 600s and lease 720s; LLM is within E2E, which is within Modal request timeout."),
     ParameterDoc("qdrant_transport / qdrant_pool_size / safe_retry_count / safe_retry_backoff_seconds", "Local Qdrant transport, connection concurrency, and safe retry behavior.", "Increase pool/retries only after connection/error measurements.", "Decrease under upstream pressure.", "Transport is local only; retries apply only to known-safe reads and remain inside retrieval budget."),

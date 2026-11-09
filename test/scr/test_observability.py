@@ -425,6 +425,7 @@ def test_a_real_finished_span_reaches_a_span_processor_with_its_error_status() -
 
 
 def test_stage_timer_inherits_ambient_trace_and_retains_begin_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(observability, "_SQL_STAGE_LOG", observability.SqlStageLogSettings(mode="full"))
     emitted = _capture_metrics(monkeypatch)
     monotonic_values = iter((1_000_000_000, 1_005_000_000))
     monkeypatch.setattr(observability.time, "monotonic_ns", lambda: next(monotonic_values))
@@ -478,6 +479,7 @@ def test_json_formatter_preserves_only_safe_deferred_sql_fields() -> None:
 
 
 def test_unattributed_sql_polling_is_debug_but_active_or_failed_sql_remains_visible(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(observability, "_SQL_STAGE_LOG", observability.SqlStageLogSettings(mode="full"))
     calls: list[tuple[str, dict[str, object]]] = []
     def capture(level: str):
         return lambda template, encoded: calls.append((level, json.loads(encoded)))
@@ -511,3 +513,53 @@ def test_track_a_turn_and_citation_support_fields_are_closed_values() -> None:
     assert "refers_to_attachment" not in leaked or leaked["refers_to_attachment"] is None
     assert leaked.get("question_scope") == "[redacted]"
     assert leaked.get("sub_question_count") is None
+
+
+# Capacity review 2026-11-09, L1: per-SQL stage lines only when slow or failed.
+
+def _levels(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, object]]]:
+    calls: list[tuple[str, dict[str, object]]] = []
+    for level in ("debug", "info", "error"):
+        monkeypatch.setattr(observability.logger, level, lambda _t, encoded, level=level: calls.append((level, json.loads(encoded))))
+    return calls
+
+
+def test_slow_mode_logs_only_slow_or_failed_sql_but_still_feeds_the_metrics(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(observability, "_SQL_STAGE_LOG", observability.SqlStageLogSettings(mode="slow", slow_ms=100))
+    observed: list[dict[str, object]] = []
+    import scr.operational_metrics as operational_metrics
+    monkeypatch.setattr(operational_metrics, "observe_safe_event", lambda payload: observed.append(dict(payload)))
+    calls = _levels(monkeypatch)
+
+    assert observability.log_metric("stage_begin", stage="sql_query", job_id="job-a1", sql_operation="select")
+    assert observability.log_metric("stage_end", stage="sql_query", job_id="job-a1", duration_ms=3, outcome="success")
+    assert observability.log_metric("stage_end", stage="sql_connection_acquire", job_id="job-a1", duration_ms=99)
+    assert observability.log_metric("stage_end", stage="sql_query", job_id="job-a1", duration_ms=100, outcome="success")
+    assert observability.log_metric("stage_failure", stage="sql_query", job_id="job-a1", error_class="RuntimeError")
+    assert observability.log_metric("stage_end", stage="generation", job_id="job-a1", duration_ms=1)
+
+    assert [(level, payload["stage"], payload.get("duration_ms")) for level, payload in calls] == [
+        ("info", "sql_query", 100), ("error", "sql_query", None), ("info", "generation", 1),
+    ]
+    assert len(observed) == 6, "every record still reaches the metrics and the trace stage timings"
+
+
+def test_full_mode_keeps_every_sql_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(observability, "_SQL_STAGE_LOG", observability.SqlStageLogSettings(mode="full"))
+    calls = _levels(monkeypatch)
+    observability.log_metric("stage_begin", stage="sql_query", job_id="job-a1")
+    observability.log_metric("stage_end", stage="sql_query", job_id="job-a1", duration_ms=0)
+    assert len(calls) == 2
+
+
+def test_sql_stage_log_settings_are_read_and_validated() -> None:
+    settings = observability.SqlStageLogSettings.from_env({})
+    assert (settings.mode, settings.slow_ms) == ("slow", 100)
+    settings = observability.SqlStageLogSettings.from_env({"RAG_SQL_STAGE_LOG": "full", "RAG_SQL_STAGE_LOG_SLOW_MS": "250"})
+    assert (settings.mode, settings.slow_ms) == ("full", 250)
+    for bad in ({"RAG_SQL_STAGE_LOG": "off"}, {"RAG_SQL_STAGE_LOG_SLOW_MS": "-1"}, {"RAG_SQL_STAGE_LOG_SLOW_MS": "60001"},
+                {"RAG_SQL_STAGE_LOG_SLOW_MS": "fast"}):
+        with pytest.raises(ValueError, match="RAG_SQL_STAGE_LOG"):
+            observability.SqlStageLogSettings.from_env(bad)
+    with pytest.raises(TypeError):
+        observability.configure_sql_stage_log("slow")  # type: ignore[arg-type]

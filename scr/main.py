@@ -78,6 +78,7 @@ from scr.shared.env_flags import (
     strict_boolean,
 )
 from scr.shared.service_auth import MAX_SIGNED_BODY_BYTES
+from scr.shared.thread_budget import ApiThreadSettings
 from scr.routes import register_rag_routes
 from scr.observability import (
     SafeStageTimer,
@@ -790,6 +791,9 @@ async def _lifespan(app: FastAPI):
     )
     configure_safe_namespace_logging("rag", "raven")
     suppress_unsafe_transport_loggers()
+    # Capacity plan 2026-11-09: the request threads are a setting
+    # (``RAG_API_THREADS``), read once here; unset keeps anyio's 40.
+    ApiThreadSettings.from_environment().install()
     # Analytics-backed RAG telemetry is installed only after the Raven DB
     # factory exists; this does not run inference or create a second session.
     stream_store = None

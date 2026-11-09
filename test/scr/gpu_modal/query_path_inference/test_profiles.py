@@ -32,3 +32,17 @@ def test_a_conflicting_environment_value_is_refused_and_an_equal_one_kept():
 def test_an_unknown_profile_is_refused():
     with pytest.raises(ValueError):
         profile_environment("staging")
+
+
+@pytest.mark.parametrize("name", ["capacity-300", "capacity-300-fp8kv"])
+def test_the_capacity_profiles_take_three_hundred_questions_on_one_container(name):
+    settings = QueryPathSettings.from_env(profile_environment(name))
+    assert settings.modal_gpu == "L40S" and settings.max_containers == 1
+    assert settings.max_inputs >= 300 and settings.target_inputs >= 300
+    # Each question holds one embedding and one rerank queue position at most.
+    assert settings.gpu_semaphore + settings.max_queue_depth >= 2 * 300
+    assert settings.sglang_cuda_graph_max_batch_size <= settings.sglang_max_running_requests <= settings.max_inputs
+
+
+def test_production_is_unchanged_until_the_capacity_profile_is_measured():
+    assert profile_environment("production") == {"RAG_QUERY_MODAL_GPU": "L40S"}

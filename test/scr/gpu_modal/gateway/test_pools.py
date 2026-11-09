@@ -222,3 +222,45 @@ def test_pool_overrides_must_name_a_pool_the_urls_actually_form() -> None:
 def test_plans_that_could_starve_batch_or_exceed_the_budget_are_refused(overrides: dict, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         plan_admission(_phase_one(**overrides))
+
+
+def test_three_hundred_simultaneous_interactive_requests_are_admitted_or_queued_never_refused() -> None:
+    """Capacity plan 2026-11-09 (phase 2): the production numbers admit a burst of 300.
+
+    One shared pool of 400 with a per-route ceiling of 320: 300 generations
+    are admitted at once, and the rest of a larger burst waits in the bounded
+    queue for a released slot instead of a 503.
+    """
+    from scr.gpu_modal.gateway.admission import PoolAdmission
+    from scr.gpu_modal.gateway.config import PRIORITY_INTERACTIVE
+
+    settings = _phase_one(
+        max_inflight_requests=400, pool_max_inflight=400, pool_interactive_reserve=100,
+        max_inflight_chat=320, max_inflight_embedding=320, max_inflight_rerank=320,
+        pool_queue_max_waiters=400, pool_queue_wait_seconds=60.0,
+    )
+    (plan,) = plan_admission(settings).pools
+
+    async def scenario() -> None:
+        pool = PoolAdmission(
+            plan, max_waiters=settings.pool_queue_max_waiters, wait_seconds=settings.pool_queue_wait_seconds,
+            batch_retry_after=settings.batch_retry_after_seconds,
+        )
+        burst = await asyncio.gather(*(pool.acquire("chat", PRIORITY_INTERACTIVE) for _ in range(300)))
+        assert (len(burst), pool.inflight, pool.queue_depth) == (300, 300, 0)
+        more = [await pool.acquire("chat", PRIORITY_INTERACTIVE) for _ in range(20)]
+        # The route ceiling (320) is reached; the next ones queue, not refuse.
+        queued = [asyncio.create_task(pool.acquire("chat", PRIORITY_INTERACTIVE)) for _ in range(30)]
+        await asyncio.sleep(0)
+        assert pool.queue_depth == 30
+        # Retrieval for other questions still has its room in the same pool.
+        search = await pool.acquire("embedding", PRIORITY_INTERACTIVE)
+        for slot in burst[:30]:
+            slot.release()
+        admitted = await asyncio.wait_for(asyncio.gather(*queued), timeout=1)
+        assert (len(admitted), pool.queue_depth) == (30, 0)
+        for slot in [*burst[30:], *more, *admitted, search]:
+            slot.release()
+        assert pool.inflight == 0
+
+    asyncio.run(scenario())

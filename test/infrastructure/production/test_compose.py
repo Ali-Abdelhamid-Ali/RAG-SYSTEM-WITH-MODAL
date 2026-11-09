@@ -66,14 +66,16 @@ _SERVICES: dict[str, dict] = _COMPOSE["services"]
 
 _SUBSTITUTION = re.compile(r"\$\{(?P<name>[A-Z0-9_]+)(?:(?P<op>:-|:\?|-|\?)(?P<arg>[^}]*))?\}")
 
+# Capacity plan 2026-11-09: api, dispatcher, gateway and redis grew for 300
+# questions at once; each is ${RAG_*:-default}, rendered like Compose does.
 LONG_RUNNING = {
-    "api": "2g",
-    "dispatcher": "1g",
+    "api": "3g",
+    "dispatcher": "2g",
     "raven-inbox": "1g",
     "library-worker": "3g",
-    "gateway": "512m",
+    "gateway": "1g",
     "mariadb-rag": "2g",
-    "redis": "256m",
+    "redis": "640m",
     "auth-replay": "256m",
     "qdrant": "4g",
 }
@@ -180,9 +182,10 @@ def test_every_long_running_service_is_bounded_and_supervised(service: str) -> N
     assert definition["restart"] == "unless-stopped"
     test = definition["healthcheck"]["test"]
     assert isinstance(test, list) and test[0] in {"CMD", "CMD-SHELL"} and len(test) > 1
-    assert definition["mem_limit"] == LONG_RUNNING[service]
-    assert float(definition["cpus"]) > 0
-    assert int(definition["pids_limit"]) > 0
+    values = _example_values()
+    assert _render(str(definition["mem_limit"]), values) == LONG_RUNNING[service]
+    assert float(_render(str(definition["cpus"]), values)) > 0
+    assert int(_render(str(definition["pids_limit"]), values)) > 0
 
 
 @pytest.mark.parametrize("service", sorted(_SERVICES))
@@ -307,8 +310,11 @@ def test_the_query_policy_is_the_isolated_overlays_literally(service: str) -> No
     environment = _environment(service)
     assert "RAVEN_LIBRARY_RERANK_KEEP" not in environment
     assert "RAVEN_LIBRARY_NEIGHBOR_SEEDS" not in environment
+    values = _example_values()
     for name, value in policy.items():
-        assert environment.get(name) == value, name
+        # The rerank timeout is ${RAG_LIBRARY_RERANK_TIMEOUT_SECONDS:-20} for
+        # the capacity measurement (plan 2026-11-09); its default is the overlay's.
+        assert _render(environment.get(name, ""), values) == value, name
     # Every RAVEN_LIBRARY_ query-policy name production sets is one the overlay
     # sets too, so a retired or extra switch cannot linger here.
     policy_names = {
@@ -920,3 +926,89 @@ def test_no_production_service_can_run_any_bridge_path() -> None:
             assert environment["RAVEN_INTEGRATION_MODE"] == "rest", name
             assert environment.get("LEGACY_BRIDGE_ROUTES_ENABLED") == "false", name
             assert environment.get("RAVEN_STREAM_ENABLED") == "false", name
+
+
+# --- Capacity plan 2026-11-09 (phases 2 and 3.4) ---------------------------
+
+_SYNTHETIC_URL = "mysql+pymysql://synthetic:synthetic@mariadb-rag:3306/synthetic"
+
+
+def _rendered(service: str) -> dict[str, str]:
+    values = _example_values()
+    return {name: _render(value, values) for name, value in _environment(service).items()}
+
+
+def test_the_dispatcher_environment_runs_300_answers_with_its_own_pool_and_threads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    environment = _rendered("dispatcher")
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    runtime = raven_job_service.RavenJobRuntimeSettings.from_environment()
+    assert (runtime.concurrency, runtime.global_queue_limit, runtime.owner_queue_limit) == (300, 4000, 8)
+    capacity = runtime.capacity
+    assert (capacity.delivery_concurrency, capacity.retrieval_threads, capacity.raven_threads) == (8, 320, 10)
+    assert (capacity.gpu_gate_cache_seconds, capacity.accept_lock_wait_seconds) == (5.0, 30.0)
+    database = DatabaseSettings.from_environment(
+        {**environment, "DATABASE_URL": _SYNTHETIC_URL}, env_file=_ROOT / "missing.env",
+    )
+    assert (database.pool_size, database.max_overflow) == (20, 20)
+    assert capacity.database_threads(pool_size=database.pool_size, max_overflow=database.max_overflow) == 40
+    assert environment["RAVEN_CHAT_MAX_INFLIGHT"] == "300"
+    assert raven_job_service._library_gateway_max_connections() == 320
+    assert raven_job_service._library_rerank_timeout_seconds() == 20.0
+    # Every thread counts against the container's pids_limit.
+    threads = capacity.retrieval_threads + capacity.raven_threads + 40
+    assert int(_SERVICES["dispatcher"]["pids_limit"]) > threads
+
+
+def test_the_api_threads_equal_its_pool_and_mariadb_admits_every_pool_with_margin() -> None:
+    from scr.shared.thread_budget import ApiThreadSettings
+
+    api = _rendered("api")
+    api_database = DatabaseSettings.from_environment({**api, "DATABASE_URL": _SYNTHETIC_URL}, env_file=_ROOT / "missing.env")
+    assert ApiThreadSettings.from_environment(api).threads == api_database.pool_size + api_database.max_overflow == 40
+    pools = 0
+    for service in ("api", "raven-inbox", "dispatcher", "library-worker"):
+        settings = DatabaseSettings.from_environment(
+            {**_rendered(service), "DATABASE_URL": _SYNTHETIC_URL}, env_file=_ROOT / "missing.env",
+        )
+        pools += settings.pool_size + settings.max_overflow
+    migrate = DatabaseSettings.from_environment(
+        {**_rendered("migrate"), "DATABASE_URL": _SYNTHETIC_URL}, env_file=_ROOT / "missing.env",
+    )
+    pools += migrate.pool_size + migrate.max_overflow
+    (flag,) = [item for item in _SERVICES["mariadb-rag"]["command"] if item.startswith("--max-connections=")]
+    max_connections = int(_render(flag.partition("=")[2], _example_values()))
+    assert pools == 111 and max_connections >= pools + 50
+
+
+def test_redis_keeps_room_above_its_own_maxmemory() -> None:
+    command = _SERVICES["redis"]["command"]
+    maxmemory = _render(command[command.index("--maxmemory") + 1], _example_values())
+    assert maxmemory == "512mb" and command[command.index("--maxmemory-policy") + 1] == "noeviction"
+    assert _render(str(_SERVICES["redis"]["mem_limit"]), _example_values()) == "640m"
+
+
+def test_the_gateway_admits_the_capacity_300_plan(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scr.gpu_modal.gateway.config import plan_admission
+
+    for name, value in _rendered("gateway").items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("GATEWAY_API_KEYS", "g" * 48)
+    monkeypatch.setenv("MODAL_PROXY_TOKEN", "synthetic-proxy-token")
+    # One co-resident Modal service: every route shares one upstream.
+    for name in ("MEDMO_SERVER_URL", "BGE_SERVER_URL", "RERANKER_SERVER_URL", "HYBRID_BGE_SERVER_URL"):
+        monkeypatch.setenv(name, "https://synthetic.invalid")
+    settings = GatewaySettings.from_env()
+    (pool,) = plan_admission(settings).pools
+    assert (pool.capacity, pool.interactive_reserve) == (400, 100)
+    assert dict(pool.route_ceilings)["chat"] == 320
+    assert (settings.pool_queue_max_waiters, settings.pool_queue_wait_seconds) == (400, 60.0)
+    assert (settings.rate_limit_requests_per_minute, settings.upstream_max_connections) == (3000, 400)
+
+
+def test_the_inbox_handles_eight_students_at_once() -> None:
+    from scr.integrations.frappe_rest.settings import RavenInboxSettings
+
+    assert RavenInboxSettings.from_environment(_rendered("raven-inbox")).concurrency == 8

@@ -226,6 +226,8 @@ class ChatBearerGateMiddleware:
                 authenticator.client_ip_header,  # type: ignore[union-attr]
                 lambda name: (headers.get(name.lower()) or [None])[-1],
                 peer[0] if isinstance(peer, (tuple, list)) and peer else None,
+                # Capacity plan 2026-11-09: optional, so an older adapter keeps one hop.
+                trusted_hops=getattr(authenticator, "client_ip_trusted_hops", 1),
             )
             try:
                 owner = await authenticator.owner_for_token(token, client_ip=address)  # type: ignore[union-attr]

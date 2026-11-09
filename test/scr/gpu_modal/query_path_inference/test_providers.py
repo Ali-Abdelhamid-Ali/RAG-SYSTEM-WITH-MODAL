@@ -477,12 +477,15 @@ def test_repeated_cancellation_keeps_the_gpu_slot_until_thread_work_finishes() -
             await asyncio.sleep(0)
             running.cancel()
             await asyncio.sleep(0)
-            assert not running.done()
+            # The caller is gone, but its queue position is held until the
+            # model call on the lane thread has really finished.
             with pytest.raises(QueryAdmissionRejected):
                 await provider.embed_queries(("second",))
             unblock.set()
             with pytest.raises(asyncio.CancelledError):
                 await running
+            while executor.occupancy().reservations_held:
+                await asyncio.sleep(0.001)
             assert await provider.embed_queries(("third",))
         finally:
             unblock.set()
@@ -492,28 +495,206 @@ def test_repeated_cancellation_keeps_the_gpu_slot_until_thread_work_finishes() -
     asyncio.run(scenario())
 
 
-def test_embedding_microbatch_coalesces_requests_without_bypassing_queue_reservations() -> None:
+class _GatedEmbedModel(_EmbedModel):
+    """Blocks its first encode until released, recording the thread of every call."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.threads: set[int] = set()
+
+    def encode(self, texts: list[str], **kwargs: object) -> dict[str, object]:
+        self.threads.add(threading.get_ident())
+        if not self.started.is_set():
+            self.started.set()
+            self.release.wait()
+        return super().encode(texts, **kwargs)
+
+
+async def _queued(task_count: int) -> None:
+    for _ in range(task_count):
+        await asyncio.sleep(0)
+
+
+def test_embedding_lane_coalesces_requests_queued_while_the_model_is_busy() -> None:
     async def scenario() -> None:
-        settings = _settings(microbatch_enabled=True, microbatch_window_ms=1)
+        settings = _settings()
         executor = QueryGpuExecutor(settings)
-        model = _EmbedModel()
-        provider = FlagEmbeddingQueryEmbedder(model, settings=settings, executor=executor, token_counter=len)
+        model = _GatedEmbedModel()
+        counted: set[int] = set()
+
+        def token_counter(text: str) -> int:
+            counted.add(threading.get_ident())
+            return len(text)
+
+        provider = FlagEmbeddingQueryEmbedder(model, settings=settings, executor=executor, token_counter=token_counter)
         try:
-            first, second = await asyncio.gather(
-                provider.embed_queries(("first",)),
-                provider.embed_queries(("second",)),
-            )
-            assert len(first) == len(second) == 1
-            assert model.calls == [(["first", "second"], {
-                "batch_size": settings.embedding_batch_size,
-                "max_length": settings.embedding_max_length,
-                "return_dense": True,
-                "return_sparse": True,
-                "return_colbert_vecs": False,
-            })]
+            first = asyncio.create_task(provider.embed_queries(("first",)))
+            await asyncio.to_thread(model.started.wait)
+            rest = [asyncio.create_task(provider.embed_queries((f"q{i}", f"r{i}"))) for i in range(3)]
+            await _queued(5)
+            model.release.set()
+            results = await asyncio.gather(first, *rest)
         finally:
+            model.release.set()
             await provider.aclose()
             await executor.aclose()
+        assert [texts for texts, _ in model.calls] == [["first"], ["q0", "r0", "q1", "r1", "q2", "r2"]]
+        assert [len(result) for result in results] == [1, 2, 2, 2]
+        # The tokenizer and the model only ever ran on the lane's one thread.
+        assert len(model.threads) == 1 and counted == model.threads
+
+    asyncio.run(scenario())
+
+
+def test_embedding_lane_call_never_exceeds_its_text_cap() -> None:
+    async def scenario() -> None:
+        settings = _settings(embedding_lane_max_texts=3)
+        executor = QueryGpuExecutor(settings)
+        model = _GatedEmbedModel()
+        provider = FlagEmbeddingQueryEmbedder(model, settings=settings, executor=executor, token_counter=len)
+        try:
+            first = asyncio.create_task(provider.embed_queries(("first",)))
+            await asyncio.to_thread(model.started.wait)
+            rest = [asyncio.create_task(provider.embed_queries((f"a{i}", f"b{i}"))) for i in range(3)]
+            await _queued(5)
+            model.release.set()
+            await asyncio.gather(first, *rest)
+        finally:
+            model.release.set()
+            await provider.aclose()
+            await executor.aclose()
+        assert [len(texts) for texts, _ in model.calls] == [1, 2, 2, 2]
+
+    asyncio.run(scenario())
+
+
+def test_embedding_lane_fails_only_the_request_that_is_too_long() -> None:
+    async def scenario() -> None:
+        settings = _settings()
+        executor = QueryGpuExecutor(settings)
+        model = _GatedEmbedModel()
+        provider = FlagEmbeddingQueryEmbedder(
+            model, settings=settings, executor=executor,
+            token_counter=lambda text: settings.embedding_max_length + 1 if text == "long" else 1,
+        )
+        try:
+            first = asyncio.create_task(provider.embed_queries(("first",)))
+            await asyncio.to_thread(model.started.wait)
+            good = asyncio.create_task(provider.embed_queries(("good",)))
+            bad = asyncio.create_task(provider.embed_queries(("long",)))
+            await _queued(5)
+            model.release.set()
+            await first
+            assert len(await good) == 1
+            with pytest.raises(ValueError, match="embedding_max_length"):
+                await bad
+        finally:
+            model.release.set()
+            await provider.aclose()
+            await executor.aclose()
+        assert [texts for texts, _ in model.calls] == [["first"], ["good"]]
+
+    asyncio.run(scenario())
+
+
+def test_a_failed_lane_call_fails_every_request_in_it_and_the_lane_keeps_serving() -> None:
+    class _FlakyEmbedModel(_GatedEmbedModel):
+        def encode(self, texts: list[str], **kwargs: object) -> dict[str, object]:
+            if texts == ["x", "y"]:
+                raise RuntimeError("CUDA error: device-side assert")
+            return super().encode(texts, **kwargs)
+
+    async def scenario() -> None:
+        settings = _settings()
+        executor = QueryGpuExecutor(settings)
+        model = _FlakyEmbedModel()
+        provider = FlagEmbeddingQueryEmbedder(model, settings=settings, executor=executor, token_counter=len)
+        try:
+            first = asyncio.create_task(provider.embed_queries(("first",)))
+            await asyncio.to_thread(model.started.wait)
+            x = asyncio.create_task(provider.embed_queries(("x",)))
+            y = asyncio.create_task(provider.embed_queries(("y",)))
+            await _queued(5)
+            model.release.set()
+            await first
+            for task in (x, y):
+                with pytest.raises(RuntimeError, match="CUDA"):
+                    await task
+            assert len(await provider.embed_queries(("after",))) == 1
+            assert executor.occupancy().reservations_held == 0
+        finally:
+            model.release.set()
+            await provider.aclose()
+            await executor.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_three_hundred_simultaneous_requests_are_all_answered_in_few_model_calls() -> None:
+    async def scenario() -> None:
+        settings = _settings(max_queue_depth=400)
+        executor = QueryGpuExecutor(settings)
+        embed_model = _GatedEmbedModel()
+        embed_model.started.set()  # no gate: plain concurrent load
+        rerank_model = _ScoringRerankerModel()
+        embedder = FlagEmbeddingQueryEmbedder(embed_model, settings=settings, executor=executor, token_counter=len)
+        reranker = FlagEmbeddingQueryReranker(
+            rerank_model, settings=settings, executor=executor, pair_token_counter=lambda q, d: len(q) + len(d)
+        )
+        try:
+            embeddings, rankings = await asyncio.gather(
+                asyncio.gather(*(embedder.embed_queries((f"question {i}",)) for i in range(300))),
+                asyncio.gather(*(reranker.score_all(f"q{i}", [f"d{i}-{j}" for j in range(20)]) for i in range(300))),
+            )
+        finally:
+            await embedder.aclose()
+            await reranker.aclose()
+            await executor.aclose()
+        assert len(embeddings) == 300 and all(len(item) == 1 for item in embeddings)
+        assert len(embed_model.calls) <= 4
+        assert all(len(texts) <= settings.embedding_lane_max_texts for texts, _ in embed_model.calls)
+        # Every request got its own 20 scores, in its own candidate order.
+        assert [[result.index for result in ranking] for ranking in rankings] == [list(range(20))] * 300
+        assert [ranking[0].score for ranking in rankings] == [float(i) for i in range(300)]
+        assert len(rerank_model.calls) <= 300 * 20 // settings.rerank_lane_max_pairs + 4
+        assert all(len(pairs) <= settings.rerank_lane_max_pairs for pairs, _, _ in rerank_model.calls)
+
+    asyncio.run(scenario())
+
+
+class _ScoringRerankerModel:
+    """Scores a pair by the request number in its query (``q<i>``) to prove routing."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[list[list[str]], object, object]] = []
+
+    def compute_score(self, pairs: list[list[str]], **kwargs: object) -> list[float]:
+        self.calls.append((pairs, kwargs["batch_size"], kwargs["max_length"]))
+        return [float(query[1:]) for query, _ in pairs]
+
+
+def test_rerank_lane_fails_only_the_request_with_an_oversized_pair() -> None:
+    async def scenario() -> None:
+        settings = _settings()
+        executor = QueryGpuExecutor(settings)
+        model = _ScoringRerankerModel()
+        reranker = FlagEmbeddingQueryReranker(
+            model, settings=settings, executor=executor,
+            pair_token_counter=lambda q, d: settings.rerank_max_length + 1 if d == "huge" else 1,
+        )
+        try:
+            good, bad = await asyncio.gather(
+                reranker.score_all("q1", ["a", "b"]),
+                reranker.score_all("q2", ["huge"]),
+                return_exceptions=True,
+            )
+        finally:
+            await reranker.aclose()
+            await executor.aclose()
+        assert [result.index for result in good] == [0, 1]
+        assert isinstance(bad, ValueError) and "rerank_max_length" in str(bad)
 
     asyncio.run(scenario())
 

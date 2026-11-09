@@ -8,6 +8,7 @@ to another GPU by substituting the two small protocols below.
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
@@ -16,7 +17,7 @@ import importlib.metadata
 import inspect
 import math
 from numbers import Integral, Real
-from typing import Protocol, TypeVar
+from typing import Generic, Protocol, TypeVar
 
 from .config import LoadedEmbeddingContract, QueryPathSettings
 
@@ -152,10 +153,17 @@ class _GpuReservation:
         self._released = False
 
     async def run(self, function: Callable[..., _T], /, *args: object, **kwargs: object) -> _T:
+        return await self.run_on(self._executor._thread_pool, function, *args, **kwargs)
+
+    async def run_on(
+        self, pool: ThreadPoolExecutor, function: Callable[..., _T], /, *args: object, **kwargs: object
+    ) -> _T:
+        """Run on ``pool`` (a model lane's own thread, or the shared pool) under one GPU slot."""
+
         async with self._executor._gpu_semaphore:
             loop = asyncio.get_running_loop()
             future: Future[_T] = loop.run_in_executor(
-                self._executor._thread_pool,
+                pool,
                 partial(function, *args, **kwargs),
             )
             try:
@@ -262,109 +270,168 @@ class QueryGpuExecutor:
         await asyncio.to_thread(self._thread_pool.shutdown, wait=True, cancel_futures=False)
 
 
+_Item = TypeVar("_Item")
+_Result = TypeVar("_Result")
+
+
 @dataclass
-class _EmbeddingBatchItem:
-    texts: tuple[str, ...]
+class _LaneEntry(Generic[_Item, _Result]):
+    item: _Item
+    units: int
     reservation: _GpuReservation
-    future: asyncio.Future[tuple[QueryEmbedding, ...]]
+    future: asyncio.Future[_Result]
 
 
-class _EmbeddingMicroBatcher:
-    """Optional, bounded coalescing for concurrent query embedding calls."""
+class ModelLane(Generic[_Item, _Result]):
+    """One local model's only thread, fed by a bounded coalescing queue (2026-11-09).
+
+    Everything that touches the model *or its tokenizer* (input-bound token
+    counts, encode/score calls, the parity probe) runs on one dedicated
+    thread, so a Hugging Face fast tokenizer is never used by two threads at
+    once ("Already borrowed").  Requests that arrive while the model is busy
+    are coalesced into its next call, up to ``max_units`` (texts or pairs), as
+    continuous-batching servers do (Hugging Face text-embeddings-inference).
+    Each request still holds one ``QueryGpuExecutor`` reservation from submit
+    to result, so the queue stays bounded and a full queue is still
+    ``QueryAdmissionRejected`` (503 Retry-After).
+
+    ``process`` gets the queued items in order and returns one outcome per
+    item: its result, or the exception that item alone fails with.  An
+    exception raised by ``process`` itself fails every item of that call.
+    """
 
     def __init__(
         self,
         *,
-        settings: QueryPathSettings,
+        name: str,
         executor: QueryGpuExecutor,
-        encode: Callable[[list[str]], tuple[QueryEmbedding, ...]],
+        process: Callable[[list[_Item]], Sequence[_Result | Exception]],
+        units: Callable[[_Item], int],
+        max_units: int,
+        window_seconds: float,
     ) -> None:
-        self._settings = settings
+        if max_units < 1:
+            raise ValueError("model lane max_units must be positive")
+        self._name = name
         self._executor = executor
-        self._encode = encode
-        self._pending: list[_EmbeddingBatchItem] = []
-        self._lock = asyncio.Lock()
-        self._scheduled_flush: asyncio.Task[None] | None = None
-        self._active_flushes: set[asyncio.Task[None]] = set()
+        self._process = process
+        self._units = units
+        self._max_units = max_units
+        self._window_seconds = window_seconds
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"rag-query-{name}")
+        self._pending: deque[_LaneEntry[_Item, _Result]] = deque()
+        self._wake: asyncio.Event | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._worker: asyncio.Task[None] | None = None
         self._closed = False
+        self.calls_total = 0
 
-    async def submit(self, texts: tuple[str, ...]) -> tuple[QueryEmbedding, ...]:
+    async def submit(self, item: _Item) -> _Result:
+        """Queue one request and wait for its own outcome."""
+
+        if self._closed:
+            raise RuntimeError(f"{self._name} model lane is closed")
         reservation = self._executor.reserve()
-        loop = asyncio.get_running_loop()
-        future: asyncio.Future[tuple[QueryEmbedding, ...]] = loop.create_future()
-        item = _EmbeddingBatchItem(texts=texts, reservation=reservation, future=future)
-        async with self._lock:
-            if self._closed:
-                reservation.release()
-                raise RuntimeError("query embedding microbatcher is closed")
-            self._pending.append(item)
-            if self._scheduled_flush is None:
-                self._scheduled_flush = asyncio.create_task(self._flush_after_window())
+        future: asyncio.Future[_Result] = asyncio.get_running_loop().create_future()
+        self._pending.append(_LaneEntry(item, max(1, self._units(item)), reservation, future))
+        self._start_worker()
+        assert self._wake is not None
+        self._wake.set()
         return await future
 
-    async def _flush_after_window(self) -> None:
-        await asyncio.sleep(self._settings.microbatch_window_seconds)
-        current_task = asyncio.current_task()
-        async with self._lock:
-            batch = self._pending
-            self._pending = []
-            self._scheduled_flush = None
-            if current_task is not None:
-                self._active_flushes.add(current_task)
-        if not batch:
-            if current_task is not None:
-                self._active_flushes.discard(current_task)
-            return
-        flattened = [text for item in batch for text in item.texts]
+    async def call(self, function: Callable[..., _T], /, *args: object) -> _T:
+        """Run one function on this lane's thread (never beside a coalesced call)."""
+
+        if self._closed:
+            raise RuntimeError(f"{self._name} model lane is closed")
+        reservation = self._executor.reserve()
         try:
-            vectors = await batch[0].reservation.run(self._encode, flattened)
-            if len(vectors) != len(flattened):
-                raise RuntimeError("embedding microbatch returned an invalid vector count")
-            cursor = 0
-            for item in batch:
-                size = len(item.texts)
-                value = vectors[cursor:cursor + size]
-                cursor += size
-                if not item.future.done():
-                    item.future.set_result(value)
-        except BaseException as error:
-            for item in batch:
-                if not item.future.done():
-                    item.future.set_exception(
-                        RuntimeError("query embedding microbatch was cancelled")
-                        if isinstance(error, asyncio.CancelledError)
-                        else error
-                    )
-            if isinstance(error, asyncio.CancelledError):
-                raise
+            return await reservation.run_on(self._pool, function, *args)
         finally:
-            for item in batch:
-                item.reservation.release()
-            if current_task is not None:
-                self._active_flushes.discard(current_task)
+            reservation.release()
+
+    def _start_worker(self) -> None:
+        loop = asyncio.get_running_loop()
+        if self._wake is None or self._loop is not loop:
+            # An event and a task belong to one loop; a new loop (a test, a
+            # restarted server) gets its own.
+            self._loop, self._wake, self._worker = loop, asyncio.Event(), None
+        if self._worker is None or self._worker.done():
+            self._worker = asyncio.create_task(self._drain(), name=f"rag-query-{self._name}-lane")
+
+    def _take(self) -> list[_LaneEntry[_Item, _Result]]:
+        """The next call's entries in order: at least one, then up to ``max_units``."""
+
+        batch: list[_LaneEntry[_Item, _Result]] = []
+        units = 0
+        while self._pending:
+            entry = self._pending[0]
+            if entry.future.done():  # its caller went away while it waited
+                self._pending.popleft()
+                entry.reservation.release()
+                continue
+            if batch and units + entry.units > self._max_units:
+                break
+            batch.append(self._pending.popleft())
+            units += entry.units
+        return batch
+
+    async def _drain(self) -> None:
+        assert self._wake is not None
+        while not self._closed:
+            if not self._pending:
+                self._wake.clear()
+                await self._wake.wait()
+                continue
+            if self._window_seconds:
+                await asyncio.sleep(self._window_seconds)
+            batch = self._take()
+            if not batch:
+                continue
+            try:
+                outcomes = list(
+                    await batch[0].reservation.run_on(self._pool, self._process, [entry.item for entry in batch])
+                )
+                if len(outcomes) != len(batch):
+                    raise RuntimeError(f"{self._name} model lane returned an invalid outcome count")
+            except asyncio.CancelledError:
+                for entry in batch:
+                    _settle(entry, RuntimeError(f"{self._name} model lane was cancelled"))
+                raise
+            except Exception as error:  # the whole call failed: every item of it fails
+                outcomes = [error] * len(batch)
+            self.calls_total += 1
+            for entry, outcome in zip(batch, outcomes, strict=True):
+                _settle(entry, outcome)
 
     async def aclose(self) -> None:
-        async with self._lock:
-            self._closed = True
-            scheduled, self._scheduled_flush = self._scheduled_flush, None
-            active = tuple(self._active_flushes)
-            pending, self._pending = self._pending, []
-        tasks = tuple(task for task in (scheduled, *active) if task is not None)
-        for task in tasks:
-            task.cancel()
-        if tasks:
-            try:
-                await asyncio.gather(*tasks, return_exceptions=True)
-            finally:
-                self._active_flushes.difference_update(tasks)
-        for item in pending:
-            if not item.future.done():
-                item.future.set_exception(RuntimeError("query embedding microbatcher is closed"))
-            item.reservation.release()
+        """Fail queued requests, stop the worker, then join the lane thread."""
+
+        if self._closed:
+            return
+        self._closed = True
+        worker, self._worker = self._worker, None
+        if worker is not None:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+        while self._pending:
+            _settle(self._pending.popleft(), RuntimeError(f"{self._name} model lane is closed"))
+        await asyncio.to_thread(self._pool.shutdown, wait=True, cancel_futures=False)
+
+
+def _settle(entry: _LaneEntry[_Item, _Result], outcome: object) -> None:
+    """Deliver one outcome (once) and release the entry's queue position."""
+
+    if not entry.future.done():
+        if isinstance(outcome, BaseException):
+            entry.future.set_exception(outcome)
+        else:
+            entry.future.set_result(outcome)  # type: ignore[arg-type]
+    entry.reservation.release()
 
 
 class FlagEmbeddingQueryEmbedder(LocalQueryEmbedder):
-    """BGE-M3 query encoder using a bounded local thread pool and GPU slots."""
+    """BGE-M3 query encoder on its own model lane (one thread, coalesced calls)."""
 
     def __init__(
         self,
@@ -378,11 +445,18 @@ class FlagEmbeddingQueryEmbedder(LocalQueryEmbedder):
         self._settings = settings
         self._executor = executor
         self._token_counter = token_counter
-        self._microbatcher = (
-            _EmbeddingMicroBatcher(settings=settings, executor=executor, encode=self._encode)
-            if settings.microbatch_enabled
-            else None
+        self._lane: ModelLane[tuple[str, ...], tuple[QueryEmbedding, ...]] = ModelLane(
+            name="embedding",
+            executor=executor,
+            process=self._encode_requests,
+            units=len,
+            max_units=settings.embedding_lane_max_texts,
+            window_seconds=settings.model_lane_window_seconds,
         )
+
+    @property
+    def lane(self) -> "ModelLane[tuple[str, ...], tuple[QueryEmbedding, ...]]":
+        return self._lane
 
     def resident_module(self) -> object | None:
         """The FlagEmbedding ``nn.Module`` for read-only memory attribution."""
@@ -390,12 +464,9 @@ class FlagEmbeddingQueryEmbedder(LocalQueryEmbedder):
         return getattr(self._model, "model", None)
 
     async def embed_queries(self, texts: Sequence[str]) -> tuple[QueryEmbedding, ...]:
-        normalized = _validated_texts(texts, name="embedding query")
-        if any(self._token_counter(text) > self._settings.embedding_max_length for text in normalized):
-            raise ValueError("embedding query exceeds embedding_max_length")
-        if self._microbatcher is not None:
-            return await self._microbatcher.submit(normalized)
-        return await self._executor.run(self._encode, list(normalized))
+        # The token count uses the model's tokenizer, so it runs on the lane
+        # thread with the encode (``_encode_requests``), never here.
+        return await self._lane.submit(_validated_texts(texts, name="embedding query"))
 
     async def embed_dense_queries(self, texts: Sequence[str]) -> tuple[tuple[float, ...], ...]:
         """Compatibility accessor for a dense-only consumer during migration."""
@@ -414,15 +485,15 @@ class FlagEmbeddingQueryEmbedder(LocalQueryEmbedder):
         """
 
         normalized = _validated_texts(texts, name="hybrid parity probe")
-        if any(self._token_counter(text) > self._settings.embedding_max_length for text in normalized):
-            raise ValueError("hybrid parity probe exceeds embedding_max_length")
         version = _require_flag_embedding_default_normalization(
             self._model,
             expected_version=self._settings.flag_embedding_version,
         )
-        return await self._executor.run(self._measure_existing_hybrid_parity, list(normalized), version)
+        return await self._lane.call(self._measure_existing_hybrid_parity, list(normalized), version)
 
     def _measure_existing_hybrid_parity(self, texts: list[str], version: str) -> HybridParityReceipt:
+        if any(self._token_counter(text) > self._settings.embedding_max_length for text in texts):
+            raise ValueError("hybrid parity probe exceeds embedding_max_length")
         # Old `HybridEmbeddingService.embed` used this exact encode shape. Its
         # four-item default becomes the actual probe size for smaller batches.
         legacy = self._model.encode(
@@ -487,6 +558,33 @@ class FlagEmbeddingQueryEmbedder(LocalQueryEmbedder):
             for vector, weights in zip(dense_values, sparse_values, strict=True)
         )
 
+    def _encode_requests(
+        self, requests: list[tuple[str, ...]]
+    ) -> list[tuple[QueryEmbedding, ...] | Exception]:
+        """Encode every valid request in one model call (lane thread only)."""
+
+        outcomes: list[tuple[QueryEmbedding, ...] | Exception | None] = [None] * len(requests)
+        valid: list[int] = []
+        for position, texts in enumerate(requests):
+            if any(self._token_counter(text) > self._settings.embedding_max_length for text in texts):
+                outcomes[position] = ValueError("embedding query exceeds embedding_max_length")
+            else:
+                valid.append(position)
+        if valid:
+            flattened = [text for position in valid for text in requests[position]]
+            try:
+                vectors = self._encode(flattened)
+            except Exception as error:
+                for position in valid:
+                    outcomes[position] = error
+            else:
+                cursor = 0
+                for position in valid:
+                    size = len(requests[position])
+                    outcomes[position] = vectors[cursor:cursor + size]
+                    cursor += size
+        return [outcome for outcome in outcomes if outcome is not None]
+
     def _encode(self, texts: list[str]) -> tuple[QueryEmbedding, ...]:
         encoded = self._model.encode(
             texts,
@@ -499,12 +597,11 @@ class FlagEmbeddingQueryEmbedder(LocalQueryEmbedder):
         return self._validated_encoded_embeddings(encoded, expected_count=len(texts))
 
     async def aclose(self) -> None:
-        if self._microbatcher is not None:
-            await self._microbatcher.aclose()
+        await self._lane.aclose()
 
 
 class FlagEmbeddingQueryReranker(LocalQueryReranker):
-    """FlagReranker query scorer behind the same bounded local GPU executor."""
+    """FlagReranker query scorer on its own model lane (one thread, coalesced calls)."""
 
     def __init__(
         self,
@@ -518,6 +615,18 @@ class FlagEmbeddingQueryReranker(LocalQueryReranker):
         self._settings = settings
         self._executor = executor
         self._pair_token_counter = pair_token_counter
+        self._lane: ModelLane[tuple[str, tuple[str, ...]], tuple[RerankResult, ...]] = ModelLane(
+            name="rerank",
+            executor=executor,
+            process=self._score_requests,
+            units=lambda request: len(request[1]),
+            max_units=settings.rerank_lane_max_pairs,
+            window_seconds=settings.model_lane_window_seconds,
+        )
+
+    @property
+    def lane(self) -> "ModelLane[tuple[str, tuple[str, ...]], tuple[RerankResult, ...]]":
+        return self._lane
 
     def resident_module(self) -> object | None:
         """The FlagReranker ``nn.Module`` for read-only memory attribution."""
@@ -542,32 +651,65 @@ class FlagEmbeddingQueryReranker(LocalQueryReranker):
         normalized_documents = _validated_texts(documents, name="rerank document")
         if len(normalized_documents) > self._settings.rerank_top_k_in:
             raise ValueError("rerank document count exceeds rerank_top_k_in")
-        if any(
-            self._pair_token_counter(normalized_query, document) > self._settings.rerank_max_length
-            for document in normalized_documents
-        ):
-            raise ValueError("rerank query-document pair exceeds rerank_max_length")
-        return await self._executor.run(self._score_all, normalized_query, list(normalized_documents))
+        # The pair token count uses the model's tokenizer, so it runs on the
+        # lane thread with the scoring (``_score_requests``), never here.
+        return await self._lane.submit((normalized_query, normalized_documents))
 
-    def _score_all(self, query: str, documents: list[str]) -> tuple[RerankResult, ...]:
+    async def aclose(self) -> None:
+        await self._lane.aclose()
+
+    def _score_requests(
+        self, requests: list[tuple[str, tuple[str, ...]]]
+    ) -> list[tuple[RerankResult, ...] | Exception]:
+        """Score every valid request's pairs in one model call (lane thread only)."""
+
+        outcomes: list[tuple[RerankResult, ...] | Exception | None] = [None] * len(requests)
+        valid: list[int] = []
+        for position, (query, documents) in enumerate(requests):
+            if any(self._pair_token_counter(query, document) > self._settings.rerank_max_length for document in documents):
+                outcomes[position] = ValueError("rerank query-document pair exceeds rerank_max_length")
+            else:
+                valid.append(position)
+        if valid:
+            pairs = [[requests[position][0], document] for position in valid for document in requests[position][1]]
+            try:
+                scores = self._scores(pairs)
+            except Exception as error:
+                for position in valid:
+                    outcomes[position] = error
+            else:
+                cursor = 0
+                for position in valid:
+                    size = len(requests[position][1])
+                    outcomes[position] = _rerank_results(scores[cursor:cursor + size])
+                    cursor += size
+        return [outcome for outcome in outcomes if outcome is not None]
+
+    def _scores(self, pairs: list[list[str]]) -> list[object]:
         raw_scores = self._model.compute_score(
-            [[query, document] for document in documents],
+            pairs,
             batch_size=self._settings.rerank_batch_size,
             max_length=self._settings.rerank_max_length,
         )
         values = raw_scores.tolist() if hasattr(raw_scores, "tolist") else raw_scores
         if isinstance(values, Real) and not isinstance(values, bool):
             values = [values]
-        if not isinstance(values, (list, tuple)) or len(values) != len(documents):
+        if not isinstance(values, (list, tuple)) or len(values) != len(pairs):
             raise RuntimeError("local reranker model returned an invalid score count")
-        results = tuple(
-            RerankResult(index=index, score=float(score))
-            for index, score in enumerate(values)
-            if isinstance(score, (float, int)) and not isinstance(score, bool) and math.isfinite(float(score))
-        )
-        if len(results) != len(documents):
-            raise RuntimeError("local reranker model returned an invalid score")
-        return results
+        return list(values)
+
+
+def _rerank_results(values: Sequence[object]) -> tuple[RerankResult, ...] | RuntimeError:
+    """One request's scores in its own candidate order, or the error that request fails with."""
+
+    results = tuple(
+        RerankResult(index=index, score=float(score))
+        for index, score in enumerate(values)
+        if isinstance(score, (float, int)) and not isinstance(score, bool) and math.isfinite(float(score))
+    )
+    if len(results) != len(values):
+        return RuntimeError("local reranker model returned an invalid score")
+    return results
 
 
 def load_flag_embedding_models(

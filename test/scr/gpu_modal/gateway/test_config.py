@@ -203,7 +203,10 @@ def test_pool_priority_breaker_and_replica_settings_parse_from_the_environment(m
         ("GATEWAY_FALLBACK_POLICY", "cached_answer", "no answer cache exists"),
         ("GATEWAY_FALLBACK_POLICY", "smaller_model", "no second, smaller model"),
         ("GATEWAY_FALLBACK_POLICY", "external_api", "no external model API"),
-        ("GATEWAY_POOL_QUEUE_WAIT_SECONDS", "6", "at most 5"),
+        ("GATEWAY_POOL_QUEUE_WAIT_SECONDS", "121", "at most 120"),
+        ("GATEWAY_UPSTREAM_MAX_CONNECTIONS", "0", "GATEWAY_UPSTREAM_MAX_CONNECTIONS"),
+        ("GATEWAY_UPSTREAM_MAX_CONNECTIONS", "4097", "GATEWAY_UPSTREAM_MAX_CONNECTIONS"),
+        ("GATEWAY_UPSTREAM_MAX_CONNECTIONS", "many", "GATEWAY_UPSTREAM_MAX_CONNECTIONS"),
         ("GATEWAY_RETRIEVAL_READINESS_PATH", "/live", "GATEWAY_RETRIEVAL_READINESS_PATH"),
         ("GATEWAY_REPLICAS", "0", "GATEWAY_REPLICAS"),
         ("GATEWAY_READYZ_PROBE_TIMEOUT_SECONDS", "31", "GATEWAY_READYZ_PROBE_TIMEOUT_SECONDS"),
@@ -273,3 +276,50 @@ def test_the_cold_start_retry_must_end_before_the_request_timeout(monkeypatch: p
         GatewaySettings.from_env()
     _gateway_environment(monkeypatch, GATEWAY_COLD_START_RETRY_BUDGET_SECONDS="25", GATEWAY_REQUEST_TIMEOUT_SECONDS="30")
     assert GatewaySettings.from_env().cold_start_retry_budget_seconds == 25.0
+
+
+def test_the_upstream_connection_ceiling_is_unset_by_default_and_typed_when_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Capacity plan 2026-11-09: unset keeps httpx's own pool; set, it is one bounded integer."""
+    _gateway_environment(monkeypatch)
+    monkeypatch.delenv("GATEWAY_UPSTREAM_MAX_CONNECTIONS", raising=False)
+    assert GatewaySettings.from_env().upstream_max_connections is None
+    _gateway_environment(monkeypatch, GATEWAY_UPSTREAM_MAX_CONNECTIONS="400")
+    assert GatewaySettings.from_env().upstream_max_connections == 400
+
+
+def test_the_capacity_300_production_values_plan_one_shared_pool_that_admits_300_questions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The compose values for 300 questions at once (capacity plan 2026-11-09, phase 2).
+
+    One Modal container serves chat, embedding and rerank, so the three routes
+    form one pool of 400 in which each route may hold 320, a full pool waits a
+    minute in a queue of 400 instead of a 503, and 3000 requests a minute
+    cover about four model calls per question.
+    """
+    _gateway_environment(
+        monkeypatch,
+        MEDMO_SERVER_URL="https://query.example.invalid",
+        BGE_SERVER_URL="https://query.example.invalid",
+        RERANKER_SERVER_URL="https://query.example.invalid",
+        GATEWAY_MAX_INFLIGHT_REQUESTS="400",
+        GATEWAY_POOL_MAX_INFLIGHT="400",
+        GATEWAY_POOL_INTERACTIVE_RESERVE="100",
+        GATEWAY_MAX_INFLIGHT_CHAT="320",
+        GATEWAY_MAX_INFLIGHT_EMBEDDING="320",
+        GATEWAY_MAX_INFLIGHT_RERANK="320",
+        GATEWAY_POOL_QUEUE_MAX_WAITERS="400",
+        GATEWAY_POOL_QUEUE_WAIT_SECONDS="60",
+        GATEWAY_RATE_LIMIT_REQUESTS_PER_MINUTE="3000",
+        GATEWAY_RATE_LIMIT_INTERACTIVE_RESERVE_PER_MINUTE="750",
+        GATEWAY_UPSTREAM_MAX_CONNECTIONS="400",
+    )
+    settings = GatewaySettings.from_env()
+    plan = gateway_config.plan_admission(settings)
+    (pool,) = plan.pools
+    assert (pool.capacity, pool.interactive_reserve) == (400, 100)
+    assert dict(pool.route_ceilings) == {"chat": 320, "embedding": 320, "rerank": 320}
+    assert (plan.rate_limit_per_minute, plan.rate_limit_interactive_reserve) == (3000, 750)
+    assert (settings.pool_queue_max_waiters, settings.pool_queue_wait_seconds) == (400, 60.0)

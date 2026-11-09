@@ -327,6 +327,8 @@ class QueryRuntime:
         try:
             if self.embedder is not None:
                 await self.embedder.aclose()
+            if self.reranker is not None:
+                await self.reranker.aclose()
         finally:
             try:
                 if self.executor is not None:

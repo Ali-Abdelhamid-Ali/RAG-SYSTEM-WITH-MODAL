@@ -87,7 +87,7 @@ def test_pool_defaults_follow_the_run_mode_and_stay_overridable() -> None:
     expected = {
         None: ("api", 5, 10),
         "api": ("api", 5, 10),
-        "job-dispatcher": ("job-dispatcher", 2, 2),
+        "job-dispatcher": ("job-dispatcher", 20, 20),
         "library-worker": ("library-worker", 1, 0),
         "stream-relay": ("stream-relay", 1, 0),
     }

@@ -261,10 +261,50 @@ def test_a_thread_of_the_students_dm_is_proven_and_its_history_is_its_own(fake: 
     source = ports.source_adapter.resolve(access=_ACCESS, channel_id=thread, message_id="t3", expected_role="user")
     assert (source.conversation_channel_id, source.message_channel_id) == (thread, thread)
     window = ports.history_provider.history_through_source(access=_ACCESS, channel_id=thread, message_id="t3", limit=10)
-    # Only the thread's messages: the DM's q1/a1/q2 are another conversation.
-    assert [item.message_id for item in window] == ["t1", "t2", "t3"]
+    # The thread's messages after its root (2026-11-09: the root opens the
+    # thread); the DM's q1/q2 are another conversation.
+    assert [item.message_id for item in window] == ["a1", "t1", "t2", "t3"]
     with pytest.raises(RavenNativeSourceDenied):
         ports.source_adapter.resolve(access=_ACCESS, channel_id=thread, message_id="q2", expected_role="user")
+
+
+# -- 2026-11-09: the assistant opens a thread on each new DM question ------------
+
+
+def test_the_root_question_of_a_thread_is_the_threads_first_message(fake: FakeFrappe) -> None:
+    ports = _ports(fake)
+    thread = fake.client().create_thread("q2")
+    assert thread == "q2" and fake.documents["Raven Message"]["q2"]["is_thread"] == 1
+    source = ports.source_adapter.resolve(access=_ACCESS, channel_id=thread, message_id="q2", expected_role="user")
+    # The root lives in the DM but its conversation is the thread.
+    assert (source.conversation_channel_id, source.message_channel_id) == (thread, CHANNEL)
+    window = ports.history_provider.history_through_source(access=_ACCESS, channel_id=thread, message_id="q2", limit=10)
+    assert [item.message_id for item in window] == ["q2"], "a new thread starts with no history"
+    message(fake, "t1", ASSISTANT, "2026-10-29 09:06:00.000000", "الجواب", channel_id=thread)
+    message(fake, "t2", STUDENT, "2026-10-29 09:07:00.000000", "متابعة", channel_id=thread)
+    window = ports.history_provider.history_through_source(access=_ACCESS, channel_id=thread, message_id="t2", limit=10)
+    assert [item.message_id for item in window] == ["q2", "t1", "t2"]
+    page = ports.history_provider.list_page(access=_ACCESS, channel_id=thread, before=None, limit=10)
+    assert [item.message_id for item in page.messages] == ["t2", "t1", "q2"]
+    # Only the root may come from the DM: another DM message is still refused.
+    with pytest.raises(RavenNativeSourceDenied):
+        ports.source_adapter.resolve(access=_ACCESS, channel_id=thread, message_id="q1", expected_role="user")
+
+
+def test_the_root_questions_images_are_read_from_the_dm(fake: FakeFrappe) -> None:
+    reader = _ports(fake).client
+    fake.client().create_thread("q2")
+    reference = reader.resolve_image_reference(
+        access=_ACCESS, channel_id="q2", question_message_id="q2", question_source_revision=0, attachment_id="img1"
+    )
+    assert reference.server_handle == "/private/files/heart.png"
+    assert reader.read_verified_image(access=_ACCESS, channel_id="q2", reference=reference).content
+    # A follow-up inside the thread does not reach the DM's images.
+    message(fake, "t2", STUDENT, "2026-10-29 09:07:00.000000", "متابعة", channel_id="q2")
+    with pytest.raises(RavenNativeSourceDenied):
+        reader.resolve_image_reference(
+            access=_ACCESS, channel_id="q2", question_message_id="t2", question_source_revision=0, attachment_id="img1"
+        )
 
 
 @pytest.mark.parametrize("change", ["third_member", "ai_thread", "not_dm_thread", "foreign_root", "other_student"])

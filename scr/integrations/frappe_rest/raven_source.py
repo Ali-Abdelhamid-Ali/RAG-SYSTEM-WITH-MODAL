@@ -19,7 +19,11 @@ proves that the channel is a direct message whose members are exactly the
 student and the assistant -- or a thread the student opened on a message of
 that DM, whose members are exactly the two (W6, 2026-11-05; a thread is its
 own conversation) -- that the message lives in that channel, and that its
-owner is one of the two (``user`` / ``assistant``).  Only ``Text``
+owner is one of the two (``user`` / ``assistant``).  A thread's root message
+lives in the parent DM but opens the thread (Raven shows it at its top): it is
+the thread's first message, and the only one allowed outside the thread's own
+channel (2026-11-09, ``reply_threads``: the assistant opens a thread on each
+new DM question, so the question is that root).  Only ``Text``
 messages are transcript; their ``content`` field is Raven's plain text.
 Frappe timestamps are naive in the site's time zone
 (``FRAPPE_REST_SITE_TIMEZONE``) and are returned as aware UTC.
@@ -29,7 +33,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any, Literal
@@ -111,6 +115,17 @@ class _ProvenChannel:
     last_activity_at: datetime | None
     #: The DM a proven thread hangs off (W6); ``None`` for the DM itself.
     parent_channel_id: str | None = None
+    #: A proven thread's root message, read while proving it (2026-11-09).
+    root_message: dict[str, Any] | None = field(default=None, compare=False)
+
+    def is_root(self, message: dict[str, Any]) -> bool:
+        """Whether ``message`` is this thread's root: named after the thread, in its parent DM."""
+
+        return (
+            self.parent_channel_id is not None
+            and message.get("name") == self.channel_id
+            and message.get("channel_id") == self.parent_channel_id
+        )
 
 
 class FrappeRestRavenReader:
@@ -161,7 +176,9 @@ class FrappeRestRavenReader:
             question = self.message_candidate(question_message_id, access=access, channel=channel)
             if question.role != "user" or question.source_revision != question_source_revision:
                 raise RavenNativeSourceDenied("native question changed or is not the student's")
-            file_url = self._student_image_file(access=access, channel=channel, attachment_id=attachment_id)
+            file_url = self._student_image_file(
+                access=access, channel=channel, attachment_id=attachment_id, question_message_id=question_message_id,
+            )
             content = self._prepared(self._client.download_file(file_url))
             media_type = sniff_image_media_type(content)
             try:
@@ -187,7 +204,8 @@ class FrappeRestRavenReader:
         with _as_source_errors():
             channel = self.prove_channel(access=access, channel_id=channel_id)
             file_url = self._student_image_file(
-                access=access, channel=channel, attachment_id=reference.attachment_id
+                access=access, channel=channel, attachment_id=reference.attachment_id,
+                question_message_id=reference.source_message_id,
             )
             if file_url != reference.server_handle:
                 raise RavenNativeSourceDenied("native image evidence changed")
@@ -279,6 +297,7 @@ class FrappeRestRavenReader:
             created_at=frappe_datetime(channel.get("creation"), self._zone),
             last_activity_at=frappe_datetime(last, self._zone) if last else None,
             parent_channel_id=parent.channel_id,
+            root_message=root,
         )
 
     def message_candidate(
@@ -293,7 +312,8 @@ class FrappeRestRavenReader:
     ) -> RavenNativeSourceCandidate:
         """One proven ``Text`` message as the source port's candidate."""
 
-        if required_name(message.get("channel_id")) != channel.channel_id:
+        message_channel = required_name(message.get("channel_id"))
+        if message_channel != channel.channel_id and not channel.is_root(message):
             raise RavenNativeSourceDenied("native message is not in the proven channel")
         if message.get("message_type") != _TEXT:
             raise RavenNativeSourceDenied("native message is not text")
@@ -304,7 +324,7 @@ class FrappeRestRavenReader:
             owner_user_id=access.user_id,
             assigned_bot_id=self._assistant,
             conversation_channel_id=channel.channel_id,
-            message_channel_id=channel.channel_id,
+            message_channel_id=message_channel,
             source_title=None,
             channel_created_at=channel.created_at,
             channel_last_activity_at=channel.last_activity_at,
@@ -319,7 +339,8 @@ class FrappeRestRavenReader:
         )
 
     def list_text_messages(
-        self, *, channel_id: str, created_at_or_before: datetime, limit: int, around_message_id: str | None = None
+        self, *, channel_id: str, created_at_or_before: datetime, limit: int, around_message_id: str | None = None,
+        root_of: _ProvenChannel | None = None,
     ) -> list[dict[str, Any]]:
         """Newest-first ``Text`` messages of one channel at or before a UTC time.
 
@@ -327,10 +348,19 @@ class FrappeRestRavenReader:
         ``get_list`` of ``Raven Message`` returns only the assistant's own
         rows.  With ``around_message_id`` the window is centred on that message,
         so twice the limit is asked for to keep ``limit`` rows before it.
+        A proven thread (``root_of``) also lists its root message, which lives
+        in the parent DM (2026-11-09); the window is not centred on the root.
         """
 
-        window = min(2 * limit if around_message_id is not None else limit, _MAX_CHANNEL_WINDOW)
-        rows = self._client.channel_messages(channel_id, limit=window, base_message=around_message_id)
+        around = around_message_id
+        if root_of is not None and root_of.root_message is not None and around == root_of.channel_id:
+            around = None  # the root is not in the thread's own channel
+        window = min(2 * limit if around is not None else limit, _MAX_CHANNEL_WINDOW)
+        rows = self._client.channel_messages(channel_id, limit=window, base_message=around)
+        if root_of is not None and root_of.root_message is not None and channel_id == root_of.channel_id:
+            names = {row.get("name") for row in rows}
+            if root_of.channel_id not in names:
+                rows = [*rows, root_of.root_message]
         bound = created_at_or_before.astimezone(UTC)
         eligible = [
             row for row in rows
@@ -348,10 +378,22 @@ class FrappeRestRavenReader:
             return "assistant"
         raise RavenNativeSourceDenied("native message owner is not a conversation member")
 
-    def _student_image_file(self, *, access: StudentAccessContext, channel: _ProvenChannel, attachment_id: str) -> str:
+    def _student_image_file(
+        self, *, access: StudentAccessContext, channel: _ProvenChannel, attachment_id: str, question_message_id: str,
+    ) -> str:
+        """The file of the student's image sent with the question, in the question's own channel.
+
+        A thread root's images were sent with it in the parent DM (2026-11-09).
+        """
+
         attachment = self._client.get_message(attachment_id)
+        image_channel = (
+            channel.parent_channel_id
+            if channel.parent_channel_id is not None and question_message_id == channel.channel_id
+            else channel.channel_id
+        )
         if (
-            required_name(attachment.get("channel_id")) != channel.channel_id
+            required_name(attachment.get("channel_id")) != image_channel
             or not is_question_image_message(attachment)
             or attachment.get("owner") != access.user_id
         ):
@@ -384,6 +426,7 @@ class FrappeRestRavenHistory:
                 created_at_or_before=target.message_created_at,
                 limit=limit + 1 + _TIE_SLACK,
                 around_message_id=message_id,
+                root_of=channel,
             )
             target_key = (target.message_created_at, target.message_id)
             eligible = self._newest_first(rows, access=access, channel=channel, at_or_before=target_key)
@@ -417,6 +460,7 @@ class FrappeRestRavenHistory:
             rows = self._reader.list_text_messages(
                 channel_id=channel_id, created_at_or_before=upper, limit=limit + 1 + _TIE_SLACK,
                 around_message_id=before.message_id if before is not None and before.message_id else None,
+                root_of=channel,
             )
             eligible = self._newest_first(
                 rows,

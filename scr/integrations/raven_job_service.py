@@ -82,6 +82,13 @@ from scr.integrations.answer_queue_wait import (
     AnswerQueueWaitSettings,
     next_wait,
 )
+# Same slice (``answering``): the dispatcher's capacity knobs (capacity plan 2026-11-09).
+from scr.integrations.raven_job_capacity import (
+    MAX_DISPATCH_CONCURRENCY,
+    CachedReadinessGate,
+    DispatcherCapacitySettings,
+    DispatcherThreadLimiters,
+)
 from scr.shared.env_flags import (
     library_hybrid_enabled_from_environment,
     library_runtime_enabled_from_environment,
@@ -574,6 +581,9 @@ class RavenJobRuntimeSettings:
     turn_search: TurnSearchSettings = TurnSearchSettings()
     #: "English then Arabic" (``RAVEN_ANSWER_PIVOT_*``, plan 2026-11-08 A8); off by default.
     answer_pivot: AnswerPivotSettings = AnswerPivotSettings()
+    #: Delivery, thread, gate-cache and acceptance-wait knobs (capacity plan
+    #: 2026-11-09, ``raven_job_capacity``).
+    capacity: DispatcherCapacitySettings = DispatcherCapacitySettings()
 
     @classmethod
     def from_environment(cls) -> "RavenJobRuntimeSettings":
@@ -597,6 +607,7 @@ class RavenJobRuntimeSettings:
             citation_support=CitationSupportSettings.from_environment(),
             turn_search=TurnSearchSettings.from_environment(),
             answer_pivot=AnswerPivotSettings.from_environment(),
+            capacity=DispatcherCapacitySettings.from_environment(),
         )
         for retired in RETIRED_QUEUE_WAIT_ENVS:
             if os.getenv(retired, "").strip():
@@ -604,8 +615,10 @@ class RavenJobRuntimeSettings:
                     "raven_job_retired_setting_ignored name=%s replacement=RAVEN_JOB_QUEUE_MAX_WAIT_SECONDS",
                     retired,
                 )
-        if active.concurrency > 2:
-            raise ValueError("RAVEN_JOB_DISPATCH_CONCURRENCY must not exceed 2")
+        # Capacity plan 2026-11-09: was a hard 2; the GPU's own queue, not
+        # this number, is the bound (``raven_job_capacity``).
+        if not 1 <= active.concurrency <= MAX_DISPATCH_CONCURRENCY:
+            raise ValueError(f"RAVEN_JOB_DISPATCH_CONCURRENCY must be between 1 and {MAX_DISPATCH_CONCURRENCY}")
         if not 5 < active.generation_lease_seconds <= 3_600:
             raise ValueError("RAVEN_JOB_GENERATION_LEASE_SECONDS must be greater than 5 and at most 3600")
         if active.max_provider_rejections > 10:
@@ -637,9 +650,17 @@ class RavenJobService:
         native_acceptor_factory: Callable[[], Any] | None = None,
         native_state_store_factory: Callable[[], Any] | None = None,
         stream_publisher: RavenStreamPublisher | None = None,
+        accept_lock_wait_seconds: float = 0.0,
     ) -> None:
         if global_queue_limit <= 0 or owner_queue_limit <= 0:
             raise ValueError("durable job queue limits must be positive")
+        if isinstance(accept_lock_wait_seconds, bool) or not 0 <= float(accept_lock_wait_seconds) <= 120:
+            raise ValueError("RAVEN_JOB_ACCEPT_LOCK_WAIT_SECONDS must be between 0 and 120")
+        # Capacity plan 2026-11-09: above 0 the acceptor waits for the quota
+        # locks in MariaDB itself (``GET_LOCK`` with this timeout), so a burst
+        # queues instead of answering a false "queue full"; 0 keeps the
+        # zero-wait lock and the short client backoff below.
+        self._accept_lock_wait_seconds = float(accept_lock_wait_seconds)
         self._session_factory = session_factory
         self._adapter = adapter
         self._global_queue_limit = global_queue_limit
@@ -688,6 +709,9 @@ class RavenJobService:
             if library_selection is None or len(library_selection.course_entries) != 1:
                 raise ValueError("a question waiting for files needs exactly one chosen course")
             turn_arguments["pending_file_keys"] = tuple(pending_file_keys)
+        if self._accept_lock_wait_seconds > 0:
+            # Passed only when set, like the turn arguments above.
+            turn_arguments["lock_wait_seconds"] = self._accept_lock_wait_seconds
         if self._native_acceptor_factory is None:
             raise RavenJobServiceError("native_source_not_enabled")
         job_id = deterministic_job_id(
@@ -778,8 +802,13 @@ class RavenJobService:
         receive the winner's job; a queue that is genuinely full stays full
         and still ends as ``RavenJobQueueFull`` (503 with ``Retry-After``).
         Every retry repeats an idempotent, deterministic-ID acceptance.
+
+        With ``accept_lock_wait_seconds`` set the acceptor already waited that
+        long for the locks inside MariaDB, so one attempt is the whole budget.
         """
 
+        if self._accept_lock_wait_seconds > 0:
+            return await anyio.to_thread.run_sync(accept)
         for delay in (*_NATIVE_ACCEPT_CONTENTION_BACKOFF_SECONDS, None):
             try:
                 return await anyio.to_thread.run_sync(accept)
@@ -1269,8 +1298,14 @@ class NativeRavenJobGenerationHandler:
         turn_search: TurnSearchSettings | None = None,
         answer_pivot: AnswerPivotSettings | None = None,
         pending_files: PendingFileStates | None = None,
+        thread_limiters: DispatcherThreadLimiters | None = None,
     ) -> None:
         self._session_factory = session_factory
+        # Capacity plan 2026-11-09: retrieval and direct Frappe reads run on
+        # their own thread budgets, so they never take the threads the short
+        # database calls need.  ``None`` (tests, one-off tools) uses anyio's
+        # default limiter for everything, as before.
+        self._thread_limiters = thread_limiters
         # B9: the library's state of the files a question waits for.  ``None``
         # (no library runtime) fails such a question instead of waiting.
         self._pending_files = pending_files
@@ -1311,6 +1346,12 @@ class NativeRavenJobGenerationHandler:
         self._max_provider_rejections = max_provider_rejections
         self._max_pre_dispatch_elapsed_seconds = float(max_pre_dispatch_elapsed_seconds)
         self._preview_dispatcher: RavenJobDispatcher | None = None
+
+    def _retrieval_limiter(self) -> anyio.CapacityLimiter | None:
+        return None if self._thread_limiters is None else self._thread_limiters.retrieval
+
+    def _raven_limiter(self) -> anyio.CapacityLimiter | None:
+        return None if self._thread_limiters is None else self._thread_limiters.raven
 
     def _record_trace_retrieval_query(self, job: Any, library_context: Any) -> None:
         """Hand the search query this job used to the trace sink (M8.1).
@@ -1476,7 +1517,8 @@ class NativeRavenJobGenerationHandler:
                     message_id=job.question_message_id,
                     limit=self._chat._settings.history_limit,
                     expected_final_role="user",
-                )
+                ),
+                limiter=self._raven_limiter(),
             )
             source = self._validate_native_history(
                 sources,
@@ -1499,11 +1541,7 @@ class NativeRavenJobGenerationHandler:
             superseded_reply_ids = await self._superseded_native_reply_message_ids(
                 access=access,
                 job=job,
-            ) | await self._failure_notice_reply_message_ids(
-                access=access, job=job,
-            ) | await self._assistant_turn_message_ids(
-                access=access, job=job,
-            ) | await self._incomplete_answer_reply_message_ids(access=access, job=job)
+            ) | await self._history_excluded_message_ids(access=access, job=job)
             if superseded_reply_ids:
                 # Keep the current source intact and preserve old Raven rows
                 # for history/reload.  Only exclude replies known to belong to
@@ -1713,7 +1751,7 @@ class NativeRavenJobGenerationHandler:
                             access=access, channel_id=job.channel_id,
                             question_message_id=source.message_id,
                             question_source_revision=source.source_revision,
-                            attachment_id=reference.attachment_id))
+                            attachment_id=reference.attachment_id), limiter=self._raven_limiter())
                         if current_image != reference:
                             raise NativeRavenSourceStale("native image source changed")
                 if ((available or image_reference is None) and self._preview_dispatcher is not None
@@ -1769,7 +1807,8 @@ class NativeRavenJobGenerationHandler:
                                     min(remaining, self._library_context_assembler.search_deadline_seconds)
                                     if remaining is not None else None
                                 ),
-                            )
+                            ),
+                            limiter=self._retrieval_limiter(),
                         ),
                     )
                 except ValueError as error:
@@ -1788,7 +1827,8 @@ class NativeRavenJobGenerationHandler:
                             partial(
                                 self._image_resolver.read_verified_image,
                                 access=access, channel_id=job.channel_id, reference=reference,
-                            )
+                            ),
+                            limiter=self._raven_limiter(),
                         )
                         for reference in image_references
                     ])
@@ -2816,7 +2856,7 @@ class NativeRavenJobGenerationHandler:
                     result = await anyio.to_thread.run_sync(partial(
                         scorer, answer=answer, sources=tuple(prompt.sources), cited_labels=tuple(cited_labels),
                         min_score=settings.min_score, max_sentences=settings.max_sentences,
-                    ), abandon_on_cancel=True)
+                    ), abandon_on_cancel=True, limiter=self._retrieval_limiter())
                 if isinstance(result, CitationSupportRecord):
                     record = result
             except Exception as error:  # noqa: BLE001 - record only; cancellation still propagates
@@ -3225,6 +3265,31 @@ class NativeRavenJobGenerationHandler:
         )
         if not isinstance(result, frozenset) or not all(isinstance(value, str) for value in result):
             raise NativeRavenGenerationError("native revised-source binding is invalid")
+        return result
+
+    async def _history_excluded_message_ids(
+        self, *, access: StudentAccessContext, job: Any
+    ) -> frozenset[str]:
+        """Failure notices, assistant turns and incomplete answers: never prompt or summary input.
+
+        Capacity review 2026-11-09 (D1): a store that offers the combined
+        lookup answers all three in one session (one pool checkout and one
+        thread hop instead of three); any other store gets the three lookups.
+        """
+
+        combined = getattr(self._native_store_factory(), "history_excluded_reply_message_ids", None)
+        if not callable(combined):
+            return (
+                await self._failure_notice_reply_message_ids(access=access, job=job)
+                | await self._assistant_turn_message_ids(access=access, job=job)
+                | await self._incomplete_answer_reply_message_ids(access=access, job=job)
+            )
+        result = await anyio.to_thread.run_sync(partial(
+            combined, access=access, site=job.site, channel_id=job.channel_id,
+            incomplete_limit=int(getattr(self._chat._settings, "history_limit", 20)),
+        ))
+        if not isinstance(result, frozenset) or not all(isinstance(value, str) for value in result):
+            raise NativeRavenGenerationError("native history-exclusion binding is invalid")
         return result
 
     async def _failure_notice_reply_message_ids(
@@ -3645,7 +3710,8 @@ class NativeRavenJobGenerationHandler:
             sources = await anyio.to_thread.run_sync(
                 partial(self._history.history_through_source, access=access, channel_id=job.channel_id,
                         message_id=terminal.message_id, limit=self._chat._settings.history_limit,
-                        expected_final_role="assistant")
+                        expected_final_role="assistant"),
+                limiter=self._raven_limiter(),
             )
             self._validate_native_history(
                 sources,
@@ -3837,7 +3903,8 @@ class NativeRavenJobGenerationHandler:
         if not callable(resolve):
             raise NativeRavenHistoryUnavailable("native history resolver is unavailable")
         source = await anyio.to_thread.run_sync(
-            partial(resolve, access=access, channel_id=job.channel_id, message_id=message_id, expected_role=expected_role)
+            partial(resolve, access=access, channel_id=job.channel_id, message_id=message_id, expected_role=expected_role),
+            limiter=self._raven_limiter(),
         )
 
         if (
@@ -3943,7 +4010,8 @@ class NativeRavenJobGenerationHandler:
                 channel_id=channel_id,
                 message_id=message_id,
                 expected_role="assistant",
-            )
+            ),
+            limiter=self._raven_limiter(),
         )
         if (
             not isinstance(watermark, VerifiedRavenSource)
@@ -4036,9 +4104,16 @@ class RavenJobDispatcher:
         stream_publisher: RavenStreamPublisher | None = None,
         trace_sink: JobTraceSink | None = None,
         model_readiness: ModelGatewayReadiness | None = None,
+        gpu_gate: CachedReadinessGate | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._chat = chat_service
+        # Capacity plan 2026-11-09: the local ``gpu-control`` answer is reused
+        # for ``RAVEN_JOB_GPU_GATE_CACHE_SECONDS`` instead of a blocking call
+        # before every claim.
+        self._gpu_gate = gpu_gate if gpu_gate is not None else CachedReadinessGate(
+            local_gpu_gate.local_gpu_ready, cache_seconds=settings.capacity.gpu_gate_cache_seconds,
+        )
         # Ledger-free ``/readyz`` probe for the cold-start wait.  ``None``
         # (every test double and any composition without a gateway URL)
         # keeps the previous behaviour exactly.
@@ -4079,12 +4154,15 @@ class RavenJobDispatcher:
         """Run in the dedicated dispatcher process until it receives cancellation."""
 
         # Delivery gets its own loop, so a sustained answer backlog cannot
-        # starve already-persisted replies.  Only generation workers consume
-        # the configured Gateway-bound concurrency.
+        # starve already-persisted replies.  Each loop claims work for up to
+        # its own number of concurrent workers (capacity plan 2026-11-09):
+        # ``RAVEN_JOB_DISPATCH_CONCURRENCY`` answers and
+        # ``RAVEN_JOB_DELIVERY_CONCURRENCY`` deliveries.  One claimer per kind,
+        # not one polling loop per slot, so an idle dispatcher of 300 slots
+        # still asks the job table only once per polling interval.
         try:
             async with asyncio.TaskGroup() as group:
-                for _ in range(self._settings.concurrency):
-                    group.create_task(self._generation_loop())
+                group.create_task(self._generation_loop())
                 group.create_task(self._delivery_loop())
         finally:
             await self._drain_preview_tasks()
@@ -4116,37 +4194,69 @@ class RavenJobDispatcher:
             return True
         return False
 
+    async def _bounded_claim_loop(
+        self, slots: int, claim: Callable[[], Awaitable[Callable[[], Awaitable[None]] | None]],
+    ) -> None:
+        """Keep up to ``slots`` claimed tasks running until ``stop``, then let them finish.
+
+        ``claim`` returns the coroutine function that works one claimed task,
+        or ``None`` when there is nothing to claim now (the loop then sleeps
+        one polling interval).  A free slot is taken *before* claiming, so a
+        claimed lease never waits for a worker.  A worker's error ends the
+        group exactly as it ended its own loop before.
+        """
+
+        free = asyncio.Semaphore(slots)
+
+        async def work(run: Callable[[], Awaitable[None]]) -> None:
+            try:
+                await run()
+            finally:
+                free.release()
+
+        async with asyncio.TaskGroup() as running:
+            while not self._stop.is_set():
+                await free.acquire()
+                try:
+                    run = None if self._stop.is_set() else await claim()
+                except BaseException:
+                    free.release()
+                    raise
+                if run is None:
+                    free.release()
+                    if not self._stop.is_set():
+                        await asyncio.sleep(self._settings.polling_seconds)
+                    continue
+                running.create_task(work(run))
+
     async def _generation_loop(self) -> None:
-        while not self._stop.is_set():
+        async def claim() -> Callable[[], Awaitable[None]] | None:
             await self._quarantine_expired_generations()
-            if not await anyio.to_thread.run_sync(local_gpu_gate.local_gpu_ready):
-                await asyncio.sleep(2)
-                continue
+            if not await self._gpu_gate.ready():
+                await asyncio.sleep(self._settings.capacity.gpu_gate_retry_seconds)
+                return None
             job = await self._repo_call(
                 "claim_next_generation",
                 lease_seconds=self._settings.generation_lease_seconds,
                 native_only=self._native_only,
             )
-            if job is None:
-                await asyncio.sleep(self._settings.polling_seconds)
-                continue
-            await self._run_claimed_generation(job)
+            return None if job is None else partial(self._run_claimed_generation, job)
+
+        await self._bounded_claim_loop(self._settings.concurrency, claim)
 
     async def _delivery_loop(self) -> None:
-        while not self._stop.is_set():
+        async def claim() -> Callable[[], Awaitable[None]] | None:
             job = await self._repo_call(
                 "claim_next_delivery", lease_seconds=self._settings.delivery_lease_seconds, native_only=self._native_only
             )
             if job is not None:
-                await self._run_claimed_delivery(job)
-                continue
+                return partial(self._run_claimed_delivery, job)
             # Answers first; a failure notice is claimed only when no
             # persisted answer is waiting, so notices never delay a reply.
             notice = await self._claim_failure_notice()
-            if notice is None:
-                await asyncio.sleep(self._settings.polling_seconds)
-                continue
-            await self._run_claimed_failure_notice(notice)
+            return None if notice is None else partial(self._run_claimed_failure_notice, notice)
+
+        await self._bounded_claim_loop(self._settings.capacity.delivery_concurrency, claim)
 
     async def _claim_failure_notice(self) -> Any:
         """Claim one undelivered failure notice; repositories without it opt out."""
@@ -4793,6 +4903,7 @@ def create_native_raven_dispatcher(
     model_readiness: ModelGatewayReadiness | None = None,
     course_catalog: Any | None = None,
     pending_files: PendingFileStates | None = None,
+    thread_limiters: DispatcherThreadLimiters | None = None,
 ) -> RavenJobDispatcher:
     """Compose the native-only worker from explicit trusted ports.
 
@@ -4827,6 +4938,7 @@ def create_native_raven_dispatcher(
         turn_search=getattr(settings, "turn_search", None),
         answer_pivot=getattr(settings, "answer_pivot", None),
         pending_files=pending_files,
+        thread_limiters=thread_limiters,
     )
     dispatcher = RavenJobDispatcher(
         session_factory=session_factory,
@@ -5613,7 +5725,8 @@ async def run_native_dispatcher_from_environment(
 
     chat_settings = RavenChatServiceSettings.from_environment()
     service_auth_settings = ServiceAuthSettings.from_environment()
-    session_factory = create_session_factory(DatabaseSettings.from_environment())
+    database_settings = DatabaseSettings.from_environment()
+    session_factory = create_session_factory(database_settings)
     if trace_exporter is not None and trace_loader_factory is not None:
         trace_sink = job_trace_sink_from_settings(
             trace_settings,
@@ -5645,6 +5758,21 @@ async def run_native_dispatcher_from_environment(
         runtime_settings = RavenJobRuntimeSettings.from_environment()
         if runtime_settings.generation_lease_seconds <= chat_settings.request_timeout_seconds + 5:
             raise ValueError("RAVEN_JOB_GENERATION_LEASE_SECONDS must exceed Raven chat request timeout by at least 5 seconds")
+        # Capacity plan 2026-11-09: database calls get as many threads as the
+        # pool has connections; retrieval and Frappe reads get their own.
+        thread_limiters = DispatcherThreadLimiters.install(
+            runtime_settings.capacity,
+            database_threads=runtime_settings.capacity.database_threads(
+                pool_size=database_settings.pool_size, max_overflow=database_settings.max_overflow,
+            ),
+        )
+        LOGGER.info(
+            "raven_job_dispatcher_capacity concurrency=%s delivery=%s retrieval_threads=%s raven_threads=%s "
+            "db_threads=%s",
+            runtime_settings.concurrency, runtime_settings.capacity.delivery_concurrency,
+            runtime_settings.capacity.retrieval_threads, runtime_settings.capacity.raven_threads,
+            anyio.to_thread.current_default_thread_limiter().total_tokens,
+        )
         await anyio.to_thread.run_sync(crud.verify_schema)
         if raven_integration is None:
             delivery_settings = RavenDeliverySettings.from_environment()
@@ -5711,6 +5839,7 @@ async def run_native_dispatcher_from_environment(
             course_catalog=getattr(library_context_assembler, "course_catalog", None),
             # B9: the same fresh-identity resolver reads a waiting question's files.
             pending_files=getattr(library_context_assembler, "course_catalog", None),
+            thread_limiters=thread_limiters,
         )
         async with running_job_trace_sink(trace_sink), AsyncExitStack() as maintenance:
             if feedback_maintenance is not None:
@@ -6017,6 +6146,26 @@ class _NativeLibraryActorResolver:
         ):
             raise LibraryAccessDenied("native library course access is no longer permitted")
         return actor
+
+
+#: ``RAVEN_LIBRARY_GATEWAY_MAX_CONNECTIONS`` bounds (capacity plan 2026-11-09).
+LIBRARY_GATEWAY_MAX_CONNECTIONS_RANGE = (1, 4096)
+
+
+def _library_gateway_max_connections() -> int | None:
+    """Connections each retrieval gateway client may hold; unset keeps httpx's 100."""
+
+    raw = os.getenv("RAVEN_LIBRARY_GATEWAY_MAX_CONNECTIONS", "").strip()
+    if not raw:
+        return None
+    minimum, maximum = LIBRARY_GATEWAY_MAX_CONNECTIONS_RANGE
+    try:
+        value = int(raw)
+    except ValueError as error:
+        raise ValueError("RAVEN_LIBRARY_GATEWAY_MAX_CONNECTIONS must be an integer") from error
+    if not minimum <= value <= maximum:
+        raise ValueError(f"RAVEN_LIBRARY_GATEWAY_MAX_CONNECTIONS must be between {minimum} and {maximum}")
+    return value
 
 
 def _library_rerank_timeout_seconds() -> float:
@@ -6351,6 +6500,11 @@ def compose_native_library_context(
     ):
         raise ValueError("RAVEN_LIBRARY_RERANK_CANDIDATES must not exceed the local query rerank window")
     vector_deadline_seconds = retrieval_envelope_seconds - rerank_timeout
+    # Capacity plan 2026-11-09: the search and rerank clients' connection
+    # ceiling, read once here (unset keeps httpx's own 100).
+    gateway_max_connections = _library_gateway_max_connections()
+    # Passed only when set, so every client builder keeps its own default.
+    connection_limit = {} if gateway_max_connections is None else {"max_connections": gateway_max_connections}
 
     # D3: the Qdrant settings are read once, here, and passed to every store.
     qdrant_settings = LibraryQdrantSettings.from_environment()
@@ -6358,7 +6512,9 @@ def compose_native_library_context(
     def hybrid_embedder() -> Any:
         return ModalBGEHybridEmbeddingProvider(
             service_auth_settings=service_auth_settings,
-            http_client=build_library_search_embedding_http_client(deadline_seconds=vector_deadline_seconds),
+            http_client=build_library_search_embedding_http_client(
+                deadline_seconds=vector_deadline_seconds, **connection_limit,
+            ),
             **({"gateway_url": local_query_url} if local_query_url is not None else {}),
         )
 
@@ -6421,6 +6577,7 @@ def compose_native_library_context(
         reranker = ModalBGEReranker(
             service_auth_settings=service_auth_settings,
             request_timeout_seconds=rerank_timeout,
+            **connection_limit,
             **({"gateway_url": local_query_url} if local_query_url is not None else {}),
         )
         try:

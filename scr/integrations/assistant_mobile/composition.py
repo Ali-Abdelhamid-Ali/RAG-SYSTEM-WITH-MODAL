@@ -35,6 +35,8 @@ integration) with the library runtime mounted; otherwise the routes answer
 
 from __future__ import annotations
 
+import os
+
 from datetime import UTC, datetime
 import hmac
 import logging
@@ -54,7 +56,7 @@ from scr.integrations.assistant_mobile.auth import (
     MobileAuthThrottled,
     MobileAuthUnavailable,
 )
-from scr.integrations.assistant_mobile.failed_auth_limit import InProcessFailedAuthLimiter
+from scr.integrations.assistant_mobile.shared_auth_state import SharedAuthStateSettings, bearer_auth_state
 from scr.integrations.assistant_mobile.channel import mobile_question_source
 from scr.integrations.assistant_mobile.citations import MobileTurnCitationReader
 from scr.integrations.assistant_mobile.routes import ASSISTANT_MOBILE_FILES_STATE, ASSISTANT_MOBILE_SERVICE_STATE, router
@@ -66,6 +68,7 @@ from scr.shared.student_principal import StudentPrincipal
 from scr.integrations.frappe_rest.client import FrappeRestClient
 from scr.integrations.frappe_rest.composition import raven_integration_for
 from scr.integrations.frappe_rest.errors import FrappeRestError
+from scr.integrations.frappe_rest.identity import TtlCache
 from scr.integrations.library_access import LibraryIdentityDenied
 from scr.integrations.library_api import (
     LibraryApiService,
@@ -175,16 +178,31 @@ class DevStaticEnrollmentReader:
 
 
 class FrappeEnrollmentReader:
-    """``EnrollmentReader``: one live ``LMS Enrollment`` row read with the service account."""
+    """``EnrollmentReader``: one ``LMS Enrollment`` row read with the service account.
 
-    def __init__(self, client: FrappeRestClient) -> None:
+    Capacity plan 2026-11-09: a "yes" is remembered in ``cache`` for the same
+    window the Raven identity uses (``FRAPPE_REST_IDENTITY_CACHE_SECONDS``),
+    so 300 questions at once do not send 300 reads to the university's Frappe.
+    Like that cache it is positive-only: a "no" and an outage are never
+    remembered, so a student enrolled a minute ago is not refused.  Without a
+    cache every question reads live, as before.
+    """
+
+    def __init__(self, client: FrappeRestClient, *, cache: TtlCache[tuple[str, str], bool] | None = None) -> None:
         self._client = client
+        self._cache = cache
 
     def is_enrolled(self, *, owner_user_id: str, course: str) -> bool:
+        key = (owner_user_id, course)
+        if self._cache is not None and self._cache.get(key):
+            return True
         try:
-            return bool(self._client.list_enrollments(owner_user_id, course=course, limit=1))
+            enrolled = bool(self._client.list_enrollments(owner_user_id, course=course, limit=1))
         except FrappeRestError:
             raise MobileUnavailable("enrolment source unavailable") from None
+        if enrolled and self._cache is not None:
+            self._cache.put(key, True)
+        return enrolled
 
 
 class RequestSelectionResolver:
@@ -428,9 +446,20 @@ class MobileQuestionSources:
             raise MobileRefusal(417, "The question could not be accepted.") from None
 
 
-def mobile_bearer_verifier(client: Any, settings: AssistantMobileSettings) -> BearerIdentityVerifier:
-    """The mobile API's token check, its bounds from the typed settings."""
+def mobile_bearer_verifier(
+    client: Any, settings: AssistantMobileSettings, *, redis_url: str = "",
+    auth_state: SharedAuthStateSettings | None = None,
+) -> BearerIdentityVerifier:
+    """The mobile API's token check, its bounds from the typed settings.
 
+    ``ASSISTANT_MOBILE_AUTH_STATE`` decides whether its caches and failed-check
+    budget are this process's or shared through the chat Redis (B3).
+    """
+
+    state = bearer_auth_state(
+        auth_state if auth_state is not None else SharedAuthStateSettings.from_environment(os.environ),
+        channel="mobile", per_minute=settings.failed_auth_per_minute, redis_url=redis_url,
+    )
     return BearerIdentityVerifier(
         client,
         policy=BearerVerificationPolicy(
@@ -439,7 +468,9 @@ def mobile_bearer_verifier(client: Any, settings: AssistantMobileSettings) -> Be
             negative_cache_seconds=settings.token_negative_cache_seconds,
             channel="mobile",
         ),
-        limiter=InProcessFailedAuthLimiter(per_minute=settings.failed_auth_per_minute),
+        limiter=state.limiter,
+        positive_cache=state.positive,
+        negative_cache=state.negative,
     )
 
 
@@ -469,14 +500,22 @@ def build_assistant_mobile_service(
         if settings.dev_token_site:
             # A real mobile token, checked against the real site; enrolments stay local.
             verifier = BearerTokenIdentity(
-                mobile_bearer_verifier(FrappeRestClient.for_token_checks(settings.dev_token_site), settings)
+                mobile_bearer_verifier(
+                    FrappeRestClient.for_token_checks(settings.dev_token_site), settings,
+                    redis_url=getattr(chat_settings, "redis_url", "") or "",
+                )
             )
             LOGGER.warning("assistant_mobile_dev_real_tokens site=%s", settings.dev_token_site)
         enrollments: Any = DevStaticEnrollmentReader(identities)
     else:
         client = integration.rest_client()
-        verifier = BearerTokenIdentity(mobile_bearer_verifier(client, settings))
-        enrollments = FrappeEnrollmentReader(client)
+        verifier = BearerTokenIdentity(mobile_bearer_verifier(
+            client, settings, redis_url=getattr(chat_settings, "redis_url", "") or "",
+        ))
+        enrollments = FrappeEnrollmentReader(client, cache=TtlCache(
+            ttl_seconds=client.settings.identity_cache_seconds,
+            max_entries=client.settings.identity_cache_entries,
+        ))
     return AssistantMobileService(
         settings=settings,
         verifier=verifier,

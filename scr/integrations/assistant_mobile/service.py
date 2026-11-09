@@ -373,13 +373,23 @@ class AssistantMobileService:
             raise MobileUnavailable("job identity mismatch")
 
     async def _wait(self, record: TurnRecord) -> TurnView:
+        """Re-read the job until it ends or ``sync_wait_seconds`` pass.
+
+        Capacity review 2026-11-09 (B10): the gap between re-reads grows
+        (``poll_backoff``, capped at ``poll_max_seconds``), so a held ask reads
+        the job about 11 times in 20 s instead of 40; 3500 held asks were
+        7000 reads a second at a fixed half second.
+        """
+
         deadline = self.monotonic() + self.settings.sync_wait_seconds
+        interval = self.settings.poll_interval_seconds
         while True:
             view = await self.view(record)
             remaining = deadline - self.monotonic()
             if view.status != "request_in_progress" or remaining <= 0:
                 return view
-            await anyio.sleep(min(self.settings.poll_interval_seconds, remaining))
+            await anyio.sleep(min(interval, remaining))
+            interval = min(interval * self.settings.poll_backoff, self.settings.poll_max_seconds)
 
     # -- GET /v1/assistant/turns/{request_id} ----------------------------
 

@@ -1823,3 +1823,20 @@ def test_incomplete_answer_replies_are_found_in_the_channel_only(migrated_native
         ) == frozenset()
         with pytest.raises(ValueError):
             repository.incomplete_answer_reply_message_ids(access=access, site=site, channel_id=channel, limit=0)
+    # Capacity review 2026-11-09 (D1): the store's one-session lookup is the same union.
+    from sqlalchemy.orm import sessionmaker
+
+    from scr.DB.crud.jobs import RagChatJobNativeStore
+
+    store = RagChatJobNativeStore(sessionmaker(bind=migrated_native_schema))
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        expected = (
+            repository.failure_notice_reply_message_ids(access=access, site=site, channel_id=channel)
+            | repository.assistant_turn_message_ids(access=access, site=site, channel_id=channel)
+            | repository.incomplete_answer_reply_message_ids(access=access, site=site, channel_id=channel, limit=20)
+        )
+    combined = store.history_excluded_reply_message_ids(
+        access=access, site=site, channel_id=channel, incomplete_limit=20,
+    )
+    assert combined == expected and "reply-incomplete" in combined

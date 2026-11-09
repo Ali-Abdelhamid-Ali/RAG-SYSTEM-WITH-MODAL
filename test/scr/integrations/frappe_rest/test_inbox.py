@@ -685,7 +685,7 @@ def test_the_poll_reconcile_and_cold_start_summaries_are_metric_events(monkeypat
     assert events == [
         ("raven_inbox_poll", {"inbox_leased": True, "inbox_read": 3, "inbox_accepted": 2, "inbox_skipped": 1,
                               "inbox_placeholders": 2, "inbox_notices": 0, "inbox_files_staged": 0,
-                              "inbox_files_finished": 0}),
+                              "inbox_files_finished": 0, "inbox_threads_opened": 0}),
         ("raven_inbox_reconcile", {"inbox_open_jobs": 2, "inbox_placeholders": 1, "inbox_cancelled": 1,
                                    "inbox_superseded": 0, "inbox_unavailable": False, "inbox_read": 4,
                                    "inbox_accepted": 1}),
@@ -1033,3 +1033,84 @@ def test_the_batch_file_setting_is_bounded() -> None:
     assert RavenInboxSettings.from_environment({"RAVEN_INBOX_MAX_BATCH_FILES": "10"}).max_batch_files == 10
     with pytest.raises(FrappeRestSettingsError):
         RavenInboxSettings.from_environment({"RAVEN_INBOX_MAX_BATCH_FILES": "11"})
+
+
+# -- capacity plan 2026-11-09 (phase 3.2): many students in one poll -----------------
+
+
+def _many_students(fake: FakeFrappe, count: int, *, per_student: int = 1) -> list[str]:
+    """``count`` more student DMs, each with ``per_student`` new questions."""
+
+    students = []
+    for index in range(count):
+        student = f"burst-{index:03d}@example.invalid"
+        channel = f"{student} _ {ASSISTANT}"
+        fake.put("Raven Channel", {
+            "name": channel, "is_direct_message": 1, "is_self_message": 0,
+            "dm_user_1": student, "dm_user_2": ASSISTANT,
+            "creation": "2026-10-29 09:00:00.000000", "last_message_timestamp": "2026-10-29 09:05:00.000000",
+        })
+        fake.put("Raven Channel Member", {"name": f"burst-member-{index}-s", "channel_id": channel, "user_id": student})
+        fake.put("Raven Channel Member", {"name": f"burst-member-{index}-a", "channel_id": channel, "user_id": ASSISTANT})
+        for turn in range(per_student):
+            message(fake, f"burst-q{index:03d}-{turn}", student, f"2026-10-29 09:04:{10 + turn:02d}.000000",
+                    f"سؤال {index} رقم {turn}", channel_id=channel)
+        students.append(student)
+    return students
+
+
+@dataclass
+class ConcurrentAcceptor(RecordingAcceptor):
+    """Holds each acceptance briefly and records how many ran at once."""
+
+    running: int = 0
+    most: int = 0
+
+    async def accept(self, question: InboxQuestion) -> InboxAcceptance:
+        self.running += 1
+        self.most = max(self.most, self.running)
+        try:
+            await anyio.sleep(0.002)
+            return await super().accept(question)
+        finally:
+            self.running -= 1
+
+
+def test_a_burst_of_students_is_accepted_in_one_poll_at_most_the_inbox_concurrency_at_once() -> None:
+    world = _world(concurrency=8)
+    world.acceptor = ConcurrentAcceptor()
+    students = _many_students(world.fake, 60)
+    report = _run(world.poller().poll_once)
+    accepted = {question.owner_user_id for question in world.acceptor.received}
+    assert set(students) <= accepted and report.accepted == 62
+    assert world.acceptor.most == 8, "bounded, and really concurrent"
+    assert len(_placeholders(world.fake)) == 62
+
+
+def test_one_students_messages_stay_in_their_order_while_students_run_at_once() -> None:
+    world = _world(concurrency=8)
+    world.acceptor = ConcurrentAcceptor()
+    students = _many_students(world.fake, 10, per_student=3)
+    _run(world.poller().poll_once)
+    for index, student in enumerate(students):
+        order = [question.message_id for question in world.acceptor.received if question.owner_user_id == student]
+        assert order == [f"burst-q{index:03d}-{turn}" for turn in range(3)]
+    assert world.acceptor.most > 1
+
+
+def test_one_unavailable_acceptance_in_a_burst_is_raised_as_itself_and_the_cursor_stays() -> None:
+    world = _world(concurrency=8)
+    _many_students(world.fake, 20)
+    world.acceptor.outcomes = [InboxAcceptance("retry", reason="job_queue_full", retry_after_seconds=4)]
+    with pytest.raises(InboxUnavailable) as raised:
+        _run(world.poller().poll_once)
+    assert raised.value.retry_after_seconds == 4
+    assert world.store.cursor == InboxCursor(NOW - timedelta(seconds=3600))
+
+
+def test_the_inbox_concurrency_is_a_bounded_setting() -> None:
+    assert RavenInboxSettings().concurrency == 8
+    assert RavenInboxSettings.from_environment({"RAVEN_INBOX_CONCURRENCY": "4"}).concurrency == 4
+    for value in ("0", "65", "x"):
+        with pytest.raises(Exception, match="RAVEN_INBOX_CONCURRENCY"):
+            RavenInboxSettings.from_environment({"RAVEN_INBOX_CONCURRENCY": value})

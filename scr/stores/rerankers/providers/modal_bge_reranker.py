@@ -40,6 +40,7 @@ class ModalBGEReranker(RerankerInterface):
         service_auth_settings: ServiceAuthSettings | None = None,
         request_timeout_seconds: float = 120,
         gateway_url: str | None = None,
+        max_connections: int | None = None,
     ):
         if (
             not isinstance(request_timeout_seconds, (int, float))
@@ -52,9 +53,16 @@ class ModalBGEReranker(RerankerInterface):
         self.gateway_api_key = os.getenv("MODEL_GATEWAY_API_KEY", "").strip()
         self._owns_http_client = http_client is None
         self._service_auth_settings = service_auth_settings
+        # ``max_connections`` (``RAVEN_LIBRARY_GATEWAY_MAX_CONNECTIONS``, capacity
+        # plan 2026-11-09): ``None`` keeps httpx's 100, whose 5 s pool wait
+        # would fail the 101st concurrent rerank of a burst.
+        limits = {} if max_connections is None else {
+            "limits": httpx.Limits(max_connections=max_connections, max_keepalive_connections=max_connections)
+        }
         self._http = http_client or httpx.Client(
             follow_redirects=False,
             timeout=httpx.Timeout(float(request_timeout_seconds), connect=min(10, float(request_timeout_seconds)), pool=5),
+            **limits,
         )
 
     def _validate_gateway(self) -> None:

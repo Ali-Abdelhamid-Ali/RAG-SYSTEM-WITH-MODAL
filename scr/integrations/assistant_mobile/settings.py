@@ -8,7 +8,18 @@ Variable                                   Default   Meaning
                                                      ``assistant_grounded``: the app shows the
                                                      assistant screen only when true
 ``ASSISTANT_SYNC_WAIT_SECONDS``            20        how long ``ask`` waits for the answer
-``ASSISTANT_SYNC_POLL_SECONDS``            0.5       how often that wait re-reads the job
+``ASSISTANT_SYNC_POLL_SECONDS``            0.5       the first re-read of that wait
+``ASSISTANT_SYNC_POLL_BACKOFF``            2.0       each later re-read waits this many times
+                                                     longer (1..4; capacity review 2026-11-09,
+                                                     B10: 3500 held asks re-read the job twice a
+                                                     second each)
+``ASSISTANT_SYNC_POLL_MAX_SECONDS``        2.0       the longest wait between re-reads (0.05..10)
+``ASSISTANT_MOBILE_POLL_AFTER_SECONDS``    3         ``Retry-After`` on a ``request_in_progress``
+                                                     answer: when the app reads the turn again
+                                                     (1..60)
+``ASSISTANT_MOBILE_RETRY_JITTER_SECONDS``  5         a random 0..N seconds added to every
+                                                     ``Retry-After`` (0..60), so a refused burst
+                                                     does not come back in the same second
 ``RAVEN_STUDENT_RATE_LIMIT_PER_WINDOW``    10        new questions per student per window, Raven
                                                      and mobile together (R5, 2026-11-05;
                                                      ``scr/shared/question_rate_limit.py``; the
@@ -26,6 +37,9 @@ Variable                                   Default   Meaning
                                                      minute before HTTP 429, 1..10000
 ``ASSISTANT_MOBILE_CLIENT_IP_HEADER``      (empty)   trusted proxy header naming the client
                                                      address; empty = the socket peer
+``ASSISTANT_MOBILE_CLIENT_IP_TRUSTED_HOPS`` 1        trusted proxies that append to that header
+                                                     (1..8); the client is that many entries from
+                                                     the right (``scr/shared/client_ip.py``)
 ``ASSISTANT_MOBILE_TIME_ZONE``             UTC       zone of ``server_time``/``created_at``
 ``ASSISTANT_MOBILE_FILES_ENABLED``         true      ``/v1/assistant/files``: a student uploads,
                                                      lists and deletes their own course files
@@ -65,6 +79,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from scr.shared.env_flags import strict_boolean
 from scr.shared.question_rate_limit import QuestionRateLimitSettings
 from scr.shared.image_type import MAX_QUESTION_IMAGES
+from scr.shared.client_ip import MAX_TRUSTED_HOPS
 
 __all__ = ["ASSISTANT_MOBILE_API_VARIABLE", "AssistantMobileSettings", "DEFAULT_ALLOWED_CLIENT_IDS"]
 
@@ -110,6 +125,10 @@ class AssistantMobileSettings:
     grounded_enabled: bool = True
     sync_wait_seconds: float = 20.0
     poll_interval_seconds: float = 0.5
+    poll_backoff: float = 2.0
+    poll_max_seconds: float = 2.0
+    poll_after_seconds: int = 3
+    retry_jitter_seconds: int = 5
     rate_limit_per_window: int = 10
     rate_window_seconds: int = 300
     token_cache_seconds: int = 300
@@ -117,6 +136,7 @@ class AssistantMobileSettings:
     allowed_client_ids: tuple[str, ...] = DEFAULT_ALLOWED_CLIENT_IDS
     failed_auth_per_minute: int = 20
     client_ip_header: str = ""
+    client_ip_trusted_hops: int = 1
     time_zone: str = "UTC"
     #: ``""`` = the dev token (``token --user``); an https origin = real tokens (dev_static only).
     dev_token_site: str = ""
@@ -133,6 +153,12 @@ class AssistantMobileSettings:
             raise RuntimeError("ASSISTANT_MOBILE_ALLOWED_CLIENT_IDS must be a non-empty comma list of client ids")
         if self.client_ip_header and not _HEADER_NAME.fullmatch(self.client_ip_header):
             raise RuntimeError("ASSISTANT_MOBILE_CLIENT_IP_HEADER must be an HTTP header name")
+        if (
+            isinstance(self.client_ip_trusted_hops, bool)
+            or not isinstance(self.client_ip_trusted_hops, int)
+            or not 1 <= self.client_ip_trusted_hops <= MAX_TRUSTED_HOPS
+        ):
+            raise RuntimeError(f"ASSISTANT_MOBILE_CLIENT_IP_TRUSTED_HOPS must be between 1 and {MAX_TRUSTED_HOPS}")
         if self.dev_token_site and not _https_origin(self.dev_token_site):
             raise RuntimeError("ASSISTANT_MOBILE_DEV_TOKEN_SITE must be an https origin")
 
@@ -157,6 +183,10 @@ class AssistantMobileSettings:
             ),
             sync_wait_seconds=float(_number(env, "ASSISTANT_SYNC_WAIT_SECONDS", 20.0, 0.0, 60.0, integer=False)),
             poll_interval_seconds=float(_number(env, "ASSISTANT_SYNC_POLL_SECONDS", 0.5, 0.05, 5.0, integer=False)),
+            poll_backoff=float(_number(env, "ASSISTANT_SYNC_POLL_BACKOFF", 2.0, 1.0, 4.0, integer=False)),
+            poll_max_seconds=float(_number(env, "ASSISTANT_SYNC_POLL_MAX_SECONDS", 2.0, 0.05, 10.0, integer=False)),
+            poll_after_seconds=int(_number(env, "ASSISTANT_MOBILE_POLL_AFTER_SECONDS", 3, 1, 60, integer=True)),
+            retry_jitter_seconds=int(_number(env, "ASSISTANT_MOBILE_RETRY_JITTER_SECONDS", 5, 0, 60, integer=True)),
             rate_limit_per_window=rate_limit.limit_per_window,
             rate_window_seconds=rate_limit.window_seconds,
             token_cache_seconds=int(_number(env, "ASSISTANT_MOBILE_TOKEN_CACHE_SECONDS", 300, 0, 3_600, integer=True)),
@@ -168,6 +198,9 @@ class AssistantMobileSettings:
                 _number(env, "ASSISTANT_MOBILE_FAILED_AUTH_PER_MINUTE", 20, 1, 10_000, integer=True)
             ),
             client_ip_header=(env.get("ASSISTANT_MOBILE_CLIENT_IP_HEADER") or "").strip().lower(),
+            client_ip_trusted_hops=int(
+                _number(env, "ASSISTANT_MOBILE_CLIENT_IP_TRUSTED_HOPS", 1, 1, MAX_TRUSTED_HOPS, integer=True)
+            ),
             time_zone=zone,
             dev_token_site=(env.get("ASSISTANT_MOBILE_DEV_TOKEN_SITE") or "").strip().rstrip("/"),
             files_enabled=strict_boolean(

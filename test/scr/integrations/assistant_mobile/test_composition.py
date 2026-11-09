@@ -44,6 +44,7 @@ from scr.shared.bidi import BidiSettings, isolate_ltr_runs
 
 _FRAPPE_SOURCE = SimpleNamespace(source="frappe_rest")
 _SECRET = "s" * 40
+_REST_CLIENT = SimpleNamespace(settings=SimpleNamespace(identity_cache_seconds=300.0, identity_cache_entries=512))
 
 
 def _dev_identities(tmp_path):
@@ -76,6 +77,43 @@ def test_enrolment_is_one_live_service_read_and_an_error_is_503() -> None:
 
     with pytest.raises(MobileUnavailable):
         FrappeEnrollmentReader(Down()).is_enrolled(owner_user_id="s", course="eye-anatomy")
+
+
+def test_an_enrolment_yes_is_remembered_for_the_identity_window_and_a_no_never() -> None:
+    """Capacity plan 2026-11-09: 300 questions of one course read Frappe once per student."""
+    from scr.integrations.frappe_rest.identity import TtlCache
+
+    calls: list[tuple[str, str]] = []
+    now = [0.0]
+    enrolled = {("s", "eye-anatomy")}
+
+    class Client:
+        def list_enrollments(self, user, *, course=None, limit=500):
+            calls.append((user, course))
+            return [{"course": course}] if (user, course) in enrolled else []
+
+    reader = FrappeEnrollmentReader(Client(), cache=TtlCache(ttl_seconds=300, max_entries=512, clock=lambda: now[0]))
+    assert all(reader.is_enrolled(owner_user_id="s", course="eye-anatomy") for _ in range(300))
+    assert calls == [("s", "eye-anatomy")]
+    assert reader.is_enrolled(owner_user_id="s", course="other") is False
+    enrolled.add(("s", "other"))
+    assert reader.is_enrolled(owner_user_id="s", course="other") is True, "a no is never remembered"
+    now[0] = 300.0
+    enrolled.clear()
+    assert reader.is_enrolled(owner_user_id="s", course="eye-anatomy") is False, "the window ended"
+
+
+def test_the_built_rest_service_remembers_enrolments_for_the_frappe_identity_window(monkeypatch) -> None:
+    app = FastAPI()
+    rest = SimpleNamespace(mode="rest", rest_client=lambda: _REST_CLIENT, identity_source=_FRAPPE_SOURCE,
+                           bidi_settings=BidiSettings())
+    monkeypatch.setattr(composition, "raven_integration_for", lambda _app: rest)
+    app.state.raven_chat_settings = SimpleNamespace(site="college.test")
+    app.state.raven_chat_session_factory = lambda: None
+    app.state.raven_job_service = object()
+    app.state.rag_library_runtime = object()
+    cache = build_assistant_mobile_service(app).enrollments._cache
+    assert (cache._ttl, cache._max) == (300.0, 512)
 
 
 def test_a_whole_course_and_a_lesson_resolve_through_the_existing_validators(monkeypatch) -> None:
@@ -178,7 +216,7 @@ def test_the_service_is_built_only_in_rest_mode_with_the_runtime(monkeypatch) ->
     legacy = SimpleNamespace(mode="legacy_bridge")
     monkeypatch.setattr(composition, "raven_integration_for", lambda _app: legacy)
     assert build_assistant_mobile_service(app) is None
-    rest = SimpleNamespace(mode="rest", rest_client=lambda: SimpleNamespace(), identity_source=_FRAPPE_SOURCE,
+    rest = SimpleNamespace(mode="rest", rest_client=lambda: _REST_CLIENT, identity_source=_FRAPPE_SOURCE,
                            bidi_settings=BidiSettings())
     monkeypatch.setattr(composition, "raven_integration_for", lambda _app: rest)
     assert build_assistant_mobile_service(app) is None, "no chat runtime yet"
@@ -193,7 +231,7 @@ def test_the_service_is_built_only_in_rest_mode_with_the_runtime(monkeypatch) ->
 
 def test_the_built_service_runs_over_one_adapter_per_port(monkeypatch) -> None:
     app = FastAPI()
-    rest = SimpleNamespace(mode="rest", rest_client=lambda: SimpleNamespace(), identity_source=_FRAPPE_SOURCE,
+    rest = SimpleNamespace(mode="rest", rest_client=lambda: _REST_CLIENT, identity_source=_FRAPPE_SOURCE,
                            bidi_settings=BidiSettings())
     monkeypatch.setattr(composition, "raven_integration_for", lambda _app: rest)
     app.state.raven_chat_settings = SimpleNamespace(site="college.test")

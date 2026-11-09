@@ -490,6 +490,11 @@ class RavenLibraryIdentityResolver:
         if identity_client is not None and not isinstance(identity_client, StudentIdentityPort):
             raise TypeError("identity_client must implement StudentIdentityPort")
         self._session_factory = session_factory
+        # Capacity review 2026-11-09 (D1): the catalogue schema changes only
+        # with a migration, which restarts the process, so one successful
+        # check serves the process (it was three information_schema reads per
+        # question).  A failed check is never remembered.
+        self._schema_verified = False
         self._require_student_record = (
             library_student_record_required_from_environment()
             if require_student_record is None else require_student_record
@@ -530,7 +535,9 @@ class RavenLibraryIdentityResolver:
             raise LibraryIdentityDenied("library student record is unavailable")
         try:
             with self._session_factory() as session:
-                self._verify_schema(session)
+                if not self._schema_verified:
+                    self._verify_schema(session)
+                    self._schema_verified = True
                 if _MODERATOR_ROLE in evidence.roles:
                     return LibraryActor(
                         owner_user_id=owner,

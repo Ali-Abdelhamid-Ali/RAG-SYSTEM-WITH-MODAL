@@ -74,6 +74,8 @@ class FakeFrappe:
     failures: list[int] = field(default_factory=list)
     sent: int = 0
     modified_tick: int = 0
+    #: 2026-11-09: threads the assistant opened (``create_thread``), in order.
+    threads_created: list[str] = field(default_factory=list)
 
     def put(self, doctype: str, document: dict[str, Any]) -> dict[str, Any]:
         self.documents.setdefault(doctype, {})[document["name"]] = document
@@ -126,6 +128,9 @@ class FakeFrappe:
         if path == "/api/method/raven.api.threads.get_all_threads" and request.method == "GET":
             self._require(auth, ASSISTANT_KEY)
             return self._all_threads(request.url.params)
+        if path == "/api/method/raven.api.threads.create_thread" and request.method == "POST":
+            self._require(auth, ASSISTANT_KEY)
+            return self._create_thread(json.loads(request.content or b"{}").get("message_id", ""))
         if path == "/api/method/raven.api.threads.get_thread_details" and request.method == "GET":
             self._require(auth, ASSISTANT_KEY)
             return self._thread_details(request.url.params.get("thread_id", ""))
@@ -211,6 +216,34 @@ class FakeFrappe:
         start, limit = int(params.get("start_after", "0")), int(params.get("limit", "10"))
         return httpx.Response(200, json={"message": rows[start:start + limit]})
 
+    def _create_thread(self, message_id: str) -> httpx.Response:
+        """``threads.create_thread`` as the assistant (Raven 3 ``fac2b92``).
+
+        The thread channel is named after the message (a second call is a
+        duplicate), its creator is the caller, the message's author joins in a
+        DM, and the message gets ``is_thread=1`` (its ``modified`` moves).
+        """
+
+        root = self.documents.get("Raven Message", {}).get(message_id)
+        if root is None:
+            return httpx.Response(404, json={"exc_type": "DoesNotExistError"})
+        if message_id in self.documents.get("Raven Channel", {}):
+            return httpx.Response(409, json={"exc_type": "DuplicateEntryError"})
+        parent = self.documents["Raven Channel"][root["channel_id"]]
+        self.put("Raven Channel", {
+            "name": message_id, "channel_name": message_id, "type": "Private", "is_thread": 1,
+            "is_dm_thread": parent.get("is_direct_message", 0), "is_ai_thread": 0, "is_direct_message": 0,
+            "is_self_message": 0, "owner": ASSISTANT, "creation": self.edit_timestamp(), "last_message_timestamp": None,
+        })
+        for user in dict.fromkeys((ASSISTANT, root["owner"])):
+            self.put("Raven Channel Member", {
+                "name": f"{message_id}-member-{user}", "channel_id": message_id, "user_id": user,
+            })
+        root["is_thread"] = 1
+        root["modified"] = self.edit_timestamp()
+        self.threads_created.append(message_id)
+        return httpx.Response(200, json={"message": {"channel_id": root["channel_id"], "thread_id": message_id}})
+
     def _thread_details(self, thread_id: str) -> httpx.Response:
         if thread_id not in self.documents.get("Raven Message", {}):
             return httpx.Response(403, json={"exc_type": "PermissionError"})
@@ -273,6 +306,10 @@ class FakeFrappe:
         return f"2026-10-29 11:00:{self.modified_tick:02d}.000000"
 
     def _send(self, body: dict[str, Any]) -> httpx.Response:
+        linked = body.get("linked_message")
+        if linked and (self.documents.get("Raven Message", {}).get(linked) or {}).get("channel_id") != body["channel_id"]:
+            # Raven's ``validate_linked_message``: a reply links only within its channel.
+            return httpx.Response(417, json={"exc_type": "ValidationError"})
         self.sent += 1
         name = f"reply-{self.sent}"
         stamp = self.send_timestamp()
@@ -330,6 +367,8 @@ def _match(row: dict[str, Any], key: str, operator: str, value: Any) -> bool:
         return str(actual) > str(value)
     if operator == "!=":
         return actual != value
+    if operator == "is" and value in {"set", "not set"}:
+        return bool(actual) == (value == "set")
     raise AssertionError(f"unsupported filter operator {operator}")
 
 
@@ -394,7 +433,7 @@ def message(fake: FakeFrappe, name: str, owner: str, creation: str, content: str
 
 def raven_thread(
     fake: FakeFrappe, root: str, *, members: tuple[str, ...] = (STUDENT, ASSISTANT), is_ai_thread: int = 0,
-    is_dm_thread: int = 1,
+    is_dm_thread: int = 1, owner: str = STUDENT,
 ) -> str:
     """A thread the student opened on message ``root`` of the DM (Raven 3 ``create_thread``).
 
@@ -405,7 +444,7 @@ def raven_thread(
 
     fake.put("Raven Channel", {
         "name": root, "channel_name": root, "type": "Private", "is_thread": 1, "is_dm_thread": is_dm_thread,
-        "is_ai_thread": is_ai_thread, "is_direct_message": 0, "is_self_message": 0,
+        "is_ai_thread": is_ai_thread, "is_direct_message": 0, "is_self_message": 0, "owner": owner,
         "creation": "2026-10-29 09:05:00.000000", "last_message_timestamp": None,
     })
     for index, member in enumerate(members):

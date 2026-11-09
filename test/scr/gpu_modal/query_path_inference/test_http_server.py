@@ -1288,3 +1288,25 @@ def test_turn_analysis_v1_and_v2_are_both_accepted_without_an_image() -> None:
     assert set(http_server._turn_analysis_v1_schema()["required"]) == {
         "turn_type", "refers_to_attachment", "refers_to_selected_material",
     }
+
+
+@pytest.mark.parametrize(
+    ("message", "reason"),
+    [
+        ("Already borrowed", "already_borrowed"),
+        ("CUDA out of memory. Tried to allocate 2.00 GiB", "cuda_oom"),
+        ("CUDA error: an illegal memory access was encountered", "cuda_error"),
+        ("something else entirely", "other"),
+    ],
+)
+def test_a_provider_failure_logs_a_fixed_reason_and_never_its_message(caplog, message: str, reason: str) -> None:
+    async def failing(*_: object) -> None:
+        raise RuntimeError(message)
+
+    with caplog.at_level("WARNING", logger=http_server.__name__):
+        with pytest.raises(HTTPException) as raised:
+            asyncio.run(http_server._call_provider(failing, "student text"))
+    assert raised.value.status_code == 503
+    logged = "\n".join(record.getMessage() for record in caplog.records)
+    assert f"reason={reason}" in logged and "error_class=RuntimeError" in logged
+    assert message not in logged and "student text" not in logged

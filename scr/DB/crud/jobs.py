@@ -2601,6 +2601,10 @@ def _same_accepted_selection(
     )
 
 
+#: The longest wait for an acceptance quota lock (``RAVEN_JOB_ACCEPT_LOCK_WAIT_SECONDS``).
+MAX_ACCEPT_LOCK_WAIT_SECONDS = 120.0
+
+
 class RagChatJobAcceptanceCoordinator:
     """Own a fresh transaction whose advisory locks survive through commit.
 
@@ -2638,15 +2642,27 @@ class RagChatJobAcceptanceCoordinator:
         assistant_turn: bool = False,
         image_needs_course: bool = False,
         pending_file_keys: tuple[str, ...] = (),
+        lock_wait_seconds: float = 0.0,
     ) -> RagChatJob:
-        """Run native acceptance under the same strict advisory quota locks."""
+        """Run native acceptance under the same strict advisory quota locks.
 
+        ``lock_wait_seconds`` (``RAVEN_JOB_ACCEPT_LOCK_WAIT_SECONDS``, capacity
+        plan 2026-11-09) is how long each lock is waited for inside MariaDB;
+        ``0`` is the earlier zero wait.  A lock still held after the wait is
+        a busy queue (``JobQueueFull``), exactly as before.
+        """
+
+        if isinstance(lock_wait_seconds, bool) or not 0 <= float(lock_wait_seconds) <= MAX_ACCEPT_LOCK_WAIT_SECONDS:
+            raise ValueError("lock_wait_seconds must be between 0 and 120")
         names = self._lock_names(access.user_id)
         connection = self._engine.connect()
         acquired: list[str] = []
         try:
             for name in names:
-                if connection.execute(text("SELECT GET_LOCK(:name, 0)"), {"name": name}).scalar_one() != 1:
+                locked = connection.execute(
+                    text("SELECT GET_LOCK(:name, :wait)"), {"name": name, "wait": float(lock_wait_seconds)}
+                ).scalar_one()
+                if locked != 1:
                     raise JobQueueFull("rag chat queue is busy")
                 acquired.append(name)
             connection.commit()
@@ -2784,6 +2800,26 @@ class RagChatJobNativeStore:
     def incomplete_answer_reply_message_ids(self, **kwargs) -> frozenset[str]:
         with self._session_factory() as session:
             return RagChatJobRepository(session).incomplete_answer_reply_message_ids(**kwargs)
+
+    def history_excluded_reply_message_ids(
+        self, *, access: StudentAccessContext, site: str, channel_id: str, incomplete_limit: int,
+    ) -> frozenset[str]:
+        """Failure notices, assistant turns and incomplete answers of a channel, in one session.
+
+        Capacity review 2026-11-09 (D1): the three lookups were three sessions,
+        each a pool checkout with its pre-ping and reset rollback; together
+        they are one checkout.  Same queries, same union.
+        """
+
+        with self._session_factory() as session:
+            repository = RagChatJobRepository(session)
+            return (
+                repository.failure_notice_reply_message_ids(access=access, site=site, channel_id=channel_id)
+                | repository.assistant_turn_message_ids(access=access, site=site, channel_id=channel_id)
+                | repository.incomplete_answer_reply_message_ids(
+                    access=access, site=site, channel_id=channel_id, limit=incomplete_limit,
+                )
+            )
 
     def persist_native_assistant_answer_if_fenced(self, **kwargs) -> RagChatJob:
         with self._session_factory() as session:

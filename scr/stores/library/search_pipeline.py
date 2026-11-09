@@ -158,8 +158,14 @@ class HybridLibrarySearchExecution:
         return self.fused_hits
 
 
-def build_library_search_embedding_http_client(*, deadline_seconds: float = SEARCH_DEADLINE_SECONDS) -> httpx.Client:
+def build_library_search_embedding_http_client(
+    *, deadline_seconds: float = SEARCH_DEADLINE_SECONDS, max_connections: int | None = None,
+) -> httpx.Client:
     """Build the interactive query transport within the total search deadline.
+
+    ``max_connections`` (``RAVEN_LIBRARY_GATEWAY_MAX_CONNECTIONS``, capacity
+    plan 2026-11-09) bounds open and kept-alive connections; ``None`` keeps
+    httpx's 100, whose 5 s pool wait fails the 101st search of a burst.
 
     Ingestion has a separate 660-second cold-start budget.  Search gets one
     BGE call plus Qdrant work inside its 120-second whole-request deadline, so
@@ -190,9 +196,13 @@ def build_library_search_embedding_http_client(*, deadline_seconds: float = SEAR
         raise RuntimeError(
             "RAVEN_LIBRARY_SEARCH_EMBEDDING_TIMEOUT_SECONDS must leave ten seconds for Qdrant"
         )
+    limits = {} if max_connections is None else {
+        "limits": httpx.Limits(max_connections=max_connections, max_keepalive_connections=max_connections)
+    }
     return httpx.Client(
         follow_redirects=False,
         timeout=httpx.Timeout(timeout_seconds, connect=10, pool=5),
+        **limits,
     )
 
 

@@ -951,6 +951,31 @@ def _service_map(settings: GatewaySettings) -> dict[str, str]:
     return services
 
 
+def _upstream_client(
+    settings: GatewaySettings, *, transport: httpx.AsyncBaseTransport | None = None
+) -> httpx.AsyncClient:
+    """The one upstream client.  Its pool follows ``GATEWAY_UPSTREAM_MAX_CONNECTIONS``.
+
+    Unset keeps httpx's own limits exactly (the behaviour before the setting);
+    set, the same number bounds open and kept-alive connections, so a burst
+    reuses its TLS connections instead of reopening them (capacity plan
+    2026-11-09).
+    """
+
+    limits: dict[str, httpx.Limits] = {}
+    if settings.upstream_max_connections is not None:
+        limits["limits"] = httpx.Limits(
+            max_connections=settings.upstream_max_connections,
+            max_keepalive_connections=settings.upstream_max_connections,
+        )
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(settings.request_timeout_seconds, connect=settings.connect_timeout_seconds),
+        follow_redirects=False,
+        transport=transport,
+        **limits,
+    )
+
+
 def create_app(settings: GatewaySettings | None = None, *, transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     configured = settings
 
@@ -964,7 +989,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             environment=active_settings.environment,
         )
         app.state.settings = active_settings
-        app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(active_settings.request_timeout_seconds, connect=active_settings.connect_timeout_seconds), follow_redirects=False, transport=transport)
+        app.state.http = _upstream_client(active_settings, transport=transport)
         # Raises ValueError for any budget the replicas could jointly exceed.
         plan = plan_admission(active_settings)
         app.state.admission_plan = plan

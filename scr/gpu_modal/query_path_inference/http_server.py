@@ -22,7 +22,7 @@ import json
 import logging
 import math
 import re
-from typing import Any, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
@@ -807,10 +807,35 @@ async def _call_provider(function: Callable[..., Awaitable[Any]], *args: object)
         raise HTTPException(status_code=400, detail=str(error)) from None
     except RuntimeError as error:
         # No exception message, request text, model output, or payload reaches
-        # logs or the caller.  The class is enough to diagnose a failed local
-        # execution boundary during a private deployment check.
-        _LOG.warning("local query provider unavailable error_class=%s", type(error).__name__)
+        # logs or the caller: only the class and a reason from a fixed
+        # vocabulary (2026-11-09: the class alone could not tell a tokenizer
+        # race from a CUDA fault under the 2026-11-08 load test).
+        _LOG.warning(
+            "local query provider unavailable error_class=%s reason=%s",
+            type(error).__name__, provider_failure_reason(error),
+        )
         raise HTTPException(status_code=503, detail="local model execution is unavailable") from None
+
+
+ProviderFailureReason = Literal["already_borrowed", "cuda_oom", "cuda_error", "other"]
+
+# Library failure messages (Hugging Face tokenizers, PyTorch), never student
+# text: the first match names the reason.
+_PROVIDER_FAILURE_MARKERS: tuple[tuple[str, ProviderFailureReason], ...] = (
+    ("already borrowed", "already_borrowed"),
+    ("out of memory", "cuda_oom"),
+    ("cuda", "cuda_error"),
+)
+
+
+def provider_failure_reason(error: BaseException) -> ProviderFailureReason:
+    """A fixed reason code for a local model failure; the message itself is never logged."""
+
+    message = str(error).lower()
+    for marker, reason in _PROVIDER_FAILURE_MARKERS:
+        if marker in message:
+            return reason
+    return "other"
 
 
 def _canonical_json(value: dict[str, object]) -> bytes:

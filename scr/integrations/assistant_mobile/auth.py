@@ -24,7 +24,9 @@ outage (``FrappeUnavailable``, a rate-limited or malformed Frappe answer) is
 
 **Caches**, both keyed by the token's SHA-256, bounded and thread-safe: a
 positive answer lives ``min(exp - now, cache_seconds)``; a refusal lives
-``negative_cache_seconds``.  The token itself is never stored, logged or put
+``negative_cache_seconds``.  They live in this process unless the
+composition root passes shared ones (``shared_auth_state``, capacity review
+2026-11-09, B3), so every API worker sees one verdict.  The token itself is never stored, logged or put
 in an error; log lines carry only a fixed reason code.
 """
 
@@ -61,6 +63,7 @@ __all__ = [
     "MobileAuthThrottled",
     "MobileAuthUnavailable",
     "TokenAuthority",
+    "VerdictCache",
     "bearer_token",
 ]
 
@@ -153,6 +156,14 @@ class _DeadlineCache(Generic[_V]):
                 self._entries.popitem(last=False)
 
 
+class VerdictCache(Protocol[_V]):
+    """A TTL cache of verdicts by token hash (in process, or shared: ``shared_auth_state``)."""
+
+    def get(self, key: str) -> _V | None: ...
+
+    def put(self, key: str, value: _V, *, ttl_seconds: float) -> None: ...
+
+
 class BearerIdentityVerifier:
     """``verify(token, client_ip=...) -> StudentPrincipal`` (see the module docstring)."""
 
@@ -164,13 +175,19 @@ class BearerIdentityVerifier:
         limiter: FailedAuthLimiter,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
+        positive_cache: VerdictCache[StudentPrincipal] | None = None,
+        negative_cache: VerdictCache[bool] | None = None,
     ) -> None:
         self._authority = authority
         self._policy = policy
         self._limiter = limiter
         self._wall_clock = wall_clock
-        self._positive: _DeadlineCache[StudentPrincipal] = _DeadlineCache(max_entries=_CACHE_ENTRIES, clock=clock)
-        self._negative: _DeadlineCache[bool] = _DeadlineCache(max_entries=_CACHE_ENTRIES, clock=clock)
+        self._positive: VerdictCache[StudentPrincipal] = (
+            positive_cache if positive_cache is not None else _DeadlineCache(max_entries=_CACHE_ENTRIES, clock=clock)
+        )
+        self._negative: VerdictCache[bool] = (
+            negative_cache if negative_cache is not None else _DeadlineCache(max_entries=_CACHE_ENTRIES, clock=clock)
+        )
 
     def verify(self, token: str, *, client_ip: str) -> StudentPrincipal:
         key = sha256(token.encode("utf-8")).hexdigest()

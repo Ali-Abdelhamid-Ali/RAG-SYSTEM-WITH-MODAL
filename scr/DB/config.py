@@ -43,8 +43,12 @@ DEFAULT_RUN_MODE = API_MODE
 _RUN_MODE_POOL_DEFAULTS: dict[str, tuple[int, int]] = {
     # Concurrent HTTP requests, bounded by the server's own worker count.
     API_MODE: (5, 10),
-    # A claim loop plus ``RAVEN_JOB_DISPATCH_CONCURRENCY`` in-flight jobs.
-    JOB_DISPATCHER_MODE: (2, 2),
+    # The claim loops plus up to ``RAVEN_JOB_DISPATCH_CONCURRENCY`` in-flight
+    # jobs (capacity plan 2026-11-09: up to 300).  Each job holds a connection
+    # only for a short transaction, so 20 + 20 serve them; the dispatcher's
+    # database threads default to this same total (``RAVEN_JOB_DB_THREADS``),
+    # so a call waits for a thread, never for a connection.
+    JOB_DISPATCHER_MODE: (20, 20),
     # Strictly one job at a time; a second connection is never useful.
     LIBRARY_WORKER_MODE: (1, 0),
     STREAM_RELAY_MODE: (1, 0),

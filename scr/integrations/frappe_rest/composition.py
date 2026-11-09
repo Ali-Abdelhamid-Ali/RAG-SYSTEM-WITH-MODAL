@@ -34,6 +34,8 @@ Every other channel reaches the Raven adapters unchanged.
 
 from __future__ import annotations
 
+import os
+
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from functools import partial
@@ -46,10 +48,12 @@ from scr.shared.bidi import BidiSettings
 from scr.integrations.assistant_mobile.delivery import MobileStoredDelivery
 from scr.shared.image_input import ImageInputSettings
 from scr.integrations.assistant_mobile.question_images import (
+    ImageBytesStore,
     MobileChannelImageRouter,
+    MobileImageStoreSettings,
     MobileQuestionImageResolver,
-    RedisMobileImageStore,
     forget_question_image,
+    mobile_image_store,
 )
 from scr.integrations.assistant_mobile.channel import (
     MobileChannelDeliveryRouter,
@@ -216,10 +220,14 @@ class RavenIntegration:
             raven=ports.client, mobile=MobileQuestionImageResolver(mobile_images),
         ))
 
-    def mobile_image_store(self, redis_url: str) -> RedisMobileImageStore:
-        """The Redis store a mobile question's image waits in (the API writes, the dispatcher reads)."""
+    def mobile_image_store(self, redis_url: str) -> ImageBytesStore:
+        """Where a mobile question's image waits (the API writes, the dispatcher reads).
 
-        return RedisMobileImageStore(redis_url)
+        ``ASSISTANT_MOBILE_IMAGE_STORE``: the chat Redis (default) or a shared
+        directory (capacity review 2026-11-09, B9).
+        """
+
+        return mobile_image_store(MobileImageStoreSettings.from_environment(os.environ), redis_url=redis_url)
 
     def library_identity_client(self) -> RestLibraryIdentityClient | StaticStudentIdentity:
         """The library resolver's identity (rest mode only).

@@ -80,3 +80,20 @@ def test_plain_text_is_escaped_into_paragraphs() -> None:
     assert plain_text_to_raven_html("a < b\nسطر\n\n<script>x</script>") == (
         "<p>a &lt; b<br>سطر</p><p>&lt;script&gt;x&lt;/script&gt;</p>"
     )
+
+
+def test_the_reply_to_a_threads_root_question_goes_in_the_thread_unlinked(fake: FakeFrappe) -> None:
+    """2026-11-09: Raven links a reply only within its channel, and the root lives in the DM."""
+    fake.client().create_thread("q2")
+    publisher = FrappeRestReplyPublisher(fake.client())
+    first = _run(publisher.post_placeholder, channel_id="q2", question_message_id="q2", reply_key=_KEY)
+    second = _run(publisher.post_placeholder, channel_id="q2", question_message_id="q2", reply_key=_KEY)
+    assert first == second == PublishedReply(message_id="reply-1", channel_id="q2")
+    stored = fake.documents["Raven Message"]["reply-1"]
+    assert (stored["channel_id"], stored["linked_message"], stored["is_reply"]) == ("q2", None, 0)
+    assert _run(publisher.find_reply, channel_id="q2", question_message_id="q2", reply_key=_KEY) == first
+    # A follow-up inside the thread is still a linked reply.
+    fake.put("Raven Message", {**fake.documents["Raven Message"]["q1"], "name": "t1", "channel_id": "q2",
+                               "creation": "2026-10-29 09:07:00.000000"})
+    linked = _run(publisher.post_placeholder, channel_id="q2", question_message_id="t1", reply_key=_KEY + "-t1")
+    assert fake.documents["Raven Message"][linked.message_id]["linked_message"] == "t1"

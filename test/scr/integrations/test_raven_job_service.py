@@ -1221,7 +1221,11 @@ def test_the_dispatcher_runs_no_model_run_repair_loop() -> None:
 
 
 def test_run_forever_runs_only_the_generation_and_delivery_loops_and_stops_cleanly() -> None:
-    """The dispatcher's loops, without the retired receipt repair (M8.2)."""
+    """The dispatcher's loops, without the retired receipt repair (M8.2).
+
+    Capacity plan 2026-11-09: one claim loop per kind, whatever the
+    concurrency; the loop itself keeps up to that many jobs running.
+    """
     import asyncio
     from types import SimpleNamespace
 
@@ -1253,14 +1257,14 @@ def test_run_forever_runs_only_the_generation_and_delivery_loops_and_stops_clean
         dispatcher._delivery_loop = worker("delivery")
         task = asyncio.create_task(dispatcher.run_forever())
         for _ in range(100):
-            if len(started) >= 3:
+            if len(started) >= 2:
                 break
             await asyncio.sleep(0.001)
         dispatcher.stop()
         await asyncio.wait_for(task, timeout=1)
 
     asyncio.run(scenario())
-    assert sorted(started) == ["delivery", "generation", "generation"]
+    assert sorted(started) == ["delivery", "generation"]
 
 
 def test_claimed_job_exhausted_before_dispatch_publishes_failed_without_worker_call() -> None:
@@ -5839,3 +5843,252 @@ def test_an_english_question_or_a_social_turn_is_never_pivoted(monkeypatch, ques
     run = _run_m53_library_answer(monkeypatch, question=question, raw="Fine.", mode="plain",
                                   turn=_turn_json(turn_type), answer_pivot=AnswerPivotSettings(language="en"))
     assert len(run.generated) == 1 and run.persisted[0][1]["answer_decision"].pivot_status is None
+
+
+# --- Capacity plan 2026-11-09 (phase 3.1) ----------------------------------
+
+
+def test_the_dispatch_concurrency_is_a_typed_range_up_to_512(monkeypatch) -> None:
+    """Was a hard "must not exceed 2"; the production value is 300."""
+    for value in ("1", "300", "512"):
+        monkeypatch.setenv("RAVEN_JOB_DISPATCH_CONCURRENCY", value)
+        assert RavenJobRuntimeSettings.from_environment().concurrency == int(value)
+    monkeypatch.setenv("RAVEN_JOB_DISPATCH_CONCURRENCY", "513")
+    with pytest.raises(ValueError, match="between 1 and 512"):
+        RavenJobRuntimeSettings.from_environment()
+    monkeypatch.setenv("RAVEN_JOB_DISPATCH_CONCURRENCY", "300")
+    monkeypatch.setenv("RAVEN_JOB_DELIVERY_CONCURRENCY", "8")
+    monkeypatch.setenv("RAVEN_JOB_GLOBAL_QUEUE_LIMIT", "600")
+    settings = RavenJobRuntimeSettings.from_environment()
+    assert (settings.capacity.delivery_concurrency, settings.global_queue_limit) == (8, 600)
+
+
+class _BurstRepository:
+    """Hands out ``answers`` generation jobs and ``deliveries`` delivery jobs, then nothing."""
+
+    def __init__(self, *, answers: int = 0, deliveries: int = 0) -> None:
+        self.answers = [SimpleNamespace(id=uuid4(), kind="answer") for _ in range(answers)]
+        self.deliveries = [SimpleNamespace(id=uuid4(), kind="answer") for _ in range(deliveries)]
+        self.calls: dict[str, int] = {}
+
+    async def call(self, method: str, **_kwargs):
+        self.calls[method] = self.calls.get(method, 0) + 1
+        if method == "claim_next_generation":
+            return self.answers.pop() if self.answers else None
+        if method == "claim_next_delivery":
+            return self.deliveries.pop() if self.deliveries else None
+        return None
+
+
+def _burst_dispatcher(repository: _BurstRepository, **settings) -> RavenJobDispatcher:
+    from scr.integrations.raven_job_capacity import CachedReadinessGate
+
+    async def handler(_job) -> None:
+        return None
+
+    dispatcher = RavenJobDispatcher(
+        session_factory=lambda: None,
+        chat_service=SimpleNamespace(_llm=object()),
+        delivery_client=SimpleNamespace(),
+        settings=RavenJobRuntimeSettings(polling_seconds=0.01, **settings),
+        native_worker_store_factory=lambda: SimpleNamespace(),
+        native_generation_handler=handler,
+        native_only=True,
+        gpu_gate=CachedReadinessGate(lambda: True, cache_seconds=60),
+    )
+    dispatcher._repo_call = repository.call  # type: ignore[method-assign]
+
+    async def no_notice():
+        return None
+
+    dispatcher._claim_failure_notice = no_notice  # type: ignore[method-assign]
+    return dispatcher
+
+
+def _track_running(dispatcher: RavenJobDispatcher, method: str, release: asyncio.Event) -> dict[str, int]:
+    seen = {"now": 0, "most": 0, "done": 0}
+
+    async def run(_job) -> None:
+        seen["now"] += 1
+        seen["most"] = max(seen["most"], seen["now"])
+        await release.wait()
+        seen["now"] -= 1
+        seen["done"] += 1
+
+    setattr(dispatcher, method, run)
+    return seen
+
+
+def test_three_hundred_claimed_answers_run_at_once_from_one_claim_loop() -> None:
+    """One claimer keeps up to RAVEN_JOB_DISPATCH_CONCURRENCY answers running."""
+    repository = _BurstRepository(answers=310)
+    dispatcher = _burst_dispatcher(repository, concurrency=300)
+
+    async def scenario() -> dict[str, int]:
+        release = asyncio.Event()
+        seen = _track_running(dispatcher, "_run_claimed_generation", release)
+        loop = asyncio.create_task(dispatcher._generation_loop())
+        for _ in range(500):
+            if seen["now"] == 300:
+                break
+            await asyncio.sleep(0.001)
+        claimed_while_full = repository.calls["claim_next_generation"]
+        await asyncio.sleep(0.05)
+        # Every slot busy: nothing more is claimed until one frees.
+        assert repository.calls["claim_next_generation"] == claimed_while_full
+        release.set()
+        for _ in range(500):
+            if seen["done"] == 310:
+                break
+            await asyncio.sleep(0.001)
+        dispatcher.stop()
+        await asyncio.wait_for(loop, timeout=1)
+        return seen
+
+    seen = asyncio.run(scenario())
+    assert (seen["most"], seen["done"]) == (300, 310)
+
+
+def test_deliveries_run_in_parallel_up_to_their_own_small_bound() -> None:
+    """RAVEN_JOB_DELIVERY_CONCURRENCY protects the university's Frappe."""
+    repository = _BurstRepository(deliveries=20)
+    dispatcher = _burst_dispatcher(repository, capacity=_capacity(delivery_concurrency=3))
+
+    async def scenario() -> dict[str, int]:
+        release = asyncio.Event()
+        seen = _track_running(dispatcher, "_run_claimed_delivery", release)
+        loop = asyncio.create_task(dispatcher._delivery_loop())
+        for _ in range(200):
+            if seen["now"] == 3:
+                break
+            await asyncio.sleep(0.001)
+        await asyncio.sleep(0.02)
+        assert seen["now"] == 3
+        release.set()
+        for _ in range(500):
+            if seen["done"] == 20:
+                break
+            await asyncio.sleep(0.001)
+        dispatcher.stop()
+        await asyncio.wait_for(loop, timeout=1)
+        return seen
+
+    seen = asyncio.run(scenario())
+    assert (seen["most"], seen["done"]) == (3, 20)
+
+
+def _capacity(**values):
+    from scr.integrations.raven_job_capacity import DispatcherCapacitySettings
+
+    return DispatcherCapacitySettings(**values)
+
+
+def test_a_closed_gpu_gate_claims_nothing_and_its_answer_is_reused() -> None:
+    from scr.integrations.raven_job_capacity import CachedReadinessGate
+
+    checks: list[int] = []
+    repository = _BurstRepository(answers=1)
+    dispatcher = _burst_dispatcher(repository, capacity=_capacity(gpu_gate_retry_seconds=0.1))
+
+    def closed() -> bool:
+        checks.append(1)
+        return False
+
+    dispatcher._gpu_gate = CachedReadinessGate(closed, cache_seconds=60)
+
+    async def scenario() -> None:
+        loop = asyncio.create_task(dispatcher._generation_loop())
+        await asyncio.sleep(0.35)
+        dispatcher.stop()
+        await asyncio.wait_for(loop, timeout=1)
+
+    asyncio.run(scenario())
+    assert "claim_next_generation" not in repository.calls
+    assert len(checks) == 1
+
+
+def test_a_worker_error_still_ends_the_dispatcher_and_frees_its_slot() -> None:
+    repository = _BurstRepository(answers=1)
+    dispatcher = _burst_dispatcher(repository, concurrency=2)
+
+    async def broken(_job) -> None:
+        raise RuntimeError("worker bug")
+
+    dispatcher._run_claimed_generation = broken  # type: ignore[method-assign]
+    with pytest.raises(ExceptionGroup):
+        asyncio.run(asyncio.wait_for(dispatcher._generation_loop(), timeout=1))
+
+
+def test_acceptance_with_a_lock_wait_asks_the_acceptor_once_and_names_the_wait(monkeypatch) -> None:
+    """RAVEN_JOB_ACCEPT_LOCK_WAIT_SECONDS: the burst waits in MariaDB, not in a client backoff."""
+    from datetime import UTC, datetime
+
+    import scr.integrations.raven_job_service as jobs
+    from scr.integrations.raven_native_source import VerifiedRavenSource
+
+    now = datetime(2026, 11, 9, 12, 0, tzinfo=UTC)
+    source = VerifiedRavenSource(
+        owner_user_id="student-a", assigned_bot_id="bot-a", site="raven.localhost",
+        conversation_channel_id="thread-a", message_channel_id="thread-a", source_title=None,
+        channel_created_at=now, channel_last_activity_at=now, last_activity_is_creation_fallback=False,
+        message_id="question-a", content="Synthetic verified question", message_created_at=now, role="user",
+        source_key="a" * 64, source_revision=1,
+    )
+    attempts: list[dict[str, object]] = []
+
+    class BusyStore:
+        def accept_native_answer(self, **kwargs):
+            attempts.append(kwargs)
+            raise type("JobQueueFull", (RuntimeError,), {})("rag chat queue is busy")
+
+    def service(wait: float):
+        return jobs.RavenJobService(
+            session_factory=lambda: None, adapter=SimpleNamespace(site="raven.localhost"),
+            global_queue_limit=600, owner_queue_limit=8, native_acceptor_factory=BusyStore,
+            native_state_store_factory=lambda: SimpleNamespace(ensure_state=lambda **_kwargs: None),
+            accept_lock_wait_seconds=wait,
+        )
+
+    monkeypatch.setattr(jobs, "_NATIVE_ACCEPT_CONTENTION_BACKOFF_SECONDS", (0.0, 0.0))
+    with pytest.raises(jobs.RavenJobQueueFull):
+        asyncio.run(service(30).accept_verified_raven_source(source))
+    assert [attempt["lock_wait_seconds"] for attempt in attempts] == [30.0]
+    attempts.clear()
+    with pytest.raises(jobs.RavenJobQueueFull):
+        asyncio.run(service(0).accept_verified_raven_source(source))
+    # 0 keeps the zero-wait lock (no keyword) and the short client backoff.
+    assert len(attempts) == 3 and all("lock_wait_seconds" not in attempt for attempt in attempts)
+    with pytest.raises(ValueError, match="RAVEN_JOB_ACCEPT_LOCK_WAIT_SECONDS"):
+        service(121)
+
+
+def test_the_history_exclusions_are_one_store_call_when_the_store_offers_it() -> None:
+    """Capacity review 2026-11-09 (D1): one session for the three exclusion lookups."""
+
+    import asyncio
+    from types import SimpleNamespace
+
+    import scr.integrations.raven_job_service as jobs
+
+    calls: list[dict] = []
+
+    def separate(**_kwargs):
+        raise AssertionError("the separate lookups are not used when the combined one exists")
+
+    handler = object.__new__(jobs.NativeRavenJobGenerationHandler)
+    handler._native_store_factory = lambda: SimpleNamespace(
+        history_excluded_reply_message_ids=lambda **kwargs: calls.append(kwargs) or frozenset({"r1", "r2"}),
+        failure_notice_reply_message_ids=separate, assistant_turn_message_ids=separate,
+        incomplete_answer_reply_message_ids=separate,
+    )
+    handler._chat = SimpleNamespace(_settings=SimpleNamespace(history_limit=12))
+    job = SimpleNamespace(site="s.test", channel_id="c1")
+    assert asyncio.run(handler._history_excluded_message_ids(access="a", job=job)) == frozenset({"r1", "r2"})
+    assert calls == [{"access": "a", "site": "s.test", "channel_id": "c1", "incomplete_limit": 12}]
+
+    handler._native_store_factory = lambda: SimpleNamespace(
+        failure_notice_reply_message_ids=lambda **_kwargs: frozenset({"f"}),
+        assistant_turn_message_ids=lambda **_kwargs: frozenset({"t"}),
+        incomplete_answer_reply_message_ids=lambda **_kwargs: frozenset({"i"}),
+    )
+    assert asyncio.run(handler._history_excluded_message_ids(access="a", job=job)) == frozenset({"f", "t", "i"})

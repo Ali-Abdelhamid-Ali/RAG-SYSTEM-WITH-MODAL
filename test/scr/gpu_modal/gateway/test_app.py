@@ -16,6 +16,7 @@ from scr.gpu_modal.gateway.app import (
     MEDMO_MODEL,
     _authenticated_api_key_id,
     _timed_upstream_stream,
+    _upstream_client,
     _validate_chat_image_payload,
     create_app,
 )
@@ -979,3 +980,30 @@ def test_the_gateway_and_the_gpu_server_refuse_the_same_fields() -> None:
     from scr.gpu_modal.query_path_inference.http_server import SERVER_ONLY_CHAT_FIELDS as server_fields
 
     assert gateway_fields == server_fields
+
+
+def test_the_upstream_client_keeps_httpx_limits_unless_the_connection_ceiling_is_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Capacity plan 2026-11-09: GATEWAY_UPSTREAM_MAX_CONNECTIONS replaces httpx's 100."""
+    import scr.gpu_modal.gateway.app as gateway_app
+
+    built: list[dict[str, object]] = []
+
+    class Recording:
+        def __init__(self, **kwargs: object) -> None:
+            built.append(kwargs)
+
+    monkeypatch.setattr(gateway_app.httpx, "AsyncClient", Recording)
+    _upstream_client(_gateway_settings())
+    _upstream_client(replace(_gateway_settings(), upstream_max_connections=400))
+    unset, configured = built
+    assert "limits" not in unset
+    limits = configured["limits"]
+    assert isinstance(limits, httpx.Limits)
+    assert (limits.max_connections, limits.max_keepalive_connections) == (400, 400)
+    for options in built:
+        timeout = options["timeout"]
+        assert isinstance(timeout, httpx.Timeout)
+        assert (timeout.read, timeout.connect) == (660.0, 10.0)
+        assert options["follow_redirects"] is False

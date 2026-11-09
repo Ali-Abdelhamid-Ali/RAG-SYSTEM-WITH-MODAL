@@ -380,3 +380,24 @@ def test_a_thread_listing_outside_the_documented_shape_is_a_protocol_error(body)
         _client(_counting(httpx.Response(200, json=body))).list_dm_threads(limit=2)
     with pytest.raises(FrappeProtocolError):
         _client(_counting(httpx.Response(200, json={"message": {"members": ["a"]}}))).thread_members("t1")
+
+
+def test_create_thread_posts_once_as_the_assistant_and_returns_the_thread() -> None:
+    """2026-11-09: ``raven.api.threads.create_thread`` names the thread after its root message."""
+    handler = _counting(httpx.Response(200, json={"message": {"channel_id": "dm", "thread_id": "m1"}}))
+    assert _client(handler).create_thread("m1") == "m1"
+    [request] = handler.calls  # type: ignore[attr-defined]
+    assert (request.method, request.url.path) == ("POST", "/api/method/raven.api.threads.create_thread")
+    assert json.loads(request.content) == {"message_id": "m1"}
+    assert request.headers["authorization"] == ASSISTANT_KEY.authorization()
+    # A server error is not retried: a second create of the same message is a duplicate.
+    failing = _counting(httpx.Response(502, json={}))
+    with pytest.raises(FrappeUnavailable):
+        _client(failing).create_thread("m1")
+    assert len(failing.calls) == 1  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("body", [{"message": {"thread_id": "other"}}, {"message": "m1"}, {}])
+def test_a_create_thread_answer_for_another_message_is_a_protocol_error(body) -> None:
+    with pytest.raises(FrappeProtocolError):
+        _client(_counting(httpx.Response(200, json=body))).create_thread("m1")

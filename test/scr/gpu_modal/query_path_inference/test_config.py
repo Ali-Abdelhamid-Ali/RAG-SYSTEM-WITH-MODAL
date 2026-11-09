@@ -116,14 +116,14 @@ def test_query_settings_read_declared_environment_only() -> None:
     settings = QueryPathSettings.from_env({
         "RAG_QUERY_INDEX_EMBEDDING_REVISION": _REVISION,
         "RAG_QUERY_MAX_QUEUE_DEPTH": "7",
-        "RAG_QUERY_MICROBATCH_ENABLED": "true",
+        "RAG_QUERY_RERANK_LANE_MAX_PAIRS": "64",
         "RAG_QUERY_SGLANG_TENSOR_PARALLEL_SIZE": "1",
         "RAG_QUERY_UVICORN_WORKERS": "1",
         "RAG_QUERY_UNRELATED": "ignored",
     })
 
     assert settings.max_queue_depth == 7
-    assert settings.microbatch_enabled is True
+    assert settings.rerank_lane_max_pairs == 64
     assert settings.sglang_tensor_parallel_size == 1
     assert settings.uvicorn_workers == 1
 
@@ -230,3 +230,13 @@ def test_the_decoding_guard_needs_its_flag_and_a_window_at_least_its_ngram() -> 
         with pytest.raises(ValueError):
             QueryPathSettings.from_env({"RAG_QUERY_SGLANG_ENABLE_CUSTOM_LOGIT_PROCESSOR": spelling})
     assert QueryPathSettings.from_env({"RAG_QUERY_SGLANG_ENABLE_CUSTOM_LOGIT_PROCESSOR": "true"}).sglang_enable_custom_logit_processor
+
+
+def test_model_lane_settings_default_to_a_cap_that_holds_full_requests() -> None:
+    settings = _settings()
+    assert (settings.model_lane_window_ms, settings.embedding_lane_max_texts, settings.rerank_lane_max_pairs) == (0, 256, 256)
+    assert settings.model_lane_window_seconds == 0
+    with pytest.raises(ValidationError, match="rerank_lane_max_pairs"):
+        _settings(rerank_lane_max_pairs=10, rerank_top_k_in=20)
+    with pytest.raises(ValidationError):
+        _settings(model_lane_window_ms=1_001)

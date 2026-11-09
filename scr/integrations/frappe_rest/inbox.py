@@ -39,6 +39,16 @@ parent DM (``InboxQuestion.parent_channel_id``) so the composition root seeds
 the thread with the DM's chosen course on its first acceptance; answers go
 into the thread.
 
+A thread per question (2026-11-09, owner)
+-----------------------------------------
+With ``RAVEN_INBOX_REPLY_IN_NEW_THREAD`` on, a new question in the DM is
+answered in a thread the assistant opens on it (``reply_threads.ReplyThreads``,
+Raven's own ``create_thread``): the question's channel becomes the thread and
+its parent the DM, so it starts with no history and the DM's chosen material.
+Commands stay in the DM; a refusal found before acceptance (images, files) is
+answered in the DM.  The root re-read after the thread exists maps to the same
+thread, so the job id (and the answer) stays one.
+
 Student files (W6, 2026-11-05)
 ------------------------------
 Every reply about one file is a reply to the file message with the reply key
@@ -87,9 +97,10 @@ import time
 import uuid
 from collections import OrderedDict
 from hashlib import sha256
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any, Literal, Protocol, runtime_checkable
 
 import anyio
@@ -121,6 +132,7 @@ from scr.integrations.frappe_rest.parsing import (
     required_name,
 )
 from scr.integrations.frappe_rest.raven_source import FrappeRestRavenReader
+from scr.integrations.frappe_rest.reply_threads import ReplyThreads, ThreadsUnavailable
 from scr.integrations.frappe_rest.settings import RavenInboxSettings
 from scr.integrations.raven_native_source import RavenNativeSourceDenied, RavenNativeSourceUnavailable
 from scr.observability import log_metric
@@ -426,6 +438,8 @@ class PollReport:
     #: W6: files taken into the library, and file replies that reached "✅"/"❌".
     files_staged: int = 0
     files_finished: int = 0
+    #: 2026-11-09: threads the assistant opened for new DM questions.
+    threads_opened: int = 0
     reasons: dict[str, int] = field(default_factory=dict)
 
     def skip(self, reason: str) -> None:
@@ -492,6 +506,7 @@ class RavenInboxPoller:
         owner: str | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         file_intake: InboxFileIntake | None = None,
+        reply_threads: ReplyThreads | None = None,
     ) -> None:
         self._client = client
         self._reader = reader
@@ -516,6 +531,8 @@ class RavenInboxPoller:
         #: W6: files waiting for the library, by message id; and files whose reply is final.
         self._pending_files: OrderedDict[str, _PendingFile] = OrderedDict()
         self._finished_files = _SeenSet(settings.seen_entries)
+        #: 2026-11-09: where a new DM question is answered (``reply_threads``).
+        self._threads = reply_threads if settings.reply_in_new_thread else None
 
     @property
     def holds_lease(self) -> bool:
@@ -547,12 +564,7 @@ class RavenInboxPoller:
         # skipped cheaply when the page is read again.
         for _ in range(_MAX_PAGES_PER_POLL):
             rows = await self._page(after=cursor)
-            last_key: tuple[datetime, str] | None = None
-            for row, key in rows:
-                if key <= cursor.key():
-                    continue
-                await self._handle(row, report)
-                last_key = key
+            last_key = await self._handle_rows(rows, after=cursor.key(), report=report)
             if last_key is None:
                 break
             moved = await self._advance(cursor, last_key, bound)
@@ -572,12 +584,7 @@ class RavenInboxPoller:
         position = InboxCursor(since)
         for _ in range(_MAX_PAGES_PER_POLL):
             rows = await self._page(after=position)
-            last_key = None
-            for row, key in rows:
-                if key <= position.key():
-                    continue
-                await self._handle(row, report)
-                last_key = key
+            last_key = await self._handle_rows(rows, after=position.key(), report=report)
             if last_key is None or len(rows) < self._settings.page_size:
                 break
             position = InboxCursor(last_key[0], last_key[1] or None)
@@ -616,13 +623,24 @@ class RavenInboxPoller:
             channels.extend(await self._dm_threads(newer))
             rows: list[dict[str, Any]] = []
             self._channel_rows = {}
+            moved: list[str] = []
             for channel in channels:
                 channel_id = channel.get("name")
                 if not isinstance(channel_id, str) or not channel_id or frappe_bool(channel.get("is_self_message", 0)):
                     continue
                 if not self._moved_since(channel, newer):
                     continue
-                messages = await self._channel_since(channel_id, newer)
+                moved.append(channel_id)
+            # Capacity plan 2026-11-09: the moved channels are read at most
+            # ``concurrency`` at once (300 new questions were 300 reads in a row).
+            read: dict[str, list[dict[str, Any]]] = {}
+
+            async def read_channel(channel_id: str) -> None:
+                read[channel_id] = await self._channel_since(channel_id, newer)
+
+            await self._bounded([partial(read_channel, channel_id) for channel_id in dict.fromkeys(moved)])
+            for channel_id in dict.fromkeys(moved):
+                messages = read[channel_id]
                 self._channel_rows[channel_id] = messages
                 for message in messages:
                     if message.get("owner") == self._assistant:
@@ -728,6 +746,55 @@ class RavenInboxPoller:
             LOGGER.warning("raven_inbox_lease_lost")
             return None
         return target
+
+    # -- the rows of one page -------------------------------------------------------
+
+    async def _handle_rows(
+        self, rows: list[tuple[dict[str, Any], tuple[datetime, str]]], *, after: tuple[datetime, str], report: PollReport,
+    ) -> tuple[datetime, str] | None:
+        """Handle the rows past ``after``; return the last key, or ``None`` when there was none.
+
+        Capacity plan 2026-11-09: up to ``RAVEN_INBOX_CONCURRENCY`` students
+        at once (acceptance and the "⏳" are Frappe and database round trips;
+        300 questions one after another took minutes).  One student's rows
+        stay strictly in their order, so a question still follows the files
+        and images of its own batch and its rate limit counts in order.  The
+        cursor moves only after every row is handled; an ``InboxUnavailable``
+        stops the poll with the cursor where it was (the rows already handled
+        are in ``seen`` and accepting again is idempotent).
+        """
+
+        pending = [(row, key) for row, key in rows if key > after]
+        if not pending:
+            return None
+        by_student: dict[str, list[dict[str, Any]]] = {}
+        for row, _key in pending:
+            by_student.setdefault(str(row.get("owner") or ""), []).append(row)
+
+        async def handle_student(student_rows: list[dict[str, Any]]) -> None:
+            for row in student_rows:
+                await self._handle(row, report)
+
+        await self._bounded([partial(handle_student, student_rows) for student_rows in by_student.values()])
+        return pending[-1][1]
+
+    async def _bounded(self, jobs: list[Callable[[], Awaitable[None]]]) -> None:
+        """Run ``jobs`` at most ``concurrency`` at once; the first error is raised as itself."""
+
+        if not jobs:
+            return
+        limiter = anyio.CapacityLimiter(self._settings.concurrency)
+
+        async def run(job: Callable[[], Awaitable[None]]) -> None:
+            async with limiter:
+                await job()
+
+        try:
+            async with anyio.create_task_group() as group:
+                for job in jobs:
+                    group.start_soon(run, job)
+        except BaseExceptionGroup as errors:
+            raise _first_error(errors) from None
 
     # -- one row ----------------------------------------------------------------
 
@@ -840,14 +907,28 @@ class RavenInboxPoller:
                 self._seen.add((name, revision))
                 await self._skip_notice(reason, channel_id=channel, message_id=name, revision=revision, report=report)
             return None
+        answer_channel, answer_parent = channel, parent or None
+        if self._threads is not None:
+            try:
+                placement = await self._threads.place(
+                    row=row, channel_id=channel, parent_channel_id=answer_parent, message_id=name,
+                    source_revision=revision, text=content,
+                )
+            except ThreadsUnavailable as error:
+                raise InboxUnavailable(
+                    "the question's thread is unavailable", retry_after_seconds=error.retry_after_seconds
+                ) from None
+            answer_channel, answer_parent = placement.channel_id, placement.parent_channel_id
+            if placement.placement == "opened":
+                report.threads_opened += 1
         return InboxQuestion(
             owner_user_id=owner,
-            channel_id=channel,
+            channel_id=answer_channel,
             message_id=name,
             source_revision=revision,
             question=content,
             image_attachment_ids=image,
-            parent_channel_id=parent or None,
+            parent_channel_id=answer_parent,
             file_message_ids=files,
         )
 
@@ -1141,6 +1222,25 @@ class RavenInboxPoller:
             raise RavenNativeSourceDenied("Frappe rejected the request") from None
 
 
+def _first_error(errors: BaseExceptionGroup) -> BaseException:
+    """The error a sequential loop would have raised: an outage first, else the first one."""
+
+    leaves: list[BaseException] = []
+
+    def collect(error: BaseException) -> None:
+        if isinstance(error, BaseExceptionGroup):
+            for inner in error.exceptions:
+                collect(inner)
+        else:
+            leaves.append(error)
+
+    collect(errors)
+    for leaf in leaves:
+        if isinstance(leaf, InboxUnavailable):
+            return leaf
+    return next((leaf for leaf in leaves if not isinstance(leaf, anyio.get_cancelled_exc_class())), leaves[0])
+
+
 # -- the reconciler -------------------------------------------------------------
 
 
@@ -1366,6 +1466,7 @@ def _log_poll(report: PollReport) -> None:
         "raven_inbox_poll", inbox_leased=report.leased, inbox_read=report.read, inbox_accepted=report.accepted,
         inbox_skipped=report.skipped, inbox_placeholders=report.placeholders, inbox_notices=report.notices,
         inbox_files_staged=report.files_staged, inbox_files_finished=report.files_finished,
+        inbox_threads_opened=report.threads_opened,
     )
 
 

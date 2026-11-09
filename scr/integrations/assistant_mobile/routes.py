@@ -25,6 +25,7 @@ adapters it runs over are wired by ``composition.py``.
 from __future__ import annotations
 
 import json
+import random
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -83,9 +84,38 @@ def assistant_error_response(path: str, status_code: int) -> JSONResponse | None
     return _error(status_code, _GENERIC_MESSAGES[status_code])
 
 
-def _error(status_code: int, message: str) -> JSONResponse:
-    headers = {"Retry-After": "1"} if status_code == 503 else {"Retry-After": "60"} if status_code == 429 else None
+def _retry_after(base_seconds: int, jitter_seconds: int) -> str:
+    """``base`` plus a random 0..``jitter`` seconds (capacity review 2026-11-09).
+
+    A fixed ``Retry-After`` sent to a refused burst brings every client back
+    in the same second (thundering herd); spreading the retries over the
+    jitter window is the "full jitter" remedy (AWS Architecture Blog,
+    "Exponential Backoff and Jitter").
+    """
+
+    return str(base_seconds + (random.randint(0, jitter_seconds) if jitter_seconds > 0 else 0))
+
+
+def _jitter(settings: Any) -> int:
+    return int(getattr(settings, "retry_jitter_seconds", 0) or 0)
+
+
+def _error(status_code: int, message: str, *, settings: Any = None, retry_after: int = 1) -> JSONResponse:
+    headers = (
+        {"Retry-After": _retry_after(retry_after, _jitter(settings))} if status_code == 503
+        else {"Retry-After": _retry_after(60, _jitter(settings))} if status_code == 429
+        else None
+    )
     return JSONResponse(status_code=status_code, content=frappe_error_body(status_code, message), headers=headers)
+
+
+def _unavailable(settings: Any, unavailable: MobileUnavailable) -> JSONResponse:
+    return _error(503, "The assistant is not available.", settings=settings, retry_after=unavailable.retry_after_seconds)
+
+
+def _in_progress(content: Any) -> bool:
+    data = content.get("message", {}).get("data") if isinstance(content, dict) else None
+    return isinstance(data, dict) and data.get("status") == "request_in_progress"
 
 
 async def _authenticated(request: Request) -> tuple[AssistantMobileService, str] | JSONResponse:
@@ -103,24 +133,31 @@ async def _authenticated(request: Request) -> tuple[AssistantMobileService, str]
     if not isinstance(service, AssistantMobileService):
         return _error(503, "The assistant is not available.")
     address = client_ip(
-        service.settings.client_ip_header, request.headers.get, request.client.host if request.client else None
+        service.settings.client_ip_header, request.headers.get, request.client.host if request.client else None,
+        trusted_hops=service.settings.client_ip_trusted_hops,
     )
     try:
         principal = await service.identify(token, client_ip=address)
     except MobileRefusal as refusal:
-        return _error(refusal.status_code, refusal.message)
-    except MobileUnavailable:
-        return _error(503, "The assistant is not available.")
+        return _error(refusal.status_code, refusal.message, settings=service.settings)
+    except MobileUnavailable as unavailable:
+        return _unavailable(service.settings, unavailable)
     return service, principal.sub
 
 
-async def _run(call: Any) -> JSONResponse:
+async def _run(call: Any, settings: Any = None) -> JSONResponse:
+    """200 with the envelope; a turn still in progress says when to read it again (B2)."""
+
     try:
-        return JSONResponse(status_code=200, content=await call)
+        content = await call
     except MobileRefusal as refusal:
-        return _error(refusal.status_code, refusal.message)
-    except MobileUnavailable:
-        return _error(503, "The assistant is not available.")
+        return _error(refusal.status_code, refusal.message, settings=settings)
+    except MobileUnavailable as unavailable:
+        return _unavailable(settings, unavailable)
+    headers = None
+    if settings is not None and _in_progress(content):
+        headers = {"Retry-After": _retry_after(int(settings.poll_after_seconds), _jitter(settings))}
+    return JSONResponse(status_code=200, content=content, headers=headers)
 
 
 _ERROR_SCHEMA = {
@@ -183,7 +220,7 @@ async def assistant_ask(request: Request) -> JSONResponse:
     body = await request.body()
     if len(body) > _MAX_BODY_BYTES:
         return _error(417, "Invalid request.")
-    return await _run(service.ask(owner, body, selections=service.selections(request)))
+    return await _run(service.ask(owner, body, selections=service.selections(request)), service.settings)
 
 
 async def _ask_with_image(request: Request, service: AssistantMobileService, owner: str) -> JSONResponse:
@@ -216,7 +253,7 @@ async def _ask_with_image(request: Request, service: AssistantMobileService, own
         uploads = [item for item in form.getlist("image") if hasattr(item, "read")]
         images = tuple([await _read_file(upload, image_limit) for upload in uploads])
         body = json.dumps(fields, ensure_ascii=False).encode("utf-8")
-        return await _run(service.ask(owner, body, selections=service.selections(request), images=images))
+        return await _run(service.ask(owner, body, selections=service.selections(request), images=images), service.settings)
     except MobileRefusal as refusal:
         return _error(refusal.status_code, refusal.message)
     finally:
@@ -234,7 +271,7 @@ async def assistant_turn(request_id: str, request: Request, conversation_id: str
     if isinstance(gate, JSONResponse):
         return gate
     service, owner = gate
-    return await _run(service.turn(owner, request_id, conversation_id=conversation_id))
+    return await _run(service.turn(owner, request_id, conversation_id=conversation_id), service.settings)
 
 
 @router.get(
@@ -252,7 +289,7 @@ async def assistant_turns(
         return gate
     service, owner = gate
     return await _run(service.turns(owner, limit=limit, before=before, course=course,
-                                    conversation_id=conversation_id))
+                                    conversation_id=conversation_id), service.settings)
 
 
 @router.get(
@@ -268,7 +305,7 @@ async def assistant_conversations(
     if isinstance(gate, JSONResponse):
         return gate
     service, owner = gate
-    return await _run(service.conversations(owner, course=course, limit=limit, before=before))
+    return await _run(service.conversations(owner, course=course, limit=limit, before=before), service.settings)
 
 
 @router.get(
@@ -296,7 +333,7 @@ async def assistant_courses(request: Request) -> JSONResponse:
     if isinstance(gate, JSONResponse):
         return gate
     service, owner = gate
-    return await _run(service.courses(owner, request))
+    return await _run(service.courses(owner, request), service.settings)
 
 
 @router.get(
@@ -310,7 +347,7 @@ async def assistant_course_lessons(course: str, request: Request) -> JSONRespons
     if isinstance(gate, JSONResponse):
         return gate
     service, owner = gate
-    return await _run(service.lessons(owner, course, request))
+    return await _run(service.lessons(owner, course, request), service.settings)
 
 
 # -- student files (files.py) ------------------------------------------------------
@@ -379,8 +416,8 @@ async def assistant_upload_files(request: Request) -> JSONResponse:
         return JSONResponse(status_code=202, content=files.uploaded(course=course, request_id=request_id, files=accepted))
     except MobileRefusal as refusal:
         return _error(refusal.status_code, refusal.message)
-    except MobileUnavailable:
-        return _error(503, "The assistant is not available.")
+    except MobileUnavailable as unavailable:
+        return _unavailable(_service.settings, unavailable)
     finally:
         await form.close()
 
@@ -403,9 +440,9 @@ async def assistant_list_files(
         return files
     try:
         gateway = files.gateway(request)
-    except MobileUnavailable:
-        return _error(503, "The assistant is not available.")
-    return await _run(files.page(owner, gateway=gateway, course=course, limit=limit, before=before))
+    except MobileUnavailable as unavailable:
+        return _unavailable(_service.settings, unavailable)
+    return await _run(files.page(owner, gateway=gateway, course=course, limit=limit, before=before), _service.settings)
 
 
 @router.delete(
@@ -428,5 +465,5 @@ async def assistant_delete_file(file_id: str, request: Request) -> JSONResponse:
         return JSONResponse(status_code=202, content=await files.delete(owner, gateway=gateway, file_id=file_id))
     except MobileRefusal as refusal:
         return _error(refusal.status_code, refusal.message)
-    except MobileUnavailable:
-        return _error(503, "The assistant is not available.")
+    except MobileUnavailable as unavailable:
+        return _unavailable(_service.settings, unavailable)

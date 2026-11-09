@@ -115,7 +115,7 @@ def test_static_isolation_does_not_claim_runtime_readiness(setup):
     assert result["static_ready"] is True
     assert result["runtime_ready"] is False
     assert result["service_health_verified"] is False
-    assert result["volume_count"] == 10
+    assert result["volume_count"] == 11
 
 
 def test_detect_distinguishes_fixture_university_and_mixed(setup):
@@ -264,7 +264,9 @@ def test_runtime_trace_mount_metadata_is_checked_and_not_health(setup):
     runtime = snapshot(setup, university=True)
     container = runtime["containers"][0]
     container["labels"]["com.docker.compose.service"] = "dispatcher"
-    container["mounts"] = [container["mounts"][0],
+    # The dispatcher's two volumes (secrets and, since the 2026-11-09 capacity
+    # review, the mobile images) are the api's first and last.
+    container["mounts"] = [container["mounts"][0], container["mounts"][-1],
                            {"Type": "tmpfs", "Destination": "/run/rag-trace-receipts", "RW": True, "Source": ""}]
     assert validate(setup, runtime)["runtime_ready"] is True
     assert validate(setup, runtime)["service_health_verified"] is False
@@ -285,7 +287,7 @@ def test_runtime_trace_mount_metadata_is_checked_and_not_health(setup):
 def test_all_profiles_only_bind_config_evidence_not_backup_variables(setup):
     contract, uni, _ = setup
     assert len(uni["services"]) == 13  # raven-inbox joined (2026-11-03, rest mode)
-    assert len(uni["volumes"]) == 10
+    assert len(uni["volumes"]) == 11
     assert invocation_for(contract, uni)["argv"][11:14] == ["--profile", "*", "config"]
     assert not any("profile" in key.lower() for key in contract["backup_variables"])
     for service in ("keys-init", "originals-init", "migrate"):
@@ -332,7 +334,7 @@ def test_observed_trace_mount_still_requires_exact_type_target_and_rw(setup, mut
     container["labels"]["com.docker.compose.service"] = "dispatcher"
     mount = {"Type": "tmpfs", "Destination": mode.TRACE_DIRECTORY, "RW": True}
     mutation(mount)
-    container["mounts"] = [container["mounts"][0], mount]
+    container["mounts"] = [container["mounts"][0], container["mounts"][-1], mount]
     with pytest.raises(mode.ModeError, match="runtime_(?:tmpfs|mount_count)_mismatch"):
         validate(setup, runtime)
 

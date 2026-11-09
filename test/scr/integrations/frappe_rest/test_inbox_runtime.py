@@ -23,7 +23,7 @@ from scr.integrations.frappe_rest.inbox import (
     InboxQuestionAcceptor,
 )
 from scr.integrations.library_api import ResolvedLibraryActor, StudentFileState
-from scr.integrations.raven_job_contract import RavenJobAccepted, deterministic_reply_id
+from scr.integrations.raven_job_contract import RavenJobAccepted, deterministic_job_id, deterministic_reply_id
 from scr.stores.library.contracts import LibraryNotFound, canonical_lms_course_ref
 from scr.stores.library.management import SelectableCourse
 from test.scr.integrations.frappe_rest._fake_frappe import CHANNEL, STUDENT, FakeFrappe
@@ -276,6 +276,21 @@ def test_the_inbox_is_wired_only_in_rest_mode_and_only_on_a_started_app() -> Non
     ))
     built = runtime.build_raven_inbox(app, integration=integration, owner="inbox-test")
     assert built.poller.publisher is not None and built.service is not None
+
+
+def test_a_question_is_answered_in_the_dm_when_its_job_already_exists_there(monkeypatch) -> None:
+    """2026-11-09: ``NativeAnsweredQuestions`` looks up the deterministic job id of the DM question."""
+
+    monkeypatch.setattr(runtime, "RagChatJobRepository", _Repository)
+    _Repository.calls, _Repository.exists = [], True
+
+    @contextmanager
+    def factory():
+        yield SimpleNamespace()
+
+    answered = runtime.NativeAnsweredQuestions(factory, site="raven.localhost")
+    assert answered.answered_in(channel_id=CHANNEL, message_id="q1", source_revision=2) is True
+    assert _Repository.calls == [("exists", {"job_id": deterministic_job_id("raven.localhost", CHANNEL, "q1", 2)})]
 
 
 # -- W6 (2026-11-05): threads and student files -----------------------------------

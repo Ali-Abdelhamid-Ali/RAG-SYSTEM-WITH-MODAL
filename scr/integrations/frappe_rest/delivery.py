@@ -8,6 +8,9 @@ reply itself.  Without a bench app the assistant account writes the reply:
    (``is_reply=1``, ``linked_message`` = the question), tagged in
    ``json_content`` with our deterministic ``reply_key``.  Idempotent: when a
    reply with that key already exists it is returned instead of a new one.
+   The question that roots a thread (the thread is named after it) lives in
+   the parent DM, and Raven links a reply only within one channel, so its
+   reply in the thread is posted unlinked (2026-11-09, ``reply_threads``).
 2. ``publish_final``: ``PUT`` the final HTML into that same message.  Only its
    owner (the assistant) can edit it, and Raven publishes ``message_edited``
    in realtime.
@@ -160,7 +163,7 @@ class FrappeRestReplyPublisher:
             message = self._client.send_message(
                 channel,
                 self._placeholder_html,
-                linked_message=question,
+                linked_message=_reply_link(channel=channel, question=question),
                 json_content={REPLY_KEY_FIELD: key},
             )
             return PublishedReply(message_id=required_name(message.get("name")), channel_id=channel)
@@ -175,10 +178,11 @@ class FrappeRestReplyPublisher:
             return reply
 
     def _existing_reply(self, *, channel: str, question: str, key: str) -> PublishedReply | None:
+        link = _reply_link(channel=channel, question=question)
         rows = self._client.list_messages(
             filters=(
                 ("channel_id", "=", channel),
-                ("linked_message", "=", question),
+                ("linked_message", "=", link) if link is not None else ("linked_message", "is", "not set"),
                 ("owner", "=", self._assistant),
             ),
             fields=("name", "json"),
@@ -189,6 +193,16 @@ class FrappeRestReplyPublisher:
             if _reply_key(row.get("json")) == key:
                 return PublishedReply(message_id=required_name(row.get("name")), channel_id=channel)
         return None
+
+
+def _reply_link(*, channel: str, question: str) -> str | None:
+    """The message a reply links to: the question, unless the question roots this thread.
+
+    Raven names a thread after its root message, and refuses a link to a
+    message of another channel (``validate_linked_message``).
+    """
+
+    return None if question == channel else question
 
 
 def _reply_key(value: Any) -> str | None:

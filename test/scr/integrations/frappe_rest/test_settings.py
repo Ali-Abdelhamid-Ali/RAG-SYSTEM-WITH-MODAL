@@ -117,3 +117,15 @@ def test_backoff_max_below_backoff_refuses_and_a_bad_zone_refuses() -> None:
 def test_an_assistant_user_with_whitespace_refuses() -> None:
     with pytest.raises(FrappeRestSettingsError, match="FRAPPE_REST_ASSISTANT_USER"):
         FrappeRestSettings.from_environment({**_REQUIRED, "FRAPPE_REST_ASSISTANT_USER": "a b@example.invalid"})
+
+
+def test_a_thread_per_question_is_off_unless_named_true() -> None:
+    """2026-11-09: ``RAVEN_INBOX_REPLY_IN_NEW_THREAD`` (default false)."""
+    from scr.integrations.frappe_rest.settings import RavenInboxSettings
+
+    assert RavenInboxSettings.from_environment({}).reply_in_new_thread is False
+    assert RavenInboxSettings.from_environment({"RAVEN_INBOX_REPLY_IN_NEW_THREAD": " TRUE "}).reply_in_new_thread
+    with pytest.raises(FrappeRestSettingsError, match="RAVEN_INBOX_REPLY_IN_NEW_THREAD"):
+        RavenInboxSettings.from_environment({"RAVEN_INBOX_REPLY_IN_NEW_THREAD": "yes"})
+    with pytest.raises(FrappeRestSettingsError, match="RAVEN_INBOX_REPLY_IN_NEW_THREAD"):
+        RavenInboxSettings(reply_in_new_thread="true")  # type: ignore[arg-type]

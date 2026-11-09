@@ -451,6 +451,8 @@ def install_native_raven_job_lifecycle(app: Any) -> NativeRavenRuntimePorts:
         owner_queue_limit=runtime.owner_queue_limit,
         native_acceptor_factory=lambda: RagChatJobNativeStore(session_factory),
         stream_publisher=getattr(app.state, "raven_stream_publisher", None),
+        # Capacity plan 2026-11-09: a burst waits for the quota locks.
+        accept_lock_wait_seconds=runtime.capacity.accept_lock_wait_seconds,
     )
     app.state.raven_job_service = job_service
     app.state.raven_native_job_lifecycle = RavenNativeJobLifecycle(

@@ -26,6 +26,7 @@ VOLUME_KEYS = frozenset({
     "rag-mariadb-data", "rag-redis-data", "rag-auth-replay-data",
     "rag-qdrant-data", "rag-qdrant-snapshots", "rag-library-originals",
     "rag-lms-sync-reports", "rag-app-secrets", "rag-api-tls", "rag-gateway-secrets",
+    "rag-mobile-images",
 })
 SYNC_SERVICES = ("api", "dispatcher", "library-worker", "migrate")
 TRACE_DIRECTORY = "/run/rag-trace-receipts"

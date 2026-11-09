@@ -23,6 +23,36 @@ PROFILES: Mapping[str, Mapping[str, str]] = {
     # The live deploy (owner, 2026-11-01): L40S; every other setting stays at
     # its code default until a replay measurement changes it here.
     "production": {"modal_gpu": "L40S"},
+    # The capacity plan (owner, 2026-11-09): one container accepts 300
+    # questions sent in the same second and answers them all, the last ones
+    # after an orderly wait.  Deployed only to measure; promoted to
+    # ``production`` once the 300 test passes (zero errors, no OOM).
+    # Measured 2026-11-08: KV pool 165,882 bf16 tokens, a full question 3-5k
+    # tokens, so about 40 answers decode at once and SGLang queues the rest;
+    # 128 running requests lets short prompts (turn analysis) through beside
+    # them.  Lanes take 300 embedding + 300 rerank requests at once (200
+    # active slots + 400 queued).
+    "capacity-300": {
+        "modal_gpu": "L40S",
+        "max_inputs": "320",
+        "target_inputs": "300",
+        "sglang_max_running_requests": "128",
+        "sglang_cuda_graph_max_batch_size": "128",
+        "sglang_schedule_policy": "lpm",
+        "max_queue_depth": "400",
+    },
+    # The same with an FP8 KV cache (about twice the tokens).  Adopted only if
+    # ``tools/dev/answer_replay.py`` shows no worse answers than bf16.
+    "capacity-300-fp8kv": {
+        "modal_gpu": "L40S",
+        "max_inputs": "320",
+        "target_inputs": "300",
+        "sglang_max_running_requests": "128",
+        "sglang_cuda_graph_max_batch_size": "128",
+        "sglang_schedule_policy": "lpm",
+        "max_queue_depth": "400",
+        "sglang_kv_cache_dtype": "fp8_e5m2",
+    },
 }
 DEFAULT_PROFILE = "production"
 

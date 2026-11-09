@@ -263,6 +263,10 @@ _INBOX_NUMBERS: dict[str, _Bound] = {
     # B3 (2026-11-05): how often answers waiting for a cold model are looked
     # for, so their "⏳" says the model is waking; 0 turns the notice off.
     "cold_start_check_seconds": _Bound("RAVEN_INBOX_COLD_START_CHECK_SECONDS", 15.0, 0.0, 600.0),
+    # Capacity plan 2026-11-09: students handled at once (and channels read at
+    # once) in one poll.  Small on purpose: every one is a call to the
+    # university's Frappe; it matches FRAPPE_REST_POOL_SIZE's order.
+    "concurrency": _Bound("RAVEN_INBOX_CONCURRENCY", 8, 1, 64, integer=True),
 }
 
 
@@ -306,6 +310,16 @@ class RavenInboxSettings:
         download; the "📄" reply is checked at most every
         ``file_status_poll_seconds`` until the file is ready or refused, and
         not at all once the file message is older than ``file_max_age_seconds``.
+    ``reply_in_new_thread`` (2026-11-09, owner)
+        A new question in the student's DM is answered in a thread the
+        assistant opens on it (``raven.api.threads.create_thread``), so every
+        question starts a conversation of its own; a command stays in the DM
+        and a question inside a thread is answered there
+        (``RAVEN_INBOX_REPLY_IN_NEW_THREAD``, default false).
+    ``concurrency`` (capacity plan 2026-11-09)
+        How many students' new messages one poll handles at once, and how many
+        moved channels it reads at once (``RAVEN_INBOX_CONCURRENCY``, 8).  One
+        student's messages are always handled in their order.
     """
 
     enabled: bool = True
@@ -329,12 +343,16 @@ class RavenInboxSettings:
     max_batch_files: int = 3
     cold_start_check_seconds: float = 15.0
     cold_start_text: str = DEFAULT_COLD_START_TEXT
+    reply_in_new_thread: bool = False
+    concurrency: int = 8
 
     def __post_init__(self) -> None:
         if not isinstance(self.enabled, bool):
             raise FrappeRestSettingsError("RAVEN_INBOX_ENABLED must be true or false")
         if not isinstance(self.file_intake_enabled, bool):
             raise FrappeRestSettingsError("RAVEN_INBOX_FILE_INTAKE_ENABLED must be true or false")
+        if not isinstance(self.reply_in_new_thread, bool):
+            raise FrappeRestSettingsError("RAVEN_INBOX_REPLY_IN_NEW_THREAD must be true or false")
         for field_name, bound in _INBOX_NUMBERS.items():
             _check_number(getattr(self, field_name), bound)
         if self.backoff_max_seconds < self.poll_interval_seconds:
@@ -355,6 +373,9 @@ class RavenInboxSettings:
         raw_files = (env.get("RAVEN_INBOX_FILE_INTAKE_ENABLED") or "true").strip().lower()
         if raw_files not in {"true", "false"}:
             raise FrappeRestSettingsError("RAVEN_INBOX_FILE_INTAKE_ENABLED must be true or false")
+        raw_threads = (env.get("RAVEN_INBOX_REPLY_IN_NEW_THREAD") or "false").strip().lower()
+        if raw_threads not in {"true", "false"}:
+            raise FrappeRestSettingsError("RAVEN_INBOX_REPLY_IN_NEW_THREAD must be true or false")
         numbers = {
             field_name: _parse_number(env.get(bound.env), bound)
             for field_name, bound in _INBOX_NUMBERS.items()
@@ -362,6 +383,7 @@ class RavenInboxSettings:
         return cls(
             enabled=raw_enabled == "true",
             file_intake_enabled=raw_files == "true",
+            reply_in_new_thread=raw_threads == "true",
             superseded_text=env.get("RAVEN_INBOX_SUPERSEDED_TEXT") or DEFAULT_SUPERSEDED_TEXT,
             cold_start_text=env.get("RAVEN_INBOX_COLD_START_TEXT") or DEFAULT_COLD_START_TEXT,
             **numbers,

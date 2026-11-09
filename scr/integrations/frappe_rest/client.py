@@ -338,6 +338,27 @@ class FrappeRestClient:
             raise FrappeProtocolError("Frappe get_thread_details response is invalid")
         return frozenset(members)
 
+    def create_thread(self, message_id: str) -> str:
+        """Open a thread on one message as the assistant; returns the thread id (2026-11-09).
+
+        ``raven.api.threads.create_thread`` (Raven 3 ``fac2b92``, whitelisted
+        POST; the ``Raven User`` role may create a ``Raven Channel``).  The
+        thread channel is named after its root message, and in a DM Raven adds
+        the message's author as the second member.  Not retried by the client:
+        a second call for the same message is refused as a duplicate, and the
+        caller re-reads the message (``is_thread``) instead.
+        """
+
+        body = self._request(
+            "POST", "/api/method/raven.api.threads.create_thread", principal="assistant",
+            json_body={"message_id": message_id},
+        )
+        message = body.get("message")
+        thread_id = message.get("thread_id") if isinstance(message, dict) else None
+        if thread_id != message_id:
+            raise FrappeProtocolError("Frappe create_thread response is invalid")
+        return thread_id
+
     def channel_messages(
         self, channel_id: str, *, limit: int, base_message: str | None = None
     ) -> list[dict[str, Any]]:

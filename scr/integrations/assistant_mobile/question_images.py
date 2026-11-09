@@ -15,13 +15,29 @@ and the dispatcher) under a key bound to the question's channel and message
 * the mobile delivery forgets it once the answer (or the failure notice) is
   stored; the TTL removes an image whose question never finished.
 
+Where the bytes wait is a setting (``MobileImageStoreSettings``, capacity
+review 2026-11-09, B9): ``redis`` (the chat Redis, as before) or ``file`` (a
+directory on a volume the API and the dispatcher share).  In the chat Redis a
+burst of images fills its ``noeviction`` memory and then refuses the chat
+leases and streams of *every* question; on disk they are kept apart from that
+coordination state (bulkhead) and bounded by a free-space floor instead of a
+fixed memory reservation on the data server.
+
 So a mobile image is answered by the very image path a Raven image is.
 """
 
 from __future__ import annotations
 
+import os
+import re
+import shutil
+import threading
+import time
+from dataclasses import dataclass
 from hashlib import sha256
-from typing import Any, Protocol
+from pathlib import Path
+from typing import Any, Literal, Mapping, Protocol
+from uuid import uuid4
 
 from scr.integrations.raven_multimodal import NativeImageAttachmentReference, VerifiedNativeImageAttachment
 from scr.integrations.raven_native_source import RavenNativeSourceDenied
@@ -30,12 +46,15 @@ from scr.shared.image_type import MAX_IMAGE_BYTES, MAX_QUESTION_IMAGES, sniff_im
 from scr.shared.mobile_channel import is_mobile_channel
 
 __all__ = [
+    "FileMobileImageStore",
     "MobileChannelImageRouter",
     "MobileImageStager",
+    "MobileImageStoreSettings",
     "MobileQuestionImageResolver",
     "RedisMobileImageStore",
     "forget_question_image",
     "mobile_image_attachment_id",
+    "mobile_image_store",
 ]
 
 _KEY_PREFIX = "rag:mobile-question-image:"
@@ -70,6 +89,147 @@ class RedisMobileImageStore:
 
     def delete(self, key: str) -> None:
         self._client.delete(key)
+
+
+MobileImageStoreKind = Literal["redis", "file"]
+_STORE_KINDS: tuple[MobileImageStoreKind, ...] = ("redis", "file")
+_GIB = 1024 ** 3
+_MAX_MIN_FREE_BYTES = 1024 * _GIB
+_MAX_IMAGE_AGE_SECONDS = 86_400  # ``ASSISTANT_MOBILE_IMAGE_MAX_AGE_SECONDS`` upper bound
+
+
+@dataclass(frozen=True)
+class MobileImageStoreSettings:
+    """Where a mobile question's image bytes wait (B9).
+
+    ``min_free_bytes``: a ``file`` store refuses a new image (503, retry)
+    rather than fill the disk below this floor.  ``sweep_seconds``: how often
+    a writing process removes expired files (an answered question's image is
+    deleted at delivery; the sweep only catches unfinished ones).
+    """
+
+    kind: MobileImageStoreKind = "redis"
+    directory: str = ""
+    min_free_bytes: int = 2 * _GIB
+    sweep_seconds: int = 60
+
+    def __post_init__(self) -> None:
+        if self.kind not in _STORE_KINDS:
+            raise ValueError(f"ASSISTANT_MOBILE_IMAGE_STORE must be one of {', '.join(_STORE_KINDS)}")
+        if self.kind == "file" and not (self.directory and Path(self.directory).is_absolute()):
+            raise ValueError("ASSISTANT_MOBILE_IMAGE_DIR must be an absolute directory for the file store")
+        if isinstance(self.min_free_bytes, bool) or not isinstance(self.min_free_bytes, int) or not (
+            0 <= self.min_free_bytes <= _MAX_MIN_FREE_BYTES
+        ):
+            raise ValueError("ASSISTANT_MOBILE_IMAGE_MIN_FREE_BYTES must be an integer 0..1 TiB")
+        if isinstance(self.sweep_seconds, bool) or not isinstance(self.sweep_seconds, int) or not (
+            1 <= self.sweep_seconds <= 3_600
+        ):
+            raise ValueError("ASSISTANT_MOBILE_IMAGE_SWEEP_SECONDS must be an integer 1..3600")
+
+    @classmethod
+    def from_environment(cls, environ: Mapping[str, str]) -> "MobileImageStoreSettings":
+        def integer(name: str, default: int) -> int:
+            raw = (environ.get(name) or str(default)).strip()
+            try:
+                return int(raw)
+            except ValueError:
+                raise ValueError(f"{name} must be an integer") from None
+
+        return cls(
+            kind=(environ.get("ASSISTANT_MOBILE_IMAGE_STORE") or "redis").strip(),  # type: ignore[arg-type]
+            directory=(environ.get("ASSISTANT_MOBILE_IMAGE_DIR") or "").strip(),
+            min_free_bytes=integer("ASSISTANT_MOBILE_IMAGE_MIN_FREE_BYTES", 2 * _GIB),
+            sweep_seconds=integer("ASSISTANT_MOBILE_IMAGE_SWEEP_SECONDS", 60),
+        )
+
+
+_FILE_NAME = re.compile(r"[0-9a-f]{64}")
+
+
+class FileMobileImageStore:
+    """``ImageBytesStore`` over a directory: one 0600 file per image, its expiry in the file's mtime.
+
+    A write is a temporary file renamed into place, so a reader never sees a
+    partial image.  An expired file reads as gone and is removed.
+    """
+
+    def __init__(self, directory: str | Path, *, min_free_bytes: int, sweep_seconds: int,
+                 clock: Any = time.time) -> None:
+        self._root = Path(directory)
+        if not self._root.is_dir() or not os.access(self._root, os.W_OK | os.X_OK):
+            raise RuntimeError("the mobile image directory is missing or not writable")
+        self._min_free_bytes = min_free_bytes
+        self._sweep_seconds = sweep_seconds
+        self._clock = clock
+        self._last_sweep = 0.0
+        self._sweep_lock = threading.Lock()
+
+    def _path(self, key: str) -> Path:
+        name = key[len(_KEY_PREFIX):] if key.startswith(_KEY_PREFIX) else ""
+        if not _FILE_NAME.fullmatch(name):
+            raise ValueError("not a mobile image key")
+        return self._root / name
+
+    def put(self, key: str, content: bytes, *, ttl_seconds: int) -> None:
+        path = self._path(key)
+        if shutil.disk_usage(self._root).free - len(content) < self._min_free_bytes:
+            raise OSError("the mobile image store is below its free-space floor")
+        self._sweep_if_due()
+        temporary = self._root / f".tmp-{uuid4().hex}"
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(content)
+            expires = self._clock() + ttl_seconds
+            os.utime(temporary, (expires, expires))
+            os.replace(temporary, path)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+
+    def get(self, key: str) -> bytes | None:
+        path = self._path(key)
+        try:
+            if path.stat().st_mtime <= self._clock():
+                path.unlink(missing_ok=True)
+                return None
+            return path.read_bytes()
+        except FileNotFoundError:
+            return None
+
+    def delete(self, key: str) -> None:
+        self._path(key).unlink(missing_ok=True)
+
+    def _sweep_if_due(self) -> None:
+        now = self._clock()
+        if now - self._last_sweep < self._sweep_seconds or not self._sweep_lock.acquire(blocking=False):
+            return
+        try:
+            self._last_sweep = now
+            with os.scandir(self._root) as entries:
+                for entry in entries:
+                    try:
+                        modified = entry.stat(follow_symlinks=False).st_mtime
+                    except FileNotFoundError:
+                        continue
+                    expired = modified <= now if _FILE_NAME.fullmatch(entry.name) else (
+                        entry.name.startswith(".tmp-") and modified <= now - _MAX_IMAGE_AGE_SECONDS
+                    )
+                    if expired:
+                        Path(entry.path).unlink(missing_ok=True)
+        finally:
+            self._sweep_lock.release()
+
+
+def mobile_image_store(settings: MobileImageStoreSettings, *, redis_url: str) -> "ImageBytesStore":
+    """The configured store (composition roots only)."""
+
+    if settings.kind == "file":
+        return FileMobileImageStore(
+            settings.directory, min_free_bytes=settings.min_free_bytes, sweep_seconds=settings.sweep_seconds,
+        )
+    return RedisMobileImageStore(redis_url)
 
 
 def _key(channel_id: str, message_id: str, index: int = 0) -> str:

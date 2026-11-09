@@ -922,3 +922,26 @@ def test_ws4_the_rest_gate_requires_an_https_frappe_base_url(monkeypatch: pytest
         require_library_deployment_environment(integration_mode="rest")
     with pytest.raises(RuntimeError, match="known Raven integration mode"):
         require_library_deployment_environment(integration_mode="bridge")  # type: ignore[arg-type]
+
+
+def test_the_catalogue_schema_is_checked_once_per_resolver_and_a_failure_is_not_remembered() -> None:
+    """Capacity review 2026-11-09 (D1): one information_schema read per process, not per question."""
+
+    class _FlakySchemaSession(_Session):
+        healthy = False
+
+        def execute(self, statement, values: dict[str, object]) -> _Result:
+            if "information_schema.COLUMNS" in str(statement) and not _FlakySchemaSession.healthy:
+                self.executed.append((str(statement), values))
+                return _Result([{"table_name": "rag_library_nodes", "column_name": "kind"}])
+            return super().execute(statement, values)
+
+    session = _FlakySchemaSession()
+    resolver = _resolver(session, _Client(_evidence()))
+    with pytest.raises(LibraryIdentityUnavailable):
+        resolver.resolve(owner_user_id=_OWNER)
+    _FlakySchemaSession.healthy = True
+    resolver.resolve(owner_user_id=_OWNER)
+    resolver.resolve(owner_user_id=_OWNER)
+    schema_reads = [statement for statement, _values in session.executed if "information_schema" in statement]
+    assert len(schema_reads) == 2, "the failed check is retried, then the success is kept"

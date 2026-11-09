@@ -46,6 +46,9 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/integrations/model_gateway_readiness.py": "model_gateway_readiness_client",
     # The durable answer queue's one deadline and backoff (2026-11-01).
     "scr/integrations/answer_queue_wait.py": "raven_native_chat",
+    # Capacity plan 2026-11-09: the dispatcher's concurrency, threads, gate
+    # cache and acceptance wait.
+    "scr/integrations/raven_job_capacity.py": "raven_native_chat",
     "scr/integrations/pending_file_wait.py": "raven_native_chat",
     "scr/integrations/service_auth.py": "service_auth_adapter",
     # M13: the pure LMS read contract between the bridge and the API (no I/O).
@@ -86,6 +89,8 @@ CLASSIFICATION_BY_PREFIX = {
     # client address of the failed-check budget (platform vocabulary).
     "scr/shared/student_principal.py": "assistant_mobile_api",
     "scr/shared/client_ip.py": "assistant_mobile_api",
+    # Capacity plan 2026-11-09: the API process's worker-thread budget.
+    "scr/shared/thread_budget.py": "application_lifecycle",
     # R5 (2026-11-05): the one question limit both channels (mobile and Raven) read.
     "scr/shared/question_rate_limit.py": "assistant_mobile_api",
     "scr/shared/student_file.py": "library_api",
@@ -1016,6 +1021,18 @@ AUTHORED_BEHAVIOR_TESTS.update({
     ),
     # The durable answer queue (owner's decision, 2026-11-01): one deadline
     # from acceptance, a doubling backoff, no count cap.
+    "scr/integrations/raven_job_capacity.py:DispatcherCapacitySettings.from_environment": "test/scr/integrations/test_raven_job_capacity.py::test_the_capacity_settings_have_typed_defaults_and_read_each_name_once",
+    "scr/integrations/raven_job_capacity.py:DispatcherCapacitySettings.__post_init__": "test/scr/integrations/test_raven_job_capacity.py::test_an_out_of_range_capacity_setting_refuses_startup",
+    "scr/integrations/raven_job_capacity.py:DispatcherCapacitySettings.database_threads": "test/scr/integrations/test_raven_job_capacity.py::test_database_threads_default_to_every_pooled_connection",
+    "scr/integrations/raven_job_capacity.py:DispatcherThreadLimiters.install": "test/scr/integrations/test_raven_job_capacity.py::test_retrieval_holding_every_one_of_its_threads_never_takes_a_database_thread",
+    "scr/integrations/raven_job_capacity.py:CachedReadinessGate.ready": "test/scr/integrations/test_raven_job_capacity.py::test_the_gate_reuses_one_answer_for_its_cache_window_and_shares_a_check_in_flight",
+    "scr/integrations/raven_job_service.py:RavenJobDispatcher._bounded_claim_loop": (
+        "test/scr/integrations/test_raven_job_service.py::test_three_hundred_claimed_answers_run_at_once_from_one_claim_loop",
+        "test/scr/integrations/test_raven_job_service.py::test_deliveries_run_in_parallel_up_to_their_own_small_bound",
+        "test/scr/integrations/test_raven_job_service.py::test_a_worker_error_still_ends_the_dispatcher_and_frees_its_slot",
+    ),
+    "scr/shared/thread_budget.py:ApiThreadSettings.install": "test/scr/shared/test_thread_budget.py::test_unset_keeps_anyios_forty_and_a_value_resizes_the_running_loop",
+    "scr/shared/thread_budget.py:ApiThreadSettings.from_environment": "test/scr/shared/test_thread_budget.py::test_an_out_of_range_thread_budget_refuses_startup",
     "scr/integrations/answer_queue_wait.py:AnswerQueueWaitSettings.from_environment": "test/scr/integrations/test_answer_queue_wait.py::test_the_queue_wait_settings_have_the_owners_defaults_bounds_and_an_off_switch",
     "scr/integrations/answer_queue_wait.py:AnswerQueueWaitSettings.__post_init__": "test/scr/integrations/test_answer_queue_wait.py::test_the_queue_wait_settings_have_the_owners_defaults_bounds_and_an_off_switch",
     "scr/integrations/answer_queue_wait.py:AnswerQueueWaitSettings.enabled": "test/scr/integrations/test_answer_queue_wait.py::test_the_queue_wait_settings_have_the_owners_defaults_bounds_and_an_off_switch",
@@ -1865,6 +1882,7 @@ _RATE = "test/scr/shared/test_question_rate_limit.py::"
 _JOBS_RATE = "test/scr/DB/crud/test_jobs_question_rate_and_model_wait.py::"
 _INBOX = "test/scr/integrations/frappe_rest/test_inbox.py::"
 _INBOX_RUNTIME = "test/scr/integrations/frappe_rest/test_inbox_runtime.py::"
+_REPLY_THREADS = "test/scr/integrations/frappe_rest/test_reply_threads.py::"
 _MOBILE_SERVICE = "test/scr/integrations/assistant_mobile/test_service.py::"
 _MOBILE_STORE = "test/scr/integrations/assistant_mobile/test_store.py::"
 _PARITY_FLOW = "test/api_flow/test_83_channel_parity.py::"
@@ -1922,6 +1940,31 @@ AUTHORED_BEHAVIOR_TESTS.update({
     ),
     "scr/integrations/frappe_rest/inbox.py:_log_cold_start": (
         _INBOX + "test_the_poll_reconcile_and_cold_start_summaries_are_metric_events",
+    ),
+    # 2026-11-09: the assistant opens a thread on each new DM question.
+    "scr/integrations/frappe_rest/reply_threads.py:ReplyThreads.place": (
+        _REPLY_THREADS + "test_each_new_dm_question_is_answered_in_a_thread_the_assistant_opens",
+        _REPLY_THREADS + "test_the_root_read_again_keeps_its_thread_and_opens_no_second_one",
+        _REPLY_THREADS + "test_a_command_stays_in_the_dm",
+        _REPLY_THREADS + "test_a_question_already_answered_in_the_dm_stays_there",
+        _REPLY_THREADS + "test_a_thread_the_student_opened_leaves_its_root_in_the_dm",
+        _REPLY_THREADS + "test_an_unreachable_frappe_holds_the_cursor",
+        _REPLY_THREADS + "test_a_refused_thread_answers_in_the_dm",
+        _REPLY_THREADS + "test_a_thread_opened_but_answered_as_refused_is_found_and_used",
+    ),
+    "scr/integrations/frappe_rest/client.py:FrappeRestClient.create_thread": (
+        "test/scr/integrations/frappe_rest/test_client.py::test_create_thread_posts_once_as_the_assistant_and_returns_the_thread",
+        "test/scr/integrations/frappe_rest/test_client.py::test_a_create_thread_answer_for_another_message_is_a_protocol_error",
+    ),
+    "scr/integrations/frappe_rest/delivery.py:_reply_link": (
+        "test/scr/integrations/frappe_rest/test_delivery.py::test_the_reply_to_a_threads_root_question_goes_in_the_thread_unlinked",
+    ),
+    "scr/integrations/frappe_rest/raven_source.py:_ProvenChannel.is_root": (
+        "test/scr/integrations/frappe_rest/test_raven_source.py::test_the_root_question_of_a_thread_is_the_threads_first_message",
+        "test/scr/integrations/frappe_rest/test_raven_source.py::test_the_root_questions_images_are_read_from_the_dm",
+    ),
+    "scr/integrations/frappe_rest/inbox_runtime.py:NativeAnsweredQuestions.answered_in": (
+        _INBOX_RUNTIME + "test_a_question_is_answered_in_the_dm_when_its_job_already_exists_there",
     ),
     "scr/integrations/frappe_rest/inbox_runtime.py:NativeJobInboxAcceptor._over_limit": (
         _INBOX_RUNTIME + "test_a_question_at_the_limit_is_skipped_with_the_limit_notice_and_never_accepted",
@@ -2873,6 +2916,7 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # 2026-11-02: the failed-check budget behind the ``FailedAuthLimiter``
     # port that ``auth.py`` owns; imports nothing first-party.
     "scr/integrations/assistant_mobile/failed_auth_limit.py": "raven",
+    "scr/integrations/assistant_mobile/shared_auth_state.py": "raven",
     # M13: pure DTOs of the bridge's LMS reads; imports nothing first-party.
     "scr/integrations/lms_contract.py": "raven",
     # M13: the signed LMS bridge client; imports only raven and platform.
@@ -3001,6 +3045,9 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # The durable answer queue's deadline and backoff (2026-11-01): pure
     # policy the dispatcher applies; it imports no first-party module.
     "scr/integrations/answer_queue_wait.py": "answering",
+    # Capacity plan 2026-11-09: the dispatcher's capacity settings, thread
+    # limiters and cached GPU gate; it imports no first-party module.
+    "scr/integrations/raven_job_capacity.py": "answering",
     # B9 (release 2026-11-08): the answer that waits for its files -- the port
     # and the pure decision the dispatcher applies; no first-party import.
     "scr/integrations/pending_file_wait.py": "answering",

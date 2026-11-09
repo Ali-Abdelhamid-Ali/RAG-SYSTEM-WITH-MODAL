@@ -118,7 +118,14 @@ DEFAULT_COLD_START_RETRY_BUDGET_SECONDS = 20.0
 MAX_COLD_START_RETRY_BUDGET_SECONDS = 300.0
 DEFAULT_COLD_START_RETRY_MAX_ATTEMPTS = 8
 MAX_COLD_START_RETRY_MAX_ATTEMPTS = 64
-MAX_POOL_QUEUE_WAIT_SECONDS = 5.0
+#: Capacity plan 2026-11-09: a request that finds its pool full waits about a
+#: minute in the bounded queue instead of a 503, so the ceiling is 120 s (was
+#: 5 s).  It must still fit inside the request window (``plan_admission``).
+MAX_POOL_QUEUE_WAIT_SECONDS = 120.0
+#: ``GATEWAY_UPSTREAM_MAX_CONNECTIONS`` bounds (capacity plan 2026-11-09).
+#: Unset keeps httpx's own pool limits (100 connections, 20 kept alive).
+MIN_UPSTREAM_MAX_CONNECTIONS = 1
+MAX_UPSTREAM_MAX_CONNECTIONS = 4096
 
 
 def _positive_float(name: str, default: str) -> float:
@@ -148,6 +155,19 @@ def _non_negative_float(name: str, default: str) -> float:
         raise ValueError(f"{name} must be a number") from exc
     if not math.isfinite(value) or value < 0:
         raise ValueError(f"{name} must be zero or positive")
+    return value
+
+
+def _optional_positive_int(name: str) -> int | None:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+    if value <= 0:
+        raise ValueError(f"{name} must be positive")
     return value
 
 
@@ -264,6 +284,14 @@ class GatewaySettings:
     readyz_probe_upstreams: bool = False
     readyz_cache_seconds: float = 10.0
     readyz_probe_timeout_seconds: float = 5.0
+    # --- upstream HTTP client (capacity plan 2026-11-09) ----------------------
+    #: Connections the one upstream httpx client may open (and keep alive).
+    #: ``None`` keeps httpx's default limits (100 / 20 kept alive), the
+    #: behaviour before this setting.  Each in-flight Modal request holds one
+    #: HTTP/1.1 connection, so a deployment that admits more requests than 100
+    #: must raise it to its in-flight ceiling or requests queue inside httpx
+    #: (``PoolTimeout`` after the connect timeout).
+    upstream_max_connections: int | None = None
 
     @classmethod
     def from_env(cls) -> "GatewaySettings":
@@ -324,6 +352,7 @@ class GatewaySettings:
             readyz_probe_upstreams=_strict_boolean("GATEWAY_READYZ_PROBE_UPSTREAMS", False),
             readyz_cache_seconds=_positive_float("GATEWAY_READYZ_CACHE_SECONDS", "10"),
             readyz_probe_timeout_seconds=_positive_float("GATEWAY_READYZ_PROBE_TIMEOUT_SECONDS", "5"),
+            upstream_max_connections=_optional_positive_int("GATEWAY_UPSTREAM_MAX_CONNECTIONS"),
         )
         if not settings.api_keys:
             raise ValueError("GATEWAY_API_KEY or GATEWAY_API_KEYS is required")
@@ -492,6 +521,13 @@ def plan_admission(settings: GatewaySettings) -> AdmissionPlan:
         raise ValueError("GATEWAY_COLD_START_RETRY_BUDGET_SECONDS must be below GATEWAY_REQUEST_TIMEOUT_SECONDS")
     if not 1 <= settings.cold_start_retry_max_attempts <= MAX_COLD_START_RETRY_MAX_ATTEMPTS:
         raise ValueError(f"GATEWAY_COLD_START_RETRY_MAX_ATTEMPTS must be between 1 and {MAX_COLD_START_RETRY_MAX_ATTEMPTS}")
+    if settings.upstream_max_connections is not None and not (
+        MIN_UPSTREAM_MAX_CONNECTIONS <= settings.upstream_max_connections <= MAX_UPSTREAM_MAX_CONNECTIONS
+    ):
+        raise ValueError(
+            f"GATEWAY_UPSTREAM_MAX_CONNECTIONS must be between {MIN_UPSTREAM_MAX_CONNECTIONS} "
+            f"and {MAX_UPSTREAM_MAX_CONNECTIONS}"
+        )
     if not 1 <= settings.pool_queue_max_waiters <= 1024:
         raise ValueError("GATEWAY_POOL_QUEUE_MAX_WAITERS must be between 1 and 1024")
     if not 1 <= settings.batch_retry_after_seconds <= 300:

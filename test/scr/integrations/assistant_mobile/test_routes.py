@@ -48,10 +48,10 @@ def _call(app, method: str, path: str, *, body: bytes = b"", headers: dict[str, 
 class StubService(AssistantMobileService):
     """The real class (the route checks it), every method stubbed."""
 
-    def __init__(self, *, identify=None, ask=None, client_ip_header: str = "") -> None:
+    def __init__(self, *, identify=None, ask=None, client_ip_header: str = "", trusted_hops: int = 1) -> None:
         self._identify, self._ask, self.calls = identify, ask, []
         self.selection_factory = lambda request: None
-        self.settings = AssistantMobileSettings(client_ip_header=client_ip_header)
+        self.settings = AssistantMobileSettings(client_ip_header=client_ip_header, client_ip_trusted_hops=trusted_hops)
         self.addresses: list[str] = []
 
     async def identify(self, token, *, client_ip):
@@ -203,7 +203,8 @@ def test_a_throttled_address_is_429_in_the_frappe_shape_before_the_body() -> Non
     service = StubService(identify=MobileRefusal(429, "Too many failed attempts. Please wait and try again."))
     status, headers, body, reads = _call(_app(service), "POST", "/v1/assistant/ask", body=b"{}", headers=AUTH)
     assert (status, set(body), body["exc_type"], reads) == (429, {"exc_type", "_server_messages"}, "TooManyRequestsError", 0)
-    assert headers[b"retry-after"] == b"60"
+    # Capacity review 2026-11-09: 60 s plus the jitter window.
+    assert 60 <= int(headers[b"retry-after"]) <= 60 + service.settings.retry_jitter_seconds
 
 
 def _client(app, headers, client):
@@ -237,6 +238,14 @@ def test_the_client_address_comes_from_the_trusted_header_else_the_peer(setting,
     service = StubService(client_ip_header=setting)
     _client(_app(service), {**AUTH, **extra}, ("10.0.0.5", 4321))
     assert service.addresses == [expected]
+
+
+def test_behind_two_trusted_proxies_each_student_keeps_their_own_failed_check_budget() -> None:
+    """Capacity plan 2026-11-09: the front proxy's address must not be every student's."""
+    service = StubService(client_ip_header="x-forwarded-for", trusted_hops=2)
+    for student in ("198.51.100.1", "198.51.100.2"):
+        _client(_app(service), {**AUTH, "x-forwarded-for": f"{student}, 203.0.113.7"}, ("10.0.0.5", 4321))
+    assert service.addresses == ["198.51.100.1", "198.51.100.2"]
 
 
 
@@ -361,3 +370,32 @@ def test_an_unknown_assistant_path_or_method_answers_in_frappe_shape() -> None:
         assert json.loads(response.body)["exc_type"] == exc_type
     assert assistant_error_response("/v1/health/ready", 404) is None
     assert assistant_error_response("/v1/assistant/turns", 409) is None
+
+
+# --- capacity review 2026-11-09: jittered Retry-After (thundering herd) and the poll hint (B2) ----
+
+def test_a_503_retry_after_is_spread_over_the_jitter_window() -> None:
+    service = StubService(identify=MobileUnavailable("down", retry_after_seconds=2))
+    seen = set()
+    for _ in range(60):
+        status, headers, _body, _ = _call(_app(service), "GET", "/v1/assistant/turns", headers=AUTH)
+        assert status == 503
+        seen.add(int(headers[b"retry-after"]))
+    assert seen <= set(range(2, 2 + service.settings.retry_jitter_seconds + 1)) and len(seen) > 1
+    service.settings = AssistantMobileSettings(retry_jitter_seconds=0)
+    _status, headers, _body, _ = _call(_app(service), "GET", "/v1/assistant/turns", headers=AUTH)
+    assert headers[b"retry-after"] == b"2", "no jitter configured: exactly the service's own delay"
+
+
+def test_a_turn_still_in_progress_says_when_to_read_it_again_and_an_answer_does_not() -> None:
+    class InProgress(StubService):
+        async def ask(self, owner, body, *, selections, images=()):
+            return {"message": {"data": {"status": "request_in_progress"}, "meta": {}}}
+
+    service = InProgress()
+    service.settings = AssistantMobileSettings(poll_after_seconds=4, retry_jitter_seconds=0)
+    status, headers, body, _ = _call(_app(service), "POST", "/v1/assistant/ask", body=b"{}", headers=AUTH)
+    assert status == 200 and body["message"]["data"]["status"] == "request_in_progress"
+    assert headers[b"retry-after"] == b"4"
+    status, headers, _body, _ = _call(_app(StubService()), "POST", "/v1/assistant/ask", body=b"{}", headers=AUTH)
+    assert status == 200 and b"retry-after" not in headers
