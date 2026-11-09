@@ -8,6 +8,8 @@ from scr.DB.schemas.native_library import GENERAL_KNOWLEDGE_FOOTERS
 
 import pytest
 
+from scr.shared.language import LANGUAGE_RULE_HEADER
+
 from scr.prompt_budget import MAX_ANSWER_TOKENS, SERVING_CONTEXT_TOKENS, PromptBudgetExceeded
 from scr.stores.library.contracts import LibraryAccessDenied, LibraryActor, LibraryConflict, SearchLease
 from scr.stores.library.hybrid_qdrant import HYBRID_STUDENT_COLLECTION, HYBRID_UNIVERSITY_COLLECTION, HybridFusedSearchHit
@@ -1090,13 +1092,13 @@ def test_prior_assistant_answer_is_conversation_only_and_cannot_dominate_retriev
     # v5 (M5.3): unsupported excerpts are answered from general knowledge,
     # not with a clarification; underspecified study help still asks.
     assert "توضيحًا واحدًا موجزًا" not in instructions
-    assert "من المعرفة الطبية العامة دون [S#]" in instructions
-    assert "اسأل عن الموضوع أو المنهج" in instructions
+    assert "من معرفتك الطبية دون [S#]" in instructions
+    assert "اسأل عن الموضوع أو المنهج" not in instructions
     english = _instructions("en")
     assert "Source-grounded answer contract v9" in english
     assert "one concise clarification" not in english
-    assert "from general medical knowledge, without [S#], source notice or clarification" in english
-    assert "ask for the topic or syllabus" in english
+    assert "fully from your own medical knowledge, without [S#]" in english
+    assert "ask for the topic or syllabus" not in english
 
 
 def test_source_grounded_prompt_v5_requires_direct_language_matched_cited_answers() -> None:
@@ -1111,7 +1113,7 @@ def test_source_grounded_prompt_v5_requires_direct_language_matched_cited_answer
 
     prompt = build_source_grounded_prompt(question="ما وظيفة الشبكية؟", decision=decision)
     instructions = prompt.messages[0][1]
-    assert SOURCE_GROUNDED_PROMPT_VERSION == "raven-native-library-answer-v11"
+    assert SOURCE_GROUNDED_PROMPT_VERSION == "raven-native-library-answer-v12"
     assert prompt.language == "ar"
     # v9 (owner, 2026-11-02): complete and detailed, not "direct and concise".
     assert "إجابة مباشرة ومختصرة" not in instructions
@@ -1124,8 +1126,8 @@ def test_source_grounded_prompt_v5_requires_direct_language_matched_cited_answer
     assert "<source_data_json>\n[S1] " in user
     assert "end each sentence taken from a source with its label, e.g. [S1]" in user.splitlines()[-3]
     # v11 (plan 2026-11-08 A5): the language rule is the turn's last line.
-    assert user.splitlines()[-1] == "(No image was sent with this message.) Reply in Arabic. In an Arabic reply keep every medical term and name in English."
-    assert "لا تخمّن ولا تخترع حقائق، وإن لم تتأكد فقل ذلك" in instructions
+    assert user.splitlines()[-2] == LANGUAGE_RULE_HEADER + "(No image was sent with this message.) Reply in Arabic. In an Arabic reply keep every medical term and name in English."
+    assert "اكتب بدقة" in instructions and "فقل ذلك" not in instructions
     assert "العلامات المعروضة" in instructions
     assert prompt.sources[0].label == "S1"
     evidence = source_grounded_prompt_contract_evidence()
@@ -1606,13 +1608,13 @@ def test_outside_sources_prompt_carries_no_source_and_keeps_the_question_last(qu
     (system_role, system), (user_role, user) = prompt.messages
     assert (system_role, user_role) == ("system", "user")
     assert "source_data_json" not in system + user
-    assert "general medical knowledge" in system
+    assert "own medical and general knowledge" in system
     assert system.endswith("\n\nReturn JSON.")
     assert "override the policy" not in user
     assert '"content":"earlier answer"' in user
     # v11 (plan 2026-11-08 A5): the language rule closes the turn.
-    assert user.splitlines()[-3] == f"CURRENT QUESTION (answer only this request, in {answer_language}):"
-    assert user.splitlines()[-1].startswith(f"(No image was sent with this message.) Reply in {answer_language}.")
+    assert user.splitlines()[-3] == f"CURRENT QUESTION (answer every question in this message, in {answer_language}):"
+    assert user.splitlines()[-2].startswith(LANGUAGE_RULE_HEADER + f"(No image was sent with this message.) Reply in {answer_language}.")
     assert _prompt_tokens(prompt.messages, ConservativeUtf8TokenCounter(), 128) + prompt.max_answer_tokens <= SERVING_CONTEXT_TOKENS
 
 
@@ -1637,7 +1639,7 @@ def test_outside_sources_prompt_keeps_the_whole_history_and_only_an_exact_overfl
     )
     user = prompt.messages[1][1]
     assert "old " * 3 + "0" in user and "old " * 3 + "8" in user  # every turn kept
-    assert user.rstrip().splitlines()[-2] == '"What is myopia?"'
+    assert user.rstrip().splitlines()[-1] == '"What is myopia?"'
     with pytest.raises(LibraryConflict, match="question is invalid"):
         build_outside_sources_prompt(question="   ")
     with pytest.raises(LibraryConflict, match="question is invalid"):
@@ -1810,8 +1812,8 @@ def test_an_image_with_sources_gets_visible_observations_not_the_general_knowled
         selection=LibrarySelection("course/a"), query="retina",
     )
     for question, general_rule, image_rule in (
-        ("What does the retina do?", "from general medical knowledge", "Provide an educational image interpretation"),
-        ("ما وظيفة الشبكية؟", "من المعرفة الطبية العامة دون", "قدّم تفسيرًا تعليميًا للصورة"),
+        ("What does the retina do?", "from your own medical knowledge", "Provide an educational image interpretation"),
+        ("ما وظيفة الشبكية؟", "من معرفتك الطبية دون", "قدّم تفسيرًا تعليميًا للصورة"),
     ):
         text_system = build_source_grounded_prompt(question=question, decision=decision).messages[0][1]
         image_system = build_source_grounded_prompt(question=question, decision=decision, has_image=True).messages[0][1]
@@ -1861,7 +1863,7 @@ def test_an_image_with_sources_gets_visible_observations_not_the_general_knowled
     )
     assert prepared.prompt is not None
     system = prepared.prompt.messages[0][1]
-    assert "Provide an educational image interpretation" in system and "from general medical knowledge" not in system
+    assert "Provide an educational image interpretation" in system and "from your own medical knowledge" not in system
 
 
 def test_prompt_contract_digest_covers_the_image_instructions(monkeypatch) -> None:
@@ -1880,7 +1882,7 @@ def test_prompt_contract_digest_covers_the_declarations_and_the_general_instruct
     import scr.stores.library.retrieval_context as module
 
     before = module.source_grounded_prompt_contract_evidence()
-    assert before["prompt_version"] == "raven-native-library-answer-v11"
+    assert before["prompt_version"] == "raven-native-library-answer-v12"
     monkeypatch.setattr(
         module, "OUTSIDE_SOURCES_DECLARATIONS", {**module.OUTSIDE_SOURCES_DECLARATIONS, "en": "Different."},
     )
@@ -2828,7 +2830,7 @@ def test_prompt_contract_digest_covers_the_source_header_shape(monkeypatch) -> N
     import scr.stores.library.retrieval_context as module
 
     before = module.source_grounded_prompt_contract_evidence()
-    assert before["prompt_version"] == "raven-native-library-answer-v11"
+    assert before["prompt_version"] == "raven-native-library-answer-v12"
     monkeypatch.setattr(module, "SOURCE_PROMPT_HEADER_SHAPE", "another-header")
     assert module.source_grounded_prompt_contract_evidence()["prompt_contract_sha256"] != before["prompt_contract_sha256"]
 
@@ -3109,10 +3111,10 @@ def test_v7_cite_reminder_is_on_the_sourced_prompt_only() -> None:
     sourced = build_source_grounded_prompt(question="What does the retina do?", decision=decision)
     general = build_outside_sources_prompt(question="What does the retina do?")
     assert sourced.messages[-1][1].splitlines()[-3] == (
-        "CURRENT QUESTION (answer only this request, in English; "
+        "CURRENT QUESTION (answer every question in this message, in English; "
         "end each sentence taken from a source with its label, e.g. [S1]):"
     )
-    assert general.messages[-1][1].splitlines()[-3] == "CURRENT QUESTION (answer only this request, in English):"
+    assert general.messages[-1][1].splitlines()[-3] == "CURRENT QUESTION (answer every question in this message, in English):"
     assert "[S1]" not in general.messages[-1][1]
 
 
@@ -3124,8 +3126,8 @@ def test_v7_instructions_lead_with_the_citation_rule_and_one_format_only_example
         arabic = _instructions("ar", has_image=has_image)
         assert english.startswith("Source-grounded answer contract v9.\n")
         assert arabic.startswith("عقد الإجابة بالمصادر v9.\n")
-        assert english.index("Citation rule:") < english.index("Provide an educational" if has_image else "If excerpts do not support")
-        assert arabic.index("قاعدة الاستشهاد") < arabic.index("قدّم تفسيرًا" if has_image else "إذا لم تدعم النصوص")
+        assert english.index("Citation rule:") < english.index("Provide an educational" if has_image else "Answer any part of the question")
+        assert arabic.index("قاعدة الاستشهاد") < arabic.index("قدّم تفسيرًا" if has_image else "أي جزء من السؤال")
         assert 'Format example only: "X is defined as Y [S1]."' in english
         assert "مثال للشكل فقط: «يُعرَّف X بأنه Y [S1].»" in arabic
         # The example names only S1, which every sourced prompt sends: a copied
@@ -3163,8 +3165,8 @@ def test_v9_sourced_instructions_ask_for_a_complete_detailed_answer() -> None:
     # content of a lesson or file it cannot see.
     for language in ("en", "ar"):
         outside = _outside_sources_instructions(language)
-        assert "as completely as the student asks" in outside
-        assert "do not describe or guess its content" in outside
+        assert "every part of it" in outside
+        assert "does not cover this" in outside
         assert not re.search(r"[\u0600-\u06ff]", outside)
     assert _outside_sources_instructions("ar") == _outside_sources_instructions("en")
 
@@ -3177,7 +3179,7 @@ def test_prompt_contract_digest_covers_the_v7_line_and_reminder(monkeypatch, nam
     import scr.stores.library.retrieval_context as module
 
     before = module.source_grounded_prompt_contract_evidence()
-    assert before["prompt_version"] == "raven-native-library-answer-v11"
+    assert before["prompt_version"] == "raven-native-library-answer-v12"
     monkeypatch.setattr(module, name, value)
     assert module.source_grounded_prompt_contract_evidence()["prompt_contract_sha256"] != before["prompt_contract_sha256"]
 

@@ -188,7 +188,8 @@ def _fake_provider(request: httpx.Request, calls: list[httpx.Request]) -> httpx.
     # A5 (release 2026-11-08): the user turn is the question followed by the
     # language rule, so the model reads it last.
     last = payload["messages"][-1]
-    assert last["role"] == "user" and last["content"].startswith(_QUESTION)
+    # Harness² L2 (2026-11-09): the language rule line comes just before the question.
+    assert last["role"] == "user" and last["content"].endswith(_QUESTION)
     assert "Reply in English." in last["content"]
     calls.append(request)
     return httpx.Response(
@@ -332,7 +333,8 @@ def test_signed_native_answer_flow_crosses_route_mariadb_worker_telemetry_and_re
             assert job.raven_reply_message_id == accepted_payload["reply_message_id"]
             # Uncited, so outside_sources: the stored answer carries the footer once.
             # No material chosen: the general-knowledge closing line (2026-11-05).
-            assert job.answer_content == apply_outside_sources_declaration(_ANSWER, language="en", kind="general")
+            # Student-modes plan 2026-11-09 (owner): no fixed footer.
+            assert job.answer_content == _ANSWER
             assert job.accepted_at is not None and job.completed_at is not None and job.completed_at >= job.accepted_at
             # ``model_runs`` was dropped in M8.2: the one model call is
             # captured in process, filed under the job id, for the trace.

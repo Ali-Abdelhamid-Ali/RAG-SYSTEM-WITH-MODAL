@@ -201,7 +201,8 @@ def test_final_current_question_boundary_is_escaped_and_complete_envelope_is_bud
     assert _decoded_prompt_history(prompt.messages[-1][1]) == OLD_TURN
     assert prompt.sources[0].text == source
     # v11 (plan 2026-11-08 A5): the language rule follows the encoded question on its own line.
-    final_question = json.loads(prompt.messages[-1][1].split("CURRENT QUESTION", 1)[1].split("\n")[1])
+    # Harness² L2 (2026-11-09): the rule line now comes just before the question.
+    final_question = json.loads(prompt.messages[-1][1].split("CURRENT QUESTION", 1)[1].split("\n")[2])
     assert final_question == question
     assert prompt.messages[-1][1].count("</source_data_json>") == 1
     assert "[S99]" not in prompt.messages[-1][1]

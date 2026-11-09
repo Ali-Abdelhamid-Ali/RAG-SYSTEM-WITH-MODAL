@@ -519,7 +519,7 @@ AUTHORED_BEHAVIOR_TESTS = {
         "test/scr/integrations/test_raven_job_service.py::test_plain_chat_without_a_library_selection_is_never_declared",
         "test/scr/integrations/test_raven_job_service.py::test_a_declared_answer_over_the_byte_limit_fails_closed",
         # M5.3 review fixes.
-        "test/scr/integrations/test_raven_job_service.py::test_an_image_answers_in_free_text_with_no_schema_and_the_image_declaration",
+        "test/scr/integrations/test_raven_job_service.py::test_an_image_goes_to_the_model_as_its_card_shows",
         "test/scr/integrations/test_raven_job_service.py::test_a_general_answer_that_is_only_markers_fails_closed",
         "test/scr/integrations/test_raven_job_service.py::test_a_model_copied_declaration_in_any_language_is_replaced_by_one_in_the_question_language",
         "test/scr/integrations/test_raven_job_service.py::test_a_model_copied_declaration_before_a_cited_answer_is_removed",

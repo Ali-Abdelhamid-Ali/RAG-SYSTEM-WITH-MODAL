@@ -145,6 +145,10 @@ class SelectionResolver(Protocol):
         No ``lessons`` and no ``files``: the whole course.  Otherwise exactly
         those lessons and the student's own files, nothing else of the course.
         """
+
+    def for_images(self, *, images: tuple[Any, ...]) -> Any:
+        """The selection of a question with images: those images and no material
+        (student-modes plan 2026-11-09) -- nothing is searched."""
         ...
 
 
@@ -245,8 +249,6 @@ class AssistantMobileService:
             raise MobileRefusal(403, "You are not enrolled in this course.")
         channel = mobile_channel_id(self.site, owner_user_id, request.course, request.conversation)
         message = mobile_message_id(request.request_id)
-        if request.effective_material == "none" and images:
-            raise MobileRefusal(417, "Images need course material; choose the course or a lesson.")
         staged = await self._stage_image(channel, message, images)
         selection = await self._selection(request, owner_user_id=owner_user_id, selections=selections, images=staged)
         if selection is None and request.effective_material != "none":
@@ -301,8 +303,14 @@ class AssistantMobileService:
         self, request: AssistantAskRequest, *, owner_user_id: str, selections: SelectionResolver,
         images: tuple[Any, ...],
     ) -> Any | None:
-        """What the question searches; ``None`` for ``material: none`` (the model alone)."""
+        """What the question searches; ``None`` for ``material: none`` (the model alone).
 
+        Student-modes plan 2026-11-09 (owner): a question with images is the
+        images and its text only, whatever material was chosen -- no search.
+        """
+
+        if images:
+            return selections.for_images(images=images)
         if request.effective_material == "none":
             return None
         return await selections.resolve(

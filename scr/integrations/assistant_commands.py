@@ -697,7 +697,9 @@ def execute_material_command(
         if gone:
             return AssistantTurn(_LESSON_OUT_OF_RANGE.format(numbers=_numbers_text(
                 [n for n in command.numbers if state.lesson_menu[n - 1] in gone])))
-        new, clear = _transition(state, selected=state.selected, books=(), lessons=picked[:MAX_SELECTED_LESSONS])
+        # Student-modes plan 2026-11-09 (owner): a choice replaces the one
+        # before it -- choosing lessons drops chosen files (they were merged).
+        new, clear = _transition(state, selected=state.selected, books=(), files=(), lessons=picked[:MAX_SELECTED_LESSONS])
         return AssistantTurn(_join(_LESSONS_CHOSEN + "\n" + _bullets([e.title for e in picked]), _ASK), new, clear)
     # own files
     if not state.selected:
@@ -742,5 +744,6 @@ def execute_material_command(
         entry = not_ready[0]
         return AssistantTurn(_FILE_NOT_READY.format(
             title=entry.title, status=_FILE_STATUS.get(current[entry.ref].state, "⏳ بيتجهز")))
-    new, clear = _transition(state, selected=state.selected, books=(), files=picked[:MAX_SELECTED_FILES])
+    # Student-modes plan 2026-11-09 (owner): choosing files drops chosen lessons.
+    new, clear = _transition(state, selected=state.selected, books=(), lessons=(), files=picked[:MAX_SELECTED_FILES])
     return AssistantTurn(_join(_FILES_CHOSEN + "\n" + _bullets([e.title for e in picked]), _ASK), new, clear)

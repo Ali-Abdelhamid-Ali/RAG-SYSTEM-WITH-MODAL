@@ -21,10 +21,14 @@ def test_recorded_notes_cannot_become_a_citation_for_invented_document_values(mo
         question='Which revision and quoted symbol occur in the selected document?')
     assert len(run.generated)==1 and run.generated[0]['on_delta']is None
     [(_,payload)]=run.persisted
-    # The uncited answer is outside_sources, so it carries the no-sources footer once.
-    assert payload['content']==apply_outside_sources_declaration(insufficient_literal_response('en'),language='en')
-    assert payload['content'].endswith('\n\n' + GENERAL_KNOWLEDGE_FOOTERS['no_match']['en'])
-    assert 'revision 1'not in payload['content'] and '"A"'not in payload['content']
+    # Student-modes plan 2026-11-09 (owner): the answer is never replaced by a
+    # fixed refusal; only the marker of the claim whose values the excerpt does
+    # not state is removed, so no excerpt is cited for an invented value.  (A
+    # text question is free text even when the raw output is JSON-shaped.)
+    assert payload['content']!=insufficient_literal_response('en')
+    assert '[S1]' not in payload['content'] and '{{' not in payload['content']
+    if not structured:
+        assert payload['content']==DELIVERED_CLAIM+'.'
     decision=payload['answer_decision']
     assert decision.outcome=='outside_sources' and decision.source_count==1 and decision.valid_citation_count==0
     assert run.recorded[0]['cited_labels']==()

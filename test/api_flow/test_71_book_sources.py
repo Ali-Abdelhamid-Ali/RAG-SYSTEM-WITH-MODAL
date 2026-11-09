@@ -249,7 +249,8 @@ def test_an_uncited_answer_has_no_source_line(db, start_api) -> None:
     asked = _send(ctx, "What is the history of cardiology?")
     reply = asked["reply"]
     # Declared outside the sources by the closing no-sources footer (3c2b076).
-    assert reply.endswith(j.outside_sources_footer("en")) and outside_sources_declared(reply), reply[-160:]
+    # Student-modes plan 2026-11-09 (owner): no fixed footer.
+    assert not reply.endswith(j.outside_sources_footer("en")) and not outside_sources_declared(reply), reply[-160:]
     assert CITED_SOURCES_HEADER not in reply and _block(reply) == []
     with ctx.api.app.state.raven_chat_session_factory() as session:
         stored = session.execute(text(

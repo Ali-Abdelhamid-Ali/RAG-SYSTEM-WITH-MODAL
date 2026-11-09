@@ -103,9 +103,9 @@ def test_a_new_thread_inherits_the_dm_choice_once(migrated_native_schema) -> Non
         inherited = RagChatJobRepository(session).inherit_course_selection(
             access=ACCESS, site=SITE, channel_id=thread, parent_channel_id=dm,
         )
-    # Only the choice is copied: the thread was shown no menu, so a bare
-    # number sent there is still a question.
-    assert inherited == CourseSelectionState(selected=(ANATOMY,))
+    # Student-modes plan 2026-11-09: the thread answers from exactly what the
+    # DM chose (its whole state is copied, lessons, files and books included).
+    assert inherited.selected == (ANATOMY,)
     assert _load(migrated_native_schema, thread) == inherited
 
     # The thread's own later choice wins over a later DM choice.

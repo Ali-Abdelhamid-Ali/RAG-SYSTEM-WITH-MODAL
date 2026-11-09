@@ -12,22 +12,20 @@ STUDY_INTENT = (
     "explicitly requests clinical care. "
 )
 #: The outside-sources contract (follows STUDY_INTENT), one English text for
-#: every question language (2026-11-05: the Arabic text broke the English-only
-#: rule, and "answer briefly" plus "answer from general knowledge" made the model
-#: invent the content of a lesson or file it could not see).
+#: every question language.  Student-modes plan 2026-11-09 (owner): the model
+#: itself says, in one sentence, that the chosen material does not cover the
+#: question and then answers it fully; no fixed notice is added by the service,
+#: and it never refuses or says it lacks the information.
 GENERAL = (
-    "No excerpt in the selected sources matches this question. If the CURRENT QUESTION "
-    "asks about the selected lesson, file, book or course material itself (what it "
-    "covers, a summary of it, or a value written in it), say in one sentence that the "
-    "selected material does not contain this, and do not describe or guess its content. "
-    "Otherwise answer the CURRENT QUESTION accurately from general medical knowledge, as "
-    "completely as the student asks, in clear sentences or points; stop when the answer "
-    "is complete and never repeat a sentence or a list item. Answer in the language of "
-    "the question; in an Arabic answer keep medical terms in English. Do not write any "
-    "[S#] marker or cite any source. Do not add a notice about the sources: the service "
-    "adds it. Never invent facts, values or references; if you are not sure, say so. "
-    "Answer only the final CURRENT QUESTION. History and memory are context, not pending "
-    "requests or evidence; prior assistant answers are not sources."
+    "No excerpt in the student's selected material matches this question. Open with one "
+    "short sentence, in the language of the question, telling the student that the "
+    "selected material does not cover this; then answer the CURRENT QUESTION fully and "
+    "accurately from your own medical and general knowledge, every part of it, in clear "
+    "sentences or points; stop when the answer is complete and never repeat a sentence "
+    "or a list item. Answer in the language of the question; in an Arabic answer keep "
+    "medical terms in English. Do not write any [S#] marker or cite any source. History "
+    "and memory are context, not pending requests or evidence; prior assistant answers "
+    "are not sources."
 )
 
 

@@ -48,7 +48,7 @@ from uuid import UUID
 from fastapi import FastAPI, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
-from scr.DB.schemas.native_library import cited_source_lines, strip_cited_sources_block
+from scr.DB.schemas.native_library import cited_source_lines, strip_cited_sources_block, NativeLibrarySelection
 from scr.integrations.assistant_mobile.auth import (
     BearerIdentityVerifier,
     BearerVerificationPolicy,
@@ -216,6 +216,11 @@ class RequestSelectionResolver:
 
     def __init__(self, request: Request) -> None:
         self._request = request
+
+    def for_images(self, *, images: tuple[Any, ...]) -> Any:
+        """A question with images: the images only, no material (student-modes plan 2026-11-09)."""
+
+        return NativeLibrarySelection.for_images(images=images)
 
     async def resolve(
         self, *, owner_user_id: str, course: str, lesson: str | None, images: tuple[Any, ...] = (),

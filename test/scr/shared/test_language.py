@@ -23,10 +23,13 @@ def test_the_rule_names_the_language_and_keeps_terms_in_english():
 
 
 def test_the_rule_closes_the_turn_and_an_explicit_language_wins():
+    from scr.shared.language import LANGUAGE_RULE_HEADER
+
+    # Harness² L2 (2026-11-09): a labelled line just before the question.
     assert with_language_rule("ما هي القرنية؟  ", question="ما هي القرنية؟") == (
-        "ما هي القرنية؟\n\n" + language_rule("ar")
+        LANGUAGE_RULE_HEADER + language_rule("ar") + "\nما هي القرنية؟"
     )
-    assert with_language_rule("ما هي القرنية؟", question="ما هي القرنية؟", language="en").endswith(language_rule("en"))
+    assert (LANGUAGE_RULE_HEADER + language_rule("en")) in with_language_rule("ما هي القرنية؟", question="ما هي القرنية؟", language="en")
 
 
 @pytest.mark.parametrize(("text", "expected"), [

@@ -69,7 +69,8 @@ def test_unpublished_empty_selection_is_answered_from_general_knowledge_once_rea
     assert persisted['lease_fence']==1
     assert persisted['answer_decision'].outcome=='outside_sources'
     assert persisted['answer_decision'].valid_citation_count==0
-    assert persisted['content'].endswith('\n\n' + GENERAL_KNOWLEDGE_FOOTERS['no_match']['en'])
+    # Student-modes plan 2026-11-09: no fixed footer.
+    assert not persisted['content'].endswith(GENERAL_KNOWLEDGE_FOOTERS['no_match']['en'])
     assert calls.count('fresh_actor')==2  # observation is rechecked at prepare, never a grant cache.
 
 

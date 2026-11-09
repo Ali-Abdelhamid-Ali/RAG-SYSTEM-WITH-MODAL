@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 __all__ = [
+    "DIRECT_VERSION",
     "EDUCATIONAL",
     "EDUCATIONAL_FREE",
     "EDUCATIONAL_FREE_VERSION",
@@ -79,6 +80,9 @@ IMAGE_V3_MIXED = (
 # library contract plus the presentation rules.
 
 #: Version of the image + selected-material path, free text.
+#: v6 (student-modes plan 2026-11-09, owner): the images, then the student's
+#: text, in one user message and nothing else -- MedMO's model-card usage.
+DIRECT_VERSION = "raven-native-image-v6"
 SOURCE_FREE_VERSION = "raven-native-image-interpretation-mixed-v5"
 #: Version of the image-only path, free text.
 EDUCATIONAL_FREE_VERSION = "raven-native-image-interpretation-v5"

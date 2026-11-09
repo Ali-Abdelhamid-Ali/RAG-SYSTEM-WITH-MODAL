@@ -134,6 +134,11 @@ class Selections:
     def __init__(self, result: Any = "selection", error: Exception | None = None) -> None:
         self.result, self.error, self.calls = result, error, []
 
+    def for_images(self, *, images):
+        # Student-modes plan 2026-11-09: an image question searches nothing.
+        self.images = images
+        return ("images-only", images)
+
     async def resolve(self, *, owner_user_id, course, lesson, images=(), lessons=(), files=()):
         self.calls.append((owner_user_id, course, lesson))
         self.images = images
@@ -419,7 +424,8 @@ def test_an_enrolment_outage_is_503() -> None:
 
 def test_a_course_with_nothing_indexed_is_no_sources_without_a_turn() -> None:
     service, store, _ = _service()
-    data = _data(_ask(service, _body(), Selections(result=None)))
+    # The whole course is chosen explicitly (no ``material`` is the model alone, 2026-11-09).
+    data = _data(_ask(service, _body(material="course"), Selections(result=None)))
     assert data["status"] == "no_sources" and data["turn_id"] is None and data["created_at"] is None
     assert store.turns == {} and service.acceptor.accepted == []
 
@@ -771,11 +777,16 @@ def test_the_model_alone_is_asked_with_no_material_and_no_search() -> None:
     assert library_selection is None, "the dispatcher answers as a plain chat"
 
 
-def test_images_with_no_material_are_refused_before_anything_is_stored() -> None:
+def test_images_need_no_material_and_search_nothing() -> None:
+    """Student-modes plan 2026-11-09 (owner): an image goes straight to the model."""
+
     service, store, _ = _service()
-    with pytest.raises(MobileRefusal) as refused:
-        anyio.run(lambda: service.ask(USER, _body(material="none"), selections=Selections(), images=(b"png",)))
-    assert refused.value.status_code == 417 and not service.acceptor.accepted
+    service.image_stager = _Stager()
+    selections = Selections()
+    data = _data(anyio.run(lambda: service.ask(USER, _body(material="none"), selections=selections, images=(PNG,))))
+    assert data["status"] == "answered" and selections.calls == []
+    [(_source, library_selection)] = service.acceptor.accepted
+    assert library_selection[0] == "images-only"
 
 
 def test_chosen_lessons_and_own_files_reach_the_resolver_and_nothing_else() -> None:
@@ -874,7 +885,7 @@ def test_a_model_only_question_releases_the_material_binding_first() -> None:
     _ask(service, _body(material="none", question="Hello?"))
     assert released and released[0]["owner_user_id"] == USER and released[0]["site"] == SITE
     released.clear()
-    _ask(service, _body(question="What is the cornea?"))
+    _ask(service, _body(material="course", question="What is the cornea?"))
     assert released == [], "a question on material keeps its binding"
 
 
@@ -966,5 +977,5 @@ def test_a_turn_whose_job_is_unavailable_has_a_null_question() -> None:
 def test_a_refused_or_sourceless_ask_echoes_its_question() -> None:
     service, _, _ = _service()
     assert _data(_ask(service, _body(question="/مواد")))["question"] == "/مواد"
-    empty = _data(_ask(service, _body(question="What?"), selections=Selections(result=None)))
+    empty = _data(_ask(service, _body(material="course", question="What?"), selections=Selections(result=None)))
     assert (empty["status"], empty["question"]) == ("no_sources", "What?")

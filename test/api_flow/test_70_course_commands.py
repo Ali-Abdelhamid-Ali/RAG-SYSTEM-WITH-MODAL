@@ -335,41 +335,34 @@ def test_an_image_is_read_inside_the_chosen_course_and_never_dropped_without_one
     monkeypatch.setattr(ctx.gateway, "_answer_text", educational_answer)
     images = _install_images(ctx)
 
-    # No course chosen: not a 422, not silently dropped -- a fixed reply.
+    # Student-modes plan 2026-11-09 (owner): an image needs no chosen course;
+    # it goes to the model as its card shows (no system, no search).
     before = _calls(ctx)
     unscoped = _send_image(ctx, images, "What does this diagram show?")
-    assert unscoped["reply"] == commands.IMAGE_NEEDS_COURSE
-    assert _calls(ctx) == before, "an image with no chosen course must not reach the model"
-    assert image_payloads == []
+    assert unscoped["reply"] != commands.IMAGE_NEEDS_COURSE and "visible red diagram" in unscoped["reply"]
+    assert len(image_payloads) == 1
     row = _job(ctx, unscoped["job_id"])
-    assert row["answer_reason"] == "assistant_command" and row["rag_library_selection_json"] is None
+    assert row["answer_reason"] != "assistant_command"
+    assert json.loads(row["rag_library_selection_json"])["format"] == "native-image-question-v1"
 
-    # After /مادة the image is part of the rebuilt selection.
+    # After /مادة the image still ignores the chosen material.
     _command(ctx, "/مواد")
     _command(ctx, "/مادة 1")
-    before = _calls(ctx)
     scoped = _send_image(ctx, images, "Explain this image of heart failure.")
     row = _job(ctx, scoped["job_id"])
     assert row["answer_reason"] != "assistant_command"
     selection = json.loads(row["rag_library_selection_json"])
-    assert _selected_course_refs(row) == {h.COURSE_REF}
+    assert selection["format"] == "native-image-question-v1"
     assert [image["attachment_id"] for image in selection["images"]] == [scoped["attachment_id"]]
-    assert _calls(ctx)[0] > before[0], "the scoped image question never reached the model"
-    assert len(image_payloads) == 1
+    assert len(image_payloads) == 2
     with ctx.api.app.state.raven_chat_session_factory() as session:
         raw_decision = session.execute(text(
             "SELECT answer_decision_json FROM rag_chat_jobs WHERE id = :id"
         ), {"id": scoped["job_id"]}).scalar_one()
     decision = json.loads(raw_decision)
-    assert decision["prompt_version"] == "raven-native-image-interpretation-mixed-v5"
-    assert "response_kind" not in decision
-    assert decision["outcome"] == "outside_sources" and decision["source_count"] > 0
-    assert decision["valid_citation_count"] == decision["unknown_citation_count"] == 0
-    assert "observation_kind" not in decision and "service_grounding_outcome" not in decision
+    assert decision["prompt_version"] == "raven-native-image-v6"
+    assert decision["outcome"] == "model" and decision["valid_citation_count"] == 0
     assert "visible red diagram" in scoped["reply"]
-    # The fixed reply to the first image is not conversation content.
-    prompt = json.dumps(ctx.gateway.chat_requests[before[0]:], ensure_ascii=False)
-    assert commands.IMAGE_NEEDS_COURSE not in prompt
 
 
 def test_a_choice_the_api_cannot_scope_gets_a_fixed_reply_not_a_plain_answer(db, start_api) -> None:

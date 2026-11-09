@@ -58,7 +58,7 @@ from scr.DB.schemas.native_library import (
 from .management import LibrarySearchCandidate
 from scr.shared.answer_quality import remove_presentation_marks
 from scr.shared.citation_support import CitationSupportRecord, citation_pairs, score_citation_pairs
-from scr.shared.language import language_rule as render_language_rule, latin_search_text, question_language
+from scr.shared.language import LANGUAGE_RULE_HEADER, language_rule as render_language_rule, latin_search_text, question_language
 from .hybrid_qdrant import (
     HYBRID_INDEX_PROFILE,
     HYBRID_SCORE_BASES,
@@ -2261,7 +2261,9 @@ def _current_question_block(question: str, language: str, *, cite: bool = False,
         answer_language=answer_language, cite_suffix=reminder, question=_encode_untrusted(question.strip()),
         # Plan 2026-11-08 A5 (v11): the model follows the user turn, so the
         # rule (language, English medical terms) is its last line.
-        language_rule="\n" + render_language_rule("ar" if language == "ar" else "en") if language_rule else "",
+        # Harness² L2 (2026-11-09): a labelled line just before the question.
+        language_rule=(LANGUAGE_RULE_HEADER + render_language_rule("ar" if language == "ar" else "en") + "\n")
+        if language_rule else "",
     )
 
 

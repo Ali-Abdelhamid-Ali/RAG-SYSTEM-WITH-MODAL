@@ -37,7 +37,9 @@ def _literals(text):
     text=_LIST_NUMBER.sub('',_GROUPED_INLINE_MARKER.sub('',text))
     numbers=set(_NUMBER.findall(_normalize(text)))|set(_IDENTIFIER.findall(_normalize(text)))
     quotes=tuple(_normalize(next(v for v in match.groups() if v is not None)) for match in _QUOTED.finditer(text))
-    return numbers,tuple(v for v in quotes if any(c.isalnum()for c in v))
+    # Harness² L6 (2026-11-09): a quoted span with Arabic letters is a
+    # translation of an English excerpt, not a verbatim quotation of it.
+    return numbers,tuple(v for v in quotes if any(c.isalnum()for c in v) and not any('\u0600'<=c<='\u06ff' for c in v))
 
 
 def _supported(claim,body):
@@ -81,6 +83,36 @@ def validate_cited_literals(text:str,source_texts:Mapping[str,str])->LiteralGrou
     if any(_literals(text[cursor:])):
         return LiteralGrounding(False,checked,'uncited_literal_claim')
     return LiteralGrounding(True,checked)
+
+
+def strip_unsupported_citation_groups(text:str,source_texts:Mapping[str,str])->tuple[str,int]:
+    """``text`` with the citation markers of each unsupported claim removed, and how many.
+
+    Student-modes plan 2026-11-09 (owner: never throw the model's answer away).
+    The claims are those ``validate_cited_literals`` checks; a claim whose
+    literals its own cited excerpts do not contain keeps its words but loses
+    its ``[S#]`` group, so the delivered answer never cites an excerpt for a
+    value that excerpt does not state.  Uncited text is left as written.
+    """
+    matches=[]
+    for match in _GROUPED_INLINE_MARKER.finditer(text):
+        try:_grouped_inline_labels(match.group(1),declared=tuple(source_texts))
+        except AnswerContractError:continue
+        matches.append(match)
+    spans=[];cursor=0;index=0
+    while index<len(matches):
+        first=matches[index];last=first;labels=[]
+        while True:
+            for label in _grouped_inline_labels(matches[index].group(1),declared=tuple(source_texts)):
+                if label not in labels:labels.append(label)
+            last=matches[index];index+=1
+            if index==len(matches) or text[last.end():matches[index].start()].strip():break
+        if not _supported(text[cursor:first.start()],'\n'.join(source_texts[label]for label in labels)):
+            spans.append((first.start(),last.end()))
+        cursor=last.end()
+    for start,end in reversed(spans):
+        text=text[:start].rstrip(' ')+text[end:]
+    return text,len(spans)
 
 
 def insufficient_literal_response(language:str)->str:

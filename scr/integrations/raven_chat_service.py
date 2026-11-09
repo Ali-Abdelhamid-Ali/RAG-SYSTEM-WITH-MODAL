@@ -434,6 +434,13 @@ DECODING_GUARDS = frozenset({"raven_no_repeat_ngram_v1"})
 #: sampling with the measured repetition penalty, until the replay measurement
 #: (tools/dev/answer_replay.py) chooses otherwise.
 RETRY_SAMPLING_DEFAULTS = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "repetition_penalty": 1.1}
+#: A question with an image (student-modes plan 2026-11-09): the model card's
+#: message shape, no text penalties and no decoding guard.  Measured in
+#: Harness² round 1 (L8): the card's 0.7 / 0.8 / 20 sampling gave one-word or
+#: garbled answers; greedy decoding with a 48-token floor named the visible
+#: parts correctly.  ``RAVEN_IMAGE_TEMPERATURE|TOP_P|TOP_K|MIN_TOKENS``.
+IMAGE_SAMPLING_DEFAULTS = {"temperature": 0.0, "top_p": None, "top_k": None}
+IMAGE_MIN_TOKENS_DEFAULT = 48
 
 #: The study-answer floor (plan 2026-11-08 A1); 0 is off.
 ANSWER_MIN_TOKENS_ENV = "RAVEN_CHAT_ANSWER_MIN_TOKENS"
@@ -479,6 +486,10 @@ class RavenChatServiceSettings:
     #: The sampling of the one regeneration of a degenerate answer
     #: (``RAVEN_ANSWER_RETRY_*``, plan 2026-11-08 phase 3).
     retry_sampling: SamplingProfile = SamplingProfile(name="retry", **RETRY_SAMPLING_DEFAULTS)
+    #: The sampling of every call that carries an image (model card, 2026-11-09).
+    image_sampling: SamplingProfile = SamplingProfile(name="image", **IMAGE_SAMPLING_DEFAULTS)
+    #: The fewest tokens an image answer may stop at (Harness² L8, 2026-11-09).
+    image_min_tokens: int = IMAGE_MIN_TOKENS_DEFAULT
     #: A server-side decoding guard named on answer calls
     #: (``RAVEN_CHAT_ANSWER_DECODING_GUARD``, off until measured, 2026-11-08).
     answer_decoding_guard: str | None = None
@@ -549,6 +560,14 @@ class RavenChatServiceSettings:
                     "RAVEN_ANSWER_RETRY_REPETITION_PENALTY", RETRY_SAMPLING_DEFAULTS["repetition_penalty"], 0.5, 2.0,
                 ),
             ),
+            image_sampling=SamplingProfile(
+                name="image",
+                temperature=_number_or_default("RAVEN_IMAGE_TEMPERATURE", IMAGE_SAMPLING_DEFAULTS["temperature"], 0.0, 2.0),
+                top_p=_optional_number("RAVEN_IMAGE_TOP_P", 0.01, 1.0),
+                top_k=_optional_integer("RAVEN_IMAGE_TOP_K", 1, 1000),
+            ),
+            image_min_tokens=_optional_integer("RAVEN_IMAGE_MIN_TOKENS", 0, MAX_ANSWER_MIN_TOKENS)
+            if os.getenv("RAVEN_IMAGE_MIN_TOKENS", "").strip() else IMAGE_MIN_TOKENS_DEFAULT,
             lock_lease_seconds=_positive_float("RAVEN_CHAT_LOCK_LEASE_SECONDS", "460"),
             memory_token_budget=_positive_int("RAVEN_CHAT_MEMORY_TOKEN_BUDGET", "6000"),
             summary_source_limit=_positive_int("RAVEN_CHAT_SUMMARY_SOURCE_LIMIT", "12"),
@@ -1009,6 +1028,13 @@ class MedMoHttpChatClient:
         if self._settings.answer_decoding_guard is not None:
             # The GPU server swaps this name for its own processor (2026-11-08).
             payload["decoding_guard"] = self._settings.answer_decoding_guard
+        if any(item.images for item in messages):
+            # An image call is sampled as the model card shows: the text
+            # answer's temperature, penalties and decoding guard do not apply.
+            for name in ("temperature", "top_p", "top_k", "presence_penalty", "frequency_penalty", "repetition_penalty"):
+                payload.pop(name, None)
+            payload.pop("decoding_guard", None)
+            payload.update(self._settings.image_sampling.fields())
         if sampling is not None:
             # One regeneration of a degenerate answer (plan 2026-11-08): its
             # profile replaces the answer's own sampling for this call only.
@@ -2281,9 +2307,15 @@ async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh
             return tuple(references)
 
         # One function-local import for both selection branches below.
-        from scr.DB.schemas.native_library import NativeLibraryCourseSelection
+        from scr.DB.schemas.native_library import NativeLibraryCourseSelection, NativeLibrarySelection
 
-        if payload.library_selection is None and not selection_cleared:
+        if payload.attachment_ids and parse_assistant_command(source.content) is None:
+            # Student-modes plan 2026-11-09 (owner): a question with images is
+            # the images and the student's text only -- no course needs to be
+            # chosen and no chosen material is searched; the dispatcher sends
+            # them to the model as its card shows.
+            library_selection = NativeLibrarySelection.for_images(images=await selected_images())
+        elif payload.library_selection is None and not selection_cleared:
             # M13 T15: the no-patch bridge sends no selection; the student
             # chose courses with chat commands instead.  A command is answered
             # by the dispatcher itself (no selection, binding untouched).  A

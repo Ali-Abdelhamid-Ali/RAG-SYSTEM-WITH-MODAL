@@ -35,5 +35,6 @@ def test_native_greeting_skips_retrieval_and_saves_footer(monkeypatch, mode):
 def test_native_general_answer_and_citations(monkeypatch):
     from test.scr.integrations.test_raven_job_service import _run_m53_library_answer
     run = _run_m53_library_answer(monkeypatch, raw='General answer 👋 [S99]', mode='no_context')
-    assert run.persisted[0][1]['content'] == 'General answer\n\n' + GENERAL_KNOWLEDGE_FOOTERS['no_match']['en']
-    assert outside_sources_declared(run.persisted[0][1]['content'])
+    # Student-modes plan 2026-11-09 (owner): no fixed footer.
+    assert run.persisted[0][1]['content'] == 'General answer'
+    assert not outside_sources_declared(run.persisted[0][1]['content'])

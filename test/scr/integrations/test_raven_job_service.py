@@ -24,6 +24,7 @@ from scr.stores.access.backend_client import ChatMessage, StudentAccessContext
 from scr.shared.service_auth import ServiceAuthSettings, ServiceKey, ServicePurpose
 
 from scr.DB.schemas.native_library import ALL_OUTSIDE_SOURCES_FOOTERS, GENERAL_KNOWLEDGE_FOOTERS
+from scr.shared.language import LANGUAGE_RULE_HEADER
 
 #: 2026-11-05 (owner): an uncited answer closes with where it comes from.
 _GENERAL_EN = GENERAL_KNOWLEDGE_FOOTERS["general"]["en"]
@@ -433,7 +434,7 @@ def test_native_worker_sends_prior_turn_after_a_summary_watermark(monkeypatch) -
         ("assistant", prior_answer.content),
         ("user", with_language_rule(followup.content, question=followup.content)),
     ]
-    assert persisted == ["A durable answer\n\n" + _GENERAL_EN]
+    assert persisted == ["A durable answer"]
 
 
 
@@ -719,7 +720,7 @@ def test_native_worker_rebuilds_an_edited_source_without_old_derived_summary(mon
             "expected_watermark_message_id": old_reply.message_id,
         }
     ]
-    assert persisted == ["A durable answer for the revised question.\n\n" + _GENERAL_EN]
+    assert persisted == ["A durable answer for the revised question."]
 
 
 def test_native_summary_rebuilds_edited_context_without_superseded_reply(monkeypatch) -> None:
@@ -1066,7 +1067,7 @@ def test_native_worker_persists_answer_when_preview_publisher_is_unavailable(mon
         source_revision=1, lease_fence=1,
     )
     asyncio.run(handler._generate_answer(job))
-    assert persisted == ["The durable answer\n\n" + _GENERAL_EN]
+    assert persisted == ["The durable answer"]
     assert preview_dispatcher.publish_calls == 1
 
 
@@ -2182,7 +2183,7 @@ def test_library_answer_with_no_displayed_citation_is_outside_sources_with_the_d
         "outside_sources", "missing", 0, 1,
     )
     assert (decision.fallback_status, decision.finish_reason, decision.prompt_version) == (
-        "none", "stop", "raven-native-library-answer-v11",
+        "none", "stop", "raven-native-library-answer-v12",
     )
     # Sentences are counted on the model's own text, not on the declaration.
     assert (decision.cited_sentence_count, decision.answer_sentence_count) == (0, 1)
@@ -2248,10 +2249,10 @@ def test_native_library_no_context_answers_once_from_general_knowledge_under_the
     assert run.context_calls and run.context_calls[0]["prior_messages"] == ()
     assert len(run.generated) == 1
     generation = run.generated[0]
-    assert generation["invocation"].prompt_version == "raven-native-library-answer-v11"
+    assert generation["invocation"].prompt_version == "raven-native-library-answer-v12"
     contents = "\n".join(message.content for message in generation["messages"])
     assert "source_data_json" not in contents
-    assert "general medical knowledge" in generation["messages"][0].content
+    assert "own medical and general knowledge" in generation["messages"][0].content
     assert generation["messages"][-1].content.startswith("CURRENT QUESTION")
     assert ("response_format" in generation) is structured
     assert [method for method, _ in run.calls] == ["mark_generation_started"]
@@ -2318,17 +2319,18 @@ def test_plain_chat_without_a_library_selection_is_never_declared(monkeypatch) -
 
     assert run.context_calls == []
     [(_method, payload)] = run.persisted
-    assert payload["content"] == "A plain answer with no marker.\n\n" + _GENERAL_EN
+    assert payload["content"] == "A plain answer with no marker."
     assert payload["answer_decision"].outcome == "model"
-    assert payload["answer_decision"].prompt_version == "raven-native-answer-v3"
+    assert payload["answer_decision"].prompt_version == "raven-native-answer-v4"
 
 
 def test_a_declared_answer_over_the_byte_limit_fails_closed(monkeypatch) -> None:
-    """The 60,000-byte bound is checked again after the declaration is added."""
-    raw = "a" * 59_990
+    """The 60,000-byte bound is checked on the delivered uncited answer (no fixed
+    declaration is added since the student-modes plan, 2026-11-09)."""
+    raw = "a" * 60_010
     run = _run_m53_library_answer(monkeypatch, raw=raw)
 
-    assert run.persisted == [] and run.recorded[0]["cited_labels"] == ()
+    assert run.persisted == []
     assert [method for method, _ in run.calls] == ["mark_generation_started", "mark_ambiguous_failure"]
     assert run.calls[1][1]["failure_kind"] == "invalid_model_answer"
     assert ("uncertain", {"state": "uncertain"}) in run.previews
@@ -2421,7 +2423,7 @@ def test_a_copied_declaration_behind_invisible_characters_is_declared_once(monke
     [(_method, payload)] = run.persisted
     assert payload["content"] == _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + model_text)
     assert sum(payload["content"].count(text) for text in OUTSIDE_SOURCES_DECLARATIONS.values()) == 0
-    assert sum(payload["content"].count(text) for text in ALL_OUTSIDE_SOURCES_FOOTERS) == 1
+    assert sum(payload["content"].count(text) for text in ALL_OUTSIDE_SOURCES_FOOTERS) == 0
 
 
 def test_a_general_answer_that_is_only_markers_fails_closed(monkeypatch) -> None:
@@ -2450,7 +2452,7 @@ def test_a_model_copied_declaration_in_any_language_is_replaced_by_one_in_the_qu
     [(_method, payload)] = run.persisted
     assert payload["content"] == _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + model_text)
     assert sum(payload["content"].count(text) for text in OUTSIDE_SOURCES_DECLARATIONS.values()) == 0
-    assert sum(payload["content"].count(text) for text in ALL_OUTSIDE_SOURCES_FOOTERS) == 1
+    assert sum(payload["content"].count(text) for text in ALL_OUTSIDE_SOURCES_FOOTERS) == 0
     assert payload["answer_decision"].outcome == "outside_sources"
     finished = [kwargs for event, kwargs in run.previews if event == "generation_finished"]
     assert finished[0]["text"] == payload["content"]
@@ -2984,7 +2986,7 @@ def test_native_library_prompt_persists_only_valid_final_citations_and_records_s
     ) == (
         "model", "unknown", "unknown_stripped", 1, 1, 1,
         "not_configured", "vector_baseline", "deterministic_baseline",
-            "none", "raven-native-library-answer-v11",
+            "none", "raven-native-library-answer-v12",
     )
     assert recorded[0]["sources"] == (library_source,)
     # Only the label the delivered answer still cites is marked cited; the
@@ -5263,7 +5265,9 @@ def _expected_no_source(legacy):
     from scr.DB.schemas.native_library import GENERAL_KNOWLEDGE_FOOTERS, OUTSIDE_SOURCES_DECLARATIONS
     for language, notice in OUTSIDE_SOURCES_DECLARATIONS.items():
         if legacy.startswith(notice + "\n\n"):
-            return legacy[len(notice)+2:].rstrip() + "\n\n" + GENERAL_KNOWLEDGE_FOOTERS["no_match"][language]
+            # Student-modes plan 2026-11-09 (owner): no fixed footer; the
+            # stored text is the model's answer itself.
+            return legacy[len(notice)+2:].rstrip()
     return legacy
 
 
@@ -5288,7 +5292,7 @@ def test_a_text_question_is_free_text_even_with_the_image_structured_gate_on(mon
     assert [call.get("response_format") for call in run.generated] == [None]
     [(_method, payload)] = run.persisted
     assert payload["answer_decision"].outcome == "model"
-    assert payload["answer_decision"].prompt_version == "raven-native-library-answer-v11"
+    assert payload["answer_decision"].prompt_version == "raven-native-library-answer-v12"
 
 
 def test_no_title_job_and_no_query_rewrite_remain_in_the_worker() -> None:
@@ -5310,29 +5314,23 @@ def test_no_title_job_and_no_query_rewrite_remain_in_the_worker() -> None:
 
 
 @pytest.mark.parametrize("mode", ("image", "sourced_image"))
-def test_an_image_answers_in_free_text_with_no_schema_and_the_image_declaration(monkeypatch, mode):
-    from scr.DB.schemas.native_library import IMAGE_EDUCATIONAL_DECLARATIONS
+def test_an_image_goes_to_the_model_as_its_card_shows(monkeypatch, mode):
+    """Student-modes plan 2026-11-09 (owner): the images and the student's text
+    in one user message -- no system prompt, no search, no material, no fixed
+    declaration -- whether or not a material was chosen."""
     text = "A round dark structure is visible in the centre; it may be the pupil, but this is uncertain."
     run = _run_m53_library_answer(monkeypatch, raw=text, mode=mode)
 
     [generation] = run.generated
-    version = "raven-native-image-interpretation-v5" if mode == "image" else "raven-native-image-interpretation-mixed-v5"
-    assert generation["invocation"].prompt_version == version
+    assert generation["invocation"].prompt_version == "raven-native-image-v6"
     assert generation.get("response_format") is None, "MedMO is never asked for JSON"
+    assert [message.role for message in generation["messages"]] == ["user"]
     assert generation["messages"][-1].image is not None
-    from scr.shared.prompts import image as image_prompts
-    from scr.shared.answer_style import STYLE_INSTRUCTION
-    systems = [message.content for message in generation["messages"] if message.role == "system"]
-    sent = "\n".join(systems)
-    # v5: one short English system, not the library contract plus the style rules.
-    expected = image_prompts.EDUCATIONAL_FREE if mode == "image" else image_prompts.SOURCE_FREE_SYSTEM
-    assert systems == [expected], "only the v5 image system reaches the model"
-    assert STYLE_INSTRUCTION not in sent
-    assert "Return exactly one JSON object" not in sent, "the v3 JSON contract is never sent"
+    assert run.context_calls == [], "an image question searches no material"
     [(_method, payload)] = run.persisted
-    assert payload["content"].startswith(IMAGE_EDUCATIONAL_DECLARATIONS["en"] + "\n\n" + text)
+    assert payload["content"] == text
     decision = payload["answer_decision"]
-    assert decision.prompt_version == version and decision.response_kind is None
+    assert decision.prompt_version == "raven-native-image-v6" and decision.response_kind is None
     assert decision.valid_citation_count == 0
 
 
@@ -5344,9 +5342,8 @@ def test_an_image_question_never_carries_an_earlier_answer(monkeypatch, mode):
 
     [generation] = run.generated
     assert all(earlier not in message.content for message in generation["messages"])
-    assert run.context_calls[0]["prior_messages"] == ()
-    # The image comes in the one user message, the last one.
-    assert [message.role for message in generation["messages"]] == ["system", "user"]
+    # The image comes in the one user message (student-modes plan 2026-11-09).
+    assert [message.role for message in generation["messages"]] == ["user"]
 
 
 def test_a_text_question_still_carries_its_history(monkeypatch):
@@ -5356,14 +5353,16 @@ def test_a_text_question_still_carries_its_history(monkeypatch):
     assert any(content == earlier for _role, content in run.context_calls[0]["prior_messages"])
 
 
-def test_an_image_with_material_keeps_the_labels_it_shows_and_adds_the_sources_block(monkeypatch):
+def test_an_image_with_material_cites_nothing_because_no_material_is_sent(monkeypatch):
+    """Student-modes plan 2026-11-09: an image question reads no material, so a
+    label the model writes anyway names nothing and is removed."""
     text = "A dark round structure is visible. The retina converts light [S1]."
     run = _run_m53_library_answer(monkeypatch, raw=text, mode="sourced_image")
 
     [(_method, payload)] = run.persisted
-    assert "The retina converts light {{1}}." in payload["content"] and "\nالمصادر:\n• {{1}}" in payload["content"]
-    assert payload["answer_decision"].valid_citation_count == 1
-    assert run.recorded[0]["cited_labels"] == ("S1",)
+    assert "[S1]" not in payload["content"] and "{{1}}" not in payload["content"]
+    assert payload["answer_decision"].valid_citation_count == 0
+    assert run.context_calls == []
 
 
 def test_an_image_only_answer_never_shows_a_label_no_source_backs(monkeypatch):
@@ -5404,8 +5403,7 @@ def test_a_looping_plain_answer_is_cut_before_its_first_repeat(monkeypatch) -> N
     content = payload["content"]
     assert content.count("الجسم النقطي:") == 1
     # One service footer (its language follows the question), after the cut.
-    assert content.endswith(tuple("\n\n" + text for text in ALL_OUTSIDE_SOURCES_FOOTERS))
-    assert sum(content.count(text) for text in ALL_OUTSIDE_SOURCES_FOOTERS) == 1
+    assert sum(content.count(text) for text in ALL_OUTSIDE_SOURCES_FOOTERS) == 0
     assert "1. القرنية" in content
 
 
@@ -5476,7 +5474,7 @@ def test_a_social_reply_sees_only_its_message_never_the_cut_answer(monkeypatch) 
     assert [message.role for message in messages] == ["system", "user"]
     assert messages[0].content == social.SOCIAL
     assert all(CUT_ANSWER not in message.content for message in messages)
-    assert messages[-1].content.startswith("ok")
+    assert messages[-1].content.endswith("ok")
 
 
 def test_a_clarify_reply_sees_the_last_student_message_and_no_answer(monkeypatch) -> None:
@@ -5561,20 +5559,20 @@ def test_every_text_path_closes_the_user_turn_with_the_language_rule(monkeypatch
         monkeypatch, question="يعني ايه القرنية ؟", raw=raw, mode=mode, turn=_turn_json(turn_type),
     )
     last = run.generated[0]["messages"][-1]
-    assert last.role == "user" and last.content.rstrip().endswith(_AR_RULE)
+    assert last.role == "user" and last.content.count(LANGUAGE_RULE_HEADER + _AR_RULE) == 1
 
 
 def test_an_english_question_gets_the_english_rule(monkeypatch) -> None:
     run = _run_m53_library_answer(monkeypatch, question="What is the cornea?", raw="The cornea is clear.",
                                   mode="plain", turn=_turn_json())
-    assert run.generated[0]["messages"][-1].content.endswith(_EN_RULE)
+    assert run.generated[0]["messages"][-1].content.count(LANGUAGE_RULE_HEADER + _EN_RULE) == 1
 
 
 def test_the_plain_turn_and_the_short_routes_record_the_new_labels(monkeypatch) -> None:
     from scr.shared.prompts import social, style
 
     assert (style.VERSION, social.SOCIAL_VERSION, social.CLARIFY_VERSION) == (
-        "raven-native-answer-v3", "raven-native-social-v2", "raven-native-clarify-v2",
+        "raven-native-answer-v4", "raven-native-social-v2", "raven-native-clarify-v2",
     )
     run = _run_m53_library_answer(monkeypatch, question="ok", raw="You're welcome!", mode="plain",
                                   turn=_turn_json("social"))
@@ -5724,9 +5722,9 @@ def test_a_whole_course_question_is_answered_from_the_outline_with_no_search(mon
     system, user = run.generated[0]["messages"]
     assert system.content == answer.COURSE_OUTLINE_SYSTEM
     assert "Myopia" in user.content and "<course_outline_json>" in user.content
-    assert user.content.endswith(_AR_RULE)
+    assert user.content.count(LANGUAGE_RULE_HEADER + _AR_RULE) == 1
     [(_method, payload)] = run.persisted
-    assert payload["content"].endswith(GENERAL_KNOWLEDGE_FOOTERS["course_outline"]["ar"])
+    assert not payload["content"].endswith(GENERAL_KNOWLEDGE_FOOTERS["course_outline"]["ar"])
     decision = payload["answer_decision"]
     assert (decision.prompt_version, decision.outcome, decision.citation_status) == (
         answer.COURSE_OUTLINE_VERSION, "model", "not_applicable",
@@ -5803,7 +5801,7 @@ def test_an_arabic_question_is_drafted_in_english_then_translated(monkeypatch) -
         mode="plain", turn=_turn_json(), answer_pivot=AnswerPivotSettings(language="en"),
     )
     draft_call, translate_call = run.generated
-    assert draft_call["messages"][-1].content.endswith(_EN_RULE) and draft_call["on_delta"] is None
+    assert draft_call["messages"][-1].content.count(LANGUAGE_RULE_HEADER + _EN_RULE) == 1 and draft_call["on_delta"] is None
     assert translate_call["messages"][0].content == pivot.TRANSLATE_SYSTEM
     assert "The cornea is the clear front layer" in translate_call["messages"][1].content
     assert translate_call["invocation"].prompt_version == pivot.VERSION and translate_call["max_tokens"] == 2048

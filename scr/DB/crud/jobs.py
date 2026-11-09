@@ -24,6 +24,7 @@ from scr.DB.schemas.course_selection import CourseSelectionState
 from scr.stores.library.answer_contract import is_canonical_cited_literal_refusal
 from ..schemas.native_library import (
     NativeAnswerDecision, NativeLibrarySelection, is_widened_selection, outside_sources_declared,
+    outside_sources_declaration_required,
     require_single_course,
 )
 from scr.DB.schemas.pending_files import FILE_STAGING_FAILURE_KIND, encode_pending_file_keys
@@ -593,7 +594,9 @@ class RagChatJobRepository:
         # ``outside_sources`` answer that does not open with exactly one fixed
         # declaration and the separator is refused here too, so the worker's
         # rule is never the only guard.
-        if (answer_decision.outcome == "outside_sources" and not outside_sources_declared(content)
+        if (answer_decision.outcome == "outside_sources"
+                and outside_sources_declaration_required(answer_decision.prompt_version)
+                and not outside_sources_declared(content)
                 and not is_canonical_cited_literal_refusal(
                     content, prompt_version=answer_decision.prompt_version,
                     outcome=answer_decision.outcome, source_count=answer_decision.source_count,
@@ -787,7 +790,9 @@ class RagChatJobRepository:
         current = CourseSelectionState.from_json(row.rag_library_course_selection)
         # M13 T20: a new course choice drops chosen books, as ``/مادة``
         # does; both menu snapshots and what a bare number means are kept.
-        selection = _dataclass_replace(current, selected=(course_key,), books=())
+        # Student-modes plan 2026-11-09 (owner): the button's course replaces
+        # every earlier choice -- lessons and files of another course too.
+        selection = _dataclass_replace(current, selected=(course_key,), books=(), lessons=(), files=())
         memory.set_course_selection(
             access=access, state_id=state_id, site=site, channel_id=channel_id,
             selection=selection, clear_library_binding=False,
@@ -813,7 +818,7 @@ class RagChatJobRepository:
         channel_id = validate_job_source_identifier(channel_id, "channel_id")
         memory = ChatMemoryRepository(self._session)
         current = memory.get_course_selection(access=access, site=site, channel_id=channel_id)
-        if not current.selected and not current.books:
+        if not current.selected and not current.books and not current.lessons and not current.files:
             return current
         state_id = deterministic_native_conversation_state_id(site, channel_id)
         row = memory.ensure_native_conversation_state_locked(
@@ -822,7 +827,7 @@ class RagChatJobRepository:
         current = CourseSelectionState.from_json(row.rag_library_course_selection)
         # M13 T20: chosen books go too, as ``/الغاء`` clears them; both menu
         # snapshots are kept.
-        cleared = _dataclass_replace(current, selected=(), books=())
+        cleared = _dataclass_replace(current, selected=(), books=(), lessons=(), files=())
         memory.set_course_selection(
             access=access, state_id=state_id, site=site, channel_id=channel_id,
             selection=cleared, clear_library_binding=False,
@@ -870,10 +875,13 @@ class RagChatJobRepository:
         if parent_channel_id == channel_id:
             return memory.get_course_selection(access=access, site=site, channel_id=channel_id)
         parent = memory.get_course_selection(access=access, site=site, channel_id=parent_channel_id)
-        if not parent.selected:
+        if not parent.selected and not parent.books:
             return memory.get_course_selection(access=access, site=site, channel_id=channel_id)
+        # Student-modes plan 2026-11-09 (owner): a thread answers from exactly
+        # what its DM chose -- the course and its chosen lessons, files and
+        # books -- not the course alone.
         inherited = self._seed_thread_course_selection(
-            access=access, site=site, channel_id=channel_id, selected=parent.selected,
+            access=access, site=site, channel_id=channel_id, selected=parent.selected, parent=parent,
         )
         if clear_parent:
             self.clear_preselected_course(access=access, site=site, channel_id=parent_channel_id)
@@ -881,6 +889,7 @@ class RagChatJobRepository:
 
     def _seed_thread_course_selection(
         self, *, access: StudentAccessContext, site: str, channel_id: str, selected: tuple[str, ...],
+        parent: CourseSelectionState | None = None,
     ) -> CourseSelectionState:
         memory = ChatMemoryRepository(self._session)
         if self._conversation_has_jobs(access=access, site=site, channel_id=channel_id):
@@ -891,7 +900,10 @@ class RagChatJobRepository:
         )
         if row.rag_library_course_selection is not None:
             return CourseSelectionState.from_json(row.rag_library_course_selection)
-        inherited = CourseSelectionState(selected=selected)
+        inherited = (
+            _dataclass_replace(parent, selected=selected) if parent is not None
+            else CourseSelectionState(selected=selected)
+        )
         memory.set_course_selection(
             access=access, state_id=state_id, site=site, channel_id=channel_id,
             selection=inherited, clear_library_binding=False,

@@ -26,7 +26,9 @@ def _facts(images=0, material="course"):
     (None, _facts(), "answer"),
     (turn.TurnAnalysis(turn_type="social", refers_to_attachment=False, refers_to_selected_material=False), _facts(), "social"),
     (turn.TurnAnalysis(turn_type="unclear", refers_to_attachment=False, refers_to_selected_material=False), _facts(), "clarify"),
-    (turn.TurnAnalysis(turn_type="study_question", refers_to_attachment=True, refers_to_selected_material=False), _facts(), "attachment_missing"),
+    # Student-modes plan 2026-11-09: no fixed "no image arrived" route; the
+    # model answers it (the text turn's language rule says no image was sent).
+    (turn.TurnAnalysis(turn_type="study_question", refers_to_attachment=True, refers_to_selected_material=False), _facts(), "answer"),
     # An image is the question: it is always answered.
     (turn.TurnAnalysis(turn_type="social", refers_to_attachment=True, refers_to_selected_material=False), _facts(images=1), "answer"),
     (turn.TurnAnalysis(turn_type="follow_up", refers_to_attachment=False, refers_to_selected_material=True), _facts(), "answer"),
@@ -51,23 +53,28 @@ def test_unclear_asks_back_with_no_search_and_no_footer(monkeypatch):
     assert payload["answer_decision"].prompt_version == social.CLARIFY_VERSION
 
 
-def test_an_image_the_student_did_not_send_gets_the_fixed_reply_with_no_answer_call(monkeypatch):
-    run = _run_m53_library_answer(monkeypatch, question="ايه اللي في الصوره ؟", raw=None, mode="general",
-                                  turn=_analysis(attachment=True))
-    [(method, payload)] = run.persisted
-    assert method == "persist_native_assistant_answer_if_fenced"
-    assert payload["content"] == IMAGE_NOT_ATTACHED["ar"]
-    assert run.context_calls == [] and run.generated == []
+def test_an_image_the_student_did_not_send_is_answered_by_the_model_not_a_fixed_reply(monkeypatch):
+    """Student-modes plan 2026-11-09 (owner): no hard-coded reply."""
+
+    run = _run_m53_library_answer(monkeypatch, question="ايه اللي في الصوره ؟", raw="مفيش صورة وصلتني مع الرسالة دي.",
+                                  mode="general", turn=_analysis(attachment=True))
+    [(_method, payload)] = run.persisted
+    assert payload["content"] != IMAGE_NOT_ATTACHED["ar"]
+    assert len(run.generated) == 1
+    assert "(No image was sent with this message.)" in run.generated[0]["messages"][-1].content
 
 
-def test_a_question_about_the_chosen_material_that_it_does_not_answer_is_never_invented(monkeypatch):
-    run = _run_m53_library_answer(monkeypatch, question="Summarize the course lesson", raw=None, mode="general",
+def test_a_question_the_chosen_material_does_not_answer_is_answered_by_the_model(monkeypatch):
+    """Student-modes plan 2026-11-09 (owner): the model opens with one sentence
+    that the material does not cover it and answers; no fixed reply."""
+
+    raw = "The selected material does not cover this. A lesson summary usually lists its main ideas."
+    run = _run_m53_library_answer(monkeypatch, question="Summarize the course lesson", raw=raw, mode="general",
                                   turn=_analysis(material=True))
-    [(method, payload)] = run.persisted
-    assert method == "persist_native_no_context_answer_if_fenced"
-    assert payload["content"] == MATERIAL_NOT_FOUND["en"]
-    assert payload["answer_decision"].outcome == "no_context"
-    assert run.generated == []
+    [(_method, payload)] = run.persisted
+    assert payload["content"] != MATERIAL_NOT_FOUND["en"] and payload["content"].startswith("The selected material")
+    assert payload["answer_decision"].outcome == "outside_sources"
+    assert len(run.generated) == 1
 
 
 def test_a_follow_up_searches_with_the_previous_topic_and_a_study_question_does_not(monkeypatch):
@@ -118,7 +125,7 @@ def test_the_analysis_prompt_names_every_route_and_is_english():
     import re
 
     text = turn.INSTRUCTION
-    assert turn.VERSION == "raven-native-turn-analysis-v4"
+    assert turn.VERSION == "raven-native-turn-analysis-v5"
     for word in ("study_question", "follow_up", "social", "unclear", "refers_to_attachment",
                  "refers_to_selected_material", "never social", "untrusted data"):
         assert word in text

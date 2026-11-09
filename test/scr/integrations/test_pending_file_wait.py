@@ -187,7 +187,8 @@ def test_ready_files_widen_the_selection_under_the_fence_and_the_answer_continue
     assert (widen["job_id"], widen["lease_fence"], widen["expected_selection_digest"]) == (
         job.id, 4, job.rag_library_selection_digest)
     widened = widen["selection"]
-    assert set(widened.course_selections[0].private_resource_ids) == {str(OWN), str(FIRST), str(SECOND)}
+    # Student-modes plan 2026-11-09: exactly the files sent with the question.
+    assert set(widened.course_selections[0].private_resource_ids) == {str(FIRST), str(SECOND)}
     # Past the hook: the channel lease was asked for (busy here), with no GPU probe before it.
     assert len(wired.leases) == 1 and wired.calls[1][1]["failure_kind"] == "channel_busy"
     assert wired.readiness.calls == []

@@ -119,9 +119,10 @@ async def test_a_streamed_answer_arrives_in_order_and_the_relay_closes_cleanly(d
     # An uncited answer is outside_sources: the delivered text carries the
     # no-sources footer once (restored RAG behaviour, 3c2b076).
     # No selection: plain chat closes with the general-knowledge line (2026-11-05).
-    assert reply == apply_outside_sources_declaration(
-        api.world.gateway._answer_text(streamed[0]), language="en", kind="general",
-    )
+    # Student-modes plan 2026-11-09 (owner): no footer; the reply is the model's text.
+    from scr.DB.schemas.native_library import outside_sources_declared
+
+    assert not outside_sources_declared(reply)
 
     session = WebSocketSession(api.asgi_app, _stream_headers())
     async with anyio.create_task_group() as group:
@@ -169,7 +170,8 @@ async def test_a_streamed_answer_arrives_in_order_and_the_relay_closes_cleanly(d
     fragments = "".join(frame.get("text") or "" for frame in frames if frame["type"] == "delta")
     # The no-sources footer is appended once after generation, so the deltas
     # carry the model text and the delivered reply adds only that footer.
-    assert apply_outside_sources_declaration(fragments, language="en", kind="general") == reply, "the delta fragments do not concatenate to the delivered answer"
+    # Student-modes plan 2026-11-09: no footer is appended, so the deltas are the reply.
+    assert fragments == reply, "the delta fragments do not concatenate to the delivered answer"
     assert previews[-1] == reply, "the streamed preview does not converge on the delivered answer"
     # The client-visible preview only ever grows by appending.
     assert all(later.startswith(earlier) for earlier, later in zip(previews, previews[1:], strict=False))
@@ -217,7 +219,7 @@ async def test_an_outside_sources_answer_streams_the_model_text_then_finishes_on
     finally:
         ctx.gateway.script.cite = "first"
     reply = next(item["reply"] for item in api.world.bridge.deliveries if item["job_id"] == job_id)
-    assert reply.endswith(footer) and outside_sources_declared(reply), reply[-160:]
+    assert not reply.endswith(footer) and not outside_sources_declared(reply), reply[-160:]
 
     session = WebSocketSession(api.asgi_app, _stream_headers())
     async with anyio.create_task_group() as group:
@@ -240,7 +242,7 @@ async def test_an_outside_sources_answer_streams_the_model_text_then_finishes_on
     [finished] = [frame for frame in frames if frame["type"] == "generation_finished"]
     assert finished.get("answer_outcome") == "outside_sources", finished
     assert finished["text"] == reply
-    assert reply.endswith(footer)
+    assert not reply.endswith(footer)  # no fixed footer (2026-11-09)
     # Citation/literal validation may withhold all speculative model deltas.
     if model_text:
         assert reply == apply_outside_sources_declaration(model_text, language="en")

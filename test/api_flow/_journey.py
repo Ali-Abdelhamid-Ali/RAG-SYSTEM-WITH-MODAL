@@ -809,7 +809,8 @@ def job_status(ctx: JourneyContext) -> None:
         # (it stays ``model``); since 3c2b076 every uncited reply still closes
         # with the no-sources footer.
         assert terminal["outcome"] == "model", terminal
-        assert ctx.ids["reply_text_a"].endswith(outside_sources_footer("en", "general")), ctx.ids["reply_text_a"][-120:]
+        # Student-modes plan 2026-11-09 (owner): no footer at all.
+        assert not ctx.ids["reply_text_a"].endswith(outside_sources_footer("en", "general")), ctx.ids["reply_text_a"][-120:]
     # Student B cannot read A's job, even naming A's channel under B's claims.
     other = jobs(ctx, "/v1/raven/jobs/status", status_body(h.STUDENT_B, CHANNEL_A, ctx.ids["q_a"]),
                  owner=h.STUDENT_B, channel=CHANNEL_A)
@@ -1029,8 +1030,10 @@ def reply_terminal(ctx: JourneyContext) -> None:
         finally:
             ctx.gateway.script.cite = "first"
         delivered = next(d for d in ctx.bridge.deliveries if d["question_message_id"] == question.message_id)
-        assert delivered["reply"].endswith(outside_sources_footer("en")), delivered["reply"][-120:]
-        assert _declared(delivered["reply"]), delivered["reply"][-120:]
+        # Student-modes plan 2026-11-09 (owner): no fixed footer or declaration;
+        # the terminal still records the answer as outside the sources.
+        assert not delivered["reply"].endswith(outside_sources_footer("en")), delivered["reply"][-120:]
+        assert not _declared(delivered["reply"]), delivered["reply"][-120:]
         outside = reply_body(h.STUDENT_A, CHANNEL_A, str(delivered["reply_message_id"]))
         terminal = ok(jobs(ctx, "/v1/raven/jobs/terminal/reply", outside, owner=h.STUDENT_A, channel=CHANNEL_A))
         assert terminal["state"] == "available" and terminal["terminal"]["outcome"] == "outside_sources", terminal
@@ -1432,8 +1435,13 @@ def mobile_upload(ctx: JourneyContext, *, token: str | None, course: str, reques
 
 
 def mobile_body(ctx: JourneyContext, **overrides: Any) -> dict:
-    return {"course": ctx.ids["mobile_course"], "question": MOBILE_QUESTION, "lesson": None, "mode": "answer",
+    # Student-modes plan 2026-11-09: no ``material`` is the model alone, so the
+    # journeys that search the course name it.
+    body = {"course": ctx.ids["mobile_course"], "question": MOBILE_QUESTION, "lesson": None, "mode": "answer",
             "request_id": str(uuid4()), **overrides}
+    if "material" not in overrides and not (body.get("lesson") or body.get("lessons") or body.get("files")):
+        body["material"] = "course"
+    return body
 
 
 def mobile_data(response: httpx.Response, status: int = 200) -> dict:

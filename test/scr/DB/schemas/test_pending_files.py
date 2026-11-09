@@ -67,12 +67,14 @@ def _v2(*courses: str, private=()) -> NativeLibrarySelection:
     ))
 
 
-def test_a_ready_file_widens_the_one_course_and_keeps_its_shape():
+def test_a_ready_file_becomes_the_questions_only_material_in_its_course():
+    """Student-modes plan 2026-11-09 (owner): a question sent with a file is
+    answered from that file only, in its course (shape kept)."""
     accepted = _v2(COURSE, private=(OWN,))
     widened = widen_selection_with_files(accepted, (NEW,))
     entry = widened.course_selections[0]
-    assert entry.private_resource_ids == (str(OWN), str(NEW))
-    assert (entry.chapter_refs, entry.lesson_refs) == (("academic:one",), ("lesson-1",))
+    assert entry.private_resource_ids == (str(NEW),)
+    assert (entry.course_ref, entry.chapter_refs, entry.lesson_refs) == (COURSE, (), ())
     # The acceptance digest of the wider choice, and a round trip through storage.
     assert NativeLibrarySelection.from_canonical_json(widened.canonical_json).digest == widened.digest != accepted.digest
     v1 = NativeLibrarySelection.from_values(course_ref=COURSE, chapter_refs=("academic:one",))

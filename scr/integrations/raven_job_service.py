@@ -96,8 +96,6 @@ from scr.shared.env_flags import (
 # Same slice (``answering``): the student's course commands (M13 T15).
 from scr.integrations.assistant_commands import (
     IMAGE_NEEDS_COURSE,
-    IMAGE_NOT_ATTACHED,
-    MATERIAL_NOT_FOUND,
     MATERIAL_UNRESOLVED,
     LessonLine,
     OwnFileLine,
@@ -169,7 +167,6 @@ from scr.stores.library.retrieval_context import (
     RetrievalPostProcessingPolicy,
     SOURCE_GROUNDED_PROMPT_VERSION,
     apply_cited_sources_block,
-    apply_outside_sources_declaration,
     normalize_citation_markers,
     prompt_contract_evidence,
     strip_cited_sources_block,
@@ -195,6 +192,7 @@ from scr.DB.schemas.native_library import (
     widen_selection_with_files,
 )
 from scr.stores.library.literal_grounding import (
+    strip_unsupported_citation_groups,
     validate_cited_literals, insufficient_literal_response,
 )
 from scr.DB.crud.jobs import (
@@ -301,6 +299,8 @@ NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION = image_prompts.EDUCATIONAL_VERSION
 NATIVE_IMAGE_MIXED_PROMPT_VERSION = image_prompts.SOURCE_VERSION
 #: v4 (2026-11-03): the image answer is free text (no JSON schema).
 NATIVE_IMAGE_FREE_EDUCATIONAL_PROMPT_VERSION = image_prompts.EDUCATIONAL_FREE_VERSION
+#: Student-modes plan 2026-11-09: the image and the text only, as the model card shows.
+NATIVE_IMAGE_DIRECT_PROMPT_VERSION = image_prompts.DIRECT_VERSION
 NATIVE_IMAGE_FREE_MIXED_PROMPT_VERSION = image_prompts.SOURCE_FREE_VERSION
 
 _NATIVE_IMAGE_EDUCATIONAL_INSTRUCTION = image_prompts.EDUCATIONAL
@@ -890,7 +890,7 @@ def _stale_reason_code(error: BaseException) -> str:
 
 #: Where a turn goes after its analysis (2026-11-05, plan C1).  ``answer``
 #: is the path every turn took before the analysis existed.
-TurnRoute = Literal["answer", "social", "clarify", "attachment_missing"]
+TurnRoute = Literal["answer", "social", "clarify"]
 
 
 def _reply_language(text: str) -> Literal["ar", "en"]:
@@ -933,8 +933,9 @@ def _turn_route(analysis: turn_prompts.TurnAnalysis | None, facts: turn_prompts.
 
     if analysis is None or facts.images_attached:
         return "answer"
-    if analysis.refers_to_attachment and facts.files_attached == 0:
-        return "attachment_missing"
+    # Student-modes plan 2026-11-09 (owner): no fixed "no image arrived" reply.
+    # A text turn's language rule already tells the model no image was sent,
+    # so it answers that itself, in the student's words and language.
     if analysis.turn_type == "social":
         return "social"
     if analysis.turn_type == "unclear":
@@ -1663,17 +1664,6 @@ class NativeRavenJobGenerationHandler:
                 job=job, access=access, source=source, history=history, facts=turn_facts,
             )
             turn_route = _turn_route(turn_outcome.analysis, turn_facts)
-            if turn_route == "attachment_missing":
-                await self._persist_assistant_turn(
-                    job=job, access=access, lease=lease,
-                    turn=AssistantTurn(IMAGE_NOT_ATTACHED[_reply_language(source.content)]), trace_token=trace_token,
-                )
-                return
-            asks_selected_material = (
-                turn_outcome.analysis is not None
-                and turn_outcome.analysis.refers_to_selected_material
-                and turn_facts.material != "none"
-            )
             library_context = None
             model_messages = assembled.messages
             prompt_version = ASSISTANT_TURN_PROMPT_VERSION
@@ -1736,7 +1726,9 @@ class NativeRavenJobGenerationHandler:
                 # Selected work proves current authority/availability before readiness.
                 # An empty text selection is answered from general knowledge, so it
                 # waits for a cold model like any other answer.
-                available = True if self._preview_dispatcher is None else await anyio.to_thread.run_sync(partial(
+                # An image question reads no material (student-modes plan
+                # 2026-11-09), so there is nothing to prove before readiness.
+                available = True if (self._preview_dispatcher is None or image_references) else await anyio.to_thread.run_sync(partial(
                     self._library_context_assembler.preflight,
                     owner_user_id=job.owner_user_id, site=job.site, channel_id=job.channel_id,
                     selection_json=selection_json,
@@ -1778,50 +1770,13 @@ class NativeRavenJobGenerationHandler:
                     additional_instruction = (additional_instruction or "") + "\n" + STYLE_INSTRUCTION
                 if image_memory is not None:
                     additional_instruction = (additional_instruction or "") + "\n\n" + native_memory_result.additional_system_instruction
-                try:
-                    remaining = await self._native_library_remaining_or_fail(job)
-                    library_context = await self._run_before_native_library_dispatch(
-                        job,
-                        anyio.to_thread.run_sync(
-                            partial(
-                                self._library_context_assembler.prepare,
-                                owner_user_id=job.owner_user_id,
-                                site=job.site,
-                                channel_id=job.channel_id,
-                                selection_json=selection_json,
-                                selection_digest=getattr(job, "rag_library_selection_digest", None),
-                                selection_version=getattr(job, "rag_library_selection_version", None),
-                                question=source.content,
-                                prior_messages=prior_messages,
-                                additional_system_instruction=additional_instruction,
-                                # Plan C1: the analysis, not a phrase list, says
-                                # whether the search also names the last topic.
-                                follow_up=turn_outcome.turn_type == "follow_up",
-                                # Plan 2026-11-08 A7: the English query and the
-                                # sub-questions, only when their settings use them.
-                                **_turn_search_arguments(
-                                    turn_outcome.analysis, self._turn_search, self._turn_analysis,
-                                ),
-                                **({"answer_language": "en"} if pivot_planned else {}),
-                                search_deadline_seconds=(
-                                    min(remaining, self._library_context_assembler.search_deadline_seconds)
-                                    if remaining is not None else None
-                                ),
-                            ),
-                            limiter=self._retrieval_limiter(),
-                        ),
-                    )
-                except ValueError as error:
-                    # Context contracts (canonical selection, policy, and
-                    # provenance) are deterministic.  Preserve their
-                    # fail-closed behavior instead of treating them as a
-                    # temporary provider outage.
-                    raise LibraryRetrievalUnavailable("native library context is invalid") from error
-                self._record_trace_retrieval_query(job, library_context)
-                if image_reference is not None and (available or library_context.general_prompt is not None):
-                    # Resolve library authority first, then re-read the image
-                    # immediately before the model boundary.  The bridge
-                    # re-proves same owner/thread/batch and byte digest.
+                if image_references:
+                    # Student-modes plan 2026-11-09 (owner): an image goes to
+                    # MedMO exactly as its model card shows -- the images, then
+                    # the student's text, in one user message; no system prompt,
+                    # no search, no material and no memory.  The call is sampled
+                    # with ``image_sampling`` (the card's 0.7 / 0.8 / 20).
+                    await self._native_library_remaining_or_fail(job)
                     selected_images = tuple([
                         await anyio.to_thread.run_sync(
                             partial(
@@ -1833,133 +1788,192 @@ class NativeRavenJobGenerationHandler:
                         for reference in image_references
                     ])
                     selected_image = selected_images[0]
-                material_not_found = (
-                    asks_selected_material
-                    and library_context.no_context_answer is not None
-                    and getattr(library_context, "terminal_outcome", "no_context") != "clarification"
-                )
-                if (
-                    library_context.no_context_answer is not None
-                    and selected_image is None
-                    and (getattr(library_context, "terminal_outcome", "no_context") == "clarification"
-                         or (not available and library_context.general_prompt is None)
-                         # Plan C1: a question about the chosen material that
-                         # none of it answers is never answered from general
-                         # knowledge (that invented a lesson's content).
-                         or material_not_found)
-                ):
-                    # The deterministic unresolved-reference route stays
-                    # model-free: general knowledge cannot resolve a missing
-                    # referent.  A text question with no matching excerpt is
-                    # answered below from the v5 general-knowledge prompt.
-                    await self._native_library_remaining_or_fail(job)
-                    await lease.assert_held()
-                    stage = "native_persist"
-                    stage_started = time.monotonic()
-                    no_context_text = (
-                        MATERIAL_NOT_FOUND[_reply_language(source.content)]
-                        if material_not_found else library_context.no_context_answer
-                    )
-                    answer_decision = _native_answer_decision(
-                        outcome="no_context" if material_not_found else getattr(library_context, "terminal_outcome", "no_context"),
-                        prompt_version=SOURCE_GROUNDED_PROMPT_VERSION,
-                        library_context=library_context, citation_valid_count=0, citation_unknown_count=0,
-                        finish_reason=None,
-                    )
-                    # Capture the generation choice before persistence can become
-                    # visible to delivery; this is not proof of a durable commit.
-                    _trace_verification_event(getattr(self, "_trace_sink", None), job.id, "no_answer", token=trace_token, reason="clarification")
-                    await self._native_call(
-                        "persist_native_no_context_answer_if_fenced",
-                        job_id=job.id,
-                        lease_fence=job.lease_fence,
-                        access=access,
-                        content=no_context_text,
-                        answer_decision=answer_decision,
-                    )
-                    _stage_timing(job.id, stage, stage_started, outcome=answer_decision.outcome)
-                    self._preview(
-                        job,
-                        "generation_finished",
-                        text=no_context_text,
-                        state="answered",
-                        answer_outcome=answer_decision.outcome,
-                        finish_reason=answer_decision.finish_reason,
-                        fallback_status=answer_decision.fallback_status,
-                    )
-                    return
-                if library_context.no_context_answer is not None and selected_image is not None:
-                    # Image education uses the base v1 schema and no PDF citations.
-                    # The historical observation v2 contract remains replayable.
-                    visual_only_instruction = image_prompts.EDUCATIONAL_FREE
-                    model_messages = [
-                        ChatMessage(role="system", content=visual_only_instruction),
-                    ]
-                    if image_memory is not None:
-                        model_messages.append(ChatMessage(role="system", content=image_memory.additional_system_instruction))
-                        model_messages.extend(ChatMessage(role=role, content=content)
-                            for role, content in image_memory.prior_messages)
-                    prompt_version = NATIVE_IMAGE_FREE_EDUCATIONAL_PROMPT_VERSION
-                elif library_context.no_context_answer is not None:
-                    # No excerpt matched (M5.3, decision ق-ت): one answer call
-                    # from general knowledge, with no source in the prompt, and
-                    # the service declares the result outside the sources.
-                    general_prompt = getattr(library_context, "general_prompt", None)
-                    if general_prompt is None:
-                        raise LibraryRetrievalUnavailable("library retrieval returned no prompt")
-                    model_messages = [ChatMessage(role=role, content=content) for role, content in general_prompt.messages]
-                    prompt_version = getattr(general_prompt, "prompt_version", SOURCE_GROUNDED_PROMPT_VERSION)
-                    used_general_prompt = True
-                elif library_context.prompt is not None:
-                    model_messages = [ChatMessage(role=role, content=content) for role, content in library_context.prompt.messages]
-                    prompt_version = getattr(library_context.prompt, "prompt_version", SOURCE_GROUNDED_PROMPT_VERSION)
-                else:
-                    raise LibraryRetrievalUnavailable("library retrieval returned no prompt")
-                if selected_image is not None:
-                    if library_context.prompt is not None:
-                        prompt_version = NATIVE_IMAGE_FREE_MIXED_PROMPT_VERSION
-                    if library_context.prompt is None:
-                        # The visual-only branch has no selected text source.
-                        model_messages.append(ChatMessage(role="user", content=source.content, images=selected_images))
-                    else:
-                        # Preserve the already-budgeted, source-grounded user
-                        # message and attach the verified image to it.  A
-                        # second user turn would duplicate the question and
-                        # bypass the prompt budget computed by the assembler.
-                        if not model_messages or model_messages[-1].role != "user":
-                            raise LibraryRetrievalUnavailable("library prompt image boundary is invalid")
-                        first = model_messages[0]
-                        if first.role != "system":
-                            raise LibraryRetrievalUnavailable("library prompt policy boundary is invalid")
-                        # v5: one short English system for the image and its
-                        # excerpts, not the library contract plus style rules.
-                        system = image_prompts.SOURCE_FREE_SYSTEM
-                        if image_memory is not None:
-                            system += "\n\n" + image_memory.additional_system_instruction
-                        model_messages[0] = ChatMessage(role="system", content=system)
-                        final_user = model_messages[-1]
-                        model_messages[-1] = ChatMessage(
-                            role="user", content=final_user.content, images=selected_images
-                        )
+                    model_messages = [ChatMessage(role="user", content=source.content, images=selected_images)]
+                    prompt_version = NATIVE_IMAGE_DIRECT_PROMPT_VERSION
                     _validate_native_image_prompt_budget(
                         model_messages,
                         serving_context_tokens=getattr(
-                            self._library_context_assembler,
-                            "_serving_context_tokens",
-                            SERVING_CONTEXT_TOKENS,
+                            self._library_context_assembler, "_serving_context_tokens", SERVING_CONTEXT_TOKENS,
                         ),
                         answer_tokens=max(
-                            getattr(
-                                self._library_context_assembler,
-                                "_max_answer_tokens",
-                                MAX_ANSWER_TOKENS,
-                            ),
+                            getattr(self._library_context_assembler, "_max_answer_tokens", MAX_ANSWER_TOKENS),
                             getattr(self._chat._settings, "max_new_tokens", MAX_ANSWER_TOKENS),
                         ),
-                        token_counter=getattr(
-                            self._library_context_assembler, "prompt_token_counter", None
-                        ),
+                        token_counter=getattr(self._library_context_assembler, "prompt_token_counter", None),
                     )
+                else:
+                    try:
+                        remaining = await self._native_library_remaining_or_fail(job)
+                        library_context = await self._run_before_native_library_dispatch(
+                            job,
+                            anyio.to_thread.run_sync(
+                                partial(
+                                    self._library_context_assembler.prepare,
+                                    owner_user_id=job.owner_user_id,
+                                    site=job.site,
+                                    channel_id=job.channel_id,
+                                    selection_json=selection_json,
+                                    selection_digest=getattr(job, "rag_library_selection_digest", None),
+                                    selection_version=getattr(job, "rag_library_selection_version", None),
+                                    question=source.content,
+                                    prior_messages=prior_messages,
+                                    additional_system_instruction=additional_instruction,
+                                    # Plan C1: the analysis, not a phrase list, says
+                                    # whether the search also names the last topic.
+                                    follow_up=turn_outcome.turn_type == "follow_up",
+                                    # Plan 2026-11-08 A7: the English query and the
+                                    # sub-questions, only when their settings use them.
+                                    **_turn_search_arguments(
+                                        turn_outcome.analysis, self._turn_search, self._turn_analysis,
+                                    ),
+                                    **({"answer_language": "en"} if pivot_planned else {}),
+                                    search_deadline_seconds=(
+                                        min(remaining, self._library_context_assembler.search_deadline_seconds)
+                                        if remaining is not None else None
+                                    ),
+                                ),
+                                limiter=self._retrieval_limiter(),
+                            ),
+                        )
+                    except ValueError as error:
+                        # Context contracts (canonical selection, policy, and
+                        # provenance) are deterministic.  Preserve their
+                        # fail-closed behavior instead of treating them as a
+                        # temporary provider outage.
+                        raise LibraryRetrievalUnavailable("native library context is invalid") from error
+                    self._record_trace_retrieval_query(job, library_context)
+                    if image_reference is not None and (available or library_context.general_prompt is not None):
+                        # Resolve library authority first, then re-read the image
+                        # immediately before the model boundary.  The bridge
+                        # re-proves same owner/thread/batch and byte digest.
+                        selected_images = tuple([
+                            await anyio.to_thread.run_sync(
+                                partial(
+                                    self._image_resolver.read_verified_image,
+                                    access=access, channel_id=job.channel_id, reference=reference,
+                                ),
+                                limiter=self._raven_limiter(),
+                            )
+                            for reference in image_references
+                        ])
+                        selected_image = selected_images[0]
+                    # Student-modes plan 2026-11-09 (owner): a question the chosen
+                    # material does not answer -- about that material or not, and an
+                    # unresolved reference too -- is answered by the model whenever a
+                    # general prompt exists (it opens with one sentence saying the
+                    # material does not cover it); only a library with no general
+                    # prompt at all keeps the service's no-context text.
+                    if (
+                        library_context.no_context_answer is not None
+                        and selected_image is None
+                        and library_context.general_prompt is None
+                        and (not available or getattr(library_context, "terminal_outcome", "no_context") == "clarification")
+                    ):
+                        await self._native_library_remaining_or_fail(job)
+                        await lease.assert_held()
+                        stage = "native_persist"
+                        stage_started = time.monotonic()
+                        no_context_text = library_context.no_context_answer
+                        answer_decision = _native_answer_decision(
+                            outcome=getattr(library_context, "terminal_outcome", "no_context"),
+                            prompt_version=SOURCE_GROUNDED_PROMPT_VERSION,
+                            library_context=library_context, citation_valid_count=0, citation_unknown_count=0,
+                            finish_reason=None,
+                        )
+                        # Capture the generation choice before persistence can become
+                        # visible to delivery; this is not proof of a durable commit.
+                        _trace_verification_event(getattr(self, "_trace_sink", None), job.id, "no_answer", token=trace_token, reason="clarification")
+                        await self._native_call(
+                            "persist_native_no_context_answer_if_fenced",
+                            job_id=job.id,
+                            lease_fence=job.lease_fence,
+                            access=access,
+                            content=no_context_text,
+                            answer_decision=answer_decision,
+                        )
+                        _stage_timing(job.id, stage, stage_started, outcome=answer_decision.outcome)
+                        self._preview(
+                            job,
+                            "generation_finished",
+                            text=no_context_text,
+                            state="answered",
+                            answer_outcome=answer_decision.outcome,
+                            finish_reason=answer_decision.finish_reason,
+                            fallback_status=answer_decision.fallback_status,
+                        )
+                        return
+                    if library_context.no_context_answer is not None and selected_image is not None:
+                        # Image education uses the base v1 schema and no PDF citations.
+                        # The historical observation v2 contract remains replayable.
+                        visual_only_instruction = image_prompts.EDUCATIONAL_FREE
+                        model_messages = [
+                            ChatMessage(role="system", content=visual_only_instruction),
+                        ]
+                        if image_memory is not None:
+                            model_messages.append(ChatMessage(role="system", content=image_memory.additional_system_instruction))
+                            model_messages.extend(ChatMessage(role=role, content=content)
+                                for role, content in image_memory.prior_messages)
+                        prompt_version = NATIVE_IMAGE_FREE_EDUCATIONAL_PROMPT_VERSION
+                    elif library_context.no_context_answer is not None:
+                        # No excerpt matched (M5.3, decision ق-ت): one answer call
+                        # from general knowledge, with no source in the prompt, and
+                        # the service declares the result outside the sources.
+                        general_prompt = getattr(library_context, "general_prompt", None)
+                        if general_prompt is None:
+                            raise LibraryRetrievalUnavailable("library retrieval returned no prompt")
+                        model_messages = [ChatMessage(role=role, content=content) for role, content in general_prompt.messages]
+                        prompt_version = getattr(general_prompt, "prompt_version", SOURCE_GROUNDED_PROMPT_VERSION)
+                        used_general_prompt = True
+                    elif library_context.prompt is not None:
+                        model_messages = [ChatMessage(role=role, content=content) for role, content in library_context.prompt.messages]
+                        prompt_version = getattr(library_context.prompt, "prompt_version", SOURCE_GROUNDED_PROMPT_VERSION)
+                    else:
+                        raise LibraryRetrievalUnavailable("library retrieval returned no prompt")
+                    if selected_image is not None:
+                        if library_context.prompt is not None:
+                            prompt_version = NATIVE_IMAGE_FREE_MIXED_PROMPT_VERSION
+                        if library_context.prompt is None:
+                            # The visual-only branch has no selected text source.
+                            model_messages.append(ChatMessage(role="user", content=source.content, images=selected_images))
+                        else:
+                            # Preserve the already-budgeted, source-grounded user
+                            # message and attach the verified image to it.  A
+                            # second user turn would duplicate the question and
+                            # bypass the prompt budget computed by the assembler.
+                            if not model_messages or model_messages[-1].role != "user":
+                                raise LibraryRetrievalUnavailable("library prompt image boundary is invalid")
+                            first = model_messages[0]
+                            if first.role != "system":
+                                raise LibraryRetrievalUnavailable("library prompt policy boundary is invalid")
+                            # v5: one short English system for the image and its
+                            # excerpts, not the library contract plus style rules.
+                            system = image_prompts.SOURCE_FREE_SYSTEM
+                            if image_memory is not None:
+                                system += "\n\n" + image_memory.additional_system_instruction
+                            model_messages[0] = ChatMessage(role="system", content=system)
+                            final_user = model_messages[-1]
+                            model_messages[-1] = ChatMessage(
+                                role="user", content=final_user.content, images=selected_images
+                            )
+                        _validate_native_image_prompt_budget(
+                            model_messages,
+                            serving_context_tokens=getattr(
+                                self._library_context_assembler,
+                                "_serving_context_tokens",
+                                SERVING_CONTEXT_TOKENS,
+                            ),
+                            answer_tokens=max(
+                                getattr(
+                                    self._library_context_assembler,
+                                    "_max_answer_tokens",
+                                    MAX_ANSWER_TOKENS,
+                                ),
+                                getattr(self._chat._settings, "max_new_tokens", MAX_ANSWER_TOKENS),
+                            ),
+                            token_counter=getattr(
+                                self._library_context_assembler, "prompt_token_counter", None
+                            ),
+                        )
             if library_context is None and course_outlines:
                 model_messages = _close_with_language_rule(
                     _course_outline_messages(course_outlines, question=source.content), question=source.content,
@@ -1981,7 +1995,7 @@ class NativeRavenJobGenerationHandler:
                         else self._turn_analysis.clarify_history
                     ),
                 ), question=source.content)
-            elif library_context is None:
+            elif library_context is None and selected_image is None:
                 if self._prompt_settings.plans_questions:
                     # v10: one English chat system prompt for a social or
                     # plain-chat turn (no "ignore the excerpts" rule to clash).
@@ -2095,6 +2109,11 @@ class NativeRavenJobGenerationHandler:
                 turn_route=turn_route, turn_type=turn_outcome.turn_type,
                 has_image=selected_image is not None, structured=structured_response_format is not None,
             )
+            if selected_image is not None and prompt_version == NATIVE_IMAGE_DIRECT_PROMPT_VERSION:
+                # Harness² L8 (2026-11-09): without a floor the 8B model names
+                # the image in one word; 48 tokens gave a real description.
+                image_floor = int(getattr(self._chat._settings, "image_min_tokens", 0) or 0)
+                answer_min_tokens = image_floor if image_floor > 0 else None
             if answer_min_tokens is not None:
                 # The regeneration and the v10 answer reuse these arguments,
                 # so they inherit it; the analysis/plan/summary calls never do.
@@ -2300,7 +2319,22 @@ class NativeRavenJobGenerationHandler:
                     grounding = validate_cited_literals(material_section if material_section is not None else answer, {
                         item.label: item.text for item in library_context.prompt.sources
                     })
-                    if not grounding.supported:
+                    if not grounding.supported and selected_image is None and not structured_answer_enabled:
+                        # Student-modes plan 2026-11-09 (owner): the answer is
+                        # never replaced by a fixed refusal.  Only the citation
+                        # markers of a claim whose values its excerpts do not
+                        # state are removed; the words stay, and the cited set
+                        # is recounted from the delivered text.
+                        answer, stripped_groups = strip_unsupported_citation_groups(answer, {
+                            item.label: item.text for item in library_context.prompt.sources
+                        })
+                        citation_validation = validate_answer_citations(answer, library_context.prompt.sources)
+                        citation_valid_labels = tuple(citation_validation.cited_labels)
+                        displayed_cited_labels = citation_valid_labels
+                        citation_valid_count = len(citation_valid_labels)
+                        log_metric("library_audit", audit_action="literal_citation_stripped",
+                            job_id=str(job.id), run_id=str(run_id), count=stripped_groups)
+                    elif not grounding.supported:
                         # Remove unsupported material without borrowing question/history
                         # evidence or spending another model call. The separately
                         # validated image interpretation remains educational content.
@@ -2379,13 +2413,17 @@ class NativeRavenJobGenerationHandler:
                     answer = apply_cited_sources_block(answer, sources=(), cited_labels=())
                 if observation_kind is not None:
                     raise NativeRavenGenerationError("outside-sources answer cannot be a visual observation")
-                if selected_image is not None:
+                if selected_image is not None and prompt_version != NATIVE_IMAGE_DIRECT_PROMPT_VERSION:
                     # The image interpretation is always outside PDF evidence,
                     # even when a separate material section is grounded.
                     answer = IMAGE_EDUCATIONAL_DECLARATIONS[image_language] + "\n\n" + answer
                 else:
-                    declared_prompt = library_context.prompt if library_context.prompt is not None else library_context.general_prompt
-                    answer = apply_outside_sources_declaration(answer, language=declared_prompt.language, kind="no_match")
+                    # Student-modes plan 2026-11-09 (owner): no fixed line is
+                    # added.  When nothing in the chosen material matched, the
+                    # model itself opens with one short sentence saying so (the
+                    # general prompt, ``prompts/outside.py``); a copy of an old
+                    # fixed declaration the model echoed is removed.
+                    answer = strip_outside_sources_declarations(answer)
                 if len(answer.encode("utf-8")) > 60_000:
                     if delta_buffer is not None:
                         await delta_buffer.close()
@@ -2398,15 +2436,9 @@ class NativeRavenJobGenerationHandler:
             answer = without_emoji(answer).rstrip()
             if library_context is None:
                 answer = strip_unknown_citations(answer, validate_answer_citations(answer, ()))
-            if citation_valid_count == 0 and selected_image is None and turn_route == "answer":
-                # 2026-11-05: a greeting or thanks gets no footer about its source.
-                answer = apply_outside_sources_declaration(
-                    answer, language=question_language(source.content),
-                    # 2026-11-05 (owner): no material chosen reads as general
-                    # knowledge, not as a missing source.  A7: an outline
-                    # answer names the course's lesson list.
-                    kind="course_outline" if course_outlines else "general" if library_context is None else "no_match",
-                )
+            # Student-modes plan 2026-11-09 (owner): an answer with no cited
+            # source carries no fixed footer at all -- with no material it is
+            # simply the model's answer.
             if delta_buffer is not None:
                 # No late unvalidated delta may arrive after the corrected
                 # terminal answer snapshot below.

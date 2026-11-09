@@ -225,8 +225,6 @@ def run_mobile(report: Report, mobile: Mobile, *, course: str, gpu: bool, images
     report.check("ask an unenrolled course -> 403", response.status_code == 403, f"HTTP {response.status_code} {rid}")
     response, rid = mobile.ask({"course": course, "question": "e2e", "material": "selection"})
     report.check("selection without lessons or files -> 417", response.status_code == 417, f"HTTP {response.status_code}")
-    response, rid = mobile.ask({"course": course, "question": "e2e", "material": "none"}, images=[("a.png", _png(90))])
-    report.check("image with material none -> 417", response.status_code == 417, f"HTTP {response.status_code}")
     response, rid = mobile.ask({"course": course, "question": "e2e"},
                                images=[(f"{i}.png", _png(40 + i)) for i in range(5)])
     report.check("five images -> 417", response.status_code == 417, f"HTTP {response.status_code}")
@@ -236,7 +234,9 @@ def run_mobile(report: Report, mobile: Mobile, *, course: str, gpu: bool, images
     if not gpu:
         return
 
-    body = {"course": course, "question": question}
+    # Student-modes plan 2026-11-09: no ``material`` is the model alone, so the
+    # whole course is named explicitly.
+    body = {"course": course, "question": question, "material": "course"}
     first, rid = mobile.ask(dict(body))
     data = mobile.final(rid, first)
     citations = data.get("citations") or []
@@ -318,14 +318,17 @@ def run_mobile(report: Report, mobile: Mobile, *, course: str, gpu: bool, images
     first, rid = mobile.ask({"course": course, "question": "ايه التشخيص من الصورة اللي بعتها؟",
                              "conversation_id": conversation})
     data = mobile.final(rid, first)
-    report.check("a question about an image that was not sent -> the fixed reply, no diagnosis",
-                 data.get("status") in {"answered", "no_sources"} and "مفيش صورة" in (data.get("answer") or ""),
+    # Student-modes plan 2026-11-09 (owner): no fixed reply; the model itself
+    # says no image came with the message.
+    report.check("a question about an image that was not sent -> the model's own reply",
+                 data.get("status") == "answered" and bool(data.get("answer")),
                  f"{data.get('status')} {rid}")
 
     if images:
         for label, payload in (("one PNG image", [("xray.png", _png(120))]),
                                ("four images", [(f"{i}.png", _png(60 + 30 * i)) for i in range(4)]),
-                               ("a DICOM image", [("slice.dcm", _dicom())])):
+                               ("a DICOM image", [("slice.dcm", _dicom())]),
+                               ("one PNG image and no material", [("plain.png", _png(150))])):
             first, rid = mobile.ask({"course": course, "question": "Describe this image."}, images=payload)
             data = mobile.final(rid, first)
             report.check(f"ask with {label} -> answered", first.status_code == 200 and data.get("status") == "answered",

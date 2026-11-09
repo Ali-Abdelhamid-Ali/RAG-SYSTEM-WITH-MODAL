@@ -246,7 +246,9 @@ class AssistantAskRequest(BaseModel):
     def effective_material(self) -> MobileMaterial:
         if self.material is not None:
             return self.material
-        return "selection" if self.selected_lessons or self.files else "course"
+        # Student-modes plan 2026-11-09 (owner): with nothing named the answer
+        # is the model's own (``none``); naming a lesson or a file is a selection.
+        return "selection" if self.selected_lessons or self.files else "none"
 
     @property
     def extends_the_first_contract(self) -> bool:

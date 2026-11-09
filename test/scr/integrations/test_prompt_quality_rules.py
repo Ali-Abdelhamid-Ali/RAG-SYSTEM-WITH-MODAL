@@ -14,10 +14,10 @@ ARABIC = re.compile(r"[؀-ۿ]")
 
 def test_the_plain_chat_prompt_teaches_and_never_echoes_or_invents():
     text = style.PLAIN_SYSTEM
-    assert style.VERSION == "raven-native-answer-v3"
+    assert style.VERSION == "raven-native-answer-v4"
     assert "study assistant of a college of medicine" in text
     assert "never repeat the student's words back" in text
-    assert "never describe or guess its content" in text
+    assert "any question, medical or general" in text and "If you are not sure" not in text
     assert "never repeat a sentence or a list item" in text
     assert "never describe or diagnose content you cannot see" in text
     assert "JSON" not in text and not ARABIC.search(text)
@@ -28,7 +28,7 @@ def test_the_outside_sources_contract_is_english_and_does_not_invent_material():
     for language in ("ar", "en"):
         text = _outside_sources_instructions(language)
         assert not ARABIC.search(text)
-        assert "selected material does not contain this" in text
+        assert "selected material does not cover this" in text
         assert "in the language of the question" in text
     with pytest.raises(Exception):
         _outside_sources_instructions("fr")

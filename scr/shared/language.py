@@ -48,7 +48,17 @@ def with_language_rule(content: str, *, question: str, language: Language | None
     explicit ``language`` is the English draft of plan 2026-11-08 A8.
     """
 
-    return content.rstrip() + "\n\n" + language_rule(language or question_language(question))
+    # Harness² round 1 (2026-11-09, L2): the rule as the LAST line was echoed or
+    # translated into short answers (3 of 200); as a labelled line just before
+    # the question it never was (0 of 200).
+    line = LANGUAGE_RULE_HEADER + language_rule(language or question_language(question)) + "\n"
+    body = content.rstrip()
+    at = body.rfind(question.strip()) if question.strip() else -1
+    return body[:at] + line + body[at:] if at >= 0 else line + body
+
+
+#: The label that introduces the language rule (Harness² L2).
+LANGUAGE_RULE_HEADER = "Answer instructions (follow them; never repeat or translate them in the answer): "
 
 
 def latin_search_text(text: object, *, max_chars: int) -> str | None:

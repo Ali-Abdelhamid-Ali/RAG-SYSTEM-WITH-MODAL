@@ -141,6 +141,7 @@ def test_the_wait_survives_claims_and_the_ready_files_widen_the_selection_under_
         # The conversation's material epoch is untouched: the files are this question's.
         assert stored.rag_library_selection_version == version
         assert stored.failure_kind is None  # the job runs: no longer waiting
-        assert set(widened.course_selections[0].private_resource_ids) == {str(OWN), *map(str, STAGED)}
+        # Student-modes plan 2026-11-09: the question is answered from exactly the sent files.
+        assert set(widened.course_selections[0].private_resource_ids) == {*map(str, STAGED)}
         # The same question replayed after the widening is the same job, not a conflict.
         assert _accept(RagChatJobRepository(session), job_id).id == job_id

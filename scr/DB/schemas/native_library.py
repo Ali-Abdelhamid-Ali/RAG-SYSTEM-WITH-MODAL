@@ -71,6 +71,8 @@ _PROMPT_VERSIONS = frozenset({
     # (A5) and the whole-course outline answer (A7).
     "raven-native-library-answer-v11", "raven-native-answer-v3", "raven-native-social-v2", "raven-native-clarify-v2",
     "raven-native-course-outline-v1",
+    # Student-modes plan 2026-11-09: no refusal, no fixed notice.
+    "raven-native-library-answer-v12", "raven-native-answer-v4", "raven-native-image-v6",
     "raven-native-image-interpretation-v3", "raven-native-image-interpretation-mixed-v3",
     "raven-native-image-interpretation-v4", "raven-native-image-interpretation-mixed-v4",
     "raven-native-image-interpretation-v5", "raven-native-image-interpretation-mixed-v5",
@@ -92,7 +94,20 @@ _OUTSIDE_SOURCES_PROMPT_VERSIONS = frozenset({
     "raven-native-library-answer-v9", "raven-native-library-answer-v10",
     # v11 (plan 2026-11-08 A5): the language rule also closes the user turn.
     "raven-native-library-answer-v11",
+    # v12 (student-modes plan 2026-11-09): still outside_sources when uncited,
+    # but its text carries no fixed declaration (see below).
+    "raven-native-library-answer-v12",
 })
+#: The versions whose stored ``outside_sources`` text must carry one fixed
+#: declaration (M5.3).  From v12 on (owner, 2026-11-09) the model says it in its
+#: own words when it must, and the service adds no fixed line.
+_DECLARED_OUTSIDE_SOURCES_PROMPT_VERSIONS = _OUTSIDE_SOURCES_PROMPT_VERSIONS - {"raven-native-library-answer-v12"}
+
+
+def outside_sources_declaration_required(prompt_version: str) -> bool:
+    """Whether an ``outside_sources`` answer of ``prompt_version`` stores a fixed declaration."""
+
+    return prompt_version in _DECLARED_OUTSIDE_SOURCES_PROMPT_VERSIONS
 _OUTSIDE_SOURCES_FALLBACK_STATUSES = frozenset({"none", "reranker_fallback", "rewrite_fallback", "no_context"})
 _OUTSIDE_SOURCES_SOURCED_CITATION_STATUSES = frozenset({"missing", "unknown_stripped", "unknown_stripped_overflow"})
 _OBSERVATION_KINDS = frozenset({"visual_observation"})
@@ -490,8 +505,19 @@ class NativeLibrarySelection:
     # A nonempty value is a v2 snapshot.  The legacy fields deliberately
     # remain so pre-v2 canonical JSON and its SHA-256 digest are unchanged.
     course_selections: tuple[NativeLibraryCourseSelection, ...] = ()
+    #: Student-modes plan 2026-11-09 (owner): a question with images and no
+    #: chosen material.  Its canonical form is ``native-image-question-v1``; it
+    #: names no course, so no search runs and the images go straight to the model.
+    images_only: bool = False
 
     def __post_init__(self) -> None:
+        if self.images_only:
+            if self.course_selections or self.course_ref or self.chapter_refs or self.private_resource_ids:
+                raise ValueError("an image question selection names no material")
+            object.__setattr__(self, "images", _images(self.images))
+            if not self.images:
+                raise ValueError("an image question selection needs at least one image")
+            return
         if self.course_selections:
             if len(self.course_selections) > _MAX_SELECTION_COURSES:
                 raise ValueError(f"course_selections must contain at most {_MAX_SELECTION_COURSES} courses")
@@ -542,8 +568,18 @@ class NativeLibrarySelection:
             raise ValueError("v2 library selection requires at least one course")
         return cls(course_ref="", images=_images(images), course_selections=values)
 
+    @classmethod
+    def for_images(
+        cls, *, images: tuple[NativeImageAttachmentReference, ...] | list[NativeImageAttachmentReference],
+    ) -> "NativeLibrarySelection":
+        """A question with images and no chosen material (student-modes plan 2026-11-09)."""
+
+        return cls(course_ref="", images=_images(images), images_only=True)
+
     @property
     def course_entries(self) -> tuple[NativeLibraryCourseSelection, ...]:
+        if self.images_only:
+            return ()
         if self.course_selections:
             return self.course_selections
         return (NativeLibraryCourseSelection(self.course_ref, self.chapter_refs, self.private_resource_ids),)
@@ -557,6 +593,8 @@ class NativeLibrarySelection:
     @property
     def scope_canonical_json(self) -> str:
         """Stable conversation scope: selected material, never question image."""
+        if self.images_only:
+            return json.dumps({"format": "native-image-question-v1"}, separators=(",", ":"), sort_keys=True)
         if not self.course_selections:
             return json.dumps(self.course_entries[0].canonical_payload, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
         return json.dumps({"courses": [entry.canonical_payload for entry in self.course_entries], "format": "native-library-selection-v2"}, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
@@ -567,6 +605,11 @@ class NativeLibrarySelection:
 
     @property
     def canonical_json(self) -> str:
+        if self.images_only:
+            return json.dumps({
+                "format": "native-image-question-v1",
+                "images": [json.loads(value.canonical_json) for value in self.images],
+            }, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
         if self.course_selections:
             payload: dict[str, object] = {
                 "courses": [entry.canonical_payload for entry in self.course_selections],
@@ -605,6 +648,16 @@ class NativeLibrarySelection:
             raise ValueError("library selection JSON is invalid") from None
         if not isinstance(payload, dict):
             raise ValueError("library selection JSON has an invalid shape")
+        if set(payload) == {"format", "images"}:
+            if payload.get("format") != "native-image-question-v1" or not isinstance(payload.get("images"), list):
+                raise ValueError("library selection JSON has an invalid shape")
+            try:
+                selection = cls.for_images(images=tuple(_image_from_payload(item) for item in payload["images"]))
+            except (TypeError, ValueError):
+                raise ValueError("library selection JSON has an invalid shape") from None
+            if selection.canonical_json != value:
+                raise ValueError("library selection JSON is not canonical")
+            return selection
         if set(payload) in ({"format", "courses"}, {"format", "courses", "images"}):
             if payload.get("format") != "native-library-selection-v2" or not isinstance(payload.get("courses"), list):
                 raise ValueError("library selection JSON has an invalid shape")
@@ -656,27 +709,26 @@ def require_single_course(selection: NativeLibrarySelection | None) -> NativeLib
 def widen_selection_with_files(
     selection: NativeLibrarySelection, resource_ids: tuple[UUID | str, ...] | list[UUID | str] | set[UUID | str],
 ) -> NativeLibrarySelection:
-    """``selection`` with the ready files' private resources added to its one course.
+    """The question's selection once the files sent with it are ready: exactly those files.
 
-    The shape (v1 fields or v2 ``course_selections``) and the images are kept,
-    so the result's ``digest`` is the acceptance digest of the wider choice.
+    Student-modes plan 2026-11-09 (owner): a question sent with files is
+    answered from those files only, inside their one course -- not from the
+    whole chosen material widened by them.  The images are kept, so the
+    result's ``digest`` is the acceptance digest of this narrower choice.
     """
 
     selection = require_single_course(selection)
-    added = {str(UUID(str(value))) for value in resource_ids}
+    added = tuple(sorted({str(UUID(str(value))) for value in resource_ids}))
     if selection.course_selections:
         entry = selection.course_selections[0]
-        widened_entry = NativeLibraryCourseSelection.from_values(
-            course_ref=entry.course_ref, chapter_refs=entry.chapter_refs,
-            private_resource_ids=tuple(set(entry.private_resource_ids) | added),
-            public_resource_ids=entry.public_resource_ids, lesson_refs=entry.lesson_refs,
-        )
         return NativeLibrarySelection.from_course_selections(
-            course_selections=(widened_entry,), images=selection.images,
+            course_selections=(NativeLibraryCourseSelection.from_values(
+                course_ref=entry.course_ref, private_resource_ids=added,
+            ),),
+            images=selection.images,
         )
     return NativeLibrarySelection.from_values(
-        course_ref=selection.course_ref, chapter_refs=selection.chapter_refs,
-        private_resource_ids=tuple(set(selection.private_resource_ids) | added), images=selection.images,
+        course_ref=selection.course_ref, private_resource_ids=added, images=selection.images,
     )
 
 
@@ -691,7 +743,8 @@ def is_widened_selection(
 
     if len(stored.course_entries) != 1 or len(accepted.course_entries) != 1:
         return False
-    added = set(stored.course_entries[0].private_resource_ids) - set(accepted.course_entries[0].private_resource_ids)
+    # Student-modes plan 2026-11-09: the stored choice is exactly the sent files.
+    added = set(stored.course_entries[0].private_resource_ids)
     if not added or len(added) > len(pending_keys):
         return False
     return widen_selection_with_files(accepted, added).canonical_json == stored.canonical_json

@@ -70,7 +70,7 @@ def _answer_requests(ctx: j.JourneyContext) -> list[dict]:
 def _is_answer_prompt(request: dict) -> bool:
     """An answer prompt, sourced or general, ends with the current question (titles and summaries do not)."""
 
-    return "CURRENT QUESTION (answer only this request" in json.dumps(request.get("messages") or [], ensure_ascii=False)
+    return "CURRENT QUESTION (answer " in json.dumps(request.get("messages") or [], ensure_ascii=False)
 
 
 def _declared(reply: str, language: str = "en") -> bool:
@@ -116,7 +116,7 @@ def test_a_model_citing_a_source_it_was_never_sent_shows_no_citation(db, start_a
     assert outcome["status"]["status"] == "delivered", outcome
     assert outcome["status"]["terminal"]["outcome"] == "outside_sources"
     delivered = [d["reply"] for d in ctx.bridge.deliveries if d["question_message_id"] == message_id]
-    assert len(delivered) == 1 and "S99" not in delivered[0] and _declared(delivered[0])
+    assert len(delivered) == 1 and "S99" not in delivered[0] and not _declared(delivered[0])
     assert len(_answer_requests(ctx)) == before + 1, "a stripped citation must not schedule another paid call"
 
 
@@ -146,7 +146,8 @@ def test_no_supporting_evidence_is_answered_once_from_general_knowledge(db, star
     assert len(answer_calls) == 1, "no-context is answered by exactly one general-knowledge call"
     assert all(not _fakes.source_labels(r.get("messages") or []) for r in ctx.gateway.chat_requests[before:])
     delivered = next(d for d in ctx.bridge.deliveries if d["question_message_id"] == message_id)
-    assert _declared(delivered["reply"]), delivered["reply"][-160:]
+    # Student-modes plan 2026-11-09 (owner): no fixed footer or declaration.
+    assert not _declared(delivered["reply"]), delivered["reply"][-160:]
     assert "[S" not in delivered["reply"]
     by_question, by_reply, relevance = _displayed(ctx, message_id)
     assert by_question["citations"] == [] and by_reply["citations"] == [] and relevance["sources"] == []
@@ -328,7 +329,7 @@ def test_an_answer_with_no_citation_shows_no_sources(db, start_api, structured):
     assert len(prompts) == 1 and prompts[0], prompts
     delivered = next(d for d in ctx.bridge.deliveries if d["question_message_id"] == message_id)
     assert "[S" not in delivered["reply"]
-    assert _declared(delivered["reply"]), delivered["reply"][:160]
+    assert not _declared(delivered["reply"]), delivered["reply"][:160]
 
     by_question, by_reply, relevance = _displayed(ctx, message_id)
     assert by_question == {"state": "available", "citations": []}
@@ -377,7 +378,7 @@ def test_displayed_sources_equal_the_markers_in_the_delivered_reply(db, start_ap
     assert {"S1", "S2"} <= set(sent), f"the precondition needs S1 and S2 sent, saw {sent}"
     delivered = next(d for d in ctx.bridge.deliveries if d["question_message_id"] == message_id)
     assert not re.search(r"\[S[1-9][0-9]*\]", delivered["reply"])
-    assert _declared(delivered["reply"]) is (expected == ())
+    assert not _declared(delivered["reply"])
 
     by_question, by_reply, relevance = _displayed(ctx, message_id)
     for result in (by_question, by_reply):
@@ -401,6 +402,6 @@ def test_an_arabic_question_outside_the_sources_is_declared_in_arabic(db, start_
     assert outcome["status"]["status"] == "delivered", outcome
     assert outcome["status"]["terminal"]["outcome"] == "outside_sources"
     delivered = next(d for d in ctx.bridge.deliveries if d["question_message_id"] == message_id)
-    assert _declared(delivered["reply"], "ar"), delivered["reply"][:160]
+    assert not _declared(delivered["reply"], "ar"), delivered["reply"][:160]
     assert not delivered["reply"].endswith(j.outside_sources_footer("en"))
 
