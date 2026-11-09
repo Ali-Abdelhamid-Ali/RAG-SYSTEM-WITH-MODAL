@@ -176,7 +176,7 @@ _PROMPT_VERSIONS = frozenset({
     # Plan 2026-11-08 (track A): the language rule in the user turn (A5), the
     # turn analysis v3/v4 (A2/A7), the course outline (A7) and the pivot (A8).
     "raven-native-library-answer-v11", "raven-native-answer-v3", "raven-native-social-v2", "raven-native-clarify-v2", "raven-native-library-answer-v12", "raven-native-answer-v4", "raven-native-image-v6",
-    "raven-native-turn-analysis-v3", "raven-native-turn-analysis-v4", "raven-native-turn-analysis-v5", "raven-native-course-outline-v1",
+    "raven-native-turn-analysis-v3", "raven-native-turn-analysis-v4", "raven-native-turn-analysis-v5", "raven-native-turn-analysis-v6", "raven-native-course-outline-v1",
     "raven-native-answer-pivot-v1",
     "raven-native-image-interpretation-v3", "raven-native-image-interpretation-mixed-v3",
     "raven-native-image-interpretation-v4", "raven-native-image-interpretation-mixed-v4",

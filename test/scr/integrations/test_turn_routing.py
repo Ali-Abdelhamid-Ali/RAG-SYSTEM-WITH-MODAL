@@ -132,7 +132,7 @@ def test_the_analysis_prompt_names_every_route_and_is_english():
     import re
 
     text = turn.INSTRUCTION
-    assert turn.VERSION == "raven-native-turn-analysis-v5"
+    assert turn.VERSION == "raven-native-turn-analysis-v6"
     for word in ("study_question", "follow_up", "social", "unclear", "refers_to_attachment",
                  "refers_to_selected_material", "never social", "untrusted data"):
         assert word in text

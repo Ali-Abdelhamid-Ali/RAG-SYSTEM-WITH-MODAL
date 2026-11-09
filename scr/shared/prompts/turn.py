@@ -44,7 +44,10 @@ __all__ = [
 #: 2026-11-08 A7): three more fields -- an English search query, the scope of
 #: the question and its sub-questions -- in the v2 schema.
 #: v5 (2026-11-09, Harness² t2c): complete standalone English search queries.
-VERSION = "raven-native-turn-analysis-v5"
+#: v6 (2026-11-09, production 1526a46): v5's examples all read false for the
+#: attachment flag and an unsent image was "diagnosed"; the attachment rule is
+#: restated in the override block with one example of its own.
+VERSION = "raven-native-turn-analysis-v6"
 #: The provider ``json_schema`` envelope name.  v2 (A7) adds the three
 #: fields; the GPU server accepts v1 and v2 together, and is deployed first.
 RESPONSE_FORMAT_NAME = "raven_turn_analysis_v2"
@@ -117,10 +120,13 @@ INSTRUCTION = (
     "refers_to_selected_material: true only when the message asks about the chosen material as a "
     "document (what it covers, a summary of it, or a value or code written in it). A medical "
     "question about a topic is false even when a material is chosen.\n"
+    "refers_to_attachment: unchanged -- true whenever the student speaks of an image, X-ray, "
+    "scan or file they sent, attached or uploaded, even when FACTS show images_attached 0.\n"
     "Examples: \"الموية البيضا دي بتجي من شنو؟\" -> study_question, false, false, search_query_en "
     "\"cataract causes lens opacity\"; \"عيني بتحمر وبتدمع كتير ليه\" -> study_question, false, false, "
     "search_query_en \"red watery eye causes conjunctivitis\"; follow_up \"وعلاجها؟\" after a question "
-    "on glaucoma -> search_query_en \"glaucoma treatment\"."
+    "on glaucoma -> search_query_en \"glaucoma treatment\"; \"شوف الصورة اللي رفعتها دي فيها ايه\" -> "
+    "study_question, true, false."
 )
 
 
