@@ -62,6 +62,13 @@ def test_an_image_the_student_did_not_send_is_answered_by_the_model_not_a_fixed_
     assert payload["content"] != IMAGE_NOT_ATTACHED["ar"]
     assert len(run.generated) == 1
     assert "(No image was sent with this message.)" in run.generated[0]["messages"][-1].content
+    # The structural fact reaches the model just before the question (production
+    # bf37dd4 diagnosed an unsent image without it).
+    from scr.shared.prompts import style as style_prompts
+
+    last = run.generated[0]["messages"][-1].content
+    assert style_prompts.MISSING_ATTACHMENT_FACT in last
+    assert last.index(style_prompts.MISSING_ATTACHMENT_FACT) < last.rindex("ايه اللي في الصوره ؟")
 
 
 def test_a_question_the_chosen_material_does_not_answer_is_answered_by_the_model(monkeypatch):

@@ -1057,6 +1057,28 @@ def _close_with_language_rule(
     return result
 
 
+def _with_fact_before_question(messages: Sequence[ChatMessage], *, fact: str, question: str) -> list[ChatMessage]:
+    """``messages`` with ``fact`` as its own line just before the question in the last user turn.
+
+    A structural fact the model must act on (Harness² L2: a labelled line just
+    before the question is followed and never echoed).
+    """
+
+    result = list(messages)
+    for index in range(len(result) - 1, -1, -1):
+        message = result[index]
+        if message.role == "user":
+            content = message.content.rstrip()
+            needle = question.strip()
+            at = content.rfind(needle) if needle else -1
+            line = fact + "\n"
+            result[index] = _dataclass_replace(
+                message, content=content[:at] + line + content[at:] if at >= 0 else line + content,
+            )
+            break
+    return result
+
+
 #: The turn kinds whose answer is a study answer (plan 2026-11-08 A1).
 _STUDY_TURN_TYPES = frozenset({"study_question", "follow_up"})
 
@@ -2018,6 +2040,16 @@ class NativeRavenJobGenerationHandler:
                 # slow plan never fails the student: the answer goes on with
                 # these plan-less messages.
                 v10_prompt = library_context.prompt
+            if (
+                selected_image is None and turn_route == "answer"
+                and turn_outcome.analysis is not None and turn_outcome.analysis.refers_to_attachment
+                and turn_facts.images_attached == 0
+            ):
+                # Student-modes plan 2026-11-09: the fact, not a fixed reply --
+                # the model says itself that nothing arrived.
+                model_messages = _with_fact_before_question(
+                    model_messages, fact=style_prompts.MISSING_ATTACHMENT_FACT, question=source.content,
+                )
             invocation = ModelInvocation(
                 run_id=uuid4(),
                 chat_id=None,

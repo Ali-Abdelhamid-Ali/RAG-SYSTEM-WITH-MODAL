@@ -26,6 +26,17 @@ LANGUAGE_RULE = (
     "Reply in {language}. In an Arabic reply keep every medical term and name in English."
 )
 
+#: The structural fact given to the model when the turn analysis says the
+#: student refers to an image or file but none is attached (student-modes plan
+#: 2026-11-09).  Production bf37dd4: without it a plain answer diagnosed an
+#: image that was never sent ("gastritis").  The model writes the reply itself.
+MISSING_ATTACHMENT_FACT = (
+    "FACT: the student refers to an image, X-ray or file, but none is attached to this "
+    "message. Do not describe, interpret or diagnose any image or file. In one or two "
+    "sentences, in the student's language, say that it did not arrive and ask them to send "
+    "it with their question."
+)
+
 #: Language, short replies to remarks, unsent images, no emoji and no sources footer.
 STYLE = (
     "Respond in the language of the current question; answer Arabic greetings in "
