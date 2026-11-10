@@ -27,6 +27,7 @@ import json
 import os
 import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -115,9 +116,15 @@ def test_a_cold_burst_is_all_answered_within_the_deadline(db, start_api, api_flo
     monkeypatch.setattr(NetworkRouter, "handle_async", shaped)
     shape.started = time.monotonic()
 
+    envelopes: Counter[str] = Counter()
+
     def ask(token: str) -> int:
-        return j.mobile_call(ctx, "POST", "/v1/assistant/ask", token=token,
-                             json_body=j.mobile_body(ctx)).status_code
+        response = j.mobile_call(ctx, "POST", "/v1/assistant/ask", token=token, json_body=j.mobile_body(ctx))
+        try:
+            envelopes[str(response.json().get("status"))] += 1
+        except Exception:  # noqa: BLE001 - a non-JSON answer is counted by its HTTP status
+            envelopes[f"http_{response.status_code}"] += 1
+        return response.status_code
 
     began = time.monotonic()
     with ThreadPoolExecutor(max_workers=64) as pool:
@@ -149,7 +156,7 @@ def test_a_cold_burst_is_all_answered_within_the_deadline(db, start_api, api_flo
     jobs = [JobTiming(str(r[0]), r[1], r[2], r[3], r[4], r[5]) for r in rows]
     summary = summarize(jobs, sent=_COUNT, deadline_seconds=_DEADLINE)
     report = {
-        **summary, "http_200": statuses.count(200), "ask_phase_seconds": round(asked, 1),
+        **summary, "http_200": statuses.count(200), "envelope_status": dict(envelopes), "ask_phase_seconds": round(asked, 1),
         "gpu_slots": _SLOTS, "gpu_peak_busy": shape.peak, "cold_seconds": _COLD, "chat_seconds": _CHAT,
         "dispatch_concurrency": int(_CONCURRENCY), "problems": gate(summary),
     }

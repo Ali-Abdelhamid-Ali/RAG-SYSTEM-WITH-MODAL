@@ -44,6 +44,19 @@ RUNS = ROOT / ".cache/harness/runs"
 HOST = "root@72.60.94.29"
 REMOTE = "cd /opt/rag-assistant && source ops/dc.sh >/dev/null 2>&1; dc exec -T dispatcher python -"
 RELEASE = "readlink -f /opt/rag-assistant/current"
+#: Plan 2026-11-10 (phase 5): a release installed but not yet activated runs in
+#: a one-off container of its own image (same network, secrets and volumes),
+#: so the new code is measured on the production GPU before it serves anyone.
+RELEASES_DIR = "/opt/rag-assistant/releases/"
+
+
+def remote_command(release: str | None) -> str:
+    if not release:
+        return REMOTE
+    if "/" in release or not release.replace("-", "").isalnum():
+        raise SystemExit("--release takes a release directory name (the commit), nothing else")
+    return ("cd /opt/rag-assistant && source ops/dc.sh >/dev/null 2>&1; "
+            f"dcr {RELEASES_DIR}{release} run --rm --no-deps -T dispatcher python -")
 OWNER = "student-a@test.albasarcamp.org"
 
 
@@ -133,10 +146,13 @@ def main(argv=None) -> int:
     parser.add_argument("--repeat", type=int, default=1, help="H6: run each case N times (greedy is not batch-invariant)")
     parser.add_argument("--concurrency", type=int, default=3)
     parser.add_argument("--retrieval-only", action="store_true", help="turn analysis + retrieval; no answer generation")
-    parser.add_argument("--abort-window", type=int, default=10)
-    parser.add_argument("--abort-rate", type=float, default=0.02)
+    # Plan 2026-11-10: two exhausted provider failures in 50 cases mark a run
+    # invalid (L18); one transient error does not end a 700-case run.
+    parser.add_argument("--abort-window", type=int, default=50)
+    parser.add_argument("--abort-rate", type=float, default=0.04)
     parser.add_argument("--requeue-retries", type=int, default=3)
     parser.add_argument("--tag", default="")
+    parser.add_argument("--release", default="", help="run in a one-off container of this installed release")
     parser.add_argument("--dry-run", action="store_true", help="checks and the plan only; nothing is sent")
     args = parser.parse_args(argv)
     if args.repeat < 1:
@@ -158,14 +174,14 @@ def main(argv=None) -> int:
     if args.dry_run:
         return 0
     release = subprocess.run(["ssh", "-o", "BatchMode=yes", HOST, RELEASE], capture_output=True, text=True)
-    bundle["server_release"] = release.stdout.strip().rsplit("/", 1)[-1] or None
+    bundle["server_release"] = args.release or release.stdout.strip().rsplit("/", 1)[-1] or None
     script = ("import json as _json\nBUNDLE = _json.loads(" + repr(json.dumps(bundle, ensure_ascii=False)) + ")\n"
               + (HERE / "runner.py").read_text(encoding="utf-8"))
     RUNS.mkdir(parents=True, exist_ok=True)
     out = RUNS / f"{variant['name']}{args.tag}.jsonl"
     print(f"{summary['runs']} runs -> {out}", file=sys.stderr)
     with out.open("a", encoding="utf-8") as sink:
-        process = subprocess.Popen(["ssh", "-o", "BatchMode=yes", HOST, REMOTE], stdin=subprocess.PIPE,
+        process = subprocess.Popen(["ssh", "-o", "BatchMode=yes", HOST, remote_command(args.release)], stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         stdout, stderr = process.communicate(script)
         for line in stdout.splitlines():
