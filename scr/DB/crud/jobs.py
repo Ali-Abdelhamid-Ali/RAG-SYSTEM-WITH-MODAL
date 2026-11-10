@@ -1055,6 +1055,10 @@ class RagChatJobRepository:
             # M13 T15: a command reply is not conversation content; it gets
             # no summary and never titles the conversation.
             return job
+        if job.question == "":
+            # B1 (2026-11-10): an image sent with no text has no words to
+            # summarize (and the summary's own text check refuses "").
+            return job
         self.accept_or_coalesce_native_summary(
             access=access, job_id=summary_job_id, site=job.site, channel_id=job.channel_id,
             question_message_id=job.question_message_id, source_revision=job.source_revision, question=job.question,

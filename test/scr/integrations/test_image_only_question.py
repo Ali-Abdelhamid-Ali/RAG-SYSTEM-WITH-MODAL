@@ -115,3 +115,57 @@ def test_an_image_only_source_is_the_students_own_message_with_no_text():
                                  candidate=_candidate(role="assistant"))
     with pytest.raises(RavenNativeSourceDenied):
         verify(_candidate(content_type="plain"))  # plain text may never be empty
+
+
+def test_the_dispatcher_answers_an_image_question_with_no_text(monkeypatch):
+    """B1: empty question text must not fail the answer job (it stopped the answer worker)."""
+
+    from test.scr.integrations.test_raven_job_service import _run_m53_library_answer
+
+    run = _run_m53_library_answer(monkeypatch, question="", raw="A fundus photograph of the retina.", mode="image")
+    assert len(run.generated) == 1
+    [(_method, payload)] = run.persisted
+    assert payload["content"].startswith("A fundus photograph")
+    message = run.generated[0]["messages"][-1]
+    assert message.images and message.content == LANGUAGE_RULE_HEADER + language_rule("ar")
+
+
+@pytest.mark.non_rag_mariadb
+def test_an_image_question_with_no_text_is_delivered_with_no_summary(migrated_native_schema):
+    """B1: the delivery receipt of an image-only turn queues no summary (it has no words)."""
+
+    from scr.DB.models import RagChatJob
+    from test.scr.DB.crud.test_jobs import _model_decision
+
+    access = StudentAccessContext(f"b1.{uuid4().hex[:8]}@example.invalid", "student", ())
+    answer_job_id, summary_job_id = uuid4(), uuid4()
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        repository.accept_native_answer_in_transaction(
+            access=access, job_id=answer_job_id, site="synthetic-b1.test", channel_id=f"dm-{answer_job_id.hex}",
+            question_message_id=f"img-{answer_job_id.hex}", source_revision=0, question="",
+            question_digest=sha256(b"").hexdigest(), raven_reply_message_id=None,
+            global_queue_limit=10_000, owner_queue_limit=10_000,
+            library_selection=NativeLibrarySelection.for_images(images=[_image(f"img-{answer_job_id.hex}")]),
+        )
+        generation = repository.claim_next_generation(lease_seconds=30, native_only=True)
+        while generation is not None and generation.id != answer_job_id:
+            generation = repository.claim_next_generation(lease_seconds=30, native_only=True)
+        assert generation is not None
+        repository.mark_generation_started(job_id=answer_job_id, lease_fence=generation.lease_fence)
+        repository.persist_native_answer_if_fenced(
+            job_id=answer_job_id, lease_fence=generation.lease_fence, access=access,
+            content="A fundus photograph.", answer_decision=_model_decision(),
+        )
+        delivery = repository.claim_next_delivery(lease_seconds=30, native_only=True)
+        while delivery is not None and delivery.id != answer_job_id:
+            delivery = repository.claim_next_delivery(lease_seconds=30, native_only=True)
+        assert delivery is not None
+        repository.record_native_delivery_receipt_and_enqueue_followups(
+            job_id=answer_job_id, lease_fence=delivery.lease_fence, access=access,
+            actual_raven_reply_message_id=f"answer-{answer_job_id.hex}", summary_job_id=summary_job_id,
+        )
+        session.commit()
+    with Session(migrated_native_schema) as session:
+        assert session.get(RagChatJob, answer_job_id).state == "delivered"
+        assert session.get(RagChatJob, summary_job_id) is None

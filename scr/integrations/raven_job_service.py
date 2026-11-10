@@ -1550,7 +1550,11 @@ class NativeRavenJobGenerationHandler:
 
     async def _generate_answer(self, job: Any) -> None:
         trace_token = _trace_verification_event(getattr(self, "_trace_sink", None), job.id, "token", lease_fence=job.lease_fence)
-        if not job.question or not job.question_digest:
+        # B1 (2026-11-10): an image sent with no text is accepted with empty
+        # question text (only with its images), so the text must exist, not
+        # be non-empty.  "Not job.question" failed such a job and stopped the
+        # answer worker (found by the job-done session's api_flow run).
+        if not isinstance(job.question, str) or not job.question_digest:
             raise NativeRavenGenerationError("invalid native answer job")
         from scr.integrations.raven_chat_service import (
             AnalyticsCaptureUnavailable,
@@ -4811,7 +4815,7 @@ class RavenJobDispatcher:
             native_job = job.chat_id is None
             if (
                 job.kind != "answer"
-                or not job.question
+                or not isinstance(job.question, str)  # B1: an image question has empty text
                 or not job.question_digest
                 or not native_job
             ):
