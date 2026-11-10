@@ -55,6 +55,14 @@ ENDPOINT_ROUTES = {
     "RERANKER_SERVER_URL": "/v1/rerank",
     "HYBRID_BGE_SERVER_URL": "/v1/hybrid/embeddings",
 }
+#: Control endpoints (plan 2026-11-10, phase 3.2): gateway variable -> (app,
+#: function).  ``GPU_SCALE_URL`` is the small CPU function that raises the
+#: query server's runtime floor for a burst (``query_path_inference/
+#: deployment.py`` ``gpu_scale``).  It is not a model route, so it is kept out
+#: of ``ENDPOINT_VARIABLES`` and its route check.
+CONTROL_ENDPOINT_VARIABLES = {
+    "GPU_SCALE_URL": ("rag-query-path-inference", "gpu_scale"),
+}
 #: The gateway's credential for the proxy-authenticated Servers (gateway/config.py:247; app.py:178).
 PROXY_TOKEN_VARIABLE = "MODAL_PROXY_TOKEN"
 #: A label for the proxy token prepare2 creates.  Not an account name.
@@ -137,7 +145,7 @@ CITATIONS = {
     "rag-query-path-inference": "scr/gpu_modal/query_path_inference/deployment.py:23,26",
     "rag-query-path-inference-diagnostic": "scr/gpu_modal/query_path_inference/deployment.py:27",
     "medmo-8b-fp8-inference": "tools/check_modal_runtime_cost.py:104",
-    "medmo-model": "scr/gpu_modal/query_path_inference/deployment.py:29",
+    "medmo-model": "scr/gpu_modal/query_path_inference/deployment.py:30",
     "rag-models": "scr/gpu_modal/query_path_inference/deployment.py:30",
     "MedMO-8B-FP8": "scr/gpu_modal/query_path_inference/runtime.py:56",
     "source/bge-m3": "scr/gpu_modal/query_path_inference/runtime.py:54,57",

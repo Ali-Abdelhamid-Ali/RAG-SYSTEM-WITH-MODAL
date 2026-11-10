@@ -88,6 +88,17 @@ every open answer job (idempotent by its reply key), and cancel the open job
 of a question Raven no longer has (404).  A "⏳" left by an answer that ended
 with no notice (edited, deleted or cancelled question) gets the fixed
 superseded text.  Delivery and failure notices stay the dispatcher's.
+
+Log lines (plan 2026-11-10, phase 1)
+------------------------------------
+Every row a poll reads ends in one ``raven_inbox_message`` metric: its
+opaque ``message_id``, ``duration_ms`` and ``outcome`` -- ``success`` (with the
+``job_id`` when a job was accepted), ``cancelled`` (ignored or refused, with
+its ``refusal_reason`` code, e.g. ``attachment``, ``seen``, ``rate_limited``)
+or ``failure`` (with ``error_class`` and, when known, a ``refusal_reason``).
+A failed poll, reconcile or cold-start step is a ``stage_failure`` metric
+(``route_label`` names the step, ``error_class`` the exception).  No message
+text, channel name or student email ever reaches a log line.
 """
 
 from __future__ import annotations
@@ -215,11 +226,16 @@ Outcome = Literal["accepted", "skipped", "retry"]
 
 
 class InboxUnavailable(RuntimeError):
-    """Frappe (or the acceptance) is unavailable; the cursor did not move."""
+    """Frappe (or the acceptance) is unavailable; the cursor did not move.
 
-    def __init__(self, message: str, *, retry_after_seconds: int = 1) -> None:
+    ``reason`` is a code label for the log (``frappe_unavailable``, the
+    acceptance's own reason, ...), never free text.
+    """
+
+    def __init__(self, message: str, *, retry_after_seconds: int = 1, reason: str = "unavailable") -> None:
         super().__init__(message)
         self.retry_after_seconds = min(max(int(retry_after_seconds), 1), 3600)
+        self.reason = reason
 
 
 # -- ports (owned here, implemented by the composition root and the DB) ------
@@ -302,6 +318,8 @@ class InboxAcceptance:
     #: The fixed reply's text when the acceptor words it (R5: the limit's own
     #: numbers); ``None`` uses ``SKIP_NOTICES["refused_<status>"]``.
     notice: str | None = None
+    #: The accepted job's id (an opaque UUID), for the message's log line.
+    job_id: str | None = None
 
 
 @runtime_checkable
@@ -445,6 +463,28 @@ class PollReport:
     def skip(self, reason: str) -> None:
         self.skipped += 1
         self.reasons[reason] = self.reasons.get(reason, 0) + 1
+
+    def merge(self, other: "PollReport") -> None:
+        """Add one row's counts (``_handle`` counts each row on its own report)."""
+
+        self.read += other.read
+        self.accepted += other.accepted
+        self.skipped += other.skipped
+        self.placeholders += other.placeholders
+        self.notices += other.notices
+        self.files_staged += other.files_staged
+        self.files_finished += other.files_finished
+        self.threads_opened += other.threads_opened
+        for reason, count in other.reasons.items():
+            self.reasons[reason] = self.reasons.get(reason, 0) + count
+
+
+@dataclass(slots=True)
+class _RowResult:
+    """What one row ended in, for its ``raven_inbox_message`` line."""
+
+    job_id: str | None = None
+    http_status: int | None = None
 
 
 @dataclass(slots=True)
@@ -654,7 +694,7 @@ class RavenInboxPoller:
             return rows
         except RavenNativeSourceDenied:
             LOGGER.error("raven_inbox_query_rejected")
-            raise InboxUnavailable("Frappe rejected the inbox query") from None
+            raise InboxUnavailable("Frappe rejected the inbox query", reason="query_rejected") from None
 
     async def _channel_since(self, channel_id: str, newer: Callable[[datetime], bool]) -> list[dict[str, Any]]:
         """A channel's messages back to the first one not newer than the cursor, newest first.
@@ -799,6 +839,21 @@ class RavenInboxPoller:
     # -- one row ----------------------------------------------------------------
 
     async def _handle(self, row: dict[str, Any], report: PollReport) -> None:
+        """Handle one row on a report of its own, then write its one ``raven_inbox_message`` line."""
+
+        started = time.monotonic()
+        row_report = PollReport()
+        result = _RowResult()
+        try:
+            await self._handle_row(row, row_report, result)
+        except BaseException as error:
+            report.merge(row_report)
+            _log_message(row, row_report, result, started=started, error=error)
+            raise
+        report.merge(row_report)
+        _log_message(row, row_report, result, started=started, error=None)
+
+    async def _handle_row(self, row: dict[str, Any], report: PollReport, result: _RowResult) -> None:
         report.read += 1
         question = await self._question(row, report)
         if question is None:
@@ -808,8 +863,12 @@ class RavenInboxPoller:
             report.skip("seen")
             return
         acceptance = await self._acceptor.accept(question)
+        result.http_status = acceptance.status
         if acceptance.outcome == "retry":
-            raise InboxUnavailable("question acceptance is unavailable", retry_after_seconds=acceptance.retry_after_seconds)
+            raise InboxUnavailable(
+                "question acceptance is unavailable", retry_after_seconds=acceptance.retry_after_seconds,
+                reason=acceptance.reason or "acceptance_unavailable",
+            )
         self._seen.add(seen_key)
         if acceptance.outcome == "skipped":
             report.skip(acceptance.reason or "refused")
@@ -821,6 +880,7 @@ class RavenInboxPoller:
                 )
             return
         report.accepted += 1
+        result.job_id = acceptance.job_id
         if acceptance.reply_key and acceptance.job_state not in _TERMINAL_JOB_STATES:
             if await self.post_placeholder(
                 channel_id=question.channel_id, question_message_id=question.message_id, reply_key=acceptance.reply_key
@@ -843,7 +903,7 @@ class RavenInboxPoller:
             )
             await self._publisher.publish_final(reply=reply, text_html=plain_text_to_raven_html(text))
         except RavenReplyError as error:
-            LOGGER.warning("raven_inbox_notice_failed error_type=%s", type(error).__name__)
+            _log_stage_failure("delivery", "inbox_skip_notice", error)
             return
         report.notices += 1
 
@@ -855,7 +915,7 @@ class RavenInboxPoller:
                 channel_id=channel_id, question_message_id=question_message_id, reply_key=reply_key
             )
         except RavenReplyError as error:
-            LOGGER.warning("raven_inbox_placeholder_failed error_type=%s", type(error).__name__)
+            _log_stage_failure("delivery", "inbox_placeholder", error)
             return False
         return True
 
@@ -924,7 +984,8 @@ class RavenInboxPoller:
                 )
             except ThreadsUnavailable as error:
                 raise InboxUnavailable(
-                    "the question's thread is unavailable", retry_after_seconds=error.retry_after_seconds
+                    "the question's thread is unavailable", retry_after_seconds=error.retry_after_seconds,
+                    reason="thread_unavailable",
                 ) from None
             answer_channel, answer_parent = placement.channel_id, placement.parent_channel_id
             if placement.placement == "opened":
@@ -1239,15 +1300,20 @@ class RavenInboxPoller:
         try:
             return await anyio.to_thread.run_sync(call)
         except FrappeUnavailable as error:
-            raise InboxUnavailable("Frappe is unavailable", retry_after_seconds=error.retry_after_seconds) from None
+            raise InboxUnavailable(
+                "Frappe is unavailable", retry_after_seconds=error.retry_after_seconds, reason="frappe_unavailable"
+            ) from None
         except RavenNativeSourceUnavailable as error:
-            raise InboxUnavailable("Frappe is unavailable", retry_after_seconds=error.retry_after_seconds) from None
+            raise InboxUnavailable(
+                "Frappe is unavailable", retry_after_seconds=error.retry_after_seconds, reason="frappe_unavailable"
+            ) from None
         except FrappeNotFound:
             raise RavenNativeSourceDenied("Frappe document is gone") from None
         except FrappeRestError as error:
             if error.status in {401, 403}:
-                LOGGER.error("raven_inbox_frappe_refused status=%s", error.status)
-                raise InboxUnavailable("Frappe refused the assistant account") from None
+                _log_stage_failure("admission", "inbox_frappe_call", error, http_status=error.status,
+                                   refusal_reason="frappe_refused")
+                raise InboxUnavailable("Frappe refused the assistant account", reason="frappe_refused") from None
             raise RavenNativeSourceDenied("Frappe rejected the request") from None
 
 
@@ -1309,7 +1375,7 @@ class RavenInboxReconciler:
                 lambda: list(self._jobs.list_waiting_for_model(limit=self._settings.reconcile_batch_size))
             )
         except Exception as error:  # noqa: BLE001 - the job store is unavailable: the next check retries
-            LOGGER.warning("raven_cold_start_jobs_unreadable error_type=%s", type(error).__name__)
+            _log_stage_failure("readiness", "cold_start_jobs_read", error)
             report.unavailable = True
             return report
         report.waiting = len(jobs)
@@ -1335,7 +1401,7 @@ class RavenInboxReconciler:
                     continue
                 await publisher.publish_final(reply=reply, text_html=notice_html)
             except (RavenReplyError, FrappeRestError) as error:
-                LOGGER.warning("raven_cold_start_notice_failed error_type=%s", type(error).__name__)
+                _log_stage_failure("readiness", "cold_start_notice", error, job_id=job.job_id)
                 if isinstance(error, (RavenReplyUnavailable, FrappeUnavailable)):
                     report.unavailable = True
                     break
@@ -1364,11 +1430,14 @@ class RavenInboxReconciler:
                 if await anyio.to_thread.run_sync(lambda job=job: self._jobs.cancel_for_deleted_question(job_id=job.job_id)):
                     report.cancelled += 1
                 continue
-            except FrappeUnavailable:
+            except FrappeUnavailable as error:
+                _log_stage_failure("admission", "reconcile_question_read", error, job_id=job.job_id,
+                                   http_status=error.status)
                 report.unavailable = True
                 break
             except FrappeRestError as error:
-                LOGGER.warning("raven_reconcile_question_unreadable status=%s", error.status)
+                _log_stage_failure("admission", "reconcile_question_read", error, job_id=job.job_id,
+                                   http_status=error.status)
                 continue
             if await self._poller.post_placeholder(
                 channel_id=job.channel_id, question_message_id=job.question_message_id, reply_key=job.reply_key
@@ -1403,7 +1472,7 @@ class RavenInboxReconciler:
                 await publisher.publish_final(reply=reply, text_html=superseded_html)
                 report.superseded += 1
             except (RavenReplyError, FrappeRestError) as error:
-                LOGGER.warning("raven_reconcile_supersede_failed error_type=%s", type(error).__name__)
+                _log_stage_failure("admission", "reconcile_supersede", error, job_id=job.job_id)
 
 
 # -- the loop ------------------------------------------------------------------
@@ -1444,10 +1513,10 @@ class RavenInboxService:
         try:
             report = await self._poller.poll_once()
         except InboxUnavailable as error:
-            LOGGER.warning("raven_inbox_unavailable retry_after=%s", error.retry_after_seconds)
+            _log_stage_failure("admission", "inbox_poll", error, refusal_reason=error.reason)
             return self.next_delay(failed=True, retry_after_seconds=error.retry_after_seconds)
         except Exception as error:  # noqa: BLE001 - one bad poll must not stop the inbox
-            LOGGER.error("raven_inbox_poll_failed error_type=%s", type(error).__name__)
+            _log_stage_failure("admission", "inbox_poll", error)
             return self.next_delay(failed=True)
         _log_poll(report)
         if report.leased and self._monotonic() >= self._next_reconcile:
@@ -1455,14 +1524,14 @@ class RavenInboxService:
             try:
                 _log_reconcile(await self._reconciler.reconcile_once())
             except Exception as error:  # noqa: BLE001 - the next interval retries
-                LOGGER.error("raven_inbox_reconcile_failed error_type=%s", type(error).__name__)
+                _log_stage_failure("admission", "inbox_reconcile", error)
         check_every = self._settings.cold_start_check_seconds
         if report.leased and check_every > 0 and self._monotonic() >= self._next_cold_start_check:
             self._next_cold_start_check = self._monotonic() + check_every
             try:
                 _log_cold_start(await self._reconciler.announce_model_waits())
             except Exception as error:  # noqa: BLE001 - the next check retries
-                LOGGER.error("raven_inbox_cold_start_failed error_type=%s", type(error).__name__)
+                _log_stage_failure("readiness", "inbox_cold_start", error)
         return self.next_delay(failed=False)
 
     async def run(self, stop: anyio.Event) -> None:
@@ -1517,3 +1586,42 @@ def _log_cold_start(report: ColdStartReport) -> None:
         "raven_inbox_cold_start", inbox_waiting_jobs=report.waiting, inbox_cold_start_notices=report.notices,
         inbox_unavailable=report.unavailable,
     )
+
+
+# -- per-message and failure lines (plan 2026-11-10, phase 1) ----------------------
+
+
+def _log_message(
+    row: dict[str, Any], row_report: PollReport, result: _RowResult, *, started: float, error: BaseException | None,
+) -> None:
+    """The one ``raven_inbox_message`` line of a row: ids, codes and a duration only."""
+
+    fields: dict[str, Any] = {"duration_ms": max(int((time.monotonic() - started) * 1000), 0)}
+    message_id = row.get("name")
+    if isinstance(message_id, str):
+        fields["message_id"] = message_id
+    if result.http_status is not None:
+        fields["http_status"] = result.http_status
+    reason = next(reversed(row_report.reasons), None) if row_report.reasons else None
+    if error is not None:
+        cancelled = isinstance(error, anyio.get_cancelled_exc_class())
+        fields["outcome"] = "cancelled" if cancelled else "failure"
+        fields["error_class"] = type(error).__name__
+        if isinstance(error, InboxUnavailable):
+            fields["refusal_reason"] = error.reason
+    elif reason is not None:
+        fields["outcome"] = "cancelled"
+        fields["refusal_reason"] = reason
+    else:
+        fields["outcome"] = "success"
+        if result.job_id is not None:
+            fields["job_id"] = result.job_id
+    log_metric("raven_inbox_message", **fields)
+
+
+def _log_stage_failure(stage: str, route_label: str, error: BaseException, **fields: Any) -> None:
+    """A failed inbox step as a ``stage_failure`` metric (never the exception's text)."""
+
+    fields = {key: value for key, value in fields.items() if value is not None}
+    log_metric("stage_failure", stage=stage, route_label=route_label, outcome="failure",
+               error_class=type(error).__name__, **fields)

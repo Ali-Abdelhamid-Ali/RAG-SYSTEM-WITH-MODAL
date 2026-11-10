@@ -88,6 +88,38 @@ def test_embedding_forwards_active_traceparent_after_signing(monkeypatch) -> Non
     assert "traceparent" not in seen[0].headers["signature-input"].lower()
 
 
+@pytest.mark.parametrize(
+    ("ambient", "expected"),
+    [
+        ({"request_id": "req-1", "run_id": "run-2", "job_id": "job-3"}, "req-1"),
+        ({"run_id": "run-2", "job_id": "job-3"}, "run-2"),
+        ({"job_id": "job-3"}, "job-3"),
+        ({}, None),
+    ],
+)
+def test_embedding_sends_the_ambient_request_id_after_signing(monkeypatch, ambient, expected) -> None:
+    """The gateway and GPU log the caller's id instead of a random one (plan 2026-11-10)."""
+    from scr.observability import correlation_context
+
+    seen: list[httpx.Request] = []
+    monkeypatch.setenv("MODEL_GATEWAY_URL", "http://gateway.internal:8000")
+    monkeypatch.setenv("RAVEN_CHAT_SITE", "raven.localhost")
+    http = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: seen.append(request) or httpx.Response(200, json={"data": [{"index": 0, "embedding": [1.0]}]})
+        )
+    )
+    provider = ModalBGEEmbeddingProvider(http_client=http, service_auth_settings=_settings())
+    try:
+        with correlation_context(**ambient):
+            assert provider.embed_texts(["one"]) == [[1.0]]
+    finally:
+        http.close()
+
+    assert seen[0].headers.get("X-Request-ID") == expected
+    assert "x-request-id" not in seen[0].headers["signature-input"].lower()
+
+
 def test_validate_configuration_signs_locally_without_sending_a_gateway_request(monkeypatch) -> None:
     monkeypatch.setenv("MODEL_GATEWAY_URL", "http://gateway.internal:8000")
     monkeypatch.setenv("RAVEN_CHAT_SITE", "raven.localhost")

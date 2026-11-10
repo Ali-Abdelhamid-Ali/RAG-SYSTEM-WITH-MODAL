@@ -504,3 +504,62 @@ def test_an_unenrolled_actor_is_403(monkeypatch) -> None:
         anyio.run(lambda: composition.RequestStudentFiles(request=object()).page(
             owner_user_id="s@x", course="C1", limit=10, before=None))
     assert refused.value.status_code == 403
+
+
+# -- plan 2026-11-10 (phase 1): the adapters' refusals carry a fixed reason ----------
+
+
+def test_the_adapters_refusals_name_their_reasons(monkeypatch) -> None:
+    from uuid import uuid4
+
+    def refuse(self, token):
+        raise FrappeAuthError("no", status=401)
+
+    def down(self, token):
+        raise FrappeUnavailable("down")
+
+    for call, reason in ((refuse, "introspect_refused"), (down, "frappe_unavailable")):
+        verifier = composition.mobile_bearer_verifier(
+            type("R", (), {"introspect_token": call, "get_logged_user": call})(),
+            AssistantMobileSettings(token_cache_seconds=0, failed_auth_per_minute=1),
+        )
+        with pytest.raises((MobileRefusal, MobileUnavailable)) as raised:
+            BearerTokenIdentity(verifier).verify("token", client_ip="203.0.113.9")
+        assert raised.value.reason == reason
+        if call is refuse:
+            with pytest.raises(MobileRefusal) as throttled:
+                BearerTokenIdentity(verifier).verify("other", client_ip="203.0.113.9")
+            assert throttled.value.reason == "auth_throttled"
+
+    async def forbidden(request, **kwargs):
+        raise HTTPException(status_code=403, detail="x")
+
+    monkeypatch.setattr(composition, "resolve_native_library_selection", forbidden)
+    with pytest.raises(MobileRefusal) as foreign:
+        anyio.run(lambda: RequestSelectionResolver(object()).resolve(
+            owner_user_id="s", course="c", lesson=None, files=(uuid4(),)))
+    assert foreign.value.reason == "foreign_file"
+    with pytest.raises(MobileRefusal) as enrolment:
+        anyio.run(lambda: RequestSelectionResolver(object()).resolve(owner_user_id="s", course="c", lesson="l"))
+    assert enrolment.value.reason == "not_enrolled"
+
+    class JobService:
+        def __init__(self, error):
+            self.error = error
+
+        async def accept_verified_raven_source(self, source, **kwargs):
+            raise self.error
+
+    with pytest.raises(MobileUnavailable) as full:
+        anyio.run(lambda: LifecycleJobAcceptor(JobService(RavenJobQueueFull("full"))).accept("s", library_selection="x"))
+    assert full.value.reason == "queue_full"
+    with pytest.raises(MobileRefusal) as conflict:
+        anyio.run(lambda: LifecycleJobAcceptor(JobService(RavenJobServiceError("c"))).accept("s", library_selection="x"))
+    assert conflict.value.reason == "job_not_accepted"
+
+    def denied(**_kwargs):
+        raise RavenNativeSourceDenied("invalid native message content")
+
+    with pytest.raises(MobileRefusal) as source:
+        MobileQuestionSources(denied)(owner_user_id="s")
+    assert source.value.reason == "source_refused"

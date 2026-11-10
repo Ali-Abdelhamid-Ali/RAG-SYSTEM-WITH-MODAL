@@ -126,3 +126,72 @@ def test_a_failing_publisher_never_breaks_the_dispatcher_and_none_means_no_hint(
             await dispatcher._drain_preview_tasks()
 
     asyncio.run(scenario())
+
+
+def test_job_transition_is_logged_with_code_labels_only(monkeypatch) -> None:
+    """Plan 2026-11-10 phase 1: every durable state change leaves one line."""
+
+    from scr.integrations import raven_job_service as service
+
+    seen: list[tuple[str, dict]] = []
+    monkeypatch.setattr(service, "log_metric", lambda event, **fields: seen.append((event, fields)) or True)
+    job_id = "11111111-1111-4111-8111-111111111111"
+    service._log_job_transition("fail_pre_dispatch", {"job_id": job_id, "failure_kind": "Model_Cold_Start"}, True)
+    service._log_job_transition("get_job", {"job_id": job_id}, None)
+    assert seen == [(
+        "job_transition",
+        {"transition": "fail_pre_dispatch", "job_id": job_id, "transition_failure_kind": "model_cold_start", "transition_result": "applied"},
+    )]
+
+
+def test_stage_timing_reports_an_expired_deadline_as_failure(monkeypatch) -> None:
+    from uuid import uuid4
+    import time as _time
+
+    from scr.integrations import raven_job_service as service
+
+    seen: list[dict] = []
+    monkeypatch.setattr(service, "log_metric", lambda event, **fields: seen.append(fields) or True)
+    service._stage_timing(uuid4(), "claim", _time.monotonic(), outcome="native_library_e2e_deadline_exceeded")
+    assert seen[0]["outcome"] == "failure"
+    assert seen[0]["error_code"] == "native_library_e2e_deadline_exceeded"
+
+
+def test_an_idle_claim_poll_writes_no_transition_line(monkeypatch) -> None:
+    from scr.integrations import raven_job_service as service
+
+    seen: list[str] = []
+    monkeypatch.setattr(service, "log_metric", lambda event, **fields: seen.append(event) or True)
+    service._log_job_transition("claim_next_generation", {}, None)
+    service._log_job_transition("claim_next_delivery", {}, None)
+    assert seen == []
+
+
+def test_a_transient_mariadb_conflict_is_retried_and_a_real_error_is_not(monkeypatch) -> None:
+    """Plan 2026-11-10: errno 1020 (snapshot isolation), 1213 and 1205 retry; others raise."""
+
+    import anyio
+    import pymysql
+    from sqlalchemy.exc import OperationalError
+
+    from scr.integrations import raven_job_service as service
+
+    monkeypatch.setattr(service, "_CONFLICT_BACKOFF_SECONDS", 0.0)
+    monkeypatch.setattr(service, "log_metric", lambda *a, **k: True)
+    calls = {"n": 0}
+
+    def flaky():
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise OperationalError("SELECT", {}, pymysql.err.OperationalError(1020, "Record has changed since last read"))
+        return "claimed"
+
+    assert anyio.run(service._with_conflict_retry, "claim_next_generation", flaky) == "claimed"
+    assert calls["n"] == 3
+
+    def broken():
+        raise OperationalError("SELECT", {}, pymysql.err.OperationalError(1146, "no such table"))
+
+    with pytest.raises(OperationalError):
+        anyio.run(service._with_conflict_retry, "claim_next_generation", broken)
+    assert service._transient_db_errno(ValueError("x")) is None

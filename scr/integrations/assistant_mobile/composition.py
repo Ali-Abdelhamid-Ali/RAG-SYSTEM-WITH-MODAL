@@ -132,12 +132,14 @@ class BearerTokenIdentity:
     def verify(self, token: str, *, client_ip: str) -> StudentPrincipal:
         try:
             return self._verifier.verify(token, client_ip=client_ip)
-        except MobileAuthDenied:
-            raise MobileRefusal(401, "Not permitted") from None
+        except MobileAuthDenied as denied:
+            raise MobileRefusal(401, "Not permitted", reason=denied.reason) from None
         except MobileAuthThrottled:
-            raise MobileRefusal(429, "Too many failed attempts. Please wait and try again.") from None
+            raise MobileRefusal(
+                429, "Too many failed attempts. Please wait and try again.", reason="auth_throttled",
+            ) from None
         except MobileAuthUnavailable:
-            raise MobileUnavailable("identity unavailable") from None
+            raise MobileUnavailable("identity unavailable", reason="frappe_unavailable") from None
 
 
 class DevStaticTokenIdentity:
@@ -157,11 +159,11 @@ class DevStaticTokenIdentity:
         del client_ip  # the local backend has no failed-check budget
         secret, separator, user = token.partition(":")
         if not separator or not hmac.compare_digest(secret.encode("utf-8"), self._secret):
-            raise MobileRefusal(401, "Not permitted")
+            raise MobileRefusal(401, "Not permitted", reason="dev_token_refused")
         try:
             self._identities.fetch(user)
         except LibraryIdentityDenied:
-            raise MobileRefusal(401, "Not permitted") from None
+            raise MobileRefusal(401, "Not permitted", reason="dev_identity_unknown") from None
         return StudentPrincipal(
             sub=user, role="student", channel="mobile", client_id=DEV_STATIC_CLIENT_ID, expires_at=None
         )
@@ -202,7 +204,7 @@ class FrappeEnrollmentReader:
         try:
             enrolled = bool(self._client.list_enrollments(owner_user_id, course=course, limit=1))
         except FrappeRestError:
-            raise MobileUnavailable("enrolment source unavailable") from None
+            raise MobileUnavailable("enrolment source unavailable", reason="frappe_unavailable") from None
         if enrolled and self._cache is not None:
             self._cache.put(key, True)
         return enrolled
@@ -253,14 +255,16 @@ class RequestSelectionResolver:
             # is refused like an unavailable one: never "not enrolled", which
             # would tell the asker another student's file exists.
             if error.status_code == 403 and files:
-                raise MobileRefusal(417, "A chosen lesson or file is not available.") from None
+                raise MobileRefusal(417, "A chosen lesson or file is not available.", reason="foreign_file") from None
             if error.status_code == 403:
-                raise MobileRefusal(403, "You are not enrolled in this course.") from None
+                raise MobileRefusal(403, "You are not enrolled in this course.", reason="not_enrolled") from None
             if error.status_code in {400, 404, 409, 422}:
-                raise MobileRefusal(417, "A chosen lesson or file is not available.") from None
-            raise MobileUnavailable("library unavailable") from None
+                raise MobileRefusal(
+                    417, "A chosen lesson or file is not available.", reason="invalid_selection",
+                ) from None
+            raise MobileUnavailable("library unavailable", reason="library_unavailable") from None
         except ValueError:
-            raise MobileRefusal(417, "Invalid course or lesson.") from None
+            raise MobileRefusal(417, "Invalid course or lesson.", reason="invalid_selection") from None
 
 
 class RequestStudentFiles:
@@ -301,7 +305,7 @@ class RequestStudentFiles:
         try:
             cursor = decode_file_cursor(before) if before else None
         except StudentFileCursorInvalid:
-            raise MobileRefusal(417, "before is invalid.") from None
+            raise MobileRefusal(417, "before is invalid.", reason="invalid_cursor") from None
         resolved = await self._actor(owner_user_id)
         page = await self._library(
             StudentFiles(resolved.runtime).page, actor=resolved.actor, course_ref=canonical_lms_course_ref(course),
@@ -327,11 +331,11 @@ class RequestStudentFiles:
         except LibraryConflict as conflict:
             # The library checked ownership first, so these are the student's own file.
             if conflict.code == _FILE_DELETED:
-                raise MobileRefusal(404, "File not found.") from None
+                raise MobileRefusal(404, "File not found.", reason="file_deleted") from None
             return  # still being deleted: the first delete's answer again
         except MobileRefusal as refusal:
             if refusal.status_code == 403:
-                raise MobileRefusal(404, "File not found.") from None
+                raise MobileRefusal(404, "File not found.", reason="foreign_file") from None
             raise
 
     async def _actor(self, owner_user_id: str) -> Any:
@@ -354,7 +358,9 @@ class RequestStudentFiles:
             if conflict.code in passed_conflicts:
                 raise
             if conflict.code == _REQUEST_ID_REUSED:
-                raise MobileRefusal(417, "request_id was already used with different files.") from None
+                raise MobileRefusal(
+                    417, "request_id was already used with different files.", reason="request_id_reused",
+                ) from None
             raise _mobile_error(library_error_http(conflict)) from None
         except Exception as error:  # noqa: BLE001 - the library's typed errors, mapped once
             raise _mobile_error(library_error_http(error)) from None
@@ -369,12 +375,12 @@ _DELETE_STATE_CONFLICTS = frozenset({_FILE_BEING_DELETED, _FILE_DELETED})
 
 def _mobile_error(error: HTTPException) -> Exception:
     if error.status_code == 403:
-        return MobileRefusal(403, "You are not enrolled in this course.")
+        return MobileRefusal(403, "You are not enrolled in this course.", reason="not_enrolled")
     if error.status_code == 404:
-        return MobileRefusal(404, "File not found.")
+        return MobileRefusal(404, "File not found.", reason="file_not_found")
     if error.status_code in {400, 409, 413, 415, 422}:
-        return MobileRefusal(417, "The file was refused (type, size or name).")
-    return MobileUnavailable("library unavailable")
+        return MobileRefusal(417, "The file was refused (type, size or name).", reason="unsupported_file")
+    return MobileUnavailable("library unavailable", reason="library_unavailable")
 
 
 class RequestCourseCatalog:
@@ -394,13 +400,13 @@ class RequestCourseCatalog:
         except HTTPException as error:
             if error.status_code == 403:
                 return ()  # not a student, or enrolled nowhere: an empty menu
-            raise MobileUnavailable("library identity unavailable") from None
+            raise MobileUnavailable("library identity unavailable", reason="library_identity_unavailable") from None
         try:
             offered = await run_in_threadpool(
                 LibraryApiService(resolved.runtime).management.list_selectable_courses, actor=resolved.actor
             )
         except Exception:  # noqa: BLE001 - a menu that cannot be read is unavailable, never empty
-            raise MobileUnavailable("library course menu unavailable") from None
+            raise MobileUnavailable("library course menu unavailable", reason="course_menu_unavailable") from None
         return tuple(
             MobileCourse(course=line.lms_course, title=line.title, chapter_count=line.chapter_count)
             for line in offered
@@ -412,20 +418,20 @@ class RequestCourseCatalog:
             resolved = await resolve_library_actor_for_owner(self._request, owner_user_id=owner_user_id)
         except HTTPException as error:
             if error.status_code == 403:
-                raise MobileRefusal(404, "Course not found.") from None
-            raise MobileUnavailable("library identity unavailable") from None
+                raise MobileRefusal(404, "Course not found.", reason="course_not_found") from None
+            raise MobileUnavailable("library identity unavailable", reason="library_identity_unavailable") from None
         try:
             chapters = await run_in_threadpool(
                 LibraryApiService(resolved.runtime).management.list_course_lessons,
                 actor=resolved.actor, course_key=canonical_lms_course_ref(course),
             )
         except Exception:  # noqa: BLE001 - a list that cannot be read is unavailable, never empty
-            raise MobileUnavailable("library lesson list unavailable") from None
+            raise MobileUnavailable("library lesson list unavailable", reason="lesson_list_unavailable") from None
         if chapters is None:
             # Not one of this student's selectable courses: the same answer for
             # "not enrolled" and "no such course", so nothing about another
             # course is revealed.
-            raise MobileRefusal(404, "Course not found.")
+            raise MobileRefusal(404, "Course not found.", reason="course_not_found")
         return tuple(
             MobileChapter(
                 chapter=chapter.chapter, title=chapter.title, chapter_number=chapter.chapter_number,
@@ -465,9 +471,9 @@ class LifecycleJobAcceptor:
         try:
             accepted = await lifecycle.accept_verified_source(source, library_selection=library_selection)
         except RavenJobQueueFull:
-            raise MobileUnavailable("job queue full") from None
+            raise MobileUnavailable("job queue full", reason="queue_full") from None
         except (RavenJobServiceError, RavenNativeSourceError, ValueError):
-            raise MobileRefusal(417, "The question could not be accepted.") from None
+            raise MobileRefusal(417, "The question could not be accepted.", reason="job_not_accepted") from None
         return accepted.job_id
 
 
@@ -481,7 +487,7 @@ class MobileQuestionSources:
         try:
             return self._build(**arguments)
         except RavenNativeSourceError:
-            raise MobileRefusal(417, "The question could not be accepted.") from None
+            raise MobileRefusal(417, "The question could not be accepted.", reason="source_refused") from None
 
 
 def mobile_bearer_verifier(

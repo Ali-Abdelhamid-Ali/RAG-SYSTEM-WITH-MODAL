@@ -47,8 +47,16 @@ import math
 import time
 from typing import Callable
 
+from scr.observability import log_metric
+
 from .config import PRIORITY_BATCH, PRIORITY_CLASSES, PRIORITY_INTERACTIVE, PoolPlan
 from . import telemetry
+
+
+def pool_route_label(label: str) -> str:
+    """A pool label (``chat+rerank``) as a log ``route_label`` (``chat_rerank``)."""
+
+    return label.replace("+", "_")
 
 
 class AdmissionRefused(Exception):
@@ -285,6 +293,12 @@ class CircuitBreaker:
             self.consecutive_failures = 0
         telemetry.CIRCUIT_STATE.labels(self.label).set(telemetry.CIRCUIT_STATE_VALUE[state])
         telemetry.CIRCUIT_TRANSITIONS.labels(self.label, state).inc()
+        # One line per transition: which pool, into which state, after how many failures.
+        log_metric(
+            "medmo_gateway", stage="admission", provider="gateway",
+            route_label=pool_route_label(self.label), transition=f"circuit_{state}",
+            count=self.consecutive_failures,
+        )
 
     def retry_after(self) -> int:
         if self._state == OPEN:

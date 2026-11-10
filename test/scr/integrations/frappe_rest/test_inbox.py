@@ -723,7 +723,10 @@ def test_the_poll_reconcile_and_cold_start_summaries_are_metric_events(monkeypat
 
     service = RavenInboxService(poller=world.poller(), reconciler=Reconciler(), settings=world.settings)  # type: ignore[arg-type]
     _run(service.run_once)
-    assert events == [
+    # Plan 2026-11-10: each row also has its own ``raven_inbox_message`` line (tested
+    # in ``test_inbox_observability.py``); this test pins the summaries only.
+    summaries = {"raven_inbox_poll", "raven_inbox_reconcile", "raven_inbox_cold_start"}
+    assert [event for event in events if event[0] in summaries] == [
         ("raven_inbox_poll", {"inbox_leased": True, "inbox_read": 3, "inbox_accepted": 2, "inbox_skipped": 1,
                               "inbox_placeholders": 2, "inbox_notices": 0, "inbox_files_staged": 0,
                               "inbox_files_finished": 0, "inbox_threads_opened": 0}),

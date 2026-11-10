@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from sqlalchemy import Engine, event, create_engine
@@ -56,6 +57,25 @@ def _sql_operation(context: Any) -> str:
     return "other"
 
 
+_OWN_TABLE_PREFIX = "rag_"
+_SQL_TABLE = re.compile(r"\b(?:FROM|INTO|UPDATE|JOIN|TABLE)\s+`?([A-Za-z_][A-Za-z0-9_]{0,55})`?", re.IGNORECASE)
+
+
+def sql_statement_name(operation: str | None, statement: Any) -> str:
+    """A stable, text-free name for a statement: its operation and first table.
+
+    Plan 2026-11-10 (phase 1): a slow query line said only ``select``.  The
+    table name is a schema identifier from our own code, never a bound value
+    (parameters stay hidden); anything that does not look like one is dropped.
+    """
+
+    op = operation if isinstance(operation, str) and operation.isalpha() else "other"
+    match = _SQL_TABLE.search(statement) if isinstance(statement, str) else None
+    table = match.group(1).lower() if match else ""
+    # Only our own schema's tables are named; any other identifier is dropped.
+    return f"{op}_{table}" if table.startswith(_OWN_TABLE_PREFIX) else op
+
+
 def _end_timer(timer: SafeStageTimer | None, *, error: BaseException | None = None, cancelled: bool = False) -> None:
     """End best-effort telemetry without allowing it to affect SQL work."""
 
@@ -93,8 +113,9 @@ def install_sql_observability(engine: Engine) -> Engine:
     def _before_cursor_execute(connection, _cursor, _statement, _parameters, context, _executemany) -> None:
         try:
             operation = _sql_operation(context)
-            timer = SafeStageTimer.begin("sql_query", sql_operation=operation)
-            connection.info.setdefault(_QUERY_TIMERS, []).append((timer, operation))
+            name = sql_statement_name(operation, _statement)
+            timer = SafeStageTimer.begin("sql_query", sql_operation=operation, sql_name=name)
+            connection.info.setdefault(_QUERY_TIMERS, []).append((timer, operation, name))
         except Exception:
             return
 
@@ -103,9 +124,9 @@ def install_sql_observability(engine: Engine) -> Engine:
         try:
             timers = connection.info.get(_QUERY_TIMERS)
             item = timers.pop() if isinstance(timers, list) and timers else None
-            timer, operation = item if isinstance(item, tuple) else (None, None)
+            timer, operation, name = item if isinstance(item, tuple) else (None, None, None)
             if timer is not None:
-                timer.end(sql_operation=operation)
+                timer.end(sql_operation=operation, sql_name=name)
         except Exception:
             return
 
@@ -115,9 +136,9 @@ def install_sql_observability(engine: Engine) -> Engine:
             connection = getattr(context, "connection", None)
             timers = getattr(connection, "info", {}).get(_QUERY_TIMERS) if connection is not None else None
             item = timers.pop() if isinstance(timers, list) and timers else None
-            timer, operation = item if isinstance(item, tuple) else (None, None)
+            timer, operation, name = item if isinstance(item, tuple) else (None, None, None)
             if timer is not None:
-                timer.fail(getattr(context, "original_exception", None), sql_operation=operation)
+                timer.fail(getattr(context, "original_exception", None), sql_operation=operation, sql_name=name)
         except Exception:
             return
 

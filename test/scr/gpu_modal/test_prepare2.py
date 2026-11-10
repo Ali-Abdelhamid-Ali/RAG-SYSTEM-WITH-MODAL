@@ -75,7 +75,7 @@ class _RemoteFunction:
 def _modal_stub(log: list, *, local: bool = False) -> types.ModuleType:
     stub = types.ModuleType("modal")
     root = _Recorder(log, "modal")
-    for name in ("App", "Image", "Volume", "Secret", "Server", "Workspace", "enter", "exit", "concurrent", "enable_output"):
+    for name in ("App", "Image", "Volume", "Secret", "Server", "Workspace", "enter", "exit", "concurrent", "enable_output", "fastapi_endpoint", "Period", "Dict"):
         setattr(stub, name, getattr(root, name))
     stub.is_local = lambda: local
     return stub
@@ -352,7 +352,7 @@ def test_the_names_follow_a_rename_in_the_serving_code(monkeypatch, isolated_mod
     assert ("medmo-model-renamed", "/weights/medmo") in renamed.live_app.volumes
     problems = module.account_mismatches(renamed, module.build_artifacts(renamed))
     assert any("table has 'medmo-model'" in problem for problem in problems)
-    assert any("code declares 'medmo-model-renamed' (scr/gpu_modal/query_path_inference/deployment.py:29)" in problem for problem in problems)
+    assert any("code declares 'medmo-model-renamed' (scr/gpu_modal/query_path_inference/deployment.py:30)" in problem for problem in problems)
     assert any("'rag-query-renamed'" in problem for problem in problems)
 
 
@@ -1183,3 +1183,19 @@ def test_a_deploy_value_that_conflicts_with_the_profile_is_refused_before_contac
     code = module.main(["run", "--yes"], ops=_forbidden(module), out=out, environ={"RAG_QUERY_MODAL_GPU": "L4"})
     assert code == module.EXIT_REFUSED and "conflicts with deploy profile production" in out.text
     assert log == []
+
+
+def test_the_endpoint_file_may_carry_the_scale_control_url_and_nothing_else() -> None:
+    """Plan 2026-11-10: GPU_SCALE_URL rides beside the model routes, never instead of one."""
+
+    from scr.gpu_modal import prepare2
+    from scr.gpu_modal import account_names as account
+
+    urls = {name: "https://example--rag-query-path-inference-queryserver.modal.run" for name in account.ENDPOINT_VARIABLES}
+    with_scale = {**urls, "GPU_SCALE_URL": "https://example--rag-query-path-inference-gpu-scale.modal.run"}
+    assert "GPU_SCALE_URL=" in prepare2.render_endpoints_file(with_scale)
+    assert "GPU_SCALE_URL=" not in prepare2.render_endpoints_file(urls)
+    with pytest.raises(RuntimeError):
+        prepare2.render_endpoints_file({**urls, "SOMETHING_ELSE": "https://x.modal.run"})
+    with pytest.raises(RuntimeError):
+        prepare2.render_endpoints_file({"GPU_SCALE_URL": with_scale["GPU_SCALE_URL"]})

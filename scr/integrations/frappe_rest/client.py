@@ -14,6 +14,14 @@ What it guarantees
 * **A circuit breaker.**  After ``circuit_failure_threshold`` consecutive
   transient failures every call fails fast with ``FrappeUnavailable`` for
   ``circuit_reset_seconds``; then one trial call decides.
+* **One log line per call** (plan 2026-11-10, phase 1).  Every call ends in
+  one ``frappe_call`` metric: the Frappe method as a code label
+  (``route_label``, e.g. ``get_messages``, ``get_raven_message``), its
+  duration, the last HTTP status, the attempts made and, on failure, the
+  error class; a call refused by the open circuit says
+  ``refusal_reason=circuit_open``.  Each breaker transition is a line of its
+  own (``transition`` = ``circuit_opened|circuit_half_open|circuit_closed``).
+  No URL, filter, document name, body or credential is ever logged.
 * **Bounded reads, no redirects.**  A body larger than its limit is refused
   while it is read.  ``follow_redirects=False`` always.
 * **No secret anywhere.**  Errors carry fixed text, an HTTP status and at most
@@ -24,13 +32,14 @@ What it guarantees
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from collections.abc import Callable, Mapping, Sequence
 from threading import Lock
 from typing import Any, Literal
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, unquote, urlencode, urlsplit
 
 import httpx
 
@@ -46,10 +55,12 @@ from scr.integrations.frappe_rest.errors import (
 )
 from scr.integrations.frappe_rest.oauth import TokenIntrospection, parse_token_introspection
 from scr.integrations.frappe_rest.settings import FrappeRestSettings
+from scr.observability import log_metric
 
 __all__ = [
     "MESSAGE_FIELDS",
     "CircuitBreaker",
+    "CircuitOpen",
     "FrappeRestClient",
     "Principal",
 ]
@@ -80,15 +91,31 @@ _IDEMPOTENT_METHODS = frozenset({"GET", "PUT", "HEAD"})
 _MAX_LIST_LIMIT = 500
 _MAX_ERROR_BODY_BYTES = 64 * 1024
 _FILE_PREFIXES = ("/private/files/", "/files/")
+_METHOD_PREFIX = "/api/method/"
+_RESOURCE_PREFIX = "/api/resource/"
+_LABEL_UNSAFE = re.compile(r"[^a-z0-9]+")
+_LABEL_MAX = 64
+#: ``CircuitBreaker`` transitions, as logged in ``frappe_call.transition``.
+CircuitTransition = Literal["circuit_opened", "circuit_half_open", "circuit_closed"]
 
 
 class CircuitBreaker:
-    """Consecutive-failure breaker: closed -> open -> one half-open trial."""
+    """Consecutive-failure breaker: closed -> open -> one half-open trial.
 
-    def __init__(self, *, threshold: int, reset_seconds: float, clock: Callable[[], float] = time.monotonic) -> None:
+    ``on_transition`` (optional) hears every state change once, outside the
+    lock: ``circuit_opened`` (threshold reached or the trial failed),
+    ``circuit_half_open`` (the trial call starts), ``circuit_closed`` (a
+    success after the circuit was open).
+    """
+
+    def __init__(
+        self, *, threshold: int, reset_seconds: float, clock: Callable[[], float] = time.monotonic,
+        on_transition: Callable[[CircuitTransition], None] | None = None,
+    ) -> None:
         self._threshold = threshold
         self._reset_seconds = reset_seconds
         self._clock = clock
+        self._on_transition = on_transition
         self._lock = Lock()
         self._failures = 0
         self._opened_at: float | None = None
@@ -105,23 +132,52 @@ class CircuitBreaker:
                 return
             remaining = self._opened_at + self._reset_seconds - self._clock()
             if remaining > 0 or self._trial_in_flight:
-                raise FrappeUnavailable(
+                raise CircuitOpen(
                     "Frappe circuit is open", retry_after_seconds=max(int(remaining) + 1, 1)
                 )
             self._trial_in_flight = True
+        self._notify("circuit_half_open")
 
     def record_success(self) -> None:
         with self._lock:
+            was_open = self._opened_at is not None
             self._failures = 0
             self._opened_at = None
             self._trial_in_flight = False
+        if was_open:
+            self._notify("circuit_closed")
 
     def record_failure(self) -> None:
         with self._lock:
             self._failures += 1
+            opened = False
             if self._trial_in_flight or self._failures >= self._threshold:
+                opened = self._opened_at is None or self._trial_in_flight
                 self._opened_at = self._clock()
             self._trial_in_flight = False
+        if opened:
+            self._notify("circuit_opened")
+
+    def _notify(self, transition: CircuitTransition) -> None:
+        if self._on_transition is None:
+            return
+        try:
+            self._on_transition(transition)
+        except Exception:  # noqa: BLE001 - telemetry never changes a call's result
+            return
+
+
+class CircuitOpen(FrappeUnavailable):
+    """``FrappeUnavailable`` raised without a request because the circuit is open."""
+
+
+@dataclass(slots=True)
+class _CallRecord:
+    """What one ``_request`` did, for its ``frappe_call`` line."""
+
+    attempts: int = 0
+    http_status: int | None = None
+    circuit_open: bool = False
 
 
 class FrappeRestClient:
@@ -154,6 +210,7 @@ class FrappeRestClient:
             threshold=settings.circuit_failure_threshold,
             reset_seconds=settings.circuit_reset_seconds,
             clock=clock,
+            on_transition=_log_circuit_transition,
         )
 
     @classmethod
@@ -517,8 +574,40 @@ class FrappeRestClient:
         limit: int | None = None,
         idempotent: bool | None = None,
     ) -> Any:
-        """One bounded call; ``authorization=""`` sends no ``Authorization`` header (a guest method)."""
+        """One bounded call; ``authorization=""`` sends no ``Authorization`` header (a guest method).
 
+        Every call, whatever its end, writes one ``frappe_call`` line (module docstring).
+        """
+
+        route_label = _route_label(method, path)
+        record = _CallRecord()
+        started = time.monotonic()
+        try:
+            result = self._request_with_retries(
+                method, path, record, principal=principal, authorization=authorization, params=params,
+                json_body=json_body, form_body=form_body, raw=raw, limit=limit, idempotent=idempotent,
+            )
+        except Exception as error:
+            _log_call(route_label, record, started, error)
+            raise
+        _log_call(route_label, record, started, None)
+        return result
+
+    def _request_with_retries(
+        self,
+        method: str,
+        path: str,
+        record: _CallRecord,
+        *,
+        principal: Principal | None,
+        authorization: str | None,
+        params: Mapping[str, str] | None,
+        json_body: Mapping[str, Any] | None,
+        form_body: Mapping[str, str] | None,
+        raw: bool,
+        limit: int | None,
+        idempotent: bool | None,
+    ) -> Any:
         header = authorization if authorization is not None else self._credentials[principal or ""].authorization()
         headers = {"Accept": "application/json" if not raw else "*/*"}
         if header:
@@ -535,7 +624,12 @@ class FrappeRestClient:
         byte_limit = limit if limit is not None else self._settings.max_response_bytes
         attempts = self._settings.max_retries + 1
         for attempt in range(attempts):
-            self._breaker.before_call()
+            try:
+                self._breaker.before_call()
+            except CircuitOpen:
+                record.circuit_open = True
+                raise
+            record.attempts = attempt + 1
             outcome = self._attempt(method, url, headers, params, content, byte_limit)
             if outcome is _TOO_LARGE:
                 self._breaker.record_success()
@@ -550,6 +644,7 @@ class FrappeRestClient:
                     continue
                 raise FrappeUnavailable("Frappe is unreachable")
             status, body_bytes, response_headers = outcome
+            record.http_status = status
             if status >= 500:
                 self._breaker.record_failure()
                 if idempotent and attempt + 1 < attempts:
@@ -635,6 +730,53 @@ _TOO_LARGE = object()
 @dataclass(frozen=True, slots=True)
 class _TransportFailure:
     never_sent: bool
+
+
+def _code_label(text: str) -> str:
+    label = _LABEL_UNSAFE.sub("_", text.lower()).strip("_")[:_LABEL_MAX].rstrip("_")
+    return label if label and label[0].isalpha() else "unknown_route"
+
+
+def _route_label(method: str, path: str) -> str:
+    """The Frappe method of a call as a code label; never a document name or a file path.
+
+    ``/api/method/raven.api.chat_stream.get_messages`` -> ``get_messages``;
+    ``GET /api/resource/Raven Message/<name>`` -> ``get_raven_message``
+    (``list_`` without a name, ``update_`` for a PUT); a file -> ``download_file``.
+    """
+
+    if path.startswith(_METHOD_PREFIX):
+        return _code_label(path[len(_METHOD_PREFIX):].rsplit(".", 1)[-1])
+    if path.startswith(_RESOURCE_PREFIX):
+        parts = path[len(_RESOURCE_PREFIX):].split("/")
+        verb = "list" if len(parts) == 1 else {"GET": "get", "PUT": "update", "DELETE": "delete"}.get(method, "post")
+        return _code_label(f"{verb}_{unquote(parts[0])}")
+    if path.startswith(_FILE_PREFIXES):
+        return "download_file"
+    return "unknown_route"
+
+
+def _log_call(route_label: str, record: _CallRecord, started: float, error: BaseException | None) -> None:
+    """The one ``frappe_call`` line of a call (allowlisted fields only)."""
+
+    fields: dict[str, Any] = {
+        "route_label": route_label,
+        "duration_ms": max(int((time.monotonic() - started) * 1000), 0),
+        "attempts": record.attempts,
+        "outcome": "success" if error is None else "failure",
+    }
+    if record.http_status is not None:
+        fields["http_status"] = record.http_status
+    if error is not None:
+        fields["error_class"] = type(error).__name__
+    if record.circuit_open:
+        fields["refusal_reason"] = "circuit_open"
+    log_metric("frappe_call", **fields)
+
+
+def _log_circuit_transition(transition: CircuitTransition) -> None:
+    log_metric("frappe_call", route_label="circuit_breaker", transition=transition,
+               outcome="failure" if transition == "circuit_opened" else "success")
 
 
 def _resource_path(doctype: str, name: str | None = None) -> str:

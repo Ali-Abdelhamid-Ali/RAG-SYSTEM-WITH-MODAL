@@ -1005,10 +1005,30 @@ def test_the_gateway_admits_the_capacity_300_plan(monkeypatch: pytest.MonkeyPatc
     assert (pool.capacity, pool.interactive_reserve) == (400, 100)
     assert dict(pool.route_ceilings)["chat"] == 320
     assert (settings.pool_queue_max_waiters, settings.pool_queue_wait_seconds) == (400, 60.0)
-    assert (settings.rate_limit_requests_per_minute, settings.upstream_max_connections) == (3000, 400)
+    assert (settings.rate_limit_requests_per_minute, settings.upstream_max_connections) == (6000, 400)
 
 
 def test_the_inbox_handles_eight_students_at_once() -> None:
     from scr.integrations.frappe_rest.settings import RavenInboxSettings
 
     assert RavenInboxSettings.from_environment(_rendered("raven-inbox")).concurrency == 8
+
+
+def test_the_dispatcher_carries_the_burst_scale_out_settings() -> None:
+    """Plan 2026-11-10: the backlog-driven scale-out reaches the dispatcher, on by default."""
+
+    from scr.integrations.gpu_scale import GpuScaleSettings
+
+    text = (Path(__file__).resolve().parents[3] / "infrastructure/production/compose.yml").read_text(encoding="utf-8")
+    for name in (
+        "RAVEN_GPU_SCALE_ENABLED", "RAVEN_GPU_SCALE_MAX_CONTAINERS", "RAVEN_GPU_SCALE_QUESTIONS_PER_CONTAINER_PER_SECOND",
+        "RAVEN_GPU_SCALE_COLD_START_SECONDS", "RAVEN_GPU_SCALE_MARGIN_SECONDS", "RAVEN_GPU_SCALE_HINT_TTL_SECONDS",
+        "RAVEN_GPU_SCALE_TICK_SECONDS", "RAG_LOG_DETAIL",
+    ):
+        assert f"  {name}: ${{" in text, name
+    defaults = GpuScaleSettings.from_environment({
+        "RAVEN_GPU_SCALE_ENABLED": "true", "RAVEN_GPU_SCALE_MAX_CONTAINERS": "4",
+        "RAVEN_GPU_SCALE_QUESTIONS_PER_CONTAINER_PER_SECOND": "5", "RAVEN_GPU_SCALE_COLD_START_SECONDS": "180",
+        "RAVEN_GPU_SCALE_MARGIN_SECONDS": "60",
+    })
+    assert defaults.drain_seconds == 240

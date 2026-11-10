@@ -1926,3 +1926,36 @@ def test_ws3_the_signed_gate_does_not_intercept_the_mobile_routes() -> None:
 
     for path in ("/v1/assistant/ask", "/v1/assistant/turns", "/v1/assistant/turns/x"):
         assert service_route_policy(path) is None
+
+
+def test_every_mobile_assistant_operation_has_a_fixed_request_label() -> None:
+    """Plan 2026-11-10 (phase 1): no ``/v1/assistant/*`` request is logged as ``POST_unknown``.
+
+    The table is checked against the rendered schema (``app.openapi()``), both
+    ways: each label names a mounted operation, and each mounted path has one.
+    """
+
+    from scr.integrations.assistant_mobile.composition import install_assistant_mobile_routes
+    from scr.integrations.assistant_mobile.routes import ASSISTANT_ROUTE_LABELS
+
+    app = FastAPI()
+    install_assistant_mobile_routes(app)
+    mounted = {path for path in app.openapi()["paths"] if path.startswith("/v1/assistant/")}
+    assert mounted == set(ASSISTANT_ROUTE_LABELS)
+    concrete = {
+        "/v1/assistant/ask": "assistant_ask",
+        "/v1/assistant/turns": "assistant_turns",
+        "/v1/assistant/turns/6f1c1f43-7d0e-4c55-9d3e-1d2b3c4d5e6f": "assistant_turn",
+        "/v1/assistant/conversations": "assistant_conversations",
+        "/v1/assistant/status": "assistant_status",
+        "/v1/assistant/courses": "assistant_courses",
+        "/v1/assistant/courses/student-course/lessons": "assistant_course_lessons",
+        "/v1/assistant/files": "assistant_files",
+        "/v1/assistant/files/6f1c1f43-7d0e-4c55-9d3e-1d2b3c4d5e6f": "assistant_file",
+    }
+    assert set(concrete.values()) == set(ASSISTANT_ROUTE_LABELS.values())
+    for path, label in concrete.items():
+        assert _request_route_label(path) == label
+    # An unlisted assistant path keeps a fixed label and never its raw segments.
+    assert _request_route_label("/v1/assistant/student-secret/x") == "assistant_unknown"
+    assert _request_route_label("/v1/assistant/courses/c/student-secret") == "assistant_unknown"

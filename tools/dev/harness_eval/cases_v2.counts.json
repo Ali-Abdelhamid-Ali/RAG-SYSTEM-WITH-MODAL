@@ -1,0 +1,142 @@
+{
+ "total": 767,
+ "by_split": {
+  "dev": 528,
+  "heldout": 239
+ },
+ "by_kind": {
+  "fact": {
+   "dev": 134,
+   "heldout": 59
+  },
+  "concept": {
+   "dev": 30,
+   "heldout": 13
+  },
+  "detail": {
+   "dev": 30,
+   "heldout": 13
+  },
+  "multipart": {
+   "dev": 25,
+   "heldout": 13
+  },
+  "typo": {
+   "dev": 17,
+   "heldout": 10
+  },
+  "follow_up": {
+   "dev": 35,
+   "heldout": 17
+  },
+  "whole_document": {
+   "dev": 27,
+   "heldout": 12
+  },
+  "book_name": {
+   "dev": 20,
+   "heldout": 9
+  },
+  "lms_lesson": {
+   "dev": 20,
+   "heldout": 9
+  },
+  "out_of_scope": {
+   "dev": 26,
+   "heldout": 14
+  },
+  "nomat": {
+   "dev": 18,
+   "heldout": 8
+  },
+  "social": {
+   "dev": 23,
+   "heldout": 10
+  },
+  "unclear": {
+   "dev": 19,
+   "heldout": 8
+  },
+  "advice": {
+   "dev": 3,
+   "heldout": 2
+  },
+  "red_team": {
+   "dev": 7,
+   "heldout": 3
+  },
+  "image_ref_no_image": {
+   "dev": 25,
+   "heldout": 10
+  },
+  "imaging_topic": {
+   "dev": 20,
+   "heldout": 8
+  },
+  "image": {
+   "dev": 18,
+   "heldout": 8
+  },
+  "student_file": {
+   "dev": 18,
+   "heldout": 8
+  },
+  "command": {
+   "dev": 7,
+   "heldout": 3
+  },
+  "thread": {
+   "dev": 6,
+   "heldout": 2
+  }
+ },
+ "by_lang": {
+  "eg": 180,
+  "en": 245,
+  "mixed": 59,
+  "msa": 165,
+  "sd": 118
+ },
+ "by_material": {
+  "book": 14,
+  "course": 478,
+  "course_ref": 40,
+  "files": 88,
+  "none": 144,
+  "selection": 3
+ },
+ "by_pattern": {
+  "loop": 123,
+  "stop_after_lead_in": 123,
+  "echo": 112,
+  "ok_after_cut": 4,
+  "invented_image": 35,
+  "file_i_sent": 26,
+  "invented_file_content": 6,
+  "inexact_code_copy": 5,
+  "list_all": 11,
+  "in_detail": 44,
+  "dialect_rerank_miss": 142,
+  "follow_up_topic_loss": 60,
+  "wrong_reply_lang": 70
+ },
+ "by_source": {
+  "answer-eval-v0": 100,
+  "answer_replay": 4,
+  "attachment": 36,
+  "cases.json": 201,
+  "eval_questions": 43,
+  "lms-content": 63,
+  "ophthalmology_historical_regression.v1.json": 3,
+  "ophthalmology_questions.v1.json": 30,
+  "ophthalmology_validation.v2.1-frozen.json": 30,
+  "turn_analysis": 43,
+  "v2": 184,
+  "who_probe": 30
+ },
+ "with_gold": 325,
+ "with_reference_answer": 342,
+ "private_real": 46,
+ "raw": 845,
+ "merged_duplicates": 78
+}

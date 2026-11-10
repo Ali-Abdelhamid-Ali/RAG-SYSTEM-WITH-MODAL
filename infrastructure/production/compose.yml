@@ -88,6 +88,9 @@ x-app-environment: &app-environment
   # metrics and trace timings still see every one.  `full` restores all lines.
   RAG_SQL_STAGE_LOG: ${RAG_SQL_STAGE_LOG:-slow}
   RAG_SQL_STAGE_LOG_SLOW_MS: ${RAG_SQL_STAGE_LOG_SLOW_MS:-100}
+  # Plan 2026-11-10 (phase 1): `full` is the one deep-debug switch (every SQL
+  # line); `standard` keeps one SQL summary per job (`job_sql_summary`).
+  RAG_LOG_DETAIL: ${RAG_LOG_DETAIL:-standard}
   # Capacity review 2026-11-09 (B9): a mobile question's images wait on a
   # volume the API and the dispatcher share, not in the chat Redis, whose
   # noeviction memory a burst of images would fill and so refuse every
@@ -248,6 +251,23 @@ x-app-environment: &app-environment
   # The search-embedding and rerank clients to the gateway: one connection
   # per concurrent retrieval (httpx's own 100 would refuse the 101st).
   RAVEN_LIBRARY_GATEWAY_MAX_CONNECTIONS: ${RAG_LIBRARY_GATEWAY_MAX_CONNECTIONS:-320}
+  # Plan 2026-11-10 (phase 3.2): a cold 3500-question burst inside 8 minutes,
+  # wake-up included.  The dispatcher asks the GPU app for every container the
+  # backlog needs at once (scr/integrations/gpu_scale.py); the rate per
+  # container and the cold start are the measured values, re-measured in the
+  # phase-5 run.  Off with RAG_GPU_SCALE_ENABLED=false.
+  RAVEN_GPU_SCALE_ENABLED: ${RAG_GPU_SCALE_ENABLED:-true}
+  RAVEN_GPU_SCALE_MAX_CONTAINERS: ${RAG_GPU_SCALE_MAX_CONTAINERS:-4}
+  RAVEN_GPU_SCALE_QUESTIONS_PER_CONTAINER_PER_SECOND: ${RAG_GPU_SCALE_QUESTIONS_PER_CONTAINER_PER_SECOND:-5}
+  RAVEN_GPU_SCALE_COLD_START_SECONDS: ${RAG_GPU_SCALE_COLD_START_SECONDS:-180}
+  RAVEN_GPU_SCALE_MARGIN_SECONDS: ${RAG_GPU_SCALE_MARGIN_SECONDS:-60}
+  RAVEN_GPU_SCALE_HINT_TTL_SECONDS: ${RAG_GPU_SCALE_HINT_TTL_SECONDS:-600}
+  RAVEN_GPU_SCALE_TICK_SECONDS: ${RAG_GPU_SCALE_TICK_SECONDS:-5}
+  # Plan 2026-11-10: synthetic ``@load-test.invalid`` students for the burst
+  # test only (scr/integrations/load_test_identity.py).  Off; the run book
+  # switches it on for the test window and off again after.
+  RAVEN_LOAD_TEST_ACTORS_ENABLED: ${RAG_LOAD_TEST_ACTORS_ENABLED:-false}
+  RAVEN_LOAD_TEST_COURSES: ${RAG_LOAD_TEST_COURSES:-}
   # Library (library.activate.compose.yml).  Hybrid is the reviewed default.
   RAG_LIBRARY_ENABLED: "true"
   RAVEN_LIBRARY_QDRANT_URL: http://qdrant:6333
@@ -596,8 +616,11 @@ services:
       GATEWAY_MAX_INFLIGHT_RERANK: ${RAG_GATEWAY_MAX_INFLIGHT_RERANK:-320}
       GATEWAY_POOL_QUEUE_MAX_WAITERS: ${RAG_GATEWAY_POOL_QUEUE_MAX_WAITERS:-400}
       GATEWAY_POOL_QUEUE_WAIT_SECONDS: ${RAG_GATEWAY_POOL_QUEUE_WAIT_SECONDS:-60}
-      GATEWAY_RATE_LIMIT_REQUESTS_PER_MINUTE: ${RAG_GATEWAY_RATE_LIMIT_PER_MINUTE:-3000}
-      GATEWAY_RATE_LIMIT_INTERACTIVE_RESERVE_PER_MINUTE: ${RAG_GATEWAY_RATE_LIMIT_RESERVE_PER_MINUTE:-750}
+      # Plan 2026-11-10: the 3500 burst drains at about 15 questions/s with
+      # about five model calls each, about 4500 a minute; 6000 leaves room
+      # (a quarter reserved for interactive, as before).
+      GATEWAY_RATE_LIMIT_REQUESTS_PER_MINUTE: ${RAG_GATEWAY_RATE_LIMIT_PER_MINUTE:-6000}
+      GATEWAY_RATE_LIMIT_INTERACTIVE_RESERVE_PER_MINUTE: ${RAG_GATEWAY_RATE_LIMIT_RESERVE_PER_MINUTE:-1500}
       GATEWAY_UPSTREAM_MAX_CONNECTIONS: ${RAG_GATEWAY_UPSTREAM_MAX_CONNECTIONS:-400}
     volumes:
       - rag-gateway-secrets:/run/gateway-secrets:ro

@@ -131,7 +131,8 @@ def test_rest_identity_maps_onto_library_evidence_and_library_errors() -> None:
     fake = FakeFrappe()
     fake.put("User", {"name": STUDENT, "enabled": 1, "roles": [{"role": "LMS Student"}]})
     fake.put("LMS Enrollment", {"name": "e1", "member": STUDENT, "course": "anatomy", "progress": 0})
-    client = RestLibraryIdentityClient(FrappeRestStudentDirectory(fake.client()))
+    # The fresh window is off here: this test checks that an outage reaches the caller.
+    client = RestLibraryIdentityClient(FrappeRestStudentDirectory(fake.client(fresh_identity_seconds=0.0)))
     evidence = client.fetch_fresh(STUDENT)
     assert evidence == LibraryIdentityEvidence(
         owner_user_id=STUDENT,

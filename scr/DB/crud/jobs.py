@@ -1890,6 +1890,18 @@ class RagChatJobRepository:
             and row.failure_kind == MODEL_COLD_START_FAILURE_KIND
         )
 
+    def count_open_jobs(self) -> int:
+        """Jobs a worker can still do: the GPU backlog (plan 2026-11-10, phase 3.2).
+
+        The same predicate as the acceptance limit, so the scale-out reads the
+        queue exactly as acceptance counts it.
+        """
+
+        count = self._session.scalar(
+            select(func.count()).select_from(RagChatJob).where(RagChatJob.state.not_in(QUEUE_CAPACITY_FREE_STATES))
+        )
+        return int(count or 0)
+
     def count_student_questions_since(self, *, owner_user_id: str, since: datetime) -> int:
         """The student's questions accepted since ``since``, both channels together (R5, 2026-11-05).
 

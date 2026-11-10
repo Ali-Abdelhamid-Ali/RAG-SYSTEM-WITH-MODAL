@@ -60,6 +60,7 @@ _OFFLINE_RANGE = "20261013_library_utc_default:head"
 # ``raven.local_chat_orchestration``, ``raven.local_dev_chat``) outlived their
 # modules here until 2026-10-06.
 PROJECT_LOGGERS = (
+    "rag.gpu_metrics",
     "langsmith.client",
     "raven.student_feedback",
     "rag.api",

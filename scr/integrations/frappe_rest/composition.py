@@ -43,6 +43,7 @@ from threading import Lock
 from typing import Any
 from urllib.parse import urlsplit
 
+from scr.integrations.load_test_identity import LoadTestIdentity, LoadTestIdentitySettings
 from scr.helper import MAX_UPLOAD_BYTES
 from scr.shared.bidi import BidiSettings
 from scr.integrations.assistant_mobile.delivery import MobileStoredDelivery
@@ -229,7 +230,7 @@ class RavenIntegration:
 
         return mobile_image_store(MobileImageStoreSettings.from_environment(os.environ), redis_url=redis_url)
 
-    def library_identity_client(self) -> RestLibraryIdentityClient | StaticStudentIdentity:
+    def library_identity_client(self) -> Any:
         """The library resolver's identity (rest mode only).
 
         ``LIBRARY_IDENTITY_SOURCE=dev_static`` answers from a local file
@@ -241,9 +242,13 @@ class RavenIntegration:
             return StaticStudentIdentity.from_settings(self.identity_source)
         if self._student_record_required is None:
             self._student_record_required = library_student_record_required_from_environment()
-        return RestLibraryIdentityClient(
+        client = RestLibraryIdentityClient(
             FrappeRestStudentDirectory(self.rest_client(), student_record_required=self._student_record_required)
         )
+        # Plan 2026-11-10: synthetic ``@load-test.invalid`` students, only while
+        # the operator has switched the load test on (``load_test_identity``).
+        load_test = LoadTestIdentitySettings.from_environment(os.environ)
+        return LoadTestIdentity(client, load_test) if load_test.enabled else client
 
     def lms_content_reader(self) -> FrappeLmsReader | FrappeRestLmsReader:
         """The ``LmsContentReader`` of this mode (review-fix-a).

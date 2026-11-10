@@ -48,7 +48,7 @@ def test_fetch_is_cached_for_its_ttl_and_fetch_fresh_never_is() -> None:
     fake = FakeFrappe()
     _seed(fake)
     now = [100.0]
-    directory = _directory(fake, now, identity_cache_seconds=60.0)
+    directory = _directory(fake, now, identity_cache_seconds=60.0, fresh_identity_seconds=0.0)
     directory.fetch(STUDENT)
     reads = len(fake.requests)
     directory.fetch(STUDENT)
@@ -171,3 +171,32 @@ def test_a_service_user_that_cannot_read_student_fails_closed_with_a_clear_log(c
     client._http = fake.client()._http
     fake.put("Student", {"name": "EDU-STU-1", "user": STUDENT, "enabled": 1})
     assert directory.fetch(STUDENT).has_student_record is True
+
+
+
+def test_a_fresh_read_is_reused_inside_its_short_window_only() -> None:
+    """Plan 2026-11-10: preflight and prepare of one question share one live read."""
+    fake = FakeFrappe()
+    _seed(fake)
+    now = [100.0]
+    directory = _directory(fake, now, fresh_identity_seconds=15.0)
+    directory.fetch_fresh(STUDENT)
+    reads = len(fake.requests)
+    directory.fetch_fresh(STUDENT)
+    assert len(fake.requests) == reads
+    lessons = directory.authorize_lms_lessons(owner_user_id=STUDENT, course="anatomy", lessons=("l1", "l2"))
+    lesson_reads = len(fake.requests)
+    assert directory.authorize_lms_lessons(owner_user_id=STUDENT, course="anatomy", lessons=("l1", "l2")) == lessons
+    assert len(fake.requests) == lesson_reads
+    now[0] = 116.0
+    directory.fetch_fresh(STUDENT)
+    assert len(fake.requests) == lesson_reads + reads
+
+
+def test_a_denial_is_not_kept_in_the_fresh_window() -> None:
+    fake = FakeFrappe()
+    directory = _directory(fake, fresh_identity_seconds=15.0)
+    for _ in range(2):
+        with pytest.raises(StudentDirectoryDenied):
+            directory.fetch_fresh(STUDENT)
+    assert len(fake.requests) == 2

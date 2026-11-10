@@ -138,3 +138,12 @@ def test_every_queue_pool_acquisition_is_timed_without_claiming_internal_wait(mo
     finally:
         pool.dispose()
     assert records == [("begin", "sql_connection_acquire"), ("end", "sql_connection_acquire")]
+
+
+def test_sql_statement_name_names_only_our_own_tables() -> None:
+    from scr.DB.database import sql_statement_name
+
+    assert sql_statement_name("select", "SELECT a FROM rag_chat_jobs WHERE id = %s") == "select_rag_chat_jobs"
+    assert sql_statement_name("insert", "INSERT INTO `rag_mobile_assistant_turns` (a) VALUES (%s)") == "insert_rag_mobile_assistant_turns"
+    assert sql_statement_name("select", "SELECT * FROM missing_observability_table") == "select"
+    assert sql_statement_name(None, None) == "other"

@@ -563,3 +563,57 @@ def test_sql_stage_log_settings_are_read_and_validated() -> None:
             observability.SqlStageLogSettings.from_env(bad)
     with pytest.raises(TypeError):
         observability.configure_sql_stage_log("slow")  # type: ignore[arg-type]
+
+
+def test_plain_log_line_names_its_code_site_and_ambient_ids_without_text() -> None:
+    """Plan 2026-11-10 phase 1: a plain LOGGER line is traceable, never readable."""
+
+    formatter = observability._JsonMetricFormatter()
+    record = logging.LogRecord(
+        "rag.test", logging.WARNING, observability.__file__, 42, "token=secret %s", ("private response",), None,
+    )
+    record.funcName = "log_metric"
+    with observability.correlation_context(request_id="req-1", job_id="job-1"):
+        payload = json.loads(formatter.format(record))
+    assert payload["event"] == "application_log"
+    assert payload["log_module"] == "scr.observability"
+    assert payload["log_function"] == "log_metric"
+    assert payload["log_line"] == 42
+    assert payload["request_id"] == "req-1" and payload["job_id"] == "job-1"
+    rendered = json.dumps(payload)
+    assert "secret" not in rendered and "private response" not in rendered
+
+
+def test_plain_log_line_outside_the_package_has_no_site() -> None:
+    formatter = observability._JsonMetricFormatter()
+    record = logging.LogRecord("rag.test", logging.INFO, "/tmp/elsewhere.py", 3, "x", (), None)
+    payload = json.loads(formatter.format(record))
+    assert "log_module" not in payload and "log_line" not in payload
+
+
+def test_sql_job_summary_counts_queries_and_names_the_slowest(monkeypatch) -> None:
+    lines: list[tuple[str, dict]] = []
+    original = observability._safe_payload
+
+    def capture(event, fields):
+        payload = original(event, fields)
+        lines.append((event, payload))
+        return payload
+
+    monkeypatch.setattr(observability, "_safe_payload", capture)
+    with observability.sql_job_summary(job_id="job-1"):
+        observability.log_metric("stage_end", stage="sql_query", outcome="success", duration_ms=3, sql_name="select_rag_chat_jobs")
+        observability.log_metric("stage_end", stage="sql_query", outcome="success", duration_ms=9, sql_name="update_rag_chat_jobs")
+    summary = [payload for event, payload in lines if event == "job_sql_summary"][0]
+    assert summary["sql_queries"] == 2 and summary["sql_ms"] == 12
+    assert summary["sql_slowest_ms"] == 9 and summary["sql_slowest_name"] == "update_rag_chat_jobs"
+    assert summary["job_id"] == "job-1"
+
+
+def test_log_detail_full_turns_every_sql_line_on_unless_sql_mode_is_named() -> None:
+    from_env = observability.SqlStageLogSettings.from_env
+    assert from_env({}).mode == "slow"
+    assert from_env({"RAG_LOG_DETAIL": "full"}).mode == "full"
+    assert from_env({"RAG_LOG_DETAIL": "full", "RAG_SQL_STAGE_LOG": "slow"}).mode == "slow"
+    with pytest.raises(ValueError):
+        from_env({"RAG_LOG_DETAIL": "everything"})

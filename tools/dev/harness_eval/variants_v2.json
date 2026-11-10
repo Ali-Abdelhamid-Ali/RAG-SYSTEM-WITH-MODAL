@@ -1,0 +1,30 @@
+[
+ {
+  "name": "v0",
+  "note": "production as deployed: no override (the baseline of every round)"
+ },
+ {
+  "name": "r-v0",
+  "note": "the baseline, for --retrieval-only runs (turn analysis + retrieval only)"
+ },
+ {
+  "name": "k8",
+  "note": "rerank keeps 8 excerpts instead of 5",
+  "env": {"RAVEN_LIBRARY_RERANK_KEEP": 8}
+ },
+ {
+  "name": "floor05",
+  "note": "rerank relevance floor 0.05 instead of 0.1",
+  "env": {"RAVEN_LIBRARY_MIN_RERANK_RELEVANCE": 0.05}
+ },
+ {
+  "name": "nodec",
+  "note": "multi-part decomposition off (production has it on since L4)",
+  "env": {"RAVEN_LIBRARY_DECOMPOSITION_ENABLED": false}
+ },
+ {
+  "name": "att60",
+  "note": "attachment yes/no threshold 0.60 instead of 0.75",
+  "env": {"RAVEN_ATTACHMENT_REFERENCE_THRESHOLD": 0.6}
+ }
+]

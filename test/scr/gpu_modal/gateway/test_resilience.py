@@ -426,7 +426,8 @@ _CLOSED = {
     "kind": {"prompt", "completion"},
     "policy": set(ENABLED_FALLBACK_POLICIES),
     "route": {"chat", "embedding", "hybrid", "rerank", "unmatched", "/healthz", "/readyz", "/metrics", "/health",
-              "/v1/models", "/v1/chat/completions", "/v1/embeddings", "/v1/rerank", "/v1/hybrid/embeddings"},
+              "/v1/models", "/v1/chat/completions", "/v1/embeddings", "/v1/rerank", "/v1/hybrid/embeddings",
+              "/v1/gpu/scale"},
     "service": {"medmo-8b-fp8", "bge-m3", "bge-reranker-v2-m3", "bge-m3-hybrid-v1"},
     "charge": {"dispatch", "cold-start"},
 }

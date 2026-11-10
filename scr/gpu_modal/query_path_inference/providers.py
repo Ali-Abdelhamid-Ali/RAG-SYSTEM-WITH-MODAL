@@ -9,15 +9,20 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
+from contextvars import Context, ContextVar
 from functools import partial
 import importlib.metadata
 import inspect
 import math
 from numbers import Integral, Real
+import time
 from typing import Generic, Protocol, TypeVar
+
+from scr.gpu_modal.shared import json_log
 
 from .config import LoadedEmbeddingContract, QueryPathSettings
 
@@ -68,6 +73,59 @@ class LocalQueryReranker(Protocol):
 
 class QueryAdmissionRejected(RuntimeError):
     """The bounded local GPU queue is full; the HTTP app maps this to 503."""
+
+
+# ---------------------------------------------------------------------------
+# Safe per-request and per-batch telemetry (plan 2026-11-10, phase 1).
+#
+# Every line is one ``gpu_request`` JSON object of allowlisted scalars, written
+# by the GPU's own renderer (``scr.gpu_modal.shared.json_log``): a route label,
+# an HTTP status, durations, queue waits, batch sizes, a fixed refusal reason
+# and the caller's opaque request/trace ids.  Never request text, a model
+# output, a URL or an error message.
+# ---------------------------------------------------------------------------
+
+GPU_METRIC_EVENT = "gpu_request"
+
+
+def emit_gpu_metric(**fields: object) -> None:
+    """Write one safe ``gpu_request`` line; telemetry never fails the request."""
+
+    json_log.emit(GPU_METRIC_EVENT, **fields)
+
+
+@dataclass
+class GpuRequestTelemetry:
+    """What one request's handlers learned for its single ``gpu_request`` line."""
+
+    queue_wait_ms: int | None = None
+    batch_size: int | None = None
+    refusal_reason: str | None = None
+
+
+_REQUEST_TELEMETRY: ContextVar[GpuRequestTelemetry | None] = ContextVar("rag_gpu_request_telemetry", default=None)
+
+
+def current_request_telemetry() -> GpuRequestTelemetry | None:
+    return _REQUEST_TELEMETRY.get()
+
+
+@contextmanager
+def gpu_request_scope(
+    telemetry: GpuRequestTelemetry, *, request_id: str | None, trace_id: str | None
+) -> Iterator[None]:
+    """Bind the request's telemetry holder and its correlation ids to this context."""
+
+    token = _REQUEST_TELEMETRY.set(telemetry)
+    try:
+        with json_log.correlation_scope(request_id=request_id, trace_id=trace_id):
+            yield
+    finally:
+        _REQUEST_TELEMETRY.reset(token)
+
+
+def _elapsed_ms(started: float, ended: float) -> int:
+    return max(0, int((ended - started) * 1000))
 
 
 @dataclass(frozen=True)
@@ -280,6 +338,9 @@ class _LaneEntry(Generic[_Item, _Result]):
     units: int
     reservation: _GpuReservation
     future: asyncio.Future[_Result]
+    enqueued_at: float = 0.0
+    queue_wait_ms: int = 0
+    batch_size: int = 0
 
 
 class ModelLane(Generic[_Item, _Result]):
@@ -333,11 +394,19 @@ class ModelLane(Generic[_Item, _Result]):
             raise RuntimeError(f"{self._name} model lane is closed")
         reservation = self._executor.reserve()
         future: asyncio.Future[_Result] = asyncio.get_running_loop().create_future()
-        self._pending.append(_LaneEntry(item, max(1, self._units(item)), reservation, future))
+        entry = _LaneEntry(item, max(1, self._units(item)), reservation, future, enqueued_at=time.monotonic())
+        self._pending.append(entry)
         self._start_worker()
         assert self._wake is not None
         self._wake.set()
-        return await future
+        try:
+            return await future
+        finally:
+            telemetry = current_request_telemetry()
+            if telemetry is not None and entry.batch_size:
+                # The request's own wait for its model call, and the call's size.
+                telemetry.queue_wait_ms = max(telemetry.queue_wait_ms or 0, entry.queue_wait_ms)
+                telemetry.batch_size = max(telemetry.batch_size or 0, entry.batch_size)
 
     async def call(self, function: Callable[..., _T], /, *args: object) -> _T:
         """Run one function on this lane's thread (never beside a coalesced call)."""
@@ -357,7 +426,11 @@ class ModelLane(Generic[_Item, _Result]):
             # restarted server) gets its own.
             self._loop, self._wake, self._worker = loop, asyncio.Event(), None
         if self._worker is None or self._worker.done():
-            self._worker = asyncio.create_task(self._drain(), name=f"rag-query-{self._name}-lane")
+            # A fresh context: the lane serves every request, so it must not
+            # inherit the first submitter's request ids into its batch lines.
+            self._worker = asyncio.create_task(
+                self._drain(), name=f"rag-query-{self._name}-lane", context=Context()
+            )
 
     def _take(self) -> list[_LaneEntry[_Item, _Result]]:
         """The next call's entries in order: at least one, then up to ``max_units``."""
@@ -388,6 +461,11 @@ class ModelLane(Generic[_Item, _Result]):
             batch = self._take()
             if not batch:
                 continue
+            started = time.monotonic()
+            for entry in batch:
+                entry.queue_wait_ms = _elapsed_ms(entry.enqueued_at, started)
+                entry.batch_size = len(batch)
+            failure: Exception | None = None
             try:
                 outcomes = list(
                     await batch[0].reservation.run_on(self._pool, self._process, [entry.item for entry in batch])
@@ -400,9 +478,26 @@ class ModelLane(Generic[_Item, _Result]):
                 raise
             except Exception as error:  # the whole call failed: every item of it fails
                 outcomes = [error] * len(batch)
+                failure = error
             self.calls_total += 1
+            self._log_batch(batch, started=started, failure=failure)
             for entry, outcome in zip(batch, outcomes, strict=True):
                 _settle(entry, outcome)
+
+    def _log_batch(
+        self, batch: list[_LaneEntry[_Item, _Result]], *, started: float, failure: Exception | None
+    ) -> None:
+        """One ``gpu_request`` line per model call (never per request): size, units, waits, time."""
+
+        emit_gpu_metric(
+            route_label=f"{self._name}_lane",
+            batch_size=len(batch),
+            count=sum(entry.units for entry in batch),
+            queue_wait_ms=max(entry.queue_wait_ms for entry in batch),
+            duration_ms=_elapsed_ms(started, time.monotonic()),
+            outcome="failure" if failure is not None else "success",
+            **({"refusal_reason": "batch_failed", "error_class": type(failure).__name__} if failure is not None else {}),
+        )
 
     async def aclose(self) -> None:
         """Fail queued requests, stop the worker, then join the lane thread."""

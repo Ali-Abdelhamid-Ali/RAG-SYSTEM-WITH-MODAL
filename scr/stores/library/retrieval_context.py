@@ -1589,6 +1589,7 @@ class AuthorizedLibraryRetrievalService:
                 owner_user_id=owner,
                 reranker_scores=processed.reranker_scores,
             )
+            primary_sources = len(sources)
             if extra_queries:
                 extra_kwargs = {key: value for key, value in search_kwargs.items() if key != "capture_provenance"}
                 extra_sources: list[tuple[LibrarySource, ...]] = []
@@ -1631,6 +1632,22 @@ class AuthorizedLibraryRetrievalService:
                 sources=sources,
                 neighbors=processed.context_neighbors,
                 owner_user_id=owner,
+            )
+            # Plan 2026-11-10 (phase 1): the retrieval funnel in one line -- how
+            # many hits the search returned, how many the rerank cut and the
+            # floor kept, how many near duplicates were skipped, how many the
+            # page diversity and authorization left, and the sub-queries and
+            # neighbours added.  Counts only, never text.
+            log_metric(
+                "retrieval_counts",
+                stage="library_retrieval",
+                candidates_in=len(hits),
+                kept=len(processed.hits),
+                near_duplicates_dropped=len(processed.near_duplicate_ids),
+                after_diversity=primary_sources,
+                sub_queries=len(extra_queries),
+                neighbors_added=sum(len(chunks) for chunks in processed.context_neighbors.values()),
+                selected=len(sources),
             )
             capture_candidates: tuple[RetrievalCaptureCandidate, ...] = ()
             capture_status: str | None = None

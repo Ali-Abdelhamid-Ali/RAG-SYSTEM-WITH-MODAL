@@ -1,0 +1,38 @@
+"""The burst tool's pure parts: the requests it sends and the gate it applies."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from tools.load.burst import JobTiming, build_requests, gate, summarize, synthetic_owner
+
+T0 = datetime(2026, 11, 10, 22, 0, tzinfo=timezone.utc)
+
+
+def test_one_question_per_synthetic_student_cycling_questions_and_courses() -> None:
+    questions = [{"question": "q1"}, {"question": "q2", "material": "none"}]
+    requests = build_requests(questions, count=4, courses=["anatomy", "refraction"], image_share=0.0)
+    assert [r["owner"] for r in requests] == [synthetic_owner(i) for i in range(4)]
+    assert all(r["owner"].endswith("@load-test.invalid") for r in requests)
+    assert requests[0]["body"]["course"] == "anatomy" and "course" not in requests[1]["body"]
+    assert len({r["body"]["request_id"] for r in requests}) == 4
+    with pytest.raises(ValueError):
+        build_requests([], count=1, courses=["a"])
+
+
+def _job(index: int, *, total: float, state: str = "delivered", kind: str | None = None) -> JobTiming:
+    return JobTiming(
+        str(index), state, T0, T0 + timedelta(seconds=total / 2),
+        T0 + timedelta(seconds=total) if state == "delivered" else None, kind,
+    )
+
+
+def test_the_gate_passes_only_when_every_question_is_answered_in_time() -> None:
+    passing = summarize([_job(i, total=100 + i) for i in range(3)], sent=3, deadline_seconds=480)
+    assert gate(passing) == [] and passing["answered_in_time"] == 3 and passing["total_max_s"] == 102
+    late = summarize([_job(0, total=100), _job(1, total=500)], sent=2, deadline_seconds=480)
+    assert gate(late) == ["answered in time 1 of 2"]
+    failed = summarize([_job(0, total=100), _job(1, total=0, state="failed", kind="timeout")], sent=3, deadline_seconds=480)
+    assert any("accepted 2 of 3" in p for p in gate(failed))
+    assert failed["not_answered"] == {"failed:timeout": 1}

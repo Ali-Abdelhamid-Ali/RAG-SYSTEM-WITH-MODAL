@@ -21,7 +21,9 @@ from io import BytesIO
 import json
 import logging
 import math
+import os
 import re
+import time
 from typing import Any, Literal, Protocol, cast
 
 import httpx
@@ -29,15 +31,25 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 import uvicorn
 
+from scr.gpu_modal.shared.json_log import (
+    configure_gpu_json_logging,
+    safe_request_id,
+    trace_id_from_traceparent,
+)
+
 from .config import QueryPathSettings
 from .providers import (
     HYBRID_PARITY_PROBE_TEXTS,
     HybridParityReceipt,
     LocalQueryEmbedder,
     LocalQueryReranker,
+    GpuRequestTelemetry,
     QueryAdmissionRejected,
     QueryEmbedding,
     RerankResult,
+    current_request_telemetry,
+    emit_gpu_metric,
+    gpu_request_scope,
 )
 from .runtime import (
     QueryRuntime,
@@ -82,6 +94,22 @@ MAX_SGLANG_METRICS_BYTES = 2 * 1024 * 1024
 SGLANG_METRICS_TIMEOUT_SECONDS = 2.0
 METRICS_SCRAPE_TIMEOUT_SECONDS = 8.0
 _LOG = logging.getLogger(__name__)
+#: Path -> the closed ``route_label`` of its ``gpu_request`` line.  Any other
+#: path is ``unmatched``: a caller-chosen path never becomes a label.
+_ROUTE_LABELS = {
+    "/v1/chat/completions": "chat",
+    "/v1/embeddings": "embeddings",
+    "/v1/hybrid/embeddings": "hybrid_embeddings",
+    "/v1/rerank": "rerank",
+    "/readyz": "readyz",
+    "/health": "health",
+    "/internal/hybrid-parity": "hybrid_parity",
+}
+#: A refusal the handlers did not name gets one reason per status class.
+_STATUS_REASONS = {400: "invalid_request", 408: "body_timeout", 413: "too_large", 503: "unavailable", 504: "timeout"}
+#: Where the process identity's environment comes from; the Modal app serves
+#: production only (CLAUDE.md: no staging), so that is the default.
+OBSERVABILITY_ENVIRONMENT_VARIABLE = "RAG_ENVIRONMENT"
 
 
 class _Runtime(Protocol):
@@ -176,6 +204,7 @@ class _HybridParityCache:
             # probe strings are fixed public text; no request text exists here.
             reason = error.reason if isinstance(error, _HybridSelfCheckFailed) else "parity_measurement_error"
             self.failure_reason = reason
+            emit_gpu_metric(route_label="hybrid_self_check", refusal_reason=reason, outcome="failure")
             _LOG.warning(
                 "hybrid self-check failed reason=%s error_class=%s; /v1/hybrid/embeddings stays 503",
                 reason, type(error).__name__,
@@ -254,6 +283,7 @@ async def _run_startup_hybrid_self_check(application: FastAPI) -> None:
         async with asyncio.timeout(HYBRID_STARTUP_SELF_CHECK_TIMEOUT_SECONDS):
             await cache.measure_once(runtime=application.state.runtime, settings=application.state.settings)
     except TimeoutError:
+        emit_gpu_metric(route_label="hybrid_self_check", refusal_reason="timeout", outcome="failure")
         _LOG.warning(
             "hybrid self-check did not finish within %s s at startup reason=timeout; "
             "/v1/hybrid/embeddings stays 503 until it completes",
@@ -341,36 +371,85 @@ def create_app(
             # saturation is exactly when it is needed.  The handler bounds
             # itself with its own single-scrape lock and deadline instead.
             return await call_next(request)
-        try:
-            token = request.app.state.admission_tokens.get_nowait()
-        except asyncio.QueueEmpty:
-            request.app.state.http_admission_refusals += 1
-            return JSONResponse(
-                {"detail": "local query capacity is temporarily unavailable"},
-                status_code=503,
-                headers={"Retry-After": "1"},
+        # Modal's authenticated function proxy has already verified the caller
+        # (module docstring), so the two correlation headers are trusted here
+        # as opaque ids only, after validation; nothing else of the request is
+        # read for telemetry.
+        started = time.perf_counter()
+        telemetry = GpuRequestTelemetry()
+        request_id = safe_request_id(request.headers.get("x-request-id"))
+        trace_id = trace_id_from_traceparent(request.headers.get("traceparent"))
+        route_label = _ROUTE_LABELS.get(request.url.path, "unmatched")
+
+        def log_request(status_code: int, *, refusal_reason: str | None = None) -> None:
+            reason = refusal_reason or telemetry.refusal_reason
+            if reason is None and status_code >= 400:
+                reason = _STATUS_REASONS.get(status_code, "http_error")
+            emit_gpu_metric(
+                route_label=route_label,
+                http_status=status_code,
+                duration_ms=max(0, int((time.perf_counter() - started) * 1000)),
+                outcome="success" if status_code < 400 and reason is None else ("cancelled" if reason == "cancelled" else "failure"),
+                **{
+                    key: value
+                    for key, value in (
+                        ("request_id", request_id),
+                        ("trace_id", trace_id),
+                        ("queue_wait_ms", telemetry.queue_wait_ms),
+                        ("batch_size", telemetry.batch_size),
+                        ("refusal_reason", reason),
+                    )
+                    if value is not None
+                },
             )
-        release_token = True
-        try:
-            deadline = asyncio.get_running_loop().time() + request.app.state.settings.end_to_end_timeout_seconds
+
+        with gpu_request_scope(telemetry, request_id=request_id, trace_id=trace_id):
             try:
-                async with asyncio.timeout_at(deadline):
-                    response = await call_next(request)
-            except TimeoutError:
-                return JSONResponse({"detail": "query request timed out"}, status_code=504)
-            iterator = getattr(response, "body_iterator", None)
-            if iterator is not None:
-                response.body_iterator = _bounded_response_iterator(
-                    iterator,
-                    deadline=deadline,
-                    token=token,
-                    tokens=request.app.state.admission_tokens,
+                token = request.app.state.admission_tokens.get_nowait()
+            except asyncio.QueueEmpty:
+                request.app.state.http_admission_refusals += 1
+                log_request(503, refusal_reason="admission_full")
+                return JSONResponse(
+                    {"detail": "local query capacity is temporarily unavailable"},
+                    status_code=503,
+                    # Plan 2026-11-10: backpressure from a healthy server, so the
+                    # gateway's circuit breaker does not count it as a failure.
+                    headers={"Retry-After": "1", "X-RAG-Refusal": "admission_full"},
                 )
-                release_token = False
-            return response
-        finally:
-            if release_token:
-                request.app.state.admission_tokens.put_nowait(token)
+            release_token = True
+            try:
+                deadline = asyncio.get_running_loop().time() + request.app.state.settings.end_to_end_timeout_seconds
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        response = await call_next(request)
+                except TimeoutError:
+                    log_request(504, refusal_reason="timeout")
+                    return JSONResponse({"detail": "query request timed out"}, status_code=504)
+                iterator = getattr(response, "body_iterator", None)
+                if iterator is not None:
+                    status_code = response.status_code
+                    response.body_iterator = _bounded_response_iterator(
+                        iterator,
+                        deadline=deadline,
+                        token=token,
+                        tokens=request.app.state.admission_tokens,
+                        on_close=lambda timed_out: log_request(
+                            status_code, refusal_reason="timeout" if timed_out else None
+                        ),
+                    )
+                    release_token = False
+                else:
+                    log_request(response.status_code)
+                return response
+            except asyncio.CancelledError:
+                log_request(499, refusal_reason="cancelled")
+                raise
+            except BaseException:
+                log_request(500, refusal_reason="other")
+                raise
+            finally:
+                if release_token:
+                    request.app.state.admission_tokens.put_nowait(token)
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -546,6 +625,12 @@ def main() -> None:
 
     mark("http_server_imported")
     settings = QueryPathSettings.from_env()
+    # Under ``python -m`` this module's logger is ``__main__``; its lines become
+    # the same safe JSON as every ``gpu_request`` line (never message text).
+    configure_gpu_json_logging(
+        environment=os.environ.get(OBSERVABILITY_ENVIRONMENT_VARIABLE, "production"),
+        logger_names=(_LOG.name,),
+    )
     app = create_app(
         settings=settings,
         runtime_factory=lambda: QueryRuntime(
@@ -702,8 +787,13 @@ async def _bounded_response_iterator(
     deadline: float,
     token: object,
     tokens: asyncio.Queue[object],
+    on_close: Callable[[bool], None] | None = None,
 ):
-    """Keep admission until a streaming response actually terminates."""
+    """Keep admission until a streaming response actually terminates.
+
+    ``on_close`` gets whether the response ended on its deadline, once, when
+    the body really ends (the request's telemetry line).
+    """
 
     timeout_event_seen = False
     try:
@@ -717,9 +807,12 @@ async def _bounded_response_iterator(
             # safely. Preserve the same terminal transport meaning as the
             # inner SGLang timeout; never make a timeout look like clean EOF.
             if not timeout_event_seen:
+                timeout_event_seen = True
                 yield _STREAM_TIMEOUT_ERROR_EVENT
     finally:
         tokens.put_nowait(token)
+        if on_close is not None:
+            on_close(timeout_event_seen)
 
 
 async def _read_json_body(request: Request, maximum: int) -> dict[str, Any]:
@@ -798,6 +891,7 @@ async def _call_provider(function: Callable[..., Awaitable[Any]], *args: object)
     try:
         return await function(*args)
     except QueryAdmissionRejected:
+        _note_refusal("executor_full")
         raise HTTPException(
             status_code=503,
             detail="local query capacity is temporarily unavailable",
@@ -810,11 +904,21 @@ async def _call_provider(function: Callable[..., Awaitable[Any]], *args: object)
         # logs or the caller: only the class and a reason from a fixed
         # vocabulary (2026-11-09: the class alone could not tell a tokenizer
         # race from a CUDA fault under the 2026-11-08 load test).
+        reason = provider_failure_reason(error)
+        _note_refusal(reason)
         _LOG.warning(
             "local query provider unavailable error_class=%s reason=%s",
-            type(error).__name__, provider_failure_reason(error),
+            type(error).__name__, reason,
         )
         raise HTTPException(status_code=503, detail="local model execution is unavailable") from None
+
+
+def _note_refusal(reason: str) -> None:
+    """Name this request's refusal for its ``gpu_request`` line (a fixed code)."""
+
+    telemetry = current_request_telemetry()
+    if telemetry is not None:
+        telemetry.refusal_reason = reason
 
 
 ProviderFailureReason = Literal["already_borrowed", "cuda_oom", "cuda_error", "other"]

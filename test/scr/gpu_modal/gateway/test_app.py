@@ -591,8 +591,8 @@ def test_readiness_terminal_failure_logs_bounded_attempt_and_status_evidence_bef
 ) -> None:
     import scr.gpu_modal.gateway.app as gateway_app
 
-    emitted: list[tuple[str, tuple[object, ...]]] = []
-    monkeypatch.setattr(gateway_app.LOGGER, "info", lambda template, *args: emitted.append((template, args)))
+    emitted: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(gateway_app, "log_metric", lambda event, **fields: emitted.append((event, fields)) or True)
     transport = _RecordingTransport([httpx.Response(503, json={"status": "warming"})])
     settings = replace(
         _gateway_settings(),
@@ -609,11 +609,20 @@ def test_readiness_terminal_failure_logs_bounded_attempt_and_status_evidence_bef
 
     assert response.status_code == 503
     assert [(request.method, request.url.path) for request in transport.requests] == [("GET", "/readyz")]
-    readiness = next(item for item in emitted if item[0].startswith("gateway_medmo_readiness") and "outcome=not_dispatched" in item[0])
-    assert readiness[1][3] == 1
-    assert isinstance(readiness[1][4], int)
-    assert readiness[1][5:] == (503, "none")
-    assert "warming" not in repr(readiness)
+    readiness = next(
+        fields for event, fields in emitted
+        if event == "stage_failure" and fields.get("stage") == "readiness"
+    )
+    assert readiness["refusal_reason"] == "not_dispatched" and readiness["attempts"] == 1
+    assert isinstance(readiness["health_http_total_ms"], int)
+    assert readiness["http_status"] == 503 and readiness["error_class"] is None
+    request_line = next(
+        fields for event, fields in emitted
+        if event == "stage_failure" and fields.get("stage") == "http_request"
+    )
+    assert request_line["route_label"] == "chat" and request_line["refusal_reason"] == "not_ready"
+    assert request_line["http_status"] == 503 and request_line["request_id"]
+    assert "warming" not in repr(emitted)
 
 
 def test_query_readyz_refusal_is_proven_pre_dispatch_without_a_generation_post() -> None:
@@ -812,15 +821,9 @@ def test_timed_stream_logs_first_byte_and_clean_terminal_totals(monkeypatch: pyt
 
     asyncio.run(scenario())
 
-    first_byte = next(line for line in emitted if line.startswith("gateway_stream_first_raw_byte"))
-    closed = next(line for line in emitted if line.startswith("gateway_stream_closed"))
-    assert "request_id=gateway-stream-success" in first_byte
-    assert "first_raw_byte_elapsed_ms=125" in first_byte
-    assert "transport_result=closed" in closed
-    assert "stream_elapsed_ms=750" in closed
-    assert f"stream_bytes={sum(map(len, private_chunks))}" in closed
-    assert "stream_chunks=2" in closed
-    assert "private student text" not in "\n".join(emitted)
+    # 2026-11-10: the former free-text LOGGER lines are gone; the metric
+    # lines below carry every field they had.
+    assert emitted == []
     first_metric = next(
         fields for event, fields in metrics
         if event == "stage_end" and fields.get("stage") == "first_transport_byte"
@@ -840,7 +843,7 @@ def test_timed_stream_logs_first_byte_and_clean_terminal_totals(monkeypatch: pyt
         "request_id": "gateway-stream-success", "provider": "gateway",
         "duration_ms": 750, "bytes_received": sum(map(len, private_chunks)),
         "chunk_count": 2, "transport_result": "closed", "error_class": None,
-        "outcome": "success",
+        "outcome": "success", "route_label": "chat", "latency_ms": 125,
     }
     assert "private student text" not in repr(metrics)
     assert stream.closed is True
@@ -875,15 +878,7 @@ def test_timed_stream_logs_error_terminal_without_stream_content_or_error_text(m
 
     asyncio.run(scenario())
 
-    closed = next(line for line in emitted if line.startswith("gateway_stream_closed"))
-    assert "transport_result=stream_error" in closed
-    assert "request_id=gateway-stream-error" in closed
-    assert "stream_elapsed_ms=30" in closed
-    assert "error_class=ReadError" in closed
-    assert len([line for line in emitted if line.startswith("gateway_stream_closed")]) == 1
-    assert "confidential response" not in "\n".join(emitted)
-    assert "secret.invalid" not in "\n".join(emitted)
-    assert "token=hidden" not in "\n".join(emitted)
+    assert emitted == []
     terminal = next(
         fields for event, fields in metrics
         if event == "stage_failure" and fields.get("stage") == "stream_closed"
@@ -944,14 +939,7 @@ def test_timed_stream_logs_client_cancellation_and_releases_admission(monkeypatc
 
     stream = asyncio.run(scenario())
 
-    closed = next(line for line in emitted if line.startswith("gateway_stream_closed"))
-    assert "transport_result=consumer_closed" in closed
-    assert "request_id=gateway-stream-cancel" in closed
-    assert "stream_elapsed_ms=45" in closed
-    assert "first_raw_byte_elapsed_ms=none" in closed
-    assert "stream_bytes=0" in closed
-    assert "stream_chunks=0" in closed
-    assert len([line for line in emitted if line.startswith("gateway_stream_closed")]) == 1
+    assert emitted == []
     terminal = next(
         fields for event, fields in metrics
         if event == "stage_end" and fields.get("stage") == "stream_closed"

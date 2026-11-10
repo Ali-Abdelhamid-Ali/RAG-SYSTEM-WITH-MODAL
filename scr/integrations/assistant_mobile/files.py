@@ -106,7 +106,7 @@ class MobileFiles:
 
     def gateway(self, request: Any) -> StudentFileGateway:
         if not self.settings.files_enabled:
-            raise MobileUnavailable("student files are switched off")
+            raise MobileUnavailable("student files are switched off", reason="files_disabled")
         return self.gateway_factory(request)
 
     # -- POST /v1/assistant/files ------------------------------------------
@@ -115,14 +115,14 @@ class MobileFiles:
         """The checked ``(course, request_id)`` of an upload, before any file byte is read."""
 
         if not 1 <= count <= self.settings.max_files_per_upload:
-            raise MobileRefusal(417, f"Send 1 to {self.settings.max_files_per_upload} files.")
+            raise MobileRefusal(417, f"Send 1 to {self.settings.max_files_per_upload} files.", reason="invalid_file_count")
         checked_course = _course(course)
         checked_request = _uuid4(request_id)
         enrolled = await anyio.to_thread.run_sync(
             lambda: self.enrollments.is_enrolled(owner_user_id=owner_user_id, course=checked_course)
         )
         if not enrolled:
-            raise MobileRefusal(403, "You are not enrolled in this course.")
+            raise MobileRefusal(403, "You are not enrolled in this course.", reason="not_enrolled")
         return checked_course, checked_request
 
     async def upload(
@@ -133,7 +133,7 @@ class MobileFiles:
 
         for item in files:
             if not item.filename:
-                raise MobileRefusal(417, "Every file needs a file name.")
+                raise MobileRefusal(417, "Every file needs a file name.", reason="file_name_missing")
             await gateway.validate(filename=item.filename, content_type=item.content_type, content=item.content)
         return [
             await gateway.stage(
@@ -161,7 +161,7 @@ class MobileFiles:
         size = DEFAULT_FILE_LIST_LIMIT
         if limit is not None:
             if not limit.isdigit() or not 1 <= int(limit) <= MAX_FILE_LIST_LIMIT:
-                raise MobileRefusal(417, f"limit must be between 1 and {MAX_FILE_LIST_LIMIT}.")
+                raise MobileRefusal(417, f"limit must be between 1 and {MAX_FILE_LIST_LIMIT}.", reason="invalid_limit")
             size = int(limit)
         files, next_before = await gateway.page(
             owner_user_id=owner_user_id, course=checked_course, limit=size, before=before or None
@@ -181,7 +181,7 @@ class MobileFiles:
         try:
             UUID(file_id)
         except (TypeError, ValueError, AttributeError):
-            raise MobileRefusal(404, "File not found.") from None
+            raise MobileRefusal(404, "File not found.", reason="invalid_file_id") from None
         await gateway.delete(owner_user_id=owner_user_id, file_id=file_id)
         return envelope({"file_id": file_id, "status": "deleting"}, now=self.clock(), zone=self.settings.zone)
 
@@ -190,14 +190,14 @@ def _course(value: Any) -> str:
     try:
         return native_lms_name(value)
     except ValueError:
-        raise MobileRefusal(417, "course is invalid.") from None
+        raise MobileRefusal(417, "course is invalid.", reason="invalid_course") from None
 
 
 def _uuid4(value: Any) -> UUID:
     try:
         parsed = UUID(str(value))
     except (TypeError, ValueError):
-        raise MobileRefusal(417, "Invalid request_id.") from None
+        raise MobileRefusal(417, "Invalid request_id.", reason="invalid_request_id") from None
     if parsed.version != 4:
-        raise MobileRefusal(417, "Invalid request_id.")
+        raise MobileRefusal(417, "Invalid request_id.", reason="invalid_request_id")
     return parsed

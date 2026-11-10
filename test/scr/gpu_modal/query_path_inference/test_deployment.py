@@ -37,7 +37,7 @@ def test_serving_lifecycle_has_separate_startup_and_request_bounds() -> None:
 
 
 
-@pytest.mark.parametrize("minimum,maximum,buffer", [(0, 1, 0), (1, 2, 0), (2, 2, 0), (1, 1, 1)])
+@pytest.mark.parametrize("minimum,maximum,buffer", [(0, 1, 0), (2, 2, 0), (1, 1, 1)])
 def test_serving_rejects_unapproved_pool_overrides(minimum, maximum, buffer):
     settings = QueryPathSettings(min_containers=minimum, max_containers=maximum, buffer_containers=buffer)
     with pytest.raises(ValueError, match="approved serving pool"):

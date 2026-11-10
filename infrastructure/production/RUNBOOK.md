@@ -1372,6 +1372,54 @@ dc exec dispatcher python -m tools.chat_jobs resolve-uncertain <job_id> --yes
   ما تعيدش الأمر على طول، وشغّل `list-uncertain` تشوف الـjob لسه موجود ولا لأ.
 
 
+## 13. تتبّع أي طلب وتحليل السجلات (خطة 2026-11-10، المرحلة 1)
+- **كل خطوة بتكتب سطر JSON آمن،** فيه `request_id` و`job_id` و`run_id` و`trace_id`:
+  - القبول وانتقالات الـjob (`job_transition`)؛
+  - رفض الموبايل (`mobile_refusal`) ورسايل Raven (`raven_inbox_message`)؛
+  - نداءات Frappe (`frappe_call`)؛
+  - خطوات البحث (`retrieval_counts`)؛
+  - الـgateway، وسيرفر الـGPU (`gpu_request`)؛
+  - ملخص SQL لكل job (`job_sql_summary`).
+- **السطر عمره ما فيه نص الطالب، ولا token، ولا سر.**
+- **مسار طلب واحد** (أي id يكفي، والأداة بتتبعه للـjob والـrun والـtrace):
+  ```bash
+  source /opt/rag-assistant/ops/dc.sh
+  dc logs --no-color --since 6h | python3 -m tools.ops.request_timeline --id <request_id|job_id>
+  ```
+  ولإضافة سطور الـGPU: `modal app logs rag-query-path-inference > gpu.log`، وبعدين `--extra gpu.log`.
+- **تقرير فترة** (الأخطاء حسب الخطوة والكود، وp50 وp95 لكل خطوة، وأبطأ الطلبات):
+  ```bash
+  dc logs --no-color --since 24h | python3 -m tools.ops.log_report
+  ```
+- **أرشفة قبل وبعد أي تست أو رفع** (الـjson-file بيدوّر 5×50m لكل container):
+  ```bash
+  dc logs --no-color --since 24h | gzip > /opt/rag-assistant/logs/$(date -u +%Y%m%dT%H%M%SZ).log.gz
+  ```
+- **تشخيص عميق مؤقت:** `RAG_LOG_DETAIL=full` في `.env.production`، وبعدين restart. ده بيكتب كل سطر SQL. **وبعد التشخيص على طول ترجّعه `standard`** (35% CPU).
+
+## 14. دفعة الـ3500 والتوسع حسب الطابور (خطة 2026-11-10، المرحلة 3.2)
+- **التوسع:**
+  - الـdispatcher بيحسب عدد الـcontainers اللي محتاجهم من الطابور (`RAVEN_GPU_SCALE_*`)؛
+  - وبيطلبهم مرة واحدة من `POST /v1/gpu/scale` في الـgateway، اللي بيوصّلها لـfunction `gpu_scale` على Modal (`update_autoscaler`)؛
+  - **وكل طلب ليه صلاحية.** cron على Modal بيرجّع العدد لصفر بعد ما تخلص.
+  - `GPU_SCALE_URL` بييجي من prepare2 بـ`prepare_secrets --import-env … --rotate modal`، ومن غيره التوسع مقفول.
+- **الأداة `tools/load/burst.py` (طلاب `@load-test.invalid`):**
+  1. **فتح النافذة:** `RAG_LOAD_TEST_ACTORS_ENABLED=true` و`RAG_LOAD_TEST_COURSES=<c1,c2>` في `.env.production`، وبعدين restart للـdispatcher **لوحده**.
+  2. **الإرسال:** من container مؤقت من صورة الإصدار:
+     ```bash
+     python -m tools.load.burst send --count 3500 --questions q.json --courses c1,c2 --out sent.jsonl
+     ```
+  3. **المتابعة والتقرير:**
+     ```bash
+     python -m tools.load.burst watch --sent sent.jsonl --out jobs.jsonl
+     python -m tools.load.burst report --jobs jobs.jsonl --sent 3500
+     ```
+  4. **قفل النافذة:** شيل السطرين من `.env.production`، وrestart للـdispatcher **لوحده**، واتأكد إن `RAVEN_LOAD_TEST_ACTORS_ENABLED=false` جوه الـcontainer.
+- **إيقاف طارئ:** قفّل النافذة (الخطوة 4). أي job وهمي هيفشل في التحقق من الهوية على طول، والطابور هيفضى.
+- **أثناء الدفعة راقب:**
+  - أسئلة الطلاب الحقيقيين (`log_report`، وصفوف `rag_chat_jobs` اللي owner بتاعها مش `@load-test.invalid`)؛
+  - CPU وIO سيرفر قاعدة الجامعة (`top` و`iostat`، قراية بس).
+
 ## native feedback — هوية مخصصة وcutover منسق
 
 candidate feedback يولد `bridge-native-feedback.json` و`api-native-feedback.json` حصريين لـpurpose `native-feedback`،ويضم verifier aggregate نسخة API. لا يضاف purpose إلى bridge-outbound أوdev-console. `compose.env:RAG_NATIVE_FEEDBACK_KEY_ID` مشتق من active dedicated key نفسه الذي يصدره bench/site-config تحت `raven_chat_bridge_native_feedback_key_id`،مع `raven_service_auth_native_feedback_keyring_file`. Compose يمرره صراحةً باسم `RAVEN_NATIVE_FEEDBACK_KEY_ID` في app environment؛لا يوضع public key ID في secret app.env.

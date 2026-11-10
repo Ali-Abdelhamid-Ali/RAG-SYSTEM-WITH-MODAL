@@ -53,6 +53,22 @@ PROFILES: Mapping[str, Mapping[str, str]] = {
         "max_queue_depth": "400",
         "sglang_kv_cache_dtype": "fp8_e5m2",
     },
+    # The burst plan (owner, 2026-11-10): 3500 questions in the same second,
+    # GPU asleep, all answered within 8 minutes of acceptance.  Up to four
+    # L40S containers (static floor 0; the backlog raises it at run time with
+    # ``update_autoscaler``).  ``target_inputs`` 96 lets Modal's own autoscaler
+    # add a container once one holds about three batches of answers; both it
+    # and the SGLang values are starting points the phase-5 run measures.
+    "burst-3500": {
+        "modal_gpu": "L40S",
+        "max_containers": "4",
+        "max_inputs": "320",
+        "target_inputs": "96",
+        "sglang_max_running_requests": "128",
+        "sglang_cuda_graph_max_batch_size": "128",
+        "sglang_schedule_policy": "lpm",
+        "max_queue_depth": "400",
+    },
 }
 DEFAULT_PROFILE = "production"
 

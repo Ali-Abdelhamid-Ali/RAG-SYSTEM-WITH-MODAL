@@ -54,6 +54,7 @@ from .admission import (
     PoolAdmission,
     PoolSlot,
     parse_priority,
+    pool_route_label,
 )
 from .config import (
     FALLBACK_GRACEFUL_ERROR,
@@ -99,6 +100,27 @@ PATH_ROUTE = {
     "/v1/rerank": ROUTE_RERANK,
     "/v1/hybrid/embeddings": ROUTE_HYBRID,
 }
+#: Path -> ``route_label`` of the request's log line; any other path is
+#: ``unmatched``, so a caller-chosen path never becomes a label.
+LOG_ROUTE_LABELS = {
+    **PATH_ROUTE,
+    "/healthz": "healthz",
+    "/readyz": "readyz",
+    "/health": "health",
+    "/metrics": "metrics",
+    "/v1/models": "models",
+    "/v1/gpu/scale": "gpu_scale",
+}
+
+
+def _note_refusal(request: Request, reason: str) -> None:
+    """Name why this request is refused (a fixed code) for its ``http_request`` line.
+
+    The first reason wins: it is the gate that refused, not a later wrapper.
+    """
+
+    if getattr(request.state, "refusal_reason", None) is None:
+        request.state.refusal_reason = reason
 
 
 def _error(code: int, message: str, error_type: str = "api_error", *, headers: dict[str, str] | None = None) -> HTTPException:
@@ -144,6 +166,7 @@ FALLBACK_HANDLERS = {FALLBACK_GRACEFUL_ERROR: _graceful_error}
 def _fallback(request: Request, pool_label: str, reason: str, error: HTTPException) -> HTTPException:
     policy = request.app.state.settings.fallback_policy
     telemetry.FALLBACKS.labels(pool_label, policy, reason).inc()
+    _note_refusal(request, reason)
     return FALLBACK_HANDLERS[policy](error)
 
 
@@ -176,6 +199,32 @@ def _upstream_headers(settings: GatewaySettings, request_id: str) -> dict[str, s
         "X-Request-ID": request_id,
         **outbound_trace_headers(),
     }
+
+
+def _upstream_failed(upstream: httpx.Response) -> bool:
+    """Whether an upstream answer counts against the circuit breaker.
+
+    A 503 the GPU server marks ``X-RAG-Refusal: admission_full`` is
+    backpressure from a healthy, saturated server (its ``max_inputs`` are in
+    use), not an outage; counting it opened the circuit for 30 s after five of
+    them under load (plan 2026-11-10).  Every other 5xx still counts.
+    """
+
+    if upstream.status_code == 503 and upstream.headers.get("X-RAG-Refusal") == "admission_full":
+        return False
+    return upstream.status_code >= 500
+
+
+def _web_function_headers(settings: GatewaySettings, request_id: str) -> dict[str, str]:
+    """Proxy auth for a Modal web *function* (``Modal-Key``/``Modal-Secret``).
+
+    Modal documents the single ``Authorization: Bearer <id>.<secret>`` form for
+    Servers; for a ``requires_proxy_auth`` web function it documents the two
+    headers (Modal proxy-token guide).  The token is ``<id>.<secret>``.
+    """
+
+    key, _, secret = settings.modal_proxy_token.partition(".")
+    return {"Modal-Key": key, "Modal-Secret": secret, "X-Request-ID": request_id, **outbound_trace_headers()}
 
 
 def _model_error(expected: str) -> HTTPException:
@@ -420,11 +469,16 @@ class _GatewayRequestContextMiddleware:
             duration_ms = int((time.perf_counter() - started) * 1000)
             LATENCY.labels(route).observe(duration_ms / 1000)
             REQUESTS.labels(route, str(status_code)).inc()
+            refusal_reason = state.get("refusal_reason")
+            if refusal_reason is None and status_code >= 400:
+                refusal_reason = f"http_{status_code}"
             _gateway_stage(
                 "stage_end" if status_code < 400 else "stage_failure",
                 stage="http_request", request_id=state["request_id"],
                 outcome="success" if status_code < 400 else "failure",
                 duration_ms=duration_ms, http_status=status_code,
+                route_label=LOG_ROUTE_LABELS.get(str(scope.get("path", "")), "unmatched"),
+                **({"refusal_reason": refusal_reason} if refusal_reason is not None else {}),
             )
             span = state.pop("gateway_observability_span", None)
             if span is not None:
@@ -455,6 +509,7 @@ async def _acquire(request: Request, service: str) -> PoolSlot:
         slot = await pool.acquire(SERVICE_ROUTE[service], priority)
     except AdmissionRefused as refused:
         telemetry.ADMISSION_REFUSALS.labels(pool.label, priority, refused.reason).inc()
+        _note_refusal(request, refused.reason)
         raise _admission_error(
             429, f"{service} is at capacity; retry shortly", retry_after=str(refused.retry_after)
         ) from None
@@ -491,6 +546,7 @@ def _breaker_admit(request: Request, service: str) -> BreakerPermit:
 
 def _global_capacity_refused(request: Request, service: str) -> None:
     telemetry.ADMISSION_REFUSALS.labels(_pool_for(request, service).label, _priority(request), "gateway_capacity").inc()
+    _note_refusal(request, "gateway_capacity")
 
 
 async def _post_with_cold_start_retry(
@@ -536,17 +592,8 @@ async def _post_with_cold_start_retry(
                 outcome="failure", duration_ms=int((time.perf_counter() - upstream_started) * 1000),
                 retry_count=attempt - 1, error_class=type(error).__name__,
             )
-            # Do not log the exception text: httpx can include an upstream URL in it.
-            # These fields are sufficient to correlate a failure without disclosing
-            # an upstream endpoint, request body, or credentials.
-            LOGGER.warning(
-                "gateway_upstream_http_error service=%s request_id=%s attempt=%s error_class=%s upstream_duration_ms=%s",
-                service,
-                request.state.request_id,
-                attempt,
-                type(error).__name__,
-                int((time.perf_counter() - upstream_started) * 1000),
-            )
+            # The exception text is never logged (httpx can include an upstream
+            # URL in it): the stage line above carries class, attempt and time.
             UPSTREAM_REQUESTS.labels(service, "network_error").inc()
             raise _error(502, "Modal model service is unreachable") from None
         # Count every received response, including 503s followed by a retry.
@@ -562,15 +609,7 @@ async def _post_with_cold_start_retry(
                 duration_ms=int((time.perf_counter() - upstream_started) * 1000),
                 retry_count=attempt - 1, http_status=upstream.status_code,
                 bytes_received=0 if stream else len(upstream.content),
-            )
-            LOGGER.info(
-                "gateway_upstream_response_headers service=%s request_id=%s attempt=%s stream=%s response_headers_elapsed_ms=%s status=%s",
-                service,
-                request.state.request_id,
-                attempt,
-                stream,
-                int((time.perf_counter() - upstream_started) * 1000),
-                upstream.status_code,
+                route_label=SERVICE_ROUTE.get(service, "unmatched"),
             )
             return upstream
         remaining = deadline - _cold_start_monotonic()
@@ -578,6 +617,12 @@ async def _post_with_cold_start_retry(
             return upstream
         await upstream.aclose()
         COLD_START_RETRIES.labels(service).inc()
+        _gateway_stage(
+            "medmo_gateway", stage="retry", request_id=request.state.request_id,
+            route_label=SERVICE_ROUTE.get(service, "unmatched"), refusal_reason="upstream_503",
+            http_status=503, retry_count=attempt,
+            duration_ms=int((time.perf_counter() - upstream_started) * 1000),
+        )
         await asyncio.sleep(min(2 ** (attempt - 1), 16, remaining))
 
 
@@ -629,16 +674,7 @@ class _MedMoReadinessGate:
                 retry_count=max(0, attempt - 1), http_status=last_health_status,
                 error_class=last_health_error_class, cache_hit=False,
                 lock_wait_ms=lock_wait_ms, health_http_total_ms=health_http_total_ms,
-            )
-            LOGGER.info(
-                "gateway_medmo_readiness request_id=%s outcome=not_dispatched readiness_total_ms=%s lock_wait_ms=%s health_attempts=%s health_http_total_ms=%s last_health_status=%s last_health_error_class=%s",
-                request.state.request_id,
-                int((time.perf_counter() - readiness_started) * 1000),
-                lock_wait_ms,
-                attempt,
-                health_http_total_ms,
-                last_health_status if last_health_status is not None else "none",
-                last_health_error_class if last_health_error_class is not None else "none",
+                refusal_reason="not_dispatched", attempts=attempt,
             )
 
         if _cold_start_monotonic() < self._ready_until:
@@ -646,10 +682,6 @@ class _MedMoReadinessGate:
                 "stage_end", stage="readiness", request_id=request.state.request_id,
                 outcome="success", duration_ms=0, retry_count=0, cache_hit=True,
                 lock_wait_ms=0, health_http_total_ms=0,
-            )
-            LOGGER.info(
-                "gateway_medmo_readiness request_id=%s cache_hit=true readiness_total_ms=0 lock_wait_ms=0 health_attempts=0 health_http_total_ms=0",
-                request.state.request_id,
             )
             return
         lock_wait_started = time.perf_counter()
@@ -666,12 +698,6 @@ class _MedMoReadinessGate:
                     outcome="success", duration_ms=int((time.perf_counter() - readiness_started) * 1000),
                     retry_count=0, cache_hit=True, lock_wait_ms=lock_wait_ms,
                     health_http_total_ms=0,
-                )
-                LOGGER.info(
-                    "gateway_medmo_readiness request_id=%s cache_hit=true readiness_total_ms=%s lock_wait_ms=%s health_attempts=0 health_http_total_ms=0",
-                    request.state.request_id,
-                    int((time.perf_counter() - readiness_started) * 1000),
-                    lock_wait_ms,
                 )
                 return
             while True:
@@ -694,12 +720,10 @@ class _MedMoReadinessGate:
                     http_duration_ms = int((time.perf_counter() - started) * 1000)
                     health_http_total_ms += http_duration_ms
                     last_health_error_class = type(error).__name__
-                    LOGGER.warning(
-                        "gateway_medmo_preflight_http_error request_id=%s attempt=%s error_class=%s duration_ms=%s",
-                        request.state.request_id,
-                        attempt,
-                        type(error).__name__,
-                        http_duration_ms,
+                    _gateway_stage(
+                        "medmo_gateway", stage="readiness", request_id=request.state.request_id,
+                        refusal_reason="health_network_error", retry_count=attempt - 1,
+                        error_class=last_health_error_class, duration_ms=http_duration_ms,
                     )
                     UPSTREAM_REQUESTS.labels(MEDMO_MODEL, "health_network_error").inc()
                     remaining = deadline - _cold_start_monotonic()
@@ -726,22 +750,7 @@ class _MedMoReadinessGate:
                         outcome="success", duration_ms=int((time.perf_counter() - readiness_started) * 1000),
                         retry_count=attempt - 1, http_status=status_code, cache_hit=False,
                         lock_wait_ms=lock_wait_ms, health_http_total_ms=health_http_total_ms,
-                    )
-                    LOGGER.info(
-                        "gateway_medmo_preflight_ready request_id=%s attempt=%s status=%s duration_ms=%s",
-                        request.state.request_id,
-                        attempt,
-                        status_code,
-                        duration_ms,
-                    )
-                    LOGGER.info(
-                        "gateway_medmo_readiness request_id=%s cache_hit=false readiness_total_ms=%s lock_wait_ms=%s health_attempts=%s health_http_total_ms=%s last_health_http_ms=%s",
-                        request.state.request_id,
-                        int((time.perf_counter() - readiness_started) * 1000),
-                        lock_wait_ms,
-                        attempt,
-                        health_http_total_ms,
-                        duration_ms,
+                        attempts=attempt, latency_ms=duration_ms,
                     )
                     return
                 remaining = deadline - _cold_start_monotonic()
@@ -796,12 +805,6 @@ async def _timed_upstream_stream(
                         "stage_end", stage="first_transport_byte", request_id=request_id,
                         outcome="success", duration_ms=first_raw_byte_ms, bytes_received=len(chunk), chunk_count=1,
                     )
-                    LOGGER.info(
-                        "gateway_stream_first_raw_byte service=%s request_id=%s first_raw_byte_elapsed_ms=%s",
-                        service,
-                        request_id,
-                        first_raw_byte_ms,
-                    )
             yield chunk
     except asyncio.CancelledError:
         transport_result = "consumer_closed"
@@ -829,18 +832,6 @@ async def _timed_upstream_stream(
                 except Exception:
                     pass
             stream_elapsed_ms = int((time.perf_counter() - stream_started) * 1000)
-            fields = [
-                "gateway_stream_closed",
-                f"service={service}",
-                f"request_id={request_id}",
-                f"transport_result={transport_result}",
-                f"stream_elapsed_ms={stream_elapsed_ms}",
-                f"first_raw_byte_elapsed_ms={first_raw_byte_ms if first_raw_byte_ms is not None else 'none'}",
-                f"stream_bytes={byte_count}",
-                f"stream_chunks={chunk_count}",
-            ]
-            if error_class is not None:
-                fields.append(f"error_class={error_class}")
             _gateway_stage(
                 "stage_end" if transport_result in {"closed", "consumer_closed"} else "stage_failure",
                 stage="stream_closed", request_id=request_id,
@@ -849,8 +840,9 @@ async def _timed_upstream_stream(
                 bytes_received=byte_count, chunk_count=chunk_count,
                 transport_result=transport_result if transport_result in {"closed", "consumer_closed", "stream_error", "close_error"} else "unknown",
                 error_class=error_class,
+                route_label=SERVICE_ROUTE.get(service, "unmatched"),
+                **({"latency_ms": first_raw_byte_ms} if first_raw_byte_ms is not None else {}),
             )
-            LOGGER.info(" ".join(fields))
 
 
 #: ``GET /readyz?probe=upstream``: the one explicit request that may wake a
@@ -931,16 +923,19 @@ class _UpstreamReadiness:
             response = await app.state.http.send(probe)
         except httpx.HTTPError as error:
             # Never log the exception text: httpx can include the upstream URL.
-            LOGGER.warning(
-                "gateway_readyz_probe pool=%s outcome=error error_class=%s duration_ms=%s",
-                pool.label, type(error).__name__, int((time.perf_counter() - started) * 1000),
+            _gateway_stage(
+                "stage_failure", stage="readiness", request_id=request_id, outcome="failure",
+                route_label=pool_route_label(pool.label), error_class=type(error).__name__,
+                refusal_reason="probe_network_error", duration_ms=int((time.perf_counter() - started) * 1000),
             )
             return False
         status = response.status_code
         await response.aclose()
-        LOGGER.info(
-            "gateway_readyz_probe pool=%s status=%s duration_ms=%s",
-            pool.label, status, int((time.perf_counter() - started) * 1000),
+        _gateway_stage(
+            "stage_end", stage="readiness", request_id=request_id,
+            outcome="success" if 200 <= status < 300 else "failure",
+            route_label=pool_route_label(pool.label), http_status=status,
+            duration_ms=int((time.perf_counter() - started) * 1000),
         )
         return 200 <= status < 300
 
@@ -1023,15 +1018,18 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             probe_by_default=active_settings.readyz_probe_upstreams,
             cache_seconds=active_settings.readyz_cache_seconds,
         )
-        LOGGER.info(
-            "gateway_admission_plan replicas=%s pools=%s rate_per_minute=%s rate_interactive_reserve=%s",
-            plan.replicas,
-            ";".join(
-                f"{pool.label}:capacity={pool.capacity},reserve={pool.interactive_reserve},batch={pool.batch_ceiling}"
-                for pool in plan.pools
-            ),
-            plan.rate_limit_per_minute,
-            plan.rate_limit_interactive_reserve,
+        # The admission plan, one line per pool: its capacity (count) and its
+        # interactive reserve (kept); the rate limit as its own line.
+        for pool in plan.pools:
+            log_metric(
+                "medmo_gateway", stage="admission", provider="gateway", transition="admission_plan",
+                route_label=pool_route_label(pool.label), count=pool.capacity, kept=pool.interactive_reserve,
+                attempts=plan.replicas,
+            )
+        log_metric(
+            "medmo_gateway", stage="admission", provider="gateway", transition="admission_plan",
+            route_label="rate_limit_per_minute", count=plan.rate_limit_per_minute,
+            kept=plan.rate_limit_interactive_reserve,
         )
         app.state.medmo_readiness = _MedMoReadinessGate()
         try:
@@ -1070,6 +1068,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
                 request.headers.getlist("authorization"), request.app.state.settings.api_keys
             )
             if key_id is None:
+                _note_refusal(request, "unauthenticated")
                 raise _error(401, "Invalid API key", "authentication_error", headers={"WWW-Authenticate": "Bearer"})
             request.state.api_key_id = key_id
         # Correlation headers carry no authorization.  They become eligible as
@@ -1104,6 +1103,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             telemetry.ADMISSION_REFUSALS.labels(
                 pool.label if pool is not None else telemetry.NO_POOL, priority, "rate_limit"
             ).inc()
+            _note_refusal(request, "rate_limit")
             raise _admission_error(429, "Rate limit exceeded", retry_after=str(retry_after))
 
     @app.get("/healthz", include_in_schema=False)
@@ -1214,7 +1214,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
                 )
             except HTTPException as error:
                 raise _upstream_failure(request, permit, pool_label, error) from None
-            if upstream.status_code >= 500:
+            if _upstream_failed(upstream):
                 permit.failure()
             else:
                 permit.success()
@@ -1268,12 +1268,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             _gateway_stage(
                 "stage_failure", stage="admission", request_id=request.state.request_id,
                 outcome="failure", duration_ms=int((time.perf_counter() - global_wait_started) * 1000),
-                error_class="TimeoutError",
-            )
-            LOGGER.info(
-                "gateway_chat_admission request_id=%s outcome=not_dispatched stage=global global_wait_ms=%s",
-                request.state.request_id,
-                int((time.perf_counter() - global_wait_started) * 1000),
+                error_class="TimeoutError", refusal_reason="gateway_capacity", route_label=ROUTE_CHAT,
             )
             raise _admission_error(429, "Gateway is at capacity; retry shortly", retry_after="1") from None
         semaphore: PoolSlot | None = None
@@ -1285,35 +1280,22 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
                 _gateway_stage(
                     "stage_failure", stage="admission", request_id=request.state.request_id,
                     outcome="failure", duration_ms=int((time.perf_counter() - global_wait_started) * 1000),
-                    error_class="HTTPException",
-                )
-                LOGGER.info(
-                    "gateway_chat_admission request_id=%s outcome=not_dispatched stage=service global_wait_ms=%s service_wait_ms=%s",
-                    request.state.request_id,
-                    global_wait_ms,
-                    int((time.perf_counter() - service_wait_started) * 1000),
+                    error_class="HTTPException", route_label=ROUTE_CHAT,
+                    refusal_reason=getattr(request.state, "refusal_reason", None),
+                    lock_wait_ms=global_wait_ms,
+                    queue_wait_ms=int((time.perf_counter() - service_wait_started) * 1000),
                 )
                 raise
             service_wait_ms = int((time.perf_counter() - service_wait_started) * 1000)
             _gateway_stage(
                 "stage_end", stage="admission", request_id=request.state.request_id,
                 outcome="success", duration_ms=global_wait_ms + service_wait_ms,
+                route_label=ROUTE_CHAT, lock_wait_ms=global_wait_ms, queue_wait_ms=service_wait_ms,
             )
-            LOGGER.info(
-                "gateway_chat_admission request_id=%s global_wait_ms=%s service_wait_ms=%s",
-                request.state.request_id,
-                global_wait_ms,
-                service_wait_ms,
-            )
-            readiness_started = time.perf_counter()
             try:
                 await request.app.state.medmo_readiness.ensure_ready(request)
             except HTTPException as error:
-                LOGGER.info(
-                    "gateway_medmo_readiness request_id=%s outcome=not_dispatched readiness_total_ms=%s",
-                    request.state.request_id,
-                    int((time.perf_counter() - readiness_started) * 1000),
-                )
+                # ``ensure_ready`` logged its own not-dispatched readiness line.
                 raise _upstream_failure(request, permit, pool_label, error) from None
             stream_started = time.perf_counter()
             try:
@@ -1323,7 +1305,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             except HTTPException as error:
                 raise _upstream_failure(request, permit, pool_label, error) from None
             if upstream.status_code >= 400:
-                if upstream.status_code >= 500:
+                if _upstream_failed(upstream):
                     permit.failure()
                 else:
                     permit.success()
@@ -1397,6 +1379,51 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             settings.hybrid_embedding_url + "/v1/hybrid/embeddings",
             body,
         )
+
+    @app.post("/v1/gpu/scale")
+    async def gpu_scale(request: Request, _: None = Depends(throttle)) -> Response:
+        """Relay a backlog scale-out hint to the GPU app (plan 2026-11-10, phase 3.2).
+
+        Signed like every model route; the body is ``{"min_containers": n,
+        "ttl_seconds": t}`` and the Modal function clamps ``n`` itself.  No
+        student data crosses this route.
+        """
+
+        settings = request.app.state.settings
+        if not settings.gpu_scale_url:
+            raise _error(503, "GPU scale-out is not configured", "service_unavailable")
+        body = await _json_body(request)
+        wanted, ttl = body.get("min_containers"), body.get("ttl_seconds")
+        if (
+            isinstance(wanted, bool) or not isinstance(wanted, int) or not 0 <= wanted <= 10
+            or isinstance(ttl, bool) or not isinstance(ttl, int) or not 30 <= ttl <= 1800
+        ):
+            raise _error(400, "min_containers must be 0..10 and ttl_seconds 30..1800", "invalid_request_error")
+        request_id = getattr(request.state, "request_id", "") or ""
+        started = time.monotonic()
+        try:
+            upstream = await request.app.state.http.post(
+                settings.gpu_scale_url,
+                json={"min_containers": wanted, "ttl_seconds": ttl},
+                headers=_web_function_headers(settings, request_id),
+                timeout=httpx.Timeout(20.0, connect=10.0),
+            )
+        except httpx.HTTPError as error:
+            log_metric(
+                "stage_failure", stage="upstream_response", provider="gateway", error_class=type(error).__name__,
+                error_code="gpu_scale_unreachable", duration_ms=int((time.monotonic() - started) * 1000),
+            )
+            raise _error(502, "GPU scale-out is unreachable", "upstream_error") from None
+        accepted = upstream.status_code == 200
+        log_metric(
+            "stage_end", stage="upstream_response", provider="gateway", http_status=upstream.status_code,
+            outcome="success" if accepted else "failure", count=wanted,
+            duration_ms=int((time.monotonic() - started) * 1000),
+            **({} if accepted else {"error_code": "gpu_scale_refused"}),
+        )
+        if upstream.status_code != 200:
+            raise _error(502, "GPU scale-out was refused", "upstream_error")
+        return JSONResponse(upstream.json())
 
     return app
 

@@ -286,6 +286,10 @@ class FakeRedis:
     async def ping(self) -> bool:
         return True
 
+    async def publish(self, channel: str, message: Any) -> int:
+        """Pub/sub publish (the job-done hint); no subscriber in api_flow, so 0."""
+        return 0
+
     async def get(self, key: str) -> str | None:
         with self._server.lock:
             return self._server._get(key)

@@ -215,7 +215,7 @@ def resolve_prompt_token_counter() -> TokenCounter:
             "prompt_tokenizer_fallback",
             stage="prompt_budget",
             outcome="degraded",
-            reason=type(error).__name__,
+            error_class=type(error).__name__,
             counter="conservative_utf8",
         )
         return CONSERVATIVE_TOKEN_COUNTER
@@ -224,7 +224,7 @@ def resolve_prompt_token_counter() -> TokenCounter:
             "prompt_tokenizer_fallback",
             stage="prompt_budget",
             outcome="degraded",
-            reason="exact_counter_unavailable",
+            error_code="exact_counter_unavailable",
             counter="conservative_utf8",
         )
         return CONSERVATIVE_TOKEN_COUNTER

@@ -105,7 +105,11 @@ class QueryPathSettings(BaseModel):
     verify_medmo_content: bool = False
     medmo_content_manifest_sha256: str | None = None
     min_containers: int = Field(1, ge=0, description="Warm-container floor; fixed at one pending measurements.")
-    max_containers: int = Field(1, ge=1, description="Container ceiling; fixed at one pending measurements.")
+    max_containers: int = Field(1, ge=1, description="Container ceiling; at most max_containers_ceiling.")
+    # Plan 2026-11-10 (owner: a cold 3500-question burst inside 8 minutes):
+    # several containers, each one GPU with its own SGLang + BGE + reranker,
+    # serve one app.  The ceiling bounds cost; Modal Starter allows 10 GPUs.
+    max_containers_ceiling: int = Field(4, ge=1, le=10, description="Hard ceiling on max_containers and on a runtime scale-out.")
     buffer_containers: int = Field(0, ge=0, description="Extra warm containers while active; disabled initially.")
     # A warm floor is a *serving* choice with a continuous price: while the app
     # is deployed, min_containers=1 holds a warm L4 and bills even with zero
@@ -353,6 +357,8 @@ class QueryPathSettings(BaseModel):
             raise ValueError("the decoding guard needs sglang_enable_custom_logit_processor")
         if self.decoding_guard_ngram_size and self.decoding_guard_window_size < self.decoding_guard_ngram_size:
             raise ValueError("decoding_guard_window_size must be at least decoding_guard_ngram_size")
+        if self.max_containers > self.max_containers_ceiling:
+            raise ValueError("max_containers cannot exceed max_containers_ceiling")
         if self.min_containers > self.max_containers:
             raise ValueError("min_containers cannot exceed max_containers")
         if self.buffer_containers > self.max_containers:

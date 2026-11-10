@@ -59,6 +59,7 @@ __all__ = [
     "BearerIdentityVerifier",
     "BearerVerificationPolicy",
     "MAX_TOKEN_LENGTH",
+    "DENIAL_REASONS",
     "MobileAuthDenied",
     "MobileAuthThrottled",
     "MobileAuthUnavailable",
@@ -74,8 +75,26 @@ LOGGER = logging.getLogger("rag.assistant.mobile")
 _V = TypeVar("_V")
 
 
+#: The check's refusal reasons as the ``mobile_refusal`` line names them
+#: (plan 2026-11-10, phase 1): fixed code labels, never the token or an e-mail.
+DENIAL_REASONS = {
+    "malformed": "token_malformed",
+    "negative_cache": "token_recently_refused",
+    "inactive": "token_inactive",
+    "client_id": "client_not_allowed",
+    "expired": "token_expired",
+    "email_mismatch": "email_mismatch",
+    "introspect_refused": "introspect_refused",
+    "logged_user_refused": "logged_user_refused",
+}
+
+
 class MobileAuthDenied(RuntimeError):
-    """No usable token, or the token failed a check (401)."""
+    """No usable token, or the token failed a check (401); ``reason`` is a ``DENIAL_REASONS`` value."""
+
+    def __init__(self, message: str, *, reason: str = "token_refused") -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 class MobileAuthUnavailable(RuntimeError):
@@ -123,7 +142,7 @@ def bearer_token(authorization: str | None) -> str:
     try:
         return _parse_bearer_token(authorization)
     except BearerTokenMalformed as error:
-        raise MobileAuthDenied(str(error)) from None
+        raise MobileAuthDenied(str(error), reason=DENIAL_REASONS["malformed"]) from None
 
 
 class _DeadlineCache(Generic[_V]):
@@ -211,7 +230,7 @@ class BearerIdentityVerifier:
             self._negative.put(key, True, ttl_seconds=float(self._policy.negative_cache_seconds))
         self._limiter.record_failure(client_ip)
         LOGGER.info("mobile_auth_refused reason=%s", reason)
-        raise MobileAuthDenied("the bearer token was refused")
+        raise MobileAuthDenied("the bearer token was refused", reason=DENIAL_REASONS.get(reason, "token_refused"))
 
     def _check(self, token: str) -> tuple[StudentPrincipal, float]:
         """The principal and how long (seconds) the token stays valid; ``_Refused`` or ``MobileAuthUnavailable``."""

@@ -108,19 +108,27 @@ def test_unset_override_keeps_the_declared_warm_floor_default() -> None:
 # --- the protection the pin provided, still enforced ---------------------------
 
 
-@pytest.mark.parametrize(
-    "maximum,buffer",
-    [(2, 0), (2, 1), (1, 1), (5, 0)],
-)
-def test_one_replica_invariant_is_refused_even_with_the_cost_gate_enabled(
-    maximum: int, buffer: int
-) -> None:
-    """max=1/buffer=0 is the real invariant: a cost opt-out cannot buy a second L4."""
+@pytest.mark.parametrize("buffer", [1, 2])
+def test_a_buffer_replica_is_refused_even_with_the_cost_gate_enabled(buffer: int) -> None:
+    """A buffer replica would bill on every question; extra containers come from the backlog only."""
     settings = QueryPathSettings(
-        allow_scale_to_zero=True, min_containers=0, max_containers=maximum, buffer_containers=buffer
+        allow_scale_to_zero=True, min_containers=0, max_containers=2, buffer_containers=buffer
     )
-    with pytest.raises(ValueError, match="approved serving pool requires max=1, buffer=0"):
+    with pytest.raises(ValueError, match="approved serving pool requires buffer=0"):
         server_options(settings)
+
+
+@pytest.mark.parametrize("maximum", [1, 2, 4])
+def test_several_containers_up_to_the_ceiling_are_allowed(maximum: int) -> None:
+    """Plan 2026-11-10: the 3500 burst needs several GPUs; the floor stays 0."""
+    settings = QueryPathSettings(allow_scale_to_zero=True, min_containers=0, max_containers=maximum)
+    options = server_options(settings)
+    assert options["max_containers"] == maximum and options["min_containers"] == 0
+
+
+def test_max_containers_above_the_ceiling_is_refused() -> None:
+    with pytest.raises(ValueError, match="max_containers_ceiling"):
+        QueryPathSettings(allow_scale_to_zero=True, min_containers=0, max_containers=5)
 
 
 def test_lowered_floor_without_the_gate_is_still_refused() -> None:

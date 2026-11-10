@@ -10,8 +10,8 @@ from dataclasses import dataclass
 import httpx
 
 from scr.model_gateway_settings import ModelGatewaySettings
-from scr.observability import outbound_trace_headers
 from scr.stores.embeddings.gateway_admission import refusal_before_dispatch, with_gateway_status
+from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import gateway_correlation_headers
 from scr.shared.service_auth import (
     ServiceAuthConfigurationError,
     ServiceAuthError,
@@ -132,7 +132,7 @@ class ModalBGEReranker(RerankerInterface):
             body, headers = self._gateway_request(
                 {"model": "bge-reranker-v2-m3", "query": query, "documents": documents}
             )
-            headers = {**headers, **outbound_trace_headers()}
+            headers = {**headers, **gateway_correlation_headers()}
             response = self._http.post(f"{self.gateway_url}/v1/rerank", content=body, headers=headers)
         except httpx.HTTPError as error:
             raise RuntimeError("Reranker gateway is unreachable") from error

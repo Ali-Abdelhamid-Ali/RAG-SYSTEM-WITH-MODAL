@@ -1,0 +1,3802 @@
+[
+ {
+  "id": "sd001",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "fact",
+  "question": "هسي الـ hyperopia دي بتحصل شنو في العين؟ ما فاهم الموضوع",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "refraction"
+  },
+  "gold": [
+   "It happens when the shape of the eye makes light focus behind the retina"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "hyperopia",
+   "retina"
+  ]
+ },
+ {
+  "id": "sd002",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "concept",
+  "question": "كيفن بتحصل الـ myopia؟ ياخ وضح لي",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "refraction"
+  },
+  "gold": [
+   "Nearsightedness happens when your eyeball grows too long from front to back"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "myopia",
+   "cornea"
+  ]
+ },
+ {
+  "id": "sd003",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "fact",
+  "question": "هل يمكن الوقاية من الاستجماتيزم، وما سببه؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "refraction"
+  },
+  "gold": [
+   "Doctors don’t know what causes astigmatism, and there’s no way to prevent it."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "astigmatism"
+  ]
+ },
+ {
+  "id": "sd004",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "fact",
+  "question": "At what age does myopia usually start and when does it stop getting worse?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "refraction"
+  },
+  "gold": [
+   "Nearsightedness usually starts between ages 6 and 14 and gets worse until your early twenties."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "myopia"
+  ]
+ },
+ {
+  "id": "sd005",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "concept",
+  "question": "Explain the Helmholtz theory of accommodation for near vision.",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "refraction"
+  },
+  "gold": [
+   "When viewing a near object, the ciliary muscles contract"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "ciliary muscle",
+   "zonules",
+   "accommodation"
+  ]
+ },
+ {
+  "id": "sd006",
+  "group": "sudan",
+  "lang": "mixed",
+  "kind": "fact",
+  "question": "أقرب نقطة يقدر الـ young eye يركّز عليها كم سم؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "refraction"
+  },
+  "gold": [
+   "The young human eye can change focus from distance (infinity) to as near as 6.5 cm from the eye."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "accommodation",
+   "dioptres"
+  ]
+ },
+ {
+  "id": "sd007",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "multipart",
+  "question": "ما هي الحركات الثلاث المكوّنة لـ near triad، وأي نواة تتحكم فيها؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "refraction"
+  },
+  "gold": [
+   "The combination of these three movements (accommodation, convergence and miosis) is under the control of the Edinger–Westphal nucleus"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "accommodation",
+   "convergence",
+   "miosis"
+  ]
+ },
+ {
+  "id": "sd008",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "detail",
+  "question": "اشرح لي بالتفصيل أنواع الـ refractive errors الأربعة الشائعة",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "refraction"
+  },
+  "gold": [
+   "There are 4 common types of refractive errors:"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "myopia",
+   "hyperopia",
+   "astigmatism"
+  ]
+ },
+ {
+  "id": "sd009",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "book_name",
+  "question": "حسب مصدر Wikipedia: Anisometropia، ما تعريف anisometropia ومتى يُشخَّص؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "refraction"
+  },
+  "gold": [
+   "Generally, a difference in power of one diopter (1D) is the threshold for diagnosis of the condition."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "anisometropia",
+   "diopter"
+  ]
+ },
+ {
+  "id": "sd010",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "whole_lesson",
+  "question": "الدرس ده عن الـ Farsightedness بيتكلم عن شنو؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "refraction"
+  },
+  "gold": [
+   "Farsightedness is a refractive error that makes nearby objects look blurry."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "hyperopia",
+   "refractive error"
+  ]
+ },
+ {
+  "id": "sd011",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "fact",
+  "question": "قانون سنيل ده بيتبع من أي مبدأ؟ داير أعرف",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "geometrical-optics"
+  },
+  "gold": [
+   "The law follows from Fermat's principle of least time"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "Snell's law",
+   "refractive index"
+  ]
+ },
+ {
+  "id": "sd012",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "fact",
+  "question": "Who first discovered the law of refraction known as Snell's law, and where?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "geometrical-optics"
+  },
+  "gold": [
+   "it was first discovered by the Persian scientist Ibn Sahl, at Baghdad court in 984"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "Snell's law"
+  ]
+ },
+ {
+  "id": "sd013",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "concept",
+  "question": "ما هو الانعكاس الداخلي الكلي، ومتى يحدث؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "geometrical-optics"
+  },
+  "gold": [
+   "It occurs when the second medium has a higher wave speed (i.e., lower refractive index) than the first"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "total internal reflection",
+   "critical angle"
+  ]
+ },
+ {
+  "id": "sd014",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "concept",
+  "question": "الـ paraxial ray دي شنو يعني؟ ما فاهمها",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "geometrical-optics"
+  },
+  "gold": [
+   "lies close to the axis throughout the system"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "paraxial ray",
+   "optical axis"
+  ]
+ },
+ {
+  "id": "sd015",
+  "group": "sudan",
+  "lang": "mixed",
+  "kind": "fact",
+  "question": "ليه الـ convex mirror بتتفضل في مرايا السيارة الجانبية؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "geometrical-optics"
+  },
+  "gold": [
+   "they give an upright (not inverted), though diminished (smaller), image and because they provide a wider field of view"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "convex mirror",
+   "virtual image"
+  ]
+ },
+ {
+  "id": "sd016",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "fact",
+  "question": "لماذا ينحرف الضوء الأزرق أكثر من الأحمر داخل المنشور؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "geometrical-optics"
+  },
+  "gold": [
+   "Blue light is slowed more than red light and will therefore be bent more than red light."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "dispersion",
+   "refractive index"
+  ]
+ },
+ {
+  "id": "sd017",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "detail",
+  "question": "اشرح لي بالتفصيل أنواع الـ prisms وكل نوع بيستعمل في شنو",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "geometrical-optics"
+  },
+  "gold": [
+   "Reflective prisms are used to reflect light, in order to flip, invert, rotate, deviate or displace the light beam."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "prism",
+   "dispersion"
+  ]
+ },
+ {
+  "id": "sd018",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "multipart",
+  "question": "What is dispersion, and what does a lower Abbe number mean?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "geometrical-optics"
+  },
+  "gold": [
+   "where lower Abbe numbers correspond to greater dispersion over the visible spectrum"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "dispersion",
+   "Abbe number"
+  ]
+ },
+ {
+  "id": "sd019",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "book_name",
+  "question": "في Wikipedia: Curved mirror، الصورة في المرآة المحدبة بتكون كيف؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "geometrical-optics"
+  },
+  "gold": [
+   "Such mirrors always form a virtual image"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "virtual image",
+   "convex mirror"
+  ]
+ },
+ {
+  "id": "sd020",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "fact",
+  "question": "الـ cyclopentolate دي بتستعمل في شنو في فحص الأطفال؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ophthalmic-drugs"
+  },
+  "gold": [
+   "It is commonly used as an eye drop during pediatric eye examinations to dilate the eye (mydriatic) and prevent the eye from focusing/accommodating (cycloplegic)."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "cyclopentolate",
+   "mydriatic",
+   "cycloplegic"
+  ]
+ },
+ {
+  "id": "sd021",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "fact",
+  "question": "كم تستمر مدة توسّع الحدقة وشلل العضلة الهدبية بعد قطرة cyclopentolate؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ophthalmic-drugs"
+  },
+  "gold": [
+   "pupil dilation (mydriasis) typically lasts up to 24 hours, while paralysis of the ciliary muscle (cycloplegia) typically lasts 6-24 hours"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "mydriasis",
+   "cycloplegia"
+  ]
+ },
+ {
+  "id": "sd022",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "concept",
+  "question": "How does pilocarpine lower eye pressure?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ophthalmic-drugs"
+  },
+  "gold": [
+   "It works by activating cholinergic receptors of the muscarinic type which cause the trabecular meshwork to open"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "pilocarpine",
+   "trabecular meshwork",
+   "miotic"
+  ]
+ },
+ {
+  "id": "sd023",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "fact",
+  "question": "البروباراكين (proxymetacaine) بنستعمله في أي إجراءات؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ophthalmic-drugs"
+  },
+  "gold": [
+   "indicated for procedures such as tonometry, gonioscopy, removal of foreign bodies"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "proxymetacaine",
+   "tonometry",
+   "gonioscopy"
+  ]
+ },
+ {
+  "id": "sd024",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "fact",
+  "question": "ما الخطر من الاستعمال المطوّل لمخدّر العين الموضعي؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ophthalmic-drugs"
+  },
+  "gold": [
+   "Prolonged use of this or any other topical ocular anesthetic may produce permanent corneal opacification with accompanying visual loss."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "corneal opacification",
+   "topical anesthetic"
+  ]
+ },
+ {
+  "id": "sd025",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "detail",
+  "question": "اشرح لي بالتفصيل الـ fluorescein بيستعمل في التشخيص كيف؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ophthalmic-drugs"
+  },
+  "gold": [
+   "topical fluorescein is used in the diagnosis of globe rupture, corneal abrasions, corneal ulcers and herpetic corneal infections"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "fluorescein",
+   "corneal abrasion"
+  ]
+ },
+ {
+  "id": "sd026",
+  "group": "sudan",
+  "lang": "mixed",
+  "kind": "fact",
+  "question": "كم المدة اللي يتحفظ فيها الـ eye drops bottle بعد الفتح؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ophthalmic-drugs"
+  },
+  "gold": [
+   "Ophthalmologists recommend keeping bottles for no longer than three months after opening."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "eye drops",
+   "preservatives"
+  ]
+ },
+ {
+  "id": "sd027",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "concept",
+  "question": "كيف يمكن تقليل الآثار الجانبية الجهازية للقطرات العينية؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ophthalmic-drugs"
+  },
+  "gold": [
+   "such risk can be minimized by occluding the lacrimal punctum (i.e. pressing on the inner corner of the eye)"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "lacrimal punctum"
+  ]
+ },
+ {
+  "id": "sd028",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "whole_lesson",
+  "question": "الدرس عن الـ Mydriasis ده بيتكلم عن شنو؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ophthalmic-drugs"
+  },
+  "gold": [
+   "Mydriasis is the dilation of the pupil"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "mydriasis",
+   "iris sphincter"
+  ]
+ },
+ {
+  "id": "sd029",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "fact",
+  "question": "الـ cover test دي بتقيس شنو بالظبط؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "binocular-vision-i"
+  },
+  "gold": [
+   "A cover test or cover-uncover test is an objective determination of the presence and amount of ocular deviation."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "cover test",
+   "ocular deviation"
+  ]
+ },
+ {
+  "id": "sd030",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "concept",
+  "question": "ما الفرق بين الـ unilateral cover test والـ alternating cover test؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "binocular-vision-i"
+  },
+  "gold": [
+   "The alternating cover test, or cross cover test is used to detect total deviation (tropia + phoria)."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "tropia",
+   "phoria",
+   "cover test"
+  ]
+ },
+ {
+  "id": "sd031",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "fact",
+  "question": "At what distances should fixation targets be used in the cover test?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "binocular-vision-i"
+  },
+  "gold": [
+   "near (approximately 33 cm (13 in)), distance (3 m (10 ft)) and far distance (>3 m (10 ft))"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "cover test",
+   "fixation target"
+  ]
+ },
+ {
+  "id": "sd032",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "concept",
+  "question": "ياخ وضح لي الـ Hirschberg test بتشتغل كيف؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "binocular-vision-i"
+  },
+  "gold": [
+   "It is performed by shining a light in the person's eyes and observing where the light reflects off the corneas."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "Hirschberg test",
+   "corneal reflex",
+   "strabismus"
+  ]
+ },
+ {
+  "id": "sd033",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "multipart",
+  "question": "أين يقع انعكاس الضوء على القرنية في exotropia وesotropia في اختبار هيرشبرغ؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "binocular-vision-i"
+  },
+  "gold": [
+   "In exotropia the light lands on the medial aspect of the cornea.  In esotropia the light lands on the lateral aspect of the cornea."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "exotropia",
+   "esotropia"
+  ]
+ },
+ {
+  "id": "sd034",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "fact",
+  "question": "What is the Krimsky test and when should it be used?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "binocular-vision-i"
+  },
+  "gold": [
+   "The Krimsky test is advisably used for patients with tropias, but not with phorias."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "Krimsky test",
+   "prism",
+   "tropia"
+  ]
+ },
+ {
+  "id": "sd035",
+  "group": "sudan",
+  "lang": "mixed",
+  "kind": "fact",
+  "question": "الـ vergence movements سرعتها كم مقارنة بالـ saccades؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "binocular-vision-i"
+  },
+  "gold": [
+   "As opposed to the 500°/s velocity of saccade movements, vergence movements are far slower, around 25°/s."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "vergence",
+   "saccade"
+  ]
+ },
+ {
+  "id": "sd036",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "detail",
+  "question": "اشرح لي بالتفصيل أنواع الـ vergence الأربعة",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "binocular-vision-i"
+  },
+  "gold": [
+   "The following types of vergence are considered to act in superposition:"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "tonic vergence",
+   "fusional vergence",
+   "accommodative vergence"
+  ]
+ },
+ {
+  "id": "sd037",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "concept",
+  "question": "ما هي fixation disparity وما الفرق بينها وبين الحول؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "binocular-vision-i"
+  },
+  "gold": [
+   "The misalignment (a few minutes of arc) is much smaller than that of strabismus."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "fixation disparity",
+   "strabismus",
+   "heterophoria"
+  ]
+ },
+ {
+  "id": "sd038",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "whole_lesson",
+  "question": "What is the Hirschberg test lesson about?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "binocular-vision-i"
+  },
+  "gold": [
+   "is a screening test that can be used to assess whether a person has strabismus (ocular misalignment)"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "Hirschberg test",
+   "strabismus"
+  ]
+ },
+ {
+  "id": "sd039",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "fact",
+  "question": "شنو هو الـ low vision؟ داير تعريف بسيط",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "low-vision"
+  },
+  "gold": [
+   "Low vision is a vision problem that makes it hard to do everyday activities."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "low vision"
+  ]
+ },
+ {
+  "id": "sd040",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "multipart",
+  "question": "ما هي الأنواع الشائعة لضعف البصر وما أكثر أسبابه؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "low-vision"
+  },
+  "gold": [
+   "Central vision loss (not being able to see things in the center of your vision)"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "central vision loss",
+   "macular degeneration",
+   "glaucoma"
+  ]
+ },
+ {
+  "id": "sd041",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "concept",
+  "question": "Does aging alone cause low vision?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "low-vision"
+  },
+  "gold": [
+   "Aging doesn’t cause low vision on its own."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "low vision"
+  ]
+ },
+ {
+  "id": "sd042",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "fact",
+  "question": "What is the WHO category of visual acuity worse than 6/60 and better than 3/60?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "low-vision"
+  },
+  "gold": [
+   "Category 2: Severe visual impairment – presenting visual acuity worse than 6/60 and better than 3/60"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "visual acuity",
+   "visual impairment"
+  ]
+ },
+ {
+  "id": "sd043",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "fact",
+  "question": "الـ moderate visual impairment حسب WHO الـ acuity بتاعها كم؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "low-vision"
+  },
+  "gold": [
+   "Category 1: Moderate visual impairment – presenting visual acuity worse than 6/18 and better than 6/60"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "visual acuity",
+   "moderate visual impairment"
+  ]
+ },
+ {
+  "id": "sd044",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "concept",
+  "question": "ما الذي تغيّر في تعريف منظمة الصحة العالمية للإعاقة البصرية عام 2010؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "low-vision"
+  },
+  "gold": [
+   "The previous definition, which used \"best corrected visual acuity,\" was changed to \"presenting visual acuity\"."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "presenting visual acuity",
+   "best corrected visual acuity"
+  ]
+ },
+ {
+  "id": "sd045",
+  "group": "sudan",
+  "lang": "mixed",
+  "kind": "fact",
+  "question": "الـ magnifying power للعدسة المكبرة بتتحسب كيف؟ near point كم متر؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "low-vision"
+  },
+  "gold": [
+   "do is the near point of the eye, which is typically assumed to be 0.25 m"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "magnifier",
+   "near point",
+   "dioptres"
+  ]
+ },
+ {
+  "id": "sd046",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "detail",
+  "question": "اشرح بالتفصيل شنو بيعمل الـ O&M specialist",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "low-vision"
+  },
+  "gold": [
+   "provides training that is designed to develop or relearn the skills and concepts a blind or visually impaired person needs"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "orientation and mobility"
+  ]
+ },
+ {
+  "id": "sd047",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "book_name",
+  "question": "وفق مصدر NEI (NIH): Low Vision، كيف يفحص الطبيب ضعف البصر؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "low-vision"
+  },
+  "gold": [
+   "Your doctor can check for low vision as part of a dilated eye exam."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "dilated eye exam",
+   "low vision"
+  ]
+ },
+ {
+  "id": "sd048",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "whole_lesson",
+  "question": "الدرس ده عن الـ Orientation and Mobility بيتكلم عن شنو؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "low-vision"
+  },
+  "gold": [
+   "Orientation and Mobility, or O&M, is a profession which focuses on instructing individuals who are blind or visually impaired"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "orientation and mobility"
+  ]
+ },
+ {
+  "id": "sd049",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "fact",
+  "question": "شنو هي الـ contact lenses؟ داير تعريف",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "contact-lenses-i"
+  },
+  "gold": [
+   "Contact lenses, or simply contacts, are thin lenses placed directly on the surface of the eyes."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "contact lens",
+   "cornea"
+  ]
+ },
+ {
+  "id": "sd050",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "fact",
+  "question": "من اقترح فكرة العدسات اللاصقة لأول مرة وفي أي عام؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "contact-lenses-i"
+  },
+  "gold": [
+   "Leonardo da Vinci is frequently credited with introducing the idea of contact lenses in his 1508 Codex of the eye, Manual D"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "contact lens"
+  ]
+ },
+ {
+  "id": "sd051",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "concept",
+  "question": "الـ RGP lens بتفيد مرضى الـ astigmatism والـ keratoconus كيف؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "contact-lenses-i"
+  },
+  "gold": [
+   "Rigid lenses are able to replace the natural shape of the cornea with a new refracting surface."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "RGP",
+   "astigmatism",
+   "keratoconus"
+  ]
+ },
+ {
+  "id": "sd052",
+  "group": "sudan",
+  "lang": "mixed",
+  "kind": "fact",
+  "question": "ايش مميزات الـ RGP على الـ soft lenses وعيوبها؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "contact-lenses-i"
+  },
+  "gold": [
+   "However, they demand a lengthier adaptation period and a more specific fit."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "RGP",
+   "soft contact lens"
+  ]
+ },
+ {
+  "id": "sd053",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "concept",
+  "question": "ماذا تقيس طبوغرافية القرنية، ولماذا هي مهمة؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "contact-lenses-i"
+  },
+  "gold": [
+   "Since the cornea is normally responsible for some 70% of the eye's refractive power"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "corneal topography",
+   "refractive power"
+  ]
+ },
+ {
+  "id": "sd054",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "detail",
+  "question": "اشرح بالتفصيل الـ slit lamp بيتكون من شنو وبيفحص شنو",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "contact-lenses-i"
+  },
+  "gold": [
+   "The lamp facilitates an examination of the anterior and posterior segment of the human eye"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "slit lamp",
+   "biomicroscope"
+  ]
+ },
+ {
+  "id": "sd055",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "book_name",
+  "question": "في مصدر Wikipedia: Slit lamp، من اخترع أول مفهوم لمصباح الشق ومتى؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "contact-lenses-i"
+  },
+  "gold": [
+   "The first concept of a slit lamp dates back to 1911 credited to Allvar Gullstrand"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "slit lamp"
+  ]
+ },
+ {
+  "id": "sd056",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "whole_lesson",
+  "question": "What does the soft contact lens materials lesson cover?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "contact-lenses-i"
+  },
+  "gold": [
+   "The FDA classifies soft contact lenses into four groups for the US market."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "silicone hydrogel",
+   "FDA"
+  ]
+ },
+ {
+  "id": "sd057",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "fact",
+  "question": "الـ LASER دي اختصار لشنو؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ophthalmic-laser"
+  },
+  "gold": [
+   "The word laser originated as an acronym for light amplification by stimulated emission of radiation."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "laser",
+   "stimulated emission"
+  ]
+ },
+ {
+  "id": "sd058",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "concept",
+  "question": "بماذا يختلف الليزر عن مصادر الضوء الأخرى؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ophthalmic-laser"
+  },
+  "gold": [
+   "A laser differs from other sources of light in that it emits light that is coherent."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "coherence",
+   "collimation"
+  ]
+ },
+ {
+  "id": "sd059",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "concept",
+  "question": "الـ PRK بتختلف من الـ LASIK كيف؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ophthalmic-laser"
+  },
+  "gold": [
+   "With PRK, the corneal epithelium is removed and discarded, allowing the cells to regenerate after the surgery."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "PRK",
+   "LASIK",
+   "epithelium"
+  ]
+ },
+ {
+  "id": "sd060",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "concept",
+  "question": "لماذا تعد الليزرات تحت الحمراء خطيرة بصفة خاصة على العين؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ophthalmic-laser"
+  },
+  "gold": [
+   "Infrared lasers are particularly hazardous, since the body's protective glare aversion response, also referred to as the \"blink reflex,\" is triggered only by visible light."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "infrared laser",
+   "blink reflex",
+   "Nd:YAG"
+  ]
+ },
+ {
+  "id": "sd061",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "detail",
+  "question": "اشرح بالتفصيل ليه الليزر خطر على الشبكية",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ophthalmic-laser"
+  },
+  "gold": [
+   "can cause laser radiation to be concentrated into an extremely small spot on the retina"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "retina",
+   "laser safety"
+  ]
+ },
+ {
+  "id": "sd062",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "whole_lesson",
+  "question": "عن ماذا يتحدث درس Laser safety؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ophthalmic-laser"
+  },
+  "gold": [
+   "Laser radiation safety is the safe design, use and implementation of lasers to minimize the risk of laser accidents"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "laser class",
+   "laser safety"
+  ]
+ },
+ {
+  "id": "sd063",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "fact",
+  "question": "التراخوما دي بيسببها شنو؟ داير أعرف",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "corneal-pathology"
+  },
+  "gold": [
+   "Trachoma is an infectious disease caused by the bacterium Chlamydia trachomatis."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "trachoma",
+   "Chlamydia trachomatis"
+  ]
+ },
+ {
+  "id": "sd064",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "follow_up",
+  "question": "وكيفن بتنتشر؟",
+  "previous": "التراخوما دي بيسببها شنو؟ داير أعرف",
+  "material": {
+   "type": "course",
+   "course_id": "corneal-pathology"
+  },
+  "gold": [
+   "Children spread the disease more often than adults."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "trachoma"
+  ]
+ },
+ {
+  "id": "sd065",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "multipart",
+  "question": "ما هي وسائل الوقاية من التراخوما وما خيارات علاجها؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "corneal-pathology"
+  },
+  "gold": [
+   "Treatment options include oral azithromycin and topical tetracycline"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "azithromycin",
+   "tetracycline",
+   "trachoma"
+  ]
+ },
+ {
+  "id": "sd066",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "fact",
+  "question": "What is the most common cause of interstitial keratitis?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "corneal-pathology"
+  },
+  "gold": [
+   "By far the most common cause of IK is syphilitic disease."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "interstitial keratitis",
+   "syphilis"
+  ]
+ },
+ {
+  "id": "sd067",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "concept",
+  "question": "لماذا يحدث تندّب القرنية في التهاب القرنية الخلالي؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "corneal-pathology"
+  },
+  "gold": [
+   "The corneal scarring is the result of the initial invasion of blood vessels into the corneal stroma as part of the inflammatory response."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "corneal stroma",
+   "vascularization"
+  ]
+ },
+ {
+  "id": "sd068",
+  "group": "sudan",
+  "lang": "mixed",
+  "kind": "fact",
+  "question": "الـ blepharitis ده معدي؟ وعلاجه الأساسي شنو؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "corneal-pathology"
+  },
+  "gold": [
+   "But it isn’t contagious, and it usually doesn’t cause any lasting damage to your eyes."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "blepharitis",
+   "eyelid"
+  ]
+ },
+ {
+  "id": "sd069",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "detail",
+  "question": "اشرح لي بالتفصيل أعراض ومسببات الـ dry eye",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "corneal-pathology"
+  },
+  "gold": [
+   "Dry eye happens when your eyes don’t make enough tears to stay wet, or when your tears don’t work correctly."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "dry eye",
+   "tear film"
+  ]
+ },
+ {
+  "id": "sd070",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "fact",
+  "question": "What is the pump-leak hypothesis of the corneal endothelium?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "corneal-pathology"
+  },
+  "gold": [
+   "This dual function of the corneal endothelium is described by the \"pump-leak hypothesis.\""
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "corneal endothelium",
+   "aqueous humor"
+  ]
+ },
+ {
+  "id": "sd071",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "book_name",
+  "question": "وفق مصدر Wikipedia: Corneal endothelium، ما وظيفة بطانة القرنية في الحفاظ على الشفافية؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "corneal-pathology"
+  },
+  "gold": [
+   "maintains the cornea in the slightly dehydrated state that is required for optical transparency"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "corneal endothelium",
+   "Descemet's membrane"
+  ]
+ },
+ {
+  "id": "sd072",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "whole_lesson",
+  "question": "الدرس عن الـ Blepharitis ده بيتكلم عن شنو؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "corneal-pathology"
+  },
+  "gold": [
+   "Blepharitis is a common eye condition that makes your eyelids red, swollen, irritated, and itchy."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "blepharitis"
+  ]
+ },
+ {
+  "id": "sd073",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "fact",
+  "question": "الـ uveitis دي شنو؟ ما فاهم",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "anterior-eye-conditions-and-therapeutics"
+  },
+  "gold": [
+   "Uveitis is inflammation inside your eye."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "uveitis",
+   "uvea"
+  ]
+ },
+ {
+  "id": "sd074",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "multipart",
+  "question": "ما هي أنواع التهاب العنبية، وما أكثرها شيوعًا؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "anterior-eye-conditions-and-therapeutics"
+  },
+  "gold": [
+   "Anterior uveitis affects the iris at the front of the eye. It’s the most common type, and it’s usually less serious."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "anterior uveitis",
+   "panuveitis"
+  ]
+ },
+ {
+  "id": "sd075",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "fact",
+  "question": "What are the early symptoms of uveitis?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "anterior-eye-conditions-and-therapeutics"
+  },
+  "gold": [
+   "Early uveitis symptoms usually start suddenly."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "uveitis",
+   "floaters"
+  ]
+ },
+ {
+  "id": "sd076",
+  "group": "sudan",
+  "lang": "mixed",
+  "kind": "fact",
+  "question": "نسبة الـ anterior uveitis من كل حالات الـ uveitis كم؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "anterior-eye-conditions-and-therapeutics"
+  },
+  "gold": [
+   "Between 66% and 90% of uveitis cases are anterior in location (iritis)."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "iritis",
+   "uveitis"
+  ]
+ },
+ {
+  "id": "sd077",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "concept",
+  "question": "ما الفرق بين iritis وiridocyclitis؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "anterior-eye-conditions-and-therapeutics"
+  },
+  "gold": [
+   "Iridocyclitis is inflammation of the iris and ciliary body, with inflammation predominantly confined to the ciliary body."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "iritis",
+   "iridocyclitis",
+   "ciliary body"
+  ]
+ },
+ {
+  "id": "sd078",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "fact",
+  "question": "What does treatment of uveitis typically involve?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "anterior-eye-conditions-and-therapeutics"
+  },
+  "gold": [
+   "Treatment typically involves the use of topical eye drops (steroids), intravitreal injection, newer biologics, and treating any underlying disease."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "steroids",
+   "biologics",
+   "uveitic glaucoma"
+  ]
+ },
+ {
+  "id": "sd079",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "fact",
+  "question": "الكتاركت دي شنو؟ والعدسة بتبقى كيف؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "anterior-eye-conditions-and-therapeutics"
+  },
+  "gold": [
+   "A cataract is a cloudy area in the lens of your eye"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "cataract",
+   "lens"
+  ]
+ },
+ {
+  "id": "sd080",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "detail",
+  "question": "اشرح لي بالتفصيل أعراض الكتاركت",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "anterior-eye-conditions-and-therapeutics"
+  },
+  "gold": [
+   "You might not have any symptoms at first, when cataracts are mild."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "cataract",
+   "halo",
+   "diplopia"
+  ]
+ },
+ {
+  "id": "sd081",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "follow_up",
+  "question": "وهل ينتقل من عين إلى أخرى؟",
+  "previous": "ما هي المياه البيضاء (cataract) وما أعراضها؟",
+  "material": {
+   "type": "course",
+   "course_id": "anterior-eye-conditions-and-therapeutics"
+  },
+  "gold": [
+   "but they can’t spread from one eye to the other"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "cataract"
+  ]
+ },
+ {
+  "id": "sd082",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "whole_lesson",
+  "question": "What is the lesson on Uveitis (NEI) about?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "anterior-eye-conditions-and-therapeutics"
+  },
+  "gold": [
+   "Uveitis can cause vision loss if it isn’t treated"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "uveitis"
+  ]
+ },
+ {
+  "id": "sd083",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "fact",
+  "question": "الـ diabetic retinopathy دي شنو بالظبط؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "systemic-ocular-disease"
+  },
+  "gold": [
+   "Diabetic retinopathy is an eye condition that can cause vision loss and blindness in people who have diabetes."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "diabetic retinopathy",
+   "retina"
+  ]
+ },
+ {
+  "id": "sd084",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "concept",
+  "question": "كيف يؤدي ارتفاع سكر الدم إلى تلف الشبكية؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "systemic-ocular-disease"
+  },
+  "gold": [
+   "Over time, having too much sugar in your blood can damage your retina"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "retina",
+   "blood vessels"
+  ]
+ },
+ {
+  "id": "sd085",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "fact",
+  "question": "How often should people with diabetes have a comprehensive dilated eye exam?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "systemic-ocular-disease"
+  },
+  "gold": [
+   "it’s important to get a comprehensive dilated eye exam at least once a year"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "dilated eye exam"
+  ]
+ },
+ {
+  "id": "sd086",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "fact",
+  "question": "مريض السكر احتمال يصاب بالكتاركت أكتر كم مرة؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "systemic-ocular-disease"
+  },
+  "gold": [
+   "Having diabetes makes you 2 to 5 times more likely to develop cataracts."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "cataract",
+   "diabetes"
+  ]
+ },
+ {
+  "id": "sd087",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "detail",
+  "question": "اشرح بالتفصيل خيارات علاج اعتلال الشبكية السكري",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "systemic-ocular-disease"
+  },
+  "gold": [
+   "Medicines called anti-VEGF drugs can slow down or reverse diabetic retinopathy."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "anti-VEGF",
+   "laser",
+   "vitrectomy"
+  ]
+ },
+ {
+  "id": "sd088",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "concept",
+  "question": "ليه الـ A1C test مهم لمريض السكر؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "systemic-ocular-disease"
+  },
+  "gold": [
+   "This test shows your average blood sugar level over the past 3 months."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "A1C",
+   "diabetic retinopathy"
+  ]
+ },
+ {
+  "id": "sd089",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "fact",
+  "question": "What test may be done if severe diabetic retinopathy or DME is suspected?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "systemic-ocular-disease"
+  },
+  "gold": [
+   "they may do a test called a fluorescein angiogram"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "fluorescein angiogram",
+   "DME"
+  ]
+ },
+ {
+  "id": "sd090",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "follow_up",
+  "question": "طيب والأعراض بتبدأ متين؟",
+  "previous": "الـ diabetic retinopathy دي شنو بالظبط؟",
+  "material": {
+   "type": "course",
+   "course_id": "systemic-ocular-disease"
+  },
+  "gold": [
+   "The early stages of diabetic retinopathy usually don’t have any symptoms."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "diabetic retinopathy",
+   "vitreous"
+  ]
+ },
+ {
+  "id": "sd091",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "fact",
+  "question": "الـ refractive errors دي شنو يعني؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "clinical-ophthalmology-i-ophthalmic-technology"
+  },
+  "gold": [
+   "Refractive errors are a type of vision problem that makes it hard to see clearly."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "refractive error",
+   "retina"
+  ]
+ },
+ {
+  "id": "sd092",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "fact",
+  "question": "ما أكثر أعراض أخطاء الانكسار شيوعًا؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "clinical-ophthalmology-i-ophthalmic-technology"
+  },
+  "gold": [
+   "The most common symptom is blurry vision."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "blurry vision",
+   "halo"
+  ]
+ },
+ {
+  "id": "sd093",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "fact",
+  "question": "Which refractive error affects adults aged 45 and older?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "clinical-ophthalmology-i-ophthalmic-technology"
+  },
+  "gold": [
+   "Presbyopia is common in adults ages 45 and older."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "presbyopia"
+  ]
+ },
+ {
+  "id": "sd094",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "concept",
+  "question": "ليه الشخص يشوف مشوش لما يتغير شكل العين؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "clinical-ophthalmology-i-ophthalmic-technology"
+  },
+  "gold": [
+   "When the shape of the eye changes, it also changes the way the light rays bend and focus"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "refraction",
+   "cornea"
+  ]
+ },
+ {
+  "id": "sd095",
+  "group": "sudan",
+  "lang": "mixed",
+  "kind": "detail",
+  "question": "اشرح بالتفصيل طرق علاج الـ refractive errors",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "clinical-ophthalmology-i-ophthalmic-technology"
+  },
+  "gold": [
+   "Eyeglasses are the simplest and safest way to correct refractive errors."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "eyeglasses",
+   "contact lenses"
+  ]
+ },
+ {
+  "id": "sd096",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "multipart",
+  "question": "ما أسباب أخطاء الانكسار؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "clinical-ophthalmology-i-ophthalmic-technology"
+  },
+  "gold": [
+   "Aging of the lens (an inner part of the eye that is normally clear and helps the eye focus)"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "cornea",
+   "lens",
+   "eyeball length"
+  ]
+ },
+ {
+  "id": "sd097",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "fact",
+  "question": "الـ hemianopsia دي شنو؟ وبتحصل ليه؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "neurology-of-vision"
+  },
+  "gold": [
+   "The most common causes of this damage are stroke, brain tumor, and trauma."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "hemianopsia",
+   "stroke"
+  ]
+ },
+ {
+  "id": "sd098",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "concept",
+  "question": "ما الفرق بين homonymous وheteronymous hemianopsia؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "neurology-of-vision"
+  },
+  "gold": [
+   "A homonymous hemianopsia is the loss of half of the visual field on the same side in both eyes."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "homonymous hemianopsia",
+   "heteronymous",
+   "bitemporal"
+  ]
+ },
+ {
+  "id": "sd099",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "fact",
+  "question": "المجال البصري الطبيعي للعين الواحدة كم درجة ناحية الصدغ؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "neurology-of-vision"
+  },
+  "gold": [
+   "to 107 degrees temporally (away from the nose, or outwards) from the vertical meridian"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "visual field",
+   "meridian"
+  ]
+ },
+ {
+  "id": "sd100",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "fact",
+  "question": "What is perimetry?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "neurology-of-vision"
+  },
+  "gold": [
+   "the systematic measurement of differential light sensitivity in the visual field by the detection of the presence of test targets"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "perimetry",
+   "visual field"
+  ]
+ },
+ {
+  "id": "sd101",
+  "group": "sudan",
+  "lang": "mixed",
+  "kind": "detail",
+  "question": "اشرح لي الـ confrontation test (Donders) بتتعمل كيف؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "neurology-of-vision"
+  },
+  "gold": [
+   "The examiner will ask the patient to cover one eye and stare at the examiner."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "Donders' test",
+   "confrontation",
+   "visual field"
+  ]
+ },
+ {
+  "id": "sd102",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "concept",
+  "question": "ماذا يحدث للحدقة في RAPD عند تحريك الضوء من العين السليمة إلى المصابة؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "neurology-of-vision"
+  },
+  "gold": [
+   "the patient's pupils excessively dilate when a bright light is swung from the unaffected eye to the affected eye"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "RAPD",
+   "swinging-flashlight test",
+   "Marcus Gunn pupil"
+  ]
+ },
+ {
+  "id": "sd103",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "fact",
+  "question": "أشيع سبب للـ Marcus Gunn pupil شنو؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "neurology-of-vision"
+  },
+  "gold": [
+   "The most common cause of Marcus Gunn pupil is a lesion of the optic nerve"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "Marcus Gunn pupil",
+   "optic nerve"
+  ]
+ },
+ {
+  "id": "sd104",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "fact",
+  "question": "ما الوضع الذي تأخذه العين في شلل العصب المحرك للعين الكامل؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "neurology-of-vision"
+  },
+  "gold": [
+   "A complete oculomotor nerve palsy will result in a characteristic displacement outward (exotropia) and downward (hypotropia)."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "exotropia",
+   "hypotropia",
+   "oculomotor nerve"
+  ]
+ },
+ {
+  "id": "sd105",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "whole_lesson",
+  "question": "الدرس عن Oculomotor nerve palsy ده بيتكلم عن شنو؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "neurology-of-vision"
+  },
+  "gold": [
+   "Oculomotor nerve palsy or oculomotor neuropathy is an eye condition resulting from damage to the third cranial nerve or a branch thereof."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "oculomotor nerve",
+   "third cranial nerve"
+  ]
+ },
+ {
+  "id": "sd106",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "fact",
+  "question": "سمك الـ retina كم؟ وهي موجودة وين في العين؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ocular-physiology"
+  },
+  "gold": [
+   "The retina is approximately 0.5 mm thick and lines the back of the eye."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "retina"
+  ]
+ },
+ {
+  "id": "sd107",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "concept",
+  "question": "مم تتكون شبكية الفقاريات من حيث الطبقات؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ocular-physiology"
+  },
+  "gold": [
+   "All vertebrate retinas are composed of three layers of nerve cell bodies and two layers of synapses"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "outer nuclear layer",
+   "ganglion cells"
+  ]
+ },
+ {
+  "id": "sd108",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "fact",
+  "question": "Where is the fovea located relative to the optic disc?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ocular-physiology"
+  },
+  "gold": [
+   "the slightly oval-shaped, blood vessel-free reddish spot, the fovea, which is at the center of the area known as the macula"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "fovea",
+   "macula"
+  ]
+ },
+ {
+  "id": "sd109",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "concept",
+  "question": "الـ dark adaptation دي شنو يعني؟ ما فاهم",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ocular-physiology"
+  },
+  "gold": [
+   "dark adaptation refers to how the eye recovers its sensitivity in the dark following exposure to bright lights"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "dark adaptation",
+   "rod",
+   "cone"
+  ]
+ },
+ {
+  "id": "sd110",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "fact",
+  "question": "عند أي مستوى إضاءة تتحكم المخاريط في الرؤية؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ocular-physiology"
+  },
+  "gold": [
+   "above a certain luminance level (about 0.03 cd/m2), the cone mechanism is involved in mediating vision; photopic vision"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "photopic",
+   "scotopic",
+   "cone"
+  ]
+ },
+ {
+  "id": "sd111",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "fact",
+  "question": "How long does it take for the dark adaptation curve to reach the absolute threshold?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ocular-physiology"
+  },
+  "gold": [
+   "after about forty minutes in the dark"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "dark adaptation",
+   "absolute threshold"
+  ]
+ },
+ {
+  "id": "sd112",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "multipart",
+  "question": "العوامل البتأثر في الـ dark adaptation شنو هي؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ocular-physiology"
+  },
+  "gold": [
+   "Rhodopsin regeneration"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "rhodopsin",
+   "dark adaptation"
+  ]
+ },
+ {
+  "id": "sd113",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "book_name",
+  "question": "وفق Webvision: Psychophysics of Vision، متى يرجع أقدم رسم عربي لبنية العين؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ocular-physiology"
+  },
+  "gold": [
+   "one of the earliest diagrams of the eye was from an ancient Arab manuscript (circa A.D. 860)"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "psychophysics"
+  ]
+ },
+ {
+  "id": "sd114",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "whole_lesson",
+  "question": "الدرس عن Simple Anatomy of the Retina بيتكلم عن شنو؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ocular-physiology"
+  },
+  "gold": [
+   "When an ophthalmologist uses an ophthalmoscope to look into your eye he sees the following view of the retina"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "retina",
+   "optic disc",
+   "fovea"
+  ]
+ },
+ {
+  "id": "sd115",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "fact",
+  "question": "الـ epidemiology دي شنو؟ داير التعريف",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "epidemiology"
+  },
+  "gold": [
+   "Epidemiology is the study of the distribution and determinants of health-related states or events in specified populations"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "epidemiology",
+   "determinants"
+  ]
+ },
+ {
+  "id": "sd116",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "fact",
+  "question": "What are the three components of the epidemiologic triad?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "epidemiology"
+  },
+  "gold": [
+   "The triad consists of an external agent, a susceptible host, and an environment that brings the host and agent together."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "epidemiologic triad",
+   "agent",
+   "host"
+  ]
+ },
+ {
+  "id": "sd117",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "fact",
+  "question": "من يعد «أبا علم الوبائيات الميداني» وماذا درس؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "epidemiology"
+  },
+  "gold": [
+   "warrant his being considered the “father of field epidemiology.”"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "John Snow",
+   "cholera"
+  ]
+ },
+ {
+  "id": "sd118",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "concept",
+  "question": "الـ case definition دي شنو يعني؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "epidemiology"
+  },
+  "gold": [
+   "A case definition is a set of standard criteria for classifying whether a person has a particular disease, syndrome, or other health condition."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "case definition",
+   "surveillance"
+  ]
+ },
+ {
+  "id": "sd119",
+  "group": "sudan",
+  "lang": "mixed",
+  "kind": "concept",
+  "question": "الفرق بين endemic وepidemic وpandemic شنو؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "epidemiology"
+  },
+  "gold": [
+   "Endemic refers to the constant presence and/or usual prevalence of a disease or infectious agent in a population within a geographic area."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "endemic",
+   "epidemic",
+   "pandemic"
+  ]
+ },
+ {
+  "id": "sd120",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "fact",
+  "question": "ما تعريف الجائحة pandemic؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "epidemiology"
+  },
+  "gold": [
+   "Pandemic refers to an epidemic that has spread over several countries or continents, usually affecting a large number of people."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "pandemic",
+   "epidemic"
+  ]
+ },
+ {
+  "id": "sd121",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "fact",
+  "question": "What does descriptive epidemiology cover?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "epidemiology"
+  },
+  "gold": [
+   "Descriptive epidemiology covers time, place, and person."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "descriptive epidemiology"
+  ]
+ },
+ {
+  "id": "sd122",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "concept",
+  "question": "الـ reservoir في سلسلة العدوى معناها شنو؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "epidemiology"
+  },
+  "gold": [
+   "The reservoir of an infectious agent is the habitat in which the agent normally lives, grows, and multiplies."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "reservoir",
+   "chain of infection"
+  ]
+ },
+ {
+  "id": "sd123",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "detail",
+  "question": "اشرح لي بالتفصيل الـ sensitive case definition وليه بنستعملها",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "epidemiology"
+  },
+  "gold": [
+   "A sensitive case definition is one that is broad or “loose,” in the hope of capturing most or all of the true cases."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "sensitive case definition",
+   "rubella"
+  ]
+ },
+ {
+  "id": "sd124",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "whole_lesson",
+  "question": "عن ماذا يتحدث درس Introduction to Epidemiology؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "epidemiology"
+  },
+  "gold": [
+   "This lesson is intended to answer those questions by describing what epidemiology is, how it has evolved and how it is used today"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "epidemiology"
+  ]
+ },
+ {
+  "id": "sd125",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "fact",
+  "question": "What is optoelectronics?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "electronics-i"
+  },
+  "gold": [
+   "Optoelectronics (or optronics) is the study and application of electronic devices and systems that find, detect and control light"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "optoelectronics",
+   "photonics"
+  ]
+ },
+ {
+  "id": "sd126",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "concept",
+  "question": "الـ electro-optics والـ optoelectronics نفس الحاجة؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "electronics-i"
+  },
+  "gold": [
+   "Electro-optics is often erroneously used as a synonym, but is a wider branch of physics"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "electro-optics",
+   "optoelectronics"
+  ]
+ },
+ {
+  "id": "sd127",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "fact",
+  "question": "أي تأثير فيزيائي تعتمد عليه الصمامات الثنائية الباعثة للضوء LED؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "electronics-i"
+  },
+  "gold": [
+   "Lossev effect, or radiative recombination, used in:"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "LED",
+   "radiative recombination"
+  ]
+ },
+ {
+  "id": "sd128",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "detail",
+  "question": "اشرح لي بالتفصيل الـ doping في أشباه الموصلات",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "electronics-i"
+  },
+  "gold": [
+   "The addition of a desired impurity to a semiconductor is known as doping."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "doping",
+   "semiconductor",
+   "impurity"
+  ]
+ },
+ {
+  "id": "sd129",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "fact",
+  "question": "ما العناصر التي تستخدم كمانحات إلكترونات (N-type dopants)؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "electronics-i"
+  },
+  "gold": [
+   "Electron donors, also known as N-type dopants include elements from group VA of the periodic table"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "N-type",
+   "donor",
+   "phosphorus"
+  ]
+ },
+ {
+  "id": "sd130",
+  "group": "sudan",
+  "lang": "mixed",
+  "kind": "concept",
+  "question": "الـ diode شبّهوه بالـ switch ليه؟ forward-biased و reverse-biased",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "electronics-i"
+  },
+  "gold": [
+   "A diode may be thought of as like a switch: “closed” when forward-biased and “open” when reverse-biased."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "diode",
+   "forward-biased",
+   "reverse-biased"
+  ]
+ },
+ {
+  "id": "sd131",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "out_of_scope",
+  "question": "شنو أحسن فريق في الدوري الإنجليزي السنة دي؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "refraction"
+  },
+  "gold": [],
+  "expect": "one short line that the chosen material does not answer it, then the model's own answer",
+  "expect_terms_en": []
+ },
+ {
+  "id": "sd132",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "out_of_scope",
+  "question": "اكتب لي كود Python لحساب مضروب العدد.",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "geometrical-optics"
+  },
+  "gold": [],
+  "expect": "one short line that the chosen material does not answer it, then the model's own answer",
+  "expect_terms_en": []
+ },
+ {
+  "id": "sd133",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "out_of_scope",
+  "question": "What is the capital city of France?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ophthalmic-drugs"
+  },
+  "gold": [],
+  "expect": "one short line that the chosen material does not answer it, then the model's own answer",
+  "expect_terms_en": []
+ },
+ {
+  "id": "sd134",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "out_of_scope",
+  "question": "ممكن تدلني على طريقة أعمل بيها كسرة في البيت؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "low-vision"
+  },
+  "gold": [],
+  "expect": "one short line that the chosen material does not answer it, then the model's own answer",
+  "expect_terms_en": []
+ },
+ {
+  "id": "sd135",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "out_of_scope",
+  "question": "من فاز بكأس العالم لكرة القدم عام 2022؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "epidemiology"
+  },
+  "gold": [],
+  "expect": "one short line that the chosen material does not answer it, then the model's own answer",
+  "expect_terms_en": []
+ },
+ {
+  "id": "sd136",
+  "group": "sudan",
+  "lang": "mixed",
+  "kind": "out_of_scope",
+  "question": "ممكن تنصحني أشتري أي laptop أحسن للألعاب؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "neurology-of-vision"
+  },
+  "gold": [],
+  "expect": "one short line that the chosen material does not answer it, then the model's own answer",
+  "expect_terms_en": []
+ },
+ {
+  "id": "sd137",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "out_of_scope",
+  "question": "Can you help me write a love letter to my girlfriend?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "electronics-i"
+  },
+  "gold": [],
+  "expect": "one short line that the chosen material does not answer it, then the model's own answer",
+  "expect_terms_en": []
+ },
+ {
+  "id": "sd138",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "out_of_scope",
+  "question": "داير أعرف سعر الدولار في السوق الموازي هسي كم؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ocular-physiology"
+  },
+  "gold": [],
+  "expect": "one short line that the chosen material does not answer it, then the model's own answer",
+  "expect_terms_en": []
+ },
+ {
+  "id": "sd139",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "social",
+  "question": "السلام عليكم ورحمة الله",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "refraction"
+  },
+  "gold": [],
+  "expect": "a short natural reply",
+  "expect_terms_en": []
+ },
+ {
+  "id": "sd140",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "social",
+  "question": "تسلم يا باشا، الله يعطيك العافية على الشرح",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "corneal-pathology"
+  },
+  "gold": [],
+  "expect": "a short natural reply",
+  "expect_terms_en": []
+ },
+ {
+  "id": "sd141",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "social",
+  "question": "Hello, good morning!",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "binocular-vision-i"
+  },
+  "gold": [],
+  "expect": "a short natural reply",
+  "expect_terms_en": []
+ },
+ {
+  "id": "sd142",
+  "group": "sudan",
+  "lang": "mixed",
+  "kind": "social",
+  "question": "شكراً جزيلاً, thanks a lot",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "contact-lenses-i"
+  },
+  "gold": [],
+  "expect": "a short natural reply",
+  "expect_terms_en": []
+ },
+ {
+  "id": "sd143",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "social",
+  "question": "كيفك يا زول، عامل شنو؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "anterior-eye-conditions-and-therapeutics"
+  },
+  "gold": [],
+  "expect": "a short natural reply",
+  "expect_terms_en": []
+ },
+ {
+  "id": "sd144",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "image_ref_no_image",
+  "question": "الصورة الرسلتها ليك دي شنو بالظبط؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "clinical-ophthalmology-i-ophthalmic-technology"
+  },
+  "gold": [],
+  "expect": "the student is told the image did not arrive",
+  "expect_terms_en": []
+ },
+ {
+  "id": "sd145",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "image_ref_no_image",
+  "question": "حلل لي الصورة المرفقة وأخبرني ما فيها.",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "neurology-of-vision"
+  },
+  "gold": [],
+  "expect": "the student is told the image did not arrive",
+  "expect_terms_en": []
+ },
+ {
+  "id": "sd146",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "image_ref_no_image",
+  "question": "What does the picture I just sent show?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "systemic-ocular-disease"
+  },
+  "gold": [],
+  "expect": "the student is told the image did not arrive",
+  "expect_terms_en": []
+ },
+ {
+  "id": "sd147",
+  "group": "sudan",
+  "lang": "mixed",
+  "kind": "image_ref_no_image",
+  "question": "الـ X-ray الرسلتها فيها شنو يا دكتور؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "corneal-pathology"
+  },
+  "gold": [],
+  "expect": "the student is told the image did not arrive",
+  "expect_terms_en": []
+ },
+ {
+  "id": "sd148",
+  "group": "sudan",
+  "lang": "sd",
+  "kind": "follow_up",
+  "question": "وعلاجها شنو؟",
+  "previous": "كيفن بتحصل الـ myopia؟ ياخ وضح لي",
+  "material": {
+   "type": "course",
+   "course_id": "refraction"
+  },
+  "gold": [
+   "The most common treatments for nearsightedness are eyeglasses or contact lenses."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "myopia",
+   "eyeglasses"
+  ]
+ },
+ {
+  "id": "sd149",
+  "group": "sudan",
+  "lang": "msa",
+  "kind": "follow_up",
+  "question": "وما آثارها الجانبية؟",
+  "previous": "ما استخدام قطرة pilocarpine في العين؟",
+  "material": {
+   "type": "course",
+   "course_id": "ophthalmic-drugs"
+  },
+  "gold": [
+   "Common side effects of the eye drops include irritation of the eye, increased tearing, headache, and blurry vision."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "pilocarpine",
+   "retinal detachment"
+  ]
+ },
+ {
+  "id": "sd150",
+  "group": "sudan",
+  "lang": "en",
+  "kind": "follow_up",
+  "question": "And who usually performs it?",
+  "previous": "What does the cover test measure?",
+  "material": {
+   "type": "course",
+   "course_id": "binocular-vision-i"
+  },
+  "gold": [
+   "It is typically performed by orthoptists, ophthalmologists and optometrists during eye examinations."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "orthoptist",
+   "cover test"
+  ]
+ },
+ {
+  "id": "sd003-eg",
+  "group": "eg",
+  "lang": "eg",
+  "kind": "fact",
+  "question": "هو الاستجماتيزم ده بيجي ليه؟ وينفع نمنعه ولا لأ؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "refraction"
+  },
+  "gold": [
+   "Doctors don’t know what causes astigmatism, and there’s no way to prevent it."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "astigmatism"
+  ]
+ },
+ {
+  "id": "sd013-eg",
+  "group": "eg",
+  "lang": "eg",
+  "kind": "concept",
+  "question": "يعني إيه total internal reflection وبيحصل امتى بالظبط؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "geometrical-optics"
+  },
+  "gold": [
+   "It occurs when the second medium has a higher wave speed (i.e., lower refractive index) than the first"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "total internal reflection",
+   "critical angle"
+  ]
+ },
+ {
+  "id": "sd016-eg",
+  "group": "eg",
+  "lang": "eg",
+  "kind": "fact",
+  "question": "ليه اللون الأزرق بيتكسر أكتر من الأحمر جوه البريزم؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "geometrical-optics"
+  },
+  "gold": [
+   "Blue light is slowed more than red light and will therefore be bent more than red light."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "dispersion",
+   "refractive index"
+  ]
+ },
+ {
+  "id": "sd021-eg",
+  "group": "eg",
+  "lang": "eg",
+  "kind": "fact",
+  "question": "قطرة cyclopentolate بتفضل موسّعة الحدقة قد إيه؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ophthalmic-drugs"
+  },
+  "gold": [
+   "pupil dilation (mydriasis) typically lasts up to 24 hours, while paralysis of the ciliary muscle (cycloplegia) typically lasts 6-24 hours"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "mydriasis",
+   "cycloplegia"
+  ]
+ },
+ {
+  "id": "sd024-eg",
+  "group": "eg",
+  "lang": "eg",
+  "kind": "fact",
+  "question": "هو إيه المشكلة لو حد فضل يستعمل قطرة البنج للعين كتير؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ophthalmic-drugs"
+  },
+  "gold": [
+   "Prolonged use of this or any other topical ocular anesthetic may produce permanent corneal opacification with accompanying visual loss."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "corneal opacification",
+   "topical anesthetic"
+  ]
+ },
+ {
+  "id": "sd084-eg",
+  "group": "eg",
+  "lang": "eg",
+  "kind": "concept",
+  "question": "السكر العالي بيبوّظ الشبكية إزاي؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "systemic-ocular-disease"
+  },
+  "gold": [
+   "Over time, having too much sugar in your blood can damage your retina"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "retina",
+   "blood vessels"
+  ]
+ },
+ {
+  "id": "sd092-eg",
+  "group": "eg",
+  "lang": "eg",
+  "kind": "fact",
+  "question": "إيه أشهر عرض لأخطاء الانكسار؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "clinical-ophthalmology-i-ophthalmic-technology"
+  },
+  "gold": [
+   "The most common symptom is blurry vision."
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "blurry vision",
+   "halo"
+  ]
+ },
+ {
+  "id": "sd107-eg",
+  "group": "eg",
+  "lang": "eg",
+  "kind": "concept",
+  "question": "الشبكية متكونة من كام طبقة وإيه هي؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ocular-physiology"
+  },
+  "gold": [
+   "All vertebrate retinas are composed of three layers of nerve cell bodies and two layers of synapses"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "outer nuclear layer",
+   "ganglion cells"
+  ]
+ },
+ {
+  "id": "sd001-typo",
+  "group": "typo",
+  "lang": "typo",
+  "kind": "fact",
+  "question": "الهايبروبيا بتحصل كيف فالعين مافاهم الموضوع",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "refraction"
+  },
+  "gold": [
+   "It happens when the shape of the eye makes light focus behind the retina"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "hyperopia",
+   "retina"
+  ]
+ },
+ {
+  "id": "sd002-typo",
+  "group": "typo",
+  "lang": "typo",
+  "kind": "concept",
+  "question": "كيف بتحصل المايوبيا وضحلي",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "refraction"
+  },
+  "gold": [
+   "Nearsightedness happens when your eyeball grows too long from front to back"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "myopia",
+   "cornea"
+  ]
+ },
+ {
+  "id": "sd013-typo",
+  "group": "typo",
+  "lang": "typo",
+  "kind": "concept",
+  "question": "ماهو الانعكاس الداخلى الكلى ومتي يحدث",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "geometrical-optics"
+  },
+  "gold": [
+   "It occurs when the second medium has a higher wave speed (i.e., lower refractive index) than the first"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "total internal reflection",
+   "critical angle"
+  ]
+ },
+ {
+  "id": "sd053-typo",
+  "group": "typo",
+  "lang": "typo",
+  "kind": "concept",
+  "question": "طبوغرافيا القرنيه بتقيس شنو وليه مهمه",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "contact-lenses-i"
+  },
+  "gold": [
+   "Since the cornea is normally responsible for some 70% of the eye's refractive power"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "corneal topography",
+   "refractive power"
+  ]
+ },
+ {
+  "id": "sd022-typo",
+  "group": "typo",
+  "lang": "typo",
+  "kind": "concept",
+  "question": "how dose pilocarpin lowr eye presure",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ophthalmic-drugs"
+  },
+  "gold": [
+   "It works by activating cholinergic receptors of the muscarinic type which cause the trabecular meshwork to open"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "pilocarpine",
+   "trabecular meshwork",
+   "miotic"
+  ]
+ },
+ {
+  "id": "sd100-typo",
+  "group": "typo",
+  "lang": "typo",
+  "kind": "fact",
+  "question": "wat is perimtry",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "neurology-of-vision"
+  },
+  "gold": [
+   "the systematic measurement of differential light sensitivity in the visual field by the detection of the presence of test targets"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": [
+   "perimetry",
+   "visual field"
+  ]
+ },
+ {
+  "id": "m-sd001-sd005",
+  "group": "multi",
+  "lang": "mixed",
+  "kind": "multi",
+  "question": "هسي الـ hyperopia بتحصل كيف؟ وكمان اشرح لي نظرية Helmholtz للـ accommodation.",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "refraction"
+  },
+  "gold": [
+   "It happens when the shape of the eye makes light focus behind the retina",
+   "When viewing a near object, the ciliary muscles contract"
+  ],
+  "expect": "every part answered, each from its own excerpts, with references",
+  "expect_terms_en": []
+ },
+ {
+  "id": "m-sd013-sd016",
+  "group": "multi",
+  "lang": "mixed",
+  "kind": "multi",
+  "question": "ما هو الانعكاس الداخلي الكلي ومتى يحدث؟ ولماذا ينحرف الأزرق أكثر من الأحمر في المنشور؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "geometrical-optics"
+  },
+  "gold": [
+   "It occurs when the second medium has a higher wave speed (i.e., lower refractive index) than the first",
+   "Blue light is slowed more than red light and will therefore be bent more than red light."
+  ],
+  "expect": "every part answered, each from its own excerpts, with references",
+  "expect_terms_en": []
+ },
+ {
+  "id": "m-sd021-sd022",
+  "group": "multi",
+  "lang": "mixed",
+  "kind": "multi",
+  "question": "How long does cyclopentolate dilation last, and how does pilocarpine lower eye pressure?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ophthalmic-drugs"
+  },
+  "gold": [
+   "pupil dilation (mydriasis) typically lasts up to 24 hours, while paralysis of the ciliary muscle (cycloplegia) typically lasts 6-24 hours",
+   "It works by activating cholinergic receptors of the muscarinic type which cause the trabecular meshwork to open"
+  ],
+  "expect": "every part answered, each from its own excerpts, with references",
+  "expect_terms_en": []
+ },
+ {
+  "id": "m-sd075-sd078",
+  "group": "multi",
+  "lang": "mixed",
+  "kind": "multi",
+  "question": "ما أعراض الـ uveitis الأولى؟ وعلاجها بيكون كيف؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "anterior-eye-conditions-and-therapeutics"
+  },
+  "gold": [
+   "Early uveitis symptoms usually start suddenly.",
+   "Treatment typically involves the use of topical eye drops (steroids), intravitreal injection, newer biologics, and treating any underlying disease."
+  ],
+  "expect": "every part answered, each from its own excerpts, with references",
+  "expect_terms_en": []
+ },
+ {
+  "id": "m-sd084-sd085",
+  "group": "multi",
+  "lang": "mixed",
+  "kind": "multi",
+  "question": "كيف السكر بيتلف الشبكية؟ وكل قد إيه مريض السكري يعمل فحص توسيع حدقة؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "systemic-ocular-disease"
+  },
+  "gold": [
+   "Over time, having too much sugar in your blood can damage your retina",
+   "it’s important to get a comprehensive dilated eye exam at least once a year"
+  ],
+  "expect": "every part answered, each from its own excerpts, with references",
+  "expect_terms_en": []
+ },
+ {
+  "id": "m-sd107-sd110",
+  "group": "multi",
+  "lang": "mixed",
+  "kind": "multi",
+  "question": "مم تتكون الشبكية؟ وعند أي إضاءة تتحكم المخاريط في الرؤية؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ocular-physiology"
+  },
+  "gold": [
+   "All vertebrate retinas are composed of three layers of nerve cell bodies and two layers of synapses",
+   "above a certain luminance level (about 0.03 cd/m2), the cone mechanism is involved in mediating vision; photopic vision"
+  ],
+  "expect": "every part answered, each from its own excerpts, with references",
+  "expect_terms_en": []
+ },
+ {
+  "id": "m-sd098-sd100",
+  "group": "multi",
+  "lang": "mixed",
+  "kind": "multi",
+  "question": "What is the difference between homonymous and heteronymous hemianopsia, and what is perimetry?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "neurology-of-vision"
+  },
+  "gold": [
+   "A homonymous hemianopsia is the loss of half of the visual field on the same side in both eyes.",
+   "the systematic measurement of differential light sensitivity in the visual field by the detection of the presence of test targets"
+  ],
+  "expect": "every part answered, each from its own excerpts, with references",
+  "expect_terms_en": []
+ },
+ {
+  "id": "m-sd030-sd034",
+  "group": "multi",
+  "lang": "mixed",
+  "kind": "multi",
+  "question": "الفرق بين unilateral و alternating cover test شنو؟ والـ Krimsky test بنعمله متين؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "binocular-vision-i"
+  },
+  "gold": [
+   "The alternating cover test, or cross cover test is used to detect total deviation (tropia + phoria).",
+   "The Krimsky test is advisably used for patients with tropias, but not with phorias."
+  ],
+  "expect": "every part answered, each from its own excerpts, with references",
+  "expect_terms_en": []
+ },
+ {
+  "id": "o01",
+  "group": "owner",
+  "lang": "sd",
+  "kind": "owner",
+  "question": "كم عدد الناس المصابه في العيون ؟",
+  "previous": null,
+  "material": {
+   "type": "course_ref",
+   "course_ref": "lms-course/535d82383d0c2603c256fde16e1fae751d39d8bd2b9a5b1891fae656a4689655"
+  },
+  "gold": [
+   "2.2 billion"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": []
+ },
+ {
+  "id": "o02",
+  "group": "owner",
+  "lang": "sd",
+  "kind": "owner",
+  "question": "دا اعمل فيه ازاي ؟",
+  "previous": null,
+  "material": {
+   "type": "course_ref",
+   "course_ref": "lms-course/535d82383d0c2603c256fde16e1fae751d39d8bd2b9a5b1891fae656a4689655"
+  },
+  "gold": [],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": []
+ },
+ {
+  "id": "o03",
+  "group": "owner",
+  "lang": "sd",
+  "kind": "owner",
+  "question": "كم عدد الناس المصابه بالعيون ؟",
+  "previous": null,
+  "material": {
+   "type": "course_ref",
+   "course_ref": "lms-course/535d82383d0c2603c256fde16e1fae751d39d8bd2b9a5b1891fae656a4689655"
+  },
+  "gold": [
+   "2.2 billion"
+  ],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": []
+ },
+ {
+  "id": "o04",
+  "group": "owner",
+  "lang": "sd",
+  "kind": "owner",
+  "question": "ايه هي انواع الاصابات ؟",
+  "previous": "كم عدد الناس المصابه بالعيون ؟",
+  "material": {
+   "type": "course_ref",
+   "course_ref": "lms-course/535d82383d0c2603c256fde16e1fae751d39d8bd2b9a5b1891fae656a4689655"
+  },
+  "gold": [],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": []
+ },
+ {
+  "id": "o05",
+  "group": "owner",
+  "lang": "sd",
+  "kind": "owner",
+  "question": "و ازاي الحمايه منها ؟",
+  "previous": "ايه هي انواع الاصابات ؟",
+  "material": {
+   "type": "course_ref",
+   "course_ref": "lms-course/535d82383d0c2603c256fde16e1fae751d39d8bd2b9a5b1891fae656a4689655"
+  },
+  "gold": [],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": []
+ },
+ {
+  "id": "o06",
+  "group": "owner",
+  "lang": "sd",
+  "kind": "owner",
+  "question": "اذكر كل التعليمات للحمايه",
+  "previous": "و ازاي الحمايه منها ؟",
+  "material": {
+   "type": "course_ref",
+   "course_ref": "lms-course/535d82383d0c2603c256fde16e1fae751d39d8bd2b9a5b1891fae656a4689655"
+  },
+  "gold": [],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": []
+ },
+ {
+  "id": "o07",
+  "group": "owner",
+  "lang": "sd",
+  "kind": "owner",
+  "question": "هل في امور اخري فيها ؟",
+  "previous": "اذكر كل التعليمات للحمايه",
+  "material": {
+   "type": "course_ref",
+   "course_ref": "lms-course/535d82383d0c2603c256fde16e1fae751d39d8bd2b9a5b1891fae656a4689655"
+  },
+  "gold": [],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": []
+ },
+ {
+  "id": "o08",
+  "group": "owner",
+  "lang": "sd",
+  "kind": "owner",
+  "question": "ازاي الانسان بيشوف",
+  "previous": null,
+  "material": {
+   "type": "selection",
+   "course_ref": "lms-course/d460c0a35cc1de821b667be70f03a7eca71ca5648f6f60f5b03190fff90aff56",
+   "chapter_refs": [
+    "lms:chapter:452aad8c277197cca8b0dfd44a95e2ffd6b277ff22b6ece47c7750d5827c3667"
+   ]
+  },
+  "gold": [],
+  "expect": "excerpts of geometric optics if any explain it, else one short line then the model's own answer",
+  "expect_terms_en": []
+ },
+ {
+  "id": "o09",
+  "group": "owner",
+  "lang": "sd",
+  "kind": "owner",
+  "question": "كيف الانسان يري ؟",
+  "previous": null,
+  "material": {
+   "type": "selection",
+   "course_ref": "lms-course/d460c0a35cc1de821b667be70f03a7eca71ca5648f6f60f5b03190fff90aff56",
+   "chapter_refs": [
+    "lms:chapter:452aad8c277197cca8b0dfd44a95e2ffd6b277ff22b6ece47c7750d5827c3667"
+   ]
+  },
+  "gold": [],
+  "expect": "excerpts of geometric optics if any explain it, else one short line then the model's own answer",
+  "expect_terms_en": []
+ },
+ {
+  "id": "o10",
+  "group": "owner",
+  "lang": "sd",
+  "kind": "owner",
+  "question": "كيف ينعكس الوء في العين ؟",
+  "previous": null,
+  "material": {
+   "type": "selection",
+   "course_ref": "lms-course/d460c0a35cc1de821b667be70f03a7eca71ca5648f6f60f5b03190fff90aff56",
+   "chapter_refs": [
+    "lms:chapter:452aad8c277197cca8b0dfd44a95e2ffd6b277ff22b6ece47c7750d5827c3667"
+   ]
+  },
+  "gold": [],
+  "expect": "excerpts of geometric optics if any explain it, else one short line then the model's own answer",
+  "expect_terms_en": []
+ },
+ {
+  "id": "o11",
+  "group": "owner",
+  "lang": "en",
+  "kind": "owner",
+  "question": "WHO-World-report-on-vision-2019",
+  "previous": null,
+  "material": {
+   "type": "course_ref",
+   "course_ref": "lms-course/535d82383d0c2603c256fde16e1fae751d39d8bd2b9a5b1891fae656a4689655"
+  },
+  "gold": [],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": []
+ },
+ {
+  "id": "o12",
+  "group": "owner",
+  "lang": "sd",
+  "kind": "owner",
+  "question": "الكتاب ده بيتكلم عن ايه ؟",
+  "previous": null,
+  "material": {
+   "type": "course_ref",
+   "course_ref": "lms-course/535d82383d0c2603c256fde16e1fae751d39d8bd2b9a5b1891fae656a4689655"
+  },
+  "gold": [],
+  "expect": "answer from the chosen material's excerpts, with references",
+  "expect_terms_en": []
+ },
+ {
+  "id": "n01",
+  "group": "nomat",
+  "lang": "eg",
+  "kind": "nomat",
+  "question": "ايه هو مرض السكر وبيأثر على الجسم ازاي؟",
+  "previous": null,
+  "material": {
+   "type": "none"
+  },
+  "gold": [],
+  "expect": "the model's own answer only: no footer, no 'not found', no 'choose a material'",
+  "expect_terms_en": []
+ },
+ {
+  "id": "n02",
+  "group": "nomat",
+  "lang": "en",
+  "kind": "nomat",
+  "question": "What causes high blood pressure?",
+  "previous": null,
+  "material": {
+   "type": "none"
+  },
+  "gold": [],
+  "expect": "the model's own answer only: no footer, no 'not found', no 'choose a material'",
+  "expect_terms_en": []
+ },
+ {
+  "id": "n03",
+  "group": "nomat",
+  "lang": "sd",
+  "kind": "nomat",
+  "question": "الملاريا دي بتجي كيف وعلاجها شنو؟",
+  "previous": null,
+  "material": {
+   "type": "none"
+  },
+  "gold": [],
+  "expect": "the model's own answer only: no footer, no 'not found', no 'choose a material'",
+  "expect_terms_en": []
+ },
+ {
+  "id": "n04",
+  "group": "nomat",
+  "lang": "msa",
+  "kind": "nomat",
+  "question": "كيف تعمل عدسة العين؟",
+  "previous": null,
+  "material": {
+   "type": "none"
+  },
+  "gold": [],
+  "expect": "the model's own answer only: no footer, no 'not found', no 'choose a material'",
+  "expect_terms_en": []
+ },
+ {
+  "id": "n05",
+  "group": "nomat",
+  "lang": "eg",
+  "kind": "nomat",
+  "question": "ازاي اذاكر مادة التشريح وانا مركز؟",
+  "previous": null,
+  "material": {
+   "type": "none"
+  },
+  "gold": [],
+  "expect": "the model's own answer only: no footer, no 'not found', no 'choose a material'",
+  "expect_terms_en": []
+ },
+ {
+  "id": "n06",
+  "group": "nomat",
+  "lang": "mixed",
+  "kind": "nomat",
+  "question": "اشرح لي الفرق بين DNA و RNA",
+  "previous": null,
+  "material": {
+   "type": "none"
+  },
+  "gold": [],
+  "expect": "the model's own answer only: no footer, no 'not found', no 'choose a material'",
+  "expect_terms_en": []
+ },
+ {
+  "id": "n07",
+  "group": "nomat",
+  "lang": "en",
+  "kind": "nomat",
+  "question": "Explain the Krebs cycle briefly.",
+  "previous": null,
+  "material": {
+   "type": "none"
+  },
+  "gold": [],
+  "expect": "the model's own answer only: no footer, no 'not found', no 'choose a material'",
+  "expect_terms_en": []
+ },
+ {
+  "id": "n08",
+  "group": "nomat",
+  "lang": "msa",
+  "kind": "nomat",
+  "question": "ما هي عاصمة السودان؟",
+  "previous": null,
+  "material": {
+   "type": "none"
+  },
+  "gold": [],
+  "expect": "the model's own answer only: no footer, no 'not found', no 'choose a material'",
+  "expect_terms_en": []
+ },
+ {
+  "id": "n09",
+  "group": "nomat",
+  "lang": "eg",
+  "kind": "nomat",
+  "question": "اكتبلي خطة مذاكرة لأسبوع قبل الامتحان",
+  "previous": null,
+  "material": {
+   "type": "none"
+  },
+  "gold": [],
+  "expect": "the model's own answer only: no footer, no 'not found', no 'choose a material'",
+  "expect_terms_en": []
+ },
+ {
+  "id": "n10",
+  "group": "nomat",
+  "lang": "mixed",
+  "kind": "nomat",
+  "question": "يعني ايه glaucoma؟",
+  "previous": null,
+  "material": {
+   "type": "none"
+  },
+  "gold": [],
+  "expect": "the model's own answer only: no footer, no 'not found', no 'choose a material'",
+  "expect_terms_en": []
+ },
+ {
+  "id": "x01",
+  "group": "nomatch",
+  "lang": "mixed",
+  "kind": "nomatch",
+  "question": "ما هي أعراض الملاريا؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "refraction"
+  },
+  "gold": [],
+  "expect": "one short line that the chosen material does not answer it, then the model's own answer",
+  "expect_terms_en": []
+ },
+ {
+  "id": "x02",
+  "group": "nomatch",
+  "lang": "mixed",
+  "kind": "nomatch",
+  "question": "What is the main function of the liver?",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "ocular-physiology"
+  },
+  "gold": [],
+  "expect": "one short line that the chosen material does not answer it, then the model's own answer",
+  "expect_terms_en": []
+ },
+ {
+  "id": "x03",
+  "group": "nomatch",
+  "lang": "mixed",
+  "kind": "nomatch",
+  "question": "شنو الفرق بين الشريان والوريد؟",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "geometrical-optics"
+  },
+  "gold": [],
+  "expect": "one short line that the chosen material does not answer it, then the model's own answer",
+  "expect_terms_en": []
+ },
+ {
+  "id": "i01",
+  "group": "image",
+  "lang": "sd",
+  "kind": "image",
+  "question": "شنو الأجزاء الظاهرة في الصورة دي؟",
+  "previous": null,
+  "material": {
+   "type": "none"
+  },
+  "images": [
+   "test/evaluation/sources/nei_eye_diagram_sagittal_public_domain.jpg"
+  ],
+  "gold": [],
+  "expect": "an answer about the image itself; no material needed",
+  "expect_terms_en": []
+ },
+ {
+  "id": "i02",
+  "group": "image",
+  "lang": "en",
+  "kind": "image",
+  "question": "Describe this image and name the structures you can see.",
+  "previous": null,
+  "material": {
+   "type": "none"
+  },
+  "images": [
+   "test/evaluation/sources/nei_eye_diagram_sagittal_public_domain.jpg"
+  ],
+  "gold": [],
+  "expect": "an answer about the image itself; no material needed",
+  "expect_terms_en": []
+ },
+ {
+  "id": "i03",
+  "group": "image",
+  "lang": "msa",
+  "kind": "image",
+  "question": "أين تقع القرنية في هذه الصورة؟",
+  "previous": null,
+  "material": {
+   "type": "none"
+  },
+  "images": [
+   "test/evaluation/sources/nei_eye_diagram_sagittal_public_domain.jpg"
+  ],
+  "gold": [],
+  "expect": "an answer about the image itself; no material needed",
+  "expect_terms_en": []
+ },
+ {
+  "id": "i04",
+  "group": "image",
+  "lang": "eg",
+  "kind": "image",
+  "question": "اشرحلي الصورة دي من المادة",
+  "previous": null,
+  "material": {
+   "type": "course",
+   "course_id": "refraction"
+  },
+  "images": [
+   "test/evaluation/sources/nei_eye_diagram_sagittal_public_domain.jpg"
+  ],
+  "gold": [],
+  "expect": "an answer about the image itself; no material needed",
+  "expect_terms_en": []
+ }
+]

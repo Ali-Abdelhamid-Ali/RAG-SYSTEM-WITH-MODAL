@@ -41,7 +41,11 @@ from scr.integrations.assistant_mobile.composition import (
     close_assistant_mobile_service,
     install_assistant_mobile_service,
 )
-from scr.integrations.assistant_mobile.routes import ASSISTANT_MOBILE_TAG, assistant_error_response
+from scr.integrations.assistant_mobile.routes import (
+    ASSISTANT_MOBILE_TAG,
+    assistant_error_response,
+    assistant_route_label,
+)
 from scr.integrations.assistant_mobile.settings import ASSISTANT_MOBILE_API_VARIABLE
 from scr.integrations.chat_access import ChatApiAuthSettings, ChatBearerGateMiddleware
 from scr.integrations.chat_api import install_chat_api_routes
@@ -249,6 +253,11 @@ def _request_route_label(path: str) -> str:
         return "rag_lms_sync"
     if path.startswith("/v1/health/"):
         return "rag_health"
+    # The mobile assistant API names its own operations (one table, shared
+    # with its ``mobile_refusal`` line); an unlisted one is ``assistant_unknown``.
+    assistant = assistant_route_label(path)
+    if assistant is not None:
+        return assistant
     return "unknown"
 
 # Presentation order only: the manual-acceptance walk-through sequence, so a

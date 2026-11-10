@@ -10,7 +10,7 @@ import os
 import httpx
 
 from scr.model_gateway_settings import ModelGatewaySettings
-from scr.observability import outbound_trace_headers
+from scr.observability import current_correlation_context, outbound_trace_headers
 from scr.shared.service_auth import (
     ServiceAuthConfigurationError,
     ServiceAuthError,
@@ -39,6 +39,29 @@ from scr.stores.embeddings.batching import (
 )
 
 EMBEDDING_MODEL = "bge-m3"
+
+
+#: Ambient ids, in order of preference, that become the gateway hop's ``X-Request-ID``.
+_REQUEST_ID_SOURCES = ("request_id", "run_id", "job_id")
+
+
+def gateway_correlation_headers() -> dict[str, str]:
+    """``traceparent`` plus ``X-Request-ID`` from the ambient request (plan 2026-11-10).
+
+    Both are unsigned correlation metadata added after the service signature,
+    like the trace header always was; the id is the caller's own opaque
+    request/run/job id (already validated by the observability context), so
+    the gateway and the GPU server log the same id instead of a random one.
+    """
+
+    headers = dict(outbound_trace_headers())
+    ambient = current_correlation_context()
+    for key in _REQUEST_ID_SOURCES:
+        value = ambient.get(key)
+        if value:
+            headers["X-Request-ID"] = value
+            break
+    return headers
 
 
 def embedding_request_bytes(texts: list[str]) -> bytes:
@@ -306,7 +329,7 @@ class ModalBGEEmbeddingProvider(EmbeddingInterface):
             body, headers = self._gateway_request({"model": "bge-m3", "input": texts})
             # Correlation metadata is added only after the signed service
             # envelope is complete. It is never an authorization component.
-            headers = {**headers, **outbound_trace_headers()}
+            headers = {**headers, **gateway_correlation_headers()}
             response = self._http.post(f"{self.gateway_url}/v1/embeddings", content=body, headers=headers)
         except httpx.HTTPError as error:
             raise BGEProviderUnavailable("BGE gateway is unreachable") from error

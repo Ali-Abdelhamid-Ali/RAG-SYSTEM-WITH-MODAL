@@ -1323,3 +1323,80 @@ def test_an_image_with_no_text_is_a_question_and_no_text_without_an_image_is_417
             _ask(service, empty)
         assert (refused.value.status_code, refused.value.message) == (417, "Invalid request.")
     assert len(store.turns) == 1 and len(stager.staged) == 1
+
+
+# -- plan 2026-11-10 (phase 1): every refusal names a fixed reason ----------------
+
+
+def _refusal_of(call) -> MobileRefusal | MobileUnavailable:
+    with pytest.raises((MobileRefusal, MobileUnavailable)) as refused:
+        call()
+    return refused.value
+
+
+def test_each_ask_refusal_names_its_fixed_reason() -> None:
+    service, _, _ = _service(enrollments=Enrollments(courses=()))
+    assert _refusal_of(lambda: _ask(service, _body())).reason == "not_enrolled"
+    assert _refusal_of(lambda: _ask(service, b"{not json")).reason == "invalid_body"
+    service, _, _ = _service(rate_limit_per_window=1)
+    _ask(service, _body())
+    assert _refusal_of(lambda: _ask(service, _body())).reason == "rate_limited"
+    service, _, _ = _service()
+    request_id = uuid4()
+    _ask(service, _body(request_id))
+    assert _refusal_of(lambda: _ask(service, _body(request_id, question="another"))).reason == "request_id_reused"
+    service.image_stager = _Stager()
+    too_many = lambda: anyio.run(lambda: service.ask(USER, _body(), selections=Selections(), images=(PNG,) * 5))  # noqa: E731
+    assert _refusal_of(too_many).reason == "too_many_images"
+    service.image_stager = _Stager(ValueError("not an image"))
+    bad = lambda: anyio.run(lambda: service.ask(USER, _body(), selections=Selections(), images=(PNG,)))  # noqa: E731
+    assert _refusal_of(bad).reason == "unsupported_image"
+    service.image_stager = None
+    assert _refusal_of(bad).reason == "images_not_configured"
+
+
+def test_turn_and_list_refusals_name_their_fixed_reason() -> None:
+    service, _, _ = _service()
+    assert _refusal_of(lambda: anyio.run(lambda: service.turn(USER, str(uuid4())))).reason == "turn_not_found"
+    assert _refusal_of(lambda: anyio.run(lambda: service.turn(USER, "x"))).reason == "invalid_request_id"
+    assert _refusal_of(lambda: anyio.run(lambda: service.turn(USER, str(uuid4()), wait="soon"))).reason == "invalid_wait"
+    turns = lambda **query: anyio.run(lambda: service.turns(USER, **{"limit": None, "before": None, **query}))  # noqa: E731
+    assert _refusal_of(lambda: turns(limit="0")).reason == "invalid_limit"
+    assert _refusal_of(lambda: turns(general="maybe")).reason == "invalid_flag"
+    assert _refusal_of(lambda: turns(general="true", course=COURSE)).reason == "general_with_course"
+    assert _refusal_of(lambda: turns(before=str(uuid4()))).reason == "invalid_cursor"
+
+
+def test_a_refusal_reason_is_a_code_label_or_the_generic_one() -> None:
+    assert MobileRefusal(417, "x", reason="Student Words!").reason == "refused"
+    assert MobileUnavailable("x", reason="").reason == "unavailable"
+    assert MobileRefusal(417, "x", reason="foreign_file").reason == "foreign_file"
+
+
+def test_the_apps_request_id_rides_on_the_acceptance_line() -> None:
+    """Plan 2026-11-10 (phase 1): ``client_request_id`` is bound while the job is accepted, only then."""
+
+    from scr.observability import current_correlation_context
+
+    store = Store()
+    seen: list[dict] = []
+
+    class Recording(Acceptor):
+        async def accept(self, source, *, library_selection):
+            seen.append(dict(current_correlation_context()))
+            return await super().accept(source, library_selection=library_selection)
+
+    service, _, _ = _service(store, Recording(store))
+    request_id = uuid4()
+    _ask(service, _body(request_id))
+    assert seen[0]["client_request_id"] == str(request_id)
+    assert "client_request_id" not in current_correlation_context()
+
+
+def test_client_request_fields_keep_only_an_opaque_id() -> None:
+    from scr.integrations.assistant_mobile.service import client_request_fields
+
+    request_id = uuid4()
+    assert client_request_fields(request_id) == {"client_request_id": str(request_id)}
+    assert client_request_fields("what is the cornea?") == {}
+    assert client_request_fields(None) == {}

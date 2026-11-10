@@ -86,7 +86,10 @@ def test_reranker_forwards_active_traceparent_after_signing(monkeypatch) -> None
     seen: list[httpx.Request] = []
     monkeypatch.setenv("MODEL_GATEWAY_URL", "http://gateway.internal:8000")
     monkeypatch.setenv("RAVEN_CHAT_SITE", "raven.localhost")
-    monkeypatch.setattr(reranker_module, "outbound_trace_headers", lambda: {
+    # The reranker shares the embedding client's correlation headers (2026-11-10).
+    import scr.stores.embeddings.providers.ModalBGEEmbeddingProvider as embedding_module
+
+    monkeypatch.setattr(embedding_module, "outbound_trace_headers", lambda: {
         "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
     })
     http = httpx.Client(
@@ -102,6 +105,28 @@ def test_reranker_forwards_active_traceparent_after_signing(monkeypatch) -> None
 
     assert seen[0].headers["traceparent"] == "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
     assert "traceparent" not in seen[0].headers["signature-input"].lower()
+
+
+def test_reranker_sends_the_ambient_request_id(monkeypatch) -> None:
+    from scr.observability import correlation_context
+
+    seen: list[httpx.Request] = []
+    monkeypatch.setenv("MODEL_GATEWAY_URL", "http://gateway.internal:8000")
+    monkeypatch.setenv("RAVEN_CHAT_SITE", "raven.localhost")
+    http = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: seen.append(request) or httpx.Response(200, json={"data": [{"index": 0, "relevance_score": 0.5}]})
+        )
+    )
+    provider = ModalBGEReranker(http_client=http, service_auth_settings=_settings())
+    try:
+        with correlation_context(job_id="job-7f3a"):
+            assert provider.score("query", ["document"]) == [0.5]
+    finally:
+        http.close()
+
+    assert seen[0].headers["X-Request-ID"] == "job-7f3a"
+    assert "x-request-id" not in seen[0].headers["signature-input"].lower()
 
 
 def test_reranker_rejects_duplicate_indexes(monkeypatch) -> None:

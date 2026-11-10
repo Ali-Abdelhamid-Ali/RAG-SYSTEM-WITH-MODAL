@@ -15,6 +15,8 @@ process and no paid call is made.
 """
 from __future__ import annotations
 
+import time
+
 import json
 from uuid import uuid4
 
@@ -239,10 +241,17 @@ def test_file_uploads_are_all_or_nothing_and_deletes_are_safe_to_repeat(db, star
             "file_id": uploaded["file_id"], "status": "deleting"}
     # ... and another student gets 404 in every state, never a hint that it exists.
     j.frappe_refused(ctx, j.mobile_call(ctx, "DELETE", path, token=token_b), 404, "DoesNotExistError")
-    ctx.api.settle()
-    with ctx.api.app.state.raven_chat_session_factory() as session:
-        state = session.execute(text("SELECT publication_state FROM rag_library_resources WHERE id = :id"),
-                                {"id": uploaded["file_id"]}).scalar_one()
+    # The library's delete job may still be running when ``settle`` returns
+    # under a loaded full-suite run, so read until it has finished (bounded).
+    deadline = time.monotonic() + 15
+    while True:
+        ctx.api.settle()
+        with ctx.api.app.state.raven_chat_session_factory() as session:
+            state = session.execute(text("SELECT publication_state FROM rag_library_resources WHERE id = :id"),
+                                    {"id": uploaded["file_id"]}).scalar_one()
+        if state == "deleted" or time.monotonic() > deadline:
+            break
+        time.sleep(0.2)
     assert state == "deleted"
     # Once the deletion completed, the owner gets 404 too.
     j.frappe_refused(ctx, j.mobile_call(ctx, "DELETE", path, token=token), 404, "DoesNotExistError")

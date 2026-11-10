@@ -59,6 +59,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
@@ -94,6 +95,7 @@ from scr.integrations.assistant_mobile.store import (
     TurnRecord,
 )
 from scr.integrations.raven_job_contract import canonical_question_digest, deterministic_job_id
+from scr.observability import correlation_context
 from scr.shared.lms_access import native_lms_name
 from scr.shared.mobile_channel import mobile_channel_id, mobile_general_channel_id, mobile_message_id
 from scr.shared.student_principal import StudentPrincipal
@@ -110,6 +112,8 @@ __all__ = [
     "SourceFactory",
     "TokenIdentity",
     "TurnCitationReader",
+    "client_request_fields",
+    "refusal_reason",
 ]
 
 LOGGER = logging.getLogger(__name__)
@@ -118,21 +122,48 @@ DEFAULT_LIST_LIMIT = 20
 _ANSWER_STATUSES = frozenset({"answered", "no_sources"})
 
 
-class MobileRefusal(Exception):
-    """A Frappe-shaped HTTP error: 401, 403, 404, 417 or 429."""
+#: A refusal's ``reason``: a fixed code label (the ``mobile_refusal`` log line's
+#: ``refusal_reason``), never text the student or Frappe wrote.
+_REASON = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
-    def __init__(self, status_code: int, message: str) -> None:
+
+def refusal_reason(reason: str, default: str) -> str:
+    """``reason`` when it is a code label, else ``default`` (a log line never carries free text)."""
+
+    return reason if isinstance(reason, str) and _REASON.fullmatch(reason) else default
+
+
+_CLIENT_REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+
+
+def client_request_fields(request_id: Any) -> dict[str, str]:
+    """``{"client_request_id": ...}`` for a valid opaque id (the app's UUID), else nothing."""
+
+    value = str(request_id) if isinstance(request_id, (str, UUID)) else None
+    return {"client_request_id": value} if value is not None and _CLIENT_REQUEST_ID.fullmatch(value) else {}
+
+
+class MobileRefusal(Exception):
+    """A Frappe-shaped HTTP error: 401, 403, 404, 417 or 429.
+
+    ``reason`` (plan 2026-11-10, phase 1) is the fixed code label the route
+    logs with the refusal; the ``message`` is the student's and is never logged.
+    """
+
+    def __init__(self, status_code: int, message: str, *, reason: str = "refused") -> None:
         super().__init__(message)
         self.status_code = status_code
         self.message = message
+        self.reason = refusal_reason(reason, "refused")
 
 
 class MobileUnavailable(Exception):
     """503 with ``Retry-After``: the identity source, the library or the queue is unavailable."""
 
-    def __init__(self, message: str, *, retry_after_seconds: int = 1) -> None:
+    def __init__(self, message: str, *, retry_after_seconds: int = 1, reason: str = "unavailable") -> None:
         super().__init__(message)
         self.retry_after_seconds = min(max(int(retry_after_seconds), 1), 60)
+        self.reason = refusal_reason(reason, "unavailable")
 
 
 @runtime_checkable
@@ -251,9 +282,11 @@ class AssistantMobileService:
         request = self._parse(body)
         if request.image_only and not images:
             # Parity with Raven B1 (2026-11-10): no text is a question only as images.
-            raise MobileRefusal(417, "Invalid request.")
+            raise MobileRefusal(417, "Invalid request.", reason="image_only_without_images")
         if request.general and request.effective_material != "none" and not images:
-            raise MobileRefusal(417, "course is required unless material is none or the question carries images.")
+            raise MobileRefusal(
+                417, "course is required unless material is none or the question carries images.", reason="course_required",
+            )
         digest = _turn_digest(request)
         existing = await self._call(self.store.find, owner_user_id=owner_user_id, request_id=request.request_id)
         if existing is not None:
@@ -261,7 +294,7 @@ class AssistantMobileService:
         since = self.clock() - timedelta(seconds=self.settings.rate_window_seconds)
         recent = await self._call(self.store.count_since, owner_user_id=owner_user_id, since=since)
         if recent >= self.settings.rate_limit_per_window:
-            raise MobileRefusal(429, "Too many questions. Please wait and try again.")
+            raise MobileRefusal(429, "Too many questions. Please wait and try again.", reason="rate_limited")
         command = parse_assistant_command(request.question)
         if command is not None and not command.bare:
             # Raven's course commands (``/مواد`` ...) choose courses in a chat;
@@ -271,7 +304,7 @@ class AssistantMobileService:
         if not request.general and not await self._call(
             self.enrollments.is_enrolled, owner_user_id=owner_user_id, course=request.course,
         ):
-            raise MobileRefusal(403, "You are not enrolled in this course.")
+            raise MobileRefusal(403, "You are not enrolled in this course.", reason="not_enrolled")
         channel = self._channel(owner_user_id, request.course, request.conversation)
         message = mobile_message_id(request.request_id)
         staged = await self._stage_image(channel, message, images)
@@ -294,7 +327,7 @@ class AssistantMobileService:
             # A concurrent request with the same ``request_id`` won: replay it.
             winner = await self._call(self.store.find, owner_user_id=owner_user_id, request_id=request.request_id)
             if winner is None:
-                raise MobileUnavailable("turn unavailable") from None
+                raise MobileUnavailable("turn unavailable", reason="turn_race_lost") from None
             return await self._replay(winner, request, digest, selections=selections)
         await self._accept(record, request.question, selection, images=staged)
         return self._envelope(await self._wait(record))
@@ -307,7 +340,7 @@ class AssistantMobileService:
             request.course, request.lesson, request.mode, digest,
             self._channel(record.owner_user_id, request.course, request.conversation),
         ):
-            raise MobileRefusal(417, "request_id was already used for another question.")
+            raise MobileRefusal(417, "request_id was already used for another question.", reason="request_id_reused")
         if await self._call(self.store.job, record) is None:
             # Recorded, but the process stopped before the job was written.
             message = mobile_message_id(record.request_id)
@@ -350,9 +383,11 @@ class AssistantMobileService:
         if not images:
             return ()
         if len(images) > self.settings.max_images:
-            raise MobileRefusal(417, f"Send at most {self.settings.max_images} images with one question.")
+            raise MobileRefusal(
+                417, f"Send at most {self.settings.max_images} images with one question.", reason="too_many_images",
+            )
         if self.image_stager is None:
-            raise MobileUnavailable("question images are not configured")
+            raise MobileUnavailable("question images are not configured", reason="images_not_configured")
         stager = self.image_stager
         references = []
         for index, content in enumerate(images):
@@ -365,10 +400,11 @@ class AssistantMobileService:
             except ValueError:
                 await self._forget_image(channel, message, (True,))
                 raise MobileRefusal(
-                    417, "Each image must be a PNG, JPEG, WebP, BMP, TIFF, GIF or DICOM file of at most 25 MB."
+                    417, "Each image must be a PNG, JPEG, WebP, BMP, TIFF, GIF or DICOM file of at most 25 MB.",
+                    reason="unsupported_image",
                 ) from None
             except Exception:  # noqa: BLE001 - the image store is down: retry later
-                raise MobileUnavailable("question image store unavailable") from None
+                raise MobileUnavailable("question image store unavailable", reason="image_store_unavailable") from None
         return tuple(references)
 
     async def _forget_image(self, channel: str, message: str, images: tuple[Any, ...]) -> None:
@@ -390,20 +426,24 @@ class AssistantMobileService:
         except MobileRefusal:
             await self._forget_image(record.channel_id, message, images)
             await self._call(self.store.delete_unaccepted, record)
-            raise MobileRefusal(417, "The question could not be accepted.") from None
+            raise MobileRefusal(417, "The question could not be accepted.", reason="source_refused") from None
         try:
             if selection is None and self.release_material is not None:
                 # The model alone: a conversation bound to course material
                 # refuses a selection-less question until it is released.
                 await self._call(self.release_material, owner_user_id=record.owner_user_id, site=record.site,
                                  channel_id=record.channel_id)
-            job_id = await self.acceptor.accept(source, library_selection=selection)
+            # Plan 2026-11-10 (phase 1): the app's own ``request_id`` rides on
+            # the acceptance's ``job_transition`` line, so the app's request
+            # and the job are joined in the log.  Only a validated opaque id.
+            with correlation_context(**client_request_fields(record.request_id)):
+                job_id = await self.acceptor.accept(source, library_selection=selection)
         except (MobileUnavailable, MobileRefusal):
             await self._forget_image(record.channel_id, message, images)
             await self._call(self.store.delete_unaccepted, record)
             raise
         if job_id != record.job_id:
-            raise MobileUnavailable("job identity mismatch")
+            raise MobileUnavailable("job identity mismatch", reason="job_identity_mismatch")
 
     async def _wait(self, record: TurnRecord, seconds: float | None = None) -> TurnView:
         """Re-read the job until it ends or ``seconds`` (default ``sync_wait_seconds``) pass.
@@ -473,12 +513,12 @@ class AssistantMobileService:
         seconds = self._wait_seconds(wait)
         record = await self._call(self.store.find, owner_user_id=owner_user_id, request_id=self._request_id(request_id, 404))
         if record is None:
-            raise MobileRefusal(404, "Turn not found.")
+            raise MobileRefusal(404, "Turn not found.", reason="turn_not_found")
         if conversation_id is not None:
             # W6: a turn read as part of one conversation must belong to it.
             conversation = self._conversation(conversation_id, 404)
             if record.channel_id != self._channel(owner_user_id, record.course, conversation):
-                raise MobileRefusal(404, "Turn not found.")
+                raise MobileRefusal(404, "Turn not found.", reason="turn_not_in_conversation")
         if seconds > 0:
             return self._envelope(await self._wait(record, seconds))
         return self._envelope(await self.view(record))
@@ -491,9 +531,9 @@ class AssistantMobileService:
         try:
             seconds = float(wait)
         except ValueError:
-            raise MobileRefusal(417, "wait must be a number of seconds.") from None
+            raise MobileRefusal(417, "wait must be a number of seconds.", reason="invalid_wait") from None
         if not math.isfinite(seconds) or seconds < 0:
-            raise MobileRefusal(417, "wait must be a number of seconds.")
+            raise MobileRefusal(417, "wait must be a number of seconds.", reason="invalid_wait")
         return min(seconds, self.settings.turn_wait_max_seconds)
 
     # -- GET /v1/assistant/status ----------------------------------------
@@ -511,7 +551,7 @@ class AssistantMobileService:
         """The courses the student may pick, with the LMS name and the shown title (2026-11-04)."""
 
         if self.course_catalog_factory is None:
-            raise MobileUnavailable("the course menu is not composed")
+            raise MobileUnavailable("the course menu is not composed", reason="course_menu_not_composed")
         offered = await self.course_catalog_factory(request).courses(owner_user_id=owner_user_id)
         return envelope(
             {"courses": [course.payload() for course in offered]}, now=self.clock(), zone=self.settings.zone
@@ -523,9 +563,9 @@ class AssistantMobileService:
         try:
             course = native_lms_name(course)
         except ValueError:
-            raise MobileRefusal(417, "course is invalid.") from None
+            raise MobileRefusal(417, "course is invalid.", reason="invalid_course") from None
         if self.course_catalog_factory is None:
-            raise MobileUnavailable("the course menu is not composed")
+            raise MobileUnavailable("the course menu is not composed", reason="course_menu_not_composed")
         chapters = await self.course_catalog_factory(request).lessons(owner_user_id=owner_user_id, course=course)
         return envelope(
             {"course": course, "chapters": [chapter.payload() for chapter in chapters]},
@@ -550,10 +590,10 @@ class AssistantMobileService:
             try:
                 course = native_lms_name(course)
             except ValueError:
-                raise MobileRefusal(417, "course is invalid.") from None
+                raise MobileRefusal(417, "course is invalid.", reason="invalid_course") from None
         only_general = self._flag(general, "general")
         if only_general and course is not None:
-            raise MobileRefusal(417, "general and course cannot be combined.")
+            raise MobileRefusal(417, "general and course cannot be combined.", reason="general_with_course")
         conversation = None if conversation_id is None else self._conversation(conversation_id, 417)
         only_general = only_general or (conversation is not None and course is None)
         channel = None if conversation is None else self._channel(owner_user_id, course, conversation)
@@ -564,7 +604,7 @@ class AssistantMobileService:
             if cursor is None or (course is not None and cursor.course != course) or (
                 only_general and cursor.course is not None
             ) or (channel is not None and cursor.channel_id != channel):
-                raise MobileRefusal(417, "before is not one of your turns.")
+                raise MobileRefusal(417, "before is not one of your turns.", reason="invalid_cursor")
         records = await self._call(
             self.store.page, owner_user_id=owner_user_id, limit=size + 1, before=cursor, course=course,
             **({"channel_id": channel} if channel is not None else {}),
@@ -600,7 +640,7 @@ class AssistantMobileService:
             try:
                 course = native_lms_name(course)
             except ValueError:
-                raise MobileRefusal(417, "course is invalid.") from None
+                raise MobileRefusal(417, "course is invalid.", reason="invalid_course") from None
         size = self._limit(limit)
         default_channel = self._channel(owner_user_id, course)
         rows = await self._call(self.store.conversations, owner_user_id=owner_user_id, course=course)
@@ -616,7 +656,7 @@ class AssistantMobileService:
             cursor = before if before == DEFAULT_CONVERSATION_CURSOR else self._conversation(before, 417)
             keys = [_conversation_cursor(row, default_channel) for row in listed]
             if cursor not in keys:
-                raise MobileRefusal(417, "before is not one of your conversations.")
+                raise MobileRefusal(417, "before is not one of your conversations.", reason="invalid_cursor")
             start = keys.index(cursor) + 1
         page = listed[start:start + size]
         more = len(listed) > start + size
@@ -654,14 +694,14 @@ class AssistantMobileService:
             return False
         if value == "true":
             return True
-        raise MobileRefusal(417, f"{name} must be true or false.")
+        raise MobileRefusal(417, f"{name} must be true or false.", reason="invalid_flag")
 
     @staticmethod
     def _limit(limit: str | None) -> int:
         if limit is None:
             return DEFAULT_LIST_LIMIT
         if not limit.isdigit() or not 1 <= int(limit) <= MAX_LIST_LIMIT:
-            raise MobileRefusal(417, f"limit must be between 1 and {MAX_LIST_LIMIT}.")
+            raise MobileRefusal(417, f"limit must be between 1 and {MAX_LIST_LIMIT}.", reason="invalid_limit")
         return int(limit)
 
     async def view(self, record: TurnRecord) -> TurnView:
@@ -727,7 +767,7 @@ class AssistantMobileService:
         try:
             return AssistantAskRequest.model_validate_json(body)
         except ValidationError:
-            raise MobileRefusal(417, "Invalid request.") from None
+            raise MobileRefusal(417, "Invalid request.", reason="invalid_body") from None
 
     @staticmethod
     def _conversation(value: str, status_code: int) -> str:
@@ -736,9 +776,15 @@ class AssistantMobileService:
         try:
             parsed = UUID(value)
         except (ValueError, TypeError, AttributeError):
-            raise MobileRefusal(status_code, "Turn not found." if status_code == 404 else "Invalid conversation_id.") from None
+            raise MobileRefusal(
+                status_code, "Turn not found." if status_code == 404 else "Invalid conversation_id.",
+                reason="invalid_conversation_id",
+            ) from None
         if parsed.version != 4:
-            raise MobileRefusal(status_code, "Turn not found." if status_code == 404 else "Invalid conversation_id.")
+            raise MobileRefusal(
+                status_code, "Turn not found." if status_code == 404 else "Invalid conversation_id.",
+                reason="invalid_conversation_id",
+            )
         return str(parsed)
 
     @staticmethod
@@ -746,9 +792,15 @@ class AssistantMobileService:
         try:
             parsed = UUID(value)
         except (ValueError, TypeError, AttributeError):
-            raise MobileRefusal(status_code, "Turn not found." if status_code == 404 else "Invalid request_id.") from None
+            raise MobileRefusal(
+                status_code, "Turn not found." if status_code == 404 else "Invalid request_id.",
+                reason="invalid_request_id",
+            ) from None
         if parsed.version != 4:
-            raise MobileRefusal(status_code, "Turn not found." if status_code == 404 else "Invalid request_id.")
+            raise MobileRefusal(
+                status_code, "Turn not found." if status_code == 404 else "Invalid request_id.",
+                reason="invalid_request_id",
+            )
         return parsed
 
     @staticmethod

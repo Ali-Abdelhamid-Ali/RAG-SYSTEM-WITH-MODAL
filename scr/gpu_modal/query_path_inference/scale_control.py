@@ -1,0 +1,95 @@
+"""Backlog-driven scale-out of the query server (plan 2026-11-10, phase 3.2).
+
+Why: a 3500-question burst may arrive while the app is at zero.  Modal's own
+autoscaler adds a container only after the first one is serving and its
+inputs pass ``target_inputs``, so the second and third containers would start
+three minutes late, and the owner's 8-minute budget (wake-up included) would
+not hold.  The dispatcher knows the backlog; it asks for ``N`` containers at
+once, and Modal starts all of them in parallel through
+``modal.Server.update_autoscaler(min_containers=N)``, a runtime override that a
+redeploy resets (Modal Server reference).
+
+Safety:
+* ``N`` is clamped to ``[0, ceiling]`` here, whatever the caller sends;
+* every raise carries an expiry; a cron function puts the floor back to 0
+  once it passes, so a lost "release" call never leaves GPUs billing;
+* the static deploy stays ``min_containers=0`` (prepare2's scale-to-zero proof).
+
+This module is stdlib-only so the small CPU function can load it without the
+GPU image.  The Modal objects are passed in (``server``, ``store``).
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import Any, Callable, Mapping, Protocol
+
+__all__ = ["ScaleDecision", "ScaleRequestError", "apply_scale", "expire_scale", "parse_scale_request"]
+
+#: The longest a raise may stand before the cron puts it back.
+MAX_TTL_SECONDS = 1_800
+MIN_TTL_SECONDS = 30
+_STORE_KEY = "query_server_floor"
+
+
+class ScaleRequestError(ValueError):
+    """The request body is not a valid scale request."""
+
+
+class AutoscalerServer(Protocol):
+    def update_autoscaler(self, *, min_containers: int | None = None, **kwargs: Any) -> Any: ...
+
+
+class FloorStore(Protocol):
+    def get(self, key: str, default: Any = None) -> Any: ...
+    def __setitem__(self, key: str, value: Any) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ScaleDecision:
+    min_containers: int
+    expires_at: float
+
+    def as_dict(self) -> dict[str, float | int]:
+        return {"min_containers": self.min_containers, "expires_at": round(self.expires_at, 3)}
+
+
+def parse_scale_request(body: Any, *, ceiling: int) -> tuple[int, int]:
+    """``(min_containers, ttl_seconds)`` from ``{"min_containers": n, "ttl_seconds": t}``."""
+
+    if not isinstance(body, Mapping):
+        raise ScaleRequestError("body must be an object")
+    wanted = body.get("min_containers")
+    ttl = body.get("ttl_seconds", 600)
+    if isinstance(wanted, bool) or not isinstance(wanted, int) or wanted < 0:
+        raise ScaleRequestError("min_containers must be a non-negative integer")
+    if isinstance(ttl, bool) or not isinstance(ttl, int) or not MIN_TTL_SECONDS <= ttl <= MAX_TTL_SECONDS:
+        raise ScaleRequestError(f"ttl_seconds must be {MIN_TTL_SECONDS}..{MAX_TTL_SECONDS}")
+    if not 1 <= ceiling <= 10:
+        raise ScaleRequestError("ceiling is misconfigured")
+    return min(wanted, ceiling), ttl
+
+
+def apply_scale(
+    min_containers: int, ttl_seconds: int, *, server: AutoscalerServer, store: FloorStore,
+    clock: Callable[[], float] = time.time,
+) -> ScaleDecision:
+    """Set the runtime floor and record when it expires (0 needs no expiry)."""
+
+    decision = ScaleDecision(min_containers=min_containers, expires_at=clock() + ttl_seconds if min_containers else 0.0)
+    server.update_autoscaler(min_containers=min_containers)
+    store[_STORE_KEY] = decision.as_dict()
+    return decision
+
+
+def expire_scale(*, server: AutoscalerServer, store: FloorStore, clock: Callable[[], float] = time.time) -> bool:
+    """Put an expired floor back to 0.  ``True`` when it reset one."""
+
+    current = store.get(_STORE_KEY) or {}
+    floor = current.get("min_containers", 0) if isinstance(current, Mapping) else 0
+    expires = current.get("expires_at", 0.0) if isinstance(current, Mapping) else 0.0
+    if not floor or (isinstance(expires, (int, float)) and expires > clock()):
+        return False
+    server.update_autoscaler(min_containers=0)
+    store[_STORE_KEY] = {"min_containers": 0, "expires_at": 0.0}
+    return True

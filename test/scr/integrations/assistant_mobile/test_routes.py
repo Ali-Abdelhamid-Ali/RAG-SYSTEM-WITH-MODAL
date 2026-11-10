@@ -423,3 +423,129 @@ def test_a_turn_still_in_progress_says_when_to_read_it_again_and_an_answer_does_
     assert headers[b"retry-after"] == b"4"
     status, headers, _body, _ = _call(_app(StubService()), "POST", "/v1/assistant/ask", body=b"{}", headers=AUTH)
     assert status == 200 and b"retry-after" not in headers
+
+
+# -- plan 2026-11-10 (phase 1): one ``mobile_refusal`` line per refusal, never text ----
+
+
+QUESTION = "سؤال الطالب السري about the cornea"
+TOKEN = "secret-token-abc123"
+
+
+@pytest.fixture()
+def refusal_lines(monkeypatch):
+    from scr.integrations.assistant_mobile import routes
+
+    lines: list[dict] = []
+    monkeypatch.setattr(routes, "log_metric", lambda event, **fields: lines.append({"event": event, **fields}))
+    return lines
+
+
+def _assert_one_safe_line(lines, *, route_label, reason, status) -> None:
+    from scr.observability import safe_field_value
+
+    assert lines == [{"event": "mobile_refusal", "route_label": route_label, "refusal_reason": reason,
+                      "http_status": status}]
+    for key, value in lines[0].items():
+        if key != "event":
+            # The real field policy keeps each value as it is (no redaction).
+            assert safe_field_value(key, value) == value, key
+    rendered = json.dumps(lines)
+    assert TOKEN not in rendered and "cornea" not in rendered and "example.invalid" not in rendered
+
+
+@pytest.mark.parametrize(("headers", "reason"), [
+    ({}, "token_missing"), ({"authorization": "Basic abc"}, "token_malformed"),
+])
+def test_a_missing_or_malformed_token_logs_its_reason(refusal_lines, headers, reason) -> None:
+    status, *_ = _call(_app(StubService()), "POST", "/v1/assistant/ask", body=b"{}", headers=headers)
+    assert status == 401
+    _assert_one_safe_line(refusal_lines, route_label="assistant_ask", reason=reason, status=401)
+
+
+@pytest.mark.parametrize(("error", "status", "reason"), [
+    (MobileRefusal(401, "Not permitted", reason="token_expired"), 401, "token_expired"),
+    (MobileRefusal(429, "slow", reason="auth_throttled"), 429, "auth_throttled"),
+    (MobileUnavailable("down", reason="frappe_unavailable"), 503, "frappe_unavailable"),
+])
+def test_an_identity_refusal_logs_the_checks_reason(refusal_lines, error, status, reason) -> None:
+    got, *_ = _call(_app(StubService(identify=error)), "GET", "/v1/assistant/turns", headers={"authorization": f"Bearer {TOKEN}"})
+    assert got == status
+    _assert_one_safe_line(refusal_lines, route_label="assistant_turns", reason=reason, status=status)
+
+
+def test_an_unmounted_service_logs_service_not_mounted(refusal_lines) -> None:
+    _call(_app(None), "GET", "/v1/assistant/status", headers=AUTH)
+    _assert_one_safe_line(refusal_lines, route_label="assistant_status", reason="service_not_mounted", status=503)
+
+
+@pytest.mark.parametrize(("error", "status", "reason"), [
+    (MobileRefusal(403, "You are not enrolled in this course.", reason="not_enrolled"), 403, "not_enrolled"),
+    (MobileRefusal(429, "Too many questions.", reason="rate_limited"), 429, "rate_limited"),
+    (MobileRefusal(417, "A chosen lesson or file is not available.", reason="foreign_file"), 417, "foreign_file"),
+    (MobileUnavailable("job queue full", reason="queue_full"), 503, "queue_full"),
+    (MobileRefusal(417, "Invalid request."), 417, "refused"),
+])
+def test_an_ask_refusal_logs_its_reason_and_never_the_question(refusal_lines, error, status, reason) -> None:
+    body = json.dumps({"question": QUESTION}).encode()
+    got, *_ = _call(_app(StubService(ask=error)), "POST", "/v1/assistant/ask", body=body,
+                    headers={"authorization": f"Bearer {TOKEN}", "content-type": "application/json"})
+    assert got == status
+    _assert_one_safe_line(refusal_lines, route_label="assistant_ask", reason=reason, status=status)
+
+
+def test_an_oversized_or_broken_ask_body_logs_its_reason(refusal_lines) -> None:
+    _call(_app(StubService()), "POST", "/v1/assistant/ask", body=b"{}", headers={**AUTH, "content-length": str(64 * 1024)})
+    _assert_one_safe_line(refusal_lines, route_label="assistant_ask", reason="body_too_large", status=417)
+    refusal_lines.clear()
+    _call(_app(StubService()), "POST", "/v1/assistant/ask", body=b"garbage",
+          headers={"authorization": "Bearer token-1", "content-type": "multipart/form-data; boundary=x"})
+    _assert_one_safe_line(refusal_lines, route_label="assistant_ask", reason="invalid_multipart", status=417)
+
+
+def test_turn_and_list_refusals_log_the_routes_label(refusal_lines) -> None:
+    _call(_app(StubService()), "GET", f"/v1/assistant/turns/{uuid4()}", headers=AUTH)
+    _assert_one_safe_line(refusal_lines, route_label="assistant_turn", reason="refused", status=404)
+    refusal_lines.clear()
+    _call(_app(StubService()), "GET", "/v1/assistant/conversations", headers=AUTH)
+    _assert_one_safe_line(refusal_lines, route_label="assistant_conversations", reason="refused", status=417)
+
+
+def test_file_refusals_log_their_reason(refusal_lines) -> None:
+    app, _ = _files_app(max_files_per_upload=1, file_max_bytes=4)
+    headers = {"authorization": "Bearer token-1"}
+    request_id = str(uuid4())
+    for files, course, status, reason in (
+        ([("a.txt", "text/plain", b"a"), ("b.txt", "text/plain", b"b")], "C1", 417, "invalid_multipart"),
+        ([("a.txt", "text/plain", b"12345")], "C1", 417, "file_too_large"),
+        ([("a.txt", "text/plain", b"a")], "NOT-MINE", 403, "not_enrolled"),
+    ):
+        body, ct = _multipart({"course": course, "request_id": request_id}, files)
+        refusal_lines.clear()
+        got, *_ = _call(app, "POST", "/v1/assistant/files", body=body, headers={**headers, "content-type": ct})
+        assert got == status
+        _assert_one_safe_line(refusal_lines, route_label="assistant_files", reason=reason, status=status)
+    refusal_lines.clear()
+    _call(app, "DELETE", "/v1/assistant/files/not-a-uuid", headers=AUTH)
+    _assert_one_safe_line(refusal_lines, route_label="assistant_file", reason="invalid_file_id", status=404)
+    app, _ = _files_app(files_enabled=False)
+    refusal_lines.clear()
+    _call(app, "GET", "/v1/assistant/files", headers=AUTH, query="course=C1")
+    _assert_one_safe_line(refusal_lines, route_label="assistant_files", reason="files_disabled", status=503)
+
+
+def test_an_unknown_assistant_path_logs_a_fixed_label(refusal_lines) -> None:
+    from scr.integrations.assistant_mobile.routes import assistant_error_response
+
+    assistant_error_response("/v1/assistant/student-secret", 404)
+    _assert_one_safe_line(refusal_lines, route_label="assistant_unknown", reason="route_not_found", status=404)
+    refusal_lines.clear()
+    assistant_error_response("/v1/assistant/ask", 405)
+    _assert_one_safe_line(refusal_lines, route_label="assistant_ask", reason="method_not_allowed", status=405)
+    refusal_lines.clear()
+    assert assistant_error_response("/v1/health/ready", 404) is None and refusal_lines == []
+
+
+def test_a_success_logs_no_refusal(refusal_lines) -> None:
+    _call(_app(StubService()), "POST", "/v1/assistant/ask", body=b"{}", headers=AUTH)
+    assert refusal_lines == []

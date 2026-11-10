@@ -14,6 +14,7 @@ import time
 
 import modal
 
+from . import scale_control
 from .config import QueryPathSettings
 from .runtime import QueryModelPaths, QueryRuntime, default_query_model_paths
 from ..shared.model_files import verify_model_content
@@ -89,8 +90,15 @@ def server_options(settings: QueryPathSettings) -> dict[str, object]:
     #   half-applied opt-out cannot leave a warm container billing while the
     #   operator believes it was released.  ``docs/modal-warm-floor-tradeoff.md``
     #   records the latency the opt-out costs.
-    if (settings.max_containers, settings.buffer_containers) != (1, 0):
-        raise ValueError("approved serving pool requires max=1, buffer=0")
+    # Plan 2026-11-10: the one-replica pin is lifted for the 3500 burst.  Each
+    # container is a whole GPU with its own co-resident models, so replicas do
+    # not share memory; the ceiling bounds the cost.  A buffer replica would
+    # bill on every single question, so it stays refused; extra containers
+    # come only from a runtime ``update_autoscaler`` driven by the backlog.
+    if settings.buffer_containers != 0:
+        raise ValueError("approved serving pool requires buffer=0")
+    if not 1 <= settings.max_containers <= settings.max_containers_ceiling:
+        raise ValueError("approved serving pool requires 1 <= max <= max_containers_ceiling")
     if settings.allow_scale_to_zero:
         if settings.min_containers != 0:
             raise ValueError(
@@ -197,3 +205,50 @@ class QueryPathServer:
     @modal.exit()
     def stop(self) -> None:
         stop_server_process(getattr(self, "process", None))
+
+
+# --- Backlog-driven scale-out (plan 2026-11-10, phase 3.2) -------------------
+# A small CPU function, not the GPU server: it must answer while the GPU app is
+# at zero.  The gateway calls it with the app's proxy token; it sets the GPU
+# server's runtime floor with ``update_autoscaler`` and records an expiry that
+# the cron below enforces, so a lost release never leaves GPUs billing.
+SCALE_FUNCTION = "gpu_scale"
+SCALE_STORE = "rag-gpu-scale"
+# The serving image already carries FastAPI and this package, so the control
+# function adds no dependency manifest of its own (dependency floors stay in
+# one place); it runs on CPU, never on a GPU.
+_scale_image = image
+_scale_env = {"RAG_QUERY_MAX_CONTAINERS_CEILING": str(_settings.max_containers_ceiling)}
+
+
+@app.function(image=_scale_image, cpu=0.25, memory=256, timeout=30, max_containers=2, env=_scale_env)
+@modal.fastapi_endpoint(method="POST", requires_proxy_auth=True)
+def gpu_scale(body: dict) -> dict:
+    """Set the query server's runtime floor: ``{"min_containers": n, "ttl_seconds": t}``."""
+
+    import os
+
+    from fastapi import HTTPException
+
+    try:
+        wanted, ttl = scale_control.parse_scale_request(
+            body, ceiling=int(os.environ["RAG_QUERY_MAX_CONTAINERS_CEILING"]),
+        )
+    except scale_control.ScaleRequestError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+    server = modal.Server.from_name(APP_NAME, "QueryPathServer")
+    store = modal.Dict.from_name(SCALE_STORE, create_if_missing=True)
+    decision = scale_control.apply_scale(wanted, ttl, server=server, store=store)
+    print(json.dumps({"event": "gpu_scale", "min_containers": decision.min_containers, "ttl_seconds": ttl}), flush=True)
+    return decision.as_dict()
+
+
+@app.function(image=_scale_image, cpu=0.125, memory=128, timeout=30, schedule=modal.Period(minutes=1))
+def gpu_scale_expiry() -> None:
+    """Put an expired raise back to the static floor of zero."""
+
+    server = modal.Server.from_name(APP_NAME, "QueryPathServer")
+    store = modal.Dict.from_name(SCALE_STORE, create_if_missing=True)
+    if scale_control.expire_scale(server=server, store=store):
+        print(json.dumps({"event": "gpu_scale_expired", "min_containers": 0}), flush=True)
+

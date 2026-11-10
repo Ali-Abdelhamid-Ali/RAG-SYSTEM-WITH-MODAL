@@ -168,6 +168,18 @@ class FrappeRestStudentDirectory:
             clock=clock,
         )
 
+        fresh_seconds = getattr(settings, "fresh_identity_seconds", 0.0)
+        # Plan 2026-11-10: the short "fresh" window -- see the setting.  A
+        # denial or an outage is never stored (only a complete answer is put).
+        self._fresh: TtlCache[str, FrappeStudentFacts] | None = (
+            TtlCache(ttl_seconds=fresh_seconds, max_entries=settings.identity_cache_entries, clock=clock)
+            if fresh_seconds > 0 else None
+        )
+        self._fresh_lessons: TtlCache[tuple[str, str, tuple[str, ...]], frozenset[str]] | None = (
+            TtlCache(ttl_seconds=fresh_seconds, max_entries=settings.identity_cache_entries, clock=clock)
+            if fresh_seconds > 0 else None
+        )
+
     def close(self) -> None:
         self._client.close()
 
@@ -180,6 +192,16 @@ class FrappeRestStudentDirectory:
         return facts
 
     def fetch_fresh(self, user_id: str) -> FrappeStudentFacts:
+        if self._fresh is not None:
+            recent = self._fresh.get(user_id)
+            if recent is not None:
+                return recent
+        facts = self._read_live(user_id)
+        if self._fresh is not None:
+            self._fresh.put(user_id, facts)
+        return facts
+
+    def _read_live(self, user_id: str) -> FrappeStudentFacts:
         with _as_directory_errors():
             user = required_name(user_id)
             document = self._client.get_user(user)
@@ -201,8 +223,19 @@ class FrappeRestStudentDirectory:
             )
 
     def authorize_lms_lessons(self, *, owner_user_id: str, course: str, lessons: tuple[str, ...]) -> frozenset[str]:
-        """Live: the lessons of a published course this user is enrolled in."""
+        """Live (within the fresh window): the lessons of a published course this user is enrolled in."""
 
+        key = (owner_user_id, course, lessons)
+        if self._fresh_lessons is not None and isinstance(lessons, tuple):
+            recent = self._fresh_lessons.get(key)
+            if recent is not None:
+                return recent
+        found = self._authorize_lessons_live(owner_user_id=owner_user_id, course=course, lessons=lessons)
+        if self._fresh_lessons is not None:
+            self._fresh_lessons.put(key, found)
+        return found
+
+    def _authorize_lessons_live(self, *, owner_user_id: str, course: str, lessons: tuple[str, ...]) -> frozenset[str]:
         if (
             not isinstance(lessons, tuple)
             or not 1 <= len(lessons) <= _MAX_LESSONS

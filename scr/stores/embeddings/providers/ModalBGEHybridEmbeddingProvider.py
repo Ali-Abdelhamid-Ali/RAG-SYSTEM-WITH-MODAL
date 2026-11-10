@@ -11,7 +11,7 @@ from numbers import Integral, Real
 import httpx
 
 from scr.model_gateway_settings import ModelGatewaySettings
-from scr.observability import outbound_trace_headers
+from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import gateway_correlation_headers
 from scr.shared.service_auth import (
     ServiceAuthConfigurationError,
     ServiceAuthError,
@@ -285,7 +285,7 @@ class ModalBGEHybridEmbeddingProvider:
             response = self._http.post(
                 f"{self.gateway_url}/v1/hybrid/embeddings",
                 content=body,
-                headers={**headers, **outbound_trace_headers()},
+                headers={**headers, **gateway_correlation_headers()},
                 timeout=httpx.Timeout(float(timeout_seconds), connect=min(10, float(timeout_seconds))),
             )
             if response.status_code != 200:

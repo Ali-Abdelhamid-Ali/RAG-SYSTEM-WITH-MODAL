@@ -117,6 +117,10 @@ APP_ENV_NAMES = (
     "RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD",
 )
 MODAL_NAMES = ("MODAL_PROXY_TOKEN", "MEDMO_SERVER_URL", "BGE_SERVER_URL", "RERANKER_SERVER_URL", "HYBRID_BGE_SERVER_URL")
+#: Plan 2026-11-10 (phase 3.2): the GPU app's scale control function.  Optional:
+#: imported and rotated like the URLs above, never "pending" -- without it the
+#: gateway leaves backlog scale-out off and everything else works.
+MODAL_OPTIONAL_NAMES = ("GPU_SCALE_URL",)
 GATEWAY_ENV_NAMES = ("GATEWAY_API_KEYS", *MODAL_NAMES)
 QDRANT_ENV_NAMES = ("QDRANT__SERVICE__API_KEY",)
 
@@ -1032,7 +1036,7 @@ def ensure_secret_envs(
         if not source.is_file():
             raise Refusal(f"{source.name}: --import-env needs a readable file; refusing")
         for name, value in parse_env_values(_read_text(source)).items():
-            if name in MODAL_NAMES and value:
+            if (name in MODAL_NAMES or name in MODAL_OPTIONAL_NAMES) and value:
                 imported.setdefault(name, value)
     for name in MODAL_NAMES:
         current = gateway.get(name)
@@ -1046,6 +1050,14 @@ def ensure_secret_envs(
             if not gateway.has(name):
                 gateway.set(name, "")
             report.pend(gateway.path, name, "copy it from prepare2's runtime files with --import-env")
+    for name in MODAL_OPTIONAL_NAMES:
+        current = gateway.get(name)
+        candidate = imported.get(name)
+        if candidate and (not current or ("modal" in rotate and candidate != current)):
+            gateway.set(name, candidate)
+            report.say("rotated" if current else "imported", gateway.path, name)
+        elif current:
+            report.say("kept", gateway.path, name)
 
     for env in (app, gateway, qdrant):
         env.save(stage, report)

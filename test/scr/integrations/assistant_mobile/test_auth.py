@@ -288,3 +288,33 @@ def test_the_token_never_appears_in_logs_or_errors(caplog) -> None:
     texts += [record.getMessage() for record in caplog.records]
     assert any("mobile_auth_refused" in text for text in texts)
     assert not [text for text in texts if TOKEN in text or sha256(TOKEN.encode()).hexdigest() in text]
+
+
+# -- plan 2026-11-10 (phase 1): each denial carries a fixed reason for the refusal line --
+
+
+@pytest.mark.parametrize(("authority", "reason"), [
+    (Authority(introspections=[_facts(active=False)]), "token_inactive"),
+    (Authority(introspections=[_facts(client_id="other_app")]), "client_not_allowed"),
+    (Authority(introspections=[_facts(exp=int(NOW) - 60)]), "token_expired"),
+    (Authority(introspections=[_facts(email="someone.else@example.invalid")], users=[USER]), "email_mismatch"),
+    (Authority(introspections=[FrappeAuthError("no", status=401)]), "introspect_refused"),
+    (Authority(introspections=[_facts()], users=[FrappeAuthError("no", status=401)]), "logged_user_refused"),
+])
+def test_each_denial_names_its_fixed_reason(authority, reason) -> None:
+    with pytest.raises(MobileAuthDenied) as denied:
+        _verifier(authority).verify(TOKEN, client_ip=IP)
+    assert denied.value.reason == reason
+    assert TOKEN not in str(denied.value) and USER not in str(denied.value)
+
+
+def test_a_repeated_refused_token_and_a_malformed_header_name_their_reasons() -> None:
+    verifier = _verifier(Authority(introspections=[_facts(active=False)]))
+    with pytest.raises(MobileAuthDenied):
+        verifier.verify(TOKEN, client_ip=IP)
+    with pytest.raises(MobileAuthDenied) as again:
+        verifier.verify(TOKEN, client_ip=IP)
+    assert again.value.reason == "token_recently_refused"
+    with pytest.raises(MobileAuthDenied) as malformed:
+        bearer_token("Basic abc")
+    assert malformed.value.reason == "token_malformed"

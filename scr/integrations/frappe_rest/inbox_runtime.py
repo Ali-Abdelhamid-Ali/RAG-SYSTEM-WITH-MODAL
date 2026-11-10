@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -97,6 +98,21 @@ LOGGER = logging.getLogger("rag.raven.inbox")
 _INTERNAL_PATH = "/internal/raven-inbox"
 #: Acceptance answers that end the question at this revision.
 _SKIP_STATUSES = frozenset({400, 403, 404, 409, 422})
+#: A refusal's ``detail`` is a log reason only when it is already a code label.
+_REFUSAL_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+
+def _refusal_code(error: HTTPException) -> str:
+    """The acceptance refusal as a code label (``native_source_conflict``), else ``http_<status>``.
+
+    ``accept_native_job`` names its refusals with code labels; any other
+    ``detail`` (a dict, free text) never reaches the log or the report.
+    """
+
+    detail = error.detail
+    if isinstance(detail, str) and _REFUSAL_CODE.fullmatch(detail):
+        return detail
+    return f"http_{int(error.status_code)}"
 
 
 def _application_request(app: Any) -> Request:
@@ -167,14 +183,16 @@ class NativeJobInboxAcceptor:
         try:
             accepted = await accept_native_job(payload, _application_request(self._app))
         except HTTPException as error:
+            reason = _refusal_code(error)
             if error.status_code in _SKIP_STATUSES:
-                return InboxAcceptance("skipped", reason=str(error.detail)[:64], status=error.status_code)
+                return InboxAcceptance("skipped", reason=reason, status=error.status_code)
             retry = (error.headers or {}).get("Retry-After", "1")
             return InboxAcceptance(
-                "retry", reason=str(error.detail)[:64], retry_after_seconds=int(retry) if retry.isdigit() else 1
+                "retry", reason=reason, retry_after_seconds=int(retry) if retry.isdigit() else 1
             )
         return InboxAcceptance(
-            "accepted", reply_key=str(accepted.reply_message_id), job_state=str(accepted.status)
+            "accepted", reply_key=str(accepted.reply_message_id), job_state=str(accepted.status),
+            job_id=str(accepted.job_id),
         )
 
 

@@ -198,6 +198,9 @@ class GatewaySettings:
     # stays accepted for a standalone MedMO deployment that has no ``/readyz``.
     medmo_readiness_path: str = "/readyz"
     hybrid_embedding_url: str = field(default="", repr=False)
+    #: Plan 2026-11-10 (phase 3.2): the GPU app's scale control function
+    #: (``GPU_SCALE_URL`` from prepare2).  Empty leaves backlog scale-out off.
+    gpu_scale_url: str = field(default="", repr=False)
     request_timeout_seconds: float = 660.0
     connect_timeout_seconds: float = 10.0
     max_request_bytes: int = 10 * 1024 * 1024
@@ -312,6 +315,7 @@ class GatewaySettings:
             reranker_url=os.getenv("RERANKER_SERVER_URL", "").strip().rstrip("/"),
             medmo_readiness_path=os.getenv("GATEWAY_MEDMO_READINESS_PATH", "/readyz").strip(),
             hybrid_embedding_url=os.getenv("HYBRID_BGE_SERVER_URL", "").strip().rstrip("/"),
+            gpu_scale_url=os.getenv("GPU_SCALE_URL", "").strip().rstrip("/"),
             request_timeout_seconds=_positive_float("GATEWAY_REQUEST_TIMEOUT_SECONDS", "660"),
             connect_timeout_seconds=_positive_float("GATEWAY_CONNECT_TIMEOUT_SECONDS", "10"),
             max_request_bytes=_positive_int("GATEWAY_MAX_REQUEST_BYTES", str(10 * 1024 * 1024)),
@@ -370,6 +374,10 @@ class GatewaySettings:
             parsed = urlparse(settings.hybrid_embedding_url)
             if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.query or parsed.fragment:
                 raise ValueError("HYBRID_BGE_SERVER_URL must be a base HTTPS URL")
+        if settings.gpu_scale_url:
+            parsed = urlparse(settings.gpu_scale_url)
+            if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.query or parsed.fragment:
+                raise ValueError("GPU_SCALE_URL must be a base HTTPS URL")
         if settings.service_auth_mode not in {"development", "signed"}:
             raise ValueError("GATEWAY_SERVICE_AUTH_MODE must be development or signed")
         if settings.environment not in {"development", "isolated", "production"}:

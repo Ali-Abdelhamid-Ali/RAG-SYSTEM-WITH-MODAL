@@ -40,6 +40,7 @@ from scr.shared.prompts import (
 )
 from scr.shared.prompts.settings import PromptSystemSettings, TurnAnalysisSettings, TurnSearchSettings
 
+from enum import Enum
 import asyncio
 from contextlib import contextmanager, suppress, AsyncExitStack
 import copy
@@ -78,6 +79,8 @@ from scr.integrations.raven_job_contract import (
     failure_notice_text,
 )
 from scr.integrations.model_gateway_readiness import ModelGatewayReadiness
+from scr.integrations.gpu_scale import BacklogScaleController, GatewayGpuScaler, GpuScaleSettings, run_scale_loop
+from scr.shared.service_auth import ServicePurpose, sign_service_request
 from scr.integrations.job_done_notify import (
     JOB_DONE_STATES,
     JobDoneNotifySettings,
@@ -148,7 +151,7 @@ from scr.integrations.streaming import (
     RavenStreamSettings,
     RedisRavenStreamEventStore,
 )
-from scr.observability import current_correlation_context, log_metric, start_observability_span
+from scr.observability import sql_job_summary, current_correlation_context, log_metric, start_observability_span
 from scr.prompt_budget import (
     CONSERVATIVE_TOKEN_COUNTER,
     MAX_ANSWER_TOKENS,
@@ -4281,8 +4284,9 @@ class NativeRavenJobGenerationHandler:
                         repository = RagChatJobRepository(session)
                     return getattr(repository, method)(**kwargs)
 
-        result = await anyio.to_thread.run_sync(invoke)
+        result = await _with_conflict_retry(method, invoke)
         _submit_trace_after_transition(getattr(self, "_trace_sink", None), method, kwargs, result)
+        _log_job_transition(method, kwargs, result)
         return result
 
     def _load_native_memory(self, *, access: StudentAccessContext, site: str, channel_id: str) -> Any:
@@ -4474,6 +4478,16 @@ class RavenJobDispatcher:
                 await free.acquire()
                 try:
                     run = None if self._stop.is_set() else await claim()
+                except Exception as error:
+                    free.release()
+                    if _transient_db_errno(error) is None:
+                        raise
+                    # Retries exhausted on a serialization conflict: the claim
+                    # is tried again at the next poll; the dispatcher keeps running.
+                    log_metric("stage_failure", stage="claimed", error_class=type(error).__name__,
+                               error_code=f"db_conflict_{_transient_db_errno(error)}")
+                    await asyncio.sleep(self._settings.polling_seconds)
+                    continue
                 except BaseException:
                     free.release()
                     raise
@@ -4978,8 +4992,9 @@ class RavenJobDispatcher:
                 with session.begin():
                     return getattr(self._repository(session), method)(**kwargs)
 
-        result = await anyio.to_thread.run_sync(invoke)
+        result = await _with_conflict_retry(method, invoke)
         _submit_trace_after_transition(getattr(self, "_trace_sink", None), method, kwargs, result)
+        _log_job_transition(method, kwargs, result)
         return result
 
     @contextmanager
@@ -5005,7 +5020,9 @@ class RavenJobDispatcher:
             # prevent a durable worker attempt from progressing.
             span = None
         try:
-            yield
+            # Plan 2026-11-10 (phase 1): one SQL summary line per attempt.
+            with sql_job_summary(job_id=str(job.id), request_id=request_id):
+                yield
         except BaseException as error:
             if span is not None:
                 try:
@@ -5560,6 +5577,88 @@ def _submit_trace_after_transition(sink: Any, method: str, kwargs: Mapping[str, 
         pass
 
 
+#: MariaDB's transient serialization refusals (plan 2026-11-10, found by the
+#: local 3500 burst): 1020 ER_CHECKREAD ("Record has changed since last read",
+#: raised by ``innodb_snapshot_isolation``, ON by default from 11.6.2; production
+#: runs 11.8), 1213 deadlock and 1205 lock wait timeout.  MariaDB's guidance is
+#: to retry the transaction; each repository call is one whole transaction that
+#: was rolled back, so a retry is safe.
+_TRANSIENT_DB_ERRNOS = frozenset({1020, 1205, 1213})
+_CONFLICT_RETRIES = 3
+_CONFLICT_BACKOFF_SECONDS = 0.05
+
+
+def _transient_db_errno(error: BaseException) -> int | None:
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        args = getattr(getattr(current, "orig", None), "args", None) or getattr(current, "args", None)
+        if args and isinstance(args[0], int) and args[0] in _TRANSIENT_DB_ERRNOS:
+            return args[0]
+        current = current.__cause__ or current.__context__
+    return None
+
+
+async def _with_conflict_retry(method: str, invoke: Callable[[], Any]) -> Any:
+    """Run one repository transaction, retrying a transient serialization refusal."""
+
+    for attempt in range(_CONFLICT_RETRIES + 1):
+        try:
+            return await anyio.to_thread.run_sync(invoke)
+        except Exception as error:
+            errno = _transient_db_errno(error)
+            if errno is None or attempt == _CONFLICT_RETRIES:
+                raise
+            log_metric(
+                "stage_failure", stage="retry", error_class=type(error).__name__,
+                error_code=f"db_conflict_{errno}", attempts=attempt + 1, transition=method,
+            )
+            await anyio.sleep(_CONFLICT_BACKOFF_SECONDS * (2 ** attempt) * (0.5 + random.random()))
+    raise AssertionError("unreachable")
+
+
+_TRANSITION_PREFIXES = ("accept", "claim", "mark_", "fail", "complete", "reschedule", "requeue", "deliver", "record_delivery", "cancel", "supersede", "release")
+
+
+def _log_job_transition(method: str, kwargs: Mapping[str, Any], result: Any) -> None:
+    """One ``job_transition`` line per durable state change (plan 2026-11-10, phase 1).
+
+    Only code identifiers leave: the repository method, the job id, the stored
+    failure kind and a result label.  Reads are not transitions and are skipped.
+    """
+
+    try:
+        if not method.startswith(_TRANSITION_PREFIXES):
+            return
+        if result is None and method.startswith("claim"):
+            # An idle poll that claimed nothing is not a transition; logging
+            # it wrote two lines every 0.25 s with no work at all.
+            return
+        job_id = kwargs.get("job_id") or getattr(result, "id", None) or getattr(getattr(result, "job", None), "id", None)
+        fields: dict[str, Any] = {"transition": method}
+        if job_id is not None:
+            fields["job_id"] = str(job_id)
+        failure_kind = kwargs.get("failure_kind")
+        if isinstance(failure_kind, str):
+            fields["transition_failure_kind"] = failure_kind.lower()
+        if isinstance(result, Enum):
+            fields["transition_result"] = str(result.name).lower()
+        elif isinstance(result, bool):
+            fields["transition_result"] = "applied" if result else "not_applied"
+        elif result is None:
+            fields["transition_result"] = "none"
+        status = getattr(result, "status", None)
+        if isinstance(status, str):
+            fields["status"] = status
+        attempts = getattr(result, "attempts", None)
+        if isinstance(attempts, int):
+            fields["attempts"] = attempts
+        log_metric("job_transition", **fields)
+    except Exception:
+        pass
+
+
 def _job_with(job: Any, **values: Any) -> Any:
     """A copy of a claimed job with ``values`` replaced (the claim DTO is frozen)."""
 
@@ -5694,8 +5793,11 @@ def _stage_timing(
         safe_stage = "stream"
     else:
         safe_stage = "job_generation"
+    # Plan 2026-11-10 phase 1: every ending that is not a completion is a
+    # failure (an expired deadline used to be logged as success), and the
+    # exact ending travels as ``error_code`` so a log search finds it.
     safe_outcome = "cancelled" if outcome == "cancelled" else (
-        "failure" if outcome in {"failed", "pre_dispatch_retry_exhausted"} else "success"
+        "failure" if outcome in _FAILED_STAGE_OUTCOMES or outcome.endswith(_FAILED_STAGE_SUFFIXES) else "success"
     )
     status = {
         "claimed": "claimed",
@@ -5717,7 +5819,13 @@ def _stage_timing(
         fields["run_id"] = str(run_id)
     if accepted_to_claim_ms is not None:
         fields["queue_delay_ms"] = accepted_to_claim_ms
+    if safe_outcome != "success":
+        fields["error_code"] = outcome
     log_metric("stage_end", **fields)
+
+
+_FAILED_STAGE_OUTCOMES = frozenset({"failed", "pre_dispatch_retry_exhausted"})
+_FAILED_STAGE_SUFFIXES = ("_failed", "_exceeded", "_exhausted")
 
 
 _SAFE_JOB_PHASES = frozenset(
@@ -5929,6 +6037,41 @@ async def run_dispatcher_from_environment(
     )
 
 
+def _gpu_scale_loop(*, session_factory: Any, chat_settings: Any, service_auth_settings: Any) -> Any:
+    """The backlog-driven scale-out loop, or ``None`` when it is off (plan 2026-11-10).
+
+    Composition-root wiring only: the controller and its port live in
+    ``scr/integrations/gpu_scale.py``; this binds them to the job table and to
+    the gateway with the dispatcher's own signed credentials.
+    """
+
+    settings = GpuScaleSettings.from_environment(os.environ)
+    if not settings.enabled:
+        return None
+
+    def headers_for(body: bytes, url: str) -> dict[str, str]:
+        if service_auth_settings is None or service_auth_settings.mode != "signed":
+            return {}
+        return sign_service_request(
+            settings=service_auth_settings, purpose=ServicePurpose.GATEWAY, site=chat_settings.site,
+            method="POST", transport_url=url, body=body, owner_user_id=None, channel_id=None,
+            key_id=chat_settings.gateway_key_id or None,
+        )
+
+    def count() -> int:
+        with session_factory() as session:
+            return RagChatJobRepository(session).count_open_jobs()
+
+    controller = BacklogScaleController(
+        settings=settings,
+        scaler=GatewayGpuScaler(
+            gateway_url=chat_settings.model_gateway_url, headers_for=headers_for,
+            timeout_seconds=settings.request_timeout_seconds,
+        ),
+    )
+    return run_scale_loop(controller, backlog=lambda: anyio.to_thread.run_sync(count), tick_seconds=settings.tick_seconds)
+
+
 async def run_native_dispatcher_from_environment(
     *,
     trace_loader_factory: Callable[..., Any] | None = None,
@@ -6120,10 +6263,21 @@ async def run_native_dispatcher_from_environment(
             thread_limiters=thread_limiters,
             job_done_publisher=job_done_publisher,
         )
+        scale_loop = _gpu_scale_loop(
+            session_factory=session_factory, chat_settings=chat_settings, service_auth_settings=service_auth_settings,
+        )
         async with running_job_trace_sink(trace_sink), AsyncExitStack() as maintenance:
             if feedback_maintenance is not None:
                 await maintenance.enter_async_context(feedback_maintenance(session_factory, trace_settings, trace_exporter))
-            await dispatcher.run_forever()
+            if scale_loop is None:
+                await dispatcher.run_forever()
+            else:
+                async with asyncio.TaskGroup() as group:
+                    scaler_task = group.create_task(scale_loop)
+                    try:
+                        await dispatcher.run_forever()
+                    finally:
+                        scaler_task.cancel()
     finally:
         if model_readiness is not None:
             with suppress(Exception):

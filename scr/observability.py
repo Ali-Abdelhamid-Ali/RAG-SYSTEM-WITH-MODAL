@@ -108,6 +108,41 @@ _INTEGER_FIELDS = _INTEGER_FIELDS | _TURN_INTEGER_FIELDS
 _SAFE_FIELDS = (
     _SAFE_FIELDS | _TURN_BOOLEAN_FIELDS | _TURN_INTEGER_FIELDS | {"question_scope", "citation_support_status"}
 )
+# Plan 2026-11-10 (phase 1): one ``job_transition`` line per durable job state
+# change (accept, claim, reschedule, fail, complete, deliver), so a job's whole
+# life is readable from the log.  The values are code identifiers: the
+# repository method, the stored failure kind and a result label -- lowercase
+# snake_case, bounded, never free text.
+_CODE_LABEL = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_CODE_LABEL_FIELDS = frozenset({"transition", "transition_failure_kind", "transition_result", "refusal_reason", "route_label"})
+_EVENTS = _EVENTS | {"job_transition", "mobile_refusal", "raven_inbox_message", "frappe_call", "retrieval_counts"}
+_SAFE_FIELDS = _SAFE_FIELDS | _CODE_LABEL_FIELDS
+# Plan 2026-11-10 (phase 1), the remaining per-step lines: the GPU server's
+# per-request line, the retrieval funnel counts, a Frappe call's timing and
+# the client's own request id (an opaque UUID, never echoed back as text).
+_EVENTS = _EVENTS | {"gpu_request"}
+_PHASE1_INTEGER_FIELDS = frozenset({
+    "batch_size", "queue_wait_ms", "candidates_in", "after_floor", "after_diversity", "near_duplicates_dropped",
+    "neighbors_added", "sub_queries", "kept", "sql_queries", "sql_ms", "sql_slowest_ms",
+})
+_INTEGER_FIELDS = _INTEGER_FIELDS | _PHASE1_INTEGER_FIELDS
+_OPAQUE_ID_FIELDS = _OPAQUE_ID_FIELDS | {"client_request_id", "message_id"}
+_SAFE_FIELDS = _SAFE_FIELDS | _PHASE1_INTEGER_FIELDS | {"client_request_id", "message_id", "sql_slowest_name"}
+_CODE_LABEL_FIELDS = _CODE_LABEL_FIELDS | {"sql_slowest_name"}
+# The allowlist sync test (``test/scr/test_observability_allowlist_sync.py``)
+# found these emitted names missing, so their lines became ``unknown`` or lost
+# fields; they are registered here once.
+_EVENTS = _EVENTS | {"prompt_window_estimate_exceeded", "pending_files", "prompt_tokenizer_fallback"}
+_STAGES = _STAGES | {"native_image_prompt", "prompt_budget"}
+_CODE_LABEL_FIELDS = _CODE_LABEL_FIELDS | {"counter", "fallback"}
+_INTEGER_FIELDS = _INTEGER_FIELDS | {"file_count", "ready_count"}
+_SAFE_FIELDS = _SAFE_FIELDS | {"counter", "fallback", "file_count", "ready_count"}
+_FINITE_VALUES["job_phase"] = _FINITE_VALUES["job_phase"] | {
+    "native_attachment_reference", "native_question_plan", "native_turn_analysis",
+}
+_EVENTS = _EVENTS | {"job_sql_summary"}
+_CODE_LABEL_FIELDS = _CODE_LABEL_FIELDS | {"sql_name"}
+_SAFE_FIELDS = _SAFE_FIELDS | {"sql_name"}
 _MAX_ERROR_FRAMES = 64
 
 
@@ -356,6 +391,39 @@ def correlation_context(**fields: Any) -> Iterator[None]:
         reset_correlation_context(binding)
 
 
+def _safe_log_site(record: logging.LogRecord) -> dict[str, str | int]:
+    """The code site of a plain log call, only when it lives in this package."""
+
+    try:
+        relative = Path(record.pathname).resolve().relative_to(_APP_CODE_ROOT)
+    except (OSError, ValueError, TypeError):
+        return {}
+    module = ".".join(("scr", *relative.with_suffix("").parts))
+    site: dict[str, str | int] = {}
+    if len(module) <= 256 and _ERROR_MODULE.fullmatch(module):
+        site["log_module"] = module
+    function = record.funcName
+    if isinstance(function, str) and _EXCEPTION_NAME.fullmatch(function):
+        site["log_function"] = function
+    if isinstance(record.lineno, int) and 0 < record.lineno <= 10_000_000:
+        site["log_line"] = record.lineno
+    return site
+
+
+def _ambient_identifiers() -> dict[str, int | str | bool]:
+    """The safe correlation identifiers bound to the current context."""
+
+    merged: dict[str, Any] = dict(_CORRELATION_FIELDS.get())
+    merged.update(_TRACE_LINK.get())
+    ambient: dict[str, int | str | bool] = {}
+    for key, value in merged.items():
+        if key in _SAFE_FIELDS:
+            safe = _safe_scalar(key, value)
+            if safe is not None and safe != _REDACTED:
+                ambient[key] = safe
+    return ambient
+
+
 class _JsonMetricFormatter(logging.Formatter):
     """Emit one JSON object and never render a raw log message or exception."""
 
@@ -376,6 +444,14 @@ class _JsonMetricFormatter(logging.Formatter):
                     payload = _safe_payload(event, candidate)
             except (TypeError, ValueError):
                 pass
+        else:
+            # Plan 2026-11-10 (phase 1): a plain ``LOGGER.x(...)`` line used to
+            # leave only ``application_log``.  It now names its code site (module,
+            # function, line, all from this package, never the message or its
+            # arguments) and carries the ambient request/job/trace identifiers,
+            # so the source line and the request it served are both findable.
+            payload.update(_safe_log_site(record))
+            payload.update(_ambient_identifiers())
         if record.exc_info:
             error = record.exc_info[1]
             if error is not None:
@@ -563,6 +639,8 @@ def _safe_scalar(key: str, value: Any) -> int | str | bool | None:
         return value if isinstance(value, str) and _UTC_TIMESTAMP.fullmatch(value) else None
     if key == "trace_id":
         return value if isinstance(value, str) and _SAFE_TRACE.fullmatch(value) else None
+    if key in _CODE_LABEL_FIELDS:
+        return value if isinstance(value, str) and _CODE_LABEL.fullmatch(value) else _REDACTED
     if key in {"error_class", "error_type"}:
         return value if isinstance(value, str) and _EXCEPTION_NAME.fullmatch(value) else _REDACTED
     if key in _FINITE_VALUES:
@@ -614,6 +692,7 @@ _SQL_STAGES = frozenset({"sql_connection_acquire", "sql_pool_wait", "sql_query",
 SqlStageLogMode = Literal["full", "slow"]
 _SQL_STAGE_LOG_MODES: tuple[SqlStageLogMode, ...] = ("full", "slow")
 _SQL_STAGE_LOG_SLOW_MS_MAX = 60_000
+_LOG_DETAIL_LEVELS = ("standard", "full")
 
 
 @dataclass(frozen=True, slots=True)
@@ -642,7 +721,13 @@ class SqlStageLogSettings:
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "SqlStageLogSettings":
-        mode = (environ.get("RAG_SQL_STAGE_LOG") or "slow").strip()
+        # ``RAG_LOG_DETAIL=full`` (plan 2026-11-10, phase 1) is the one switch
+        # for a deep-debug window: it turns every per-SQL line on unless
+        # ``RAG_SQL_STAGE_LOG`` names a mode itself.
+        detail = (environ.get("RAG_LOG_DETAIL") or "standard").strip()
+        if detail not in _LOG_DETAIL_LEVELS:
+            raise ValueError(f"RAG_LOG_DETAIL must be one of {', '.join(_LOG_DETAIL_LEVELS)}")
+        mode = (environ.get("RAG_SQL_STAGE_LOG") or ("full" if detail == "full" else "slow")).strip()
         raw = (environ.get("RAG_SQL_STAGE_LOG_SLOW_MS") or "100").strip()
         try:
             slow_ms = int(raw)
@@ -677,6 +762,57 @@ def _sql_stage_line_skipped(event: str, payload: Mapping[str, Any]) -> bool:
     return duration < settings.slow_ms
 
 
+@dataclass(slots=True)
+class SqlJobStats:
+    """SQL work done for one job attempt (plan 2026-11-10, phase 1).
+
+    The per-query lines stay off in ``slow`` mode (35% of the CPU, L1); this
+    one summary per job keeps the count, the total and the slowest statement.
+    """
+
+    queries: int = 0
+    total_ms: int = 0
+    slowest_ms: int = 0
+    slowest_name: str = ""
+
+
+_SQL_JOB_STATS: ContextVar[SqlJobStats | None] = ContextVar("rag_sql_job_stats", default=None)
+
+
+@contextmanager
+def sql_job_summary(**fields: Any) -> Iterator[SqlJobStats]:
+    """Count the SQL of this context and emit one ``job_sql_summary`` at the end."""
+
+    stats = SqlJobStats()
+    token = _SQL_JOB_STATS.set(stats)
+    try:
+        yield stats
+    finally:
+        _SQL_JOB_STATS.reset(token)
+        summary: dict[str, Any] = {
+            "sql_queries": stats.queries, "sql_ms": stats.total_ms, "sql_slowest_ms": stats.slowest_ms,
+        }
+        if stats.slowest_name:
+            summary["sql_slowest_name"] = stats.slowest_name
+        log_metric("job_sql_summary", **summary, **fields)
+
+
+def _count_sql(event: str, payload: Mapping[str, Any]) -> None:
+    stats = _SQL_JOB_STATS.get()
+    if stats is None or event == "stage_begin" or payload.get("stage") != "sql_query":
+        return
+    duration = payload.get("duration_ms")
+    if isinstance(duration, bool) or not isinstance(duration, int):
+        return
+    stats.queries += 1
+    stats.total_ms += duration
+    if duration >= stats.slowest_ms:
+        stats.slowest_ms = duration
+        name = payload.get("sql_name")
+        if isinstance(name, str) and name != _REDACTED:
+            stats.slowest_name = name
+
+
 def log_metric(event: str, **fields: Any) -> bool:
     """Emit allowlisted scalar metadata and never raise on handler failure."""
     try:
@@ -686,11 +822,16 @@ def log_metric(event: str, **fields: Any) -> bool:
         payload = _safe_payload(event, fields)
         from scr.operational_metrics import observe_safe_event
         observe_safe_event(payload)
+        _count_sql(event, payload)
         if _sql_stage_line_skipped(event, payload):
             return True
         is_failure = event == "stage_failure" or payload.get("outcome") == "failure"
+        # A slow SQL stage reaching here in ``slow`` mode is always worth a line,
+        # even from a background loop with no request or job bound (it was
+        # demoted to DEBUG and lost).  Only ``full`` mode demotes idle SQL.
         idle_sql = (
-            payload.get("stage") in _SQL_STAGES
+            _SQL_STAGE_LOG.mode == "full"
+            and payload.get("stage") in _SQL_STAGES
             and "request_id" not in payload
             and "job_id" not in payload
         )

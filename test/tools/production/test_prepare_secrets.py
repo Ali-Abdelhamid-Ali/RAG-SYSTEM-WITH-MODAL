@@ -162,7 +162,7 @@ def test_the_layout_is_the_isolated_generators_exactly() -> None:
 
 def test_the_env_names_are_the_secret_examples_exactly() -> None:
     assert set(tool.APP_ENV_NAMES) == _secret_example_names("app.env")
-    assert set(tool.GATEWAY_ENV_NAMES) == _secret_example_names("gateway.env")
+    assert set(tool.GATEWAY_ENV_NAMES) | set(tool.MODAL_OPTIONAL_NAMES) == _secret_example_names("gateway.env")
     assert set(tool.QDRANT_ENV_NAMES) == _secret_example_names("qdrant.env")
 
 
@@ -1118,3 +1118,10 @@ def test_native_feedback_is_dedicated_and_active_id_matches_both_configs(run: Ru
     # Cryptographic overlap is not endpoint exact-key-ID authorization.
     assert first != second
     run.assert_no_secret_in_output()
+
+
+def test_the_optional_scale_url_is_imported_when_present_and_never_pending() -> None:
+    """Plan 2026-11-10: GPU_SCALE_URL is optional; the gateway runs without it."""
+
+    assert tool.MODAL_OPTIONAL_NAMES == ("GPU_SCALE_URL",)
+    assert "GPU_SCALE_URL" not in tool.GATEWAY_ENV_NAMES
