@@ -101,6 +101,9 @@ class OpenNativeAnswer:
     failure_kind: str | None = None
 
 
+#: Job states that hold no acceptance capacity (``_assert_acceptance_capacity``):
+#: finished, or quarantined as ``uncertain`` -- never claimed again (2026-11-10).
+QUEUE_CAPACITY_FREE_STATES = frozenset({"delivered", "failed", "uncertain"})
 #: Answer states the reconciler treats as open: accepted, not yet delivered
 #: or terminally failed.
 OPEN_NATIVE_ANSWER_STATES = frozenset({"pending", "processing", "generating", "answered", "delivering", "uncertain"})
@@ -2438,7 +2441,13 @@ class RagChatJobRepository:
             raise ValueError("global_queue_limit must be a positive integer")
         if isinstance(owner_limit, bool) or not isinstance(owner_limit, int) or owner_limit < 1:
             raise ValueError("owner_queue_limit must be a positive integer")
-        nonterminal = RagChatJob.state.not_in({"delivered", "failed"})
+        # The limits bound work the dispatcher can still do.  An ``uncertain``
+        # job is quarantined: no worker ever claims it, so it holds no queue,
+        # model or worker capacity.  Counted, it held the slot forever --
+        # an ``uncertain`` summary has no way out at all (the operator tool
+        # resolves answers only), and 7 of them left the test student one
+        # slot, so a second open question was refused with 503 (2026-11-10).
+        nonterminal = RagChatJob.state.not_in(QUEUE_CAPACITY_FREE_STATES)
         global_count = self._session.scalar(select(func.count()).select_from(RagChatJob).where(nonterminal))
         if int(global_count or 0) >= global_limit:
             raise JobQueueFull("rag chat queue is full")
