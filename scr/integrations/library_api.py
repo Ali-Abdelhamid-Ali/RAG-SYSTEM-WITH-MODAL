@@ -1166,6 +1166,17 @@ class StudentFiles:
             actor=actor, idempotency_key=_idempotency_key(idempotency_key),
         )
 
+    @staticmethod
+    def validate(*, filename: str, content_type: str | None, content: bytes) -> str:
+        """The file checks ``stage`` runs first (type, size, name, signature), with no write; the media type.
+
+        Plan 1.3 (2026-11-10): a batch upload checks every file before it
+        stages any, so one refused file leaves nothing staged.  It raises the
+        same ``BadRequest`` as ``stage``.
+        """
+
+        return _validate_file(filename=filename, content_type=content_type, content=content)
+
     def stage(
         self,
         *,

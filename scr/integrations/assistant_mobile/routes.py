@@ -37,7 +37,7 @@ from scr.integrations.assistant_mobile.contract import (
     AssistantAskRequest,
     frappe_error_body,
 )
-from scr.integrations.assistant_mobile.files import MobileFiles
+from scr.integrations.assistant_mobile.files import MobileFiles, UploadedFile
 from scr.integrations.assistant_mobile.service import (
     AssistantMobileService,
     MobileRefusal,
@@ -405,14 +405,15 @@ async def assistant_upload_files(request: Request) -> JSONResponse:
         course, request_id = await files.begin_upload(
             owner, course=form.get("course"), request_id=form.get("request_id"), count=len(uploads)
         )
-        accepted = []
-        for index, upload in enumerate(uploads):
-            content = await _read_file(upload, settings.file_max_bytes)
-            accepted.append(await files.upload_one(
-                owner, gateway=gateway, course=course, request_id=request_id, index=index,
+        # Every file is read and checked before any is staged (plan 1.3): all or nothing.
+        received = [
+            UploadedFile(
                 filename=getattr(upload, "filename", None), content_type=getattr(upload, "content_type", None),
-                content=content,
-            ))
+                content=await _read_file(upload, settings.file_max_bytes),
+            )
+            for upload in uploads
+        ]
+        accepted = await files.upload(owner, gateway=gateway, course=course, request_id=request_id, files=received)
         return JSONResponse(status_code=202, content=files.uploaded(course=course, request_id=request_id, files=accepted))
     except MobileRefusal as refusal:
         return _error(refusal.status_code, refusal.message)

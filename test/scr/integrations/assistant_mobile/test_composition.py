@@ -414,6 +414,87 @@ def test_deleting_another_students_file_is_404_not_403(monkeypatch) -> None:
     assert refused.value.status_code == 404
 
 
+def _delete_with(monkeypatch, error: Exception | None):
+    async def actor(request, *, owner_user_id):
+        return SimpleNamespace(actor="actor", runtime="runtime")
+
+    class Library:
+        def __init__(self, runtime):
+            pass
+
+        def delete(self, **arguments):
+            if error is not None:
+                raise error
+            return ()
+
+    monkeypatch.setattr(composition, "resolve_library_actor_for_owner", actor)
+    monkeypatch.setattr(composition, "StudentFiles", Library)
+    return anyio.run(lambda: composition.RequestStudentFiles(request=object()).delete(
+        owner_user_id="a@x", file_id="6f1c1f4e-6c3a-4f1e-9b9a-2d5f3c1e0a11"))
+
+
+# Plan 1.2 (2026-11-10): a repeated delete is safe; the library checks ownership first.
+
+def test_a_second_delete_of_a_file_still_being_deleted_is_the_same_success(monkeypatch) -> None:
+    assert _delete_with(monkeypatch, None) is None
+    assert _delete_with(monkeypatch, LibraryConflict("resource is being deleted", code="resource_being_deleted")) is None
+
+
+@pytest.mark.parametrize("error", [
+    LibraryConflict("resource is deleted", code="resource_deleted"),
+    LibraryAccessDenied("private resource ownership does not match"),
+    LibraryNotFound("library resource not found"),
+])
+def test_a_delete_after_completion_or_of_a_foreign_file_is_404(monkeypatch, error) -> None:
+    with pytest.raises(composition.MobileRefusal) as refused:
+        _delete_with(monkeypatch, error)
+    assert (refused.value.status_code, refused.value.message) == (404, "File not found.")
+
+
+def test_other_conflicts_of_a_delete_stay_the_generic_refusal(monkeypatch) -> None:
+    with pytest.raises(composition.MobileRefusal) as refused:
+        _delete_with(monkeypatch, LibraryConflict("deletion-pending version has no cleanup job"))
+    assert refused.value.status_code == 417
+
+
+# Plan 1.4 (2026-11-10): a request_id reused with different files says so.
+
+def test_a_reused_request_id_is_417_with_its_own_message(monkeypatch) -> None:
+    async def actor(request, *, owner_user_id):
+        return SimpleNamespace(actor="actor", runtime="runtime")
+
+    class Reused:
+        def __init__(self, runtime):
+            pass
+
+        def stage(self, **arguments):
+            raise LibraryConflict("idempotency key is already bound to a different request",
+                                  code="idempotency_key_reused")
+
+    monkeypatch.setattr(composition, "resolve_library_actor_for_owner", actor)
+    monkeypatch.setattr(composition, "StudentFiles", Reused)
+    with pytest.raises(composition.MobileRefusal) as refused:
+        anyio.run(lambda: composition.RequestStudentFiles(request=object()).stage(
+            owner_user_id="s@x", course="C1", filename="a.pdf", content_type="application/pdf", content=b"%PDF-",
+            idempotency_key="mobile-key-0000000001"))
+    assert (refused.value.status_code, refused.value.message) == (
+        417, "request_id was already used with different files.")
+
+
+# Plan 1.3 (2026-11-10): the batch check is the library's own file check, with no write.
+
+def test_validate_runs_the_librarys_file_check_and_maps_a_refusal_to_417() -> None:
+    adapter = composition.RequestStudentFiles(request=object())
+    assert anyio.run(lambda: adapter.validate(filename="a.pdf", content_type="application/pdf",
+                                              content=b"%PDF-1.7")) is None
+    for filename, content_type, content in (("run.exe", "application/octet-stream", b"MZ"),
+                                            ("a.pdf", "application/pdf", b"not a pdf"),
+                                            ("a.pdf", "application/pdf", b"")):
+        with pytest.raises(composition.MobileRefusal) as refused:
+            anyio.run(lambda: adapter.validate(filename=filename, content_type=content_type, content=content))
+        assert refused.value.status_code == 417
+
+
 def test_an_unenrolled_actor_is_403(monkeypatch) -> None:
     async def actor(request, *, owner_user_id):
         raise HTTPException(status_code=403, detail="forbidden")

@@ -5,18 +5,22 @@
 * ``DELETE /v1/assistant/files/{file_id}``  -- delete one of my files
 
 The student is the bearer's (``routes._authenticated``), never a body field.
-An upload checks the live enrolment first (403), then hands every file, one at
-a time, to the library's own private-upload path (``StudentFileGateway``,
-wired in ``composition.py`` over ``library_api.StudentFiles``): the same type,
-size and idempotency checks and the same index queue as every other private
-file, so a ready file is searched in the student's whole-course questions.
-Each file's idempotency key is ``mobile-<request_id>-<index>``, so a retried
-upload never indexes a file twice.  Answers use the ``eye_college`` envelope.
+An upload checks the live enrolment first (403), then checks every file
+against the library's own rules (``StudentFileGateway.validate``) before it
+stages any (plan 1.3, 2026-11-10): one refused file is a 417 with nothing
+staged.  Only then does each file, one at a time, go to the library's own
+private-upload path (``StudentFileGateway.stage``, wired in ``composition.py``
+over ``library_api.StudentFiles``): the same type, size and idempotency checks
+and the same index queue as every other private file, so a ready file is
+searched in the student's whole-course questions.  Each file's idempotency key
+is ``mobile-<request_id>-<index>``, so a retried upload never indexes a file
+twice; the same ``request_id`` with different files is a 417 of its own.
+Answers use the ``eye_college`` envelope.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, tzinfo
 from typing import Any, Protocol, runtime_checkable
@@ -30,7 +34,7 @@ from scr.integrations.assistant_mobile.settings import AssistantMobileSettings
 from scr.shared.lms_access import native_lms_name
 from scr.shared.student_file import StudentFileStatus
 
-__all__ = ["MobileFile", "MobileFiles", "StudentFileGateway", "upload_idempotency_key"]
+__all__ = ["MobileFile", "MobileFiles", "StudentFileGateway", "UploadedFile", "upload_idempotency_key"]
 
 MAX_FILE_LIST_LIMIT = 50
 DEFAULT_FILE_LIST_LIMIT = 20
@@ -58,9 +62,21 @@ class MobileFile:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class UploadedFile:
+    """One file of an upload request as it arrived: the client's name and type, and its bytes."""
+
+    filename: str | None
+    content_type: str | None
+    content: bytes
+
+
 @runtime_checkable
 class StudentFileGateway(Protocol):
     """The library's private-file path for one HTTP request; errors are ``MobileRefusal``/``MobileUnavailable``."""
+
+    async def validate(self, *, filename: str, content_type: str | None, content: bytes) -> None:
+        """The library's file checks with no write; a refused file is ``MobileRefusal(417)``."""
 
     async def stage(
         self, *, owner_user_id: str, course: str, filename: str, content_type: str | None, content: bytes,
@@ -109,16 +125,24 @@ class MobileFiles:
             raise MobileRefusal(403, "You are not enrolled in this course.")
         return checked_course, checked_request
 
-    async def upload_one(
-        self, owner_user_id: str, *, gateway: StudentFileGateway, course: str, request_id: UUID, index: int,
-        filename: str | None, content_type: str | None, content: bytes,
-    ) -> MobileFile:
-        if not filename:
-            raise MobileRefusal(417, "Every file needs a file name.")
-        return await gateway.stage(
-            owner_user_id=owner_user_id, course=course, filename=filename, content_type=content_type,
-            content=content, idempotency_key=upload_idempotency_key(request_id, index),
-        )
+    async def upload(
+        self, owner_user_id: str, *, gateway: StudentFileGateway, course: str, request_id: UUID,
+        files: Sequence[UploadedFile],
+    ) -> list[MobileFile]:
+        """Check every file, then stage them in order; a refused file stages none (plan 1.3)."""
+
+        for item in files:
+            if not item.filename:
+                raise MobileRefusal(417, "Every file needs a file name.")
+            await gateway.validate(filename=item.filename, content_type=item.content_type, content=item.content)
+        return [
+            await gateway.stage(
+                owner_user_id=owner_user_id, course=course, filename=item.filename or "",
+                content_type=item.content_type, content=item.content,
+                idempotency_key=upload_idempotency_key(request_id, index),
+            )
+            for index, item in enumerate(files)
+        ]
 
     def uploaded(self, *, course: str, request_id: UUID, files: list[MobileFile]) -> dict[str, Any]:
         data = {

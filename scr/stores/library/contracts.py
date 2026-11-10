@@ -62,7 +62,9 @@ LibraryConflictCode = Literal[
     "search_inactive_version",  # a search met a version that is no longer active
     "search_lease_invalid",  # a malformed lease request
     "catalog_too_large",  # more courses than RAVEN_LIBRARY_CATALOG_MAX_COURSES
-    "resource_being_deleted",  # a write to a resource on its way out
+    "resource_being_deleted",  # a write to a resource on its way out (deletion_pending)
+    "resource_deleted",  # a write to a resource already deleted (its tombstone)
+    "idempotency_key_reused",  # a staging key already bound to a different request
     "duplicate_content",  # the same private file again (B3); never a failure
 ]
 LIBRARY_CONFLICT_CODES: FrozenSet[str] = frozenset(get_args(LibraryConflictCode))

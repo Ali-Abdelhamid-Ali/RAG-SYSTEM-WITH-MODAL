@@ -96,7 +96,7 @@ from scr.integrations.raven_native_source import (
     deterministic_native_conversation_state_id,
     VerifiedRavenSource,
 )
-from scr.stores.library.contracts import canonical_lms_course_ref
+from scr.stores.library.contracts import LibraryConflict, LibraryConflictCode, canonical_lms_course_ref
 from scr.stores.library.lms_import import lms_node_alias
 
 __all__ = [
@@ -267,11 +267,16 @@ class RequestStudentFiles:
     (``resolve_library_actor_for_owner``); library errors become the contract's:
     403 not enrolled, 417 a refused file or request, 404 a file that is not
     the student's (never 403, so no one learns another student's file exists),
-    503 otherwise.
+    503 otherwise.  A repeated delete (plan 1.2, 2026-11-10) is the same 202
+    while the file is still being deleted and 404 once it is gone; a reused
+    ``request_id`` with different files (plan 1.4) is a 417 that says so.
     """
 
     def __init__(self, request: Request) -> None:
         self._request = request
+
+    async def validate(self, *, filename: str, content_type: str | None, content: bytes) -> None:
+        await self._library(StudentFiles.validate, filename=filename, content_type=content_type, content=content)
 
     async def stage(
         self, *, owner_user_id: str, course: str, filename: str, content_type: str | None, content: bytes,
@@ -312,7 +317,15 @@ class RequestStudentFiles:
     async def delete(self, *, owner_user_id: str, file_id: str) -> None:
         resolved = await self._actor(owner_user_id)
         try:
-            await self._library(StudentFiles(resolved.runtime).delete, actor=resolved.actor, file_id=UUID(file_id))
+            await self._library(
+                StudentFiles(resolved.runtime).delete, actor=resolved.actor, file_id=UUID(file_id),
+                passed_conflicts=_DELETE_STATE_CONFLICTS,
+            )
+        except LibraryConflict as conflict:
+            # The library checked ownership first, so these are the student's own file.
+            if conflict.code == _FILE_DELETED:
+                raise MobileRefusal(404, "File not found.") from None
+            return  # still being deleted: the first delete's answer again
         except MobileRefusal as refusal:
             if refusal.status_code == 403:
                 raise MobileRefusal(404, "File not found.") from None
@@ -325,13 +338,30 @@ class RequestStudentFiles:
             raise _mobile_error(error) from None
 
     @staticmethod
-    async def _library(call: Callable[..., Any], **arguments: Any) -> Any:
+    async def _library(
+        call: Callable[..., Any], *, passed_conflicts: frozenset[str] = frozenset(), **arguments: Any
+    ) -> Any:
+        """Run one library call; its errors become the contract's, except the conflicts the caller handles."""
+
         try:
             return await run_in_threadpool(call, **arguments)
         except HTTPException as error:
             raise _mobile_error(error) from None
+        except LibraryConflict as conflict:
+            if conflict.code in passed_conflicts:
+                raise
+            if conflict.code == _REQUEST_ID_REUSED:
+                raise MobileRefusal(417, "request_id was already used with different files.") from None
+            raise _mobile_error(library_error_http(conflict)) from None
         except Exception as error:  # noqa: BLE001 - the library's typed errors, mapped once
             raise _mobile_error(library_error_http(error)) from None
+
+
+#: ``LibraryConflict.code`` values the files adapter answers on its own (``contracts.LibraryConflictCode``).
+_FILE_BEING_DELETED: LibraryConflictCode = "resource_being_deleted"
+_FILE_DELETED: LibraryConflictCode = "resource_deleted"
+_REQUEST_ID_REUSED: LibraryConflictCode = "idempotency_key_reused"
+_DELETE_STATE_CONFLICTS = frozenset({_FILE_BEING_DELETED, _FILE_DELETED})
 
 
 def _mobile_error(error: HTTPException) -> Exception:

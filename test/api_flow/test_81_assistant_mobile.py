@@ -197,6 +197,58 @@ def test_a_students_own_file_is_uploaded_indexed_searched_private_and_deleted(db
     assert ctx.ids["mobile_file"] not in {item["file_id"] for item in remaining["files"] if item["status"] != "deleting"}
 
 
+def _refusal_message(payload: dict) -> str:
+    [message] = json.loads(payload["_server_messages"])
+    return json.loads(message)["message"]
+
+
+def _my_file_ids(ctx: j.JourneyContext, token: str) -> set[str]:
+    listed = j.mobile_data(j.mobile_call(ctx, "GET", "/v1/assistant/files", token=token, params={"course": LMS_COURSE}))
+    return {item["file_id"] for item in listed["files"]}
+
+
+def test_file_uploads_are_all_or_nothing_and_deletes_are_safe_to_repeat(db, start_api, api_flow_world, tmp_path) -> None:
+    """Plan 1.2-1.4 (2026-11-10): batch refusal, reused request_id, repeated and foreign deletes."""
+    ctx = _mobile(start_api, api_flow_world, tmp_path)
+    ctx.api.world.frappe.add_user(h.STUDENT_B, roles=("Student", "LMS Student"), lms_courses=(LMS_COURSE,))
+    token, token_b = ctx.ids["mobile_token"], ctx.api.world.frappe.issue_token(h.STUDENT_B)
+    note = ("batch-notes.txt", b"Loop diuretics act on the thick ascending limb.", "text/plain")
+
+    # 1.3: one refused file in a batch stages none of them.
+    refused = j.frappe_refused(ctx, j.mobile_upload(ctx, token=token, course=LMS_COURSE, request_id=str(uuid4()),
+                                                    files=[note, ("run.exe", b"MZ\x00", "application/octet-stream")]),
+                               417, "ValidationError")
+    assert _refusal_message(refused) == "The file was refused (type, size or name)."
+    assert _my_file_ids(ctx, token) == set()
+
+    # 1.4: the same request_id with a different file at the same position says so.
+    request_id = str(uuid4())
+    [uploaded] = j.mobile_data(j.mobile_upload(ctx, token=token, course=LMS_COURSE, request_id=request_id,
+                                               files=[note]), 202)["files"]
+    reused = j.frappe_refused(ctx, j.mobile_upload(ctx, token=token, course=LMS_COURSE, request_id=request_id,
+                                                   files=[("other.txt", b"Different notes.", "text/plain")]),
+                              417, "ValidationError")
+    assert _refusal_message(reused) == "request_id was already used with different files."
+    assert _my_file_ids(ctx, token) == {uploaded["file_id"]}
+    ctx.api.settle()
+
+    # 1.2: a repeated delete is the same 202 while the file is on its way out ...
+    path = f"/v1/assistant/files/{uploaded['file_id']}"
+    for _attempt in range(2):
+        assert j.mobile_data(j.mobile_call(ctx, "DELETE", path, token=token), 202) == {
+            "file_id": uploaded["file_id"], "status": "deleting"}
+    # ... and another student gets 404 in every state, never a hint that it exists.
+    j.frappe_refused(ctx, j.mobile_call(ctx, "DELETE", path, token=token_b), 404, "DoesNotExistError")
+    ctx.api.settle()
+    with ctx.api.app.state.raven_chat_session_factory() as session:
+        state = session.execute(text("SELECT publication_state FROM rag_library_resources WHERE id = :id"),
+                                {"id": uploaded["file_id"]}).scalar_one()
+    assert state == "deleted"
+    # Once the deletion completed, the owner gets 404 too.
+    j.frappe_refused(ctx, j.mobile_call(ctx, "DELETE", path, token=token), 404, "DoesNotExistError")
+    j.frappe_refused(ctx, j.mobile_call(ctx, "DELETE", path, token=token_b), 404, "DoesNotExistError")
+
+
 class _MemoryImages:
     """The chat Redis of the image path (api_flow has no sync Redis): one dict for API and dispatcher."""
 

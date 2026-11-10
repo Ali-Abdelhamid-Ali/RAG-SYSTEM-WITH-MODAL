@@ -523,6 +523,50 @@ def test_withdrawn_resource_rejects_new_versions_and_cannot_revive_cleanup(libra
         repository.stage_reindex_version(actor=actor, resource_id=resource.id, source_version_id=version.id)
 
 
+def test_a_writer_is_checked_for_ownership_before_the_deletion_state(library_session) -> None:
+    """Plan 1.2 (2026-11-10): another student learns nothing of a file's deletion state."""
+    session = library_session
+    owner = LibraryActor("student", frozenset(), frozenset({"course/a"}))
+    other = LibraryActor("moderator", frozenset(), frozenset({"course/a"}))  # an ordinary student here
+    repository = LibraryRepository(session)
+    resource = repository.create_resource(
+        actor=owner,
+        draft=ResourceDraft("private", "course/a", None, "Mine", _digest("mine"), "private"),
+    )
+    repository.stage_source_version(
+        actor=owner,
+        resource_id=resource.id,
+        draft=SourceVersionDraft("private/resource/v/original.txt", _digest("mine"), "original.txt", "text/plain"),
+    )
+    repository.request_resource_deletion(actor=owner, resource_id=resource.id)
+
+    with pytest.raises(LibraryConflict) as pending:
+        repository.request_resource_deletion(actor=owner, resource_id=resource.id)
+    assert pending.value.code == "resource_being_deleted"
+    with pytest.raises(LibraryAccessDenied):
+        repository.request_resource_deletion(actor=other, resource_id=resource.id)
+
+    resource.publication_state = "deleted"  # the worker's tombstone (finalize_resource_deletion)
+    session.flush()
+    with pytest.raises(LibraryConflict) as deleted:
+        repository.request_resource_deletion(actor=owner, resource_id=resource.id)
+    assert deleted.value.code == "resource_deleted"
+    with pytest.raises(LibraryAccessDenied):
+        repository.request_resource_deletion(actor=other, resource_id=resource.id)
+
+
+def test_a_staging_key_reused_with_another_request_has_its_own_code(library_session) -> None:
+    """Plan 1.4 (2026-11-10): the mobile API answers this conflict with its own message."""
+    repository = LibraryRepository(library_session)
+    actor = LibraryActor("student", frozenset(), frozenset({"course/a"}))
+    first = ResourceDraft("private", "course/a", None, "Notes", _digest("a"), "private", "reused-key", _digest("one"))
+    assert repository.create_resource(actor=actor, draft=first).id == repository.create_resource(actor=actor, draft=first).id
+    with pytest.raises(LibraryConflict, match="different request") as reused:
+        repository.create_resource(actor=actor, draft=ResourceDraft(
+            "private", "course/a", None, "Notes", _digest("b"), "private", "reused-key", _digest("two")))
+    assert reused.value.code == "idempotency_key_reused"
+
+
 def test_shared_original_cleanup_has_one_deterministic_removal_owner(library_session) -> None:
     """Two cleanup workers may hold leases, but only one may unlink a shared path."""
     session = library_session
@@ -1347,8 +1391,9 @@ def test_a_losing_first_upload_with_another_request_is_a_conflict_not_a_raw_erro
             return real_scalar(statement, *args, **kwargs)
 
         session.scalar = scalar_after_a_concurrent_commit  # type: ignore[method-assign]
-        with pytest.raises(LibraryConflict, match="different request"):
+        with pytest.raises(LibraryConflict, match="different request") as reused:
             LibraryRepository(session).create_resource(actor=actor, draft=_first_upload_draft())
+        assert reused.value.code == "idempotency_key_reused"
 
 
 def test_two_simultaneous_first_uploads_return_the_same_resource(migrated_native_schema) -> None:

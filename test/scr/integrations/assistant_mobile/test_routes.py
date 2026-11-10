@@ -260,6 +260,10 @@ class _FileGateway:
     def __init__(self) -> None:
         self.staged: list[dict] = []
 
+    async def validate(self, **arguments):
+        if arguments["filename"].endswith(".exe"):
+            raise MobileRefusal(417, "The file was refused (type, size or name).")
+
     async def stage(self, **arguments):
         self.staged.append(arguments)
         return MobileFile(file_id=f"f{len(self.staged)}", filename=arguments["filename"],
@@ -324,6 +328,20 @@ def test_an_upload_refusals_are_frappe_shaped() -> None:
     assert gateway.staged == []
     status, _, body, _ = _call(app, "POST", "/v1/assistant/files", body=not_mine, headers={"content-type": ct})
     assert status == 401
+
+
+@pytest.mark.parametrize("second", [
+    ("run.exe", "application/octet-stream", b"MZ"),  # refused by the library's file check
+    ("big.txt", "text/plain", b"123456789"),  # over the size limit
+])
+def test_one_refused_file_in_an_upload_stages_none(second) -> None:
+    """Plan 1.3 (2026-11-10): every file is read and checked before any is staged."""
+    app, gateway = _files_app(file_max_bytes=8)
+    body, ct = _multipart({"course": "C1", "request_id": str(uuid4())}, [("a.pdf", "application/pdf", b"%PDF-1"), second])
+    status, _, data, _ = _call(app, "POST", "/v1/assistant/files", body=body,
+                               headers={"authorization": "Bearer token-1", "content-type": ct})
+    assert (status, data["exc_type"]) == (417, "ValidationError")
+    assert gateway.staged == []
 
 
 def test_list_and_delete_routes_reach_the_files_use_case() -> None:

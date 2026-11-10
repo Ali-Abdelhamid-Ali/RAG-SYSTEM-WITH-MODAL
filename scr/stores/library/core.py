@@ -526,7 +526,7 @@ class LibraryRepository:
             ).with_for_update())
             if existing is not None:
                 if existing.request_digest != draft.request_digest:
-                    raise LibraryConflict("idempotency key is already bound to a different request")
+                    raise LibraryConflict("idempotency key is already bound to a different request", code="idempotency_key_reused")
                 return existing
         resource = RagLibraryResource(
             scope=draft.scope,
@@ -573,7 +573,7 @@ class LibraryRepository:
             ).with_for_update())
             if winner is not None:
                 if winner.request_digest != draft.request_digest:
-                    raise LibraryConflict("idempotency key is already bound to a different request")
+                    raise LibraryConflict("idempotency key is already bound to a different request", code="idempotency_key_reused")
                 return winner
         if draft.private_content_key is not None and draft.scope == "private":
             winner = self._session.scalar(select(RagLibraryResource).where(
@@ -809,7 +809,7 @@ class LibraryRepository:
             ).with_for_update())
             if existing is not None:
                 if existing.request_digest != request_digest:
-                    raise LibraryConflict("idempotency key is already bound to a different replacement")
+                    raise LibraryConflict("idempotency key is already bound to a different replacement", code="idempotency_key_reused")
                 return existing
         self._require_text(draft.source_name, "source name", 255)
         self._require_text(draft.source_media_type, "source media type", 128)
@@ -889,7 +889,7 @@ class LibraryRepository:
             raise LibraryConflict("existing upload binding is inconsistent")
         row = rows[0]
         if row.request_digest != request_digest:
-            raise LibraryConflict("idempotency key is already bound to a different replacement")
+            raise LibraryConflict("idempotency key is already bound to a different replacement", code="idempotency_key_reused")
         if row.version_state in {"deleted", "deletion_pending"}:
             raise LibraryConflict("deleted version cannot receive work")
         if row.job_id is None:
@@ -1982,16 +1982,22 @@ class LibraryRepository:
         return True
 
     def _require_resource_writer(self, actor: LibraryActor, resource: RagLibraryResource) -> None:
-        # A withdrawn resource cannot accept a replacement or revive a queued
-        # version while cleanup holds its deletion fence.
-        if resource.publication_state in {"deletion_pending", "deleted"}:
-            raise LibraryConflict("resource is being deleted", code="resource_being_deleted")
+        # Ownership first (plan 1.2, 2026-11-10): a writer who does not own the
+        # resource learns nothing of its deletion state, so another student
+        # cannot tell a deleted file from one that never existed.
         if resource.scope == "private":
             if (resource.owner_user_id != actor.owner_user_id or not actor.permits_course(resource.course_ref)
                     or not actor.owns_private_epoch(resource.owner_identity_epoch)):
                 raise LibraryAccessDenied("private resource ownership does not match")
         else:
             self._require_moderator(actor)
+        # A withdrawn resource cannot accept a replacement or revive a queued
+        # version while cleanup holds its deletion fence; its tombstone says
+        # so with its own code, so a repeated delete can tell the two apart.
+        if resource.publication_state == "deletion_pending":
+            raise LibraryConflict("resource is being deleted", code="resource_being_deleted")
+        if resource.publication_state == "deleted":
+            raise LibraryConflict("resource is deleted", code="resource_deleted")
 
     def list_nodes(self, *, actor: LibraryActor, course_ref: str, parent_alias: str | None = None) -> list[RagLibraryNode]:
         if not actor.permits_course(course_ref) and not actor.is_moderator():

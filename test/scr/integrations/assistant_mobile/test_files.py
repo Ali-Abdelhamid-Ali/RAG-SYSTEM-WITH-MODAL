@@ -8,7 +8,7 @@ from uuid import uuid4
 import anyio
 import pytest
 
-from scr.integrations.assistant_mobile.files import MobileFile, MobileFiles, upload_idempotency_key
+from scr.integrations.assistant_mobile.files import MobileFile, MobileFiles, UploadedFile, upload_idempotency_key
 from scr.integrations.assistant_mobile.service import MobileRefusal, MobileUnavailable
 from scr.integrations.assistant_mobile.settings import AssistantMobileSettings
 
@@ -26,8 +26,14 @@ class _Enrollments:
 
 
 class _Gateway:
-    def __init__(self) -> None:
-        self.staged, self.paged, self.deleted = [], [], []
+    def __init__(self, refused: frozenset[str] = frozenset()) -> None:
+        self.staged, self.paged, self.deleted, self.validated = [], [], [], []
+        self.refused = refused
+
+    async def validate(self, **arguments):
+        self.validated.append(arguments["filename"])
+        if arguments["filename"] in self.refused:
+            raise MobileRefusal(417, "The file was refused (type, size or name).")
 
     async def stage(self, **arguments):
         self.staged.append(arguments)
@@ -43,8 +49,9 @@ class _Gateway:
         self.deleted.append(arguments)
 
 
-def _files(enrolled: bool = True, **settings) -> tuple[MobileFiles, _Enrollments, _Gateway]:
-    enrollments, gateway = _Enrollments(enrolled), _Gateway()
+def _files(enrolled: bool = True, refused: frozenset[str] = frozenset(), **settings
+           ) -> tuple[MobileFiles, _Enrollments, _Gateway]:
+    enrollments, gateway = _Enrollments(enrolled), _Gateway(refused)
     files = MobileFiles(settings=AssistantMobileSettings(**settings), enrollments=enrollments,
                         gateway_factory=lambda request: gateway, clock=lambda: NOW)
     return files, enrollments, gateway
@@ -55,12 +62,27 @@ def test_an_upload_checks_enrolment_then_stages_each_file_with_its_own_key() -> 
     request_id = uuid4()
     course, checked = anyio.run(lambda: files.begin_upload(OWNER, course="C1", request_id=str(request_id), count=2))
     assert (course, checked) == ("C1", request_id) and enrollments.asked == [(OWNER, "C1")]
-    for index in range(2):
-        anyio.run(lambda: files.upload_one(OWNER, gateway=gateway, course=course, request_id=request_id, index=index,
-                                           filename=f"n{index}.pdf", content_type="application/pdf", content=b"%PDF-"))
+    received = [UploadedFile(f"n{index}.pdf", "application/pdf", b"%PDF-") for index in range(2)]
+    staged = anyio.run(lambda: files.upload(OWNER, gateway=gateway, course=course, request_id=request_id,
+                                            files=received))
+    assert [item.filename for item in staged] == ["n0.pdf", "n1.pdf"]
+    assert gateway.validated == ["n0.pdf", "n1.pdf"]
     assert [call["idempotency_key"] for call in gateway.staged] == [
         upload_idempotency_key(request_id, 0), upload_idempotency_key(request_id, 1)]
     assert len(upload_idempotency_key(request_id, 0)) <= 128
+
+
+# Plan 1.3 (2026-11-10): one refused file stages none of the request's files.
+
+@pytest.mark.parametrize("received", [
+    [UploadedFile("good.pdf", "application/pdf", b"%PDF-"), UploadedFile("run.exe", "application/octet-stream", b"MZ")],
+    [UploadedFile("good.pdf", "application/pdf", b"%PDF-"), UploadedFile(None, "application/pdf", b"%PDF-")],
+])
+def test_a_refused_file_in_a_batch_stages_nothing(received) -> None:
+    files, _, gateway = _files(refused=frozenset({"run.exe"}))
+    with pytest.raises(MobileRefusal) as refused:
+        anyio.run(lambda: files.upload(OWNER, gateway=gateway, course="C1", request_id=uuid4(), files=received))
+    assert refused.value.status_code == 417 and gateway.staged == []
 
 
 @pytest.mark.parametrize(("arguments", "status"), [
