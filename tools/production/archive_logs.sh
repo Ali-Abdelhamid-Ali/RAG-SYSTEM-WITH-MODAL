@@ -42,6 +42,9 @@ done
 [[ "$keep_days" =~ ^[0-9]{1,3}$ ]] && ((keep_days >= 1)) || { echo "--keep-days takes 1..999" >&2; exit 2; }
 [[ "$min_free_gib" =~ ^[0-9]{1,5}$ ]] || { echo "--min-free-gib takes a whole number" >&2; exit 2; }
 
+# docker compose reads its working directory; `sudo -u ragsvc` from root's
+# home left it unreadable ("stat .: permission denied", 2026-11-10).
+cd "$RAG_ROOT"
 log_dir=${RAG_LOG_DIR:-$RAG_ROOT/logs}
 mkdir -p "$log_dir"
 chmod 700 "$log_dir"
