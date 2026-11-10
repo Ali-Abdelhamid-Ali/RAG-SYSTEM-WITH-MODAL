@@ -42,6 +42,7 @@ from scr.shared.prompts.settings import PromptSystemSettings, TurnAnalysisSettin
 
 from enum import Enum
 import asyncio
+import signal
 from contextlib import contextmanager, suppress, AsyncExitStack
 import copy
 from dataclasses import dataclass, is_dataclass, replace as _dataclass_replace
@@ -79,6 +80,7 @@ from scr.integrations.raven_job_contract import (
     failure_notice_text,
 )
 from scr.integrations.model_gateway_readiness import ModelGatewayReadiness
+from scr.DB.transient_errors import transient_db_errno
 from scr.integrations.gpu_scale import BacklogScaleController, GatewayGpuScaler, GpuScaleSettings, run_scale_loop
 from scr.shared.service_auth import ServicePurpose, sign_service_request
 from scr.integrations.job_done_notify import (
@@ -1602,8 +1604,16 @@ class NativeRavenJobGenerationHandler:
             return
         # Establish the durable local-query wall before history or image work.
         # Later checkpoints fence any long local operation before it can reach
-        # the model boundary.
-        await self._native_library_remaining_or_fail(job)
+        # the model boundary.  The claim checked the same deadline a moment
+        # ago, but under a burst the window between the two closes (cold run
+        # 2026-11-10): handled here like every later checkpoint, never raised
+        # to the claim loop, whose task group would end the whole dispatcher.
+        try:
+            await self._native_library_remaining_or_fail(job)
+        except NativeLibraryDeadlineExceeded:
+            _stage_timing(job.id, stage, stage_started, outcome="deadline_exhausted")
+            self._preview(job, "failed", state="failed")
+            return
         # B9 (release 2026-11-08): a question that waits for a file of its own
         # message batch is held right here, before the channel lease: requeued
         # (``file_staging``, the same 480 s queue deadline) while a file is
@@ -5614,27 +5624,12 @@ def _submit_trace_after_transition(sink: Any, method: str, kwargs: Mapping[str, 
         pass
 
 
-#: MariaDB's transient serialization refusals (plan 2026-11-10, found by the
-#: local 3500 burst): 1020 ER_CHECKREAD ("Record has changed since last read",
-#: raised by ``innodb_snapshot_isolation``, ON by default from 11.6.2; production
-#: runs 11.8), 1213 deadlock and 1205 lock wait timeout.  MariaDB's guidance is
-#: to retry the transaction; each repository call is one whole transaction that
-#: was rolled back, so a retry is safe.
-_TRANSIENT_DB_ERRNOS = frozenset({1020, 1205, 1213})
+#: MariaDB's transient refusals (1020/1205/1213) are defined once in
+#: ``scr.DB.transient_errors``; each repository call is one whole transaction
+#: that was rolled back, so a retry is safe (plan 2026-11-10).
 _CONFLICT_RETRIES = 3
 _CONFLICT_BACKOFF_SECONDS = 0.05
-
-
-def _transient_db_errno(error: BaseException) -> int | None:
-    seen: set[int] = set()
-    current: BaseException | None = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        args = getattr(getattr(current, "orig", None), "args", None) or getattr(current, "args", None)
-        if args and isinstance(args[0], int) and args[0] in _TRANSIENT_DB_ERRNOS:
-            return args[0]
-        current = current.__cause__ or current.__context__
-    return None
+_transient_db_errno = transient_db_errno
 
 
 async def _with_conflict_retry(method: str, invoke: Callable[[], Any]) -> Any:
@@ -6074,6 +6069,33 @@ async def run_dispatcher_from_environment(
     )
 
 
+_STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
+
+
+def _stop_on_signals(loop: asyncio.AbstractEventLoop, stop: Callable[[], None]) -> Callable[[], None]:
+    """Make SIGTERM/SIGINT a graceful stop: no new claims, claimed jobs finish (2026-11-10).
+
+    The dispatcher runs as PID 1 in its container, and the kernel never applies
+    a default signal action to PID 1, so without a handler ``docker stop``'s
+    SIGTERM was ignored and every restart waited the whole 660 s grace before
+    the kill (measured 2026-11-10: "failed to exit within 11m0s of signal 15").
+    Returns the function that removes the handlers.
+    """
+
+    installed: list[signal.Signals] = []
+    for signum in _STOP_SIGNALS:
+        with suppress(NotImplementedError, RuntimeError, ValueError):
+            loop.add_signal_handler(signum, stop)
+            installed.append(signum)
+
+    def remove() -> None:
+        for signum in installed:
+            with suppress(Exception):
+                loop.remove_signal_handler(signum)
+
+    return remove
+
+
 def _gpu_scale_loop(*, session_factory: Any, chat_settings: Any, service_auth_settings: Any) -> Any:
     """The backlog-driven scale-out loop, or ``None`` when it is off (plan 2026-11-10).
 
@@ -6304,6 +6326,7 @@ async def run_native_dispatcher_from_environment(
             session_factory=session_factory, chat_settings=chat_settings, service_auth_settings=service_auth_settings,
         )
         async with running_job_trace_sink(trace_sink), AsyncExitStack() as maintenance:
+            maintenance.callback(_stop_on_signals(asyncio.get_running_loop(), dispatcher.stop))
             if feedback_maintenance is not None:
                 await maintenance.enter_async_context(feedback_maintenance(session_factory, trace_settings, trace_exporter))
             if scale_loop is None:

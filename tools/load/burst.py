@@ -31,6 +31,7 @@ import argparse
 import asyncio
 import json
 import random
+import re
 import sys
 import time
 import uuid
@@ -45,13 +46,20 @@ SYNTHETIC_DOMAIN = "@load-test.invalid"
 TERMINAL_STATES = frozenset({"delivered", "failed", "uncertain"})
 
 
-def synthetic_owner(index: int) -> str:
-    return f"s{index:05d}{SYNTHETIC_DOMAIN}"
+_LABEL = re.compile(r"^[a-z0-9][a-z0-9-]{0,15}$")
+
+
+def synthetic_owner(index: int, label: str = "") -> str:
+    """``s<n>@load-test.invalid``, or ``<label>-s<n>@…`` so each run has its own students."""
+
+    if label and not _LABEL.match(label):
+        raise ValueError("label must be 1..16 of a-z, 0-9 and '-'")
+    return f"{label + '-' if label else ''}s{index:05d}{SYNTHETIC_DOMAIN}"
 
 
 def build_requests(
     questions: Sequence[Mapping[str, Any]], *, count: int, courses: Sequence[str], seed: int = 7,
-    image_share: float = 0.0, images: Sequence[bytes] = (),
+    image_share: float = 0.0, images: Sequence[bytes] = (), label: str = "",
 ) -> list[dict[str, Any]]:
     """``count`` asks, one per synthetic student, cycling the questions and courses.
 
@@ -74,7 +82,7 @@ def build_requests(
         if material != "none":
             body["course"] = courses[index % len(courses)]
         attach = bool(images) and rng.random() < image_share
-        requests.append({"owner": synthetic_owner(index), "body": body, "image": attach})
+        requests.append({"owner": synthetic_owner(index, label), "body": body, "image": attach})
     return requests
 
 
@@ -170,6 +178,7 @@ async def _send(args: argparse.Namespace) -> int:  # pragma: no cover - needs th
     images = [path.read_bytes() for path in sorted(Path(args.images).glob("*"))] if args.images else []
     requests = build_requests(
         questions, count=args.count, courses=args.courses.split(","), image_share=args.image_share, images=images,
+        label=args.label,
     )
     app = create_app()
 
@@ -286,6 +295,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     send.add_argument("--images", default="")
     send.add_argument("--image-share", type=float, default=0.0)
     send.add_argument("--out", required=True)
+    send.add_argument("--label", default="", help="per-run student prefix, so runs never share students")
     watch = commands.add_parser("watch")
     watch.add_argument("--sent", required=True)
     watch.add_argument("--deadline", type=float, default=480)

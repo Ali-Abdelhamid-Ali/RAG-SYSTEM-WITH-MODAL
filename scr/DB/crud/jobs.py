@@ -7,7 +7,10 @@ from datetime import datetime, timedelta
 from enum import Enum
 import hashlib
 import json
+import random
 import re
+import time
+from contextlib import suppress
 from typing import Literal
 from uuid import UUID
 
@@ -18,6 +21,7 @@ from sqlalchemy.orm import Session, aliased
 from scr.stores.access import StudentAccessContext
 
 from ..models.base import normalize_utc, utc_now
+from scr.DB.transient_errors import transient_db_errno
 from ..models.rag_chat_job import RagChatJob
 from ..models.user_memory_fact import UserMemoryFact
 from scr.DB.schemas.course_selection import CourseSelectionState
@@ -104,6 +108,10 @@ class OpenNativeAnswer:
 #: Job states that hold no acceptance capacity (``_assert_acceptance_capacity``):
 #: finished, or quarantined as ``uncertain`` -- never claimed again (2026-11-10).
 QUEUE_CAPACITY_FREE_STATES = frozenset({"delivered", "failed", "uncertain"})
+#: A native acceptance that lost a deadlock or snapshot conflict runs again
+#: (``scr.DB.transient_errors``), with a jittered backoff from this base.
+ACCEPT_CONFLICT_RETRIES = 5
+ACCEPT_CONFLICT_BACKOFF_SECONDS = 0.02
 #: Answer states the reconciler treats as open: accepted, not yet delivered
 #: or terminally failed.
 OPEN_NATIVE_ANSWER_STATES = frozenset({"pending", "processing", "generating", "answered", "delivering", "uncertain"})
@@ -2686,12 +2694,22 @@ class RagChatJobAcceptanceCoordinator:
         pending_file_keys: tuple[str, ...] = (),
         lock_wait_seconds: float = 0.0,
     ) -> RagChatJob:
-        """Run native acceptance under the same strict advisory quota locks.
+        """Run native acceptance under the student's advisory quota lock.
 
         ``lock_wait_seconds`` (``RAVEN_JOB_ACCEPT_LOCK_WAIT_SECONDS``, capacity
-        plan 2026-11-09) is how long each lock is waited for inside MariaDB;
+        plan 2026-11-09) is how long the lock is waited for inside MariaDB;
         ``0`` is the earlier zero wait.  A lock still held after the wait is
         a busy queue (``JobQueueFull``), exactly as before.
+
+        Only the student's own lock is taken (2026-11-10).  A second,
+        server-wide lock used to serialise every acceptance of every student
+        just to make the global queue limit exact; on production that line
+        held a 3500-question burst at ~15 acceptances a second (235 s), the
+        global mutex in admission control.  The student's limit stays exact
+        (its lock); the global limit is checked in the same transaction
+        without the mutex, so it can be passed by at most the acceptances
+        running at that moment (the API's threads), far below a limit of
+        thousands that exists only to bound the queue.
         """
 
         if isinstance(lock_wait_seconds, bool) or not 0 <= float(lock_wait_seconds) <= MAX_ACCEPT_LOCK_WAIT_SECONDS:
@@ -2708,17 +2726,32 @@ class RagChatJobAcceptanceCoordinator:
                     raise JobQueueFull("rag chat queue is busy")
                 acquired.append(name)
             connection.commit()
-            with self._session_factory(bind=connection) as session:
-                with session.begin():
-                    return RagChatJobRepository(session).accept_native_answer_in_transaction(
-                        access=access, job_id=job_id, site=site, channel_id=channel_id,
-                        question_message_id=question_message_id, source_revision=source_revision, question=question,
-                        question_digest=question_digest, raven_reply_message_id=raven_reply_message_id,
-                        global_queue_limit=global_queue_limit, owner_queue_limit=owner_queue_limit,
-                        request_id=request_id, trace_id=trace_id, traceparent=traceparent,
-                        library_selection=library_selection, assistant_turn=assistant_turn,
-                        image_needs_course=image_needs_course, pending_file_keys=pending_file_keys,
-                    )
+            # Concurrent acceptances of different students meet in InnoDB's
+            # gap locks (look-up-then-insert under REPEATABLE READ): one is
+            # the deadlock victim (1213), rolled back with its savepoint.  The
+            # transaction is idempotent (fixed ``job_id``; an existing job is
+            # returned), so it runs again while the student's lock is held.
+            for attempt in range(ACCEPT_CONFLICT_RETRIES + 1):
+                try:
+                    with self._session_factory(bind=connection) as session:
+                        with session.begin():
+                            return RagChatJobRepository(session).accept_native_answer_in_transaction(
+                                access=access, job_id=job_id, site=site, channel_id=channel_id,
+                                question_message_id=question_message_id, source_revision=source_revision,
+                                question=question, question_digest=question_digest,
+                                raven_reply_message_id=raven_reply_message_id,
+                                global_queue_limit=global_queue_limit, owner_queue_limit=owner_queue_limit,
+                                request_id=request_id, trace_id=trace_id, traceparent=traceparent,
+                                library_selection=library_selection, assistant_turn=assistant_turn,
+                                image_needs_course=image_needs_course, pending_file_keys=pending_file_keys,
+                            )
+                except Exception as error:
+                    if transient_db_errno(error) is None or attempt == ACCEPT_CONFLICT_RETRIES:
+                        raise
+                    with suppress(Exception):
+                        connection.rollback()
+                    time.sleep(ACCEPT_CONFLICT_BACKOFF_SECONDS * (2 ** attempt) * (0.5 + random.random()))
+            raise AssertionError("unreachable")
         finally:
             failed = False
             for name in reversed(acquired):
@@ -2733,13 +2766,14 @@ class RagChatJobAcceptanceCoordinator:
             if failed:
                 connection.invalidate()
             connection.close()
-    def _lock_names(self, owner_user_id: str) -> tuple[str, str]:
+    def _lock_names(self, owner_user_id: str) -> tuple[str]:
         # MySQL advisory locks are server-wide. Hash the schema/user so raw
-        # tenant identity never enters a lock name or a diagnostic.
+        # tenant identity never enters a lock name or a diagnostic.  The
+        # student's lock only: see ``accept_native_answer`` on the global one.
         schema = self._engine.url.database or "default"
         schema_hash = hashlib.sha256(schema.encode("utf-8")).hexdigest()[:16]
         owner_hash = hashlib.sha256(owner_user_id.encode("utf-8")).hexdigest()[:32]
-        return f"rj:{schema_hash}:global", f"rj:{schema_hash}:owner:{owner_hash}"
+        return (f"rj:{schema_hash}:owner:{owner_hash}",)
 
 
 @dataclass(frozen=True)

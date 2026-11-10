@@ -18,6 +18,11 @@
 !tools/lms_content/
 !tools/lms_content/**
 !tools/library_restage_private.py
+# 2026-11-10: the log tracing and burst load tools (RUNBOOK §13, §14).
+!tools/ops/
+!tools/ops/**
+!tools/load/
+!tools/load/**
 # Defense in depth for any future broad allowlist change.
 **/.env*
 **/*.runtime.env

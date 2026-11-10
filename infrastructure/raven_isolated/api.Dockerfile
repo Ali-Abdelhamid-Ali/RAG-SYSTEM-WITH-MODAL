@@ -38,6 +38,11 @@ COPY --chown=appuser:appuser tools/chat_jobs /app/tools/chat_jobs
 # scr/, httpx and themselves only; the 2026-11-08 deploy had to mount them from the release.
 COPY --chown=appuser:appuser tools/lms_content /app/tools/lms_content
 COPY --chown=appuser:appuser tools/library_restage_private.py /app/tools/library_restage_private.py
+# 2026-11-10: the log tracing tools (`dc exec -T api python -m tools.ops.request_timeline`, RUNBOOK §13)
+# and the burst load tool (`python -m tools.load.burst`, RUNBOOK §14). Both import scr/, httpx and
+# themselves only; the 2026-11-10 server burst had to mount them from the release.
+COPY --chown=appuser:appuser tools/ops /app/tools/ops
+COPY --chown=appuser:appuser tools/load /app/tools/load
 RUN install -d -m 0700 -o appuser -g appuser /var/lib/raven-lms-sync
 
 USER 10001

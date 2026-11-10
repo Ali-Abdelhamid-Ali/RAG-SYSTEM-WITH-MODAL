@@ -414,6 +414,12 @@ services:
   dispatcher:
     <<: [*app-image, *hardening, *frappe-hosts]
     command: ["python", "-m", "scr.integrations.raven_job_dispatcher"]
+    # One Python process runs on about one core (the GIL): the 2026-11-10
+    # cold burst kept 18 of 96 slots busy at ~1 core.  Several processes
+    # share the queue (leases, SKIP LOCKED, fences); each takes
+    # RAG_JOB_DISPATCH_CONCURRENCY slots, so set that to the GPU's measured
+    # total divided by the replicas (RUNBOOK §14).
+    scale: ${RAG_DISPATCHER_REPLICAS:-1}
     environment:
       <<: *app-environment
       RAG_RUN_MODE: job-dispatcher

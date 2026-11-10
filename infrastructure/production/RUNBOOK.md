@@ -1403,19 +1403,25 @@ dc exec dispatcher python -m tools.chat_jobs resolve-uncertain <job_id> --yes
   - وبيطلبهم مرة واحدة من `POST /v1/gpu/scale` في الـgateway، اللي بيوصّلها لـfunction `gpu_scale` على Modal (`update_autoscaler`)؛
   - **وكل طلب ليه صلاحية.** cron على Modal بيرجّع العدد لصفر بعد ما تخلص.
   - `GPU_SCALE_URL` بييجي من prepare2 بـ`prepare_secrets --import-env … --rotate modal`، ومن غيره التوسع مقفول.
+- **عدد عمليات الـdispatcher (2026-11-10):** عملية Python واحدة بتشتغل على حوالي core واحد (الـGIL)، والدفعة الباردة الأولى على السيرفر شغّلت 18 بس من الـ96 مكان. علشان كده:
+  - `RAG_DISPATCHER_REPLICAS` في `.env.production` (الافتراضي 1) بيحدد عدد العمليات؛
+  - و`RAG_JOB_DISPATCH_CONCURRENCY` و`RAG_CHAT_MAX_INFLIGHT` **لكل عملية**، فاقسم سعة الـGPU المقاسة (96) على عدد العمليات (مثلًا 4 × 24)؛
+  - و`RAG_DISPATCHER_DB_POOL_SIZE`/`_MAX_OVERFLOW` لكل عملية كمان (مثلًا 10/10)، علشان المجموع يفضل تحت `max-connections` بتاع MariaDB (200).
+  - التطبيق: `dc up -d --no-deps dispatcher` (الـ`scale` بييجي من الإعداد).
 - **الأداة `tools/load/burst.py` (طلاب `@load-test.invalid`):**
   1. **فتح النافذة:** `RAG_LOAD_TEST_ACTORS_ENABLED=true` و`RAG_LOAD_TEST_COURSES=<c1,c2>` في `.env.production`، وبعدين restart للـdispatcher **لوحده**.
-  2. **الإرسال:** من container مؤقت من صورة الإصدار:
+  2. **الإرسال:** من container مؤقت من صورة الإصدار (الـapi، لأن الأداة بتبني الـapp بإعداداته). الملفات في `/opt/rag-assistant/load` (0700، `ragsvc`):
      ```bash
-     python -m tools.load.burst send --count 3500 --questions q.json --courses c1,c2 --out sent.jsonl
+     dc run --rm --no-deps -T -v /opt/rag-assistant/load:/load api python -m tools.load.burst send --count 3500 --questions /load/q.json --courses c1,c2 --out /load/sent.jsonl
      ```
   3. **المتابعة والتقرير:**
      ```bash
-     python -m tools.load.burst watch --sent sent.jsonl --out jobs.jsonl
-     python -m tools.load.burst report --jobs jobs.jsonl --sent 3500
+     dc run --rm --no-deps -T -v /opt/rag-assistant/load:/load api python -m tools.load.burst watch --sent /load/sent.jsonl --out /load/jobs.jsonl
+     dc run --rm --no-deps -T -v /opt/rag-assistant/load:/load api python -m tools.load.burst report --jobs /load/jobs.jsonl --sent 3500
      ```
   4. **قفل النافذة:** شيل السطرين من `.env.production`، وrestart للـdispatcher **لوحده**، واتأكد إن `RAVEN_LOAD_TEST_ACTORS_ENABLED=false` جوه الـcontainer.
-- **إيقاف طارئ:** قفّل النافذة (الخطوة 4). أي job وهمي هيفشل في التحقق من الهوية على طول، والطابور هيفضى.
+- **إيقاف طارئ:** قفّل النافذة (الخطوة 4). أي job وهمي هيفشل في التحقق من الهوية على طول، والطابور هيفضى. **إصدار قبل `SIGTERM` (قبل 2026-11-11)** بيتجاهل الإيقاف لحد الـ660 ثانية، فاستعمل `docker kill` للـdispatcher وبعدين `dc up -d --no-deps dispatcher`.
+- **`--label <run>`** في `send`: كل دفعة ليها طلابها (`<run>-s00001@load-test.invalid`)، علشان `watch` مايخلطش دفعتين.
 - **أثناء الدفعة راقب:**
   - أسئلة الطلاب الحقيقيين (`log_report`، وصفوف `rag_chat_jobs` اللي owner بتاعها مش `@load-test.invalid`)؛
   - CPU وIO سيرفر قاعدة الجامعة (`top` و`iostat`، قراية بس).

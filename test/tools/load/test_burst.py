@@ -36,3 +36,16 @@ def test_the_gate_passes_only_when_every_question_is_answered_in_time() -> None:
     failed = summarize([_job(0, total=100), _job(1, total=0, state="failed", kind="timeout")], sent=3, deadline_seconds=480)
     assert any("accepted 2 of 3" in p for p in gate(failed))
     assert failed["not_answered"] == {"failed:timeout": 1}
+
+
+def test_a_label_gives_each_run_its_own_students() -> None:
+    questions = [{"question": "q", "material": "course"}]
+    first = build_requests(questions, count=2, courses=["a"], label="run1")
+    second = build_requests(questions, count=2, courses=["a"], label="run2")
+    assert [r["owner"] for r in first] == ["run1-s00000@load-test.invalid", "run1-s00001@load-test.invalid"]
+    assert not {r["owner"] for r in first} & {r["owner"] for r in second}
+
+
+def test_a_label_is_refused_unless_it_is_a_short_slug() -> None:
+    with pytest.raises(ValueError):
+        synthetic_owner(0, "Bad Label")

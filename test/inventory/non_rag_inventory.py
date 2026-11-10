@@ -24,6 +24,9 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/DB/config.py": "database_configuration",
     "scr/DB/__init__.py": "package_marker",
     "scr/DB/database.py": "database_session",
+    # 2026-11-10: the transient MariaDB errors (1020/1205/1213) both the
+    # acceptance and the dispatcher retry.
+    "scr/DB/transient_errors.py": "database_session",
     "scr/DB/external_user.py": "external_erp_contract",
     "scr/DB/alembic_ownership.py": "migration_ownership",
     # Still a real file: a re-export shim for 21 applied Alembic revisions.
@@ -2848,6 +2851,7 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/DB/__init__.py": PLATFORM_MODULE,
     "scr/DB/config.py": PLATFORM_MODULE,
     "scr/DB/database.py": PLATFORM_MODULE,
+    "scr/DB/transient_errors.py": PLATFORM_MODULE,
     "scr/DB/external_user.py": PLATFORM_MODULE,
     "scr/DB/alembic_ownership.py": PLATFORM_MODULE,
     "scr/DB/migration.py": PLATFORM_MODULE,
