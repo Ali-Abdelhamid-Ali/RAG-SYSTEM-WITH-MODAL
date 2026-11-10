@@ -14,6 +14,9 @@ Variable                                   Default   Meaning
                                                      B10: 3500 held asks re-read the job twice a
                                                      second each)
 ``ASSISTANT_SYNC_POLL_MAX_SECONDS``        2.0       the longest wait between re-reads (0.05..10)
+``ASSISTANT_TURN_WAIT_MAX_SECONDS``        20        the longest ``GET /v1/assistant/turns/{id}?wait=``
+                                                     long-poll (0..60; a larger ``wait`` is cut to it,
+                                                     0 turns the long-poll off)
 ``ASSISTANT_MOBILE_POLL_AFTER_SECONDS``    3         ``Retry-After`` on a ``request_in_progress``
                                                      answer: when the app reads the turn again
                                                      (1..60)
@@ -127,6 +130,7 @@ class AssistantMobileSettings:
     poll_interval_seconds: float = 0.5
     poll_backoff: float = 2.0
     poll_max_seconds: float = 2.0
+    turn_wait_max_seconds: float = 20.0
     poll_after_seconds: int = 3
     retry_jitter_seconds: int = 5
     rate_limit_per_window: int = 10
@@ -185,6 +189,9 @@ class AssistantMobileSettings:
             poll_interval_seconds=float(_number(env, "ASSISTANT_SYNC_POLL_SECONDS", 0.5, 0.05, 5.0, integer=False)),
             poll_backoff=float(_number(env, "ASSISTANT_SYNC_POLL_BACKOFF", 2.0, 1.0, 4.0, integer=False)),
             poll_max_seconds=float(_number(env, "ASSISTANT_SYNC_POLL_MAX_SECONDS", 2.0, 0.05, 10.0, integer=False)),
+            turn_wait_max_seconds=float(
+                _number(env, "ASSISTANT_TURN_WAIT_MAX_SECONDS", 20.0, 0.0, 60.0, integer=False)
+            ),
             poll_after_seconds=int(_number(env, "ASSISTANT_MOBILE_POLL_AFTER_SECONDS", 3, 1, 60, integer=True)),
             retry_jitter_seconds=int(_number(env, "ASSISTANT_MOBILE_RETRY_JITTER_SECONDS", 5, 0, 60, integer=True)),
             rate_limit_per_window=rate_limit.limit_per_window,

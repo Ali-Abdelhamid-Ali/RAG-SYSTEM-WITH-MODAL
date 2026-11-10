@@ -97,6 +97,7 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/shared/image_type.py": "answer_presentation_policy",
     "scr/shared/image_input.py": "answer_presentation_policy",
     "scr/integrations/streaming/": "stream_transport",
+    "scr/integrations/job_done_notify.py": "stream_transport",
     "scr/observability.py": "observability",
     "scr/main.py": "application_lifecycle",
     # The Raven chat composition (API wiring + the standalone chat app).
@@ -3040,6 +3041,9 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/integrations/assistant_mobile/delivery.py": "answering",
     "scr/integrations/raven_job_contract.py": "answering",
     "scr/integrations/raven_job_service.py": "answering",
+    # Capacity review B2/B10 (2026-11-10): the dispatcher's "job ended" hint
+    # and the held mobile wait's listener (ports + Redis adapters).
+    "scr/integrations/job_done_notify.py": "answering",
     # First-question fixes (2026-10-11): the ledger-free gateway readiness
     # probe the dispatcher waits a cold start out with, and the wake-on-open
     # warmer the composition root installs.  It imports no first-party module.

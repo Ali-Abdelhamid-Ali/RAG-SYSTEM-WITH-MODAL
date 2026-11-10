@@ -17,7 +17,7 @@ from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.rag_library import RagLibraryNode, RagLibraryResource, RagLibraryVersion
 from scr.DB.models.retrieval_result import RetrievalResult
 from scr.integrations.assistant_mobile.store import MobileTurnStore, TurnExists, TurnRecord
-from scr.shared.mobile_channel import mobile_channel_id, mobile_message_id
+from scr.shared.mobile_channel import mobile_channel_id, mobile_general_channel_id, mobile_message_id
 
 SITE = "college.test"
 USER = "student@example.invalid"
@@ -140,6 +140,34 @@ def test_turns_page_newest_first_and_after_a_cursor(sessions) -> None:
     rest = store.page(owner_user_id=USER, limit=10, before=first[-1])
     assert [item.request_id for item in rest] == [records[1].request_id, records[0].request_id]
     assert store.page(owner_user_id="other@example.invalid", limit=10) == []
+
+
+def test_a_general_turn_is_stored_without_a_course_and_listed_apart(sessions) -> None:
+    """2026-11-10: ``course=None`` is stored as ``''`` (NOT NULL column, no migration) and read back as ``None``."""
+
+    store = MobileTurnStore(sessions)
+    conversation = str(uuid4())
+    in_course = _record(minutes=0)
+    general = replace(_record(minutes=1), course=None, channel_id=mobile_general_channel_id(SITE, USER))
+    general_side = replace(_record(minutes=2), course=None, conversation_id=conversation,
+                           channel_id=mobile_general_channel_id(SITE, USER, conversation))
+    for record in (in_course, general, general_side):
+        store.insert(record)
+    assert store.find(owner_user_id=USER, request_id=general.request_id) == general
+    with sessions() as session:
+        assert session.get(MobileAssistantTurn, general.job_id).course == ""
+    assert [item.request_id for item in store.page(owner_user_id=USER, limit=10, general=True)] == [
+        general_side.request_id, general.request_id]
+    assert [item.request_id for item in store.page(owner_user_id=USER, limit=10, course=COURSE)] == [
+        in_course.request_id]
+    assert len(store.page(owner_user_id=USER, limit=10)) == 3
+    with pytest.raises(ValueError):
+        store.page(owner_user_id=USER, limit=10, course=COURSE, general=True)
+    rows = store.conversations(owner_user_id=USER, course=None)
+    assert [(row.conversation_id, row.channel_id) for row in rows] == [
+        (conversation, general_side.channel_id), (None, general.channel_id)]
+    assert [row.channel_id for row in store.conversations(owner_user_id=USER, course=COURSE)] == [
+        in_course.channel_id]
 
 
 def _job(

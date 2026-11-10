@@ -10,6 +10,7 @@ from scr.shared.mobile_channel import (
     MOBILE_CHANNEL_PREFIX,
     is_mobile_channel,
     mobile_channel_id,
+    mobile_general_channel_id,
     mobile_message_id,
 )
 
@@ -60,3 +61,18 @@ def test_a_conversation_id_makes_its_own_channel_and_none_keeps_the_earlier_one(
     assert is_mobile_channel(first)
     with pytest.raises(ValueError):
         mobile_channel_id("site", "student@x", "C1", "")
+
+
+def test_the_general_conversation_has_its_own_channel_family() -> None:
+    """2026-11-10: a course-less question's channel never equals a course's, even one named ``general``."""
+    default = mobile_general_channel_id("site", "student@example.invalid")
+    conversation = mobile_general_channel_id("site", "student@example.invalid", "c-1")
+    assert default == mobile_general_channel_id("site", "student@example.invalid") and is_mobile_channel(default)
+    assert len(default) == len(MOBILE_CHANNEL_PREFIX) + 64
+    assert len({default, conversation, mobile_general_channel_id("site", "other@example.invalid"),
+                mobile_general_channel_id("other", "student@example.invalid"),
+                mobile_channel_id("site", "student@example.invalid", "general"),
+                mobile_channel_id("site", "student@example.invalid", "general", "c-1")}) == 6
+    for arguments in (("", "u"), ("s", ""), ("s", "u", "")):
+        with pytest.raises(ValueError):
+            mobile_general_channel_id(*arguments)

@@ -38,6 +38,7 @@ from scr.integrations.raven_chat_app import (
 from scr.integrations.api_documentation import install_scalar_documentation
 from scr.integrations.assistant_mobile.composition import (
     install_assistant_mobile_routes,
+    close_assistant_mobile_service,
     install_assistant_mobile_service,
 )
 from scr.integrations.assistant_mobile.routes import ASSISTANT_MOBILE_TAG, assistant_error_response
@@ -904,6 +905,7 @@ async def _close_lifespan_resources(
 
     closers: list[tuple[str, object]] = [
         ("browser_auth", lambda: close_browser_auth(app)),
+        ("assistant_mobile", lambda: close_assistant_mobile_service(app)),
         ("service_auth", lambda: close_service_auth(app)),
         ("model_wake_on_open", lambda: close_model_wake_on_open(app)),
     ]

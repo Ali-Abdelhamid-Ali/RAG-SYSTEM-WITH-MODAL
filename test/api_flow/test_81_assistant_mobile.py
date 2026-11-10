@@ -464,8 +464,8 @@ def test_each_conversation_id_is_its_own_history_and_omitting_it_is_the_old_conv
     assert only["conversation_id"] == conversation
     everything = listed(course=LMS_COURSE)
     assert len(everything["turns"]) == 3 and everything["conversation_id"] is None, "unchanged without the filter"
-    j.frappe_refused(ctx, j.mobile_call(ctx, "GET", "/v1/assistant/turns", token=token,
-                                        params={"conversation_id": conversation}), 417, "ValidationError")
+    # 2026-11-10: a conversation_id without a course names a general conversation (it was 417); none here.
+    assert listed(conversation_id=conversation)["turns"] == []
     # One turn, read inside its conversation; as another conversation's it does not exist.
     path = f"/v1/assistant/turns/{inside['request_id']}"
     assert j.mobile_data(j.mobile_call(ctx, "GET", path, token=token,
@@ -475,3 +475,129 @@ def test_each_conversation_id_is_its_own_history_and_omitting_it_is_the_old_conv
     # The same request_id in another conversation is another question: refused.
     j.frappe_refused(ctx, j.mobile_call(ctx, "POST", "/v1/assistant/ask", token=token,
                                         json_body={**inside, "conversation_id": str(uuid4())}), 417, "ValidationError")
+
+
+def test_a_question_without_course_is_a_general_conversation_with_its_own_history(
+    db, start_api, api_flow_world, tmp_path
+) -> None:
+    """Plan wave 3 (2026-11-10): ``course`` is optional with ``material: none`` (or images); old shapes unchanged."""
+
+    ctx = _mobile(start_api, api_flow_world, tmp_path)
+    token = ctx.ids["mobile_token"]
+    def enrolment_checks() -> int:
+        # The ask's own check reads one row of one course (``limit_page_length=1``);
+        # the dispatcher's library reads list every course and are not counted.
+        return len([request for request in ctx.api.world.frappe.requests("GET", "LMS Enrollment")
+                    if request.url.params.get("limit_page_length") == "1"])
+
+    in_course, _ = _ask(ctx)
+    ctx.api.settle()
+    enrollment_reads = enrolment_checks()
+    assert enrollment_reads >= 1
+    general = {"question": "What is a good way to memorise the cranial nerves?", "request_id": str(uuid4())}
+    first = j.mobile_data(j.mobile_call(ctx, "POST", "/v1/assistant/ask", token=token, json_body=general))
+    assert first["course"] is None and first["status"] == "request_in_progress"
+    ctx.api.settle()
+    follow_up = {"question": "And the order of their exits?", "request_id": str(uuid4()), "material": "none"}
+    j.mobile_call(ctx, "POST", "/v1/assistant/ask", token=token, json_body=follow_up)
+    chats = len(ctx.gateway.chat_requests)
+    ctx.api.settle()
+    # The follow-up's prompt carries the general conversation's earlier question, not the course's.
+    prompt = json.dumps(ctx.gateway.chat_requests[chats:], ensure_ascii=False)
+    assert general["question"] in prompt and j.MOBILE_QUESTION not in prompt
+    answers = {row["question_message_id"]: row for row in _jobs(ctx) if row["kind"] == "answer"}
+    channel_of = {request["request_id"]: answers[f"mobile:{request['request_id']}"]["channel_id"]
+                  for request in (in_course, general, follow_up)}
+    assert channel_of[general["request_id"]] == channel_of[follow_up["request_id"]] != channel_of[in_course["request_id"]]
+    assert all(row["state"] == "delivered" for row in answers.values())
+    # Neither course-less question read an enrolment.
+    assert enrolment_checks() == enrollment_reads
+    # Read back, long-polled (already final: returns at once), listed apart from the course.
+    read = j.mobile_data(j.mobile_call(ctx, "GET", f"/v1/assistant/turns/{general['request_id']}", token=token,
+                                       params={"wait": "5"}))
+    assert read["status"] in {"answered", "no_sources"} and read["course"] is None and read["answer"]
+
+    def listed(path: str, **params) -> dict:
+        return j.mobile_data(j.mobile_call(ctx, "GET", path, token=token, params=params))
+
+    assert [turn["request_id"] for turn in listed("/v1/assistant/turns", general="true")["turns"]] == [
+        follow_up["request_id"], general["request_id"]]
+    assert [turn["request_id"] for turn in listed("/v1/assistant/turns", course=LMS_COURSE)["turns"]] == [
+        in_course["request_id"]]
+    assert len(listed("/v1/assistant/turns")["turns"]) == 3, "no filter: every turn, as before"
+    conversations = listed("/v1/assistant/conversations")
+    assert conversations["course"] is None
+    assert [(row["conversation_id"], row["turn_count"]) for row in conversations["conversations"]] == [(None, 2)]
+    # A course-less question that needs course material is refused; an invalid wait too.
+    j.frappe_refused(ctx, j.mobile_call(ctx, "POST", "/v1/assistant/ask", token=token, json_body={
+        "question": "Search my course", "request_id": str(uuid4()), "material": "course"}), 417, "ValidationError")
+    j.frappe_refused(ctx, j.mobile_call(ctx, "GET", f"/v1/assistant/turns/{general['request_id']}", token=token,
+                                        params={"wait": "soon"}), 417, "ValidationError")
+
+
+def test_an_image_with_no_text_is_a_question_as_the_image_like_raven(
+    db, start_api, api_flow_world, tmp_path, monkeypatch,
+) -> None:
+    """Parity with Raven B1 (2026-11-10): a multipart ask with images and no ``question`` is answered from the
+    images, the text after them is the reply-language line, and no text without an image is still 417."""
+
+    import base64
+
+    import httpx
+
+    import scr.integrations.frappe_rest.composition as rest_composition
+    from scr.shared.language import LANGUAGE_RULE_HEADER, language_rule
+
+    _MemoryImages.values = {}
+    monkeypatch.setattr(rest_composition, "mobile_image_store", lambda _settings, *, redis_url: _MemoryImages(redis_url))
+    ctx = _mobile(start_api, api_flow_world, tmp_path)
+    token = ctx.ids["mobile_token"]
+    texts: list[str] = []
+    images: list[bytes] = []
+    original = ctx.gateway._answer_text
+
+    def answer(payload):
+        for message in payload.get("messages", []):
+            if isinstance(message.get("content"), list):
+                parts = message["content"]
+                kinds = [part.get("type") for part in parts]
+                if "image_url" in kinds:
+                    assert kinds.index("image_url") < kinds.index("text"), "the image comes before the text"
+                    images.extend(base64.b64decode(part["image_url"]["url"].split(",", 1)[1])
+                                  for part in parts if part.get("type") == "image_url")
+                    texts.extend(part["text"] for part in parts if part.get("type") == "text")
+                    return "صورة مربع أزرق."
+        return original(payload)
+
+    monkeypatch.setattr(ctx.gateway, "_answer_text", answer)
+    request_id = str(uuid4())
+    # No course and no question: an image-only question in the general conversation.
+    request = httpx.Request("POST", "http://multipart.invalid/", data={"request_id": request_id},
+                            files={"image": ("diagram.png", _png(), "image/png")})
+    first = j.mobile_data(j.mobile_call(ctx, "POST", "/v1/assistant/ask", token=token, body=request.read(),
+                                        content_type=request.headers["content-type"]))
+    assert first["question"] in ("", None) and first["course"] is None
+    ctx.api.settle()
+    turn = _turn(ctx, request_id)
+    assert turn["status"] == "answered" and "مربع أزرق" in (turn["answer"] or ""), turn
+    assert len(images) == 1
+    assert texts == [LANGUAGE_RULE_HEADER + language_rule("ar")], "the reply-language line, never a written question"
+    [job] = [row for row in _jobs(ctx) if row["kind"] == "answer"]
+    assert job["state"] == "delivered"
+    assert not [row for row in _jobs(ctx) if row["kind"] == "summary"], "no text, no summary (history never shows it)"
+    assert _MemoryImages.values == {}
+    # The same request_id replays the same turn (the digest binds the empty text).
+    replay = httpx.Request("POST", "http://multipart.invalid/", data={"request_id": request_id},
+                           files={"image": ("diagram.png", _png(), "image/png")})
+    again = j.mobile_data(j.mobile_call(ctx, "POST", "/v1/assistant/ask", token=token, body=replay.read(),
+                                        content_type=replay.headers["content-type"]))
+    assert again["turn_id"] == turn["turn_id"]
+    # A follow-up with text in the same (general) conversation is answered too.
+    follow_up, _ = _ask(ctx, course=None, material="none", question="What colour was it?")
+    ctx.api.settle()
+    assert _turn(ctx, follow_up["request_id"])["status"] in {"answered", "no_sources"}
+    # No text and no image: the usual 417, nothing stored.
+    for body in ({"request_id": str(uuid4())}, {"request_id": str(uuid4()), "question": ""}):
+        j.frappe_refused(ctx, j.mobile_call(ctx, "POST", "/v1/assistant/ask", token=token,
+                                            json_body={**body, "course": LMS_COURSE}), 417, "ValidationError")
+    assert len([row for row in _jobs(ctx) if row["kind"] == "answer"]) == 2

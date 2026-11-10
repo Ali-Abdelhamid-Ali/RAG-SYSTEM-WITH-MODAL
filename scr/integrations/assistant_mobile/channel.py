@@ -61,6 +61,12 @@ def _aware(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
+def _content_type(question: str) -> Literal["plain", "image_only"]:
+    """A question with no text is the images alone (2026-11-10, parity with Raven B1)."""
+
+    return "image_only" if question == "" else "plain"
+
+
 def mobile_question_source(
     *, adapter: RavenNativeSourceAdapter, owner_user_id: str, channel_id: str, message_id: str, question: str,
     asked_at: datetime,
@@ -72,8 +78,8 @@ def mobile_question_source(
     candidate = RavenNativeSourceCandidate(
         owner_user_id=owner_user_id, assigned_bot_id=MOBILE_ASSISTANT_BOT_ID, conversation_channel_id=channel_id,
         message_channel_id=channel_id, source_title=None, channel_created_at=_aware(asked_at),
-        channel_last_activity_at=_aware(asked_at), message_id=message_id, content=question, content_type="plain",
-        message_created_at=_aware(asked_at), role="user", source_revision=0,
+        channel_last_activity_at=_aware(asked_at), message_id=message_id, content=question,
+        content_type=_content_type(question), message_created_at=_aware(asked_at), role="user", source_revision=0,
     )
     access = StudentAccessContext(user_id=owner_user_id, role="student", course_offering_ids=())
     return adapter.verify_candidate(access=access, channel_id=channel_id, message_id=message_id, candidate=candidate)
@@ -106,7 +112,8 @@ class MobileTurnHistory:
                     RagChatJob.channel_id == channel_id,
                 ).order_by(RagChatJob.accepted_at.asc(), RagChatJob.id.asc()).limit(_MAX_TURNS)
             ).all()
-            rows = [row for row in rows if row.owner_user_id == owner_user_id and row.question]
+            # An image-only question (B1 parity) has question "": still a turn.
+            rows = [row for row in rows if row.owner_user_id == owner_user_id and isinstance(row.question, str)]
         if not rows:
             raise RavenNativeSourceDenied("mobile conversation is not available")
         created = _aware(rows[0].accepted_at)
@@ -135,7 +142,8 @@ class MobileTurnHistory:
         return RavenNativeSourceCandidate(
             owner_user_id=owner, assigned_bot_id=MOBILE_ASSISTANT_BOT_ID, conversation_channel_id=channel,
             message_channel_id=channel, source_title=None, channel_created_at=created,
-            channel_last_activity_at=at, message_id=message_id, content=content, content_type="plain",
+            channel_last_activity_at=at, message_id=message_id, content=content,
+            content_type=_content_type(content) if role == "user" else "plain",
             message_created_at=at, role=role, source_revision=revision,
         )
 
@@ -156,7 +164,11 @@ class MobileTurnHistory:
         )
         if index is None or isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise RavenNativeSourceDenied("mobile history source is not available")
-        window = candidates[max(0, index + 1 - limit): index + 1]
+        # Like Raven's history (Text rows only, B1), an earlier image-only
+        # question is not a history message; only the question being answered
+        # may be one.  Its reply stays.
+        earlier = [item for item in candidates[:index] if item.content_type != "image_only"]
+        window = [*earlier, candidates[index]][-limit:]
         return tuple(self._verified(access, channel_id, item) for item in window)
 
     def resolve_verified_message(

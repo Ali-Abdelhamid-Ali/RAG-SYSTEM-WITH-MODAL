@@ -78,6 +78,13 @@ from scr.integrations.raven_job_contract import (
     failure_notice_text,
 )
 from scr.integrations.model_gateway_readiness import ModelGatewayReadiness
+from scr.integrations.job_done_notify import (
+    JOB_DONE_STATES,
+    JobDoneNotifySettings,
+    JobDonePublisher,
+    RedisJobDonePublisher,
+    redis_client,
+)
 # Same slice (``answering``): the durable answer queue's one deadline and its
 # backoff (the owner's decision, 2026-11-01).
 from scr.integrations.answer_queue_wait import (
@@ -4319,6 +4326,12 @@ def _receipt_confirms_reply(delivery: Any, receipt: Any, requested_reply_id: UUI
     )
 
 
+#: The preview states that report a committed final job state: the ledger's
+#: own (``JOB_DONE_STATES``) plus ``stale``, the preview's name for a delivery
+#: that ``fail_delivery_terminal`` committed as ``failed``.
+_JOB_DONE_PREVIEW_STATES: frozenset[str] = JOB_DONE_STATES | {"stale"}
+
+
 class RavenJobDispatcher:
     """Processes ledger work with fenced short SQL operations around all I/O.
 
@@ -4342,8 +4355,13 @@ class RavenJobDispatcher:
         trace_sink: JobTraceSink | None = None,
         model_readiness: ModelGatewayReadiness | None = None,
         gpu_gate: CachedReadinessGate | None = None,
+        job_done_publisher: JobDonePublisher | None = None,
     ) -> None:
         self._session_factory = session_factory
+        # Capacity review B2/B10 (2026-11-10): "job <id> ended", published
+        # after the final state is committed, wakes a held mobile wait early.
+        # ``None`` keeps the waiters on their polling alone.
+        self._job_done_publisher = job_done_publisher
         self._chat = chat_service
         # Capacity plan 2026-11-09: the local ``gpu-control`` answer is reused
         # for ``RAVEN_JOB_GPU_GATE_CACHE_SECONDS`` instead of a blocking call
@@ -5023,7 +5041,13 @@ class RavenJobDispatcher:
         fallback_status: str | None = None,
         observation_kind: str | None = None,
     ) -> None:
-        """Preview is never on the model/callback critical path."""
+        """Preview is never on the model/callback critical path.
+
+        Every caller runs right after the durable transition it reports, so a
+        final ``state`` here is already committed: the job-done hint goes out
+        from this one place (``_announce_job_done``).
+        """
+        self._announce_job_done(job, state)
         task = asyncio.create_task(
             self._publish_job_preview(
                 job,
@@ -5036,6 +5060,15 @@ class RavenJobDispatcher:
                 observation_kind=observation_kind,
             )
         )
+        self._preview_tasks.add(task)
+        task.add_done_callback(self._preview_tasks.discard)
+
+    def _announce_job_done(self, job: Any, state: str | None) -> None:
+        """Publish ``job_done:<id>`` for a committed final state; best effort, off the critical path."""
+
+        if self._job_done_publisher is None or state not in _JOB_DONE_PREVIEW_STATES:
+            return
+        task = asyncio.create_task(self._job_done_publisher.publish(job.id))
         self._preview_tasks.add(task)
         task.add_done_callback(self._preview_tasks.discard)
 
@@ -5141,6 +5174,7 @@ def create_native_raven_dispatcher(
     course_catalog: Any | None = None,
     pending_files: PendingFileStates | None = None,
     thread_limiters: DispatcherThreadLimiters | None = None,
+    job_done_publisher: JobDonePublisher | None = None,
 ) -> RavenJobDispatcher:
     """Compose the native-only worker from explicit trusted ports.
 
@@ -5189,6 +5223,7 @@ def create_native_raven_dispatcher(
         stream_publisher=stream_publisher,
         trace_sink=trace_sink,
         model_readiness=model_readiness,
+        job_done_publisher=job_done_publisher,
     )
     handler.attach_preview_dispatcher(dispatcher)
     return dispatcher
@@ -5980,6 +6015,7 @@ async def run_native_dispatcher_from_environment(
     library_reranker = None
     library_context_assembler = None
     model_readiness: ModelGatewayReadiness | None = None
+    job_done_publisher: RedisJobDonePublisher | None = None
     try:
         crud = SQLAlchemyRavenChatCrud(session_factory)
         # Native jobs are independently authorized by the bridge reader; the
@@ -6059,6 +6095,10 @@ async def run_native_dispatcher_from_environment(
             native_memory = NativeLangGraphMemory(session_factory=session_factory, checkpoints=checkpoints, renderer=chat._memory)
         if runtime_settings.queue_wait.enabled:
             model_readiness = ModelGatewayReadiness(gateway_url=chat_settings.model_gateway_url)
+        # Capacity review B2/B10: "job ended" over the chat Redis (``job_done_notify``).
+        job_done_settings = JobDoneNotifySettings.from_environment()
+        if job_done_settings.enabled:
+            job_done_publisher = RedisJobDonePublisher(job_done_settings, redis_client(chat_settings.redis_url))
         dispatcher = create_native_raven_dispatcher(
             session_factory=session_factory,
             chat_service=chat,
@@ -6078,6 +6118,7 @@ async def run_native_dispatcher_from_environment(
             # B9: the same fresh-identity resolver reads a waiting question's files.
             pending_files=getattr(library_context_assembler, "course_catalog", None),
             thread_limiters=thread_limiters,
+            job_done_publisher=job_done_publisher,
         )
         async with running_job_trace_sink(trace_sink), AsyncExitStack() as maintenance:
             if feedback_maintenance is not None:
@@ -6087,6 +6128,8 @@ async def run_native_dispatcher_from_environment(
         if model_readiness is not None:
             with suppress(Exception):
                 await model_readiness.close()
+        if job_done_publisher is not None:
+            await job_done_publisher.close()
         if trace_exporter is not None:
             closer = getattr(trace_exporter, "close", None)
             if callable(closer):

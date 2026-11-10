@@ -12,6 +12,12 @@ module only adds what the ``eye_college`` contract needs around that:
   checks from one client address is 429.
 * **Enrolment**: the course must be one of the student's ``LMS Enrollment``
   rows (``EnrollmentReader``), else 403.
+* **General conversation** (2026-11-10, plan wave 3): a question with
+  ``material: none`` (the default) or with images may omit ``course``; it
+  goes to the student's general conversation (``mobile_general_channel_id``,
+  its own history), and no enrolment is read.  Any other course-less
+  question is 417.  ``GET turns?general=true`` / ``turns?conversation_id=``
+  without a course and ``GET conversations`` without a course list them.
 * **Idempotency**: one turn per ``(student, request_id)``
   (``rag_mobile_assistant_turns``); the job id is deterministic in the
   student, the course and the ``request_id``, so a replay finds the same
@@ -29,7 +35,12 @@ module only adds what the ``eye_college`` contract needs around that:
 * **The wait**: ``ask`` re-reads the job every ``poll_interval_seconds`` with
   ``anyio.sleep`` -- no worker thread is held between reads -- for at most
   ``sync_wait_seconds``; then it answers ``request_in_progress`` with the
-  same ``request_id`` and the app polls ``GET /v1/assistant/turns/{id}``.
+  same ``request_id`` and the app polls ``GET /v1/assistant/turns/{id}``
+  (or long-polls it with ``?wait=<seconds>``, at most
+  ``turn_wait_max_seconds``).  With a ``JobDoneWaiter`` (capacity review
+  B2/B10, 2026-11-10) each pause between reads ends early when the
+  dispatcher announces the job's end; the row read stays the authority, so
+  a lost message or Redis down only leaves the polling.
 
 Errors leave as ``MobileRefusal`` (a Frappe-shaped HTTP error) or
 ``MobileUnavailable`` (503, retry later); the route renders both.
@@ -46,8 +57,11 @@ raises only ``MobileRefusal`` / ``MobileUnavailable``.
 from __future__ import annotations
 
 import json
+import logging
+import math
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, runtime_checkable
@@ -70,6 +84,7 @@ from scr.integrations.assistant_mobile.contract import (
     turn_payload,
 )
 from scr.integrations.assistant_mobile.settings import AssistantMobileSettings
+from scr.integrations.job_done_notify import JobDoneWaiter
 from scr.integrations.assistant_mobile.store import (
     ConversationRow,
     MobileTurnStore,
@@ -80,7 +95,7 @@ from scr.integrations.assistant_mobile.store import (
 )
 from scr.integrations.raven_job_contract import canonical_question_digest, deterministic_job_id
 from scr.shared.lms_access import native_lms_name
-from scr.shared.mobile_channel import mobile_channel_id, mobile_message_id
+from scr.shared.mobile_channel import mobile_channel_id, mobile_general_channel_id, mobile_message_id
 from scr.shared.student_principal import StudentPrincipal
 
 __all__ = [
@@ -97,6 +112,7 @@ __all__ = [
     "TurnCitationReader",
 ]
 
+LOGGER = logging.getLogger(__name__)
 MAX_LIST_LIMIT = 50
 DEFAULT_LIST_LIMIT = 20
 _ANSWER_STATUSES = frozenset({"answered", "no_sources"})
@@ -212,6 +228,8 @@ class AssistantMobileService:
     #: Releases the conversation's material binding before a ``material: none``
     #: question (``owner_user_id``, ``site``, ``channel_id``); ``None`` keeps it.
     release_material: Callable[..., Any] | None = None
+    #: "Job ended" hints (``job_done_notify``); ``None``: the wait polls only.
+    job_done: JobDoneWaiter | None = None
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     monotonic: Callable[[], float] = time.monotonic
 
@@ -231,6 +249,11 @@ class AssistantMobileService:
         self, owner_user_id: str, body: bytes, *, selections: SelectionResolver, images: tuple[bytes, ...] = ()
     ) -> dict[str, Any]:
         request = self._parse(body)
+        if request.image_only and not images:
+            # Parity with Raven B1 (2026-11-10): no text is a question only as images.
+            raise MobileRefusal(417, "Invalid request.")
+        if request.general and request.effective_material != "none" and not images:
+            raise MobileRefusal(417, "course is required unless material is none or the question carries images.")
         digest = _turn_digest(request)
         existing = await self._call(self.store.find, owner_user_id=owner_user_id, request_id=request.request_id)
         if existing is not None:
@@ -245,9 +268,11 @@ class AssistantMobileService:
             # the app sends the course with every question instead.
             return self._envelope(TurnView("invalid_request", request.request_id, request.course, request.lesson, None, None,
                                            question=request.question))
-        if not await self._call(self.enrollments.is_enrolled, owner_user_id=owner_user_id, course=request.course):
+        if not request.general and not await self._call(
+            self.enrollments.is_enrolled, owner_user_id=owner_user_id, course=request.course,
+        ):
             raise MobileRefusal(403, "You are not enrolled in this course.")
-        channel = mobile_channel_id(self.site, owner_user_id, request.course, request.conversation)
+        channel = self._channel(owner_user_id, request.course, request.conversation)
         message = mobile_message_id(request.request_id)
         staged = await self._stage_image(channel, message, images)
         selection = await self._selection(request, owner_user_id=owner_user_id, selections=selections, images=staged)
@@ -280,7 +305,7 @@ class AssistantMobileService:
     ) -> dict[str, Any]:
         if (record.course, record.lesson, record.mode, record.question_digest, record.channel_id) != (
             request.course, request.lesson, request.mode, digest,
-            mobile_channel_id(self.site, record.owner_user_id, request.course, request.conversation),
+            self._channel(record.owner_user_id, request.course, request.conversation),
         ):
             raise MobileRefusal(417, "request_id was already used for another question.")
         if await self._call(self.store.job, record) is None:
@@ -380,37 +405,96 @@ class AssistantMobileService:
         if job_id != record.job_id:
             raise MobileUnavailable("job identity mismatch")
 
-    async def _wait(self, record: TurnRecord) -> TurnView:
-        """Re-read the job until it ends or ``sync_wait_seconds`` pass.
+    async def _wait(self, record: TurnRecord, seconds: float | None = None) -> TurnView:
+        """Re-read the job until it ends or ``seconds`` (default ``sync_wait_seconds``) pass.
 
         Capacity review 2026-11-09 (B10): the gap between re-reads grows
         (``poll_backoff``, capped at ``poll_max_seconds``), so a held ask reads
         the job about 11 times in 20 s instead of 40; 3500 held asks were
         7000 reads a second at a fixed half second.
+
+        2026-11-10 (B2/B10): the job-done subscription is opened before the
+        first read, so a job that ends in between still wakes the next
+        pause; any error of the hint path is the plain sleep.
         """
 
-        deadline = self.monotonic() + self.settings.sync_wait_seconds
-        interval = self.settings.poll_interval_seconds
-        while True:
-            view = await self.view(record)
-            remaining = deadline - self.monotonic()
-            if view.status != "request_in_progress" or remaining <= 0:
-                return view
-            await anyio.sleep(min(interval, remaining))
-            interval = min(interval * self.settings.poll_backoff, self.settings.poll_max_seconds)
+        budget = self.settings.sync_wait_seconds if seconds is None else seconds
+        if budget <= 0:
+            return await self.view(record)  # nothing to wait for: no subscription either
+        async with self._job_done_signal(record.job_id) as pause:
+            deadline = self.monotonic() + budget
+            interval = self.settings.poll_interval_seconds
+            while True:
+                view = await self.view(record)
+                remaining = deadline - self.monotonic()
+                if view.status != "request_in_progress" or remaining <= 0:
+                    return view
+                await pause(min(interval, remaining))
+                interval = min(interval * self.settings.poll_backoff, self.settings.poll_max_seconds)
+
+    @asynccontextmanager
+    async def _job_done_signal(self, job_id: UUID) -> AsyncIterator[Callable[[float], Awaitable[Any]]]:
+        """The pause between two reads: the job-done signal's wait, else ``anyio.sleep``."""
+
+        subscription: Any = None
+        signal: Any = None
+        if self.job_done is not None:
+            try:
+                subscription = self.job_done.subscribe(job_id)
+                signal = await subscription.__aenter__()
+            except Exception:  # noqa: BLE001 - no hint: the wait polls as before
+                LOGGER.warning("assistant_mobile_job_done_unavailable stage=subscribe")
+                signal = None
+        if signal is None:
+            yield anyio.sleep
+            return
+
+        async def pause(seconds: float) -> None:
+            started = self.monotonic()
+            try:
+                await signal.wait(seconds)
+            except Exception:  # noqa: BLE001 - the hint failed: sleep what is left of the pause
+                LOGGER.warning("assistant_mobile_job_done_unavailable stage=wait")
+                await anyio.sleep(max(0.0, seconds - (self.monotonic() - started)))
+
+        try:
+            yield pause
+        finally:
+            with suppress(Exception):
+                await subscription.__aexit__(None, None, None)
 
     # -- GET /v1/assistant/turns/{request_id} ----------------------------
 
-    async def turn(self, owner_user_id: str, request_id: str, *, conversation_id: str | None = None) -> dict[str, Any]:
+    async def turn(
+        self, owner_user_id: str, request_id: str, *, conversation_id: str | None = None, wait: str | None = None,
+    ) -> dict[str, Any]:
+        """One turn; with ``wait`` (seconds) held until it ends, at most ``turn_wait_max_seconds``."""
+
+        seconds = self._wait_seconds(wait)
         record = await self._call(self.store.find, owner_user_id=owner_user_id, request_id=self._request_id(request_id, 404))
         if record is None:
             raise MobileRefusal(404, "Turn not found.")
         if conversation_id is not None:
             # W6: a turn read as part of one conversation must belong to it.
             conversation = self._conversation(conversation_id, 404)
-            if record.channel_id != mobile_channel_id(self.site, owner_user_id, record.course, conversation):
+            if record.channel_id != self._channel(owner_user_id, record.course, conversation):
                 raise MobileRefusal(404, "Turn not found.")
+        if seconds > 0:
+            return self._envelope(await self._wait(record, seconds))
         return self._envelope(await self.view(record))
+
+    def _wait_seconds(self, wait: str | None) -> float:
+        """``?wait=``: a number of seconds >= 0, capped at ``turn_wait_max_seconds``; else 417."""
+
+        if wait is None:
+            return 0.0
+        try:
+            seconds = float(wait)
+        except ValueError:
+            raise MobileRefusal(417, "wait must be a number of seconds.") from None
+        if not math.isfinite(seconds) or seconds < 0:
+            raise MobileRefusal(417, "wait must be a number of seconds.")
+        return min(seconds, self.settings.turn_wait_max_seconds)
 
     # -- GET /v1/assistant/status ----------------------------------------
 
@@ -452,29 +536,39 @@ class AssistantMobileService:
 
     async def turns(
         self, owner_user_id: str, *, limit: str | None, before: str | None, course: str | None = None,
-        conversation_id: str | None = None,
+        conversation_id: str | None = None, general: str | None = None,
     ) -> dict[str, Any]:
+        """The student's turns, newest first.
+
+        No filter: every turn.  ``course``: that course's turns (and with
+        ``conversation_id`` one conversation of it).  ``general=true``
+        (2026-11-10): only the general (course-less) turns; a
+        ``conversation_id`` without a course is one general conversation.
+        """
+
         if course is not None:
             try:
                 course = native_lms_name(course)
             except ValueError:
                 raise MobileRefusal(417, "course is invalid.") from None
+        only_general = self._flag(general, "general")
+        if only_general and course is not None:
+            raise MobileRefusal(417, "general and course cannot be combined.")
         conversation = None if conversation_id is None else self._conversation(conversation_id, 417)
-        if conversation is not None and course is None:
-            raise MobileRefusal(417, "conversation_id needs course.")
-        channel = None if conversation is None else mobile_channel_id(
-            self.site, owner_user_id, course, conversation)  # type: ignore[arg-type]
+        only_general = only_general or (conversation is not None and course is None)
+        channel = None if conversation is None else self._channel(owner_user_id, course, conversation)
         size = self._limit(limit)
         cursor = None
         if before is not None:
             cursor = await self._call(self.store.find, owner_user_id=owner_user_id, request_id=self._request_id(before, 417))
             if cursor is None or (course is not None and cursor.course != course) or (
-                channel is not None and cursor.channel_id != channel
-            ):
+                only_general and cursor.course is not None
+            ) or (channel is not None and cursor.channel_id != channel):
                 raise MobileRefusal(417, "before is not one of your turns.")
         records = await self._call(
             self.store.page, owner_user_id=owner_user_id, limit=size + 1, before=cursor, course=course,
             **({"channel_id": channel} if channel is not None else {}),
+            **({"general": True} if only_general else {}),
         )
         page = records[:size]
         views = [turn_payload(await self.view(record), self.settings.zone) for record in page]
@@ -498,22 +592,23 @@ class AssistantMobileService:
         The default conversation (no ``conversation_id``) is listed with
         ``conversation_id: null``.  ``before`` is a previous page's
         ``next_before``: a conversation's id, or ``default`` for the default one.
+        Without ``course`` (2026-11-10): the student's general conversations,
+        listed the same way.
         """
 
-        if course is None:
-            raise MobileRefusal(417, "course is required.")
-        try:
-            course = native_lms_name(course)
-        except ValueError:
-            raise MobileRefusal(417, "course is invalid.") from None
+        if course is not None:
+            try:
+                course = native_lms_name(course)
+            except ValueError:
+                raise MobileRefusal(417, "course is invalid.") from None
         size = self._limit(limit)
-        default_channel = mobile_channel_id(self.site, owner_user_id, course)
+        default_channel = self._channel(owner_user_id, course)
         rows = await self._call(self.store.conversations, owner_user_id=owner_user_id, course=course)
         listed = [
             row for row in rows
             if row.channel_id == default_channel or (
                 row.conversation_id is not None
-                and row.channel_id == mobile_channel_id(self.site, owner_user_id, course, row.conversation_id)
+                and row.channel_id == self._channel(owner_user_id, course, row.conversation_id)
             )
         ]
         start = 0
@@ -543,6 +638,23 @@ class AssistantMobileService:
         return envelope(data, now=self.clock(), zone=self.settings.zone)
 
     # -- shared ------------------------------------------------------------
+
+    def _channel(self, owner_user_id: str, course: str | None, conversation: str | None = None) -> str:
+        """The conversation's channel: the course's, or the general one when there is no course."""
+
+        if course is None:
+            return mobile_general_channel_id(self.site, owner_user_id, conversation)
+        return mobile_channel_id(self.site, owner_user_id, course, conversation)
+
+    @staticmethod
+    def _flag(value: str | None, name: str) -> bool:
+        """A ``true``/``false`` query flag (absent is false); anything else is 417."""
+
+        if value is None or value == "false":
+            return False
+        if value == "true":
+            return True
+        raise MobileRefusal(417, f"{name} must be true or false.")
 
     @staticmethod
     def _limit(limit: str | None) -> int:
@@ -574,7 +686,7 @@ class AssistantMobileService:
             message=MODEL_WAKING_MESSAGE if waking else None,
         )
 
-    def _citations(self, answer: str | None, rows: Any, *, course: str) -> tuple[MobileCitation, ...]:
+    def _citations(self, answer: str | None, rows: Any, *, course: str | None) -> tuple[MobileCitation, ...]:
         """One citation per ``{{n}}`` of the delivered text, in number order (2026-11-03).
 
         The numbers, books and pages are read back from the answer's own

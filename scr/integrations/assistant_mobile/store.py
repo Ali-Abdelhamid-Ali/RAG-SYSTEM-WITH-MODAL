@@ -8,6 +8,10 @@
   through ``RagChatJobRepository.count_student_questions_since``.
 * ``rag_chat_jobs``: the state, outcome and answer of a turn's job.
 
+A general (course-less) turn (2026-11-10) is stored with ``course = ''``
+(``GENERAL_COURSE``: the column stays NOT NULL, no migration) and read back
+as ``course=None``; nothing outside this module sees the empty string.
+
 Both tables are ``answering``'s, so this module reads no other slice.  The
 turn's displayed citations join ``retrieval_results`` and the library tables
 of two other slices; that read is ``citations.py`` (composition root), behind
@@ -35,12 +39,21 @@ from scr.DB.models.rag_chat_job import RagChatJob
 
 __all__ = [
     "ConversationRow",
+    "GENERAL_COURSE",
     "MobileTurnStore",
     "TurnCitationRow",
     "TurnExists",
     "TurnJob",
     "TurnRecord",
 ]
+
+
+#: The stored ``course`` of a general turn (no LMS course is ever empty).
+GENERAL_COURSE = ""
+
+
+def _stored_course(course: str | None) -> str:
+    return GENERAL_COURSE if course is None else course
 
 
 class TurnExists(RuntimeError):
@@ -54,7 +67,8 @@ class TurnRecord:
     request_id: UUID
     site: str
     channel_id: str
-    course: str
+    #: ``None``: the general conversation (no course).
+    course: str | None
     lesson: str | None
     mode: str
     question_digest: str
@@ -119,7 +133,7 @@ def _aware(value: datetime) -> datetime:
 def _record(row: MobileAssistantTurn) -> TurnRecord:
     return TurnRecord(
         job_id=row.job_id, owner_user_id=row.owner_user_id, request_id=UUID(row.request_id), site=row.site,
-        channel_id=row.channel_id, course=row.course, lesson=row.lesson, mode=row.mode,
+        channel_id=row.channel_id, course=row.course or None, lesson=row.lesson, mode=row.mode,
         question_digest=row.question_digest, created_at=_aware(row.created_at),
         conversation_id=row.conversation_id,
     )
@@ -159,7 +173,8 @@ class MobileTurnStore:
             with self._session_factory() as session, session.begin():
                 session.add(MobileAssistantTurn(
                     job_id=record.job_id, owner_user_id=record.owner_user_id, request_id=str(record.request_id),
-                    site=record.site, channel_id=record.channel_id, course=record.course, lesson=record.lesson,
+                    site=record.site, channel_id=record.channel_id, course=_stored_course(record.course),
+                    lesson=record.lesson,
                     mode=record.mode, question_digest=record.question_digest,
                     created_at=normalize_utc(record.created_at).replace(tzinfo=None),
                     conversation_id=record.conversation_id,
@@ -193,16 +208,21 @@ class MobileTurnStore:
 
     def page(
         self, *, owner_user_id: str, limit: int, before: TurnRecord | None = None, course: str | None = None,
-        channel_id: str | None = None,
+        channel_id: str | None = None, general: bool = False,
     ) -> list[TurnRecord]:
         """Newest first; ``before`` is the last turn of the previous page (exclusive).
 
-        ``course`` filters; ``channel_id`` (W6) keeps one conversation of it.
+        ``course`` filters; ``general`` (2026-11-10) keeps only the general
+        (course-less) turns instead; ``channel_id`` (W6) keeps one
+        conversation of either.
         """
 
+        if general and course is not None:
+            raise ValueError("a page is of one course or of the general conversations, not both")
+        wanted = GENERAL_COURSE if general else course
         conditions = [MobileAssistantTurn.owner_user_id == owner_user_id]
-        if course is not None:
-            conditions.append(MobileAssistantTurn.course == course)
+        if wanted is not None:
+            conditions.append(MobileAssistantTurn.course == wanted)
         if channel_id is not None:
             conditions.append(MobileAssistantTurn.channel_id == channel_id)
         if before is not None:
@@ -219,18 +239,21 @@ class MobileTurnStore:
             ).all()
             return [
                 _record(row) for row in rows
-                if row.owner_user_id == owner_user_id and (course is None or row.course == course)
+                if row.owner_user_id == owner_user_id and (wanted is None or row.course == wanted)
                 and (channel_id is None or row.channel_id == channel_id)
             ]
 
-    def conversations(self, *, owner_user_id: str, course: str) -> list[ConversationRow]:
+    def conversations(self, *, owner_user_id: str, course: str | None) -> list[ConversationRow]:
         """Every conversation of the student in one course, newest activity first (M1).
+
+        ``course=None`` (2026-11-10): the student's general conversations.
 
         One read of the student's turns of the course (``ix_rag_mobile_turn_
         owner_created``) grouped by channel, then one read of the first
         question of each.  Unpaged: the service pages the result.
         """
 
+        course = _stored_course(course)
         with self._session_factory() as session:
             rows = session.execute(
                 select(MobileAssistantTurn.owner_user_id, MobileAssistantTurn.course, MobileAssistantTurn.channel_id,

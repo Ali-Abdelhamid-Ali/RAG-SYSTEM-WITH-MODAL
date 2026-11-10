@@ -76,9 +76,10 @@ class Store:
         ) for channel, turns in groups.items()]
         return sorted(rows, key=lambda row: (row.last_activity_at, row.channel_id), reverse=True)
 
-    def page(self, *, owner_user_id, limit, before=None, course=None, channel_id=None):
+    def page(self, *, owner_user_id, limit, before=None, course=None, channel_id=None, general=False):
         mine = sorted((turn for (owner, _), turn in self.turns.items()
                        if owner == owner_user_id and course in (None, turn.course)
+                       and (not general or turn.course is None)
                        and channel_id in (None, turn.channel_id)),
                       key=lambda turn: (turn.created_at, turn.job_id), reverse=True)
         if before is not None:
@@ -541,7 +542,6 @@ def test_conversations_page_with_before_and_next_before() -> None:
 
 
 @pytest.mark.parametrize(("query", "message"), [
-    ({"course": None}, "course is required."),
     ({"course": "x" * 141}, "course is invalid."),
     ({"limit": "0"}, "limit must be between 1 and 50."),
     ({"limit": "51"}, "limit must be between 1 and 50."),
@@ -937,7 +937,10 @@ def test_turns_can_be_read_per_conversation() -> None:
     assert [turn["request_id"] for turn in listed["turns"]] == [str(inside)]
     assert listed["conversation_id"] == str(conversation)
     assert len(page(course=COURSE)["turns"]) == 2, "without conversation_id: every turn of the course, as before"
-    for arguments in ({"conversation_id": str(conversation)}, {"course": COURSE, "conversation_id": "nope"}):
+    # 2026-11-10: a conversation_id without a course is a general conversation (it was 417), here empty.
+    assert page(conversation_id=str(conversation))["turns"] == []
+    for arguments in ({"course": COURSE, "conversation_id": "nope"}, {"course": COURSE, "general": "true"},
+                      {"general": "yes"}):
         with pytest.raises(MobileRefusal) as refused:
             anyio.run(lambda arguments=arguments: service.turns(USER, limit=None, before=None, **arguments))
         assert refused.value.status_code == 417
@@ -979,3 +982,344 @@ def test_a_refused_or_sourceless_ask_echoes_its_question() -> None:
     assert _data(_ask(service, _body(question="/مواد")))["question"] == "/مواد"
     empty = _data(_ask(service, _body(material="course", question="What?"), selections=Selections(result=None)))
     assert (empty["status"], empty["question"]) == ("no_sources", "What?")
+
+
+# -- the job-done hint (capacity review B2/B10, 2026-11-10) ---------------------------
+
+
+class _Signals:
+    """A ``JobDoneWaiter`` double: ``fire`` makes the open wait return early; ``broken`` fails."""
+
+    def __init__(self, clock: Clock, *, broken: str | None = None) -> None:
+        self.clock, self.broken = clock, broken
+        self.fired: set[UUID] = set()
+        self.opened: list[UUID] = []
+        self.closed: list[UUID] = []
+        self.waits: list[tuple[float, bool]] = []
+
+    def subscribe(self, job_id):
+        from contextlib import asynccontextmanager
+
+        signals = self
+
+        class _Signal:
+            async def wait(self, seconds):
+                if signals.broken == "wait":
+                    raise ConnectionError("redis down")
+                woke = job_id in signals.fired
+                signals.fired.discard(job_id)
+                signals.clock.mono += 0.0 if woke else seconds
+                signals.waits.append((seconds, woke))
+                return woke
+
+        @asynccontextmanager
+        async def context():
+            if signals.broken == "subscribe":
+                raise ConnectionError("redis down")
+            self.opened.append(job_id)
+            try:
+                yield _Signal()
+            finally:
+                self.closed.append(job_id)
+
+        return context()
+
+
+def _patched_sleep(clock: Clock, sleeps: list[float]):
+    import scr.integrations.assistant_mobile.service as module
+
+    async def sleep(seconds):
+        sleeps.append(seconds)
+        clock.mono += seconds
+
+    return module, sleep
+
+
+def _deliver_on(store: Store, *, signals: _Signals | None = None):
+    """A step that finishes the job (and, with ``signals``, publishes its hint)."""
+
+    def finish():
+        job_id = next(iter(store.jobs))
+        store.jobs[job_id] = replace(store.jobs[job_id], state="delivered", answer_content=ANSWER, outcome="model")
+        if signals is not None:
+            signals.fired.add(job_id)
+
+    return finish
+
+
+def test_the_hint_wakes_the_held_ask_before_its_next_poll() -> None:
+    service, store, clock = _service(wait=20.0)
+    service.acceptor.finish = None
+    service.job_done = signals = _Signals(clock)
+    original = signals.subscribe
+
+    def subscribe(job_id):
+        # The dispatcher commits the answer and publishes while the ask holds its subscription.
+        signals.fired.add(job_id)
+        store.jobs[job_id] = replace(store.jobs[job_id], state="delivered", answer_content=ANSWER, outcome="model")
+        return original(job_id)
+
+    signals.subscribe = subscribe
+    data = _data(_ask(service, _body()))
+    assert data["status"] == "answered"
+    # The subscription opened before the first read; the row already read final, so no pause was needed.
+    assert len(signals.opened) == 1 and signals.closed == signals.opened and signals.waits == []
+
+
+def test_a_hint_that_arrives_during_a_pause_ends_it_at_once() -> None:
+    service, store, clock = _service(wait=20.0)
+    service.acceptor.finish = None
+    service.job_done = signals = _Signals(clock)
+    finish = _deliver_on(store, signals=signals)
+
+    real_subscribe = signals.subscribe
+
+    def subscribe(job_id):
+        context = real_subscribe(job_id)
+
+        class _Wrapped:
+            async def __aenter__(self):
+                signal = await context.__aenter__()
+                inner = signal.wait
+
+                async def wait(seconds):
+                    if not signals.waits:
+                        finish()  # the job ends during the first pause
+                    return await inner(seconds)
+
+                signal.wait = wait
+                return signal
+
+            async def __aexit__(self, *exc):
+                return await context.__aexit__(*exc)
+
+        return _Wrapped()
+
+    signals.subscribe = subscribe
+    data = _data(_ask(service, _body()))
+    assert data["status"] == "answered"
+    assert signals.waits == [(0.05, True)], "one pause, ended by the hint; no further poll"
+    assert clock.mono == 0.0, "no time spent waiting for the next poll"
+
+
+def test_a_lost_hint_falls_back_to_the_same_polling() -> None:
+    service, store, clock = _service(wait=1.0)
+    service.acceptor.finish = None
+    service.job_done = signals = _Signals(clock)  # never fires: the message was lost
+    real_subscribe = signals.subscribe
+
+    def subscribe(job_id):
+        context = real_subscribe(job_id)
+
+        class _Wrapped:
+            async def __aenter__(self):
+                signal = await context.__aenter__()
+                inner = signal.wait
+
+                async def wait(seconds):
+                    woke = await inner(seconds)
+                    if len(signals.waits) == 3:
+                        _deliver_on(store)()  # committed, but no message
+                    return woke
+
+                signal.wait = wait
+                return signal
+
+            async def __aexit__(self, *exc):
+                return await context.__aexit__(*exc)
+
+        return _Wrapped()
+
+    signals.subscribe = subscribe
+    assert _data(_ask(service, _body()))["status"] == "answered"
+    assert [seconds for seconds, _woke in signals.waits] == pytest.approx([0.05, 0.1, 0.2]), "the B10 backoff, unchanged"
+    assert not any(woke for _seconds, woke in signals.waits)
+
+
+@pytest.mark.parametrize("broken", ["subscribe", "wait"])
+def test_redis_down_is_plain_polling_and_never_fails_the_ask(broken) -> None:
+    service, store, clock = _service(wait=1.0)
+    service.acceptor.finish = None
+    service.job_done = _Signals(clock, broken=broken)
+    sleeps: list[float] = []
+    module, sleep = _patched_sleep(clock, sleeps)
+
+    async def scenario():
+        async def counted(seconds):
+            await sleep(seconds)
+            if len(sleeps) == 2:
+                _deliver_on(store)()
+
+        original = module.anyio.sleep
+        module.anyio.sleep = counted
+        try:
+            return await service.ask(USER, _body(), selections=Selections())
+        finally:
+            module.anyio.sleep = original
+
+    assert _data(anyio.run(scenario))["status"] == "answered"
+    assert sleeps == pytest.approx([0.05, 0.1])
+
+
+def test_the_turn_long_poll_waits_for_the_answer_bounded_by_its_setting() -> None:
+    service, store, clock = _service(turn_wait_max_seconds=5.0)
+    service.acceptor.finish = None
+    request_id = uuid4()
+    assert _data(_ask(service, _body(request_id)))["status"] == "request_in_progress"
+    sleeps: list[float] = []
+    module, sleep = _patched_sleep(clock, sleeps)
+
+    async def scenario(wait):
+        original = module.anyio.sleep
+        module.anyio.sleep = sleep
+        try:
+            return await service.turn(USER, str(request_id), wait=wait)
+        finally:
+            module.anyio.sleep = original
+
+    started = clock.mono
+    assert _data(anyio.run(scenario, "600"))["status"] == "request_in_progress"
+    assert clock.mono - started == pytest.approx(5.0), "a larger wait is cut to ASSISTANT_TURN_WAIT_MAX_SECONDS"
+    sleeps.clear()
+    assert _data(anyio.run(scenario, None))["status"] == "request_in_progress" and sleeps == [], "no wait: one read"
+    for bad in ("soon", "-1", "nan", "inf"):
+        with pytest.raises(MobileRefusal) as refused:
+            anyio.run(scenario, bad)
+        assert refused.value.status_code == 417
+    job_id = next(iter(store.jobs))
+    store.jobs[job_id] = replace(store.jobs[job_id], state="delivered", answer_content=ANSWER, outcome="model")
+    sleeps.clear()
+    assert _data(anyio.run(scenario, "5"))["status"] == "answered" and sleeps == [], "a finished turn returns at once"
+
+
+def test_the_long_poll_ceiling_is_a_typed_setting() -> None:
+    assert AssistantMobileSettings.from_environment({}).turn_wait_max_seconds == 20.0
+    assert AssistantMobileSettings.from_environment({"ASSISTANT_TURN_WAIT_MAX_SECONDS": "0"}).turn_wait_max_seconds == 0.0
+    with pytest.raises(RuntimeError):
+        AssistantMobileSettings.from_environment({"ASSISTANT_TURN_WAIT_MAX_SECONDS": "61"})
+
+
+# -- the general (course-less) conversation (plan wave 3, 2026-11-10) -------------------
+
+
+def _general_body(request_id: UUID | None = None, **overrides) -> bytes:
+    body = {"question": "What is a mnemonic for the cranial nerves?", "request_id": str(request_id or uuid4()),
+            **overrides}
+    return json.dumps({key: value for key, value in body.items() if value is not None}).encode()
+
+
+def test_a_question_without_course_goes_to_the_general_conversation_without_an_enrolment_read() -> None:
+    from scr.shared.mobile_channel import mobile_general_channel_id
+
+    enrollments = Enrollments(courses=())
+    service, store, _ = _service(enrollments=enrollments)
+    request_id = uuid4()
+    selections = Selections()
+    data = _data(_ask(service, _general_body(request_id), selections=selections))
+    assert data["status"] == "answered" and data["course"] is None
+    turn = store.turns[(USER, request_id)]
+    assert turn.course is None and turn.channel_id == mobile_general_channel_id(SITE, USER)
+    assert enrollments.calls == 0, "no course, no enrolment check"
+    assert selections.calls == [], "material none searches nothing"
+    [(source, selection)] = service.acceptor.accepted
+    assert selection is None and source.conversation_channel_id == mobile_general_channel_id(SITE, USER)
+    # Explicit material none and a conversation of its own.
+    conversation = uuid4()
+    other = uuid4()
+    _ask(service, _general_body(other, material="none", conversation_id=str(conversation)))
+    assert store.turns[(USER, other)].channel_id == mobile_general_channel_id(SITE, USER, str(conversation))
+    assert len({mobile_general_channel_id(SITE, USER), mobile_general_channel_id(SITE, USER, str(conversation)),
+                mobile_channel_id(SITE, USER, "general")}) == 3, "never the channel of a course named general"
+
+
+def test_a_course_less_question_with_images_is_general_whatever_the_material() -> None:
+    from scr.shared.mobile_channel import mobile_general_channel_id
+
+    service, store, _ = _service(enrollments=Enrollments(courses=()))
+    service.image_stager = stager = _Stager()
+    request_id = uuid4()
+    data = _data(anyio.run(lambda: service.ask(USER, _general_body(request_id, material="course"),
+                                               selections=Selections(), images=(PNG,))))
+    assert data["status"] == "answered" and data["course"] is None
+    assert stager.staged == [(mobile_general_channel_id(SITE, USER), mobile_message_id(request_id), PNG)]
+
+
+@pytest.mark.parametrize("overrides", [{"material": "course"}, {"material": "selection", "lessons": ["cornea"]},
+                                       {"lesson": "cornea"}])
+def test_a_course_less_question_that_needs_course_material_is_417(overrides) -> None:
+    service, store, _ = _service()
+    with pytest.raises(MobileRefusal) as refused:
+        _ask(service, _general_body(**overrides))
+    assert refused.value.status_code == 417 and "course is required" in refused.value.message
+    assert store.turns == {}
+
+
+def test_a_general_turn_replays_and_reads_like_any_other() -> None:
+    service, store, _ = _service()
+    request_id = uuid4()
+    conversation = str(uuid4())
+    first = _data(_ask(service, _general_body(request_id, conversation_id=conversation)))
+    assert _data(_ask(service, _general_body(request_id, conversation_id=conversation))) == first
+    assert len(service.acceptor.accepted) == 1
+    for change in ({"course": COURSE}, {"conversation_id": None}):
+        with pytest.raises(MobileRefusal) as refused:
+            _ask(service, _general_body(request_id, **{"conversation_id": conversation, **change}))
+        assert refused.value.status_code == 417, "a replay into another conversation is refused"
+    read = _data(anyio.run(lambda: service.turn(USER, str(request_id), conversation_id=conversation)))
+    assert read["course"] is None and read["status"] == "answered"
+    with pytest.raises(MobileRefusal):
+        anyio.run(lambda: service.turn(USER, str(request_id), conversation_id=str(uuid4())))
+
+
+def test_general_turns_and_conversations_are_listed_apart_from_the_courses() -> None:
+    service, store, clock = _service()
+    in_course, general_default, general_new = uuid4(), uuid4(), uuid4()
+    conversation = str(uuid4())
+    _ask(service, _body(in_course))
+    clock.now += timedelta(seconds=1)
+    _ask(service, _general_body(general_default))
+    clock.now += timedelta(seconds=1)
+    _ask(service, _general_body(general_new, conversation_id=conversation))
+
+    def page(**arguments):
+        return _data(anyio.run(lambda: service.turns(USER, limit=None, before=None, **arguments)))
+
+    assert len(page()["turns"]) == 3, "no filter: every turn, as before"
+    assert [turn["request_id"] for turn in page(course=COURSE)["turns"]] == [str(in_course)]
+    general = page(general="true")
+    assert [turn["request_id"] for turn in general["turns"]] == [str(general_new), str(general_default)]
+    assert general["course"] is None and general["conversation_id"] is None
+    assert [turn["request_id"] for turn in page(conversation_id=conversation)["turns"]] == [str(general_new)]
+    with pytest.raises(MobileRefusal):
+        anyio.run(lambda: service.turns(USER, limit=None, before=str(in_course), general="true"))
+    listed = _conversations(service, course=None)
+    assert listed["course"] is None
+    assert [(row["conversation_id"], row["turn_count"]) for row in listed["conversations"]] == [
+        (conversation, 1), (None, 1)]
+    assert [row["conversation_id"] for row in _conversations(service)["conversations"]] == [None]
+
+
+# -- an image with no text (parity with Raven B1, 2026-11-10) -------------------------
+
+
+def test_an_image_with_no_text_is_a_question_and_no_text_without_an_image_is_417() -> None:
+    service, store, _ = _service()
+    service.image_stager = stager = _Stager()
+    request_id = uuid4()
+    body = _general_body(request_id, question=None)
+    data = _data(anyio.run(lambda: service.ask(USER, body, selections=Selections(), images=(PNG,))))
+    assert data["status"] == "answered" and data["question"] == ""
+    [(source, selection)] = service.acceptor.accepted
+    assert source.content == "" and selection == ("images-only", (f"ref:{mobile_message_id(request_id)}:0",))
+    # The digest binds the empty text: the same request_id with text is another question.
+    again = _data(anyio.run(lambda: service.ask(USER, body, selections=Selections(), images=(PNG,))))
+    assert again["turn_id"] == data["turn_id"] and len(service.acceptor.accepted) == 1
+    with pytest.raises(MobileRefusal) as refused:
+        anyio.run(lambda: service.ask(USER, _general_body(request_id, question="Now with words"),
+                                      selections=Selections(), images=(PNG,)))
+    assert refused.value.status_code == 417
+    for empty in (_general_body(question=None), _general_body(question=""), _body(question="")):
+        with pytest.raises(MobileRefusal) as refused:
+            _ask(service, empty)
+        assert (refused.value.status_code, refused.value.message) == (417, "Invalid request.")
+    assert len(store.turns) == 1 and len(stager.staged) == 1

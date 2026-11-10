@@ -70,14 +70,15 @@ class StubService(AssistantMobileService):
             raise self._ask
         return {"message": {"data": {"status": "answered"}, "meta": {"server_time": "x"}}}
 
-    async def turn(self, owner, request_id, *, conversation_id=None):
-        if conversation_id is not None:
-            return {"message": {"data": {"request_id": request_id, "conversation_id": conversation_id}, "meta": {}}}
+    async def turn(self, owner, request_id, *, conversation_id=None, wait=None):
+        if conversation_id is not None or wait is not None:
+            return {"message": {"data": {"request_id": request_id, "conversation_id": conversation_id, "wait": wait},
+                                "meta": {}}}
         raise MobileRefusal(404, "Turn not found.")
 
-    async def turns(self, owner, *, limit, before, course=None, conversation_id=None):
+    async def turns(self, owner, *, limit, before, course=None, conversation_id=None, general=None):
         return {"message": {"data": {"turns": [], "limit": limit, "before": before, "course": course,
-                                     "conversation_id": conversation_id}, "meta": {}}}
+                                     "conversation_id": conversation_id, "general": general}, "meta": {}}}
 
     def status(self):
         return {"message": {"data": {"assistant_grounded": True}, "meta": {}}}
@@ -179,6 +180,11 @@ def test_turn_and_list_routes_reach_the_service() -> None:
     assert status == 200 and body["message"]["data"]["conversation_id"] == "c-1"
     status, _, body, _ = _call(app, "GET", f"/v1/assistant/turns/{uuid4()}", headers=AUTH, query="conversation_id=c-2")
     assert status == 200 and body["message"]["data"]["conversation_id"] == "c-2"
+    # 2026-11-10: the long-poll seconds and the general filter reach the service unparsed.
+    status, _, body, _ = _call(app, "GET", f"/v1/assistant/turns/{uuid4()}", headers=AUTH, query="wait=15")
+    assert status == 200 and body["message"]["data"]["wait"] == "15"
+    status, _, body, _ = _call(app, "GET", "/v1/assistant/turns", headers=AUTH, query="general=true")
+    assert status == 200 and body["message"]["data"]["general"] == "true"
     status, _, body, _ = _call(app, "GET", "/v1/assistant/status", headers=AUTH)
     assert status == 200 and body["message"]["data"] == {"assistant_grounded": True}
     status, _, body, _ = _call(app, "GET", "/v1/assistant/status")
