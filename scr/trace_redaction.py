@@ -481,7 +481,7 @@ _ENUMS: Mapping[str, frozenset[str]] = MappingProxyType({
     "citation_status": _CITATION_STATUSES,
     "image_grounding_outcome": frozenset({"material_rejected"}),
     # Mirrors ``native_library.REGENERATION_REASONS`` (2026-11-08), pinned by a test.
-    "regeneration_reason": frozenset({"empty", "repetitive", "echo", "incomplete"}),
+    "regeneration_reason": frozenset({"empty", "repetitive", "echo", "incomplete", "foreign_script"}),
     # Mirrors ``native_library.PIVOT_STATUSES`` (plan 2026-11-08 A8), pinned by a test.
     "pivot_status": frozenset({"translated", "rejected", "failed"}),
     "image_response_kind": frozenset({"image_interpretation", "answer", "clarification"}),

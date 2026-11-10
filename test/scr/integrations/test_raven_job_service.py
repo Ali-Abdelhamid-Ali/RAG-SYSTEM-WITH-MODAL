@@ -3793,6 +3793,7 @@ def test_native_library_retrieval_cycle_is_configurable_and_zero_seeds_turn_the_
     evidence = jobs.native_library_runtime_policy_evidence()
     assert evidence["retrieval_cycle"] == {
         "candidates": 12, "keep": 4, "neighbor_seeds": 0, "neighbors_per_seed": 2, "min_relevance": 0.1,
+        "near_duplicate_threshold": 0.8,
     }
     assert evidence["neighbors"] == {"enabled": False}
     # The relevance floor (2026-11-03) reaches the retrieval policy as the setting's version.
@@ -3859,6 +3860,7 @@ def test_native_runtime_policy_evidence_records_the_resolved_retrieval_cycle(mon
 
     assert policy["retrieval_cycle"] == {
         "candidates": 20, "keep": 5, "neighbor_seeds": 5, "neighbors_per_seed": 2, "min_relevance": 0.1,
+        "near_duplicate_threshold": 0.8,
     }
     assert policy["neighbors"] == {"enabled": True, "timeout_seconds": 15.0, "context": "merged-into-source-v1"}
     assert _normalize_runtime_policy(policy)["retrieval_cycle"] == policy["retrieval_cycle"]

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -99,6 +100,12 @@ ANSWER_MIN_COMPLETE_TOKENS_ENV = "RAVEN_ANSWER_MIN_COMPLETE_TOKENS"
 #: ("...are:") had 8, 11, 14 and 19 tokens; the shortest sound answers 20-21
 #: (``design/review/eval/VALIDATION-20261108.ar.md`` §2).  0 is off.
 DEFAULT_ANSWER_MIN_COMPLETE_TOKENS = 20
+ANSWER_MAX_FOREIGN_LETTERS_ENV = "RAVEN_ANSWER_MAX_FOREIGN_LETTERS"
+#: Plan phase 7 / F1 (2026-11-10): the newest earlier answer enters the prompt
+#: with more of its words than the older ones, so a follow-up keeps its context.
+HISTORY_LAST_ANSWER_MAX_WORDS_ENV = "RAVEN_HISTORY_LAST_ANSWER_MAX_WORDS"
+DEFAULT_HISTORY_LAST_ANSWER_MAX_WORDS = 300
+DEFAULT_ANSWER_MAX_FOREIGN_LETTERS = 0
 MAX_ANSWER_MIN_COMPLETE_TOKENS = 256
 #: How much of an earlier assistant answer the next prompt sees (2026-11-05):
 #: a small model copies long context verbatim, so a prior answer is kept to
@@ -120,8 +127,18 @@ class AnswerQualitySettings:
     regeneration_enabled: bool = True
     regeneration_timeout_seconds: float = DEFAULT_ANSWER_REGENERATION_TIMEOUT_SECONDS
     answer_min_complete_tokens: int = DEFAULT_ANSWER_MIN_COMPLETE_TOKENS
+    #: Letters of a third script an answer may hold before one regeneration
+    #: (``RAVEN_ANSWER_MAX_FOREIGN_LETTERS``, Harness² L10); -1 turns it off.
+    answer_max_foreign_letters: int = DEFAULT_ANSWER_MAX_FOREIGN_LETTERS
+    #: Words of the newest earlier answer kept in the prompt (phase 7); 0 means
+    #: the same limit as the older answers (``history_assistant_max_words``).
+    history_last_answer_max_words: int = DEFAULT_HISTORY_LAST_ANSWER_MAX_WORDS
 
     def __post_init__(self) -> None:
+        if type(self.history_last_answer_max_words) is not int or not 0 <= self.history_last_answer_max_words <= 2000:
+            raise ValueError(f"{HISTORY_LAST_ANSWER_MAX_WORDS_ENV} must be an integer from 0 through 2000")
+        if type(self.answer_max_foreign_letters) is not int or not -1 <= self.answer_max_foreign_letters <= 100:
+            raise ValueError(f"{ANSWER_MAX_FOREIGN_LETTERS_ENV} must be an integer from -1 (off) through 100")
         if (
             type(self.answer_min_complete_tokens) is not int
             or not 0 <= self.answer_min_complete_tokens <= MAX_ANSWER_MIN_COMPLETE_TOKENS
@@ -192,6 +209,10 @@ class AnswerQualitySettings:
             regeneration_enabled=flag(ANSWER_REGENERATION_ENABLED_ENV, True),
             regeneration_timeout_seconds=decimal(ANSWER_REGENERATION_TIMEOUT_ENV, DEFAULT_ANSWER_REGENERATION_TIMEOUT_SECONDS),
             answer_min_complete_tokens=number(ANSWER_MIN_COMPLETE_TOKENS_ENV, DEFAULT_ANSWER_MIN_COMPLETE_TOKENS),
+            answer_max_foreign_letters=number(ANSWER_MAX_FOREIGN_LETTERS_ENV, DEFAULT_ANSWER_MAX_FOREIGN_LETTERS),
+            history_last_answer_max_words=number(
+                HISTORY_LAST_ANSWER_MAX_WORDS_ENV, DEFAULT_HISTORY_LAST_ANSWER_MAX_WORDS,
+            ),
         )
 
 
@@ -314,7 +335,30 @@ def new_word_count(answer: str, question: str) -> int:
     return len(set(_words(answer)) - set(_words(question)))
 
 
-DegenerateReason = Literal["empty", "repetitive", "echo", "incomplete"]
+DegenerateReason = Literal["empty", "repetitive", "echo", "incomplete", "foreign_script"]
+
+#: Harness² L10 (2026-11-09): Arabic answers held words of a third script
+#: ("полупроводниковая", "苍蝇", "вековых"; 4 of 200).  A letter is foreign when
+#: its Unicode name is of no script the students read -- Latin and Arabic, and
+#: Greek for the medical symbols (alpha, beta, mu) -- nor a symbol letter of the
+#: Latin-1 or Letterlike blocks (micro sign, ohm).  Read from Unicode only.
+_ANSWER_SCRIPTS = ("LATIN", "ARABIC", "GREEK", "FULLWIDTH LATIN", "MODIFIER LETTER")
+_SYMBOL_LETTER_BLOCKS = ((0x0000, 0x024F), (0x2100, 0x214F))
+
+
+def foreign_script_letters(text: str) -> int:
+    """How many letters of ``text`` are of a script outside ``_ANSWER_SCRIPTS`` (Unicode names only)."""
+
+    count = 0
+    for char in text:
+        if not unicodedata.category(char).startswith("L"):
+            continue
+        point = ord(char)
+        if any(low <= point <= high for low, high in _SYMBOL_LETTER_BLOCKS):
+            continue
+        if not unicodedata.name(char, "").startswith(_ANSWER_SCRIPTS):
+            count += 1
+    return count
 
 
 def _degenerate(
@@ -356,13 +400,18 @@ def degenerate_answer(
     """Why a new answer, as generated, is degenerate and worth one regeneration, or ``None``.
 
     The text measures come first (empty, repetitive, echo); then, from the
-    call's own facts, an answer the model stopped too early (``incomplete``).
+    call's own facts, an answer the model stopped too early (``incomplete``);
+    then letters of a third script (``foreign_script``, Harness² L10).
     """
 
     return _degenerate(
         answer, question=question, max_repetition_rate=settings.answer_max_repetition_rate,
         ngram_words=settings.history_repetition_ngram_words, min_new_words=settings.history_echo_min_new_words,
-    ) or incomplete_answer(finish_reason, output_tokens, settings)
+    ) or incomplete_answer(finish_reason, output_tokens, settings) or (
+        "foreign_script"
+        if settings.answer_max_foreign_letters >= 0 and foreign_script_letters(answer) > settings.answer_max_foreign_letters
+        else None
+    )
 
 
 def degenerate_history_answer(

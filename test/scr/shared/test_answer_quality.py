@@ -176,3 +176,33 @@ def test_degenerate_answer_reads_the_text_first_then_the_call_facts():
                               finish_reason="stop", output_tokens=8) == "incomplete"
     assert _degenerate_answer("", question="q", settings=settings, finish_reason="stop", output_tokens=1) == "empty"
     assert _degenerate_answer("عضلات العين الخارجية هي:", question="عدّد عضلات العين", settings=settings) is None
+
+
+# --- Harness² L10 (2026-11-10): letters of a third script ----------------------
+
+from scr.shared.answer_quality import foreign_script_letters  # noqa: E402
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("التهاب вековых", 7),            # production 11:19
+    ("الحشرة 苍蝇", 2),                # sd065
+    ("שלום", 4),
+    ("β-blocker و α-agonist بجرعة 5 µg", 0),  # Greek symbols and the micro sign
+    ("Myopia قصر النظر", 0),
+    ("ﻻ يوجد", 0),                    # Arabic presentation form
+])
+def test_foreign_letters_are_read_from_unicode(text, expected):
+    assert foreign_script_letters(text) == expected
+
+
+def test_a_third_script_is_a_reason_to_regenerate_once():
+    settings = _Quality()
+    answer = "التهاب الملتحمة هو التهاب вековых العين ويسبب احمرارًا وإفرازات وحكة شديدة."
+    assert _degenerate_answer(answer, question="ايه هو التهاب الملتحمة؟", settings=settings) == "foreign_script"
+    clean = "التهاب الملتحمة (Conjunctivitis) هو التهاب يسبب احمرارًا وإفرازات وحكة."
+    assert _degenerate_answer(clean, question="ايه هو التهاب الملتحمة؟", settings=settings) is None
+    off = _Quality(answer_max_foreign_letters=-1)
+    assert _degenerate_answer(answer, question="ايه هو التهاب الملتحمة؟", settings=off) is None
+    with pytest.raises(ValueError, match="RAVEN_ANSWER_MAX_FOREIGN_LETTERS"):
+        _Quality(answer_max_foreign_letters=-2)
+    assert _Quality.from_environment({"RAVEN_ANSWER_MAX_FOREIGN_LETTERS": "3"}).answer_max_foreign_letters == 3

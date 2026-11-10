@@ -1177,7 +1177,11 @@ def _without_cited_sources_blocks(items: Sequence[Any], quality: AnswerQualitySe
     limits = quality if quality is not None else AnswerQualitySettings()
     stripped = []
     question: str | None = None
-    for item in items:
+    # Phase 7 (2026-11-10): the newest earlier answer keeps more of its words.
+    last_answer_index = max(
+        (index for index, item in enumerate(items) if getattr(item, "role", None) == "assistant"), default=-1,
+    )
+    for index, item in enumerate(items):
         content = getattr(item, "content", None)
         if isinstance(content, str):
             if getattr(item, "role", None) == "assistant":
@@ -1208,8 +1212,13 @@ def _without_cited_sources_blocks(items: Sequence[Any], quality: AnswerQualitySe
                     cleaned,
                     # 2026-11-05: a small model copies a long earlier answer
                     # verbatim ("المياه البيضاء" answered with the lens text);
-                    # the student's turns stay whole.
-                    max_words=limits.history_assistant_max_words,
+                    # the student's turns stay whole.  The newest answer has
+                    # its own, larger bound (phase 7) so a follow-up keeps it.
+                    max_words=(
+                        limits.history_last_answer_max_words
+                        if index == last_answer_index and limits.history_last_answer_max_words
+                        else limits.history_assistant_max_words
+                    ),
                 )
                 question = None
             else:
@@ -3066,7 +3075,10 @@ class NativeRavenJobGenerationHandler:
             retry_text, question=question, settings=quality, finish_reason=retry_finish, output_tokens=retry_tokens,
         )
         ngram = quality.history_repetition_ngram_words
-        if reason == "incomplete":
+        if reason == "foreign_script":
+            # Harness² L10: the second is better only when it holds no third script.
+            second_is_better = retry_reason is None
+        elif reason == "incomplete":
             # A3: the second is better when it is complete, or when both
             # stopped early and it went further.
             second_is_better = retry_reason is None or (
@@ -6294,7 +6306,12 @@ class _NativeLibraryActorResolver:
             return False
         try:
             self._management.request_resource_deletion(actor=actor, resource_id=UUID(file_id))
-        except (LibraryAccessDenied, LibraryConflict, ValueError):
+        except LibraryConflict as conflict:
+            # 2026-11-10 (parity with the mobile DELETE): the library checks
+            # ownership first, so a file of this student already being deleted,
+            # or already gone, is what the student asked for -- not a refusal.
+            return getattr(conflict, "code", None) in {"resource_being_deleted", "resource_deleted"}
+        except (LibraryAccessDenied, ValueError):
             return False
         return True
 

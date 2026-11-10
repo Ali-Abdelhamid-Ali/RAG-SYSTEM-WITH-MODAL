@@ -168,3 +168,26 @@ def test_the_catalog_reads_lessons_with_material_files_and_deletes_through_the_l
     assert catalog.delete_own_file(owner_user_id=STUDENT, file_id=READY)
     assert management.deleted == [(STUDENT, READY)]
     assert not catalog.delete_own_file(owner_user_id=STUDENT, file_id="not-a-uuid")
+
+
+def test_a_file_already_being_deleted_or_gone_is_deleted_for_the_student():
+    """Parity with the mobile DELETE (2026-11-10): no "library unavailable" for a repeated /امسح."""
+
+    from scr.stores.library.contracts import LibraryAccessDenied, LibraryConflict
+
+    class Refusing:
+        def __init__(self, error):
+            self.error = error
+
+        def request_resource_deletion(self, *, actor, resource_id):
+            raise self.error
+
+    def delete_with(error):
+        catalog = jobs._NativeLibraryActorResolver(
+            identity_resolver=_Identity(), expected_site="s", management=Refusing(error))
+        return catalog.delete_own_file(owner_user_id=STUDENT, file_id=READY)
+
+    assert delete_with(LibraryConflict("being deleted", code="resource_being_deleted"))
+    assert delete_with(LibraryConflict("deleted", code="resource_deleted"))
+    assert not delete_with(LibraryConflict("other"))
+    assert not delete_with(LibraryAccessDenied("not yours"))

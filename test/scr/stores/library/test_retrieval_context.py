@@ -3246,7 +3246,9 @@ def test_trace_facts_record_every_candidate_and_why_each_was_kept_or_dropped() -
         first.id: (1, "kept", None, 1),
         duplicate.id: (2, "dropped", "duplicate", None),
         below_floor.id: (3, "dropped", "threshold", None),
-        below_keep.id: (4, "dropped", "keep_limit", None),
+        # Harness² L9 (2026-11-10): the duplicate no longer takes a keep slot, so
+        # the next hit is kept at the cut and then falls under the relevance floor.
+        below_keep.id: (4, "dropped", "threshold", None),
     }
     assert next(item for item in facts.rerank if item.point_id == first.id).reranker_score == 5.0
     # A trace projection is never part of the decision's equality.

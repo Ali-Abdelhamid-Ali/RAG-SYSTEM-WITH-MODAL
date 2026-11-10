@@ -9,6 +9,7 @@ sends no library selection, so a student chooses material in the DM itself:
 ``2`` · ``1 3``            the same, as bare numbers, once a list was shown
 ``/مادتي`` · ``/mycourses`` the courses (and books) chosen now
 ``/الغاء`` · ``/عام`` · ``/clear`` choose none (plain chat again; ``/عام`` 2026-11-10)
+``/مساعدة`` · ``/help``      the command index, Arabic or English (2026-11-10)
 ``/كتب`` · ``/books``       numbered list of the books of the chosen courses
                            (of every offered course when none is chosen)
 ``/كتب 1 3 4``             answer from exactly those books (at most 50)
@@ -73,7 +74,7 @@ _MAX_NUMBER = 99
 
 CommandKind = Literal[
     "list", "select", "show", "clear", "books", "book_select",
-    "lessons", "lesson_select", "files", "file_select", "file_delete",
+    "lessons", "lesson_select", "files", "file_select", "file_delete", "help",
 ]
 #: The 2026-11-05 commands that read lessons or own files.
 MATERIAL_COMMAND_KINDS = frozenset({"lessons", "lesson_select", "files", "file_select", "file_delete"})
@@ -86,6 +87,9 @@ class AssistantCommand:
     kind: CommandKind
     numbers: tuple[int, ...] = ()
     bare: bool = False
+    #: ``/help`` and ``/commands`` (2026-11-10): the index in English; the
+    #: Arabic words give it in Arabic.  Read from the command word's script.
+    english: bool = False
 
 
 class OfferedCourse(Protocol):
@@ -161,6 +165,7 @@ _WORDS: dict[str, CommandKind] = {
     "ملفاتي": "files", "myfiles": "files", "files": "files",
     "ملف": "file_select", "file": "file_select",
     "امسح": "file_delete", "امسح_ملف": "file_delete", "مسح": "file_delete", "deletefile": "file_delete",
+    "مساعدة": "help", "مساعده": "help", "اوامر": "help", "الاوامر": "help", "help": "help", "commands": "help",
 }
 
 
@@ -208,6 +213,8 @@ def parse_assistant_command(text: str) -> AssistantCommand | None:
     if kind is None:
         return None
     rest = match.group(2).strip()
+    if kind == "help":
+        return AssistantCommand("help", english=match.group(1).isascii()) if not rest else None
     if kind == "books":
         # ``/كتب`` lists; ``/كتب 1 3 4`` chooses (malformed numbers: usage).
         if not rest:
@@ -230,7 +237,41 @@ def parse_assistant_command(text: str) -> AssistantCommand | None:
 LIBRARY_UNAVAILABLE = "اختيار المواد مش متاح دلوقتي. جرّب تاني بعد شوية."
 _NO_COURSES = "مفيش مواد متاحة ليك دلوقتي: لسه مفيش محتوى منشور للمواد اللي إنت مسجّل فيها."
 _LIST_HEADER = "المواد المتاحة ليك:"
-_LIST_FOOTER = "ابعت رقم المادة (مثلًا 1) أو أكتر من رقم (مثلًا 1 3) عشان أجاوبك منها، أو /عام عشان أجاوبك من غير مادة."
+_LIST_FOOTER = (
+    "ابعت رقم المادة (مثلًا 1) أو أكتر من رقم (مثلًا 1 3) عشان أجاوبك منها، أو /عام عشان أجاوبك من غير مادة."
+    " وكل الأوامر في /مساعدة."
+)
+#: The command index (owner, 2026-11-10): every command in its Arabic and
+#: English spelling, one line each.  A menu, like the course list: fixed text
+#: is allowed for it (no model call, no answer to a question).
+HELP_INDEX: dict[str, str] = {
+    "ar": "\n".join((
+        "الأوامر المتاحة (تكتبها بالعربي أو بالإنجليزي):",
+        "• /مواد · /courses: المواد اللي تقدر تختار منها، بأرقامها",
+        "• /مادة 2 · /course 2: أجاوبك من المادة رقم 2 (أو أكتر من مادة: /مادة 1 3)",
+        "• /مادتي · /mycourses: المواد والكتب المختارة دلوقتي",
+        "• /كتب · /books: كتب المواد المختارة، و/كتب 1 3 عشان أجاوبك من كتب بعينها",
+        "• /دروس · /lessons: دروس المادة المختارة، و/درس 3 · /lesson 3 عشان أجاوبك من دروس بعينها",
+        "• /ملفاتي · /myfiles: ملفاتك الخاصة وحالتها، و/ملف 2 · /file 2 عشان أجاوبك من ملف بعينه",
+        "• /امسح 2 · /deletefile 2: يمسح ملفك رقم 2 من /ملفاتي",
+        "• /عام · /general (أو /الغاء · /clear): أجاوبك من غير مادة",
+        "• /مساعدة · /help: القايمة دي",
+        "وتقدر تبعت صورة لوحدها أو مع سؤالك، أو ملف PDF أو Word أو PowerPoint أو نص يتضاف لمكتبتك الخاصة.",
+    )),
+    "en": "\n".join((
+        "Commands (you can type them in Arabic or English):",
+        "• /courses · /مواد: the courses you can choose, numbered",
+        "• /course 2 · /مادة 2: answer from course 2 (or several: /course 1 3)",
+        "• /mycourses · /مادتي: the courses and books chosen now",
+        "• /books · /كتب: the books of the chosen courses; /books 1 3 answers from those books",
+        "• /lessons · /دروس: the lessons of the chosen course; /lesson 3 · /درس 3 answers from those lessons",
+        "• /myfiles · /ملفاتي: your own files and their status; /file 2 · /ملف 2 answers from that file",
+        "• /deletefile 2 · /امسح 2: deletes your file 2 of /myfiles",
+        "• /general · /عام (or /clear · /الغاء): answer with no material",
+        "• /help · /مساعدة: this list",
+        "You can also send an image alone or with your question, or a PDF, Word, PowerPoint or text file to add to your own library.",
+    )),
+}
 _LIST_CHOSEN_MARK = "  ✓"
 _NEED_MENU = "ابعت /مواد الأول عشان تشوف المواد المتاحة وأرقامها."
 _USAGE = "اكتب /مادة ورقم المادة من القايمة، مثلًا: /مادة 2 أو /مادة 1 3"
@@ -497,6 +538,9 @@ def execute_assistant_command(
     chosen courses the menu snapshot cannot (:func:`untitled_course_refs`).
     """
 
+    if command.kind == "help":
+        # The index changes nothing (2026-11-10).
+        return AssistantTurn(HELP_INDEX["en" if command.english else "ar"])
     available = {course.ref: course for course in offered}
     kept, dropped = _prune(state, available)
     notice = _dropped_lines(state, dropped, known_titles)

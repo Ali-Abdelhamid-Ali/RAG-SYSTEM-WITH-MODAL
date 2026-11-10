@@ -231,6 +231,7 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/stores/library/qdrant.py": "library_vector_storage",
     "scr/stores/library/reranker_calibration.py": "retrieval_calibration",
     "scr/stores/library/retrieval_context.py": "library_retrieval",
+    "scr/stores/library/near_duplicates.py": "library_retrieval",
     "scr/stores/library/search_pipeline.py": "library_retrieval",
     "scr/stores/library/semantic_checkpoint.py": "library_ingestion",
     # Release 2026-11-08 (track B): B6 the embedded text, B14 the page kind.
@@ -2986,6 +2987,7 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/stores/library/neighbors.py": "retrieval",
     "scr/stores/library/reranker_calibration.py": "retrieval",
     "scr/stores/library/retrieval_context.py": "retrieval",
+    "scr/stores/library/near_duplicates.py": "retrieval",
     # Query-time search, split out of ``pipeline.py`` (ق-ك). It imports the
     # library's read ports and point-format facts; the library never imports it.
     "scr/stores/library/search_pipeline.py": "retrieval",

@@ -58,6 +58,7 @@ from scr.DB.schemas.native_library import (
 from .management import LibrarySearchCandidate
 from scr.shared.answer_quality import remove_presentation_marks
 from scr.shared.citation_support import CitationSupportRecord, citation_pairs, score_citation_pairs
+from scr.stores.library.near_duplicates import distinct, split_distinct
 from scr.shared.language import LANGUAGE_RULE_HEADER, language_rule as render_language_rule, latin_search_text, question_language
 from .hybrid_qdrant import (
     HYBRID_INDEX_PROFILE,
@@ -136,6 +137,10 @@ NEIGHBOR_SEEDS_ENV = "RAVEN_LIBRARY_NEIGHBOR_SEEDS"
 #: 0.001-0.063.  ``0`` turns the floor off.
 MIN_RERANK_RELEVANCE_ENV = "RAVEN_LIBRARY_MIN_RERANK_RELEVANCE"
 DEFAULT_MIN_RERANK_RELEVANCE = 0.1
+#: Harness² L9 (2026-11-10): two kept excerpts whose 5-word shingles overlap
+#: at least this much are one excerpt (``near_duplicates``); ``off`` keeps all.
+NEAR_DUPLICATE_THRESHOLD_ENV = "RAVEN_LIBRARY_NEAR_DUPLICATE_THRESHOLD"
+DEFAULT_NEAR_DUPLICATE_THRESHOLD = 0.8
 #: The ``reranker_calibration_version`` a policy carries when the floor comes
 #: from the setting above, not from a hash-pinned calibration artifact.
 MIN_RERANK_RELEVANCE_VERSION = "setting-min-relevance-v1"
@@ -315,8 +320,18 @@ class RetrievalPostProcessingPolicy:
     neighbors_per_seed: int = NEIGHBORS_PER_SEED
     #: ``None`` keeps every reranked hit up to ``rerank_keep``.
     min_relevance: float | None = DEFAULT_MIN_RERANK_RELEVANCE
+    #: Harness² L9: a kept hit nearly identical to a better one is skipped and
+    #: its slot goes to the next distinct hit; ``None`` turns this off.
+    near_duplicate_threshold: float | None = DEFAULT_NEAR_DUPLICATE_THRESHOLD
 
     def __post_init__(self) -> None:
+        if self.near_duplicate_threshold is not None and (
+            isinstance(self.near_duplicate_threshold, bool)
+            or not isinstance(self.near_duplicate_threshold, (int, float))
+            or not isfinite(float(self.near_duplicate_threshold))
+            or not 0 < float(self.near_duplicate_threshold) <= 1
+        ):
+            raise LibraryConflict("library near-duplicate threshold is invalid")
         if self.min_relevance is not None and (
             isinstance(self.min_relevance, bool)
             or not isinstance(self.min_relevance, (int, float))
@@ -368,6 +383,7 @@ class RetrievalPostProcessingPolicy:
         return cls(
             rerank_candidates=candidates, rerank_keep=keep, neighbor_seeds=seeds,
             min_relevance=_read_relevance_floor(values.get(MIN_RERANK_RELEVANCE_ENV)),
+            near_duplicate_threshold=_read_near_duplicate_threshold(values.get(NEAR_DUPLICATE_THRESHOLD_ENV)),
         )
 
     def evidence(self) -> dict[str, int | float | None]:
@@ -379,7 +395,25 @@ class RetrievalPostProcessingPolicy:
             "neighbor_seeds": self.neighbor_seeds,
             "neighbors_per_seed": self.neighbors_per_seed,
             "min_relevance": self.min_relevance,
+            "near_duplicate_threshold": self.near_duplicate_threshold,
         }
+
+
+def _read_near_duplicate_threshold(raw: str | None) -> float | None:
+    """``RAVEN_LIBRARY_NEAR_DUPLICATE_THRESHOLD``: blank is the default, ``off`` turns it off, else 0 < x <= 1."""
+
+    if raw is None or not raw.strip():
+        return DEFAULT_NEAR_DUPLICATE_THRESHOLD
+    text = raw.strip().lower()
+    if text == "off":
+        return None
+    try:
+        value = float(text)
+    except ValueError:
+        raise ValueError(f"{NEAR_DUPLICATE_THRESHOLD_ENV} must be off or a number above 0 and at most 1") from None
+    if not isfinite(value) or not 0 < value <= 1:
+        raise ValueError(f"{NEAR_DUPLICATE_THRESHOLD_ENV} must be off or a number above 0 and at most 1")
+    return value
 
 
 def _read_relevance_floor(raw: str | None) -> float | None:
@@ -424,6 +458,7 @@ def _source_rank_score(source: "LibrarySource") -> float:
 
 def union_ranked_sources(
     main: Sequence["LibrarySource"], extras: Sequence[Sequence["LibrarySource"]], *, cap: int | None,
+    near_duplicate_threshold: float | None = None,
 ) -> tuple["LibrarySource", ...]:
     """The main sources and each extra search's, one per point (the higher score kept), best first.
 
@@ -443,7 +478,11 @@ def union_ranked_sources(
             order += 1
     ranked = sorted(best.values(), key=lambda item: (-item[0], item[1]))
     limit = cap if cap is not None else max((len(group) for group in (main, *extras)), default=0)
-    return tuple(source for _score, _order, source in ranked[:limit])
+    # Harness² L9: two searches (or two parts) that found the same text keep it once.
+    return distinct(
+        (source for _score, _order, source in ranked), text_of=lambda source: source.text,
+        threshold=near_duplicate_threshold, limit=limit,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -458,6 +497,8 @@ class PostProcessedSearchHits:
     # into the retrieval decision, and normal decisions discard it.
     rerank_window: tuple[LibraryRetrievalHit, ...] = ()
     reranker_revision: str | None = None
+    #: Harness² L9: hits skipped at the keep cut as near duplicates of a kept one.
+    near_duplicate_ids: frozenset[UUID] = frozenset()
     # Manifest-proven adjacent chunks per seed point id (M13 T18).  They are
     # merged into the seed's own source text and label after authorization;
     # they never become prompt sources of their own.
@@ -550,7 +591,12 @@ class BoundedRetrievalPostProcessor:
                 reranked = tuple(
                     item for _index, item in sorted(indexed, key=lambda item: (-reranker_scores[item[1].id], item[0]))
                 )
-                ordered = reranked[: self._policy.rerank_keep]
+                # Harness² L9: a near duplicate of a better hit gives its slot
+                # to the next distinct one.
+                ordered, near_duplicates = split_distinct(
+                    reranked, text_of=_hit_text, threshold=self._policy.near_duplicate_threshold,
+                    limit=self._policy.rerank_keep,
+                )
                 status = "reranked"
                 log_metric(
                     "stage_end", stage="rerank", outcome="success", provider="gateway", model="bge-reranker-v2-m3",
@@ -567,6 +613,7 @@ class BoundedRetrievalPostProcessor:
         processed = PostProcessedSearchHits(
             tuple(ordered), reranker_scores, status, rerank_window,
             reranker_revision if 'reranker_revision' in locals() else None,
+            near_duplicate_ids=frozenset(hit.id for hit in near_duplicates) if 'near_duplicates' in locals() else frozenset(),
         )
         if defer_neighbors:
             return processed
@@ -1548,7 +1595,12 @@ class AuthorizedLibraryRetrievalService:
                         owner_user_id=owner, reranker_scores=extra_processed.reranker_scores,
                     )
                     extra_sources.append(tuple(kept if extra.keep is None else kept[:extra.keep]))
-                sources = union_ranked_sources(sources, extra_sources, cap=union_cap)
+                sources = union_ranked_sources(
+                    sources, extra_sources, cap=union_cap,
+                    near_duplicate_threshold=getattr(
+                        getattr(self._post_processor, "_policy", None), "near_duplicate_threshold", None,
+                    ),
+                )
             if callable(widen):
                 hit_by_id = {hit.id: hit for hit in processed.hits}
                 processed = widen(
@@ -2749,6 +2801,7 @@ def _trace_hit_identity(hit: object) -> dict[str, object]:
 def _drop_reason(
     hit: object, *, kept_after_rerank: set[UUID], reranked: bool, policy: RetrievalPolicy,
     reranker_scores: Mapping[UUID, float], seen_chunks: set[tuple[object, object]],
+    near_duplicate_ids: frozenset[UUID] = frozenset(),
 ) -> str:
     """Why a candidate did not become a source, re-read from the same rules.
 
@@ -2757,6 +2810,8 @@ def _drop_reason(
     """
 
     hit_id = getattr(hit, "id", None)
+    if reranked and hit_id in near_duplicate_ids:
+        return "duplicate"
     if reranked and hit_id not in kept_after_rerank:
         return "keep_limit"
     score = reranker_scores.get(hit_id) if isinstance(hit_id, UUID) else None
@@ -2823,6 +2878,7 @@ def retrieval_trace_facts(
                     drop_reason=None if kept else _drop_reason(
                         hit, kept_after_rerank=kept_after_rerank, reranked=True, policy=policy,
                         reranker_scores=scores, seen_chunks=seen_chunks,
+                        near_duplicate_ids=getattr(processed, "near_duplicate_ids", frozenset()),
                     ),
                     selected_rank=selected.get(hit.id),
                     reranker_score=_trace_score(score),

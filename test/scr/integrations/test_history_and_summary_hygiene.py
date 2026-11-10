@@ -79,7 +79,10 @@ def test_a_long_earlier_answer_reaches_the_prompt_condensed_but_the_question_who
     # Distinct sentences of a sound long answer (not a parallel template, which
     # the repetition check would rightly flag).
     answer = " ".join(f"Point {n}: fact number {n} about lens fibre type {n * 7}, zone {n * 3} and protein {n * 11}." for n in range(1, 30))
+    # The answer is the newest one; phase 7 (2026-11-10) gives that one its own
+    # bound, so this test sets the same small bound for both.
     cleaned = _without_cited_sources_blocks([Item("user", question), Item("assistant", answer)],
-                                            AnswerQualitySettings(history_assistant_max_words=20))
+                                            AnswerQualitySettings(history_assistant_max_words=20,
+                                                                  history_last_answer_max_words=20))
     assert cleaned[0].content == question
     assert cleaned[1].content.endswith(" …") and len(cleaned[1].content) < len(answer) / 4

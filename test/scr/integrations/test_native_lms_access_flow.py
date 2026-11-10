@@ -99,7 +99,10 @@ def candidate(lesson="open", *, scope="public"):
         native_lms_lesson_id=lesson if scope == "public" else None)
 
 
-def hit(item, text="Allowed material", index=0):
+def hit(item, text=None, index=0):
+    # Each resource has its own text: identical texts are one excerpt since
+    # Harness² L9 (2026-11-10), which is not what these access tests are about.
+    text = f"Allowed material of resource {item.resource_id}" if text is None else text
     return HybridFusedSearchHit(uuid4(), {"resource_id": str(item.resource_id), "version_id": str(item.version_id),
         "course_ref": item.course_ref, "chapter_ref": item.chapter_ref, "chunk_index": index, "page": 1,
         "scope": item.scope, "owner_user_id": OWNER if item.scope == "private" else None,
@@ -274,7 +277,7 @@ def test_neighbor_widening_retains_original_native_lesson_provenance():
     source = result.sources[0]
     widened, = _merge_neighbor_context(sources=(source,), neighbors={source.point_id: (hit(item, "Neighbor material", index=1),)},
                                      owner_user_id=OWNER)
-    assert widened.text == "Allowed material\nNeighbor material"
+    assert widened.text == f"Allowed material of resource {item.resource_id}\nNeighbor material"
     assert widened.chunk_indexes == (0, 1)
     assert (widened.native_lms_course_id, widened.native_lms_lesson_id) == (COURSE, "open")
     assert decision_for((widened,)).lms_source_lessons == (LmsSourceLessons(COURSE, ("open",)),)

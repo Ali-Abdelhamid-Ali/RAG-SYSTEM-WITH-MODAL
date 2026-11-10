@@ -46,7 +46,7 @@ _QUERY_STATUSES = frozenset({"deterministic_baseline", "rewrite_used", "rewrite_
 _FALLBACK_STATUSES = VALID_ANSWER_FALLBACK_STATUSES
 #: Why an answer was regenerated once; mirrors ``scr.shared.answer_quality.DegenerateReason``
 #: (platform), pinned by a test.
-REGENERATION_REASONS = frozenset({"empty", "repetitive", "echo", "incomplete"})
+REGENERATION_REASONS = frozenset({"empty", "repetitive", "echo", "incomplete", "foreign_script"})
 #: Whether the cited sentences were scored against their sources (plan
 #: 2026-11-08 A6, record only): ``off`` (enabled, nothing cited), ``scored``,
 #: ``unavailable`` (the scorer failed or timed out).  Absent when disabled.

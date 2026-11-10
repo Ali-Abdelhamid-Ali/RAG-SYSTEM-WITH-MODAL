@@ -85,7 +85,7 @@ def test_every_spelling_of_a_command_parses(text: str, expected: AssistantComman
 @pytest.mark.parametrize("text", [
     "What relieves congestion in heart failure?",
     "ما هي أعراض قصور القلب؟",
-    "/help",
+    "/help me",  # 2026-11-10: /help is the index; extra words make it a question
     "/مواد كتير",  # extra words after a list command: a question
     "/clear everything",
     "123",  # three digits: not a menu number
@@ -475,3 +475,31 @@ def test_the_book_list_is_trimmed_to_fit_the_stored_document_and_numbers_match()
     every = tuple(range(1, len(turn.state.book_menu) + 1))
     picked = execute_assistant_command(AssistantCommand("book_select", every), turn.state, courses, books)
     assert picked.state is not None and picked.state.canonical_json is not None
+
+
+# --- the command index (owner, 2026-11-10) -------------------------------------
+
+@pytest.mark.parametrize(("text", "english"), [
+    ("/مساعدة", False), ("/مساعده", False), ("/أوامر", False), ("/الأوامر", False),
+    ("/help", True), ("/HELP", True), ("/commands", True),
+])
+def test_the_index_has_arabic_and_english_names(text, english):
+    assert parse_assistant_command(text) == AssistantCommand("help", english=english)
+
+
+def test_the_index_names_every_command_in_both_spellings_and_changes_nothing():
+    from scr.integrations.assistant_commands import HELP_INDEX, _WORDS, execute_assistant_command
+
+    state = CourseSelectionState(selected=("course/" + "a" * 64,))
+    arabic = execute_assistant_command(AssistantCommand("help"), state, ())
+    english = execute_assistant_command(AssistantCommand("help", english=True), state, ())
+    assert arabic.text == HELP_INDEX["ar"] and english.text == HELP_INDEX["en"]
+    assert arabic.state is None and english.state is None and not arabic.clear_library_binding
+    for kind in set(_WORDS.values()):
+        if kind in {"book_select"}:
+            continue
+        spellings = [word for word, value in _WORDS.items() if value == kind]
+        # Each command shows one Arabic and one English spelling in both indexes.
+        for index in HELP_INDEX.values():
+            assert any("/" + word in index for word in spellings if not word.isascii()), kind
+            assert any("/" + word in index for word in spellings if word.isascii()), kind
