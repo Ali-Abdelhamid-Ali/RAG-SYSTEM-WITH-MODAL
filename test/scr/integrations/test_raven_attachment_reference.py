@@ -248,3 +248,14 @@ def test_a_turn_that_asks_the_model_first_waits_for_a_ready_model():
     assert not _turn_calls_need_ready_model(
         TurnAnalysisSettings(enabled=False, attachment_reference_enabled=False), both, text)
     assert not _turn_calls_need_ready_model(analysis_off, object(), text)
+
+
+def test_a_question_about_the_chosen_material_never_reads_as_a_missing_attachment(monkeypatch):
+    """Harness² round 0 (2026-11-10): "summarize the chosen lesson" was told no file arrived."""
+
+    turn = json.dumps({"turn_type": "study_question", "refers_to_attachment": False,
+                       "refers_to_selected_material": True})
+    run = _run_m53_library_answer(monkeypatch, question="لخص لي الدرس المختار", raw="الدرس عن القرنية.",
+                                  mode="general", turn=turn, attachment_logprobs=YES)
+    assert run.attachment_calls == []
+    assert style_prompts.MISSING_ATTACHMENT_FACT not in _last_user(run)

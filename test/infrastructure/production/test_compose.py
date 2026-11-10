@@ -338,7 +338,7 @@ def test_the_runtime_reads_this_environment_as_the_20_5_5_cycle(
     for name, value in _environment(service).items():
         monkeypatch.setenv(name, value)
     policy = raven_job_service._library_post_processing_policy()
-    assert (policy.rerank_candidates, policy.rerank_keep, policy.neighbor_seeds) == (20, 5, 5)
+    assert (policy.rerank_candidates, policy.rerank_keep, policy.neighbor_seeds) == (20, 8, 8)
     monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_ENABLED", "true")
     with pytest.raises(ValueError, match="RAVEN_LIBRARY_NEIGHBORS_ENABLED is retired"):
         raven_job_service._library_post_processing_policy()
@@ -945,7 +945,8 @@ def test_the_dispatcher_environment_runs_300_answers_with_its_own_pool_and_threa
     for name, value in environment.items():
         monkeypatch.setenv(name, value)
     runtime = raven_job_service.RavenJobRuntimeSettings.from_environment()
-    assert (runtime.concurrency, runtime.global_queue_limit, runtime.owner_queue_limit) == (300, 4000, 8)
+    # Measured 2026-11-10: 96 in flight is the throughput peak on 3 L40S.
+    assert (runtime.concurrency, runtime.global_queue_limit, runtime.owner_queue_limit) == (96, 4000, 8)
     capacity = runtime.capacity
     assert (capacity.delivery_concurrency, capacity.retrieval_threads, capacity.raven_threads) == (8, 320, 10)
     assert (capacity.gpu_gate_cache_seconds, capacity.accept_lock_wait_seconds) == (5.0, 30.0)
@@ -954,7 +955,7 @@ def test_the_dispatcher_environment_runs_300_answers_with_its_own_pool_and_threa
     )
     assert (database.pool_size, database.max_overflow) == (20, 20)
     assert capacity.database_threads(pool_size=database.pool_size, max_overflow=database.max_overflow) == 40
-    assert environment["RAVEN_CHAT_MAX_INFLIGHT"] == "300"
+    assert environment["RAVEN_CHAT_MAX_INFLIGHT"] == "96"
     assert raven_job_service._library_gateway_max_connections() == 320
     assert raven_job_service._library_rerank_timeout_seconds() == 20.0
     # Every thread counts against the container's pids_limit.

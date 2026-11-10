@@ -80,7 +80,7 @@ def test_v3_reads_an_image_the_student_says_they_sent_even_with_no_image_attache
     """Plan 2026-11-08 A2 (production 65672de0): "the X-ray I sent" with images_attached=0."""
 
     # v4 (A7) keeps every v3 rule.
-    assert turn.VERSION == "raven-native-turn-analysis-v6"
+    assert turn.VERSION == "raven-native-turn-analysis-v7"
     text = turn.INSTRUCTION
     assert "even when FACTS say images_attached is 0" in text
     assert "attached" in text and "report" in text
@@ -95,7 +95,7 @@ def test_v3_reads_an_image_the_student_says_they_sent_even_with_no_image_attache
 
 def test_v2_names_the_three_new_fields_and_requires_all_six():
     schema = turn.json_schema()
-    assert turn.RESPONSE_FORMAT_NAME == "raven_turn_analysis_v2" and turn.VERSION == "raven-native-turn-analysis-v6"
+    assert turn.RESPONSE_FORMAT_NAME == "raven_turn_analysis_v2" and turn.VERSION == "raven-native-turn-analysis-v7"
     assert schema["required"] == [
         "turn_type", "refers_to_attachment", "refers_to_selected_material",
         "search_query_en", "question_scope", "sub_questions",

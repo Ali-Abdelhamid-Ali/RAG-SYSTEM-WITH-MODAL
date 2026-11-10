@@ -742,13 +742,21 @@ def runtime_from_environment(bundle: dict) -> EvaluationRuntime:
     )
     owner = bundle["owner"]
     chosen: set[str] = set()
+    # The student's own files are read only by the account that owns them
+    # (B10 identity epoch): prove the test student's epoch through the real
+    # identity client, once, exactly as production does.
+    try:
+        owner_epoch = integration.library_identity_client().fetch(owner).identity_epoch
+    except Exception:  # noqa: BLE001 - without it only the private-file cases fail, and say so
+        owner_epoch = None
 
     class EvaluationIdentity:
         """Read-only evaluation actor: every course a case names, every lesson readable."""
 
         def resolve(self, *, owner_user_id):
             return LibraryActor(owner_user_id=owner_user_id, roles=frozenset({"moderator"}),
-                                allowed_course_refs=frozenset(chosen))
+                                allowed_course_refs=frozenset(chosen),
+                                identity_epoch=owner_epoch if owner_user_id == owner else None)
 
         def authorize_lms_lessons(self, *, lessons, **_kwargs):
             return frozenset(lessons)

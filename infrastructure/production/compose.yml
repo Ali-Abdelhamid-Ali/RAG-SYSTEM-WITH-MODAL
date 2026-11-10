@@ -151,7 +151,7 @@ x-app-environment: &app-environment
   # Capacity plan 2026-11-09: 300 questions at once.  Every concurrency value
   # below is ${RAG_*:-default} so phase 4's measurement can move it without
   # editing this file; the defaults are the plan's values.
-  RAVEN_CHAT_MAX_INFLIGHT: ${RAG_CHAT_MAX_INFLIGHT:-300}
+  RAVEN_CHAT_MAX_INFLIGHT: ${RAG_CHAT_MAX_INFLIGHT:-96}
   RAVEN_CHAT_HISTORY_LIMIT: "20"
   RAVEN_CHAT_HISTORY_CHAR_BUDGET: "24000"
   RAVEN_CHAT_MAX_NEW_TOKENS: "2048"
@@ -239,7 +239,9 @@ x-app-environment: &app-environment
   # Capacity review 2026-11-09 (S4): 3500 questions in the same second are all
   # queued; measured locally, 3500 acceptances took 10 s (350/s) and 600
   # refused 2900 of them (design/review/load/CAPACITY-3500-REVIEW-20261109.ar.md).
-  RAVEN_JOB_DISPATCH_CONCURRENCY: ${RAG_JOB_DISPATCH_CONCURRENCY:-300}
+  # Measured 2026-11-10 on the burst-3500 GPU profile (3 L40S): about 15
+  # questions/s at 96 answers in flight; 192 was slower (12/s, retrieval queued).
+  RAVEN_JOB_DISPATCH_CONCURRENCY: ${RAG_JOB_DISPATCH_CONCURRENCY:-96}
   RAVEN_JOB_GLOBAL_QUEUE_LIMIT: ${RAG_JOB_GLOBAL_QUEUE_LIMIT:-4000}
   RAVEN_JOB_OWNER_QUEUE_LIMIT: ${RAG_JOB_OWNER_QUEUE_LIMIT:-8}
   RAVEN_JOB_DELIVERY_CONCURRENCY: ${RAG_JOB_DELIVERY_CONCURRENCY:-8}

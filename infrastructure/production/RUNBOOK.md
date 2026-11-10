@@ -1384,12 +1384,12 @@ dc exec dispatcher python -m tools.chat_jobs resolve-uncertain <job_id> --yes
 - **مسار طلب واحد** (أي id يكفي، والأداة بتتبعه للـjob والـrun والـtrace):
   ```bash
   source /opt/rag-assistant/ops/dc.sh
-  dc logs --no-color --since 6h | python3 -m tools.ops.request_timeline --id <request_id|job_id>
+  dc logs --no-color --since 6h | dc exec -T api python -m tools.ops.request_timeline --id <request_id|job_id>
   ```
   ولإضافة سطور الـGPU: `modal app logs rag-query-path-inference > gpu.log`، وبعدين `--extra gpu.log`.
 - **تقرير فترة** (الأخطاء حسب الخطوة والكود، وp50 وp95 لكل خطوة، وأبطأ الطلبات):
   ```bash
-  dc logs --no-color --since 24h | python3 -m tools.ops.log_report
+  dc logs --no-color --since 24h | dc exec -T api python -m tools.ops.log_report
   ```
 - **أرشفة قبل وبعد أي تست أو رفع** (الـjson-file بيدوّر 5×50m لكل container):
   ```bash

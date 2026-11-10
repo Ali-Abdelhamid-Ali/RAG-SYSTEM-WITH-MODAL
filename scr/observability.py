@@ -47,7 +47,7 @@ _OPAQUE_ID_FIELDS = frozenset({"error_code", "job_id", "reply_message_id", "requ
 _FINITE_VALUES = {
     "failure_kind": frozenset({"cancelled", "gateway_admission", "incomplete_provider_output", "invalid_provider_response", "source_denied", "timeout", "transport", "unknown"}),
     "kind": frozenset({"answer", "summary", "title", "unknown"}),
-    "model": frozenset({"bge-m3", "bge-reranker-v2-m3", "medmo", "medmo-8b", "medmo-8b-fp8", "unknown"}),
+    "model": frozenset({"bge-m3", "bge-m3-hybrid-v1", "bge-reranker-v2-m3", "medmo", "medmo-8b", "medmo-8b-fp8", "unknown"}),
     "provider": frozenset({"frappe", "gateway", "medmo", "qdrant", "redis", "unknown"}),
     "source_collection": frozenset({"academic_resources", "private_uploads", "unknown"}),
     "source_group": frozenset({"academic_resources", "private_uploads", "unknown"}),

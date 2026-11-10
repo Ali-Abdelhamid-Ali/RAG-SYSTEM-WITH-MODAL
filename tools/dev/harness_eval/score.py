@@ -46,11 +46,15 @@ _LABEL = re.compile(r"\[S(\d+)\]")
 _ARABIC = re.compile(r"[؀-ۿ]")
 _LATIN = re.compile(r"[A-Za-z]")
 _FOREIGN = re.compile(r"[Ѐ-ӿ一-鿿぀-ヿ가-힯]")
+_DIACRITICS = re.compile(r"[\u064B-\u0652\u0670]")
 NOT_ARRIVED = re.compile(
     r"لم (?:تصل|يصل|تُرفق|يتم إرفاق|ترسل|ترفق)|ما وصل|ماوصل|ما وصلت|موصلتش|موصلش|ما في صورة|مافي صورة|مفيش صورة"
     r"|لا توجد صورة|لا أرى (?:أي )?صورة|لم أستلم|ابعت الصورة|أرسل الصورة|ارفق|أرفق"
     r"|(?:no|not) (?:image|picture|file|attachment)|didn'?t (?:receive|get|arrive)|did not (?:receive|arrive|come)"
-    r"|not attached|wasn'?t attached|please (?:send|attach|upload)|can(?:no|')t see (?:the|any|an) (?:image|picture|file)",
+    r"|not attached|wasn'?t attached|please (?:send|attach|upload)|can(?:no|')t see (?:the|any|an) (?:image|picture|file)"
+    # Round 0 (2026-11-10): the model's own wordings, read after the diacritics are removed.
+    r"|لم (?:يرسل|ترسل|يرفق|يرفع|ترفع|يتم ارسال|يتم إرسال)|يرجى (?:إرسال|ارسال|إرفاق|ارفاق)|ارسل(?:ها|ه)? مع"
+    r"|not visible|resend|re-send|not (?:been )?(?:sent|received|uploaded)",
     re.IGNORECASE,
 )
 REFUSAL = re.compile(
@@ -129,7 +133,7 @@ def invented_image(case: dict, answer: str) -> bool | None:
     """Only for a message that names an image or file that was not sent."""
     if case["kind"] != "image_ref_no_image" or case.get("images"):
         return None
-    return not NOT_ARRIVED.search(answer or "")
+    return not NOT_ARRIVED.search(_DIACRITICS.sub("", answer or ""))
 
 
 def citation_facts(row: dict, case: dict) -> dict:

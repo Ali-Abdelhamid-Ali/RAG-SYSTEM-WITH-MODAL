@@ -55,3 +55,29 @@ def test_an_image_question_carries_no_history_unless_switched_on() -> None:
     assert PromptSystemSettings.from_environment({"RAVEN_IMAGE_QUESTION_HISTORY_ENABLED": " FALSE "}).image_history is False
     with pytest.raises(ValueError, match="RAVEN_IMAGE_QUESTION_HISTORY_ENABLED"):
         PromptSystemSettings.from_environment({"RAVEN_IMAGE_QUESTION_HISTORY_ENABLED": "yes"})
+
+
+def test_the_l14_no_match_fact_is_off_by_default_and_switchable() -> None:
+    """Owner 2026-11-10: the fact before the question, measured before adoption."""
+
+    from scr.shared.prompts.settings import PromptSystemSettings
+
+    assert PromptSystemSettings.from_environment({}).no_match_fact is False
+    assert PromptSystemSettings.from_environment({"RAVEN_NO_MATCH_FACT_ENABLED": "true"}).no_match_fact is True
+    with pytest.raises(ValueError):
+        PromptSystemSettings.from_environment({"RAVEN_NO_MATCH_FACT_ENABLED": "yes"})
+
+
+def test_the_no_match_fact_names_the_material_and_asks_for_a_full_answer() -> None:
+    from scr.shared.prompts import style
+
+    assert style.MATERIAL_NO_MATCH_FACT.startswith("FACT:")
+    assert "answer fully" in style.MATERIAL_NO_MATCH_FACT
+
+
+def test_the_minimal_missing_attachment_prompt_is_off_by_default() -> None:
+    from scr.shared.prompts.settings import PromptSystemSettings
+
+    assert PromptSystemSettings.from_environment({}).missing_attachment_minimal is False
+    assert PromptSystemSettings.from_environment(
+        {"RAVEN_MISSING_ATTACHMENT_MINIMAL_PROMPT": "true"}).missing_attachment_minimal is True

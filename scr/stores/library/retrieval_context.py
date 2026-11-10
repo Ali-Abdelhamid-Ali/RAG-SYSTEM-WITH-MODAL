@@ -101,13 +101,16 @@ _MAX_QUERY_CHARS = 2_000
 RERANK_QUERY_CONSTRUCTION = "bare-question-v1"
 #: The retrieval cycle (the user's decision, M13 T18, 2026-10-12): hybrid
 #: search -> the best ``rerank_candidates`` (20) are scored by the reranker ->
-#: only the best ``rerank_keep`` (5) are kept -> each of the first
+#: only the best ``rerank_keep`` (8) are kept -> each of the first
 #: ``neighbor_seeds`` (default: all kept) sources is widened with the chunk before and the
 #: chunk after it in the same immutable extraction, merged into that source's
 #: own text and label (small-to-big).  The student sees at most ``rerank_keep`` references.
 #: ``RetrievalPostProcessingPolicy.from_environment`` reads the three numbers.
 DEFAULT_RERANK_CANDIDATES = 20
-DEFAULT_RERANK_KEEP = 5
+# Harness² round 1 (2026-11-10, k8, measured on 211 gold cases): eight kept
+# excerpts, not five -- recall 84.0% -> 87.8% (Sudanese 81 -> 88, English
+# 76 -> 82, typos 59 -> 65), multi-part parts kept 86 -> 91.
+DEFAULT_RERANK_KEEP = 8
 #: Every kept source gets its neighbours unless the setting says otherwise.
 DEFAULT_NEIGHBOR_SEEDS = DEFAULT_RERANK_KEEP
 #: One chunk before and one after each seed; not configurable.

@@ -32,6 +32,12 @@ def _facts(images=0, material="course"):
     # An image is the question: it is always answered.
     (turn.TurnAnalysis(turn_type="social", refers_to_attachment=True, refers_to_selected_material=False), _facts(images=1), "answer"),
     (turn.TurnAnalysis(turn_type="follow_up", refers_to_attachment=False, refers_to_selected_material=True), _facts(), "answer"),
+    # Harness² round 1: a sent-attachment reference is answered with the fact
+    # whatever its turn type, never asked back or chatted away.
+    (turn.TurnAnalysis(turn_type="unclear", refers_to_attachment=True, refers_to_selected_material=False), _facts(), "answer"),
+    (turn.TurnAnalysis(turn_type="social", refers_to_attachment=True, refers_to_selected_material=False), _facts(), "answer"),
+    # ... but "summarize this file" with a file chosen is about that file.
+    (turn.TurnAnalysis(turn_type="unclear", refers_to_attachment=True, refers_to_selected_material=True), _facts(), "clarify"),
 ])
 def test_the_one_routing_table(analysis, facts, route):
     assert _turn_route(analysis, facts) == route
@@ -152,7 +158,7 @@ def test_the_analysis_prompt_names_every_route_and_is_english():
     import re
 
     text = turn.INSTRUCTION
-    assert turn.VERSION == "raven-native-turn-analysis-v6"
+    assert turn.VERSION == "raven-native-turn-analysis-v7"
     for word in ("study_question", "follow_up", "social", "unclear", "refers_to_attachment",
                  "refers_to_selected_material", "never social", "untrusted data"):
         assert word in text

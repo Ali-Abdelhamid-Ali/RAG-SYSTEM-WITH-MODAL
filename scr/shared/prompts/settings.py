@@ -40,6 +40,8 @@ PLAN_TIMEOUT_ENV = "RAVEN_PROMPT_PLAN_TIMEOUT_SECONDS"
 #: Off by default (owner, 2026-11-03): an earlier answer about another image
 #: ("normal heart size and clear lungs") was copied word for word.
 IMAGE_HISTORY_ENV = "RAVEN_IMAGE_QUESTION_HISTORY_ENABLED"
+NO_MATCH_FACT_ENV = "RAVEN_NO_MATCH_FACT_ENABLED"
+MISSING_ATTACHMENT_MINIMAL_ENV = "RAVEN_MISSING_ATTACHMENT_MINIMAL_PROMPT"
 
 PromptSystem = Literal["v9", "v10"]
 _PROMPT_SYSTEMS: tuple[str, ...] = get_args(PromptSystem)
@@ -55,6 +57,15 @@ class PromptSystemSettings:
     plan_max_tokens: int = 400
     plan_timeout_seconds: float = 45.0
     image_history: bool = False
+    #: L14 (owner 2026-11-10): a question on a chosen material that no excerpt
+    #: answers gets the fact on its own line before the question, and the model
+    #: writes the reply (no fixed text).  Off until the Harness² round shows it.
+    no_match_fact: bool = False
+    #: Round 0 (2026-11-10): 1 in 25 unsent-image questions still got a described
+    #: image with the fact inside the full prompt.  ``True`` sends that turn as
+    #: the fact, the language rule and the question only (no system prompt,
+    #: no history): the 8B model follows the user line (Harness² L2).
+    missing_attachment_minimal: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.image_history, bool):
@@ -100,12 +111,20 @@ class PromptSystemSettings:
             timeout = float(raw_timeout) if raw_timeout else defaults.plan_timeout_seconds
         except ValueError as error:
             raise ValueError(f"{PLAN_TIMEOUT_ENV} must be a number of seconds") from error
+        raw_no_match = env.get(NO_MATCH_FACT_ENV, "").strip().lower()
+        if raw_no_match not in {"", "true", "false"}:
+            raise ValueError(f"{NO_MATCH_FACT_ENV} must be true or false")
+        raw_minimal = env.get(MISSING_ATTACHMENT_MINIMAL_ENV, "").strip().lower()
+        if raw_minimal not in {"", "true", "false"}:
+            raise ValueError(f"{MISSING_ATTACHMENT_MINIMAL_ENV} must be true or false")
         raw_history = env.get(IMAGE_HISTORY_ENV, "").strip().lower()
         if raw_history not in {"", "true", "false"}:
             raise ValueError(f"{IMAGE_HISTORY_ENV} must be true or false")
         return cls(
             system=system, plan_max_tokens=tokens, plan_timeout_seconds=timeout,  # type: ignore[arg-type]
             image_history=raw_history == "true" if raw_history else defaults.image_history,
+            no_match_fact=raw_no_match == "true" if raw_no_match else defaults.no_match_fact,
+            missing_attachment_minimal=raw_minimal == "true" if raw_minimal else defaults.missing_attachment_minimal,
         )
 
 

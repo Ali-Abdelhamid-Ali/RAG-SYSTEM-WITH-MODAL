@@ -176,7 +176,7 @@ _PROMPT_VERSIONS = frozenset({
     # Plan 2026-11-08 (track A): the language rule in the user turn (A5), the
     # turn analysis v3/v4 (A2/A7), the course outline (A7) and the pivot (A8).
     "raven-native-library-answer-v11", "raven-native-answer-v3", "raven-native-social-v2", "raven-native-clarify-v2", "raven-native-library-answer-v12", "raven-native-answer-v4", "raven-native-image-v6",
-    "raven-native-turn-analysis-v3", "raven-native-turn-analysis-v4", "raven-native-turn-analysis-v5", "raven-native-turn-analysis-v6", "raven-native-course-outline-v1",
+    "raven-native-turn-analysis-v3", "raven-native-turn-analysis-v4", "raven-native-turn-analysis-v5", "raven-native-turn-analysis-v6", "raven-native-turn-analysis-v7", "raven-native-course-outline-v1",
     "raven-native-attachment-reference-v1",
     "raven-native-answer-pivot-v1",
     "raven-native-image-interpretation-v3", "raven-native-image-interpretation-mixed-v3",
@@ -185,7 +185,7 @@ _PROMPT_VERSIONS = frozenset({
     # The rewrite and title versions stay for older rows (both retired 2026-11-02).
     "raven-native-image-observation-v1", "raven-native-image-educational-v1", "raven-native-image-educational-v2", "raven-native-image-educational-mixed-v1", "raven-library-query-rewrite-v1", "raven-native-summary-v1", "raven-native-summary-v2", "raven-native-title-v1",
 })
-_MODEL_NAMES = frozenset({"bge-m3", "bge-reranker-v2-m3", "medmo", "medmo-8b", "medmo-8b-fp8", "rag-query-medmo"})
+_MODEL_NAMES = frozenset({"bge-m3", "bge-m3-hybrid-v1", "bge-reranker-v2-m3", "medmo", "medmo-8b", "medmo-8b-fp8", "rag-query-medmo"})
 _LIBRARY_SCOPES = frozenset({"public", "private"})
 # hybrid-v1 is the only index profile since release track D1 (dense-v1 removed).
 _SCORE_BASES = frozenset({"rrf-v1", "weighted-v1"})

@@ -982,6 +982,14 @@ def _turn_route(analysis: turn_prompts.TurnAnalysis | None, facts: turn_prompts.
 
     if analysis is None or facts.images_attached:
         return "answer"
+    if (
+        analysis.refers_to_attachment and not facts.files_attached
+        and not _about_chosen_material(analysis, facts)
+    ):
+        # Harness² round 1 (2026-11-10): a message about an image or file the
+        # student says they sent is answered with the missing-attachment fact,
+        # whatever its turn type -- never a clarifying question or small talk.
+        return "answer"
     # Student-modes plan 2026-11-09 (owner): no fixed "no image arrived" reply.
     # A text turn's language rule already tells the model no image was sent,
     # so it answers that itself, in the student's words and language.
@@ -990,6 +998,14 @@ def _turn_route(analysis: turn_prompts.TurnAnalysis | None, facts: turn_prompts.
     if analysis.turn_type == "unclear":
         return "clarify"
     return "answer"
+
+
+def _about_chosen_material(analysis: turn_prompts.TurnAnalysis, facts: turn_prompts.TurnFacts) -> bool:
+    """A material is chosen and the analysis says the message is about it (or a whole document of it)."""
+
+    return facts.material != "none" and (
+        analysis.refers_to_selected_material or analysis.question_scope != "passage"
+    )
 
 
 def _turn_analysis_metric_fields(analysis: turn_prompts.TurnAnalysis | None) -> dict[str, Any]:
@@ -2146,8 +2162,21 @@ class NativeRavenJobGenerationHandler:
             if missing_attachment:
                 # Student-modes plan 2026-11-09: the fact, not a fixed reply --
                 # the model says itself that nothing arrived.
+                if self._prompt_settings.missing_attachment_minimal:
+                    # The fact, the language rule and the question alone.
+                    model_messages = _close_with_language_rule(
+                        [ChatMessage(role="user", content=style_prompts.MISSING_ATTACHMENT_FACT + "\n" + source.content)],
+                        question=source.content,
+                    )
+                else:
+                    model_messages = _with_fact_before_question(
+                        model_messages, fact=style_prompts.MISSING_ATTACHMENT_FACT, question=source.content,
+                    )
+            elif used_general_prompt and self._prompt_settings.no_match_fact and selected_image is None:
+                # L14 (owner 2026-11-10): a chosen material with no matching
+                # excerpt -- the fact before the question; the model writes it.
                 model_messages = _with_fact_before_question(
-                    model_messages, fact=style_prompts.MISSING_ATTACHMENT_FACT, question=source.content,
+                    model_messages, fact=style_prompts.MATERIAL_NO_MATCH_FACT, question=source.content,
                 )
             invocation = ModelInvocation(
                 run_id=uuid4(),
@@ -3207,13 +3236,18 @@ class NativeRavenJobGenerationHandler:
         """
 
         analysis = turn_outcome.analysis
-        if (
-            facts.images_attached or facts.files_attached
-            or turn_route != "answer" or turn_outcome.turn_type not in _STUDY_TURN_TYPES
-        ):
+        if facts.images_attached or facts.files_attached or turn_route != "answer":
+            return False
+        if analysis is not None and _about_chosen_material(analysis, facts):
+            # Harness² rounds 0-1 (2026-11-10): "summarize this file" with a file
+            # chosen was told no file arrived.  A message the analysis says is
+            # about the chosen material (or a whole document of it) speaks of
+            # that material, not of a sent attachment -- whichever flag it set.
             return False
         if analysis is not None and analysis.refers_to_attachment:
             return True
+        if turn_outcome.turn_type not in _STUDY_TURN_TYPES:
+            return False
         settings = self._turn_analysis
         if not settings.attachment_reference_enabled:
             return False
@@ -4984,7 +5018,10 @@ class RavenJobDispatcher:
         operation = getattr(store, method, None)
         if not callable(operation):
             raise RavenJobServiceError("native_worker_operation_unavailable")
-        return await anyio.to_thread.run_sync(partial(operation, **kwargs))
+        # Each store method is one fenced transaction; a serialization refusal
+        # (MariaDB 1020/1213/1205) rolled it back whole, so it is retried
+        # (found by the 2026-11-10 suite in delivery, ``select_rag_chat_jobs``).
+        return await _with_conflict_retry(method, partial(operation, **kwargs))
 
     async def _repo_call(self, method: str, **kwargs: Any) -> Any:
         def invoke() -> Any:

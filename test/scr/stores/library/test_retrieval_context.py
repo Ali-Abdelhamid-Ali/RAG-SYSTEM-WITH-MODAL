@@ -2221,9 +2221,9 @@ def _cycle_retrieve(*, hits, store, reranker, policy: RetrievalPolicy | None = N
 
 
 def test_the_default_cycle_is_20_reranked_5_kept_5_widened_by_one_chunk_each_side() -> None:
-    assert (DEFAULT_RERANK_CANDIDATES, DEFAULT_RERANK_KEEP, DEFAULT_NEIGHBOR_SEEDS, NEIGHBORS_PER_SEED) == (20, 5, 5, 2)
+    assert (DEFAULT_RERANK_CANDIDATES, DEFAULT_RERANK_KEEP, DEFAULT_NEIGHBOR_SEEDS, NEIGHBORS_PER_SEED) == (20, 8, 8, 2)
     policy = RetrievalPostProcessingPolicy()
-    assert (policy.rerank_candidates, policy.rerank_keep, policy.neighbor_seeds, policy.neighbors_per_seed) == (20, 5, 5, 2)
+    assert (policy.rerank_candidates, policy.rerank_keep, policy.neighbor_seeds, policy.neighbors_per_seed) == (20, 8, 8, 2)
     assert RetrievalPostProcessingPolicy.from_environment({}) == policy
 
 
@@ -2424,7 +2424,7 @@ def test_post_processing_policy_reads_the_environment_strictly() -> None:
                  "RAVEN_LIBRARY_NEIGHBOR_SEEDS": "0"}) == RetrievalPostProcessingPolicy(12, 5, 0, 2)
     assert read({"RAVEN_LIBRARY_RERANK_CANDIDATES": "1"}) == RetrievalPostProcessingPolicy(1, 1, 1, 2)
     assert read({"RAVEN_LIBRARY_RERANK_CANDIDATES": "20", "RAVEN_LIBRARY_RERANK_KEEP": "",
-                 "RAVEN_LIBRARY_NEIGHBOR_SEEDS": "  "}) == RetrievalPostProcessingPolicy(20, 5, 5, 2)
+                 "RAVEN_LIBRARY_NEIGHBOR_SEEDS": "  "}) == RetrievalPostProcessingPolicy(20, 8, 8, 2)
     refused = [
         ({"RAVEN_LIBRARY_RERANK_CANDIDATES": "0"}, "RAVEN_LIBRARY_RERANK_CANDIDATES must be an integer 1..20"),
         # T18 review: one selected version yields at most 20 hits
@@ -2439,7 +2439,7 @@ def test_post_processing_policy_reads_the_environment_strictly() -> None:
         ({"RAVEN_LIBRARY_RERANK_KEEP": "0"}, "RAVEN_LIBRARY_RERANK_KEEP must be an integer 1..20"),
         ({"RAVEN_LIBRARY_RERANK_CANDIDATES": "4", "RAVEN_LIBRARY_RERANK_KEEP": "5"},
          "RAVEN_LIBRARY_RERANK_KEEP must be an integer 1..4"),
-        ({"RAVEN_LIBRARY_NEIGHBOR_SEEDS": "6"}, "RAVEN_LIBRARY_NEIGHBOR_SEEDS must be an integer 0..5"),
+        ({"RAVEN_LIBRARY_NEIGHBOR_SEEDS": "9"}, "RAVEN_LIBRARY_NEIGHBOR_SEEDS must be an integer 0..8"),
         ({"RAVEN_LIBRARY_NEIGHBOR_SEEDS": "-1"}, "RAVEN_LIBRARY_NEIGHBOR_SEEDS"),
     ]
     for environ, message in refused:
@@ -2469,7 +2469,7 @@ def test_the_relevance_floor_is_a_decimal_setting_and_zero_turns_it_off() -> Non
     [
         {"rerank_candidates": 0}, {"rerank_candidates": 51}, {"rerank_candidates": True},
         {"rerank_keep": 0}, {"rerank_candidates": 2, "rerank_keep": 3},
-        {"neighbor_seeds": 6}, {"neighbor_seeds": -1}, {"neighbors_per_seed": 3},
+        {"neighbor_seeds": 9}, {"neighbor_seeds": -1}, {"neighbors_per_seed": 3},
         {"rerank_keep": 2.0},
         {"min_relevance": 0}, {"min_relevance": 1.5}, {"min_relevance": True}, {"min_relevance": float("nan")},
     ],

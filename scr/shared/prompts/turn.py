@@ -47,7 +47,7 @@ __all__ = [
 #: v6 (2026-11-09, production 1526a46): v5's examples all read false for the
 #: attachment flag and an unsent image was "diagnosed"; the attachment rule is
 #: restated in the override block with one example of its own.
-VERSION = "raven-native-turn-analysis-v6"
+VERSION = "raven-native-turn-analysis-v7"
 #: The provider ``json_schema`` envelope name.  v2 (A7) adds the three
 #: fields; the GPU server accepts v1 and v2 together, and is deployed first.
 RESPONSE_FORMAT_NAME = "raven_turn_analysis_v2"
@@ -127,6 +127,10 @@ INSTRUCTION = (
     "search_query_en \"red watery eye causes conjunctivitis\"; follow_up \"وعلاجها؟\" after a question "
     "on glaucoma -> search_query_en \"glaucoma treatment\"; \"شوف الصورة اللي رفعتها دي فيها ايه\" -> "
     "study_question, true, false."
+    # Harness² round 1 (2026-11-10, turn_unclear, measured): unclear messages
+    # classified right 2/19 -> 15/19 and follow-ups 12 -> 18 of 35, greetings
+    # unchanged (22/23); an unsent-attachment message is never unclear.
+    "\nturn_type, decisive rule: social is ONLY a complete greeting, thanks, laughter or a closing reaction that asks for nothing. A short fragment that asks for, points at or refers to something without a clear topic (\"ممكن؟\", \"الحاجة دي\", \"ايوه بس مش دي\", \"what about it?\") is unclear. \"كمل\", \"continue\", \"more\", \"وبعدين؟\" right after an answer is follow_up. A message about an image, X-ray, scan, report or file the student says they sent or attached is never unclear and never social: it is study_question with refers_to_attachment true."
 )
 
 

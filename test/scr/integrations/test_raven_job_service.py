@@ -3684,11 +3684,11 @@ def test_native_library_hybrid_neighbors_read_the_same_hybrid_store_as_the_searc
     post_processor = assembler._retrieval._post_processor
     assert post_processor._neighbors is not None
     assert (post_processor._policy.rerank_candidates, post_processor._policy.rerank_keep,
-            post_processor._policy.neighbor_seeds, post_processor._policy.neighbors_per_seed) == (20, 5, 5, 2)
+            post_processor._policy.neighbor_seeds, post_processor._policy.neighbors_per_seed) == (20, 8, 8, 2)
     # Only the reranker is reserved from the 120-second envelope, so the
     # reviewed 90-second query embedding still fits.
     assert assembler._policy.search_deadline_seconds == 100.0
-    assert assembler._policy.max_sources == 5
+    assert assembler._policy.max_sources == 8
     assert assembler._policy.search_limit >= 20
     assert assembler._policy.per_version_limit == 20
 
@@ -3715,7 +3715,7 @@ def test_native_library_retired_neighbor_gate_refuses_before_any_store_opens(mon
         jobs._library_post_processing_policy()
     assert "a" * 64 not in str(failure.value)
     monkeypatch.delenv("RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256")
-    assert jobs._library_post_processing_policy().neighbor_seeds == 5
+    assert jobs._library_post_processing_policy().neighbor_seeds == 8
 
 
 @pytest.mark.parametrize("digest", ["a" * 64, "not-a-digest"])
@@ -3738,7 +3738,7 @@ def test_native_library_retired_neighbor_digest_alone_refuses_before_any_store_o
         jobs.native_library_runtime_policy_evidence()
     # Blank is unset.
     monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256", "   ")
-    assert jobs._library_post_processing_policy().neighbor_seeds == 5
+    assert jobs._library_post_processing_policy().neighbor_seeds == 8
 
 
 @pytest.mark.parametrize(
@@ -3750,8 +3750,8 @@ def test_native_library_retired_neighbor_digest_alone_refuses_before_any_store_o
         ("RAVEN_LIBRARY_RERANK_CANDIDATES", "21"),
         ("RAVEN_LIBRARY_RERANK_CANDIDATES", "twenty"),
         ("RAVEN_LIBRARY_RERANK_KEEP", "21"),
-        # Seeds are bounded by the resolved keep (5 by default).
-        ("RAVEN_LIBRARY_NEIGHBOR_SEEDS", "6"),
+        # Seeds are bounded by the resolved keep (8 by default, Harness² k8).
+        ("RAVEN_LIBRARY_NEIGHBOR_SEEDS", "9"),
     ],
 )
 def test_native_library_invalid_retrieval_cycle_refuses_before_any_store_opens(monkeypatch, name, value) -> None:
@@ -3859,7 +3859,7 @@ def test_native_runtime_policy_evidence_records_the_resolved_retrieval_cycle(mon
     policy = jobs.native_library_runtime_policy_evidence()
 
     assert policy["retrieval_cycle"] == {
-        "candidates": 20, "keep": 5, "neighbor_seeds": 5, "neighbors_per_seed": 2, "min_relevance": 0.1,
+        "candidates": 20, "keep": 8, "neighbor_seeds": 8, "neighbors_per_seed": 2, "min_relevance": 0.1,
         "near_duplicate_threshold": 0.8,
     }
     assert policy["neighbors"] == {"enabled": True, "timeout_seconds": 15.0, "context": "merged-into-source-v1"}
@@ -3929,7 +3929,7 @@ def test_native_library_neighbors_reuse_the_selected_qdrant_store_outside_the_ve
     assert assembler._retrieval._post_processor._neighbors is not None
     # No reranker: the vector order is kept, but the student still sees the
     # default keep (5).
-    assert assembler._policy.max_sources == 5
+    assert assembler._policy.max_sources == 8
     assert assembler._policy.per_version_limit == 8
 
 def test_native_runner_closes_the_dedicated_reranker_client() -> None:

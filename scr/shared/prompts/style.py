@@ -37,6 +37,16 @@ MISSING_ATTACHMENT_FACT = (
     "it with their question."
 )
 
+#: L14 (owner, 2026-11-10): the structural fact for a question on a chosen
+#: material that no excerpt answers.  The prompt's own request was followed in
+#: 1 of 18 answers (Harness² n0); a fact on its own line before the question is
+#: what worked for the missing attachment (8/8).  The model writes the reply.
+MATERIAL_NO_MATCH_FACT = (
+    "FACT: the course material the student chose has no excerpt that answers this question. "
+    "Begin with one short sentence, in the student's language, saying the chosen material does not "
+    "cover it; then answer fully from your own medical knowledge, without citations."
+)
+
 #: Language, short replies to remarks, unsent images, no emoji and no sources footer.
 STYLE = (
     "Respond in the language of the current question; answer Arabic greetings in "

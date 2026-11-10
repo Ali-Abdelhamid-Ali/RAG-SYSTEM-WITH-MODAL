@@ -36,6 +36,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))  # the prompt-override check imports scr
 CASES = HERE / "cases_v2.json"
 PRIVATE = ROOT / ".cache/harness/cases_v2.private.json"
 VARIANTS = HERE / "variants_v2.json"
@@ -50,13 +52,41 @@ RELEASE = "readlink -f /opt/rag-assistant/current"
 RELEASES_DIR = "/opt/rag-assistant/releases/"
 
 
-def remote_command(release: str | None) -> str:
+def remote_script(bundle: dict) -> str:
+    """``runner.py`` with the bundle bound, its ``__future__`` import kept first (Python requires it)."""
+
+    source = (HERE / "runner.py").read_text(encoding="utf-8")
+    future = "from __future__ import annotations\n"
+    head = future if future in source else ""
+    return (head + "import json as _json\nBUNDLE = _json.loads(" + repr(json.dumps(bundle, ensure_ascii=False)) + ")\n"
+            + source.replace(future, "", 1))
+
+
+#: Harness² Probe on unreleased code: the working tree's ``scr/`` is copied here
+#: and mounted read-only over the image's ``/app/scr`` in the one-off container
+#: only; the serving containers never see it.
+OVERLAY_DIR = "/opt/rag-assistant/harness-src/scr"
+
+
+def remote_command(release: str | None, *, overlay: bool = False) -> str:
     if not release:
+        if overlay:
+            raise SystemExit("--overlay-src needs --release (a one-off container)")
         return REMOTE
     if "/" in release or not release.replace("-", "").isalnum():
         raise SystemExit("--release takes a release directory name (the commit), nothing else")
+    mount = f"-v {OVERLAY_DIR}:/app/scr:ro " if overlay else ""
     return ("cd /opt/rag-assistant && source ops/dc.sh >/dev/null 2>&1; "
-            f"dcr {RELEASES_DIR}{release} run --rm --no-deps -T dispatcher python -")
+            f"dcr {RELEASES_DIR}{release} run --rm --no-deps -T {mount}dispatcher python -")
+
+
+def push_overlay() -> None:
+    """Copy the working tree's ``scr/`` for ``--overlay-src`` (no caches)."""
+
+    subprocess.run(["ssh", "-o", "BatchMode=yes", HOST, f"mkdir -p {OVERLAY_DIR}"], check=True)
+    subprocess.run(["rsync", "-a", "--delete", "--exclude", "__pycache__", "--exclude", "*.pyc",
+                    "-e", "ssh -o BatchMode=yes", str(ROOT / "scr") + "/", f"{HOST}:{OVERLAY_DIR}/"], check=True)
+    subprocess.run(["ssh", "-o", "BatchMode=yes", HOST, f"chmod -R a+rX {OVERLAY_DIR}"], check=True)
 OWNER = "student-a@test.albasarcamp.org"
 
 
@@ -153,6 +183,8 @@ def main(argv=None) -> int:
     parser.add_argument("--requeue-retries", type=int, default=3)
     parser.add_argument("--tag", default="")
     parser.add_argument("--release", default="", help="run in a one-off container of this installed release")
+    parser.add_argument("--overlay-src", action="store_true",
+                        help="mount the working tree's scr/ over the release image (Probe on unreleased code)")
     parser.add_argument("--dry-run", action="store_true", help="checks and the plan only; nothing is sent")
     args = parser.parse_args(argv)
     if args.repeat < 1:
@@ -174,14 +206,15 @@ def main(argv=None) -> int:
     if args.dry_run:
         return 0
     release = subprocess.run(["ssh", "-o", "BatchMode=yes", HOST, RELEASE], capture_output=True, text=True)
-    bundle["server_release"] = args.release or release.stdout.strip().rsplit("/", 1)[-1] or None
-    script = ("import json as _json\nBUNDLE = _json.loads(" + repr(json.dumps(bundle, ensure_ascii=False)) + ")\n"
-              + (HERE / "runner.py").read_text(encoding="utf-8"))
+    bundle["server_release"] = (args.release + ("+overlay" if args.overlay_src else "")) or release.stdout.strip().rsplit("/", 1)[-1] or None
+    script = remote_script(bundle)
     RUNS.mkdir(parents=True, exist_ok=True)
     out = RUNS / f"{variant['name']}{args.tag}.jsonl"
     print(f"{summary['runs']} runs -> {out}", file=sys.stderr)
     with out.open("a", encoding="utf-8") as sink:
-        process = subprocess.Popen(["ssh", "-o", "BatchMode=yes", HOST, remote_command(args.release)], stdin=subprocess.PIPE,
+        if args.overlay_src:
+            push_overlay()
+        process = subprocess.Popen(["ssh", "-o", "BatchMode=yes", HOST, remote_command(args.release, overlay=args.overlay_src)], stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         stdout, stderr = process.communicate(script)
         for line in stdout.splitlines():
