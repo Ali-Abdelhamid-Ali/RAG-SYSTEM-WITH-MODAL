@@ -874,16 +874,21 @@ class RavenInboxPoller:
         if message_type not in ACCEPTED_MESSAGE_TYPES:
             report.skip("message_type")
             return None
+        image_only = False
         if message_type != _QUESTION_TYPE:
             if self._file_intake is not None and is_student_file_message(row):
                 await self._file(row, name=name, owner=owner, channel=channel, report=report)
                 return None
             # An attachment: an image sent with a question shares its batch
             # and is attached to that question when the question is read.
-            report.skip("attachment")
-            return None
-        content = row.get("content")
-        if not isinstance(content, str) or not content.strip():
+            # B1 (2026-11-10): an image whose batch holds no text is itself
+            # the question -- the images, and no words (the model card).
+            if not await self._image_only_question(row, name=name, owner=owner, channel=channel):
+                report.skip("attachment")
+                return None
+            image_only = True
+        content = "" if image_only else row.get("content")
+        if not image_only and (not isinstance(content, str) or not content.strip()):
             report.skip("empty")
             return None
         try:
@@ -899,6 +904,9 @@ class RavenInboxPoller:
             image = await self._batch_image(row, owner=owner, channel=channel)
         except RavenNativeSourceDenied:
             image = None
+        if image_only and image == ():
+            # A single image sent outside a batch.
+            image = (name,)
         files = await self._batch_files(row, owner=owner, channel=channel) if isinstance(image, tuple) else ()
         if image is None or image is False or files is False:
             reason = "image_unreadable" if image is None else "too_many_images" if image is False else "too_many_files"
@@ -1135,6 +1143,27 @@ class RavenInboxPoller:
         if course.outcome == "denied":
             return self._refused("not_enrolled")
         return FILE_NOTICES["no_course"]
+
+    async def _image_only_question(self, row: dict[str, Any], *, name: str, owner: str, channel: str) -> bool:
+        """B1: whether this image row is a question of its own -- no text in its batch, and the batch's first image.
+
+        Read from the message types and batch ids only.  A batch with text is
+        that text's question (the image rides with it), and a batch of several
+        images is one question, asked once, by its first image.
+        """
+
+        if not self._settings.image_only_questions or not is_question_image_message(row):
+            return False
+        texts = await self._batch_members(
+            row, owner=owner, channel=channel, member=lambda item: item.get("message_type") == _QUESTION_TYPE,
+            limit=self._settings.page_size,
+        )
+        if texts is False or texts:
+            return False
+        images = await self._batch_members(
+            row, owner=owner, channel=channel, member=is_question_image_message, limit=self._settings.page_size,
+        )
+        return images is not False and (not images or images[0] == name)
 
     async def _batch_image(self, row: dict[str, Any], *, owner: str, channel: str) -> tuple[str, ...] | Literal[False]:
         """The images sent with the question (its batch), in send order; ``False`` when too many."""

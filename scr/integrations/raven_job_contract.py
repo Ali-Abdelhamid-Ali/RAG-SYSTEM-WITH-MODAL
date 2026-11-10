@@ -92,7 +92,8 @@ class RavenJobRequest(BaseModel):
     # Assigned exclusively by the trusted Raven bridge.  Legacy clients keep
     # revision zero and therefore retain their original UUID5 identities.
     source_revision: StrictInt = Field(default=0, ge=0, le=MAX_DATABASE_INTEGER)
-    question: str = Field(min_length=1, max_length=MAX_QUESTION_CHARS)
+    #: Empty only for an image sent with no text (B1, 2026-11-10; checked below).
+    question: str = Field(min_length=0, max_length=MAX_QUESTION_CHARS)
     # IDs only: API resolves current actor/catalog ownership before freezing a
     # NativeLibrarySelection into the durable native job.
     library_selection: RavenLibrarySelectionRequest | None = None
@@ -133,6 +134,8 @@ class RavenJobRequest(BaseModel):
                 raise ValueError("image_attachment_id is invalid")
         if len(set(self.attachment_ids)) != len(self.attachment_ids):
             raise ValueError("an image may be attached only once")
+        if not self.question and not self.attachment_ids:
+            raise ValueError("a question without text must carry an image")
         validate_pending_file_keys(self.pending_file_keys)
         return self
 

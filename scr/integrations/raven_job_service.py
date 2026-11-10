@@ -21,7 +21,9 @@ from scr.shared.citation_support import CitationSupportRecord, CitationSupportSe
 from scr.integrations.raven_answer_pivot import AnswerPivotSettings, pivot_messages, run_answer_pivot
 from scr.shared.prompts import attachment as attachment_prompts
 from scr.shared.prompts import pivot as pivot_prompts
-from scr.shared.language import latin_search_text, question_language, with_language_rule
+from scr.shared.language import (
+    LANGUAGE_RULE_HEADER, language_rule, latin_search_text, question_language, with_language_rule,
+)
 
 
 from scr.stores.documents.pdf_quality_policy import pdf_extraction_quality_policy_evidence
@@ -899,6 +901,20 @@ def _reply_language(text: str) -> Literal["ar", "en"]:
     """The language of a fixed reply: Arabic when the message is written in Arabic script."""
 
     return question_language(text)
+
+
+def _image_question_text(content: str, settings: Any) -> str:
+    """The text after the images: the student's own words, or for an image sent with none (B1) the language line.
+
+    MedMO's card is images then text; with no text it answers in English, so
+    the one structural fact it gets is the reply language
+    (``RAVEN_IMAGE_ONLY_LANGUAGE``).  Never a question written for the student.
+    """
+
+    if content:
+        return content
+    language = getattr(settings, "image_only_language", "ar")
+    return LANGUAGE_RULE_HEADER + language_rule("en" if language == "en" else "ar")
 
 
 def _question_file_count(job: Any) -> int:
@@ -1862,7 +1878,10 @@ class NativeRavenJobGenerationHandler:
                         for reference in image_references
                     ])
                     selected_image = selected_images[0]
-                    model_messages = [ChatMessage(role="user", content=source.content, images=selected_images)]
+                    model_messages = [ChatMessage(
+                        role="user", content=_image_question_text(source.content, self._chat._settings),
+                        images=selected_images,
+                    )]
                     prompt_version = NATIVE_IMAGE_DIRECT_PROMPT_VERSION
                     _validate_native_image_prompt_budget(
                         model_messages,
@@ -2271,7 +2290,11 @@ class NativeRavenJobGenerationHandler:
             response_kind: str | None = None
             literal_grounding_rejected = False
             material_section = None
-            image_language = question_language(source.content)
+            # B1: an image sent with no text answers in the configured language.
+            image_language = (
+                question_language(source.content) if source.content
+                else getattr(self._chat._settings, "image_only_language", "ar")
+            )
             if structured_answer_enabled:
                 try:
                     if structured_stream_decoder is not None and callback is not None:
@@ -4123,7 +4146,9 @@ class NativeRavenJobGenerationHandler:
     ) -> Any:
         """Resolve the current user revision before derived metadata writes."""
 
-        if not isinstance(expected_content, str) or not expected_content:
+        # B1 (2026-11-10): an image sent with no text has empty question text;
+        # its source is still re-read and compared below.
+        if not isinstance(expected_content, str):
             raise NativeRavenSourceStale("native auxiliary question is unavailable")
         source = await self._history_source(
             access=access,

@@ -67,7 +67,9 @@ class RavenNativeSourceCandidate:
     channel_last_activity_at: datetime | None
     message_id: str
     content: str
-    content_type: Literal["plain", "html", "text_fallback"]
+    #: ``image_only`` (2026-11-10, B1): the student's own image message sent
+    #: with no text; its content is empty and it is a question only as an image.
+    content_type: Literal["plain", "html", "text_fallback", "image_only"]
     message_created_at: datetime
     role: NativeRole
     # Bridge-owned monotonic edit sequence for this Raven Message.  Zero is
@@ -188,8 +190,12 @@ class RavenNativeSourceAdapter:
         bot = _identifier(candidate.assigned_bot_id, "assigned_bot_id")
         if _identifier(candidate.conversation_channel_id, "conversation_channel_id") != channel or _identifier(candidate.message_id, "message_id") != message:
             raise RavenNativeSourceDenied("native source identifiers do not match the request")
-        if candidate.content_type != "plain":
+        image_only = candidate.content_type == "image_only"
+        if candidate.content_type != "plain" and not image_only:
             raise RavenNativeSourceDenied("native source content is not plain transcript text")
+        if image_only and (candidate.role != "user" or candidate.content != ""):
+            # B1: only the student's own image message, and it carries no text.
+            raise RavenNativeSourceDenied("an image-only source is the student's message with no text")
         if candidate.role not in {"user", "assistant"} or (expected_role is not None and candidate.role != expected_role):
             raise RavenNativeSourceDenied("native source role is not allowed")
         source_channel = _identifier(candidate.message_channel_id, "message_channel_id")
@@ -197,7 +203,7 @@ class RavenNativeSourceAdapter:
         # trusted resolver already proved it is this AI thread's root source.
         # Do not infer a display title from Raven `channel_name`.
         title = _title(candidate.source_title) if candidate.source_title is not None else None
-        content = _content(candidate.content)
+        content = "" if image_only else _content(candidate.content)
         created = _utc(candidate.channel_created_at, "channel_created_at")
         raw_last_activity = candidate.channel_last_activity_at
         last_activity = _utc(raw_last_activity, "channel_last_activity_at") if raw_last_activity is not None else created

@@ -130,7 +130,10 @@ class World:
 
 
 def _settings(**overrides) -> RavenInboxSettings:
-    values = {"page_size": 50, "settle_seconds": 0.0, "initial_lookback_seconds": 3600.0}
+    # The lone image of the fake conversation is no question in these tests
+    # (B1, an image sent with no text, has its own tests below).
+    values = {"page_size": 50, "settle_seconds": 0.0, "initial_lookback_seconds": 3600.0,
+              "image_only_questions": False}
     values.update(overrides)
     return RavenInboxSettings(**values)
 
@@ -218,6 +221,44 @@ def test_an_unknown_message_type_is_skipped_and_a_command_is_handed_on_unchanged
     report = _run(world.poller().poll_once)
     assert report.reasons["message_type"] == 1
     assert world.acceptor.received[-1].question == "/مواد", "a course command reaches the acceptance use case as typed"
+
+
+def test_an_image_sent_with_no_text_is_a_question_of_its_own() -> None:
+    """B1 (2026-11-10): the images, and no words -- the model card's shape."""
+
+    world = _world(image_only_questions=True)
+    report = _run(world.poller().poll_once)
+    received = {q.message_id: (q.question, q.image_attachment_ids) for q in world.acceptor.received}
+    assert received == {"q1": ("ما هو القلب؟", ()), "q2": ("وما وظيفته؟", ()), "img1": ("", ("img1",))}
+    assert report.accepted == 3 and "attachment" not in report.reasons
+    assert "img1" in {row["linked_message"] for row in _placeholders(world.fake)}
+
+
+def test_an_image_whose_batch_has_text_rides_with_that_text() -> None:
+    world = _world(image_only_questions=True)
+    world.fake.documents["Raven Message"]["q2"]["message_batch_id"] = "batch-1"
+    world.fake.documents["Raven Message"]["img1"]["message_batch_id"] = "batch-1"
+    report = _run(world.poller().poll_once)
+    assert {q.message_id: q.image_attachment_ids for q in world.acceptor.received} == {"q1": (), "q2": ("img1",)}
+    assert report.reasons == {"attachment": 1}
+
+
+def test_several_images_with_no_text_are_one_question_asked_by_the_first() -> None:
+    world = _world(image_only_questions=True)
+    world.fake.documents["Raven Message"]["img1"]["message_batch_id"] = "batch-9"
+    world.fake.put("Raven Message", {**world.fake.documents["Raven Message"]["img1"], "name": "img2",
+                                     "creation": "2026-10-29 09:03:45.000000", "modified": "2026-10-29 09:03:45.000000"})
+    report = _run(world.poller().poll_once)
+    images = {q.message_id: q.image_attachment_ids for q in world.acceptor.received if not q.question}
+    assert images == {"img1": ("img1", "img2")}
+    assert report.reasons == {"attachment": 1}
+
+
+def test_image_only_questions_can_be_switched_off() -> None:
+    world = _world(image_only_questions=False)
+    report = _run(world.poller().poll_once)
+    assert [q.message_id for q in world.acceptor.received] == ["q1", "q2"]
+    assert report.reasons == {"attachment": 1}
 
 
 def test_the_images_in_the_questions_batch_are_attached_in_send_order_and_five_are_refused() -> None:

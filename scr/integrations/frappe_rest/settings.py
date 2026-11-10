@@ -344,6 +344,9 @@ class RavenInboxSettings:
     cold_start_check_seconds: float = 15.0
     cold_start_text: str = DEFAULT_COLD_START_TEXT
     reply_in_new_thread: bool = False
+    #: B1 (2026-11-10): an image sent with no text is a question of its own
+    #: (``RAVEN_INBOX_IMAGE_ONLY_QUESTIONS``); off, it is skipped as before.
+    image_only_questions: bool = True
     concurrency: int = 8
 
     def __post_init__(self) -> None:
@@ -353,6 +356,8 @@ class RavenInboxSettings:
             raise FrappeRestSettingsError("RAVEN_INBOX_FILE_INTAKE_ENABLED must be true or false")
         if not isinstance(self.reply_in_new_thread, bool):
             raise FrappeRestSettingsError("RAVEN_INBOX_REPLY_IN_NEW_THREAD must be true or false")
+        if not isinstance(self.image_only_questions, bool):
+            raise FrappeRestSettingsError("RAVEN_INBOX_IMAGE_ONLY_QUESTIONS must be true or false")
         for field_name, bound in _INBOX_NUMBERS.items():
             _check_number(getattr(self, field_name), bound)
         if self.backoff_max_seconds < self.poll_interval_seconds:
@@ -376,6 +381,9 @@ class RavenInboxSettings:
         raw_threads = (env.get("RAVEN_INBOX_REPLY_IN_NEW_THREAD") or "false").strip().lower()
         if raw_threads not in {"true", "false"}:
             raise FrappeRestSettingsError("RAVEN_INBOX_REPLY_IN_NEW_THREAD must be true or false")
+        raw_image_only = (env.get("RAVEN_INBOX_IMAGE_ONLY_QUESTIONS") or "true").strip().lower()
+        if raw_image_only not in {"true", "false"}:
+            raise FrappeRestSettingsError("RAVEN_INBOX_IMAGE_ONLY_QUESTIONS must be true or false")
         numbers = {
             field_name: _parse_number(env.get(bound.env), bound)
             for field_name, bound in _INBOX_NUMBERS.items()
@@ -384,6 +392,7 @@ class RavenInboxSettings:
             enabled=raw_enabled == "true",
             file_intake_enabled=raw_files == "true",
             reply_in_new_thread=raw_threads == "true",
+            image_only_questions=raw_image_only == "true",
             superseded_text=env.get("RAVEN_INBOX_SUPERSEDED_TEXT") or DEFAULT_SUPERSEDED_TEXT,
             cold_start_text=env.get("RAVEN_INBOX_COLD_START_TEXT") or DEFAULT_COLD_START_TEXT,
             **numbers,

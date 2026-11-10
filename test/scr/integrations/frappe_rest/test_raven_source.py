@@ -116,8 +116,17 @@ def test_a_channel_whose_members_are_not_exactly_the_pair_is_denied(members: tup
 
 def test_a_non_dm_channel_a_foreign_message_and_a_non_text_message_are_denied(fake: FakeFrappe) -> None:
     ports = _ports(fake)
+    # B1 (2026-11-10): the student's own image is a question as an image (no
+    # text); a file that is no image, and another user's image, are not.
+    image = ports.source_adapter.resolve(access=_ACCESS, channel_id=CHANNEL, message_id="img1", expected_role="user")
+    assert (image.content, image.role, image.message_id) == ("", "user", "img1")
+    fake.put("Raven Message", {**fake.documents["Raven Message"]["img1"], "name": "pdf9", "message_type": "File",
+                               "file": "/private/files/notes.pdf"})
     with pytest.raises(RavenNativeSourceDenied):
-        ports.source_adapter.resolve(access=_ACCESS, channel_id=CHANNEL, message_id="img1")
+        ports.source_adapter.resolve(access=_ACCESS, channel_id=CHANNEL, message_id="pdf9")
+    fake.put("Raven Message", {**fake.documents["Raven Message"]["img1"], "name": "img9", "owner": ASSISTANT})
+    with pytest.raises(RavenNativeSourceDenied):
+        ports.source_adapter.resolve(access=_ACCESS, channel_id=CHANNEL, message_id="img9")
     fake.put("Raven Message", {**fake.documents["Raven Message"]["q1"], "name": "elsewhere", "channel_id": "other-channel"})
     with pytest.raises(RavenNativeSourceDenied):
         ports.source_adapter.resolve(access=_ACCESS, channel_id=CHANNEL, message_id="elsewhere")

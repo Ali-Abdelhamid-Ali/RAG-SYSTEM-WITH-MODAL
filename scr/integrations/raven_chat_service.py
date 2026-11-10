@@ -447,6 +447,9 @@ RETRY_SAMPLING_DEFAULTS = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "repet
 #: parts correctly.  ``RAVEN_IMAGE_TEMPERATURE|TOP_P|TOP_K|MIN_TOKENS``.
 IMAGE_SAMPLING_DEFAULTS = {"temperature": 0.0, "top_p": None, "top_k": None}
 IMAGE_MIN_TOKENS_DEFAULT = 48
+#: B1 (2026-11-10): the students write Arabic; ``ar`` or ``en``.
+IMAGE_ONLY_LANGUAGE_DEFAULT = "ar"
+IMAGE_ONLY_LANGUAGES = ("ar", "en")
 
 #: The study-answer floor (plan 2026-11-08 A1); 0 is off.
 ANSWER_MIN_TOKENS_ENV = "RAVEN_CHAT_ANSWER_MIN_TOKENS"
@@ -496,6 +499,9 @@ class RavenChatServiceSettings:
     image_sampling: SamplingProfile = SamplingProfile(name="image", **IMAGE_SAMPLING_DEFAULTS)
     #: The fewest tokens an image answer may stop at (Harness² L8, 2026-11-09).
     image_min_tokens: int = IMAGE_MIN_TOKENS_DEFAULT
+    #: The reply language of an image sent with no text (B1, 2026-11-10):
+    #: there is no question text to read it from (``RAVEN_IMAGE_ONLY_LANGUAGE``).
+    image_only_language: str = IMAGE_ONLY_LANGUAGE_DEFAULT
     #: A server-side decoding guard named on answer calls
     #: (``RAVEN_CHAT_ANSWER_DECODING_GUARD``, off until measured, 2026-11-08).
     answer_decoding_guard: str | None = None
@@ -574,6 +580,7 @@ class RavenChatServiceSettings:
             ),
             image_min_tokens=_optional_integer("RAVEN_IMAGE_MIN_TOKENS", 0, MAX_ANSWER_MIN_TOKENS)
             if os.getenv("RAVEN_IMAGE_MIN_TOKENS", "").strip() else IMAGE_MIN_TOKENS_DEFAULT,
+            image_only_language=(os.getenv("RAVEN_IMAGE_ONLY_LANGUAGE", "").strip().lower() or IMAGE_ONLY_LANGUAGE_DEFAULT),
             lock_lease_seconds=_positive_float("RAVEN_CHAT_LOCK_LEASE_SECONDS", "460"),
             memory_token_budget=_positive_int("RAVEN_CHAT_MEMORY_TOKEN_BUDGET", "6000"),
             summary_source_limit=_positive_int("RAVEN_CHAT_SUMMARY_SOURCE_LIMIT", "12"),
@@ -640,6 +647,8 @@ class RavenChatServiceSettings:
                 "in the isolated stack it is set from RAVEN_ISOLATED_MAX_NEW_TOKENS in .api.runtime.env; "
                 "the configured value is not shown"
             )
+        if self.image_only_language not in IMAGE_ONLY_LANGUAGES:
+            raise ServiceConfigurationError("RAVEN_IMAGE_ONLY_LANGUAGE must be ar or en")
         if not 1 <= self.image_max_new_tokens <= MAX_ANSWER_TOKENS:
             raise ServiceConfigurationError(f"RAVEN_CHAT_IMAGE_MAX_NEW_TOKENS must be 1..{MAX_ANSWER_TOKENS}")
         min_tokens_ceiling = min(MAX_ANSWER_MIN_TOKENS, self.max_new_tokens - 1)

@@ -310,15 +310,23 @@ class FrappeRestRavenReader:
     def candidate(
         self, message: dict[str, Any], *, access: StudentAccessContext, channel: _ProvenChannel
     ) -> RavenNativeSourceCandidate:
-        """One proven ``Text`` message as the source port's candidate."""
+        """One proven ``Text`` message (or the student's own image message, B1) as the source port's candidate.
+
+        B1 (2026-11-10): a student's ``Image`` (or DICOM) message sent with no
+        text is a question as an image: an ``image_only`` candidate with empty
+        content.  The history reads ``Text`` rows only, so it never sees one.
+        """
 
         message_channel = required_name(message.get("channel_id"))
         if message_channel != channel.channel_id and not channel.is_root(message):
             raise RavenNativeSourceDenied("native message is not in the proven channel")
-        if message.get("message_type") != _TEXT:
+        image_only = message.get("message_type") != _TEXT and is_question_image_message(message)
+        if message.get("message_type") != _TEXT and not image_only:
             raise RavenNativeSourceDenied("native message is not text")
-        content = message.get("content")
-        if not isinstance(content, str) or not content:
+        if image_only and message.get("owner") != access.user_id:
+            raise RavenNativeSourceDenied("an image question is the student's own message")
+        content = "" if image_only else message.get("content")
+        if not image_only and (not isinstance(content, str) or not content):
             raise RavenNativeSourceDenied("native message has no plain text")
         return RavenNativeSourceCandidate(
             owner_user_id=access.user_id,
@@ -330,7 +338,7 @@ class FrappeRestRavenReader:
             channel_last_activity_at=channel.last_activity_at,
             message_id=required_name(message.get("name")),
             content=content,
-            content_type="plain",
+            content_type="image_only" if image_only else "plain",
             message_created_at=frappe_datetime(message.get("creation"), self._zone),
             role=self._role(message, access=access),
             source_revision=message_source_revision(

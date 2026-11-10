@@ -483,7 +483,12 @@ class RagChatJobRepository:
             raven_reply_message_id = validate_job_source_identifier(
                 raven_reply_message_id, "raven_reply_message_id"
             )
-        validate_text_content(question)
+        if question == "" and library_selection is not None and library_selection.images:
+            # B1 (2026-11-10): an image sent with no text is a question as an
+            # image; its source text is empty and its digest is of "".
+            pass
+        else:
+            validate_text_content(question)
         if len(question.encode("utf-8")) > MAX_TEXT_BYTES:
             raise ValueError("question exceeds the MariaDB TEXT byte limit")
         expected_digest = hashlib.sha256(question.encode("utf-8")).hexdigest()
