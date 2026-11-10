@@ -148,3 +148,9 @@ def test_the_summary_reports_p50_p95_cold_and_rate_wait() -> None:
                 cold_wait=s >= 120) for i, (s, w) in enumerate([(10, 0), (20, 5), (200, 0)], 1)]
     text = summary(rows)
     assert "p50=20.0" in text and "cold_wait=1" in text and "rate_wait_total=5s" in text
+
+
+def test_the_pacer_is_the_one_shared_with_the_e2e() -> None:
+    from tools.dev import assistant_e2e, assistant_eval
+
+    assert assistant_eval._Pacer is assistant_e2e._Pacer

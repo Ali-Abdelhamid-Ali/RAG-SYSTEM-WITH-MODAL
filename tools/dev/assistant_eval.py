@@ -43,7 +43,18 @@ from typing import Any
 if __package__ in (None, ""):  # ``python tools/dev/assistant_eval.py``
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from tools.dev.assistant_e2e import Mobile, _credentials, _data, _origin, mobile_token, student_session
+from tools.dev.assistant_e2e import (  # ``_Pacer`` moved to e2e (plan 1.8); still importable from here
+    DEFAULT_PACE_MARGIN_SECONDS,
+    DEFAULT_RATE_LIMIT,
+    DEFAULT_RATE_WINDOW_SECONDS,
+    Mobile,
+    _credentials,
+    _data,
+    _origin,
+    _Pacer,
+    mobile_token,
+    student_session,
+)
 
 __all__ = ["Flags", "check_answer", "load_conversations", "main"]
 
@@ -57,12 +68,9 @@ ECHO_RATIO = 0.8
 #: A 429 (the per-student question limit) is waited out, then the same
 #: request is sent again (same ``request_id``: idempotent), at most this long.
 RATE_LIMIT_MAX_WAIT_SECONDS = 900
-#: Release 2026-11-08 (C4): the student's question limit is 10 per 300 s
-#: (``ASSISTANT_MOBILE_RATE_*``); the eval paces itself under it instead of
-#: being refused and sleeping.  ``--pace-margin`` seconds are added to each wait.
-DEFAULT_RATE_LIMIT = 10
-DEFAULT_RATE_WINDOW_SECONDS = 300.0
-DEFAULT_PACE_MARGIN_SECONDS = 2.0
+#: Release 2026-11-08 (C4): the eval paces itself under the student's question
+#: limit (``_Pacer`` and its ``DEFAULT_RATE_*`` live in ``assistant_e2e`` since
+#: plan 1.8, shared with the e2e) instead of being refused and sleeping.
 #: A turn whose server time is at least this long waited for a cold GPU.
 COLD_WAIT_SECONDS = 120.0
 _DETAIL_KINDS = frozenset({"detail", "multipart"})
@@ -174,35 +182,6 @@ class Row:
     server_seconds: float = 0.0
     #: ``server_seconds`` reached ``COLD_WAIT_SECONDS``: a cold-start turn.
     cold_wait: bool = False
-
-
-class _Pacer:
-    """Keep the asks under the student limit: at most ``limit`` per ``window`` seconds.
-
-    ``wait()`` blocks (through the injected ``sleep``) until a new ask fits,
-    plus ``margin`` seconds, records the ask, and returns the seconds waited.
-    """
-
-    def __init__(self, *, limit: int, window_seconds: float, margin_seconds: float,
-                 clock=time.monotonic, sleep=time.sleep) -> None:
-        if limit < 1 or window_seconds <= 0 or margin_seconds < 0:
-            raise ValueError("pacer limit, window and margin are invalid")
-        self._limit, self._window, self._margin = limit, window_seconds, margin_seconds
-        self._clock, self._sleep = clock, sleep
-        self._sent: list[float] = []
-
-    def wait(self) -> float:
-        started = self._clock()
-        now = started
-        self._sent = [moment for moment in self._sent if now - moment < self._window]
-        if len(self._sent) >= self._limit:
-            until = self._sent[len(self._sent) - self._limit] + self._window + self._margin
-            if until > now:
-                self._sleep(until - now)
-                now = self._clock()
-            self._sent = [moment for moment in self._sent if now - moment < self._window]
-        self._sent.append(now)
-        return round(max(now - started, 0.0), 3)
 
 
 def percentile(values: list[float], fraction: float) -> float:
