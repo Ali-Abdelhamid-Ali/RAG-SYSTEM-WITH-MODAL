@@ -141,6 +141,9 @@ for required in \
   tools/production/backup-lib.sh \
   tools/production/restore.sh \
   tools/production/qdrant_rebuild.sh \
+  tools/production/archive_logs.sh \
+  infrastructure/production/systemd/rag-log-archive.service \
+  infrastructure/production/systemd/rag-log-archive.timer \
   Makefile; do
   [ -f "$src/$required" ] || die "commit $commit has no $required"
 done
@@ -339,6 +342,10 @@ SERVER_FILES = (
     "tools/production/restore.sh",
     # Release 2026-11-08: RUNBOOK §5.5 runs it from the installed release (it sources backup-lib.sh).
     "tools/production/qdrant_rebuild.sh",
+    # 2026-11-10: the hourly log archive (RUNBOOK §13); it sources backup-lib.sh.
+    "tools/production/archive_logs.sh",
+    "infrastructure/production/systemd/rag-log-archive.service",
+    "infrastructure/production/systemd/rag-log-archive.timer",
 )
 for relative in SERVER_FILES:
     origin = os.path.join(source, relative)

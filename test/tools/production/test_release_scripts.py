@@ -133,6 +133,9 @@ _REPO_FILES = (
     "tools/production/backup-lib.sh",
     "tools/production/restore.sh",
     "tools/production/qdrant_rebuild.sh",
+    "tools/production/archive_logs.sh",
+    "infrastructure/production/systemd/rag-log-archive.service",
+    "infrastructure/production/systemd/rag-log-archive.timer",
     "Makefile",
 )
 

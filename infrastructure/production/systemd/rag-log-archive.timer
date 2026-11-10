@@ -1,0 +1,12 @@
+# Hourly; each run covers 70 minutes, so consecutive archives overlap and no
+# line falls in a gap (2026-11-10; RUNBOOK.md §13).
+[Unit]
+Description=Hourly archive of the RAG stack's container logs
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=120
+Persistent=true
+
+[Install]
+WantedBy=timers.target

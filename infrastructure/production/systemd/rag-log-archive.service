@@ -1,0 +1,14 @@
+# Archive the stack's container logs (2026-11-10; RUNBOOK.md §13).
+# Installed by RUNBOOK §13 to /etc/systemd/system/; runs as ragsvc.
+[Unit]
+Description=Archive the RAG stack's container logs to /opt/rag-assistant/logs
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=ragsvc
+Group=ragsvc
+ExecStart=/opt/rag-assistant/current/tools/production/archive_logs.sh --since 70m --keep-days 30 --min-free-gib 50
+Nice=10
+IOSchedulingClass=idle

@@ -1391,10 +1391,18 @@ dc exec dispatcher python -m tools.chat_jobs resolve-uncertain <job_id> --yes
   ```bash
   dc logs --no-color --since 24h | dc exec -T api python -m tools.ops.log_report
   ```
-- **أرشفة قبل وبعد أي تست أو رفع** (الـjson-file بيدوّر 5×50m لكل container):
-  ```bash
-  dc logs --no-color --since 24h | gzip > /opt/rag-assistant/logs/$(date -u +%Y%m%dT%H%M%SZ).log.gz
-  ```
+- **الأرشيف كل ساعة (2026-11-10):** سجل الـcontainer بيتمسح مع أي recreate (رفع، أو `scale`، أو قفل نافذة التست)، ودفعة 2026-11-10 خسرت سجلات الـdispatcher كده. `tools/production/archive_logs.sh` بيكتب `dc logs` لآخر 70 دقيقة في `/opt/rag-assistant/logs/<UTC>.log.gz` (0600)، ومابيكتبش لو المساحة الفاضية أقل من 50 GiB (الـdisk مشترك مع قاعدة الجامعة)، وبيمسح أرشيفاته بس بعد 30 يوم.
+  - **التثبيت مرة واحدة** (root، من الـrelease الشغال):
+    ```bash
+    install -d -o ragsvc -g ragsvc -m 700 /opt/rag-assistant/logs
+    install -m 644 /opt/rag-assistant/current/infrastructure/production/systemd/rag-log-archive.{service,timer} /etc/systemd/system/
+    systemctl daemon-reload && systemctl enable --now rag-log-archive.timer
+    ```
+  - **قبل أي recreate** (رفع، أو `--force-recreate`، أو تغيير `RAG_DISPATCHER_REPLICAS`):
+    ```bash
+    sudo -u ragsvc /opt/rag-assistant/current/tools/production/archive_logs.sh --since 24h
+    ```
+  - **القراية من الأرشيف:** `zcat /opt/rag-assistant/logs/*.log.gz | dc exec -T api python -m tools.ops.log_report` (والأرشيفات بتتداخل، فممكن سطر يتكرر).
 - **تشخيص عميق مؤقت:** `RAG_LOG_DETAIL=full` في `.env.production`، وبعدين restart. ده بيكتب كل سطر SQL. **وبعد التشخيص على طول ترجّعه `standard`** (35% CPU).
 
 ## 14. دفعة الـ3500 والتوسع حسب الطابور (خطة 2026-11-10، المرحلة 3.2)
