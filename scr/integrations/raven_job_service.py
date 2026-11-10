@@ -901,17 +901,36 @@ def _reply_language(text: str) -> Literal["ar", "en"]:
     return question_language(text)
 
 
-def _turn_facts(selection_json: Any) -> turn_prompts.TurnFacts:
-    """The structural facts of a turn, read from its durable selection (never from its words)."""
+def _question_file_count(job: Any) -> int:
+    """How many files the student sent with this question (B9 ``pending_file_keys_json``); 0 when none or unreadable.
+
+    Read before ``_await_pending_files``, which clears the column once the
+    files are ready (plan 2026-11-10 C1).
+    """
+
+    raw = getattr(job, "pending_file_keys_json", None)
+    if raw is None:
+        return 0
+    try:
+        return len(decode_pending_file_keys(raw))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _turn_facts(selection_json: Any, *, files_attached: int = 0) -> turn_prompts.TurnFacts:
+    """The structural facts of a turn, read from its durable selection and job (never from its words).
+
+    ``files_attached``: the files sent with this question (``_question_file_count``).
+    """
 
     if not selection_json:
-        return turn_prompts.TurnFacts(images_attached=0, files_attached=0, material="none")
+        return turn_prompts.TurnFacts(images_attached=0, files_attached=files_attached, material="none")
     try:
         selection = NativeLibrarySelection.from_canonical_json(selection_json)
     except ValueError:
         # The dispatcher fails this snapshot closed below; the analysis only
         # needs a neutral fact here.
-        return turn_prompts.TurnFacts(images_attached=0, files_attached=0, material="none")
+        return turn_prompts.TurnFacts(images_attached=0, files_attached=files_attached, material="none")
     entries = selection.course_entries
     if not any(entry.course_ref for entry in entries):
         material: turn_prompts.Material = "none"
@@ -921,9 +940,11 @@ def _turn_facts(selection_json: Any) -> turn_prompts.TurnFacts:
         material = "files"
     else:
         material = "course"
-    # Files a student sends are taken in by the inbox as library uploads,
-    # never as part of a question, so a question carries images only.
-    return turn_prompts.TurnFacts(images_attached=len(selection.images), files_attached=0, material=material)
+    # Files a student sends with a question are library uploads the answer
+    # waits for (B9); their count is a fact the model and the routes see.
+    return turn_prompts.TurnFacts(
+        images_attached=len(selection.images), files_attached=files_attached, material=material,
+    )
 
 
 def _turn_route(analysis: turn_prompts.TurnAnalysis | None, facts: turn_prompts.TurnFacts) -> TurnRoute:
@@ -1531,6 +1552,7 @@ class NativeRavenJobGenerationHandler:
         # indexing, failed (``file_staging_failed``) when one was refused, and
         # continued with its fenced, widened selection once all are ready.
         # Nothing above this line may assume the selection is final.
+        question_file_count = _question_file_count(job)
         job = await self._await_pending_files(job)
         if job is None:
             return
@@ -1693,7 +1715,9 @@ class NativeRavenJobGenerationHandler:
             # Plan C1 (2026-11-05): what kind of message this is decides the
             # route, read by the model from the message and the last turns
             # with the structural facts the code knows -- never a word list.
-            turn_facts = _turn_facts(getattr(job, "rag_library_selection_json", None))
+            turn_facts = _turn_facts(
+                getattr(job, "rag_library_selection_json", None), files_attached=question_file_count,
+            )
             # A cold model would only time the analysis out: the turn waits in
             # the durable queue first, as it would before its answer call.
             defer_for_cold_model = getattr(self._preview_dispatcher, "_defer_for_cold_model", None)
@@ -2071,6 +2095,8 @@ class NativeRavenJobGenerationHandler:
             missing_attachment = (
                 selected_image is None and turn_route == "answer"
                 and attachment_referenced and turn_facts.images_attached == 0
+                # C1 (2026-11-10): a file sent with the question did arrive.
+                and turn_facts.files_attached == 0
             )
             if missing_attachment:
                 # Student-modes plan 2026-11-09: the fact, not a fixed reply --
@@ -3129,7 +3155,10 @@ class NativeRavenJobGenerationHandler:
         """
 
         analysis = turn_outcome.analysis
-        if facts.images_attached or turn_route != "answer" or turn_outcome.turn_type not in _STUDY_TURN_TYPES:
+        if (
+            facts.images_attached or facts.files_attached
+            or turn_route != "answer" or turn_outcome.turn_type not in _STUDY_TURN_TYPES
+        ):
             return False
         if analysis is not None and analysis.refers_to_attachment:
             return True

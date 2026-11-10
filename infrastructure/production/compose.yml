@@ -179,6 +179,15 @@ x-app-environment: &app-environment
   RAVEN_TURN_ANALYSIS_MAX_TOKENS: ${RAG_TURN_ANALYSIS_MAX_TOKENS:-384}
   RAVEN_TURN_ANALYSIS_TIMEOUT_SECONDS: ${RAG_TURN_ANALYSIS_TIMEOUT_SECONDS:-20}
   RAVEN_TURN_ANALYSIS_RECENT_TURNS: ${RAG_TURN_ANALYSIS_RECENT_TURNS:-2}
+  # 2026-11-10: the yes/no attachment question scored by logprobs
+  # (scr/shared/prompts/attachment.py); 0.75 is the measured threshold.
+  RAVEN_ATTACHMENT_REFERENCE_ENABLED: ${RAG_ATTACHMENT_REFERENCE_ENABLED:-true}
+  RAVEN_ATTACHMENT_REFERENCE_THRESHOLD: ${RAG_ATTACHMENT_REFERENCE_THRESHOLD:-0.75}
+  # The per-student question limit, both channels together (R5, 2026-11-05):
+  # each student has their own window. Owner 2026-11-10: raised to 1000 in
+  # .env.production while testing, then back to 10.
+  RAVEN_STUDENT_RATE_LIMIT_PER_WINDOW: ${RAG_STUDENT_RATE_LIMIT_PER_WINDOW:-10}
+  RAVEN_STUDENT_RATE_WINDOW_SECONDS: ${RAG_STUDENT_RATE_WINDOW_SECONDS:-300}
   RAVEN_HISTORY_ASSISTANT_MAX_WORDS: ${RAG_HISTORY_ASSISTANT_MAX_WORDS:-80}
   # 2026-11-08: an earlier answer that is repetitive (seq-rep-4 above the
   # measured 0.11) or adds nothing to its question stays out of the prompt.

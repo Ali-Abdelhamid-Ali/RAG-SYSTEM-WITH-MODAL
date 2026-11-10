@@ -74,6 +74,9 @@ MENU = tuple(CourseMenuEntry(course.ref, course.title) for course in OFFERED)
     ("/إلغاء", AssistantCommand("clear")),  # hamza
     ("/الـغاء", AssistantCommand("clear")),  # tatweel
     ("/clear", AssistantCommand("clear")),
+    # 2026-11-10 (plan 1.5): back to the general mode, the model alone.
+    ("/عام", AssistantCommand("clear")),
+    ("/general", AssistantCommand("clear")),
 ])
 def test_every_spelling_of_a_command_parses(text: str, expected: AssistantCommand) -> None:
     assert parse_assistant_command(text) == expected

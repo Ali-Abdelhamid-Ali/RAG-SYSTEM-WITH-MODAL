@@ -8,7 +8,7 @@ sends no library selection, so a student chooses material in the DM itself:
 ``/مادة 2`` · ``/course 2`` choose course 2 of that list (``/مادة 1 3``: two)
 ``2`` · ``1 3``            the same, as bare numbers, once a list was shown
 ``/مادتي`` · ``/mycourses`` the courses (and books) chosen now
-``/الغاء`` · ``/clear``     choose none (plain chat again)
+``/الغاء`` · ``/عام`` · ``/clear`` choose none (plain chat again; ``/عام`` 2026-11-10)
 ``/كتب`` · ``/books``       numbered list of the books of the chosen courses
                            (of every offered course when none is chosen)
 ``/كتب 1 3 4``             answer from exactly those books (at most 50)
@@ -154,7 +154,7 @@ _WORDS: dict[str, CommandKind] = {
     "مواد": "list", "المواد": "list", "courses": "list",
     "ماده": "select", "مادة": "select", "course": "select",
     "مادتي": "show", "موادي": "show", "mycourses": "show",
-    "الغاء": "clear", "clear": "clear",
+    "الغاء": "clear", "عام": "clear", "general": "clear", "clear": "clear",
     "كتب": "books", "الكتب": "books", "books": "books",
     "دروس": "lessons", "الدروس": "lessons", "lessons": "lessons",
     "درس": "lesson_select", "الدرس": "lesson_select", "lesson": "lesson_select",
@@ -230,7 +230,7 @@ def parse_assistant_command(text: str) -> AssistantCommand | None:
 LIBRARY_UNAVAILABLE = "اختيار المواد مش متاح دلوقتي. جرّب تاني بعد شوية."
 _NO_COURSES = "مفيش مواد متاحة ليك دلوقتي: لسه مفيش محتوى منشور للمواد اللي إنت مسجّل فيها."
 _LIST_HEADER = "المواد المتاحة ليك:"
-_LIST_FOOTER = "ابعت رقم المادة (مثلًا 1) أو أكتر من رقم (مثلًا 1 3) عشان أجاوبك منها."
+_LIST_FOOTER = "ابعت رقم المادة (مثلًا 1) أو أكتر من رقم (مثلًا 1 3) عشان أجاوبك منها، أو /عام عشان أجاوبك من غير مادة."
 _LIST_CHOSEN_MARK = "  ✓"
 _NEED_MENU = "ابعت /مواد الأول عشان تشوف المواد المتاحة وأرقامها."
 _USAGE = "اكتب /مادة ورقم المادة من القايمة، مثلًا: /مادة 2 أو /مادة 1 3"

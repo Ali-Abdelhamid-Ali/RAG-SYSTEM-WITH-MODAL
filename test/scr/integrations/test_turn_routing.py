@@ -7,7 +7,7 @@ import json
 import pytest
 
 from scr.integrations.assistant_commands import IMAGE_NOT_ATTACHED, MATERIAL_NOT_FOUND
-from scr.integrations.raven_job_service import _turn_facts, _turn_route
+from scr.integrations.raven_job_service import _question_file_count, _turn_facts, _turn_route
 from scr.DB.schemas.native_library import NativeLibrarySelection, outside_sources_declared
 from scr.shared.prompts import social, turn
 from test.scr.integrations.test_raven_job_service import _run_m53_library_answer
@@ -41,6 +41,26 @@ def test_facts_come_from_the_durable_selection_never_from_words():
     assert _turn_facts(None) == _facts(material="none")
     selection = NativeLibrarySelection.from_values(course_ref="course/" + "a" * 64)
     assert _turn_facts(selection.canonical_json) == _facts(material="course")
+
+
+def test_files_sent_with_the_question_are_a_fact():
+    """C1 (2026-11-10): the count comes from the job's B9 keys, read before the wait clears them."""
+
+    from types import SimpleNamespace
+
+    from scr.DB.schemas.pending_files import encode_pending_file_keys
+    from scr.integrations.frappe_rest.inbox import file_idempotency_key
+
+    keys = [file_idempotency_key(f"msgabcdef{index:04d}") for index in range(2)]
+    job = SimpleNamespace(pending_file_keys_json=encode_pending_file_keys(keys))
+    assert _question_file_count(job) == 2
+    assert _question_file_count(SimpleNamespace(pending_file_keys_json=None)) == 0
+    assert _question_file_count(SimpleNamespace()) == 0
+    assert _question_file_count(SimpleNamespace(pending_file_keys_json="not json")) == 0
+    selection = NativeLibrarySelection.from_values(course_ref="course/" + "a" * 64)
+    facts = _turn_facts(selection.canonical_json, files_attached=2)
+    assert (facts.files_attached, facts.images_attached, facts.material) == (2, 0, "course")
+    assert _turn_facts(None, files_attached=1).files_attached == 1
 
 
 def test_unclear_asks_back_with_no_search_and_no_footer(monkeypatch):
