@@ -40,12 +40,13 @@ def sessions():
 
 
 def _job(sessions, *, minutes: int, state: str = "delivered", owner: str = USER, channel: str = CHANNEL,
-         answer: str | None = "An answer.", completed_after: int = 1):
+         answer: str | None = "An answer.", completed_after: int = 1, question: str | None = None):
     request_id = uuid4()
     message = mobile_message_id(request_id)
     job = RagChatJob(
         id=uuid4(), job_key=uuid4().hex, kind="answer", owner_user_id=owner, site=SITE, channel_id=channel,
-        question_message_id=message, source_revision=0, question=f"Question {minutes}?", question_digest="0" * 64,
+        question_message_id=message, source_revision=0, question=f"Question {minutes}?" if question is None else question,
+        question_digest="0" * 64,
         state=state, accepted_at=T0 + timedelta(minutes=minutes),
         completed_at=T0 + timedelta(minutes=minutes + completed_after) if state == "delivered" else None,
         answer_content=answer if state == "delivered" else None,
@@ -198,3 +199,24 @@ def test_a_new_question_becomes_a_verified_user_source() -> None:
     with pytest.raises(RavenNativeSourceDenied):
         mobile_question_source(adapter=adapter, owner_user_id=USER, channel_id="dm-1", message_id=message,
                                question="q", asked_at=datetime(2026, 10, 29, tzinfo=UTC))
+
+
+def test_an_image_with_no_text_is_an_image_only_source_and_only_the_current_question_in_history(sessions) -> None:
+    """2026-11-10 (parity with Raven B1): the empty question is the images alone; an earlier one is not history."""
+    adapter = RavenNativeSourceAdapter(site=SITE, resolver=None)
+    message = mobile_message_id(uuid4())
+    source = mobile_question_source(adapter=adapter, owner_user_id=USER, channel_id=CHANNEL, message_id=message,
+                                    question="", asked_at=datetime(2026, 10, 29, tzinfo=UTC))
+    assert source.content == "" and source.role == "user"
+    _job(sessions, minutes=0, question="", answer="صورة مربع أزرق.")
+    _job(sessions, minutes=5)
+    current = _job(sessions, minutes=10, state="generating", question="")
+    history = MobileTurnHistory(sessions, site=SITE)
+    sources = history.history_through_source(access=ACCESS, channel_id=CHANNEL, message_id=current.question_message_id,
+                                             limit=50, expected_final_role="user")
+    assert [(item.role, item.content) for item in sources] == [
+        ("assistant", "صورة مربع أزرق."), ("user", "Question 5?"), ("assistant", "An answer."), ("user", ""),
+    ], "the earlier image-only question is not a history message; its reply and the current one are"
+    window = history.history_through_source(access=ACCESS, channel_id=CHANNEL, message_id=current.question_message_id,
+                                            limit=2, expected_final_role="user")
+    assert [item.content for item in window] == ["An answer.", ""]

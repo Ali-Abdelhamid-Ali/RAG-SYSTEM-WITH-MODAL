@@ -5,8 +5,9 @@ install_assistant_mobile_routes``) only when ``ASSISTANT_MOBILE_API_ENABLED=true
 (``ApiSurfaceSettings``):
 
 * ``POST /v1/assistant/ask``
-* ``GET /v1/assistant/turns/{request_id}``
-* ``GET /v1/assistant/turns?course=&limit=&before=``
+* ``GET /v1/assistant/turns/{request_id}?wait=`` (``wait``: long-poll seconds)
+* ``GET /v1/assistant/turns?course=&general=&conversation_id=&limit=&before=``
+* ``GET /v1/assistant/conversations?course=`` (no ``course``: the general conversations)
 * ``GET /v1/assistant/status``
 * ``POST /v1/assistant/files``, ``GET /v1/assistant/files?course=``,
   ``DELETE /v1/assistant/files/{file_id}`` (a student's own course files, ``files.py``)
@@ -192,7 +193,7 @@ router = APIRouter(tags=[ASSISTANT_MOBILE_TAG])
     openapi_extra={"requestBody": {"required": True, "content": {
         "application/json": {"schema": AssistantAskRequest.model_json_schema()},
         "multipart/form-data": {"schema": {
-            "type": "object", "required": ["course", "question", "request_id"],
+            "type": "object", "required": ["request_id"],
             "properties": {
                 **{name: {"type": "string"} for name in _ASK_FIELDS},
                 "lessons": {"type": "array", "items": {"type": "string"},
@@ -263,39 +264,43 @@ async def _ask_with_image(request: Request, service: AssistantMobileService, own
 @router.get(
     "/v1/assistant/turns/{request_id}",
     operation_id="assistant_mobile_get_turn",
-    summary="Read one of my turns by request_id",
+    summary="Read one of my turns by request_id; ?wait=<seconds> holds it until the turn ends (long-poll)",
     responses={200: _ENVELOPE, **{status: _ERRORS[status] for status in (401, 404, 429, 503)}},
 )
-async def assistant_turn(request_id: str, request: Request, conversation_id: str | None = None) -> JSONResponse:
+async def assistant_turn(
+    request_id: str, request: Request, conversation_id: str | None = None, wait: str | None = None,
+) -> JSONResponse:
     gate = await _authenticated(request)
     if isinstance(gate, JSONResponse):
         return gate
     service, owner = gate
-    return await _run(service.turn(owner, request_id, conversation_id=conversation_id), service.settings)
+    return await _run(service.turn(owner, request_id, conversation_id=conversation_id, wait=wait), service.settings)
 
 
 @router.get(
     "/v1/assistant/turns",
     operation_id="assistant_mobile_list_turns",
-    summary="List my turns, newest first, optionally of one course or one conversation (cursor: before / next_before)",
+    summary="List my turns, newest first, optionally of one course, of the general (course-less) conversations "
+            "(general=true) or of one conversation (cursor: before / next_before)",
     responses={200: _ENVELOPE, **{status: _ERRORS[status] for status in (401, 417, 429, 503)}},
 )
 async def assistant_turns(
     request: Request, limit: str | None = None, before: str | None = None, course: str | None = None,
-    conversation_id: str | None = None,
+    conversation_id: str | None = None, general: str | None = None,
 ) -> JSONResponse:
     gate = await _authenticated(request)
     if isinstance(gate, JSONResponse):
         return gate
     service, owner = gate
     return await _run(service.turns(owner, limit=limit, before=before, course=course,
-                                    conversation_id=conversation_id), service.settings)
+                                    conversation_id=conversation_id, general=general), service.settings)
 
 
 @router.get(
     "/v1/assistant/conversations",
     operation_id="assistant_mobile_list_conversations",
-    summary="List my conversations in one course, newest activity first (cursor: before / next_before)",
+    summary="List my conversations in one course (no course: my general conversations), newest activity first "
+            "(cursor: before / next_before)",
     responses={200: _ENVELOPE, **{status: _ERRORS[status] for status in (401, 417, 429, 503)}},
 )
 async def assistant_conversations(

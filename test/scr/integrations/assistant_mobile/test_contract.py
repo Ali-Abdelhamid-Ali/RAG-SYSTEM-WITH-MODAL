@@ -149,7 +149,7 @@ def test_a_valid_request_parses_and_mode_defaults_to_answer() -> None:
 
 
 @pytest.mark.parametrize("overrides", [
-    {"question": ""}, {"question": "   "}, {"question": "x" * 4001}, {"course": ""}, {"course": " padded"},
+    {"question": "   "}, {"question": "x" * 4001}, {"course": ""}, {"course": " padded"},
     {"lesson": ""}, {"mode": "chat"}, {"request_id": "not-a-uuid"},
     {"request_id": "6f1c2b0a-3d4e-1f5a-8b6c-7d8e9f0a1b2c"},  # a UUIDv1
     {"user": "someone@example.invalid"},  # P7: no student field
@@ -158,6 +158,26 @@ def test_a_valid_request_parses_and_mode_defaults_to_answer() -> None:
 def test_an_invalid_request_is_refused(overrides) -> None:
     with pytest.raises(ValidationError):
         AssistantAskRequest.model_validate(_body(**overrides))
+
+
+def test_course_may_be_omitted_or_null_and_then_the_question_is_general() -> None:
+    """2026-11-10 (plan wave 3): the service decides when that is allowed (material none or images)."""
+    body = _body()
+    del body["course"]
+    omitted = AssistantAskRequest.model_validate(body)
+    explicit_null = AssistantAskRequest.model_validate(_body(course=None))
+    assert omitted.course is None and omitted.general and explicit_null.general
+    assert omitted.effective_material == "none"
+    assert not AssistantAskRequest.model_validate(_body()).general, "a request with a course is unchanged"
+
+
+def test_the_question_may_be_empty_or_omitted_for_an_image_only_ask() -> None:
+    """2026-11-10 (parity with Raven B1): the service refuses it unless the ask carries images."""
+    body = _body()
+    del body["question"]
+    assert AssistantAskRequest.model_validate(body).image_only
+    assert AssistantAskRequest.model_validate(_body(question="")).question == ""
+    assert not AssistantAskRequest.model_validate(_body()).image_only
 
 
 def test_the_question_limit_is_inclusive() -> None:

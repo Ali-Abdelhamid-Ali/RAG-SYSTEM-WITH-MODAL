@@ -64,6 +64,7 @@ from scr.integrations.assistant_mobile.service import AssistantMobileService, Mo
 from scr.integrations.assistant_mobile.settings import AssistantMobileSettings
 from scr.integrations.assistant_mobile.store import MobileTurnStore
 from scr.integrations.dev_identity import StaticStudentIdentity
+from scr.integrations.job_done_notify import JobDoneNotifySettings, RedisJobDoneListener, redis_client
 from scr.shared.student_principal import StudentPrincipal
 from scr.integrations.frappe_rest.client import FrappeRestClient
 from scr.integrations.frappe_rest.composition import raven_integration_for
@@ -109,6 +110,8 @@ __all__ = [
     "RequestSelectionResolver",
     "RequestStudentFiles",
     "build_assistant_mobile_service",
+    "close_assistant_mobile_service",
+    "job_done_listener",
     "install_assistant_mobile_routes",
     "install_assistant_mobile_service",
     "mobile_bearer_verifier",
@@ -567,7 +570,22 @@ def build_assistant_mobile_service(
         image_stager=_image_stager(integration, chat_settings, settings),
         course_catalog_factory=RequestCourseCatalog,
         release_material=NativeMaterialRelease(session_factory),
+        job_done=job_done_listener(getattr(chat_settings, "redis_url", "") or ""),
     )
+
+
+def job_done_listener(
+    redis_url: str, *, settings: JobDoneNotifySettings | None = None,
+) -> RedisJobDoneListener | None:
+    """The held wait's "job ended" hints over the chat Redis; ``None`` (polling only) when off or no Redis."""
+
+    settings = settings if settings is not None else JobDoneNotifySettings.from_environment()
+    if not settings.enabled:
+        return None
+    if not redis_url:
+        LOGGER.warning("assistant_mobile_job_done_unavailable reason=no_redis")
+        return None
+    return RedisJobDoneListener(settings, partial(redis_client, redis_url, pubsub=True))
 
 
 def _image_stager(integration: Any, chat_settings: Any, settings: AssistantMobileSettings) -> MobileImageStager | None:
@@ -593,6 +611,16 @@ def install_assistant_mobile_service(app: FastAPI) -> None:
     if service is not None:
         files = MobileFiles(settings=service.settings, enrollments=service.enrollments, gateway_factory=RequestStudentFiles)
     setattr(app.state, ASSISTANT_MOBILE_FILES_STATE, files)
+
+
+async def close_assistant_mobile_service(app: FastAPI) -> None:
+    """Lifespan shutdown: stop the service's job-done listener (if any)."""
+
+    service = getattr(app.state, ASSISTANT_MOBILE_SERVICE_STATE, None)
+    listener = getattr(service, "job_done", None)
+    close = getattr(listener, "close", None)
+    if callable(close):
+        await close()
 
 
 def install_assistant_mobile_routes(app: FastAPI) -> None:

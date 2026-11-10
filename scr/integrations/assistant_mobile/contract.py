@@ -196,8 +196,15 @@ class AssistantAskRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    course: StrictStr = Field(min_length=1, max_length=140)
-    question: StrictStr = Field(min_length=1, max_length=MAX_QUESTION_CHARS)
+    #: The LMS course.  Optional since 2026-11-10 (plan wave 3): a question
+    #: with ``material: none`` (the default) or with images may omit it, and
+    #: then goes to the student's general conversation (``mobile_general_
+    #: channel_id``), which has its own history and needs no enrolment.
+    course: StrictStr | None = Field(default=None, min_length=1, max_length=140)
+    #: Empty (or omitted) only for a multipart ask that carries images (2026-11-10,
+    #: parity with Raven B1): the images are the question.  The service refuses
+    #: an empty question without an image (417); the turn digest binds the "".
+    question: StrictStr = Field(default="", max_length=MAX_QUESTION_CHARS)
     lesson: StrictStr | None = Field(default=None, min_length=1, max_length=140)
     mode: MobileMode = "answer"
     request_id: UUID
@@ -233,6 +240,12 @@ class AssistantAskRequest(BaseModel):
         return self
 
     @property
+    def general(self) -> bool:
+        """Whether the question names no course (the general conversation)."""
+
+        return self.course is None
+
+    @property
     def selected_lessons(self) -> tuple[str, ...]:
         """``lesson`` and ``lessons`` together, each once, sorted."""
 
@@ -259,9 +272,17 @@ class AssistantAskRequest(BaseModel):
     @field_validator("question")
     @classmethod
     def _not_blank(cls, value: str) -> str:
-        if not value.strip():
+        # "" is the image-only question (checked against the images by the
+        # service); text made only of spaces is still no question.
+        if value and not value.strip():
             raise ValueError("question is blank")
         return value
+
+    @property
+    def image_only(self) -> bool:
+        """Whether the question has no text (valid only with images)."""
+
+        return self.question == ""
 
     @field_validator("request_id")
     @classmethod
@@ -325,7 +346,8 @@ class TurnView:
 
     status: MobileStatus
     request_id: UUID
-    course: str
+    #: ``None`` for a turn of the general conversation (no course).
+    course: str | None
     lesson: str | None
     turn_id: str | None
     created_at: datetime | None
