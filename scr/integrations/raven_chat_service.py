@@ -177,6 +177,10 @@ class ModelAnswer:
     returned_model: str | None = None
     finish_reason: str | None = None
     gateway_request_id: str | None = None
+    #: The first generated token's alternatives ``(token, logprob)``, present
+    #: only when the call asked for ``logprobs`` (the attachment-reference
+    #: question, 2026-11-10); bounded by ``_first_token_top_logprobs``.
+    first_token_top_logprobs: tuple[tuple[str, float], ...] = ()
 
 
 StreamDeltaCallback = Callable[[str], Awaitable[None]]
@@ -279,6 +283,8 @@ DEFAULT_SUMMARY_MIN_WORDS = 3
 SUMMARY_CHUNK_SOURCE_BYTES = 7_000
 #: The largest plan body read back (a 1024-token plan is well below it).
 QUESTION_PLAN_MAX_BYTES = 16_000
+#: The attachment-reference answer is one token (2026-11-10).
+ATTACHMENT_REFERENCE_MAX_BYTES = 64
 SUMMARY_MAX_CHUNKS = 10
 SUMMARY_PRIOR_BYTES = 4_000
 
@@ -1267,6 +1273,7 @@ class MedMoHttpChatClient:
                 returned_model=returned_model,
                 finish_reason=finish_reason,
                 gateway_request_id=_gateway_request_id(response),
+                first_token_top_logprobs=_first_token_top_logprobs(decoded) if payload.get("logprobs") else (),
             )
         except asyncio.CancelledError:
             if generation_started is not None:
@@ -1674,6 +1681,37 @@ class MedMoHttpChatClient:
             maximum_bytes=QUESTION_PLAN_MAX_BYTES,
         )
 
+    async def complete_attachment_reference(
+        self,
+        *,
+        messages: list[ChatMessage],
+        top_logprobs: int,
+        timeout_seconds: float,
+        invocation: ModelInvocation | None = None,
+    ) -> ModelAnswer:
+        """The yes/no attachment-reference question (2026-11-10): one token and its alternatives.
+
+        Greedy like every classification here; the decision is the caller's,
+        made from ``first_token_top_logprobs``, never from the chosen token.
+        """
+        payload: dict[str, Any] = {
+            "model": self._settings.medmo_model,
+            "messages": [_gateway_chat_message(item) for item in messages],
+            "max_tokens": 1,
+            "logprobs": True,
+            "top_logprobs": top_logprobs,
+        }
+        if self._settings.answer_temperature is not None:
+            payload["temperature"] = self._settings.answer_temperature
+        if invocation is not None:
+            payload["request_id"] = str(invocation.run_id)
+        return await self._completion(
+            payload=payload,
+            timeout_seconds=min(timeout_seconds, self._settings.request_timeout_seconds),
+            invocation=invocation,
+            maximum_bytes=ATTACHMENT_REFERENCE_MAX_BYTES,
+        )
+
     async def complete_metadata_with_telemetry(
         self, *, messages: list[ChatMessage], max_tokens: int, invocation: ModelInvocation
     ) -> ModelAnswer:
@@ -1756,6 +1794,40 @@ class MedMoHttpChatClient:
 
 def _nonnegative_int(value: Any) -> int | None:
     return value if type(value) is int and 0 <= value <= MAX_DATABASE_INTEGER else None
+
+
+#: At most this many first-token alternatives are kept, each token at most this long.
+FIRST_TOKEN_LOGPROBS_MAX_ITEMS = 20
+FIRST_TOKEN_LOGPROBS_MAX_TOKEN_CHARS = 64
+
+
+def _first_token_top_logprobs(decoded: Any) -> tuple[tuple[str, float], ...]:
+    """The OpenAI-shaped ``choices[0].logprobs.content[0].top_logprobs`` as bounded pairs.
+
+    A missing or malformed field is an empty tuple: the caller then has no
+    score and falls back, never fails.  Only finite, non-positive log
+    probabilities of short string tokens are kept.
+    """
+
+    try:
+        alternatives = decoded["choices"][0]["logprobs"]["content"][0]["top_logprobs"]
+    except (KeyError, IndexError, TypeError):
+        return ()
+    if not isinstance(alternatives, list):
+        return ()
+    pairs: list[tuple[str, float]] = []
+    for item in alternatives[:FIRST_TOKEN_LOGPROBS_MAX_ITEMS]:
+        if not isinstance(item, dict):
+            continue
+        token, logprob = item.get("token"), item.get("logprob")
+        if not isinstance(token, str) or len(token) > FIRST_TOKEN_LOGPROBS_MAX_TOKEN_CHARS:
+            continue
+        if isinstance(logprob, bool) or not isinstance(logprob, (int, float)):
+            continue
+        if not math.isfinite(float(logprob)) or float(logprob) > 0.0:
+            continue
+        pairs.append((token, float(logprob)))
+    return tuple(pairs)
 
 
 def _bounded_provider_text(value: Any, maximum: int) -> str | None:

@@ -199,6 +199,9 @@ def apply_runtime_environment(monkeypatch, runtime: Runtime, *, tmp_path: Path, 
         # answer; the turn analysis is driven by its own unit tests
         # (test/scr/integrations/test_turn_routing.py).
         "RAVEN_TURN_ANALYSIS_ENABLED": "false",
+        # 2026-11-10: the same for the yes/no attachment question, driven by
+        # test/scr/integrations/test_raven_attachment_reference.py.
+        "RAVEN_ATTACHMENT_REFERENCE_ENABLED": "false",
         # Both runtimes: the notice route is mounted (and gated) in both.
         "RAVEN_LMS_SYNC_PRINCIPAL": LMS_SYNC_PRINCIPAL,
         # WS4: the retired bridge's operations are off by default; this

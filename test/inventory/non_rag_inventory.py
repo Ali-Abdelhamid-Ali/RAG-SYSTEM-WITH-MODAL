@@ -3055,6 +3055,7 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/integrations/raven_question_plan.py": "answering",
     # Plan C1 (2026-11-05): the turn analysis before retrieval.
     "scr/integrations/raven_turn_analysis.py": "answering",
+    "scr/integrations/raven_attachment_reference.py": "answering",
     # Plan 2026-11-08 A8: "English then Arabic", the translation port (off by default).
     "scr/integrations/raven_answer_pivot.py": "answering",
     # M13 T15: course commands the dispatcher answers before retrieval; it

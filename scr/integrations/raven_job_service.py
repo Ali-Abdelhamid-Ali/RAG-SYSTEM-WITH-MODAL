@@ -19,6 +19,7 @@ from scr.shared.answer_check import AnswerCheck, check_answer, record_answer_che
 from scr.shared.answer_style import STYLE_INSTRUCTION, without_emoji
 from scr.shared.citation_support import CitationSupportRecord, CitationSupportSettings, answer_sentences
 from scr.integrations.raven_answer_pivot import AnswerPivotSettings, pivot_messages, run_answer_pivot
+from scr.shared.prompts import attachment as attachment_prompts
 from scr.shared.prompts import pivot as pivot_prompts
 from scr.shared.language import latin_search_text, question_language, with_language_rule
 
@@ -120,6 +121,7 @@ from scr.integrations.model_telemetry import (
 # Same slice (``answering``): v10 call 1, the question plan (2026-11-02).
 from scr.integrations.raven_question_plan import run_question_plan
 from scr.integrations.raven_turn_analysis import TurnAnalysisOutcome, run_turn_analysis
+from scr.integrations.raven_attachment_reference import AttachmentReferenceOutcome, run_attachment_reference
 from scr.integrations.chat_graph import V10AnswerSteps, run_v10_answer_graph
 from scr.integrations.raven_native_source import (
     RavenNativeSourceDenied,
@@ -1079,12 +1081,28 @@ def _with_fact_before_question(messages: Sequence[ChatMessage], *, fact: str, qu
     return result
 
 
+def _turn_calls_need_ready_model(settings: TurnAnalysisSettings, llm: object, facts: turn_prompts.TurnFacts) -> bool:
+    """Whether a text turn will call the model before retrieval: the turn analysis or the attachment question.
+
+    Such a turn waits in the durable queue while the model is cold, as its
+    answer would, so no call reaches a sleeping GPU (2026-11-10: the yes/no
+    attachment question runs even with the analysis off).
+    """
+
+    if facts.images_attached:
+        return False
+    analysis = settings.enabled and callable(getattr(llm, "complete_turn_analysis", None))
+    attachment = settings.attachment_reference_enabled and callable(getattr(llm, "complete_attachment_reference", None))
+    return bool(analysis or attachment)
+
+
 #: The turn kinds whose answer is a study answer (plan 2026-11-08 A1).
 _STUDY_TURN_TYPES = frozenset({"study_question", "follow_up"})
 
 
 def _study_answer_min_tokens(
     *, configured: int, turn_route: TurnRoute, turn_type: str, has_image: bool, structured: bool,
+    missing_attachment: bool = False,
 ) -> int | None:
     """The ``min_tokens`` of this answer call, or ``None`` when none is sent.
 
@@ -1092,11 +1110,15 @@ def _study_answer_min_tokens(
     opening line; it lengthened a greeting, so it applies to the ``answer``
     route of a study question or follow-up only (a failed analysis is a study
     question), never to an image answer or a structured call.
+
+    2026-11-10: nor to a reply told that the student's image or file did not
+    arrive -- that reply is one or two sentences, and the floor made the model
+    write on past it, echoing the question and the prompt (8 of 8 measured).
     """
 
     if (
         not configured or turn_route != "answer" or turn_type not in _STUDY_TURN_TYPES
-        or has_image or structured
+        or has_image or structured or missing_attachment
     ):
         return None
     return configured
@@ -1676,8 +1698,7 @@ class NativeRavenJobGenerationHandler:
             # the durable queue first, as it would before its answer call.
             defer_for_cold_model = getattr(self._preview_dispatcher, "_defer_for_cold_model", None)
             if (
-                self._turn_analysis.enabled and turn_facts.images_attached == 0
-                and callable(getattr(self._chat._llm, "complete_turn_analysis", None))
+                _turn_calls_need_ready_model(self._turn_analysis, self._chat._llm, turn_facts)
                 and defer_for_cold_model is not None
                 and await defer_for_cold_model(job)
             ):
@@ -1686,6 +1707,13 @@ class NativeRavenJobGenerationHandler:
                 job=job, access=access, source=source, history=history, facts=turn_facts,
             )
             turn_route = _turn_route(turn_outcome.analysis, turn_facts)
+            # 2026-11-10: whether a text message points to an image or file of the
+            # student's own -- the turn analysis's flag, or the separate yes/no
+            # question scored by its logprobs (the flag alone caught 40%).
+            attachment_referenced = await self._attachment_referenced(
+                job=job, access=access, source=source, facts=turn_facts,
+                turn_outcome=turn_outcome, turn_route=turn_route,
+            )
             library_context = None
             model_messages = assembled.messages
             prompt_version = ASSISTANT_TURN_PROMPT_VERSION
@@ -2040,11 +2068,11 @@ class NativeRavenJobGenerationHandler:
                 # slow plan never fails the student: the answer goes on with
                 # these plan-less messages.
                 v10_prompt = library_context.prompt
-            if (
+            missing_attachment = (
                 selected_image is None and turn_route == "answer"
-                and turn_outcome.analysis is not None and turn_outcome.analysis.refers_to_attachment
-                and turn_facts.images_attached == 0
-            ):
+                and attachment_referenced and turn_facts.images_attached == 0
+            )
+            if missing_attachment:
                 # Student-modes plan 2026-11-09: the fact, not a fixed reply --
                 # the model says itself that nothing arrived.
                 model_messages = _with_fact_before_question(
@@ -2140,6 +2168,7 @@ class NativeRavenJobGenerationHandler:
                 configured=getattr(self._chat._settings, "answer_min_tokens", 0),
                 turn_route=turn_route, turn_type=turn_outcome.turn_type,
                 has_image=selected_image is not None, structured=structured_response_format is not None,
+                missing_attachment=missing_attachment,
             )
             if selected_image is not None and prompt_version == NATIVE_IMAGE_DIRECT_PROMPT_VERSION:
                 # Harness² L8 (2026-11-09): without a floor the 8B model names
@@ -3084,6 +3113,77 @@ class NativeRavenJobGenerationHandler:
             outcome="completed" if outcome.plan is not None else "fallback",
         )
         LOGGER.info("raven_question_plan job_id=%s status=%s", job.id, outcome.status)
+        return outcome
+
+    async def _attachment_referenced(
+        self, *, job: Any, access: StudentAccessContext, source: Any, facts: turn_prompts.TurnFacts,
+        turn_outcome: TurnAnalysisOutcome, turn_route: TurnRoute,
+    ) -> bool:
+        """Whether this text message points to an image or file of the student's own (2026-11-10).
+
+        True when the turn analysis says so; otherwise, for an ``answer`` route
+        of a study question or follow-up, the separate yes/no question decides
+        by P(yes) against ``attachment_reference_threshold``. It runs after the
+        analysis, not beside it, so one question never holds two model slots.
+        No score (off, failed, slow) keeps the analysis's answer.
+        """
+
+        analysis = turn_outcome.analysis
+        if facts.images_attached or turn_route != "answer" or turn_outcome.turn_type not in _STUDY_TURN_TYPES:
+            return False
+        if analysis is not None and analysis.refers_to_attachment:
+            return True
+        settings = self._turn_analysis
+        if not settings.attachment_reference_enabled:
+            return False
+        outcome = await self._score_attachment_reference(job=job, access=access, source=source)
+        return outcome.refers(settings.attachment_reference_threshold)
+
+    async def _score_attachment_reference(
+        self, *, job: Any, access: StudentAccessContext, source: Any,
+    ) -> AttachmentReferenceOutcome:
+        settings = self._turn_analysis
+        remaining = await self._native_library_remaining_or_fail(job)
+        timeout_seconds = (
+            settings.attachment_reference_timeout_seconds if remaining is None
+            else min(settings.attachment_reference_timeout_seconds, remaining)
+        )
+        invocation = ModelInvocation(
+            run_id=uuid4(),
+            chat_id=None,
+            native_ref=RavenMessageRef(
+                owner_user_id=source.owner_user_id,
+                site=source.site,
+                channel_id=source.conversation_channel_id,
+                message_id=source.message_id,
+            ),
+            native_source_revision=source.source_revision,
+            kind="answer_plan",
+            configured_model=self._chat._settings.medmo_model,
+            owner=access,
+            logical_request_id=str(job.id),
+            prompt_version=attachment_prompts.VERSION,
+        )
+        started = time.monotonic()
+        outcome = await run_attachment_reference(
+            self._chat._llm,
+            question=source.content,
+            message_factory=ChatMessage,
+            top_logprobs=settings.attachment_reference_top_logprobs,
+            timeout_seconds=timeout_seconds,
+            invocation=invocation,
+        )
+        _stage_timing(job.id, "native_attachment_reference", started, run_id=invocation.run_id, outcome=outcome.status)
+        log_metric(
+            "stage_end", stage="attachment_reference", job_id=str(job.id),
+            duration_ms=max(0, int((time.monotonic() - started) * 1000)),
+            # A closed status and a number, never student text.
+            outcome="success", error_code=f"attachment_reference_{outcome.status}",
+            **(
+                {"attachment_probability_permille": int(round(outcome.probability * 1000))}
+                if outcome.probability is not None else {}
+            ),
+        )
         return outcome
 
     async def _analyze_turn(
@@ -5526,6 +5626,7 @@ _SAFE_JOB_PHASES = frozenset(
         "native_model_call",
         "native_question_plan",
         "native_turn_analysis",
+        "native_attachment_reference",
         "native_persist",
         "native_first_delta",
         "delivery_claim",

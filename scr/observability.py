@@ -34,7 +34,7 @@ _SERVICE_NAME = "raven"
 _ENVIRONMENT = "unknown"
 _REDACTED = "[redacted]"
 _EVENTS = frozenset({"answer_check", "ingestion_stage", "ingestion_completed", "ingestion_failed", "library_audit", "medmo_gateway", "medmo_generation", "qdrant_search", "reranker", "stage_begin", "stage_end", "stage_failure"})
-_STAGES = frozenset({"accepted", "admission", "analytics_bind", "analytics_finish", "analytics_reconcile", "analytics_start", "callback", "claimed", "cleanup", "chunking", "delivery", "dispatch", "embedding", "extraction", "first_content_received", "first_transport_byte", "generation", "http_request", "indexing", "job_accept", "job_delivery", "job_generation", "library_retrieval", "memory_write", "metadata_event", "metadata_feedback", "neighbor_lookup", "pending", "preparing", "qdrant_query", "query_embedding", "query_rewrite", "queued", "readiness", "rerank", "response_headers", "retry", "sql_connection_acquire", "sql_pool_wait", "sql_query", "sql_transaction", "sql_transaction_scope", "stream", "stream_closed", "turn_analysis", "unknown", "upstream_headers", "upstream_response", "body_received"})
+_STAGES = frozenset({"accepted", "admission", "analytics_bind", "analytics_finish", "analytics_reconcile", "analytics_start", "callback", "claimed", "cleanup", "chunking", "delivery", "dispatch", "embedding", "extraction", "first_content_received", "first_transport_byte", "generation", "http_request", "indexing", "job_accept", "job_delivery", "job_generation", "library_retrieval", "memory_write", "metadata_event", "metadata_feedback", "neighbor_lookup", "pending", "preparing", "qdrant_query", "query_embedding", "query_rewrite", "queued", "readiness", "rerank", "response_headers", "retry", "sql_connection_acquire", "sql_pool_wait", "sql_query", "sql_transaction", "sql_transaction_scope", "stream", "stream_closed", "turn_analysis", "attachment_reference", "unknown", "upstream_headers", "upstream_response", "body_received"})
 _OUTCOMES = frozenset({"success", "failure", "cancelled"})
 _STATUSES = frozenset({"accepted", "answered", "cancelled", "claimed", "deduplicated", "delivered", "failed", "generating", "pending", "ready", "recorded", "uncertain"})
 _SAFE_OPAQUE_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
@@ -97,7 +97,10 @@ _SAFE_FIELDS = _SAFE_FIELDS | _INBOX_INTEGER_FIELDS | _INBOX_BOOLEAN_FIELDS
 # (A2/A7), and the citation-support counts (A6) -- closed enum values, flags
 # and counts only, never a message or an answer.
 _TURN_BOOLEAN_FIELDS = frozenset({"refers_to_attachment", "refers_to_selected_material"})
-_TURN_INTEGER_FIELDS = frozenset({"sub_question_count", "citation_supported_count", "citation_low_support_count"})
+# 2026-11-10: the attachment-reference question's P(yes), as an integer per mille.
+_TURN_INTEGER_FIELDS = frozenset({
+    "sub_question_count", "citation_supported_count", "citation_low_support_count", "attachment_probability_permille",
+})
 _FINITE_VALUES["question_scope"] = frozenset({"passage", "whole_document", "whole_course"})
 _FINITE_VALUES["citation_support_status"] = frozenset({"off", "scored", "unavailable"})
 _BOOLEAN_FIELDS = _BOOLEAN_FIELDS | _TURN_BOOLEAN_FIELDS

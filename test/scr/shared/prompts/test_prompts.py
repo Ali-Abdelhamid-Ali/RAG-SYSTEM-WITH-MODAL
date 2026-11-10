@@ -26,8 +26,8 @@ IMAGE_CONTRACT_SHA256 = "d292476bcc7a20973fb2b739c71adc0472b4f913df48bd8709ec3bb
 
 #: Modules whose ``__all__`` holds prompt text and version strings only.
 TEXT_MODULES = ("answer", "image", "memory", "outside", "pivot", "social", "style", "summary")
-#: Every module of the package (``plan``, ``settings`` and ``turn`` also hold code).
-PROMPT_MODULES = (*TEXT_MODULES, "plan", "settings", "turn")
+#: Every module of the package (``plan``, ``settings``, ``turn`` and ``attachment`` also hold code).
+PROMPT_MODULES = (*TEXT_MODULES, "plan", "settings", "turn", "attachment")
 #: Deleted by the owner on 2026-11-02 (prompts v10, part A).
 DELETED_MODULES = ("gateway", "rewrite", "structured", "title")
 

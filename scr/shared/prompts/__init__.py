@@ -12,10 +12,12 @@ with :func:`render`, which fails on a missing or an extra value.
 * ``memory`` and ``summary``: conversation memory and its summary call;
 * ``settings``: ``RAVEN_PROMPT_SYSTEM``, the plan-call and turn-analysis bounds;
 * ``turn``: the turn analysis (``TurnAnalysis``) and ``social``: the social and clarify replies;
+* ``attachment``: the yes/no attachment-reference question scored by ``logprobs`` (2026-11-10);
 * ``pivot``: the "English then Arabic" translation (plan 2026-11-08 A8, off by default).
 """
 from scr.shared.prompts import (
     answer,
+    attachment,
     image,
     memory,
     outside,
@@ -32,6 +34,7 @@ from scr.shared.prompts._render import PromptRenderError, chat_prompt, join_sect
 __all__ = [
     "PromptRenderError",
     "answer",
+    "attachment",
     "chat_prompt",
     "image",
     "join_sections",

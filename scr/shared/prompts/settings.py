@@ -119,6 +119,23 @@ TURN_ANALYSIS_RECENT_TURNS_ENV = "RAVEN_TURN_ANALYSIS_RECENT_TURNS"
 #: ``none`` (the message alone) or ``last_student`` (also the student's message
 #: before it).  Never an assistant answer: "ok" copied a cut answer word for
 #: word from the history (production 148bf2a7).
+def _number_in(value: object, low: float, high: float, *, exclusive_low: bool = False) -> bool:
+    """``value`` is a finite real number (never a bool) within ``low``..``high``."""
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        return False
+    number = float(value)
+    return (number > low if exclusive_low else number >= low) and number <= high
+
+
+#: The yes/no attachment-reference question (2026-11-10, ``prompts/attachment.py``):
+#: whether it runs, the P(yes) at or above which a text message counts as
+#: pointing to an image or file of the student's own, its time limit and how
+#: many first-token alternatives the provider returns.
+ATTACHMENT_REFERENCE_ENABLED_ENV = "RAVEN_ATTACHMENT_REFERENCE_ENABLED"
+ATTACHMENT_REFERENCE_THRESHOLD_ENV = "RAVEN_ATTACHMENT_REFERENCE_THRESHOLD"
+ATTACHMENT_REFERENCE_TIMEOUT_ENV = "RAVEN_ATTACHMENT_REFERENCE_TIMEOUT_SECONDS"
+ATTACHMENT_REFERENCE_TOP_LOGPROBS_ENV = "RAVEN_ATTACHMENT_REFERENCE_TOP_LOGPROBS"
 TURN_SEARCH_QUERY_MAX_CHARS_ENV = "RAVEN_TURN_SEARCH_QUERY_MAX_CHARS"
 TURN_SUB_QUESTIONS_MAX_ENV = "RAVEN_TURN_SUB_QUESTIONS_MAX"
 SOCIAL_HISTORY_ENV = "RAVEN_SOCIAL_HISTORY"
@@ -146,6 +163,13 @@ class TurnAnalysisSettings:
     search_query_max_chars: int = 300
     #: How many sub-questions a decomposed search uses (``RAVEN_TURN_SUB_QUESTIONS_MAX``, 0..4).
     sub_questions_max: int = 3
+    #: The yes/no attachment-reference question (2026-11-10). The threshold is
+    #: measured: at 0.75 it caught 14/14 references on the labelled cases and
+    #: 14/14 on new phrasings (``design/review/eval/ATTACHMENT-CLASSIFIER-*-20261110.*``).
+    attachment_reference_enabled: bool = True
+    attachment_reference_threshold: float = 0.75
+    attachment_reference_timeout_seconds: float = 10.0
+    attachment_reference_top_logprobs: int = 10
 
     def __post_init__(self) -> None:
         if type(self.search_query_max_chars) is not int or not 1 <= self.search_query_max_chars <= 300:
@@ -160,6 +184,18 @@ class TurnAnalysisSettings:
             raise ValueError(f"{TURN_ANALYSIS_RECENT_TURNS_ENV} must be an integer from 0 to 10")
         if not isinstance(self.enabled, bool):
             raise ValueError(f"{TURN_ANALYSIS_ENABLED_ENV} must be true or false")
+        if not isinstance(self.attachment_reference_enabled, bool):
+            raise ValueError(f"{ATTACHMENT_REFERENCE_ENABLED_ENV} must be true or false")
+        if not _number_in(self.attachment_reference_threshold, 0.0, 1.0, exclusive_low=True):
+            raise ValueError(f"{ATTACHMENT_REFERENCE_THRESHOLD_ENV} must be above 0 and at most 1")
+        if not _number_in(self.attachment_reference_timeout_seconds, 1.0, 60.0):
+            raise ValueError(f"{ATTACHMENT_REFERENCE_TIMEOUT_ENV} must be from 1 to 60 seconds")
+        if (
+            isinstance(self.attachment_reference_top_logprobs, bool)
+            or not isinstance(self.attachment_reference_top_logprobs, int)
+            or not 2 <= self.attachment_reference_top_logprobs <= 20
+        ):
+            raise ValueError(f"{ATTACHMENT_REFERENCE_TOP_LOGPROBS_ENV} must be an integer from 2 to 20")
         if isinstance(self.max_tokens, bool) or not isinstance(self.max_tokens, int) or not 16 <= self.max_tokens <= 768:
             raise ValueError(f"{TURN_ANALYSIS_MAX_TOKENS_ENV} must be an integer from 16 to 768")
         if (
@@ -182,6 +218,23 @@ class TurnAnalysisSettings:
         raw_turns = (env.get(TURN_ANALYSIS_RECENT_TURNS_ENV) or "").strip()
         raw_query_chars = (env.get(TURN_SEARCH_QUERY_MAX_CHARS_ENV) or "").strip()
         raw_sub_questions = (env.get(TURN_SUB_QUESTIONS_MAX_ENV) or "").strip()
+        raw_attachment_enabled = (env.get(ATTACHMENT_REFERENCE_ENABLED_ENV) or "").strip().lower()
+        if raw_attachment_enabled not in {"", "true", "false"}:
+            raise ValueError(f"{ATTACHMENT_REFERENCE_ENABLED_ENV} must be true or false")
+        raw_threshold = (env.get(ATTACHMENT_REFERENCE_THRESHOLD_ENV) or "").strip()
+        raw_attachment_timeout = (env.get(ATTACHMENT_REFERENCE_TIMEOUT_ENV) or "").strip()
+        raw_top_logprobs = (env.get(ATTACHMENT_REFERENCE_TOP_LOGPROBS_ENV) or "").strip()
+        try:
+            threshold = float(raw_threshold) if raw_threshold else defaults.attachment_reference_threshold
+            attachment_timeout = (
+                float(raw_attachment_timeout) if raw_attachment_timeout else defaults.attachment_reference_timeout_seconds
+            )
+            top_logprobs = int(raw_top_logprobs) if raw_top_logprobs else defaults.attachment_reference_top_logprobs
+        except ValueError as error:
+            raise ValueError(
+                f"{ATTACHMENT_REFERENCE_THRESHOLD_ENV}/{ATTACHMENT_REFERENCE_TIMEOUT_ENV}/"
+                f"{ATTACHMENT_REFERENCE_TOP_LOGPROBS_ENV} must be numbers"
+            ) from error
         try:
             tokens = int(raw_tokens) if raw_tokens else defaults.max_tokens
             timeout = float(raw_timeout) if raw_timeout else defaults.timeout_seconds
@@ -197,6 +250,10 @@ class TurnAnalysisSettings:
             social_history=(env.get(SOCIAL_HISTORY_ENV) or "").strip().lower() or defaults.social_history,  # type: ignore[arg-type]
             clarify_history=(env.get(CLARIFY_HISTORY_ENV) or "").strip().lower() or defaults.clarify_history,  # type: ignore[arg-type]
             search_query_max_chars=query_chars, sub_questions_max=sub_questions,
+            attachment_reference_enabled=raw_attachment_enabled != "false",
+            attachment_reference_threshold=threshold,
+            attachment_reference_timeout_seconds=attachment_timeout,
+            attachment_reference_top_logprobs=top_logprobs,
         )
 
 

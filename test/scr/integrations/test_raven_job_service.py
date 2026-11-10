@@ -1927,6 +1927,8 @@ def _run_m53_library_answer(
     turn_search=None,
     course_catalog=None,
     answer_pivot=None,
+    attachment_logprobs=None,
+    turn_analysis=None,
 ):
     """Drive one native answer for M5.3 without a database.
 
@@ -2086,7 +2088,19 @@ def _run_m53_library_answer(
         analyses.append(kwargs)
         return ModelAnswer(text=turn, finish_reason="stop")
 
-    llm = object() if turn is None else SimpleNamespace(complete_turn_analysis=complete_turn_analysis)
+    attachment_calls: list[dict] = []
+
+    async def complete_attachment_reference(**kwargs):
+        # 2026-11-10: the yes/no question's first-token alternatives.
+        attachment_calls.append(kwargs)
+        return ModelAnswer(text="yes", finish_reason="length", first_token_top_logprobs=tuple(attachment_logprobs))
+
+    llm_methods: dict = {}
+    if turn is not None:
+        llm_methods["complete_turn_analysis"] = complete_turn_analysis
+    if attachment_logprobs is not None:
+        llm_methods["complete_attachment_reference"] = complete_attachment_reference
+    llm = SimpleNamespace(**llm_methods) if llm_methods else object()
     context = Context()
     if citation_scorer is not None:
         # Plan 2026-11-08 A6: the assembler's record-only scorer.
@@ -2105,6 +2119,7 @@ def _run_m53_library_answer(
         turn_search=turn_search,
         course_catalog=course_catalog,
         answer_pivot=answer_pivot,
+        turn_analysis=turn_analysis,
         history_provider=History(),
         native_store_factory=lambda: SimpleNamespace() if epoch_message_ids is None else SimpleNamespace(
             native_selection_epoch_message_ids=lambda **_kwargs: epoch_message_ids),
@@ -2153,7 +2168,7 @@ def _run_m53_library_answer(
     asyncio.run(handler._generate_answer(job))
     return SimpleNamespace(
         generated=generated, persisted=persisted, recorded=recorded, previews=previews, calls=calls,
-        context_calls=context.calls, analyses=analyses,
+        context_calls=context.calls, analyses=analyses, attachment_calls=attachment_calls,
     )
 
 
