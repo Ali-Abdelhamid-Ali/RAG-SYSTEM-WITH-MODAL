@@ -49,3 +49,15 @@ def test_a_label_gives_each_run_its_own_students() -> None:
 def test_a_label_is_refused_unless_it_is_a_short_slug() -> None:
     with pytest.raises(ValueError):
         synthetic_owner(0, "Bad Label")
+
+
+def test_split_requests_shares_every_ask_once_over_the_processes() -> None:
+    from tools.load.burst import split_requests
+
+    questions = [{"question": "q", "material": "course"}]
+    requests = build_requests(questions, count=10, courses=["a"], label="run3")
+    parts = split_requests(requests, 4)
+    assert [len(part) for part in parts] == [3, 3, 2, 2]
+    assert sorted(r["owner"] for part in parts for r in part) == sorted(r["owner"] for r in requests)
+    with pytest.raises(ValueError):
+        split_requests(requests, 0)

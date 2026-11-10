@@ -40,7 +40,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
-__all__ = ["JobTiming", "build_requests", "gate", "summarize"]
+__all__ = ["JobTiming", "build_requests", "gate", "split_requests", "summarize"]
 
 SYNTHETIC_DOMAIN = "@load-test.invalid"
 TERMINAL_STATES = frozenset({"delivered", "failed", "uncertain"})
@@ -166,7 +166,19 @@ def gate(summary: Mapping[str, Any]) -> list[str]:
 
 # --- the parts that run against the stack (server, one-off container) ------
 
-async def _send(args: argparse.Namespace) -> int:  # pragma: no cover - needs the production stack
+def split_requests(requests: Sequence[dict[str, Any]], processes: int) -> list[list[dict[str, Any]]]:
+    """Round-robin ``requests`` over ``processes`` senders (each one app, like a uvicorn worker)."""
+
+    if processes < 1:
+        raise ValueError("processes must be at least 1")
+    return [list(requests[index::processes]) for index in range(processes)]
+
+
+async def _send_slice(  # pragma: no cover - needs the production stack
+    requests: Sequence[dict[str, Any]], images: Sequence[bytes], start_at: float,
+) -> list[dict[str, Any]]:
+    """One process's share: its own app (as one API worker), all asks released at ``start_at``."""
+
     from dataclasses import replace
 
     import httpx
@@ -174,12 +186,6 @@ async def _send(args: argparse.Namespace) -> int:  # pragma: no cover - needs th
     from scr.main import create_app
     from scr.shared.student_principal import StudentPrincipal
 
-    questions = json.loads(Path(args.questions).read_text(encoding="utf-8"))
-    images = [path.read_bytes() for path in sorted(Path(args.images).glob("*"))] if args.images else []
-    requests = build_requests(
-        questions, count=args.count, courses=args.courses.split(","), image_share=args.image_share, images=images,
-        label=args.label,
-    )
     app = create_app()
 
     class SyntheticVerifier:
@@ -192,12 +198,10 @@ async def _send(args: argparse.Namespace) -> int:  # pragma: no cover - needs th
         def is_enrolled(self, *, owner_user_id: str, course: str) -> bool:
             return owner_user_id.endswith(SYNTHETIC_DOMAIN)
 
-    started = time.time()
     async with app.router.lifespan_context(app):
         service = app.state.assistant_mobile_service
         if service is None:
-            print("the mobile assistant is not mounted in this container's settings", file=sys.stderr)
-            return 2
+            raise RuntimeError("the mobile assistant is not mounted in this container's settings")
         app.state.assistant_mobile_service = replace(
             service, verifier=SyntheticVerifier(), enrollments=SyntheticEnrollments(),
         )
@@ -219,17 +223,49 @@ async def _send(args: argparse.Namespace) -> int:  # pragma: no cover - needs th
                 else:
                     response = await client.post("/v1/assistant/ask", headers=headers, json=item["body"], timeout=120)
                 return {"owner": item["owner"], "request_id": item["body"]["request_id"], "status": response.status_code,
-                        "accept_seconds": round(time.time() - sent_at, 3)}
+                        "accept_seconds": round(time.time() - sent_at, 3), "accepted_at": round(time.time(), 3)}
 
             tasks = [asyncio.create_task(one(item)) for item in requests]
+            await asyncio.sleep(max(0.0, start_at - time.time()))
             gate_open.set()
             results = await asyncio.gather(*tasks, return_exceptions=True)
+    return [result if isinstance(result, dict) else {"error": type(result).__name__} for result in results]
+
+
+def _send_slice_in_process(  # pragma: no cover - a spawned sender process
+    requests: list[dict[str, Any]], images: list[bytes], start_at: float,
+) -> list[dict[str, Any]]:
+    return asyncio.run(_send_slice(requests, images, start_at))
+
+
+def _send(args: argparse.Namespace) -> int:  # pragma: no cover - needs the production stack
+    questions = json.loads(Path(args.questions).read_text(encoding="utf-8"))
+    images = [path.read_bytes() for path in sorted(Path(args.images).glob("*"))] if args.images else []
+    requests = build_requests(
+        questions, count=args.count, courses=args.courses.split(","), image_share=args.image_share, images=images,
+        label=args.label,
+    )
+    started = time.time()
+    # Every process builds its app first; the asks of all of them are released
+    # together at ``start_at``, as the burst arrives at every worker at once.
+    start_at = started + args.startup_seconds
+    if args.processes == 1:
+        results = asyncio.run(_send_slice(requests, images, start_at))
+    else:
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor
+
+        slices = split_requests(requests, args.processes)
+        with ProcessPoolExecutor(max_workers=args.processes, mp_context=multiprocessing.get_context("spawn")) as pool:
+            futures = [pool.submit(_send_slice_in_process, part, images, start_at) for part in slices]
+            results = [row for future in futures for row in future.result()]
     with open(args.out, "w", encoding="utf-8") as handle:
-        for result in results:
-            row = result if isinstance(result, dict) else {"error": type(result).__name__}
+        for row in results:
             handle.write(json.dumps(row) + "\n")
-    accepted = sum(1 for r in results if isinstance(r, dict) and r["status"] in {200, 202})
-    print(json.dumps({"sent": len(requests), "accepted_http": accepted, "seconds": round(time.time() - started, 1)}))
+    accepted = sum(1 for r in results if r.get("status") in {200, 202})
+    last = max((r["accepted_at"] for r in results if "accepted_at" in r), default=start_at)
+    print(json.dumps({"sent": len(requests), "accepted_http": accepted, "processes": args.processes,
+                      "accept_phase_seconds": round(last - start_at, 1), "seconds": round(time.time() - started, 1)}))
     return 0 if accepted == len(requests) else 1
 
 
@@ -296,6 +332,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     send.add_argument("--image-share", type=float, default=0.0)
     send.add_argument("--out", required=True)
     send.add_argument("--label", default="", help="per-run student prefix, so runs never share students")
+    send.add_argument("--processes", type=int, default=1, help="sender processes, one app each (like API workers)")
+    send.add_argument("--startup-seconds", type=float, default=30.0, help="time for every process to build its app")
     watch = commands.add_parser("watch")
     watch.add_argument("--sent", required=True)
     watch.add_argument("--deadline", type=float, default=480)
@@ -308,7 +346,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     report.add_argument("--deadline", type=float, default=480)
     args = parser.parse_args(argv)
     if args.command == "send":
-        return asyncio.run(_send(args))
+        return _send(args)
     if args.command == "watch":
         return _watch(args)
     summary = summarize(_read_jobs(args.jobs), sent=args.sent, deadline_seconds=args.deadline)

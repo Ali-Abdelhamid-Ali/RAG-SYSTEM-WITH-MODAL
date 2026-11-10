@@ -581,7 +581,12 @@ def configure_safe_namespace_logging(*names: str, stream: Any | None = None) -> 
     destination = stream if stream is not None else sys.stderr
     for name in names:
         target = logging.getLogger(name)
-        target.setLevel(logging.INFO)
+        # ``log_metric`` calls this on every line.  ``Logger.setLevel`` clears
+        # the cache of every logger in the process under logging's global
+        # lock, so it runs only when the level really changes (2026-11-10:
+        # 278k cache sweeps, 8% of a burst bench's CPU, before this guard).
+        if target.level != logging.INFO:
+            target.setLevel(logging.INFO)
         target.propagate = False
         handler = next(
             (candidate for candidate in target.handlers if getattr(candidate, _HANDLER_MARKER, False)),
@@ -592,7 +597,8 @@ def configure_safe_namespace_logging(*names: str, stream: Any | None = None) -> 
             setattr(handler, _HANDLER_MARKER, True)
             handler.setFormatter(_JsonMetricFormatter())
             target.addHandler(handler)
-        handler.setLevel(logging.INFO)
+        if handler.level != logging.INFO:
+            handler.setLevel(logging.INFO)
 
 
 def _utc_timestamp() -> str:
