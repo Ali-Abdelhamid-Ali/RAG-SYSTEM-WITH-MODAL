@@ -864,6 +864,7 @@ class NativeLibraryContextAssembler:
         sub_question_keep: int = 2,
         decomposed_keep_max: int = 8,
         answer_language: str | None = None,
+        include_page_kinds: tuple[str, ...] = (),
     ) -> PreparedNativeLibraryContext:
         """Assemble one native context; ``search_profile`` widens the sweep.
 
@@ -970,6 +971,9 @@ class NativeLibraryContextAssembler:
             )
         if search_profile is not None:
             effective_policy = replace(effective_policy, search_profile=search_profile)
+        if include_page_kinds:
+            # L7 (2026-11-10): a whole-document question reads its table of contents.
+            effective_policy = replace(effective_policy, include_page_kinds=tuple(include_page_kinds))
         decision = self._retrieval.retrieve(
             actor=actor,
             selection=LibrarySelection(
@@ -1160,8 +1164,18 @@ class RetrievalPolicy:
     # opposite of the intent.  Only an explicitly isolated evaluation caller
     # names ``recall``; a student-facing policy never does.
     search_profile: str = SEARCH_PROFILE_LIVE
+    #: L7 (2026-11-10): page kinds this one search reads although every other
+    #: search leaves them out -- the table of contents of a whole-document
+    #: question.  Empty for every ordinary search.
+    include_page_kinds: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        # A page-kind name (the library's own ``page_kind`` vocabulary is read
+        # by the search, which a slice boundary keeps out of this module).
+        if not isinstance(self.include_page_kinds, tuple) or any(
+                not isinstance(kind, str) or not kind.isascii() or not kind.isalpha()
+                for kind in self.include_page_kinds):
+            raise LibraryConflict("library page-kind inclusion is invalid")
         if self.min_reranker_relevance is not None:
             value = self.min_reranker_relevance
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value) or not 0 <= value <= 1:
@@ -1517,6 +1531,9 @@ class AuthorizedLibraryRetrievalService:
             # no student-facing policy can put ``recall`` on the wire.
             if policy.search_profile != SEARCH_PROFILE_LIVE:
                 search_kwargs["search_profile"] = policy.search_profile
+            # L7: named only for a whole-document question, like the profile.
+            if policy.include_page_kinds:
+                search_kwargs["include_page_kinds"] = policy.include_page_kinds
             _require_hybrid_profile(candidates)
             embedding_revision: str | None = None
             active_search: LibrarySearchPort = self._search

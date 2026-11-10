@@ -1067,6 +1067,9 @@ def _turn_search_arguments(
     if search.search_query_source != "question":
         arguments["search_query_source"] = search.search_query_source
         arguments["search_query"] = latin_search_text(analysis.search_query_en, max_chars=limits.search_query_max_chars)
+    if analysis.question_scope == "whole_document" and search.whole_document_page_kinds:
+        # L7 (2026-11-10): "what does this book cover" also reads its table of contents.
+        arguments["include_page_kinds"] = search.whole_document_page_kinds
     parts = tuple(analysis.sub_questions[:limits.sub_questions_max])
     if search.decomposition_enabled and len(parts) >= 2:
         arguments.update(

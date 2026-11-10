@@ -263,6 +263,7 @@ SEARCH_QUERY_SOURCE_ENV = "RAVEN_LIBRARY_SEARCH_QUERY_SOURCE"
 DECOMPOSITION_ENABLED_ENV = "RAVEN_LIBRARY_DECOMPOSITION_ENABLED"
 SUB_QUESTION_KEEP_ENV = "RAVEN_LIBRARY_SUB_QUESTION_KEEP"
 DECOMPOSED_KEEP_MAX_ENV = "RAVEN_LIBRARY_DECOMPOSED_KEEP_MAX"
+WHOLE_DOCUMENT_PAGE_KINDS_ENV = "RAVEN_LIBRARY_WHOLE_DOCUMENT_PAGE_KINDS"
 #: ``question``: the student's words (the behaviour before A7; owner D1);
 #: ``rewrite``: the English query searches and reranks; ``both``: each
 #: searches and reranks, and every passage keeps its higher score.
@@ -280,8 +281,19 @@ class TurnSearchSettings:
     sub_question_keep: int = 2
     #: The most sources a decomposed search keeps in all (1..20).
     decomposed_keep_max: int = 8
+    #: L7 / Harness² L16 (2026-11-10): a question about one whole document
+    #: (``question_scope=whole_document``) also searches these page kinds, which
+    #: every other search leaves out -- its table of contents -- so "what does
+    #: this book cover" is answered from the book, not invented
+    #: (``RAVEN_LIBRARY_WHOLE_DOCUMENT_PAGE_KINDS``, comma list; ``off`` = none).
+    whole_document_page_kinds: tuple[str, ...] = ("toc",)
 
     def __post_init__(self) -> None:
+        if not isinstance(self.whole_document_page_kinds, tuple) or any(
+            not isinstance(kind, str) or not kind.isascii() or not kind.isalpha()
+            for kind in self.whole_document_page_kinds
+        ):
+            raise ValueError(f"{WHOLE_DOCUMENT_PAGE_KINDS_ENV} must be off or a comma list of page kinds")
         if self.search_query_source not in _SEARCH_QUERY_SOURCES:
             raise ValueError(f"{SEARCH_QUERY_SOURCE_ENV} must be one of {', '.join(_SEARCH_QUERY_SOURCES)}")
         if not isinstance(self.decomposition_enabled, bool):
@@ -305,8 +317,14 @@ class TurnSearchSettings:
             )
         except ValueError as error:
             raise ValueError(f"{SUB_QUESTION_KEEP_ENV}/{DECOMPOSED_KEEP_MAX_ENV} must be integers") from error
+        raw_kinds = (env.get(WHOLE_DOCUMENT_PAGE_KINDS_ENV) or "").strip().lower()
+        kinds = (
+            defaults.whole_document_page_kinds if not raw_kinds
+            else () if raw_kinds == "off"
+            else tuple(dict.fromkeys(part.strip() for part in raw_kinds.split(",") if part.strip()))
+        )
         return cls(
             search_query_source=(env.get(SEARCH_QUERY_SOURCE_ENV) or "").strip().lower() or defaults.search_query_source,  # type: ignore[arg-type]
             decomposition_enabled=raw_enabled == "true" if raw_enabled else defaults.decomposition_enabled,
-            sub_question_keep=keep, decomposed_keep_max=keep_max,
+            sub_question_keep=keep, decomposed_keep_max=keep_max, whole_document_page_kinds=kinds,
         )

@@ -336,11 +336,12 @@ class HybridLibrarySearchPipeline:
         per_version_limit: int = 8,
         limit: int = 20,
         search_profile: str = SEARCH_PROFILE_LIVE,
+        include_page_kinds: tuple[str, ...] = (),
     ) -> list[HybridFusedSearchHit]:
         return list(self.search_with_query_vectors(
             query=query, candidates=candidates, owner_user_id=owner_user_id,
             deadline_seconds=deadline_seconds, per_version_limit=per_version_limit, limit=limit,
-            search_profile=search_profile,
+            search_profile=search_profile, include_page_kinds=include_page_kinds,
         ).hits)
 
     def search_with_query_vectors(
@@ -354,8 +355,16 @@ class HybridLibrarySearchPipeline:
         limit: int = 20,
         capture_provenance: bool = False,
         search_profile: str = SEARCH_PROFILE_LIVE,
+        include_page_kinds: tuple[str, ...] = (),
     ) -> HybridLibrarySearchExecution:
         search_profile = _validated_search_profile(search_profile)
+        # L7 (2026-11-10): a question about one whole document may read the
+        # page kinds it names (its table of contents) that every other search
+        # leaves out; a kind that is not excluded is already searched.
+        if not isinstance(include_page_kinds, tuple) or any(
+                not isinstance(kind, str) or not kind for kind in include_page_kinds):
+            raise LibraryConflict("hybrid search page-kind inclusion is invalid")
+        excluded_page_kinds = tuple(kind for kind in self._excluded_page_kinds if kind not in include_page_kinds)
         if not isinstance(query, str) or not query.strip() or not isinstance(owner_user_id, str) or not owner_user_id:
             raise LibraryConflict("hybrid search input is invalid")
         if not isinstance(capture_provenance, bool):
@@ -421,7 +430,7 @@ class HybridLibrarySearchPipeline:
                         collection_name=collection, vector_name="dense", authorized_versions=versions,
                         course_ref=course_ref, owner_user_id=owner, dense_query=embedding.dense,
                         limit=query_limit, timeout_seconds=timeout_seconds,
-                        search_profile=search_profile, excluded_page_kinds=self._excluded_page_kinds,
+                        search_profile=search_profile, excluded_page_kinds=excluded_page_kinds,
                     ),
                     started=started,
                     deadline_seconds=float(deadline_seconds),
@@ -446,7 +455,7 @@ class HybridLibrarySearchPipeline:
                             collection_name=collection, vector_name="sparse", authorized_versions=versions,
                             course_ref=course_ref, owner_user_id=owner, sparse_indices=embedding.sparse_indices,
                             sparse_values=embedding.sparse_values, limit=query_limit,
-                            timeout_seconds=timeout_seconds, excluded_page_kinds=self._excluded_page_kinds,
+                            timeout_seconds=timeout_seconds, excluded_page_kinds=excluded_page_kinds,
                         ),
                         started=started,
                         deadline_seconds=float(deadline_seconds),
