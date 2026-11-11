@@ -464,6 +464,11 @@ def retrieval_facts(prepared, gold: list[str]) -> dict:
         "gold_in_kept": [found(g, kept) or (bool(norm(g)) and norm(g)[:120] in joined) for g in gold],
         "max_relevance": round(max((r.reranker_relevance or 0) for r in rerank), 4) if rerank else None,
         "kept_relevance": [round(r.reranker_relevance or 0, 4) for r in rerank if r.decision == "kept"],
+        # The retrieval oracle (plan 2026-11-11, wave 0.2): the exact kept ids and
+        # every candidate's relevance, so two runs can be compared item by item.
+        "kept_ids": [str(r.point_id) for r in rerank if r.decision == "kept"],
+        "rerank": [{"id": str(r.point_id), "relevance": round(r.reranker_relevance or 0, 6), "decision": r.decision,
+                    "drop_reason": getattr(r, "drop_reason", None)} for r in rerank],
         "no_context": getattr(decision, "no_context", None),
         "prompt_version": getattr(prompt, "prompt_version", None),
         "general_prompt": getattr(prepared, "general_prompt", None) is not None,

@@ -174,6 +174,15 @@ class QueryPathSettings(BaseModel):
     sglang_schedule_policy: Literal["fcfs", "lpm"] = Field("fcfs", description="SGLang request scheduling policy.")
     sglang_schedule_conservativeness: float = Field(1.0, gt=0, description="SGLang scheduler OOM-safety conservativeness.")
     sglang_cuda_graph_max_batch_size: int = Field(32, ge=1, description="Largest batch covered by CUDA graph execution.")
+    # Plan 2026-11-11, wave 1A.5: SGLang v0.5.19 captures 20 decode graphs up
+    # to 128 (53 s of the measured cold start).  An explicit sparse list
+    # (``--cuda-graph-bs-decode``) captures fewer; a batch between two sizes
+    # is padded up to the next one.  Empty keeps SGLang's own list.  Its
+    # largest entry must equal ``sglang_cuda_graph_max_batch_size`` so no
+    # batch up to the ceiling runs eager (SGLang sets max = max(list)).
+    sglang_cuda_graph_batch_sizes: tuple[int, ...] = Field(
+        (), description="Explicit decode CUDA-graph batch sizes, comma-separated; empty keeps SGLang's list.",
+    )
     sglang_enable_metrics: bool = Field(True, description="Require SGLang queue/token metrics.")
     # The decoding guard (plan 2026-11-08, phase 4): SGLang's built-in
     # ``DeepseekOCRNoRepeatNGramLogitProcessor`` bans any token that would
@@ -268,6 +277,34 @@ class QueryPathSettings(BaseModel):
     )
     embedding_lane_max_texts: int = Field(256, ge=1, description="Most texts one embedding lane call encodes.")
     rerank_lane_max_pairs: int = Field(256, ge=1, description="Most query-document pairs one rerank lane call scores.")
+    # Plan 2026-11-11 (wave 1A): FlagReranker.compute_score spends one extra
+    # forward pass per call and our lane tokenized each pair twice; the lane
+    # was 75-81% busy with SGLang's KV at 7-12%.  ``direct`` tokenizes once and
+    # runs one forward per batch (rerank_direct.py); start-up compares it with
+    # compute_score on fixed pairs and keeps ``flag`` if the logits differ by
+    # more than the parity bound.  ``flag`` is the old behaviour.
+    # Plan 2026-11-11 wave 1A.6: FlagEmbedding builds both query models in
+    # host RAM (``from_pretrained`` with no device, heads via
+    # ``torch.load(map_location='cpu')``) and moves them to the GPU only on
+    # their first call.  ``parallel_cpu`` builds them while SGLang starts
+    # instead of after it (25 s measured), so no CUDA memory is taken before
+    # SGLang sizes its KV pool.  ``after_sglang`` is the old order.
+    query_models_preload: Literal["after_sglang", "parallel_cpu"] = Field(
+        "after_sglang", description="When the BGE/reranker objects are built: after SGLang is healthy, or in RAM while it starts.",
+    )
+    rerank_scorer: Literal["flag", "direct"] = Field(
+        "flag", description="Rerank scoring path: FlagEmbedding compute_score, or the direct one-pass scorer.",
+    )
+    rerank_direct_batch_size: int = Field(
+        64, ge=1, le=512, description="Pairs per forward pass of the direct rerank scorer (measured before raising).",
+    )
+    rerank_direct_parity_max_delta: float = Field(
+        1e-3, gt=0, le=0.1, description="Largest logit difference from compute_score that still enables the direct scorer.",
+    )
+    # Plan 2026-11-11 (wave 1A/2): one /v1/rerank request may carry the groups
+    # of one question (main query, English rewrite, sub-questions); the lane
+    # scores them in one model call, as it already merges concurrent requests.
+    rerank_max_groups: int = Field(8, ge=1, le=16, description="Most {query, documents} groups in one /v1/rerank request.")
 
     # Gateway/query request budgets.  B's app maps queue rejection to an honest 503/Retry-After.
     uvicorn_workers: int = Field(1, ge=1, description="Exactly one worker because models share one process/GPU.")
@@ -302,6 +339,21 @@ class QueryPathSettings(BaseModel):
             raise ValueError("vision diagnostic request ID must be a canonical UUID") from None
         if value != canonical:
             raise ValueError("vision diagnostic request ID must be a canonical UUID")
+        return value
+
+    @field_validator("sglang_cuda_graph_batch_sizes", mode="before")
+    @classmethod
+    def _parse_graph_batch_sizes(cls, value: object) -> object:
+        if isinstance(value, str):
+            parts = [part.strip() for part in value.split(",") if part.strip()]
+            return tuple(int(part) for part in parts)
+        return value
+
+    @field_validator("sglang_cuda_graph_batch_sizes")
+    @classmethod
+    def _graph_batch_sizes_increase(cls, value: tuple[int, ...]) -> tuple[int, ...]:
+        if any(size < 1 for size in value) or list(value) != sorted(set(value)):
+            raise ValueError("sglang_cuda_graph_batch_sizes must be positive and strictly increasing")
         return value
 
     @field_validator("sglang_enable_custom_logit_processor", mode="before")
@@ -367,6 +419,8 @@ class QueryPathSettings(BaseModel):
             raise ValueError("target_inputs must be lower than max_inputs")
         if self.max_inputs < self.sglang_max_running_requests:
             raise ValueError("max_inputs must be at least sglang_max_running_requests")
+        if self.sglang_cuda_graph_batch_sizes and self.sglang_cuda_graph_batch_sizes[-1] != self.sglang_cuda_graph_max_batch_size:
+            raise ValueError("the largest sglang_cuda_graph_batch_sizes entry must equal sglang_cuda_graph_max_batch_size")
         if self.max_new_tokens >= self.sglang_context_length:
             raise ValueError("max_new_tokens must be lower than sglang_context_length")
         if self.end_to_end_timeout_seconds > self.request_timeout_seconds:

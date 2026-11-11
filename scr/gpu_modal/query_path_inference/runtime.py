@@ -21,7 +21,7 @@ from typing import Callable, Mapping
 from urllib.request import urlopen
 
 from .config import LoadedEmbeddingContract, QueryPathSettings, QueryRuntimeMeasurements
-from .providers import GpuExecutorOccupancy, QueryGpuExecutor, build_local_query_providers
+from .providers import GpuExecutorOccupancy, QueryGpuExecutor, build_local_query_providers, load_flag_embedding_models
 from .serving_metrics import (
     GpuMemoryAttribution,
     KvObservation,
@@ -209,6 +209,10 @@ class QueryRuntime:
             "--schedule-conservativeness", str(self._settings.sglang_schedule_conservativeness),
             "--cuda-graph-max-bs-decode", str(self._settings.sglang_cuda_graph_max_batch_size),
         ]
+        if self._settings.sglang_cuda_graph_batch_sizes:
+            # Verified in the v0.5.19 source (server_args.py, memory_hook.py):
+            # an explicit decode list wins and its max becomes the ceiling.
+            command += ["--cuda-graph-bs-decode", *(str(size) for size in self._settings.sglang_cuda_graph_batch_sizes)]
         if self._settings.sglang_enable_metrics:
             command.append("--enable-metrics")
         if self._settings.sglang_enable_custom_logit_processor:
@@ -226,6 +230,7 @@ class QueryRuntime:
         self._settings.validate_loaded_embedding_contract(contract)
         mark("mounted_models_validated")
         self._started_at = time.monotonic()
+        preload: asyncio.Future[object] | None = None
         try:
             self._vision_overlay = tempfile.TemporaryDirectory(prefix="medmo-serving-")
             prepare_vision_overlay(self._paths.medmo_model, Path(self._vision_overlay.name))
@@ -234,23 +239,42 @@ class QueryRuntime:
                 self.sglang_command(), start_new_session=True, env=sglang_child_environment(os.environ),
             )
             mark("sglang_spawned")
+            if self._settings.query_models_preload == "parallel_cpu":
+                # Host RAM only: nothing here touches CUDA before SGLang sizes
+                # its KV pool; the GPU move happens on each model's first call.
+                preload = asyncio.ensure_future(asyncio.to_thread(self._load_models_in_ram, contract))
             await asyncio.to_thread(_wait_for_health, self._process, self._port, self._settings.startup_timeout_seconds)
             mark("sglang_healthy")
+            preloaded = await preload if preload is not None else None
             self.embedder, self.reranker, self.executor = await asyncio.to_thread(
                 build_local_query_providers,
                 embedding_model_path=str(self._paths.embedding_model),
                 reranker_model_path=str(self._paths.reranker_model),
                 embedding_contract=contract,
                 settings=self._settings,
+                preloaded_models=preloaded,
             )
             mark("query_providers_ready")
             self._measurements = await asyncio.to_thread(self._collect_measurements)
             self._settings.validate_runtime_measurements(self._measurements)
             mark("runtime_measurements_done")
         except BaseException:
+            if preload is not None and not preload.done():
+                # A failed start must not leave an unobserved loader error behind.
+                preload.add_done_callback(lambda done: done.cancelled() or done.exception())
             await self.aclose()
             raise
         return self.readiness()
+
+    def _load_models_in_ram(self, contract: LoadedEmbeddingContract) -> object:
+        models = load_flag_embedding_models(
+            embedding_model_path=str(self._paths.embedding_model),
+            reranker_model_path=str(self._paths.reranker_model),
+            embedding_contract=contract,
+            settings=self._settings,
+        )
+        mark("query_models_loaded")
+        return models
 
     async def smoke_local_models(self) -> None:
         """Run permitted synthetic embed/rerank checks; never calls MedMo."""

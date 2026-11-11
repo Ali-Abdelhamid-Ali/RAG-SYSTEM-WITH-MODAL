@@ -1310,3 +1310,56 @@ def test_a_provider_failure_logs_a_fixed_reason_and_never_its_message(caplog, me
     logged = "\n".join(record.getMessage() for record in caplog.records)
     assert f"reason={reason}" in logged and "error_class=RuntimeError" in logged
     assert message not in logged and "student text" not in logged
+
+
+def test_grouped_rerank_scores_each_group_like_a_single_request() -> None:
+    """Plan 2026-11-11: one request carries a question's groups; each keeps its own scores."""
+
+    async def scenario() -> None:
+        app = create_app(runtime=_Runtime())
+        single = await _request(app, "POST", "/v1/rerank",
+                                json={"model": RERANKER_MODEL, "query": "q", "documents": ["one", "two"]})
+        grouped = await _request(app, "POST", "/v1/rerank", json={"model": RERANKER_MODEL, "groups": [
+            {"query": "q", "documents": ["one", "two"]}, {"query": "q2", "documents": ["a", "b", "c"]}]})
+        assert grouped.status_code == 200
+        body = grouped.json()
+        assert body["groups"][0]["data"] == single.json()["data"]
+        assert [item["index"] for item in body["groups"][1]["data"]] == [0, 1, 2]
+
+    asyncio.run(scenario())
+
+
+def test_grouped_rerank_refuses_bad_shapes_and_fails_whole_on_a_group_error() -> None:
+    async def scenario() -> None:
+        app = create_app(runtime=_Runtime())
+        too_many = [{"query": "q", "documents": ["d"]}] * 9
+        for payload in ({"groups": []}, {"groups": too_many}, {"groups": [{"query": "", "documents": ["d"]}]},
+                        {"query": "q", "groups": [{"query": "q", "documents": ["d"]}]}):
+            response = await _request(app, "POST", "/v1/rerank", json={"model": RERANKER_MODEL, **payload})
+            assert response.status_code == 400
+
+        async def failing(query, documents):
+            if query == "bad":
+                raise ValueError("rerank query-document pair exceeds rerank_max_length")
+            return tuple(RerankResult(index=i, score=0.5) for i in range(len(documents)))
+
+        runtime = _Runtime()
+        runtime.reranker.score_all = failing  # type: ignore[method-assign]
+        app = create_app(runtime=runtime)
+        response = await _request(app, "POST", "/v1/rerank", json={"model": RERANKER_MODEL, "groups": [
+            {"query": "ok", "documents": ["d"]}, {"query": "bad", "documents": ["d"]}]})
+        assert response.status_code == 400   # the client then sends the groups one by one
+
+    asyncio.run(scenario())
+
+
+def test_the_sglang_pool_admits_every_container_input() -> None:
+    async def scenario() -> None:
+        app = create_app(runtime=_Runtime())
+        async with app.router.lifespan_context(app):
+            client = app.state.sglang_client
+            pool = client._transport._pool
+            assert pool._max_connections == app.state.settings.max_inputs
+            assert pool._max_keepalive_connections == app.state.settings.max_inputs
+
+    asyncio.run(scenario())

@@ -202,3 +202,26 @@ def test_the_custom_logit_processor_flag_follows_its_setting(tmp_path: Path, ena
     command = QueryRuntime(settings=settings, paths=paths, port=8000).sglang_command()
     assert ("--enable-custom-logit-processor" in command) is enabled
     assert QueryPathSettings().sglang_enable_custom_logit_processor is False
+
+
+def test_an_explicit_graph_list_is_passed_and_must_reach_the_ceiling(tmp_path: Path) -> None:
+    """Plan 2026-11-11 wave 1A.5: empty keeps SGLang's list; a list must end at the ceiling."""
+
+    paths = QueryModelPaths(
+        medmo_model=tmp_path / "medmo", embedding_model=tmp_path / "embedding", reranker_model=tmp_path / "reranker",
+        embedding_metadata=tmp_path / "embedding.metadata", reranker_metadata=tmp_path / "reranker.metadata",
+        contract_manifest=Path("scr/gpu_modal/query_path_inference/model_contract.json"),
+    )
+    assert "--cuda-graph-bs-decode" not in QueryRuntime(settings=QueryPathSettings(), paths=paths, port=8000).sglang_command()
+    settings = QueryPathSettings.from_env({
+        "RAG_QUERY_SGLANG_MAX_RUNNING_REQUESTS": "128", "RAG_QUERY_MAX_INPUTS": "320", "RAG_QUERY_TARGET_INPUTS": "96",
+        "RAG_QUERY_SGLANG_CUDA_GRAPH_MAX_BATCH_SIZE": "128",
+        "RAG_QUERY_SGLANG_CUDA_GRAPH_BATCH_SIZES": "1,2,4,8,16,24,32,48,64,96,128",
+    })
+    command = QueryRuntime(settings=settings, paths=paths, port=8000).sglang_command()
+    start = command.index("--cuda-graph-bs-decode") + 1
+    assert command[start:start + 11] == ["1", "2", "4", "8", "16", "24", "32", "48", "64", "96", "128"]
+    for bad in ("1,2,64", "4,2,128", "0,128"):
+        with pytest.raises(ValueError):
+            QueryPathSettings(sglang_cuda_graph_max_batch_size=128, sglang_max_running_requests=32,
+                              sglang_cuda_graph_batch_sizes=bad)  # type: ignore[arg-type]

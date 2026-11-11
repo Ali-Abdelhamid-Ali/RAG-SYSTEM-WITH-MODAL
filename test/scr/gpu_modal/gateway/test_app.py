@@ -696,8 +696,9 @@ def test_stream_transport_error_releases_admission_without_inserting_or_retrying
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("shared", (False, True))
 def test_signed_gateway_accepts_one_rfc9421_request_and_rejects_its_replay(
-    monkeypatch: pytest.MonkeyPatch, tmp_path
+    monkeypatch: pytest.MonkeyPatch, tmp_path, shared: bool
 ) -> None:
     """The real ASGI gateway receives exact signed bytes; bearer is not a fallback."""
     import base64
@@ -724,10 +725,12 @@ def test_signed_gateway_accepts_one_rfc9421_request_and_rejects_its_replay(
         monkeypatch.setenv(name, value)
 
     consumed: set[str] = set()
+    lifecycle = {"opened": 0, "closed": 0}
 
     class ReplayStore:
         @classmethod
         def from_url(cls, _url: str):
+            lifecycle["opened"] += 1
             return cls()
 
         async def consume(self, *, key: str, ttl_seconds: int) -> bool:
@@ -741,7 +744,7 @@ def test_signed_gateway_accepts_one_rfc9421_request_and_rejects_its_replay(
             return None
 
         async def close(self) -> None:
-            return None
+            lifecycle["closed"] += 1
 
     monkeypatch.setattr(gateway_auth.service_auth, "RedisReplayStore", ReplayStore)
     auth_settings = service_auth.ServiceAuthSettings.from_environment()
@@ -756,6 +759,7 @@ def test_signed_gateway_accepts_one_rfc9421_request_and_rejects_its_replay(
 
     settings = replace(
         _gateway_settings(), service_auth_mode="signed", environment="isolated", service_auth_site="raven.localhost",
+        replay_store_shared=shared,
     )
     with TestClient(create_app(settings)) as client:
         accepted = client.get("/health", headers=headers)
@@ -765,6 +769,12 @@ def test_signed_gateway_accepts_one_rfc9421_request_and_rejects_its_replay(
     assert accepted.status_code == 200
     assert replayed.status_code == 401
     assert bearer_only.status_code == 401
+    # The start-up durability check opens one store; then per-request mode
+    # opens one for every request, even an unsigned one (3), and shared mode
+    # exactly one for the app's life (plan 2026-11-11 wave 2.1).  Every store
+    # opened is closed.
+    assert lifecycle["opened"] == (2 if shared else 4)
+    assert lifecycle["closed"] == lifecycle["opened"]
 
 
 def _captured_gateway_logs(monkeypatch: pytest.MonkeyPatch) -> list[str]:

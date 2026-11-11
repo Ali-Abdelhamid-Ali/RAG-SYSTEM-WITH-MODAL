@@ -295,6 +295,12 @@ class GatewaySettings:
     #: must raise it to its in-flight ceiling or requests queue inside httpx
     #: (``PoolTimeout`` after the connect timeout).
     upstream_max_connections: int | None = None
+    #: Plan 2026-11-11 wave 2.1: one replay-store Redis client per worker for
+    #: the app's lifetime instead of a new connection per signed request.
+    #: Same SET NX key and TTL, same durability check at start-up, and the
+    #: same redis-py retry policy as the per-request client.  ``False`` is the
+    #: old behaviour.
+    replay_store_shared: bool = False
 
     @classmethod
     def from_env(cls) -> "GatewaySettings":
@@ -357,6 +363,7 @@ class GatewaySettings:
             readyz_cache_seconds=_positive_float("GATEWAY_READYZ_CACHE_SECONDS", "10"),
             readyz_probe_timeout_seconds=_positive_float("GATEWAY_READYZ_PROBE_TIMEOUT_SECONDS", "5"),
             upstream_max_connections=_optional_positive_int("GATEWAY_UPSTREAM_MAX_CONNECTIONS"),
+            replay_store_shared=_strict_boolean("GATEWAY_REPLAY_STORE_SHARED", False),
         )
         if not settings.api_keys:
             raise ValueError("GATEWAY_API_KEY or GATEWAY_API_KEYS is required")

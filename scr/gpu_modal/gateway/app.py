@@ -1032,6 +1032,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             kept=plan.rate_limit_interactive_reserve,
         )
         app.state.medmo_readiness = _MedMoReadinessGate()
+        app.state.replay_store = None
         try:
             if active_settings.service_auth_mode == "signed":
                 try:
@@ -1045,6 +1046,10 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
                     ):
                         raise RuntimeError("gateway service auth environment is inconsistent")
                     await verify_gateway_startup(app.state.service_auth_settings)
+                    if active_settings.replay_store_shared:
+                        from .service_auth import open_shared_replay_store
+
+                        app.state.replay_store = open_shared_replay_store(app.state.service_auth_settings)
                 except Exception as exc:
                     raise RuntimeError("signed gateway service authentication is unavailable") from exc
                 app.state.service_auth_site = active_settings.service_auth_site
@@ -1053,6 +1058,8 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
                 app.state.service_auth_site = None
             yield
         finally:
+            if app.state.replay_store is not None:
+                await app.state.replay_store.close()
             await app.state.http.aclose()
 
     app = FastAPI(title="Modal Model Gateway", version="1.1.0", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)

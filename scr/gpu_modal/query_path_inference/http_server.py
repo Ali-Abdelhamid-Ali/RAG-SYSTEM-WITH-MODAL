@@ -13,7 +13,7 @@ import asyncio
 import functools
 from contextlib import asynccontextmanager
 import base64
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import hashlib
@@ -319,9 +319,14 @@ def create_app(
             await _run_startup_hybrid_self_check(application)
             mark("hybrid_self_check_done")
         if application.state.sglang_client is None:
+            # Plan 2026-11-11: httpx's default pool (100 connections, 20 kept
+            # alive) was a hidden queue above 100 concurrent chats; the pool now
+            # holds every input the container admits.
+            pool = application.state.settings.max_inputs
             application.state.sglang_client = httpx.AsyncClient(
                 base_url="http://127.0.0.1:8000",
                 timeout=httpx.Timeout(application.state.settings.llm_timeout_seconds),
+                limits=httpx.Limits(max_connections=pool, max_keepalive_connections=pool),
             )
         try:
             yield
@@ -552,6 +557,8 @@ def create_app(
     async def rerank(request: Request) -> JSONResponse:
         body = await _read_json_body(request, MAX_MODEL_REQUEST_BYTES)
         _require_model(body, RERANKER_MODEL)
+        if "groups" in body:
+            return await _rerank_groups(request, body)
         query = _text(body.get("query"), field="query")
         documents = _text_sequence(body.get("documents"), field="documents", maximum=request.app.state.settings.rerank_top_k_in)
         runtime_value = _require_runtime(request, "reranker")
@@ -1009,6 +1016,49 @@ def _hybrid_embedding_response(
             for index, embedding in enumerate(embeddings)
         ],
     }
+
+
+async def _rerank_groups(request: Request, body: Mapping[str, object]) -> JSONResponse:
+    """Several ``{query, documents}`` groups scored together (plan 2026-11-11).
+
+    Each group is validated exactly as a single request and submitted to the
+    rerank lane at once, so they share one model call (the lane already merges
+    concurrent requests).  If any group fails, the whole request answers with
+    that group's error and the client re-sends the groups one by one, so every
+    error behaves as it did with separate requests.
+    """
+
+    settings = request.app.state.settings
+    groups = body.get("groups")
+    if "query" in body or not isinstance(groups, list) or not 1 <= len(groups) <= settings.rerank_max_groups:
+        raise HTTPException(status_code=400, detail=f"groups must contain 1..{settings.rerank_max_groups} items")
+    parsed: list[tuple[str, tuple[str, ...]]] = []
+    for group in groups:
+        if not isinstance(group, Mapping):
+            raise HTTPException(status_code=400, detail="each group must be an object")
+        parsed.append((
+            _text(group.get("query"), field="query"),
+            _text_sequence(group.get("documents"), field="documents", maximum=settings.rerank_top_k_in),
+        ))
+    runtime_value = _require_runtime(request, "reranker")
+    outcomes = await asyncio.gather(
+        *(_call_provider(runtime_value.reranker.score_all, query, documents) for query, documents in parsed),
+        return_exceptions=True,
+    )
+    failures = [outcome for outcome in outcomes if isinstance(outcome, BaseException)]
+    if failures:
+        # The first HTTP error by status severity: a 503 (retryable) wins over a 400.
+        http_errors = [error for error in failures if isinstance(error, HTTPException)]
+        if len(http_errors) != len(failures):
+            raise next(error for error in failures if not isinstance(error, HTTPException))
+        raise max(http_errors, key=lambda error: error.status_code)
+    revision = getattr(runtime_value, "reranker_revision", None)
+    responses = [_rerank_response(results, model_revision=revision) for results in outcomes]  # type: ignore[arg-type]
+    payload: dict[str, object] = {"object": "list", "model": RERANKER_MODEL,
+                                  "groups": [{"data": response["data"]} for response in responses]}
+    if "model_revision" in responses[0]:
+        payload["model_revision"] = responses[0]["model_revision"]
+    return JSONResponse(payload)
 
 
 def _rerank_response(results: Sequence[RerankResult], *, model_revision: str | None = None) -> dict[str, object]:

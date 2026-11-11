@@ -42,7 +42,8 @@ async def verify_gateway_request(request: Request) -> str:
             method=request.method, scheme=scheme, authority=authority,
             path=path, query=query, headers=headers, body=raw,
         )
-        replay_store = service_auth.RedisReplayStore.from_url(settings.replay_redis_url)
+        shared = getattr(request.app.state, "replay_store", None)
+        replay_store = shared or service_auth.RedisReplayStore.from_url(settings.replay_redis_url)
         try:
             principal = await service_auth.verify_http_request(
                 envelope,
@@ -53,7 +54,8 @@ async def verify_gateway_request(request: Request) -> str:
                 require_owner_channel=False,
             )
         finally:
-            await replay_store.close()
+            if shared is None:
+                await replay_store.close()
     except (service_auth.ServiceAuthUnavailable, service_auth.ServiceAuthConfigurationError) as exc:
         raise HTTPException(status_code=503, detail={"error": {"message": "Service authentication is temporarily unavailable", "type": "api_error"}}) from exc
     except (service_auth.ServiceAuthError, UnicodeError, ValueError) as exc:
@@ -68,6 +70,11 @@ async def verify_gateway_startup(settings: service_auth.ServiceAuthSettings) -> 
         await store.verify_durable_configuration()
     finally:
         await store.close()
+
+
+def open_shared_replay_store(settings: service_auth.ServiceAuthSettings) -> service_auth.RedisReplayStore:
+    """The worker's one replay-store client (``GATEWAY_REPLAY_STORE_SHARED``); closed at shutdown."""
+    return service_auth.RedisReplayStore.from_url(settings.replay_redis_url)
 
 
 async def _bounded_raw_body(request: Request, limit: int) -> bytes:

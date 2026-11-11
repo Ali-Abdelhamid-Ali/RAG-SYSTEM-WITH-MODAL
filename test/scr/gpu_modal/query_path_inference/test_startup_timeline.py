@@ -166,3 +166,54 @@ def test_a_failing_stdout_does_not_change_the_runtime_outcome(tmp_path, monkeypa
     readiness = asyncio.run(runtime.start())
     assert events == ["overlay", "popen", "health", "build"]
     assert readiness == runtime.readiness()
+
+
+def test_parallel_preload_builds_the_models_while_sglang_starts(tmp_path, monkeypatch) -> None:
+    """Plan 2026-11-11 wave 1A.6: the RAM load overlaps the SGLang wait; build gets its objects."""
+
+    import threading
+
+    events: list[str] = []
+    runtime = _runtime(tmp_path, monkeypatch, events)
+    runtime._settings = runtime._settings.model_copy(update={"query_models_preload": "parallel_cpu"})
+    health_started = threading.Event()
+    sentinel = (object(), object())
+    seen: dict[str, object] = {}
+
+    def health(*args):
+        health_started.set()
+        events.append("health")
+
+    def load(**kwargs):
+        # Returns only once SGLang's wait has begun: the two run at the same time.
+        assert health_started.wait(5), "the loader ran before SGLang was waited on, not beside it"
+        events.append("load")
+        return sentinel
+
+    def build(**kwargs):
+        seen.update(kwargs)
+        events.append("build")
+        return (SimpleNamespace(aclose=_aclose), SimpleNamespace(), QueryGpuExecutor(runtime._settings))
+
+    monkeypatch.setattr(runtime_module, "_wait_for_health", health)
+    monkeypatch.setattr(runtime_module, "load_flag_embedding_models", load)
+    monkeypatch.setattr(runtime_module, "build_local_query_providers", build)
+    monkeypatch.setattr(runtime_module, "mark", lambda phase: events.append(f"mark:{phase}"))
+    asyncio.run(runtime.start())
+    assert seen["preloaded_models"] is sentinel
+    assert events.index("popen") < events.index("load") and events.index("load") < events.index("build")
+    assert "mark:query_models_loaded" in events
+
+
+def test_a_failed_preload_fails_the_start(tmp_path, monkeypatch) -> None:
+    events: list[str] = []
+    runtime = _runtime(tmp_path, monkeypatch, events)
+    runtime._settings = runtime._settings.model_copy(update={"query_models_preload": "parallel_cpu"})
+
+    def load(**kwargs):
+        raise OSError("weights unreadable")
+
+    monkeypatch.setattr(runtime_module, "load_flag_embedding_models", load)
+    with pytest.raises(OSError, match="weights unreadable"):
+        asyncio.run(runtime.start())
+    assert "build" not in events and "killpg" in events

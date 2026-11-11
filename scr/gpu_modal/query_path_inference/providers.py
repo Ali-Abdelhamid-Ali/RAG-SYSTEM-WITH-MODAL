@@ -25,6 +25,7 @@ from typing import Generic, Protocol, TypeVar
 from scr.gpu_modal.shared import json_log
 
 from .config import LoadedEmbeddingContract, QueryPathSettings
+from .rerank_direct import DirectPairScorer, EncodedPairs, parity_check
 
 _T = TypeVar("_T")
 
@@ -705,11 +706,14 @@ class FlagEmbeddingQueryReranker(LocalQueryReranker):
         settings: QueryPathSettings,
         executor: QueryGpuExecutor,
         pair_token_counter: Callable[[str, str], int],
+        direct_scorer: "DirectPairScorer | None" = None,
     ) -> None:
         self._model = model
         self._settings = settings
         self._executor = executor
         self._pair_token_counter = pair_token_counter
+        # Plan 2026-11-11: the one-pass scorer, enabled only after start-up parity.
+        self._direct = direct_scorer
         self._lane: ModelLane[tuple[str, tuple[str, ...]], tuple[RerankResult, ...]] = ModelLane(
             name="rerank",
             executor=executor,
@@ -758,6 +762,8 @@ class FlagEmbeddingQueryReranker(LocalQueryReranker):
     ) -> list[tuple[RerankResult, ...] | Exception]:
         """Score every valid request's pairs in one model call (lane thread only)."""
 
+        if self._direct is not None:
+            return self._score_requests_direct(requests)
         outcomes: list[tuple[RerankResult, ...] | Exception | None] = [None] * len(requests)
         valid: list[int] = []
         for position, (query, documents) in enumerate(requests):
@@ -779,6 +785,49 @@ class FlagEmbeddingQueryReranker(LocalQueryReranker):
                     outcomes[position] = _rerank_results(scores[cursor:cursor + size])
                     cursor += size
         return [outcome for outcome in outcomes if outcome is not None]
+
+    def _score_requests_direct(
+        self, requests: list[tuple[str, tuple[str, ...]]]
+    ) -> list[tuple[RerankResult, ...] | Exception]:
+        """The one-pass path: one tokenization serves the length check and the scoring."""
+
+        assert self._direct is not None
+        pairs = [[query, document] for query, documents in requests for document in documents]
+        try:
+            encoded = self._direct.encode(pairs)
+        except Exception as error:  # the tokenizer failed: every request fails as one model call would
+            return [error for _ in requests]
+        outcomes: list[tuple[RerankResult, ...] | Exception] = []
+        valid_rows: list[int] = []
+        spans: list[tuple[int, int] | None] = []
+        cursor = 0
+        for _query, documents in requests:
+            span = (cursor, cursor + len(documents))
+            cursor += len(documents)
+            if any(length > self._settings.rerank_max_length for length in encoded.lengths[span[0]:span[1]]):
+                spans.append(None)
+            else:
+                spans.append(span)
+                valid_rows.extend(range(*span))
+        scores: dict[int, float] = {}
+        failure: Exception | None = None
+        if valid_rows:
+            subset = EncodedPairs(input_ids=[encoded.input_ids[i] for i in valid_rows],
+                                  attention_mask=[encoded.attention_mask[i] for i in valid_rows])
+            try:
+                values = self._direct.score_encoded(subset)
+            except Exception as error:
+                failure = error
+            else:
+                scores = dict(zip(valid_rows, values))
+        for span in spans:
+            if span is None:
+                outcomes.append(ValueError("rerank query-document pair exceeds rerank_max_length"))
+            elif failure is not None:
+                outcomes.append(failure)
+            else:
+                outcomes.append(_rerank_results([scores[i] for i in range(*span)]))
+        return outcomes
 
     def _scores(self, pairs: list[list[str]]) -> list[object]:
         raw_scores = self._model.compute_score(
@@ -841,15 +890,18 @@ def build_local_query_providers(
     reranker_model_path: str,
     embedding_contract: LoadedEmbeddingContract,
     settings: QueryPathSettings,
+    preloaded_models: tuple[FlagEmbeddingEncodeModel, FlagEmbeddingRerankerModel] | None = None,
 ) -> tuple[FlagEmbeddingQueryEmbedder, FlagEmbeddingQueryReranker, QueryGpuExecutor]:
     """Co-load local query-only models and bind their real tokenizers.
 
     Deployment validates the read-only manifest and weight/config details before
     calling this helper.  The returned providers still do no HTTP, Qdrant, or
     indexing work; B's application receives them by interface injection.
+    ``preloaded_models`` are the objects ``load_flag_embedding_models`` already
+    built while SGLang started (``query_models_preload=parallel_cpu``).
     """
 
-    embedder_model, reranker_model = load_flag_embedding_models(
+    embedder_model, reranker_model = preloaded_models or load_flag_embedding_models(
         embedding_model_path=embedding_model_path,
         reranker_model_path=reranker_model_path,
         embedding_contract=embedding_contract,
@@ -858,6 +910,7 @@ def build_local_query_providers(
     embedding_tokenizer = _require_tokenizer(embedder_model, "embedding")
     reranker_tokenizer = _require_tokenizer(reranker_model, "reranker")
     executor = QueryGpuExecutor(settings)
+    direct = _direct_rerank_scorer(reranker_model, reranker_tokenizer, settings)
     return (
         FlagEmbeddingQueryEmbedder(
             embedder_model,
@@ -870,9 +923,41 @@ def build_local_query_providers(
             settings=settings,
             executor=executor,
             pair_token_counter=lambda query, document: _token_count(reranker_tokenizer, query, document),
+            direct_scorer=direct,
         ),
         executor,
     )
+
+
+def _direct_rerank_scorer(
+    reranker_model: FlagEmbeddingRerankerModel, tokenizer: object, settings: QueryPathSettings,
+) -> DirectPairScorer | None:
+    """The one-pass scorer when configured and its start-up parity holds; else ``None`` (old path)."""
+
+    if settings.rerank_scorer != "direct":
+        return None
+    module = getattr(reranker_model, "model", None)
+    if module is None:
+        json_log.emit("gpu_request", route_label="rerank_scorer_flag", refusal_reason="no_model_module")
+        return None
+    direct = DirectPairScorer(model=module, tokenizer=tokenizer,  # type: ignore[arg-type]
+                              batch_size=settings.rerank_direct_batch_size, max_length=settings.rerank_max_length)
+
+    def reference(pairs: list[list[str]]) -> list[float]:
+        values = reranker_model.compute_score(pairs, batch_size=settings.rerank_batch_size,
+                                              max_length=settings.rerank_max_length)
+        values = values.tolist() if hasattr(values, "tolist") else values
+        return [float(v) for v in (values if isinstance(values, (list, tuple)) else [values])]
+
+    result = parity_check(direct=direct, reference=reference, max_delta=settings.rerank_direct_parity_max_delta)
+    # One line per container start: which scorer serves, and the parity delta
+    # in millionths of a logit (``count``), so the choice is visible in Modal's logs.
+    json_log.emit(
+        "gpu_request", route_label="rerank_scorer_direct" if result.passed else "rerank_scorer_flag",
+        refusal_reason=result.reason,
+        count=int(result.max_delta * 1_000_000) if math.isfinite(result.max_delta) else None,
+    )
+    return direct if result.passed else None
 
 
 def _validated_texts(texts: Sequence[str], *, name: str) -> tuple[str, ...]:

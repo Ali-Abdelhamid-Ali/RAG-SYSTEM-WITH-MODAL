@@ -34,11 +34,16 @@ rag_models_volume = modal.Volume.from_name("rag-models")
 def settings_environment(settings: QueryPathSettings) -> dict[str, str]:
     """Forward only declared, non-secret query settings into the new container."""
 
-    return {
-        f"RAG_QUERY_{key.upper()}": str(value).lower() if isinstance(value, bool) else str(value)
-        for key, value in settings.model_dump().items()
-        if value is not None
-    }
+    return {f"RAG_QUERY_{key.upper()}": _env_value(value)
+            for key, value in settings.model_dump().items() if value is not None}
+
+
+def _env_value(value: object) -> str:
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, (tuple, list)):
+        return ",".join(str(item) for item in value)  # read back by the field's comma parser
+    return str(value)
 
 
 def diagnostic_options(settings: QueryPathSettings) -> dict[str, object]:

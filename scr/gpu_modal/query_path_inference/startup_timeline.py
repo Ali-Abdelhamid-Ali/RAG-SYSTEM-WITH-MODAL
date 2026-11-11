@@ -25,6 +25,9 @@ PHASES: tuple[str, ...] = (
     "mounted_models_validated",
     "vision_overlay_ready",
     "sglang_spawned",
+    # Only with ``query_models_preload=parallel_cpu``; may come before or
+    # after ``sglang_healthy``.
+    "query_models_loaded",
     "sglang_healthy",
     "query_providers_ready",
     "runtime_measurements_done",

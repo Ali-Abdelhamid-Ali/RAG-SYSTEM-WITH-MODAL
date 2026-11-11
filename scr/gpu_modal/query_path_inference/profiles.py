@@ -66,6 +66,9 @@ PROFILES: Mapping[str, Mapping[str, str]] = {
         "target_inputs": "96",
         "sglang_max_running_requests": "128",
         "sglang_cuda_graph_max_batch_size": "128",
+        # Plan 2026-11-11 wave 1A.5: 11 graphs instead of 20; adopted only if
+        # decode throughput at 96 running is unchanged and the start is shorter.
+        "sglang_cuda_graph_batch_sizes": "1,2,4,8,16,24,32,48,64,96,128",
         "sglang_schedule_policy": "lpm",
         "max_queue_depth": "400",
     },
