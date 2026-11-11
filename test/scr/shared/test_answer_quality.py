@@ -206,3 +206,41 @@ def test_a_third_script_is_a_reason_to_regenerate_once():
     with pytest.raises(ValueError, match="RAVEN_ANSWER_MAX_FOREIGN_LETTERS"):
         _Quality(answer_max_foreign_letters=-2)
     assert _Quality.from_environment({"RAVEN_ANSWER_MAX_FOREIGN_LETTERS": "3"}).answer_max_foreign_letters == 3
+
+
+def test_a_citation_run_keeps_each_label_once_in_first_order() -> None:
+    """Plan 2026-11-11 wave 4.2b."""
+    from scr.shared.answer_quality import merge_citation_runs
+
+    text, removed = merge_citation_runs("Myopia is near sight [S1][S2][S1][S2][S1]. Lenses help [S3] [S3] here.")
+    assert text == "Myopia is near sight [S1][S2]. Lenses help [S3] here."
+    assert removed == 4
+    assert merge_citation_runs("one [S1] two [S1].") == ("one [S1] two [S1].", 0)
+
+
+def test_only_a_closing_paragraph_with_no_new_word_is_cut() -> None:
+    """Plan 2026-11-11 wave 4.2a."""
+    from scr.shared.answer_quality import AnswerQualitySettings, trim_trailing_echo
+
+    question = "ما هو قصر النظر؟"
+    answer = "قصر النظر خطأ انكساري يجعل الأجسام البعيدة غير واضحة [S1].\nما هو قصر النظر؟"
+    assert trim_trailing_echo(answer, question) == ("قصر النظر خطأ انكساري يجعل الأجسام البعيدة غير واضحة [S1].", True)
+    kept = "قصر النظر خطأ انكساري [S1].\nويُعالج قصر النظر بالنظارات."
+    assert trim_trailing_echo(kept, question) == (kept, False)
+    assert trim_trailing_echo(question, question) == (question, False)   # never empties an answer
+    defaults = AnswerQualitySettings()
+    assert not defaults.trim_trailing_echo and not defaults.merge_citation_runs
+
+
+def test_the_image_language_line_goes_before_the_students_words_only_when_on() -> None:
+    """Plan 2026-11-11 wave 4.4."""
+    from types import SimpleNamespace
+
+    from scr.integrations.raven_job_service import _image_question_text
+    from scr.shared.language import LANGUAGE_RULE_HEADER
+
+    question = "ايه اللي في الأشعة دي؟"
+    assert _image_question_text(question, SimpleNamespace(image_language_line=False)) == question
+    with_line = _image_question_text(question, SimpleNamespace(image_language_line=True))
+    assert with_line.startswith(LANGUAGE_RULE_HEADER) and with_line.endswith(question)
+    assert "No image" not in with_line

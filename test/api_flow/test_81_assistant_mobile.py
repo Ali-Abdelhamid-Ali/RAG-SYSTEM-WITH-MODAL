@@ -555,7 +555,7 @@ def test_an_image_with_no_text_is_a_question_as_the_image_like_raven(
     import httpx
 
     import scr.integrations.frappe_rest.composition as rest_composition
-    from scr.shared.language import LANGUAGE_RULE_HEADER, language_rule
+    from scr.shared.language import LANGUAGE_RULE_HEADER, image_language_rule
 
     _MemoryImages.values = {}
     monkeypatch.setattr(rest_composition, "mobile_image_store", lambda _settings, *, redis_url: _MemoryImages(redis_url))
@@ -590,7 +590,7 @@ def test_an_image_with_no_text_is_a_question_as_the_image_like_raven(
     turn = _turn(ctx, request_id)
     assert turn["status"] == "answered" and "مربع أزرق" in (turn["answer"] or ""), turn
     assert len(images) == 1
-    assert texts == [LANGUAGE_RULE_HEADER + language_rule("ar")], "the reply-language line, never a written question"
+    assert texts == [LANGUAGE_RULE_HEADER + image_language_rule("ar")], "the reply-language line, never a written question"
     [job] = [row for row in _jobs(ctx) if row["kind"] == "answer"]
     assert job["state"] == "delivered"
     assert not [row for row in _jobs(ctx) if row["kind"] == "summary"], "no text, no summary (history never shows it)"

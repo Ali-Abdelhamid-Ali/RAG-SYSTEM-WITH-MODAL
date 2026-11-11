@@ -14,7 +14,7 @@ from typing import Literal
 from scr.shared.prompts import render, style as style_prompts
 
 __all__ = [
-    "ARABIC_SCRIPT", "Language", "LANGUAGE_NAMES", "language_rule", "latin_search_text", "question_language",
+    "ARABIC_SCRIPT", "Language", "LANGUAGE_NAMES", "image_language_rule", "language_rule", "latin_search_text", "question_language",
     "with_language_rule",
 ]
 
@@ -38,6 +38,14 @@ def language_rule(language: Language) -> str:
     if language not in LANGUAGE_NAMES:
         raise ValueError("language must be ar or en")
     return render(style_prompts.LANGUAGE_RULE, language=LANGUAGE_NAMES[language])
+
+
+def image_language_rule(language: Language) -> str:
+    """The language rule for a message with images (no "no image was sent" sentence)."""
+
+    if language not in LANGUAGE_NAMES:
+        raise ValueError("language must be ar or en")
+    return render(style_prompts.IMAGE_LANGUAGE_RULE, language=LANGUAGE_NAMES[language])
 
 
 def with_language_rule(content: str, *, question: str, language: Language | None = None) -> str:

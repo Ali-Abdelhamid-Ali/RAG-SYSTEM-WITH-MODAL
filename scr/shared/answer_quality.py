@@ -104,6 +104,9 @@ ANSWER_MAX_FOREIGN_LETTERS_ENV = "RAVEN_ANSWER_MAX_FOREIGN_LETTERS"
 #: Plan phase 7 / F1 (2026-11-10): the newest earlier answer enters the prompt
 #: with more of its words than the older ones, so a follow-up keeps its context.
 HISTORY_LAST_ANSWER_MAX_WORDS_ENV = "RAVEN_HISTORY_LAST_ANSWER_MAX_WORDS"
+#: Plan 2026-11-11 wave 4.2 (default off until Harness² measures them).
+ANSWER_TRIM_TRAILING_ECHO_ENV = "RAVEN_ANSWER_TRIM_TRAILING_ECHO"
+ANSWER_MERGE_CITATION_RUNS_ENV = "RAVEN_ANSWER_MERGE_CITATION_RUNS"
 DEFAULT_HISTORY_LAST_ANSWER_MAX_WORDS = 300
 DEFAULT_ANSWER_MAX_FOREIGN_LETTERS = 0
 MAX_ANSWER_MIN_COMPLETE_TOKENS = 256
@@ -133,6 +136,10 @@ class AnswerQualitySettings:
     #: Words of the newest earlier answer kept in the prompt (phase 7); 0 means
     #: the same limit as the older answers (``history_assistant_max_words``).
     history_last_answer_max_words: int = DEFAULT_HISTORY_LAST_ANSWER_MAX_WORDS
+    #: Wave 4.2a: cut a closing paragraph that only repeats the question.
+    trim_trailing_echo: bool = False
+    #: Wave 4.2b: a run of adjacent markers keeps each label once ("[S1][S1]" -> "[S1]").
+    merge_citation_runs: bool = False
 
     def __post_init__(self) -> None:
         if type(self.history_last_answer_max_words) is not int or not 0 <= self.history_last_answer_max_words <= 2000:
@@ -213,6 +220,8 @@ class AnswerQualitySettings:
             history_last_answer_max_words=number(
                 HISTORY_LAST_ANSWER_MAX_WORDS_ENV, DEFAULT_HISTORY_LAST_ANSWER_MAX_WORDS,
             ),
+            trim_trailing_echo=flag(ANSWER_TRIM_TRAILING_ECHO_ENV, False),
+            merge_citation_runs=flag(ANSWER_MERGE_CITATION_RUNS_ENV, False),
         )
 
 
@@ -427,3 +436,49 @@ def degenerate_history_answer(
         answer, question=question, max_repetition_rate=settings.history_max_repetition_rate,
         ngram_words=settings.history_repetition_ngram_words, min_new_words=settings.history_echo_min_new_words,
     )
+
+
+_CITATION_RUN = re.compile(r"(?:\[S\d{1,3}\][ \t]*){2,}")
+_CITATION = re.compile(r"\[S\d{1,3}\]")
+
+
+def merge_citation_runs(text: str) -> tuple[str, int]:
+    """Keep each label once in a run of adjacent citation markers (wave 4.2b).
+
+    ``[S1][S2][S1][S2][S1]`` becomes ``[S1][S2]``: the same sources in their
+    first order, so no claim loses or gains a source.  Returns the text and how
+    many markers were removed.  Words are never touched.
+    """
+
+    removed = 0
+
+    def collapse(match: re.Match[str]) -> str:
+        nonlocal removed
+        labels = _CITATION.findall(match.group(0))
+        kept = list(dict.fromkeys(labels))
+        removed += len(labels) - len(kept)
+        trailing = match.group(0)[len(match.group(0).rstrip(" \t")):]
+        return "".join(kept) + trailing
+
+    return _CITATION_RUN.sub(collapse, text), removed
+
+
+def trim_trailing_echo(answer: str, question: str) -> tuple[str, bool]:
+    """Cut a final paragraph that only restates the question (wave 4.2a).
+
+    The closing paragraph is an echo when it adds no word the question lacks
+    (``new_word_count == 0``) and the answer keeps content before it.  The
+    model's own words decide nothing here: the comparison is word sets, the
+    measure the history filter already uses.
+    """
+
+    text = answer.rstrip()
+    cut = text.rfind("\n")
+    if cut <= 0 or not question.strip():
+        return answer, False
+    head, tail = text[:cut].rstrip(), text[cut + 1:].strip()
+    if not tail or not head or not _words(tail):
+        return answer, False
+    if new_word_count(tail, question) == 0:
+        return head, True
+    return answer, False

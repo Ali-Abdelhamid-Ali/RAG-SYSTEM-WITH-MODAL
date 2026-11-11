@@ -13,8 +13,8 @@ from scr.shared.image_type import MAX_QUESTION_IMAGES
 from scr.shared.course_outline import CourseOutline, CourseOutlineChapter
 from scr.shared.answer_quality import (
     AnswerQualitySettings, condense_to_words, degenerate_answer, degenerate_history_answer, incomplete_answer,
-    remove_presentation_marks,
-    repetition_rate, truncate_loop,
+    merge_citation_runs, remove_presentation_marks,
+    repetition_rate, trim_trailing_echo, truncate_loop,
 )
 from scr.shared.answer_check import AnswerCheck, check_answer, record_answer_check
 from scr.shared.answer_style import STYLE_INSTRUCTION, without_emoji
@@ -23,7 +23,7 @@ from scr.integrations.raven_answer_pivot import AnswerPivotSettings, pivot_messa
 from scr.shared.prompts import attachment as attachment_prompts
 from scr.shared.prompts import pivot as pivot_prompts
 from scr.shared.language import (
-    LANGUAGE_RULE_HEADER, language_rule, latin_search_text, question_language, with_language_rule,
+    LANGUAGE_RULE_HEADER, image_language_rule, language_rule, latin_search_text, question_language, with_language_rule,
 )
 
 
@@ -83,6 +83,7 @@ from scr.integrations.raven_job_contract import (
 from scr.integrations.model_gateway_readiness import ModelGatewayReadiness, ready_cache_seconds_from_environment
 from scr.DB.transient_errors import transient_db_errno
 from scr.integrations.gpu_scale import BacklogScaleController, GatewayGpuScaler, GpuScaleSettings, run_scale_loop
+from scr.integrations.leader_lease import RedisLeaderLease
 from scr.shared.service_auth import ServicePurpose, sign_service_request
 from scr.integrations.job_done_notify import (
     JOB_DONE_STATES,
@@ -927,9 +928,13 @@ def _image_question_text(content: str, settings: Any) -> str:
     """
 
     if content:
+        if getattr(settings, "image_language_line", False):
+            # Wave 4.4: the labelled line just before the student's words (L2).
+            return LANGUAGE_RULE_HEADER + image_language_rule(question_language(content)) + "\n" + content
         return content
     language = getattr(settings, "image_only_language", "ar")
-    return LANGUAGE_RULE_HEADER + language_rule("en" if language == "en" else "ar")
+    # Wave 4.4 fix: the image rule, never "(No image was sent ...)" beside an image.
+    return LANGUAGE_RULE_HEADER + image_language_rule("en" if language == "en" else "ar")
 
 
 def _question_file_count(job: Any) -> int:
@@ -2354,6 +2359,17 @@ class NativeRavenJobGenerationHandler:
                         duration_ms=0, error_code="answer_loop_truncated",
                         finish_reason=getattr(outcome, "finish_reason", None) or "unknown",
                     )
+                # Plan 2026-11-11 wave 4.2: settings, off until Harness² measures them.
+                if self._answer_quality.merge_citation_runs:
+                    answer, merged = merge_citation_runs(answer)
+                    if merged:
+                        log_metric("stage_end", stage="generation", job_id=str(job.id), outcome="success",
+                                   duration_ms=0, error_code="answer_citation_runs_merged", count=merged)
+                if self._answer_quality.trim_trailing_echo and source.content:
+                    answer, trimmed = trim_trailing_echo(answer, source.content)
+                    if trimmed:
+                        log_metric("stage_end", stage="generation", job_id=str(job.id), outcome="success",
+                                   duration_ms=0, error_code="answer_trailing_echo_trimmed")
             observation_kind: str | None = None
             response_kind: str | None = None
             literal_grounding_rejected = False
@@ -6147,7 +6163,18 @@ def _gpu_scale_loop(*, session_factory: Any, chat_settings: Any, service_auth_se
             timeout_seconds=settings.request_timeout_seconds,
         ),
     )
-    return run_scale_loop(controller, backlog=lambda: anyio.to_thread.run_sync(count), tick_seconds=settings.tick_seconds)
+    is_leader = None
+    if settings.leader_lease_seconds > 0:
+        import redis.asyncio as redis_asyncio
+
+        is_leader = RedisLeaderLease(
+            client=redis_asyncio.from_url(chat_settings.redis_url), key="raven:gpu-scale:leader:v1",
+            ttl_seconds=settings.leader_lease_seconds,
+        ).is_leader
+    return run_scale_loop(
+        controller, backlog=lambda: anyio.to_thread.run_sync(count), tick_seconds=settings.tick_seconds,
+        is_leader=is_leader,
+    )
 
 
 async def run_native_dispatcher_from_environment(

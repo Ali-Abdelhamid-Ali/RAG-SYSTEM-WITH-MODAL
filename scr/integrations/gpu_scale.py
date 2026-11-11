@@ -48,8 +48,13 @@ class GpuScaleSettings:
     hint_ttl_seconds: int = 600
     tick_seconds: float = 5.0
     request_timeout_seconds: float = 10.0
+    #: Wave 3.3: ``0`` lets every replica send hints (the earlier behaviour);
+    #: above it, one Redis lease of this length picks the replica that does.
+    leader_lease_seconds: float = 0.0
 
     def __post_init__(self) -> None:
+        if not (self.leader_lease_seconds == 0 or self.tick_seconds * 2 <= self.leader_lease_seconds <= 600):
+            raise ValueError("RAVEN_GPU_SCALE_LEADER_LEASE_SECONDS must be 0 or 2 ticks..600")
         if not 1 <= self.max_containers <= 10:
             raise ValueError("RAVEN_GPU_SCALE_MAX_CONTAINERS must be 1..10")
         if not 0 < self.questions_per_container_per_second <= 1_000:
@@ -89,6 +94,7 @@ class GpuScaleSettings:
             hint_ttl_seconds=int(read("RAVEN_GPU_SCALE_HINT_TTL_SECONDS", "600")),
             tick_seconds=float(read("RAVEN_GPU_SCALE_TICK_SECONDS", "5")),
             request_timeout_seconds=float(read("RAVEN_GPU_SCALE_REQUEST_TIMEOUT_SECONDS", "10")),
+            leader_lease_seconds=float(read("RAVEN_GPU_SCALE_LEADER_LEASE_SECONDS", "0")),
         )
 
 
@@ -171,6 +177,7 @@ class GatewayGpuScaler:
 
 async def run_scale_loop(
     controller: BacklogScaleController, *, backlog: Callable[[], Awaitable[int]], tick_seconds: float,
+    is_leader: Callable[[], Awaitable[bool]] | None = None,
 ) -> None:
     """Read the backlog every ``tick_seconds`` and let the controller act; runs until cancelled.
 
@@ -180,7 +187,10 @@ async def run_scale_loop(
 
     while True:
         try:
-            await controller.tick(await backlog())
+            # Wave 3.3: with several dispatcher replicas only the lease holder
+            # sends hints, so two replicas never send different floors.
+            if is_leader is None or await is_leader():
+                await controller.tick(await backlog())
         except asyncio.CancelledError:
             raise
         except Exception as error:  # noqa: BLE001 - the queue keeps working without a hint

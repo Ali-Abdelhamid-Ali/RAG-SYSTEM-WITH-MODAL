@@ -587,8 +587,9 @@ def test_the_settings_dataclass_declares_no_field_that_could_carry_text() -> Non
     names = {item.name for item in dataclass_fields(TraceExportSettings)}
     assert names == {
         "enabled", "mode", "endpoint", "endpoint_class", "queue_capacity", "max_age_seconds", "pseudonym_key",
-        "cloud_full_text_approved",
+        "cloud_full_text_approved", "export_concurrency",
     }
+    assert TraceExportSettings.__dataclass_fields__["export_concurrency"].type in {"int", int}
     # The approval is a boolean: the settings never hold the literal itself.
     assert TraceExportSettings.__dataclass_fields__["cloud_full_text_approved"].type in {"bool", bool}
     assert isinstance(UUID(int=1), UUID)

@@ -26,6 +26,11 @@ LANGUAGE_RULE = (
     "Reply in {language}. In an Arabic reply keep every medical term and name in English."
 )
 
+#: The same rule for a message that carries images (plan 2026-11-11 wave 4.4):
+#: without the "no image was sent" sentence, which there would contradict the
+#: images the model is looking at.
+IMAGE_LANGUAGE_RULE = "Reply in {language}. In an Arabic reply keep every medical term and name in English."
+
 #: The structural fact given to the model when the turn analysis says the
 #: student refers to an image or file but none is attached (student-modes plan
 #: 2026-11-09).  Production bf37dd4: without it a plain answer diagnosed an

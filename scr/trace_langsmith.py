@@ -60,6 +60,7 @@ import hashlib
 import json
 import logging
 import os
+import time
 from pathlib import PurePath
 import stat
 from typing import Any
@@ -93,8 +94,15 @@ class LangSmithSettings:
     endpoint: str
     project: str = DEFAULT_PROJECT
     api_key: str = field(default="", repr=False, compare=False)
+    #: Plan 2026-11-11 wave 5 (``RAG_TRACE_EXPORT_NO_RETRY``): the SDK sends no
+    #: retry, and after a rate-limit refusal (429: the monthly quota) exports
+    #: pause for ``rate_limit_pause_seconds`` and are dropped and counted.
+    no_retry: bool = False
+    rate_limit_pause_seconds: float = 3600.0
 
     def __post_init__(self) -> None:
+        if not 60 <= self.rate_limit_pause_seconds <= 86_400:
+            raise TraceConfigurationRefused("RAG_TRACE_EXPORT_RATE_LIMIT_PAUSE_SECONDS must be 60..86400")
         if not _valid_key(self.api_key):
             raise TraceConfigurationRefused(
                 f"{ENV_API_KEY} is required when RAG_TRACE_EXPORT_ENABLED=true and must be one token of "
@@ -129,7 +137,15 @@ class LangSmithSettings:
         if trace_settings.endpoint is None:
             raise TraceConfigurationRefused("the LangSmith endpoint is required when RAG_TRACE_EXPORT_ENABLED=true")
         project = (env.get(ENV_PROJECT) or "").strip() or DEFAULT_PROJECT
-        return cls(endpoint=trace_settings.endpoint, project=project, api_key=(env.get(ENV_API_KEY) or "").strip())
+        no_retry = (env.get("RAG_TRACE_EXPORT_NO_RETRY") or "false").strip().lower()
+        if no_retry not in {"true", "false"}:
+            raise TraceConfigurationRefused("RAG_TRACE_EXPORT_NO_RETRY must be true or false")
+        try:
+            pause = float((env.get("RAG_TRACE_EXPORT_RATE_LIMIT_PAUSE_SECONDS") or "3600").strip())
+        except ValueError:
+            raise TraceConfigurationRefused("RAG_TRACE_EXPORT_RATE_LIMIT_PAUSE_SECONDS must be a number") from None
+        return cls(endpoint=trace_settings.endpoint, project=project, api_key=(env.get(ENV_API_KEY) or "").strip(),
+                   no_retry=no_retry == "true", rate_limit_pause_seconds=pause)
 
 
 def _valid_key(value: object) -> bool:
@@ -776,7 +792,14 @@ class LangSmithTraceExporter:
         if not any(isinstance(f,_StudentFeedbackSDKLogFilter) for f in sdk_logger.filters):
             sdk_logger.addFilter(_StudentFeedbackSDKLogFilter())
         self._receipt_directory = receipt_directory
-        self._client = (client_factory or _default_client)(settings)
+        self._paused_until = 0.0
+        self.rate_limited = 0
+        if client_factory is not None:
+            self._client = client_factory(settings)
+        elif settings.no_retry:
+            self._client = _default_client(settings, on_error=self.note_send_error)
+        else:
+            self._client = _default_client(settings)
 
     def __repr__(self) -> str:
         return f"LangSmithTraceExporter(project={self._settings.project!r})"
@@ -824,9 +847,19 @@ class LangSmithTraceExporter:
             or get(feedback,'key')!=key or get(feedback,'value')!=value or get(feedback,'score') is not None):
             raise StudentFeedbackRemoteConflict('feedback_remote_event_conflict')
 
+    def note_send_error(self, error: BaseException) -> None:
+        """The SDK's background send failed; a rate limit pauses exporting (wave 5)."""
+
+        if self._settings.no_retry and _is_rate_limit(error):
+            self._paused_until = time.monotonic() + self._settings.rate_limit_pause_seconds
+
     def export_sync(self, trace: RedactedTrace) -> None:
         if not isinstance(trace, RedactedTrace):
             raise TypeError("the LangSmith exporter accepts only a RedactedTrace")
+        if time.monotonic() < self._paused_until:
+            # Over the plan's quota: dropped and counted, never retried.
+            self.rate_limited += 1
+            return
         payloads = build_langsmith_runs(trace, project_name=self._settings.project)
         if self._receipt_directory is not None:
             # Optional local evidence cannot suppress an export or change an answer.
@@ -847,16 +880,29 @@ class LangSmithTraceExporter:
                 flush(timeout=5.0)
 
 
-def _default_client(settings: LangSmithSettings) -> Any:
+def _is_rate_limit(error: BaseException) -> bool:
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    return status == 429 or type(error).__name__ == "LangSmithRateLimitError"
+
+
+def _default_client(settings: LangSmithSettings, *, on_error: Callable[[BaseException], None] | None = None) -> Any:
     # Imported here so a process with tracing disabled never imports the SDK.
     from langsmith import Client  # noqa: PLC0415 - third-party, deliberately lazy
 
+    extra: dict[str, Any] = {}
+    if settings.no_retry:
+        from urllib3.util.retry import Retry  # noqa: PLC0415 - third-party, with the SDK
+
+        extra["retry_config"] = Retry(total=0, status=0, backoff_factor=0)
+    if on_error is not None:
+        extra["tracing_error_callback"] = on_error
     return Client(
         api_url=settings.endpoint,
         api_key=settings.api_key,
         auto_batch_tracing=True,
         timeout_ms=_CLIENT_TIMEOUT_MS,
         omit_traced_runtime_info=True,
+        **extra,
     )
 
 

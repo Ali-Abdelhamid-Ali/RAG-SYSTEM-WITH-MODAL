@@ -18,7 +18,7 @@ from scr.DB.schemas.native_library import NativeLibrarySelection
 from scr.integrations.raven_job_contract import RavenJobRequest
 from scr.integrations.raven_job_service import _image_question_text
 from scr.integrations.raven_multimodal import NativeImageAttachmentReference
-from scr.shared.language import LANGUAGE_RULE_HEADER, language_rule
+from scr.shared.language import LANGUAGE_RULE_HEADER, image_language_rule
 from scr.stores.access.backend_client import StudentAccessContext
 
 
@@ -45,8 +45,10 @@ def test_the_contract_takes_empty_text_only_with_an_image():
 def test_the_model_reads_the_images_then_the_reply_language_when_no_words_came():
     arabic = SimpleNamespace(image_only_language="ar")
     assert _image_question_text("ايه ده؟", arabic) == "ايه ده؟"
-    assert _image_question_text("", arabic) == LANGUAGE_RULE_HEADER + language_rule("ar")
-    assert _image_question_text("", SimpleNamespace(image_only_language="en")) == LANGUAGE_RULE_HEADER + language_rule("en")
+    assert _image_question_text("", arabic) == LANGUAGE_RULE_HEADER + image_language_rule("ar")
+    # Wave 4.4: the images arrive with this text, so it never says no image was sent.
+    assert "No image" not in _image_question_text("", arabic)
+    assert _image_question_text("", SimpleNamespace(image_only_language="en")) == LANGUAGE_RULE_HEADER + image_language_rule("en")
 
 
 def test_the_reply_language_setting_is_checked(monkeypatch):
@@ -127,7 +129,7 @@ def test_the_dispatcher_answers_an_image_question_with_no_text(monkeypatch):
     [(_method, payload)] = run.persisted
     assert payload["content"].startswith("A fundus photograph")
     message = run.generated[0]["messages"][-1]
-    assert message.images and message.content == LANGUAGE_RULE_HEADER + language_rule("ar")
+    assert message.images and message.content == LANGUAGE_RULE_HEADER + image_language_rule("ar")
 
 
 @pytest.mark.non_rag_mariadb

@@ -134,6 +134,8 @@ ENV_ENDPOINT = "RAG_TRACE_ENDPOINT"
 ENV_SELF_HOSTED = "RAG_TRACE_ENDPOINT_SELF_HOSTED"
 ENV_KEY_FILE = "RAG_TRACE_PSEUDONYM_KEY_FILE"
 ENV_QUEUE_CAPACITY = "RAG_TRACE_QUEUE_CAPACITY"
+#: Plan 2026-11-11 wave 5: jobs exported at once (1 = one by one, as before).
+ENV_EXPORT_CONCURRENCY = "RAG_TRACE_EXPORT_CONCURRENCY"
 ENV_MAX_AGE = "RAG_TRACE_MAX_AGE_SECONDS"
 #: The data owner's explicit opt-in for ``full`` on a cloud endpoint (M8.1).
 ENV_CLOUD_FULL_TEXT = "RAG_TRACE_CLOUD_FULL_TEXT"
@@ -605,6 +607,7 @@ class TraceExportSettings:
     endpoint_class: TraceEndpointClass | None = None
     queue_capacity: int = _DEFAULT_QUEUE_CAPACITY
     max_age_seconds: float = _DEFAULT_MAX_AGE_SECONDS
+    export_concurrency: int = 1
     pseudonym_key: bytes = field(default=b"", repr=False, compare=False)
     #: True only when ``RAG_TRACE_CLOUD_FULL_TEXT`` held the exact approval
     #: literal.  A boolean, so it can never carry the text it guards.
@@ -632,6 +635,10 @@ class TraceExportSettings:
             1 <= self.queue_capacity <= _MAX_QUEUE_CAPACITY
         ):
             raise TraceConfigurationRefused(f"{ENV_QUEUE_CAPACITY} must be an integer in 1..{_MAX_QUEUE_CAPACITY}")
+        if not isinstance(self.export_concurrency, int) or isinstance(self.export_concurrency, bool) or not (
+            1 <= self.export_concurrency <= 32
+        ):
+            raise TraceConfigurationRefused(f"{ENV_EXPORT_CONCURRENCY} must be an integer in 1..32")
         if not isinstance(self.max_age_seconds, float) or not math.isfinite(self.max_age_seconds) or not (
             0 < self.max_age_seconds <= 86_400
         ):
@@ -678,6 +685,7 @@ class TraceExportSettings:
             endpoint_class=endpoint_class,
             queue_capacity=capacity,
             max_age_seconds=max_age,
+            export_concurrency=_bounded_int(env.get(ENV_EXPORT_CONCURRENCY), ENV_EXPORT_CONCURRENCY, 1),
             pseudonym_key=key,
             cloud_full_text_approved=approved,
         )

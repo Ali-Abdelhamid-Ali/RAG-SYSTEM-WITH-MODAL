@@ -28,6 +28,7 @@ from uuid import UUID
 import anyio
 import httpx
 
+from scr.shared.env_flags import strict_boolean
 from scr.observability import current_correlation_context, log_metric
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
@@ -502,6 +503,10 @@ class RavenChatServiceSettings:
     #: The reply language of an image sent with no text (B1, 2026-11-10):
     #: there is no question text to read it from (``RAVEN_IMAGE_ONLY_LANGUAGE``).
     image_only_language: str = IMAGE_ONLY_LANGUAGE_DEFAULT
+    #: Plan 2026-11-11 wave 4.4 (``RAVEN_IMAGE_LANGUAGE_LINE``, off until the 76
+    #: labelled images are re-measured): the labelled language line goes just
+    #: before the student's words, as Harness² L2 placed it for text answers.
+    image_language_line: bool = False
     #: A server-side decoding guard named on answer calls
     #: (``RAVEN_CHAT_ANSWER_DECODING_GUARD``, off until measured, 2026-11-08).
     answer_decoding_guard: str | None = None
@@ -581,6 +586,7 @@ class RavenChatServiceSettings:
             image_min_tokens=_optional_integer("RAVEN_IMAGE_MIN_TOKENS", 0, MAX_ANSWER_MIN_TOKENS)
             if os.getenv("RAVEN_IMAGE_MIN_TOKENS", "").strip() else IMAGE_MIN_TOKENS_DEFAULT,
             image_only_language=(os.getenv("RAVEN_IMAGE_ONLY_LANGUAGE", "").strip().lower() or IMAGE_ONLY_LANGUAGE_DEFAULT),
+            image_language_line=strict_boolean("RAVEN_IMAGE_LANGUAGE_LINE", os.getenv("RAVEN_IMAGE_LANGUAGE_LINE")),
             lock_lease_seconds=_positive_float("RAVEN_CHAT_LOCK_LEASE_SECONDS", "460"),
             memory_token_budget=_positive_int("RAVEN_CHAT_MEMORY_TOKEN_BUDGET", "6000"),
             summary_source_limit=_positive_int("RAVEN_CHAT_SUMMARY_SOURCE_LIMIT", "12"),

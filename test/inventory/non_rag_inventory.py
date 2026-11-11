@@ -102,6 +102,7 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/integrations/streaming/": "stream_transport",
     "scr/integrations/job_done_notify.py": "stream_transport",
     "scr/integrations/gpu_scale.py": "raven_native_chat",
+    "scr/integrations/leader_lease.py": "raven_native_chat",
     "scr/integrations/load_test_identity.py": "application_lifecycle",
     "scr/observability.py": "observability",
     "scr/main.py": "application_lifecycle",
@@ -3051,6 +3052,7 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # and the held mobile wait's listener (ports + Redis adapters).
     "scr/integrations/job_done_notify.py": "answering",
     "scr/integrations/gpu_scale.py": "answering",
+    "scr/integrations/leader_lease.py": "answering",
     "scr/integrations/load_test_identity.py": COMPOSITION_ROOT_MODULE,
     # First-question fixes (2026-10-11): the ledger-free gateway readiness
     # probe the dispatcher waits a cold start out with, and the wake-on-open

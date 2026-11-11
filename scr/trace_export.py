@@ -1291,7 +1291,13 @@ class BoundedJobTraceSink:
         max_age_seconds: float,
         export_timeout_seconds: float = _EXPORT_TIMEOUT_SECONDS,
         clock: Callable[[], float] = time.monotonic,
+        concurrency: int = 1,
     ) -> None:
+        # Plan 2026-11-11 wave 5 (``RAG_TRACE_EXPORT_CONCURRENCY``): jobs whose
+        # traces are loaded and built at once; 1 is the earlier one-by-one drain.
+        if not isinstance(concurrency, int) or isinstance(concurrency, bool) or not 1 <= concurrency <= 32:
+            raise ValueError("trace export concurrency must be an integer in 1..32")
+        self._concurrency = concurrency
         if not isinstance(capacity, int) or isinstance(capacity, bool) or capacity < 1:
             raise ValueError("trace queue capacity must be a positive integer")
         self._loader = loader
@@ -1381,18 +1387,24 @@ class BoundedJobTraceSink:
         """Process what is queued now (at most ``capacity`` items).  Never raises."""
 
         processed = 0
-        for _ in range(self._capacity):
-            try:
-                job_id, enqueued_at = self._queue.get_nowait()
-            except Empty:
+        while processed < self._capacity:
+            batch: list[tuple[UUID, float]] = []
+            while len(batch) < self._concurrency and processed + len(batch) < self._capacity:
+                try:
+                    batch.append(self._queue.get_nowait())
+                except Empty:
+                    break
+            if not batch:
                 break
-            processed += 1
-            try:
-                await self._process(job_id, enqueued_at)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                self.counters.failed += 1
+            processed += len(batch)
+            results = await asyncio.gather(
+                *(self._process(job_id, enqueued_at) for job_id, enqueued_at in batch), return_exceptions=True,
+            )
+            for result in results:
+                if isinstance(result, asyncio.CancelledError):
+                    raise result
+                if isinstance(result, BaseException):
+                    self.counters.failed += 1
         return processed
 
     async def _process(self, job_id: UUID, enqueued_at: float) -> None:
@@ -1494,6 +1506,7 @@ def job_trace_sink_from_settings(
         redactor=TraceRedactor.from_settings(settings),
         capacity=settings.queue_capacity,
         max_age_seconds=settings.max_age_seconds,
+        concurrency=settings.export_concurrency,
     )
 
 

@@ -201,6 +201,10 @@ x-app-environment: &app-environment
   # echo is regenerated once with the retry profile (values from the replay
   # measurement, tools/dev/answer_replay.py).
   RAVEN_ANSWER_REGENERATION_ENABLED: ${RAG_ANSWER_REGENERATION_ENABLED:-true}
+  # Plan 2026-11-11 wave 4 (each off until Harness² measures it).
+  RAVEN_ANSWER_TRIM_TRAILING_ECHO: ${RAG_ANSWER_TRIM_TRAILING_ECHO:-false}
+  RAVEN_ANSWER_MERGE_CITATION_RUNS: ${RAG_ANSWER_MERGE_CITATION_RUNS:-false}
+  RAVEN_IMAGE_LANGUAGE_LINE: ${RAG_IMAGE_LANGUAGE_LINE:-false}
   RAVEN_ANSWER_REGENERATION_TIMEOUT_SECONDS: ${RAG_ANSWER_REGENERATION_TIMEOUT_SECONDS:-120}
   RAVEN_ANSWER_MAX_REPETITION_RATE: ${RAG_ANSWER_MAX_REPETITION_RATE:-0.11}
   RAVEN_ANSWER_RETRY_TEMPERATURE: ${RAG_ANSWER_RETRY_TEMPERATURE:-0.7}
@@ -267,6 +271,8 @@ x-app-environment: &app-environment
   RAVEN_GPU_SCALE_QUESTIONS_PER_CONTAINER_PER_SECOND: ${RAG_GPU_SCALE_QUESTIONS_PER_CONTAINER_PER_SECOND:-5}
   RAVEN_GPU_SCALE_COLD_START_SECONDS: ${RAG_GPU_SCALE_COLD_START_SECONDS:-180}
   RAVEN_GPU_SCALE_MARGIN_SECONDS: ${RAG_GPU_SCALE_MARGIN_SECONDS:-60}
+  # Plan 2026-11-11 wave 3.3: 0 lets every dispatcher replica send hints.
+  RAVEN_GPU_SCALE_LEADER_LEASE_SECONDS: ${RAG_GPU_SCALE_LEADER_LEASE_SECONDS:-0}
   RAVEN_GPU_SCALE_HINT_TTL_SECONDS: ${RAG_GPU_SCALE_HINT_TTL_SECONDS:-600}
   RAVEN_GPU_SCALE_TICK_SECONDS: ${RAG_GPU_SCALE_TICK_SECONDS:-5}
   # Plan 2026-11-10: synthetic ``@load-test.invalid`` students for the burst
@@ -406,6 +412,8 @@ services:
     # Capacity plan 2026-11-09: 300 open requests and up to 40 threads.
     mem_limit: ${RAG_API_MEM_LIMIT:-3g}
     cpus: ${RAG_API_CPUS:-2.0}
+    # Plan 2026-11-11 wave 3.1: below 1024 the host (the university's MariaDB) wins CPU under contention.
+    cpu_shares: ${RAG_CPU_SHARES:-1024}
     pids_limit: 1024
     logging: *logging
     restart: unless-stopped
@@ -453,6 +461,8 @@ services:
     # 10 Frappe + 40 database threads (each thread counts against pids_limit).
     mem_limit: ${RAG_DISPATCHER_MEM_LIMIT:-2g}
     cpus: ${RAG_DISPATCHER_CPUS:-2.0}
+    # Plan 2026-11-11 wave 3.1: below 1024 the host (the university's MariaDB) wins CPU under contention.
+    cpu_shares: ${RAG_CPU_SHARES:-1024}
     pids_limit: 1024
     logging: *logging
     restart: unless-stopped
@@ -497,6 +507,8 @@ services:
       - /tmp:rw,noexec,nosuid,size=128m
     mem_limit: 1g
     cpus: 1.0
+    # Plan 2026-11-11 wave 3.1: below 1024 the host (the university's MariaDB) wins CPU under contention.
+    cpu_shares: ${RAG_CPU_SHARES:-1024}
     pids_limit: 256
     logging: *logging
     restart: unless-stopped
@@ -563,6 +575,8 @@ services:
     # that a memory-backed tmpfs would charge to this container's limit.
     mem_limit: 3g
     cpus: 2.0
+    # Plan 2026-11-11 wave 3.1: below 1024 the host (the university's MariaDB) wins CPU under contention.
+    cpu_shares: ${RAG_CPU_SHARES:-1024}
     pids_limit: 512
     logging: *logging
     restart: unless-stopped
@@ -621,7 +635,10 @@ services:
       RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL: redis://auth-replay:6379/0
       RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP: "false"
       # One replica: the divisor of every global admission budget.
-      GATEWAY_REPLICAS: "1"
+      # Plan 2026-11-11 wave 3.4: the budgets below are divided by this, so a
+      # deploy with RAG_GATEWAY_WORKERS=N sets RAG_GATEWAY_REPLICAS=N and the
+      # GATEWAY_* totals it means globally.  1 keeps every worker at the full budget.
+      GATEWAY_REPLICAS: ${RAG_GATEWAY_REPLICAS:-1}
       # A probe could wake the scale-to-zero Modal app and bill seconds.
       GATEWAY_READYZ_PROBE_UPSTREAMS: "false"
       GATEWAY_MEDMO_READINESS_PATH: /readyz
@@ -660,6 +677,8 @@ services:
       - /tmp:rw,noexec,nosuid,size=64m
     mem_limit: ${RAG_GATEWAY_MEM_LIMIT:-1g}
     cpus: ${RAG_GATEWAY_CPUS:-2.0}
+    # Plan 2026-11-11 wave 3.1: below 1024 the host (the university's MariaDB) wins CPU under contention.
+    cpu_shares: ${RAG_CPU_SHARES:-1024}
     pids_limit: 256
     logging: *logging
     restart: unless-stopped
@@ -725,6 +744,8 @@ services:
       - rag-mariadb-data:/var/lib/mysql
     mem_limit: 2g
     cpus: 2.0
+    # Plan 2026-11-11 wave 3.1: below 1024 the host (the university's MariaDB) wins CPU under contention.
+    cpu_shares: ${RAG_CPU_SHARES:-1024}
     pids_limit: 512
     logging: *logging
     restart: unless-stopped
@@ -753,6 +774,8 @@ services:
       - rag-redis-data:/data
     mem_limit: ${RAG_REDIS_MEM_LIMIT:-640m}
     cpus: 0.5
+    # Plan 2026-11-11 wave 3.1: below 1024 the host (the university's MariaDB) wins CPU under contention.
+    cpu_shares: ${RAG_CPU_SHARES:-1024}
     pids_limit: 64
     logging: *logging
     restart: unless-stopped
@@ -776,6 +799,8 @@ services:
       - rag-auth-replay-data:/data
     mem_limit: 256m
     cpus: 0.5
+    # Plan 2026-11-11 wave 3.1: below 1024 the host (the university's MariaDB) wins CPU under contention.
+    cpu_shares: ${RAG_CPU_SHARES:-1024}
     pids_limit: 64
     logging: *logging
     restart: unless-stopped
@@ -802,6 +827,8 @@ services:
       - rag-qdrant-snapshots:/qdrant/snapshots
     mem_limit: 4g
     cpus: 2.0
+    # Plan 2026-11-11 wave 3.1: below 1024 the host (the university's MariaDB) wins CPU under contention.
+    cpu_shares: ${RAG_CPU_SHARES:-1024}
     pids_limit: 512
     logging: *logging
     restart: unless-stopped
