@@ -3448,3 +3448,97 @@ def test_without_extra_queries_retrieve_searches_once() -> None:
         selection=LibrarySelection("course/a", frozenset({"chapter/a"})), query="user: myopia",
     )
     assert search.queries == ["user: myopia"]
+
+
+# Plan 2026-11-11 wave 2.2a/c: one embedding request and one grouped rerank.
+
+class _ManySearch(_QuerySearch):
+    def __init__(self, hits_by_query):
+        super().__init__(hits_by_query)
+        self.many_calls: list[tuple[str, ...]] = []
+
+    def search_many_with_query_vectors(self, *, queries, **kwargs):
+        from scr.stores.library.search_pipeline import HybridLibrarySearchExecution
+
+        self.many_calls.append(tuple(queries))
+        return tuple(
+            HybridLibrarySearchExecution(tuple(self.search(query=query, **kwargs)), (), (), ())
+            for query in queries
+        )
+
+
+class _OverlapReranker:
+    """Scores by shared words, so the order is meaningful; counts each kind of call."""
+
+    def __init__(self, *, grouped_fails: bool = False) -> None:
+        self.single = 0
+        self.grouped = 0
+        self.grouped_fails = grouped_fails
+
+    def score(self, query, documents):
+        self.single += 1
+        words = set(query.lower().split())
+        return [float(len(words & set(document.lower().split()))) + 0.01 * index for index, document in enumerate(documents)]
+
+    def score_groups(self, groups):
+        from scr.stores.rerankers.providers.modal_bge_reranker import RerankerScoreResult
+
+        self.grouped += 1
+        if self.grouped_fails:
+            raise RuntimeError("Reranker gateway request failed with status 400")
+        return [RerankerScoreResult(tuple(self.score(query, documents)), None) for query, documents in groups]
+
+
+def _batched_retrieve(*, batched: bool, grouped_fails: bool = False):
+    from scr.stores.library.retrieval_context import ExtraRetrievalQuery
+
+    candidate = _candidate()
+    texts = {
+        "myopia": ["myopia blur far objects", "cornea shape", "myopia near sight lenses"],
+        "hyperopia": ["hyperopia far sight", "hyperopia lens plus", "retina layers"],
+        "presbyopia": ["presbyopia age lens", "accommodation loss presbyopia"],
+    }
+    hits = {}
+    index = 0
+    for key, values in texts.items():
+        hits[key] = []
+        for text in values:
+            hit = _hit(candidate, text=text, score=0.5)
+            hit.payload["chunk_index"] = index
+            index += 1
+            hits[key].append(hit)
+    search = _ManySearch(hits)
+    reranker = _OverlapReranker(grouped_fails=grouped_fails)
+    decision = AuthorizedLibraryRetrievalService(
+        management=_Management([candidate], []), search=search, batched=batched,
+        post_processor=BoundedRetrievalPostProcessor(reranker=reranker, policy=RetrievalPostProcessingPolicy(
+            rerank_candidates=3, rerank_keep=2, neighbor_seeds=0)),
+    ).retrieve(
+        actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
+        selection=LibrarySelection("course/a", frozenset({"chapter/a"})), query="user: myopia near",
+        rerank_query="myopia near",
+        extra_queries=(ExtraRetrievalQuery("user: hyperopia?", "hyperopia lens", keep=1),
+                       ExtraRetrievalQuery("user: presbyopia?", "presbyopia age", keep=1)),
+        union_cap=8,
+    )
+    return decision, search, reranker
+
+
+def test_batched_retrieval_keeps_the_same_sources_with_one_search_and_one_rerank_call() -> None:
+    old, old_search, old_reranker = _batched_retrieve(batched=False)
+    new, new_search, new_reranker = _batched_retrieve(batched=True)
+
+    def shape(decision):
+        return [(source.text, source.reranker_score) for source in decision.sources]
+
+    assert shape(new) == shape(old) and len(shape(new)) == 4
+    assert old_search.many_calls == [] and old_reranker.single == 3 and old_reranker.grouped == 0
+    assert new_search.many_calls == [("user: myopia near", "user: hyperopia?", "user: presbyopia?")]
+    assert new_reranker.grouped == 1
+
+
+def test_a_refused_grouped_rerank_falls_back_to_one_call_per_window() -> None:
+    old, _search, _reranker = _batched_retrieve(batched=False)
+    new, _search, reranker = _batched_retrieve(batched=True, grouped_fails=True)
+    assert [s.text for s in new.sources] == [s.text for s in old.sources]
+    assert reranker.grouped == 1 and reranker.single == 3

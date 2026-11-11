@@ -21,7 +21,7 @@ from io import BytesIO
 from pathlib import Path
 import tempfile
 from typing import Mapping, Sequence
-from uuid import NAMESPACE_URL, UUID, uuid5
+from uuid import UUID
 from zipfile import BadZipFile, ZipFile
 
 from langchain_core.documents import Document
@@ -31,6 +31,7 @@ from scr.stores.documents.extraction import LMS_PAGE_SKIP_REASONS, note_extracti
 from scr.stores.documents.ingestion_graph import build_document_ingestion_graph
 from scr.stores.embeddings.batching import hybrid_gateway_ceilings
 from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import (
+    MAX_HYBRID_INPUTS,
     ModalBGEHybridEmbeddingProvider,
 )
 from scr.gpu_modal.bge_m3_hybrid_inference.model_provenance import MODEL_REVISION as HYBRID_MODEL_REVISION
@@ -42,6 +43,7 @@ from .hybrid_qdrant import (
     HYBRID_UNIVERSITY_COLLECTION,
     HybridLibraryVectorPoint,
     LibraryHybridQdrantStore,
+    hybrid_point_id,
 )
 from .embedding_text import (
     EMBEDDING_TEXT_VERSIONS, EmbeddingTextContext, EmbeddingTextSettings, embedding_text, embedding_text_version,
@@ -79,7 +81,6 @@ def lms_payload_fields(context: ClaimedIndexContext) -> dict[str, str | None]:
         "lesson_title": context.lesson_title,
         "course_title": context.course_title,
     }
-_POINT_NAMESPACE = NAMESPACE_URL
 _MAX_DOCX_MEMBERS = 2_000
 _MAX_DOCX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
 _MAX_DOCX_COMPRESSION_RATIO = 100
@@ -121,7 +122,7 @@ def deterministic_point_id(*, collection_name: str, version_id: UUID, chunk_inde
 
     if chunk_index < 0:
         raise LibraryConflict("library chunk index is invalid")
-    return uuid5(_POINT_NAMESPACE, f"raven-library:{collection_name}:{version_id}:{chunk_index}")
+    return hybrid_point_id(collection_name=collection_name, version_id=version_id, chunk_index=chunk_index)
 
 
 def _safe_suffix(source_name: str) -> str:

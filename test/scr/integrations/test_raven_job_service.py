@@ -3677,7 +3677,7 @@ def test_native_library_hybrid_neighbors_read_the_same_hybrid_store_as_the_searc
     assert reranker is not None
     hybrid_search_kwargs = created["search_kwargs"][-1]
     assert hybrid_search_kwargs["qdrant"] is created["hybrid_store"]
-    assert created["neighbor_kwargs"] == {"hybrid_qdrant": created["hybrid_store"], "deadline_seconds": 15.0}
+    assert created["neighbor_kwargs"] == {"hybrid_qdrant": created["hybrid_store"], "deadline_seconds": 15.0, "batched": False}
     # D3: both stores take the one typed settings object read at this edge.
     first, second = created["store_kwargs"][:2]
     assert first["settings"] is second["settings"] and second["settings"].live_hnsw_ef == 128
@@ -3924,7 +3924,7 @@ def test_native_library_neighbors_reuse_the_selected_qdrant_store_outside_the_ve
 
     assert reranker is None
     assert created["search_kwargs"][-1]["qdrant"] is created["hybrid_store"]
-    assert created["neighbor_kwargs"] == {"hybrid_qdrant": created["hybrid_store"], "deadline_seconds": 15.0}
+    assert created["neighbor_kwargs"] == {"hybrid_qdrant": created["hybrid_store"], "deadline_seconds": 15.0, "batched": False}
     assert assembler._policy.search_deadline_seconds == 120.0
     assert assembler._retrieval._post_processor._neighbors is not None
     # No reranker: the vector order is kept, but the student still sees the
@@ -6107,3 +6107,51 @@ def test_the_history_exclusions_are_one_store_call_when_the_store_offers_it() ->
         incomplete_answer_reply_message_ids=lambda **_kwargs: frozenset({"i"}),
     )
     assert asyncio.run(handler._history_excluded_message_ids(access="a", job=job)) == frozenset({"f", "t", "i"})
+
+
+def test_while_the_model_starts_the_loop_probes_instead_of_claiming_then_resumes() -> None:
+    """Plan 2026-11-11 wave 2.4: one readiness probe per step, no claim/requeue churn."""
+
+    repository = _BurstRepository(answers=0)   # resuming is proven by the claim call itself
+    dispatcher = _burst_dispatcher(
+        repository, capacity=_capacity(gpu_gate_retry_seconds=0.1, cold_start_pause_margin_seconds=10),
+    )
+    states = ["starting", "starting", "ready"]
+    probes: list[bool] = []
+
+    class _Readiness:
+        async def state(self, *, require_verified: bool):
+            probes.append(require_verified)
+            return states.pop(0) if states else "ready"
+
+    dispatcher._model_readiness = _Readiness()
+    dispatcher._cold_pause.note_wait(seconds_to_deadline=300)
+
+    async def scenario() -> None:
+        loop = asyncio.create_task(dispatcher._generation_loop())
+        await asyncio.sleep(0.15)
+        claimed_while_starting = repository.calls.get("claim_next_generation", 0)
+        await asyncio.sleep(0.4)
+        dispatcher.stop()
+        await asyncio.wait_for(loop, timeout=1)
+        assert claimed_while_starting == 0
+
+    asyncio.run(scenario())
+    assert probes[:3] == [True, True, True]
+    assert repository.calls.get("claim_next_generation", 0) >= 1 and not dispatcher._cold_pause.active()
+
+
+def test_the_pause_ends_at_the_margin_before_the_earliest_deadline() -> None:
+    from scr.integrations.raven_job_capacity import ColdStartClaimPause
+
+    now = [100.0]
+    pause = ColdStartClaimPause(margin_seconds=15, clock=lambda: now[0])
+    assert not pause.active()
+    pause.note_wait(seconds_to_deadline=300)
+    pause.note_wait(seconds_to_deadline=60)   # the earliest deadline governs
+    assert pause.active()
+    now[0] = 100 + 60 - 15
+    assert not pause.active() and not pause.active()   # claims resume and stay resumed
+    off = ColdStartClaimPause(margin_seconds=0, clock=lambda: now[0])
+    off.note_wait(seconds_to_deadline=300)
+    assert not off.enabled and not off.active()

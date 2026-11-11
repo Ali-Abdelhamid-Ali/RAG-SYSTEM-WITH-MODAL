@@ -144,3 +144,57 @@ def test_the_owner_and_limit_are_validated() -> None:
         neighbors.adjacent(seeds=[], candidates=[candidate], owner_user_id="", per_seed_limit=2)
     with pytest.raises(ValueError, match="limit is invalid"):
         neighbors.adjacent(seeds=[], candidates=[candidate], owner_user_id="student-a", per_seed_limit=3)
+
+
+class _IndexedQdrant:
+    """Answers both reads from one table of chunks keyed by (version, index)."""
+
+    def __init__(self, table: dict) -> None:
+        self.table = table
+        self.scrolls: list[dict[str, object]] = []
+        self.batches: list[dict[str, object]] = []
+
+    def _hits(self, version_id, indexes):
+        return [self.table[(version_id, i)] for i in sorted(indexes) if (version_id, i) in self.table]
+
+    def fetch_authorized_adjacent_chunks(self, **kwargs):
+        self.scrolls.append(kwargs)
+        return self._hits(kwargs["version_id"], kwargs["neighbor_indexes"])
+
+    def fetch_authorized_adjacent_points(self, *, collection_name, requests, timeout_seconds=None):
+        self.batches.append({"collection_name": collection_name, "requests": list(requests)})
+        return [self._hits(r.version_id, r.neighbor_indexes) for r in requests]
+
+
+def test_the_batched_read_returns_what_the_per_seed_read_returns_in_one_call_per_collection() -> None:
+    """Plan 2026-11-11 wave 2.2d: same chunks, same order; seeds 3 and 5 share neighbour 4."""
+
+    private, other, public = _candidate(), _candidate(), _candidate(scope="public")
+    seeds = [_seed(private, chunk_index=3), _seed(private, chunk_index=5), _seed(other, chunk_index=0),
+             _seed(public, chunk_index=7)]
+    table = {}
+    for candidate, seed_index in ((private, 3), (private, 5), (other, 0), (public, 7)):
+        collection = HYBRID_STUDENT_COLLECTION if candidate.scope == "private" else HYBRID_UNIVERSITY_COLLECTION
+        for index in (seed_index - 1, seed_index + 1):
+            if index >= 0:
+                table[(candidate.version_id, index)] = LibraryAdjacentChunk(
+                    uuid4(), {"chunk_index": index, "version_id": str(candidate.version_id)}, collection,
+                )
+    candidates = [private, other, public]
+
+    old = _IndexedQdrant(table)
+    expected = LibraryManifestNeighbors(hybrid_qdrant=old).adjacent(
+        seeds=seeds, candidates=candidates, owner_user_id="student-a", per_seed_limit=2,
+    )
+    new = _IndexedQdrant(table)
+    got = LibraryManifestNeighbors(hybrid_qdrant=new, batched=True).adjacent(
+        seeds=seeds, candidates=candidates, owner_user_id="student-a", per_seed_limit=2,
+    )
+
+    assert got == expected and len(old.scrolls) == 4 and new.scrolls == []
+    assert [batch["collection_name"] for batch in new.batches] == [HYBRID_STUDENT_COLLECTION, HYBRID_UNIVERSITY_COLLECTION]
+    private_requests = new.batches[0]["requests"]
+    # Neighbour 4 is asked once (by seed 3); seed 5 asks only 6.
+    assert [r.neighbor_indexes for r in private_requests] == [(2, 4), (6,), (1,)]
+    assert [r.owner_user_id for r in private_requests] == ["student-a"] * 3
+    assert new.batches[1]["requests"][0].owner_user_id is None

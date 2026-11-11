@@ -1037,7 +1037,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             if active_settings.service_auth_mode == "signed":
                 try:
                     from raven_service_auth.service_auth import ServiceAuthSettings
-                    from .service_auth import verify_gateway_startup
+                    from .service_auth import open_shared_replay_store, verify_gateway_startup
 
                     app.state.service_auth_settings = ServiceAuthSettings.from_environment()
                     if (
@@ -1047,8 +1047,6 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
                         raise RuntimeError("gateway service auth environment is inconsistent")
                     await verify_gateway_startup(app.state.service_auth_settings)
                     if active_settings.replay_store_shared:
-                        from .service_auth import open_shared_replay_store
-
                         app.state.replay_store = open_shared_replay_store(app.state.service_auth_settings)
                 except Exception as exc:
                     raise RuntimeError("signed gateway service authentication is unavailable") from exc

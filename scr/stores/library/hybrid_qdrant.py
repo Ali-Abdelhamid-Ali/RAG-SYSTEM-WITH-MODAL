@@ -12,7 +12,7 @@ import json
 import math
 import os
 from typing import Any, Iterable, Literal, Mapping, Protocol, Sequence, get_args
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
@@ -24,6 +24,7 @@ from qdrant_client.models import (
     MatchValue,
     PayloadSchemaType,
     PointStruct,
+    QueryRequest,
     SparseVector,
 )
 
@@ -32,6 +33,7 @@ from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import HYBR
 
 from .page_kind import PageKindSettings
 from .qdrant import (
+    AdjacentRequest,
     LibraryAdjacentChunk,
     LibraryQdrantError,
     LibraryQdrantSettings,
@@ -146,6 +148,12 @@ class HybridFusedSearchHit:
     score_basis: HybridScoreBasis = "rrf-v1"
 
 
+def hybrid_point_id(*, collection_name: str, version_id: UUID, chunk_index: int) -> UUID:
+    """The stable point ID of one chunk (written at index time, read by neighbours)."""
+
+    return uuid5(NAMESPACE_URL, f"raven-library:{collection_name}:{version_id}:{chunk_index}")
+
+
 class LibraryHybridIndexReader(Protocol):
     """The read port the library publishes over its hybrid collections.
 
@@ -176,6 +184,10 @@ class LibraryHybridIndexReader(Protocol):
         excluded_page_kinds: tuple[str, ...] = (),
     ) -> list[HybridRawSearchHit]: ...
 
+    def search_authorized_versions_many(
+        self, *, searches: Sequence[Mapping[str, Any]], timeout_seconds: int | None = None,
+    ) -> list[list[HybridRawSearchHit]]: ...
+
     def fetch_authorized_adjacent_chunks(
         self,
         *,
@@ -188,6 +200,23 @@ class LibraryHybridIndexReader(Protocol):
         owner_user_id: str | None = None,
         timeout_seconds: int | None = None,
     ) -> list[LibraryAdjacentChunk]: ...
+
+    def fetch_authorized_adjacent_points(
+        self, *, collection_name: str, requests: Sequence[AdjacentRequest], timeout_seconds: int | None = None,
+    ) -> list[list[LibraryAdjacentChunk]]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedSearch:
+    """One validated ``search_authorized_versions`` call: its requests and what checks the answer."""
+
+    collection_name: str
+    vector_name: str
+    course_ref: str
+    owner_user_id: str | None
+    normalized: dict[str, str]
+    limit: int
+    requests: tuple[QueryRequest, ...]
 
 
 class LibraryHybridQdrantStore:
@@ -421,6 +450,74 @@ class LibraryHybridQdrantStore:
         Every returned point is checked again against the exact version→resource
         mapping before it crosses the Qdrant boundary.
         """
+        prepared = self._prepare_search(
+            collection_name=collection_name, vector_name=vector_name, authorized_versions=authorized_versions,
+            course_ref=course_ref, limit=limit, dense_query=dense_query, sparse_indices=sparse_indices,
+            sparse_values=sparse_values, owner_user_id=owner_user_id, search_profile=search_profile,
+            excluded_page_kinds=excluded_page_kinds,
+        )
+        if timeout_seconds is not None and not 1 <= timeout_seconds <= 120:
+            raise HybridQdrantError("hybrid search timeout is invalid")
+        batches: list[list] = []
+        for request in prepared.requests:
+            result = self._client.query_points(
+                collection_name=collection_name,
+                query=request.query,
+                query_filter=request.filter,
+                limit=request.limit,
+                with_payload=True,
+                with_vectors=False,
+                timeout=timeout_seconds,
+                using=request.using,
+                search_params=request.params,
+            )
+            batches.append(getattr(result, "points", result))
+        return self._finish_search(prepared, batches)
+
+    def search_authorized_versions_many(
+        self, *, searches: Sequence[Mapping[str, Any]], timeout_seconds: int | None = None,
+    ) -> list[list[HybridRawSearchHit]]:
+        """Several ``search_authorized_versions`` calls in one ``query_batch_points`` per collection.
+
+        Plan 2026-11-11 wave 2.2b: each entry holds the keyword arguments of
+        one ``search_authorized_versions`` call (no timeout).  Every entry is
+        prepared and checked by the same code as a single call -- the same
+        filters (version batches, course, profile, owner, excluded page kinds),
+        the same payload re-validation and the same merge -- and the results
+        come back in entry order.  Only the transport differs: Qdrant answers
+        a list of the same query requests in one round trip.
+        """
+
+        if not isinstance(searches, (list, tuple)) or not searches:
+            raise HybridQdrantError("hybrid batched search is invalid")
+        if timeout_seconds is not None and not 1 <= timeout_seconds <= 120:
+            raise HybridQdrantError("hybrid search timeout is invalid")
+        prepared = [self._prepare_search(**dict(search)) for search in searches]
+        by_collection: dict[str, list[int]] = {}
+        for position, item in enumerate(prepared):
+            by_collection.setdefault(item.collection_name, []).append(position)
+        batches: list[list[list]] = [[] for _ in prepared]
+        for collection, positions in by_collection.items():
+            requests = [request for position in positions for request in prepared[position].requests]
+            responses = self._client.query_batch_points(
+                collection_name=collection, requests=requests, timeout=timeout_seconds,
+            )
+            if not isinstance(responses, list) or len(responses) != len(requests):
+                raise HybridQdrantError("hybrid Qdrant search response is invalid")
+            cursor = 0
+            for position in positions:
+                count = len(prepared[position].requests)
+                batches[position] = [getattr(item, "points", item) for item in responses[cursor:cursor + count]]
+                cursor += count
+        return [self._finish_search(item, batch) for item, batch in zip(prepared, batches, strict=True)]
+
+    def _prepare_search(
+        self, *, collection_name: str, vector_name: str, authorized_versions: Mapping[UUID, UUID],
+        course_ref: str, limit: int, dense_query: tuple[float, ...] | None = None,
+        sparse_indices: tuple[int, ...] = (), sparse_values: tuple[float, ...] = (),
+        owner_user_id: str | None = None, search_profile: str = SEARCH_PROFILE_LIVE,
+        excluded_page_kinds: tuple[str, ...] = (),
+    ) -> "_PreparedSearch":
         self._require_collection(collection_name)
         search_params = self._search_params(vector_name, search_profile)
         if not authorized_versions or len(authorized_versions) > MAX_AUTHORIZED_VERSIONS:
@@ -442,10 +539,7 @@ class LibraryHybridQdrantStore:
             raise HybridQdrantError("hybrid query vector is invalid")
         if not isinstance(course_ref, str) or not course_ref or not 1 <= limit <= 100:
             raise HybridQdrantError("hybrid search filter is invalid")
-        if timeout_seconds is not None and not 1 <= timeout_seconds <= 120:
-            raise HybridQdrantError("hybrid search timeout is invalid")
         conditions = [
-            FieldCondition(key="version_id", match=MatchAny(any=sorted(normalized))),
             FieldCondition(key="course_ref", match=MatchValue(value=course_ref)),
             FieldCondition(key="index_profile", match=MatchValue(value=HYBRID_INDEX_PROFILE)),
         ]
@@ -464,26 +558,32 @@ class LibraryHybridQdrantStore:
         excluded = [FieldCondition(key="page_kind", match=MatchAny(any=sorted(set(excluded_page_kinds))))] \
             if excluded_page_kinds else []
         ordered_versions = sorted(normalized)
-        points: list = []
-        for start in range(0, len(ordered_versions), self._version_batch_size):
-            batch = ordered_versions[start:start + self._version_batch_size]
-            result = self._client.query_points(
-                collection_name=collection_name,
+        requests = tuple(
+            QueryRequest(
                 query=query,
-                query_filter=Filter(must=[
-                    FieldCondition(key="version_id", match=MatchAny(any=batch)), *conditions[1:],
+                filter=Filter(must=[
+                    FieldCondition(
+                        key="version_id",
+                        match=MatchAny(any=ordered_versions[start:start + self._version_batch_size]),
+                    ),
+                    *conditions,
                 ], must_not=excluded or None),
-                limit=limit,
-                with_payload=True,
-                with_vectors=False,
-                timeout=timeout_seconds,
-                using=vector_name,
-                search_params=search_params,
+                limit=limit, with_payload=True, with_vector=False, using=vector_name, params=search_params,
             )
-            batch_points = getattr(result, "points", result)
+            for start in range(0, len(ordered_versions), self._version_batch_size)
+        )
+        return _PreparedSearch(
+            collection_name=collection_name, vector_name=vector_name, course_ref=course_ref,
+            owner_user_id=owner_user_id, normalized=normalized, limit=limit, requests=requests,
+        )
+
+    def _finish_search(self, prepared: "_PreparedSearch", batches: Sequence[object]) -> list[HybridRawSearchHit]:
+        points: list = []
+        for batch_points in batches:
             if not isinstance(batch_points, list):
                 raise HybridQdrantError("hybrid Qdrant search response is invalid")
             points.extend(batch_points)
+        collection_name, normalized = prepared.collection_name, prepared.normalized
         hits: list[HybridRawSearchHit] = []
         for point in points:
             try:
@@ -497,15 +597,16 @@ class LibraryHybridQdrantStore:
             if (
                 version_value not in normalized
                 or payload.get("resource_id") != normalized[version_value]
-                or payload.get("course_ref") != course_ref
-                or (collection_name == HYBRID_STUDENT_COLLECTION and payload.get("owner_user_id") != owner_user_id)
+                or payload.get("course_ref") != prepared.course_ref
+                or (collection_name == HYBRID_STUDENT_COLLECTION
+                    and payload.get("owner_user_id") != prepared.owner_user_id)
             ):
                 raise HybridQdrantError("hybrid Qdrant search crossed an authorization filter")
-            hits.append(HybridRawSearchHit(point_id, score, payload, collection_name, vector_name))
-        if len(ordered_versions) <= self._version_batch_size:
+            hits.append(HybridRawSearchHit(point_id, score, payload, collection_name, prepared.vector_name))
+        if len(prepared.requests) <= 1:
             return hits  # one query: Qdrant's own order, unchanged
         hits.sort(key=lambda hit: (-hit.score, str(hit.id)))
-        return hits[:limit]
+        return hits[:prepared.limit]
 
     def fetch_authorized_adjacent_chunks(
         self,
@@ -540,24 +641,12 @@ class LibraryHybridQdrantStore:
         also need existing collections to gain them).
         """
         self._require_collection(collection_name)
-        if not isinstance(course_ref, str) or not course_ref:
-            raise HybridQdrantError("hybrid search filter is invalid")
-        if not isinstance(version_id, UUID) or not isinstance(resource_id, UUID):
-            raise HybridQdrantError("hybrid search filter is invalid")
-        if (
-            not isinstance(extraction_manifest_digest, str)
-            or len(extraction_manifest_digest) != 64
-            or any(character not in "0123456789abcdef" for character in extraction_manifest_digest)
-        ):
-            raise HybridQdrantError("hybrid extraction manifest filter is invalid")
-        if (
-            not isinstance(neighbor_indexes, tuple)
-            or not neighbor_indexes
-            or len(neighbor_indexes) > 2
-            or any(not isinstance(index, int) or isinstance(index, bool) or index < 0 for index in neighbor_indexes)
-            or len(set(neighbor_indexes)) != len(neighbor_indexes)
-        ):
-            raise HybridQdrantError("hybrid neighbor indexes are invalid")
+        request = AdjacentRequest(
+            version_id=version_id, resource_id=resource_id, course_ref=course_ref,
+            extraction_manifest_digest=extraction_manifest_digest, neighbor_indexes=neighbor_indexes,
+            owner_user_id=owner_user_id,
+        )
+        self._check_adjacent_request(request, collection_name=collection_name)
         if timeout_seconds is not None and not 1 <= timeout_seconds <= 120:
             raise HybridQdrantError("hybrid search timeout is invalid")
         conditions = [
@@ -569,11 +658,7 @@ class LibraryHybridQdrantStore:
             FieldCondition(key="chunk_index", match=MatchAny(any=list(neighbor_indexes))),
         ]
         if collection_name == HYBRID_STUDENT_COLLECTION:
-            if not isinstance(owner_user_id, str) or not owner_user_id:
-                raise HybridQdrantError("hybrid private search requires an owner filter")
             conditions.append(FieldCondition(key="owner_user_id", match=MatchValue(value=owner_user_id)))
-        elif owner_user_id is not None:
-            raise HybridQdrantError("hybrid public search must not carry a private owner filter")
         # One bounded read for both neighbours, so two calls cannot each spend
         # the caller's whole deadline.
         result = self._client.scroll(
@@ -587,29 +672,105 @@ class LibraryHybridQdrantStore:
         points = result[0] if isinstance(result, tuple) else result
         if not isinstance(points, list) or len(points) > len(neighbor_indexes):
             raise HybridQdrantError("hybrid Qdrant adjacent response is invalid")
-        requested = set(neighbor_indexes)
-        chunks: list[LibraryAdjacentChunk] = []
         seen: set[int] = set()
-        for point in points:
-            try:
-                point_id, payload = UUID(str(point.id)), dict(point.payload or {})
-            except (TypeError, ValueError, AttributeError) as error:
-                raise HybridQdrantError("hybrid Qdrant adjacent response is invalid") from error
-            self._validate_payload(payload, collection_name=collection_name)
-            index = payload.get("chunk_index")
-            if (
-                payload.get("version_id") != str(version_id)
-                or payload.get("resource_id") != str(resource_id)
-                or payload.get("course_ref") != course_ref
-                or payload.get("extraction_manifest_digest") != extraction_manifest_digest
-                or index not in requested
-                or index in seen
-                or (collection_name == HYBRID_STUDENT_COLLECTION and payload.get("owner_user_id") != owner_user_id)
-            ):
-                raise HybridQdrantError("hybrid Qdrant adjacent read crossed an authorization filter")
-            seen.add(index)
-            chunks.append(LibraryAdjacentChunk(point_id, payload, collection_name))
+        chunks = [self._checked_adjacent_point(point, request, collection_name=collection_name, seen=seen)
+                  for point in points]
         return sorted(chunks, key=lambda chunk: chunk.payload["chunk_index"])
+
+    def fetch_authorized_adjacent_points(
+        self, *, collection_name: str, requests: Sequence[AdjacentRequest], timeout_seconds: int | None = None,
+    ) -> list[list[LibraryAdjacentChunk]]:
+        """Every seed's neighbours in one ``retrieve`` by deterministic point ID (wave 2.2d).
+
+        A neighbour's ID is ``hybrid_point_id(collection, version, index)``, the
+        ID it was written under, so no filter or scroll is needed.  ``retrieve``
+        applies no filter; every returned point is therefore re-proved against
+        its own request exactly as the filtered scroll path proves it (version,
+        resource, course, manifest, index, profile, and owner for a private
+        point).  A point that fails any check refuses the whole read.  The
+        result has one list per request, in request order, each sorted by
+        chunk index; a missing point is simply absent, as with the scroll.
+        """
+
+        self._require_collection(collection_name)
+        if not isinstance(requests, (list, tuple)) or not requests:
+            raise HybridQdrantError("hybrid neighbor requests are invalid")
+        if timeout_seconds is not None and not 1 <= timeout_seconds <= 120:
+            raise HybridQdrantError("hybrid search timeout is invalid")
+        owner_of: dict[str, int] = {}
+        for position, request in enumerate(requests):
+            if not isinstance(request, AdjacentRequest):
+                raise HybridQdrantError("hybrid neighbor requests are invalid")
+            self._check_adjacent_request(request, collection_name=collection_name)
+            for index in request.neighbor_indexes:
+                point_id = str(hybrid_point_id(collection_name=collection_name, version_id=request.version_id,
+                                               chunk_index=index))
+                if point_id in owner_of:
+                    raise HybridQdrantError("hybrid neighbor requests overlap")
+                owner_of[point_id] = position
+        points = self._client.retrieve(
+            collection_name=collection_name, ids=list(owner_of), with_payload=True, with_vectors=False,
+            timeout=timeout_seconds,
+        )
+        if not isinstance(points, list) or len(points) > len(owner_of):
+            raise HybridQdrantError("hybrid Qdrant adjacent response is invalid")
+        grouped: list[list[LibraryAdjacentChunk]] = [[] for _ in requests]
+        seen: list[set[int]] = [set() for _ in requests]
+        for point in points:
+            position = owner_of.get(str(getattr(point, "id", "")))
+            if position is None:
+                raise HybridQdrantError("hybrid Qdrant adjacent response is invalid")
+            grouped[position].append(self._checked_adjacent_point(
+                point, requests[position], collection_name=collection_name, seen=seen[position],
+            ))
+        return [sorted(chunks, key=lambda chunk: chunk.payload["chunk_index"]) for chunks in grouped]
+
+    @staticmethod
+    def _check_adjacent_request(request: AdjacentRequest, *, collection_name: str) -> None:
+        if not isinstance(request.course_ref, str) or not request.course_ref:
+            raise HybridQdrantError("hybrid search filter is invalid")
+        if not isinstance(request.version_id, UUID) or not isinstance(request.resource_id, UUID):
+            raise HybridQdrantError("hybrid search filter is invalid")
+        digest = request.extraction_manifest_digest
+        if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            raise HybridQdrantError("hybrid extraction manifest filter is invalid")
+        indexes = request.neighbor_indexes
+        if (
+            not isinstance(indexes, tuple)
+            or not indexes
+            or len(indexes) > 2
+            or any(not isinstance(index, int) or isinstance(index, bool) or index < 0 for index in indexes)
+            or len(set(indexes)) != len(indexes)
+        ):
+            raise HybridQdrantError("hybrid neighbor indexes are invalid")
+        if collection_name == HYBRID_STUDENT_COLLECTION:
+            if not isinstance(request.owner_user_id, str) or not request.owner_user_id:
+                raise HybridQdrantError("hybrid private search requires an owner filter")
+        elif request.owner_user_id is not None:
+            raise HybridQdrantError("hybrid public search must not carry a private owner filter")
+
+    def _checked_adjacent_point(
+        self, point: object, request: AdjacentRequest, *, collection_name: str, seen: set[int],
+    ) -> LibraryAdjacentChunk:
+        try:
+            point_id, payload = UUID(str(point.id)), dict(point.payload or {})  # type: ignore[attr-defined]
+        except (TypeError, ValueError, AttributeError) as error:
+            raise HybridQdrantError("hybrid Qdrant adjacent response is invalid") from error
+        self._validate_payload(payload, collection_name=collection_name)
+        index = payload.get("chunk_index")
+        if (
+            payload.get("version_id") != str(request.version_id)
+            or payload.get("resource_id") != str(request.resource_id)
+            or payload.get("course_ref") != request.course_ref
+            or payload.get("index_profile") != HYBRID_INDEX_PROFILE
+            or payload.get("extraction_manifest_digest") != request.extraction_manifest_digest
+            or index not in request.neighbor_indexes
+            or index in seen
+            or (collection_name == HYBRID_STUDENT_COLLECTION and payload.get("owner_user_id") != request.owner_user_id)
+        ):
+            raise HybridQdrantError("hybrid Qdrant adjacent read crossed an authorization filter")
+        seen.add(index)
+        return LibraryAdjacentChunk(point_id, payload, collection_name)
 
     def _search_params(self, vector_name: str, search_profile: str):
         """Resolve explicit search parameters for one named-vector query.

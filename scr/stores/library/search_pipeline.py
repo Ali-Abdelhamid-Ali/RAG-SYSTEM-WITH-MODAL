@@ -39,7 +39,7 @@ from .hybrid_qdrant import (
     fuse_global_rrf,
     fuse_global_weighted,
 )
-from .pipeline import HYBRID_EMBEDDING_MODEL
+from .pipeline import HYBRID_EMBEDDING_MODEL, MAX_HYBRID_INPUTS
 from .qdrant import SEARCH_PROFILE_LIVE, SEARCH_PROFILE_RECALL
 
 if TYPE_CHECKING:
@@ -293,8 +293,13 @@ class HybridLibrarySearchPipeline:
         safe_retry_backoff_seconds: float = 0.2,
         fusion: HybridFusionSettings | None = None,
         excluded_page_kinds: tuple[str, ...] = (),
+        qdrant_batched: bool = False,
     ) -> None:
         self._fusion = fusion if fusion is not None else HybridFusionSettings()
+        # Plan 2026-11-11 wave 2.2b (``RAVEN_LIBRARY_QDRANT_BATCHED``): several
+        # search texts send every dense/sparse read in one ``query_batch_points``
+        # per collection; one text keeps the old per-read calls.
+        self._qdrant_batched = bool(qdrant_batched)
         # B14 (release 2026-11-08): page kinds left out of every search
         # (``PageKindSettings.excluded_kinds``); chunks indexed before the
         # classifier carry no ``page_kind`` and stay searchable.
@@ -357,6 +362,36 @@ class HybridLibrarySearchPipeline:
         search_profile: str = SEARCH_PROFILE_LIVE,
         include_page_kinds: tuple[str, ...] = (),
     ) -> HybridLibrarySearchExecution:
+        executions = self.search_many_with_query_vectors(
+            queries=(query,), candidates=candidates, owner_user_id=owner_user_id,
+            deadline_seconds=deadline_seconds, per_version_limit=per_version_limit, limit=limit,
+            capture_provenance=capture_provenance, search_profile=search_profile,
+            include_page_kinds=include_page_kinds,
+        )
+        return executions[0]
+
+    def search_many_with_query_vectors(
+        self,
+        *,
+        queries: Sequence[str],
+        candidates: Sequence["LibrarySearchCandidate"],
+        owner_user_id: str,
+        deadline_seconds: float = SEARCH_DEADLINE_SECONDS,
+        per_version_limit: int = 8,
+        limit: int = 20,
+        capture_provenance: bool = False,
+        search_profile: str = SEARCH_PROFILE_LIVE,
+        include_page_kinds: tuple[str, ...] = (),
+    ) -> tuple[HybridLibrarySearchExecution, ...]:
+        """Search several texts under one deadline with one embedding request.
+
+        Plan 2026-11-11 wave 2.2a: the question, its English rewrite and its
+        sub-questions are embedded in one gateway call (the endpoint takes a
+        list); each text then runs exactly the Qdrant reads and fusion one
+        ``search_with_query_vectors`` call runs, in order.  One text is the
+        old single search, line for line.
+        """
+
         search_profile = _validated_search_profile(search_profile)
         # L7 (2026-11-10): a question about one whole document may read the
         # page kinds it names (its table of contents) that every other search
@@ -365,14 +400,20 @@ class HybridLibrarySearchPipeline:
                 not isinstance(kind, str) or not kind for kind in include_page_kinds):
             raise LibraryConflict("hybrid search page-kind inclusion is invalid")
         excluded_page_kinds = tuple(kind for kind in self._excluded_page_kinds if kind not in include_page_kinds)
-        if not isinstance(query, str) or not query.strip() or not isinstance(owner_user_id, str) or not owner_user_id:
+        texts = tuple(queries) if isinstance(queries, (list, tuple)) else ()
+        if (
+            not texts
+            or len(texts) > MAX_HYBRID_INPUTS
+            or any(not isinstance(text, str) or not text.strip() for text in texts)
+            or not isinstance(owner_user_id, str) or not owner_user_id
+        ):
             raise LibraryConflict("hybrid search input is invalid")
         if not isinstance(capture_provenance, bool):
             raise LibraryConflict("hybrid search capture policy is invalid")
         if not 1 <= deadline_seconds <= SEARCH_DEADLINE_SECONDS or not 1 <= per_version_limit <= 20 or not 1 <= limit <= 50:
             raise LibraryConflict("hybrid search limit is invalid")
         if not candidates:
-            return HybridLibrarySearchExecution((), (), (), ())
+            return tuple(HybridLibrarySearchExecution((), (), (), ()) for _ in texts)
         if any(candidate.index_profile != HYBRID_INDEX_PROFILE for candidate in candidates):
             raise LibraryConflict("hybrid search requires only hybrid library candidates")
         # One query pair per (scope, course): a multi-course selection (the
@@ -398,21 +439,120 @@ class HybridLibrarySearchPipeline:
         try:
             provenance_method = getattr(self._embedder, "embed_texts_with_provenance", None)
             result = (
-                provenance_method([query], timeout_seconds=min(110, max(1, remaining)))
+                provenance_method(list(texts), timeout_seconds=min(110, max(1, remaining)))
                 if capture_provenance and callable(provenance_method)
                 else None
             )
             embedded = list(getattr(result, "embeddings")) if result is not None else self._embedder.embed_texts(
-                [query], timeout_seconds=min(110, max(1, remaining)),
+                list(texts), timeout_seconds=min(110, max(1, remaining)),
             )
             embedding_revision = getattr(result, "model_revision", None) if result is not None else None
         except Exception as error:
             log_metric("stage_failure", stage="query_embedding", outcome="failure", provider="gateway", model=HYBRID_EMBEDDING_MODEL, duration_ms=max(0, int((perf_counter() - embedding_started) * 1000)), error_class=type(error).__name__)
             raise
-        log_metric("stage_end", stage="query_embedding", outcome="success", provider="gateway", model=HYBRID_EMBEDDING_MODEL, duration_ms=max(0, int((perf_counter() - embedding_started) * 1000)), count=1)
-        if len(embedded) != 1 or monotonic() - started > deadline_seconds:
+        log_metric("stage_end", stage="query_embedding", outcome="success", provider="gateway", model=HYBRID_EMBEDDING_MODEL, duration_ms=max(0, int((perf_counter() - embedding_started) * 1000)), count=len(texts))
+        if len(embedded) != len(texts) or monotonic() - started > deadline_seconds:
             raise LibraryConflict("library search deadline exceeded")
-        embedding = embedded[0]
+        revision = embedding_revision if isinstance(embedding_revision, str) else None
+        if (
+            self._qdrant_batched
+            and len(embedded) > 1
+            and callable(getattr(self._qdrant, "search_authorized_versions_many", None))
+        ):
+            return self._search_embedded_batched(
+                embedded=embedded, grouped=grouped, candidates=candidates, owner_user_id=owner_user_id,
+                started=started, deadline_seconds=deadline_seconds, per_version_limit=per_version_limit,
+                limit=limit, search_profile=search_profile, excluded_page_kinds=excluded_page_kinds,
+                embedding_revision=revision,
+            )
+        return tuple(
+            self._search_embedded(
+                embedding=embedding, grouped=grouped, candidates=candidates, owner_user_id=owner_user_id,
+                started=started, deadline_seconds=deadline_seconds, per_version_limit=per_version_limit,
+                limit=limit, search_profile=search_profile, excluded_page_kinds=excluded_page_kinds,
+                embedding_revision=revision,
+            )
+            for embedding in embedded
+        )
+
+    def _search_embedded_batched(
+        self, *, embedded, grouped: dict[tuple[str, str], dict[UUID, UUID]],
+        candidates: Sequence["LibrarySearchCandidate"], owner_user_id: str, started: float,
+        deadline_seconds: float, per_version_limit: int, limit: int, search_profile: str,
+        excluded_page_kinds: tuple[str, ...], embedding_revision: str | None,
+    ) -> tuple[HybridLibrarySearchExecution, ...]:
+        """The reads of every text in one batched call; each text fused exactly as alone.
+
+        The reads are listed in the single path's order (course groups sorted;
+        dense, then sparse when the text has lexical terms), so each text's
+        dense and sparse lists -- and therefore its fusion -- are the ones the
+        single path builds.
+        """
+
+        query_limit = min(100, max(limit, per_version_limit))
+        searches: list[dict[str, object]] = []
+        owners: list[tuple[int, str]] = []
+        for position, embedding in enumerate(embedded):
+            for (scope, course_ref), versions in sorted(grouped.items()):
+                collection = HYBRID_STUDENT_COLLECTION if scope == "private" else HYBRID_UNIVERSITY_COLLECTION
+                owner = owner_user_id if scope == "private" else None
+                common = dict(collection_name=collection, authorized_versions=versions, course_ref=course_ref,
+                              owner_user_id=owner, limit=query_limit, excluded_page_kinds=excluded_page_kinds)
+                searches.append({**common, "vector_name": "dense", "dense_query": embedding.dense,
+                                 "search_profile": search_profile})
+                owners.append((position, "dense"))
+                if embedding.sparse_indices:
+                    searches.append({**common, "vector_name": "sparse", "sparse_indices": embedding.sparse_indices,
+                                     "sparse_values": embedding.sparse_values})
+                    owners.append((position, "sparse"))
+        qdrant_started = perf_counter()
+        log_metric("stage_begin", stage="qdrant_query", provider="qdrant", input_candidates=len(candidates))
+        try:
+            results = _safe_qdrant_read(
+                lambda timeout_seconds: self._qdrant.search_authorized_versions_many(
+                    searches=searches, timeout_seconds=timeout_seconds,
+                ),
+                started=started,
+                deadline_seconds=float(deadline_seconds),
+                timeout_cap_seconds=self._qdrant_timeout_seconds,
+                safe_retry_count=self._safe_retry_count,
+                retry_backoff_seconds=self._safe_retry_backoff_seconds,
+            )
+            if not isinstance(results, list) or len(results) != len(searches):
+                raise LibraryConflict("hybrid batched search response is invalid")
+        except Exception as error:
+            log_metric("stage_failure", stage="qdrant_query", outcome="failure", provider="qdrant", duration_ms=max(0, int((perf_counter() - qdrant_started) * 1000)), input_candidates=len(candidates), error_class=type(error).__name__)
+            raise
+        if monotonic() - started > deadline_seconds:
+            raise LibraryConflict("library search deadline exceeded")
+        dense: list[list[object]] = [[] for _ in embedded]
+        sparse: list[list[object]] = [[] for _ in embedded]
+        for (position, kind), hits in zip(owners, results, strict=True):
+            (dense if kind == "dense" else sparse)[position].extend(hits)
+        executions = tuple(
+            HybridLibrarySearchExecution(
+                tuple(self._fuse(dense_hits=dense[position], sparse_hits=sparse[position], limit=limit)),
+                embedding.dense, embedding.sparse_indices, embedding.sparse_values, embedding_revision,
+            )
+            for position, embedding in enumerate(embedded)
+        )
+        log_metric("stage_end", stage="qdrant_query", outcome="success", provider="qdrant", duration_ms=max(0, int((perf_counter() - qdrant_started) * 1000)), input_candidates=len(candidates), retrieved_candidates=sum(len(item.hits) for item in executions), count=len(searches))
+        return executions
+
+    def _fuse(self, *, dense_hits: list[object], sparse_hits: list[object], limit: int) -> list[HybridFusedSearchHit]:
+        if self._fusion.fusion == "weighted":
+            return fuse_global_weighted(
+                dense_hits=dense_hits, sparse_hits=sparse_hits, limit=limit,
+                dense_weight=self._fusion.dense_weight, sparse_weight=self._fusion.sparse_weight,
+            )
+        return fuse_global_rrf(dense_hits=dense_hits, sparse_hits=sparse_hits, limit=limit, k=2)
+
+    def _search_embedded(
+        self, *, embedding, grouped: dict[tuple[str, str], dict[UUID, UUID]],
+        candidates: Sequence["LibrarySearchCandidate"], owner_user_id: str, started: float,
+        deadline_seconds: float, per_version_limit: int, limit: int, search_profile: str,
+        excluded_page_kinds: tuple[str, ...], embedding_revision: str | None,
+    ) -> HybridLibrarySearchExecution:
         query_limit = min(100, max(limit, per_version_limit))
         dense_hits: list[object] = []
         sparse_hits: list[object] = []
@@ -468,16 +608,8 @@ class HybridLibrarySearchPipeline:
             raise
         if monotonic() - started > deadline_seconds:
             raise LibraryConflict("library search deadline exceeded")
-        hits = tuple(
-            fuse_global_weighted(
-                dense_hits=dense_hits, sparse_hits=sparse_hits, limit=limit,
-                dense_weight=self._fusion.dense_weight, sparse_weight=self._fusion.sparse_weight,
-            )
-            if self._fusion.fusion == "weighted"
-            else fuse_global_rrf(dense_hits=dense_hits, sparse_hits=sparse_hits, limit=limit, k=2)
-        )
+        hits = tuple(self._fuse(dense_hits=dense_hits, sparse_hits=sparse_hits, limit=limit))
         log_metric("stage_end", stage="qdrant_query", outcome="success", provider="qdrant", duration_ms=max(0, int((perf_counter() - qdrant_started) * 1000)), input_candidates=len(candidates), retrieved_candidates=len(hits), fallback=("dense_only" if not embedding.sparse_indices else "none"))
         return HybridLibrarySearchExecution(
-            hits, embedding.dense, embedding.sparse_indices, embedding.sparse_values,
-            embedding_revision if isinstance(embedding_revision, str) else None,
+            hits, embedding.dense, embedding.sparse_indices, embedding.sparse_values, embedding_revision,
         )

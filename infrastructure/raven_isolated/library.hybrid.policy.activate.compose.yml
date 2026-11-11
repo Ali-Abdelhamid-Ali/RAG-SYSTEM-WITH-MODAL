@@ -33,6 +33,8 @@ services:
       # (neighbours as separate sources) refuses when true, so it is not set.
       RAVEN_LIBRARY_RERANK_CANDIDATES: "20"
       RAVEN_LIBRARY_DIVERSITY_ENABLED: "false"
+      # Plan 2026-11-11 wave 2.2d: neighbours in one ID read per collection.
+      RAVEN_LIBRARY_NEIGHBOR_BATCHED: "false"
   rag-chat-native-dispatcher:
     environment: *library-hybrid-policy
   # WS4: the Raven REST inbox runs the API's composition, library included.

@@ -13,7 +13,7 @@ from typing import Mapping, Protocol, Sequence
 from uuid import UUID
 
 from .management import LibrarySearchCandidate
-from .qdrant import LibraryAdjacentChunk, LibraryQdrantError
+from .qdrant import AdjacentRequest, LibraryAdjacentChunk, LibraryQdrantError
 
 
 class SearchSeed(Protocol):
@@ -47,6 +47,10 @@ class LibraryHybridAdjacentReader(Protocol):
         timeout_seconds: int | None = None,
     ) -> list[LibraryAdjacentChunk]: ...
 
+    def fetch_authorized_adjacent_points(
+        self, *, collection_name: str, requests: Sequence[AdjacentRequest], timeout_seconds: int | None = None,
+    ) -> list[list[LibraryAdjacentChunk]]: ...
+
 
 class LibraryManifestNeighbors:
     """Fetch adjacent chunks from already leased selections only.
@@ -63,11 +67,17 @@ class LibraryManifestNeighbors:
         *,
         hybrid_qdrant: LibraryHybridAdjacentReader,
         deadline_seconds: float = 15.0,
+        batched: bool = False,
     ) -> None:
+        """``batched`` (``RAVEN_LIBRARY_NEIGHBOR_BATCHED``, plan 2026-11-11 wave
+        2.2d) reads every seed's neighbours with one ID ``retrieve`` per
+        collection instead of one filtered ``scroll`` per seed; ``False`` is
+        the old read.  Both return the same chunks in the same order."""
         if not isinstance(deadline_seconds, (int, float)) or isinstance(deadline_seconds, bool) or not 1 <= float(deadline_seconds) <= 60:
             raise ValueError("library neighbor deadline must be between 1 and 60 seconds")
         self._hybrid_qdrant = hybrid_qdrant
         self._deadline_seconds = float(deadline_seconds)
+        self._batched = bool(batched)
 
     def adjacent(
         self,
@@ -87,16 +97,11 @@ class LibraryManifestNeighbors:
         # can never follow a partial fetch.
         resolved = [self._seed_candidate(seed, selected) for seed in seeds]
         started = monotonic()
-        result: list[LibraryAdjacentChunk] = []
-        seen: set[UUID] = {seed.id for seed in seeds}
+        plans: list[tuple[str, AdjacentRequest]] = []
         for seed, (candidate, manifest_digest, chunk_index) in zip(seeds, resolved, strict=True):
             indexes = tuple(index for index in (chunk_index - 1, chunk_index + 1) if index >= 0)[:per_seed_limit]
             if not indexes:
                 continue
-            remaining = self._deadline_seconds - (monotonic() - started)
-            if remaining <= 0:
-                raise LibraryQdrantError("library neighbor deadline exceeded")
-            timeout_seconds = max(1, min(60, ceil(remaining)))
             if candidate.scope == "private":
                 candidate_owner: str | None = owner_user_id
             elif candidate.scope == "public":
@@ -105,19 +110,17 @@ class LibraryManifestNeighbors:
                 raise ValueError("library neighbor candidate scope is invalid")
             if candidate.index_profile != "hybrid-v1":
                 raise ValueError("library neighbor seed profile is invalid")
-            hits = self._hybrid_qdrant.fetch_authorized_adjacent_chunks(
-                collection_name=seed.collection_name,
-                version_id=candidate.version_id,
-                resource_id=candidate.resource_id,
-                course_ref=candidate.course_ref,
-                extraction_manifest_digest=manifest_digest,
-                neighbor_indexes=indexes,
-                owner_user_id=candidate_owner,
-                timeout_seconds=timeout_seconds,
-            )
+            plans.append((seed.collection_name, AdjacentRequest(
+                version_id=candidate.version_id, resource_id=candidate.resource_id, course_ref=candidate.course_ref,
+                extraction_manifest_digest=manifest_digest, neighbor_indexes=indexes, owner_user_id=candidate_owner,
+            )))
+        per_seed = self._read_batched(plans, started) if self._batched else self._read_each(plans, started)
+        result: list[LibraryAdjacentChunk] = []
+        seen: set[UUID] = {seed.id for seed in seeds}
+        for (_, request), hits in zip(plans, per_seed, strict=True):
             if (
                 not isinstance(hits, list)
-                or len(hits) > len(indexes)
+                or len(hits) > len(request.neighbor_indexes)
                 or any(not isinstance(hit, LibraryAdjacentChunk) for hit in hits)
             ):
                 raise LibraryQdrantError("library neighbor response is invalid")
@@ -128,6 +131,62 @@ class LibraryManifestNeighbors:
         if monotonic() - started > self._deadline_seconds:
             raise LibraryQdrantError("library neighbor deadline exceeded")
         return result
+
+    def _timeout(self, started: float) -> int:
+        remaining = self._deadline_seconds - (monotonic() - started)
+        if remaining <= 0:
+            raise LibraryQdrantError("library neighbor deadline exceeded")
+        return max(1, min(60, ceil(remaining)))
+
+    def _read_each(self, plans: list[tuple[str, AdjacentRequest]], started: float) -> list[object]:
+        return [
+            self._hybrid_qdrant.fetch_authorized_adjacent_chunks(
+                collection_name=collection, version_id=request.version_id, resource_id=request.resource_id,
+                course_ref=request.course_ref, extraction_manifest_digest=request.extraction_manifest_digest,
+                neighbor_indexes=request.neighbor_indexes, owner_user_id=request.owner_user_id,
+                timeout_seconds=self._timeout(started),
+            )
+            for collection, request in plans
+        ]
+
+    def _read_batched(self, plans: list[tuple[str, AdjacentRequest]], started: float) -> list[object]:
+        """One ID read per collection; results go back to their seeds in order.
+
+        Two seeds of one version can share a neighbour (seeds 3 and 5 both
+        border 4); the store refuses overlapping IDs, so a shared index is
+        asked once, by the first seed, and the later seed's duplicate is
+        dropped by the caller's ``seen`` set exactly as in the old read.
+        """
+
+        out: list[object] = [[] for _ in plans]
+        by_collection: dict[str, list[int]] = {}
+        for position, (collection, _) in enumerate(plans):
+            by_collection.setdefault(collection, []).append(position)
+        for collection, positions in by_collection.items():
+            asked: set[tuple[UUID, int]] = set()
+            requests: list[AdjacentRequest] = []
+            owners: list[int] = []
+            for position in positions:
+                request = plans[position][1]
+                fresh = tuple(i for i in request.neighbor_indexes if (request.version_id, i) not in asked)
+                asked.update((request.version_id, i) for i in fresh)
+                if fresh:
+                    requests.append(AdjacentRequest(
+                        version_id=request.version_id, resource_id=request.resource_id,
+                        course_ref=request.course_ref, extraction_manifest_digest=request.extraction_manifest_digest,
+                        neighbor_indexes=fresh, owner_user_id=request.owner_user_id,
+                    ))
+                    owners.append(position)
+            if not requests:
+                continue
+            grouped = self._hybrid_qdrant.fetch_authorized_adjacent_points(
+                collection_name=collection, requests=requests, timeout_seconds=self._timeout(started),
+            )
+            if not isinstance(grouped, list) or len(grouped) != len(requests):
+                raise LibraryQdrantError("library neighbor response is invalid")
+            for position, hits in zip(owners, grouped, strict=True):
+                out[position] = hits
+        return out
 
     @staticmethod
     def _seed_candidate(

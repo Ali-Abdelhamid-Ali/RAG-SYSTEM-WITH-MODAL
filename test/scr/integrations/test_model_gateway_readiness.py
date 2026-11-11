@@ -434,3 +434,45 @@ def test_the_sync_probe_needs_a_verified_ready_and_never_raises() -> None:
     assert SyncModelGatewayReadiness(gateway_url=url, http_client=client(503, booting))() == "starting"
     failing = client(0, error=httpx.ConnectError("down"))
     assert SyncModelGatewayReadiness(gateway_url=url, http_client=failing)() == "unknown"
+
+
+def test_only_a_plain_ready_is_reused_and_only_for_its_window() -> None:
+    """Plan 2026-11-11 wave 2.3: starting and verified questions always ask."""
+
+    answers = [200, 200, 503, 200]
+    seen: list[int] = []
+    now = [0.0]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        status = answers.pop(0)
+        seen.append(status)
+        return httpx.Response(status, json=_VERIFIED if status == 200 else _pools("not_ready"))
+
+    async def scenario() -> list[str]:
+        probe = ModelGatewayReadiness(
+            gateway_url="http://gateway.internal:8000", ready_cache_seconds=5, clock=lambda: now[0],
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        try:
+            states = [await probe.state()]                          # asks: ready, cached for 5 s
+            states.append(await probe.state())                      # reused, no request
+            states.append(await probe.state(require_verified=True))  # always asks
+            now[0] = 6.0
+            states.append(await probe.state())                      # expired: asks, starting (503)
+            states.append(await probe.state())                      # starting is never cached: asks
+            return states
+        finally:
+            await probe.close()
+
+    assert asyncio.run(scenario()) == ["ready", "ready", "ready", "starting", "ready"]
+    assert seen == [200, 200, 503, 200]
+
+
+def test_the_ready_cache_defaults_off_and_is_bounded(monkeypatch) -> None:
+    from scr.integrations.model_gateway_readiness import ready_cache_seconds_from_environment
+
+    monkeypatch.delenv("RAVEN_MODEL_READINESS_READY_CACHE_SECONDS", raising=False)
+    assert ready_cache_seconds_from_environment() == 0.0
+    monkeypatch.setenv("RAVEN_MODEL_READINESS_READY_CACHE_SECONDS", "11")
+    with pytest.raises(ValueError):
+        ready_cache_seconds_from_environment()

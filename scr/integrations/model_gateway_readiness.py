@@ -50,6 +50,16 @@ READINESS_PATH = "/readyz"
 #: without it ``/readyz`` is shallow and never wakes the model.
 READINESS_QUERY = "probe=upstream"
 DEFAULT_READINESS_TIMEOUT_SECONDS = 8.0
+#: Wave 2.3: the longest a plain ``ready`` may be reused (the gateway itself
+#: caches its upstream probe for ``GATEWAY_READYZ_CACHE_SECONDS``, 10 s).
+MAX_READY_CACHE_SECONDS = 10.0
+READY_CACHE_ENV = "RAVEN_MODEL_READINESS_READY_CACHE_SECONDS"
+
+
+def ready_cache_seconds_from_environment() -> float:
+    """``RAVEN_MODEL_READINESS_READY_CACHE_SECONDS`` (0..10, default 0: always ask)."""
+
+    return _bounded_float(READY_CACHE_ENV, 0.0, minimum=0.0, maximum=MAX_READY_CACHE_SECONDS)
 # How long an answer waits for a cold or busy model, and how often it asks
 # again, is the durable answer queue's policy (``answer_queue_wait``,
 # 2026-11-01), not this client's.
@@ -168,13 +178,23 @@ class ModelGatewayReadiness:
         gateway_url: str,
         http_client: httpx.AsyncClient | None = None,
         timeout_seconds: float = DEFAULT_READINESS_TIMEOUT_SECONDS,
+        ready_cache_seconds: float = 0.0,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if not 0 < timeout_seconds <= 30:
             raise ValueError("readiness timeout must be within 30 seconds")
+        if not 0 <= ready_cache_seconds <= MAX_READY_CACHE_SECONDS:
+            raise ValueError("readiness ready cache must be within 10 seconds")
         self._url = readiness_url(gateway_url)
         self._timeout = timeout_seconds
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient(follow_redirects=False)
+        # Plan 2026-11-11 wave 2.3 (``RAVEN_MODEL_READINESS_READY_CACHE_SECONDS``):
+        # a plain ``ready`` is reused this long; ``starting``, ``unknown``,
+        # ``unavailable`` and every ``require_verified`` question always ask.
+        self._ready_cache_seconds = float(ready_cache_seconds)
+        self._clock = clock
+        self._ready_until = 0.0
 
     async def state(self, *, require_verified: bool = False) -> GatewayModelState:
         """The gateway's verdict on the model upstream.
@@ -189,6 +209,8 @@ class ModelGatewayReadiness:
         their meaning: waiting would not help.
         """
 
+        if not require_verified and self._clock() < self._ready_until:
+            return "ready"
         try:
             response = await self._client.get(
                 self._url,
@@ -201,8 +223,14 @@ class ModelGatewayReadiness:
             # The exception text can carry the upstream address; only its
             # class is logged.
             LOGGER.info("model_gateway_readiness outcome=error error_type=%s", type(error).__name__)
+            self._ready_until = 0.0
             return "unknown"
-        return _state_of(response, require_verified=require_verified)
+        state = _state_of(response, require_verified=require_verified)
+        if state == "ready" and not require_verified and self._ready_cache_seconds > 0:
+            self._ready_until = self._clock() + self._ready_cache_seconds
+        elif state != "ready":
+            self._ready_until = 0.0
+        return state
 
     async def close(self) -> None:
         if self._owns_client:

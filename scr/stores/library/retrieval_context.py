@@ -545,8 +545,13 @@ class BoundedRetrievalPostProcessor:
         owner_user_id: str,
         capture_retrieval: bool = False,
         defer_neighbors: bool = False,
+        precomputed: object | None = None,
     ) -> PostProcessedSearchHits:
         """Rerank, then (unless ``defer_neighbors``) widen the first kept hits.
+
+        ``precomputed`` (plan 2026-11-11 wave 2.2c) is this window's scores
+        from one grouped request (:meth:`prescore`); everything after the
+        scores -- validation, ordering, near duplicates, logs -- is the same.
 
         ``defer_neighbors=True`` returns before the neighbour lookup, so the
         retrieval service can call :meth:`widen` with the hits of the final
@@ -572,9 +577,13 @@ class BoundedRetrievalPostProcessor:
                 if len({hit.id for hit in rerank_window}) != len(rerank_window):
                     raise ValueError("duplicate reranker candidate ID")
                 documents = [_hit_text(item) for item in rerank_window]
-                score_with_provenance = getattr(self._reranker, "score_with_provenance", None)
-                result = score_with_provenance(query, documents) if capture_retrieval and callable(score_with_provenance) else None
-                scores = list(getattr(result, "scores")) if result is not None else self._reranker.score(query, documents)
+                if precomputed is not None:
+                    result = precomputed if capture_retrieval else None
+                    scores = list(getattr(precomputed, "scores"))
+                else:
+                    score_with_provenance = getattr(self._reranker, "score_with_provenance", None)
+                    result = score_with_provenance(query, documents) if capture_retrieval and callable(score_with_provenance) else None
+                    scores = list(getattr(result, "scores")) if result is not None else self._reranker.score(query, documents)
                 reranker_revision = getattr(result, "model_revision", None) if result is not None else None
                 if (
                     not isinstance(scores, list)
@@ -623,6 +632,35 @@ class BoundedRetrievalPostProcessor:
         return self.widen(
             processed, seeds=ordered, candidates=candidates, owner_user_id=owner_user_id,
         )
+
+    def prescore(self, requests: Sequence[tuple[str, Sequence[LibraryRetrievalHit]]]) -> list[object | None] | None:
+        """Score every request's rerank window in one grouped call (wave 2.2c).
+
+        Returns one result per request (``None`` for an empty window) for
+        :meth:`process`'s ``precomputed``, or ``None`` when the reranker cannot
+        group or the grouped call fails: :meth:`process` then reranks each
+        request itself, exactly as before, and raises the same error.
+        """
+
+        score_groups = getattr(self._reranker, "score_groups", None)
+        if self._reranker is None or not callable(score_groups):
+            return None
+        windows = [tuple(hits)[: self._policy.rerank_candidates] for _query, hits in requests]
+        groups = [(query, [_hit_text(item) for item in window]) for (query, _hits), window in zip(requests, windows)]
+        started = monotonic()
+        try:
+            results = score_groups(groups)
+        except Exception as error:  # noqa: BLE001 - the per-request path decides the failure
+            log_metric("stage_failure", stage="rerank_grouped", outcome="failure", provider="gateway",
+                       model="bge-reranker-v2-m3", duration_ms=max(0, int((monotonic() - started) * 1000)),
+                       error_class=type(error).__name__, count=len(groups))
+            return None
+        if not isinstance(results, list) or len(results) != len(groups):
+            return None
+        log_metric("stage_end", stage="rerank_grouped", outcome="success", provider="gateway",
+                   model="bge-reranker-v2-m3", duration_ms=max(0, int((monotonic() - started) * 1000)),
+                   count=len(groups))
+        return [result if window else None for result, window in zip(results, windows)]
 
     def widen(
         self,
@@ -1422,10 +1460,16 @@ class AuthorizedLibraryRetrievalService:
         management: LibrarySearchManagement,
         search: LibrarySearchPort,
         post_processor: BoundedRetrievalPostProcessor | None = None,
+        batched: bool = False,
     ) -> None:
+        """``batched`` (``RAVEN_LIBRARY_BATCHED_RETRIEVAL``, plan 2026-11-11
+        wave 2.2a/c): a question with extra queries (rewrite, sub-questions)
+        embeds every search text in one request and reranks every window in
+        one grouped request; ``False`` searches and reranks them one by one."""
         self._management = management
         self._search = search
         self._post_processor = post_processor
+        self._batched = bool(batched)
 
     def retrieve(
         self,
@@ -1546,8 +1590,21 @@ class AuthorizedLibraryRetrievalService:
             # result (the capture's embedding revision); other verified search
             # ports return plain hits.
             execute_with_vectors = getattr(active_search, "search_with_query_vectors", None)
-            if callable(execute_with_vectors):
-                execution = execute_with_vectors(**search_kwargs)
+            search_many = getattr(active_search, "search_many_with_query_vectors", None)
+            batched = self._batched and bool(extra_queries) and callable(search_many)
+            extra_hit_lists: list[tuple[HybridFusedSearchHit, ...]] | None = None
+            if batched:
+                executions = search_many(
+                    queries=(search_kwargs["query"], *(extra.search_text for extra in extra_queries)),
+                    **{key: value for key, value in search_kwargs.items() if key != "query"},
+                )
+                if not isinstance(executions, tuple) or len(executions) != 1 + len(extra_queries):
+                    raise LibraryRetrievalUnavailable("hybrid library search execution is invalid")
+                execution = executions[0]
+                extra_hit_lists = [tuple(getattr(item, "fused_hits", ())) for item in executions[1:]]
+            if batched or callable(execute_with_vectors):
+                if not batched:
+                    execution = execute_with_vectors(**search_kwargs)
                 hits = getattr(execution, "fused_hits", None)
                 if not isinstance(hits, tuple) or not all(isinstance(hit, HybridFusedSearchHit) for hit in hits):
                     raise LibraryRetrievalUnavailable("hybrid library search execution is invalid")
@@ -1569,11 +1626,25 @@ class AuthorizedLibraryRetrievalService:
             # diversity below can change which hits reach the prompt, and the
             # widened sources must be exactly those.
             widen = getattr(self._post_processor, "widen", None)
+            prescored: list[object | None] | None = None
+            if extra_hit_lists is not None and self._post_processor is not None:
+                for extra_hits in extra_hit_lists:
+                    if not all(isinstance(hit, HybridFusedSearchHit) for hit in extra_hits):
+                        raise LibraryRetrievalUnavailable("library search execution is invalid")
+                    if native_candidates:
+                        _authorized_sources(hits=extra_hits, candidates=candidates, selection=selection,
+                            policy=policy, owner_user_id=owner, reranker_scores={}, capture_window=True)
+                prescore = getattr(self._post_processor, "prescore", None)
+                if callable(prescore):
+                    prescored = prescore([(rerank_text, hits), *(
+                        (extra.rerank_text, extra_hits) for extra, extra_hits in zip(extra_queries, extra_hit_lists)
+                    )])
             processed = (
                 self._post_processor.process(
                     query=rerank_text, hits=hits, candidates=candidates, owner_user_id=owner,
                     capture_retrieval=capture_retrieval,
                     **({"defer_neighbors": True} if callable(widen) else {}),
+                    **({"precomputed": prescored[0]} if prescored and prescored[0] is not None else {}),
                 )
                 if self._post_processor is not None
                 else PostProcessedSearchHits(tuple(hits), {}, "vector_baseline")
@@ -1596,8 +1667,11 @@ class AuthorizedLibraryRetrievalService:
             if extra_queries:
                 extra_kwargs = {key: value for key, value in search_kwargs.items() if key != "capture_provenance"}
                 extra_sources: list[tuple[LibrarySource, ...]] = []
-                for extra in extra_queries:
-                    extra_hits = active_search.search(**{**extra_kwargs, "query": extra.search_text})
+                for position, extra in enumerate(extra_queries):
+                    extra_hits = (
+                        extra_hit_lists[position] if extra_hit_lists is not None
+                        else active_search.search(**{**extra_kwargs, "query": extra.search_text})
+                    )
                     if not isinstance(extra_hits, (list, tuple)) or not all(
                         isinstance(hit, HybridFusedSearchHit) for hit in extra_hits
                     ):
@@ -1607,6 +1681,8 @@ class AuthorizedLibraryRetrievalService:
                             query=extra.rerank_text, hits=extra_hits, candidates=candidates, owner_user_id=owner,
                             capture_retrieval=False,
                             **({"defer_neighbors": True} if callable(widen) else {}),
+                            **({"precomputed": prescored[position + 1]}
+                               if prescored and prescored[position + 1] is not None else {}),
                         )
                         if self._post_processor is not None
                         else PostProcessedSearchHits(tuple(extra_hits), {}, "vector_baseline")

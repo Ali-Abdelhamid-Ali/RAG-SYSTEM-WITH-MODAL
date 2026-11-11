@@ -723,3 +723,183 @@ def test_excluded_page_kinds_become_one_must_not_and_old_points_still_match():
     assert len(store.search_authorized_versions(**kwargs)) == 3
     kept = store.search_authorized_versions(**kwargs, excluded_page_kinds=("cover", "toc"))
     assert {hit.payload.get("page_kind") for hit in kept} == {"body", None}
+
+
+# Plan 2026-11-11 wave 2.2d: every seed's neighbours in one ID ``retrieve``.
+
+from scr.stores.library.hybrid_qdrant import hybrid_point_id  # noqa: E402
+from scr.stores.library.qdrant import AdjacentRequest  # noqa: E402
+
+
+def _deterministic_version(count: int, *, version_id=None):
+    chunks = _version_chunks(count)
+    version = version_id or uuid4()
+    return [
+        HybridLibraryVectorPoint(
+            hybrid_point_id(collection_name=HYBRID_STUDENT_COLLECTION, version_id=version, chunk_index=index),
+            chunk.dense, chunk.sparse_indices, chunk.sparse_values, {**chunk.payload, "version_id": str(version)},
+        )
+        for index, chunk in enumerate(chunks)
+    ]
+
+
+def _request(payload, indexes, owner="student-a"):
+    return AdjacentRequest(
+        version_id=UUID(payload["version_id"]), resource_id=UUID(payload["resource_id"]),
+        course_ref=payload["course_ref"], extraction_manifest_digest=payload["extraction_manifest_digest"],
+        neighbor_indexes=indexes, owner_user_id=owner,
+    )
+
+
+def test_one_id_retrieve_returns_exactly_what_the_filtered_scroll_returns():
+    from qdrant_client import QdrantClient
+    import warnings
+
+    class _MemoryStore(LibraryHybridQdrantStore):
+        def _validate_indexes(self, _name, _indexes):
+            return None
+
+    store = _MemoryStore(client=QdrantClient(":memory:"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        store.provision()
+    first, second = _deterministic_version(5), _deterministic_version(3)
+    store.upsert_verified(collection_name=HYBRID_STUDENT_COLLECTION, points=[*first, *second])
+    requests = [_request(first[1].payload, (0, 2)), _request(second[2].payload, (1,)),
+                _request(first[4].payload, (3,))]
+
+    batched = store.fetch_authorized_adjacent_points(
+        collection_name=HYBRID_STUDENT_COLLECTION, requests=requests, timeout_seconds=5,
+    )
+    one_by_one = [
+        store.fetch_authorized_adjacent_chunks(
+            collection_name=HYBRID_STUDENT_COLLECTION, version_id=r.version_id, resource_id=r.resource_id,
+            course_ref=r.course_ref, extraction_manifest_digest=r.extraction_manifest_digest,
+            neighbor_indexes=r.neighbor_indexes, owner_user_id=r.owner_user_id, timeout_seconds=5,
+        )
+        for r in requests
+    ]
+    assert [[(c.id, c.payload) for c in hits] for hits in batched] == [[(c.id, c.payload) for c in hits] for hits in one_by_one]
+    assert [[c.payload["chunk_index"] for c in hits] for hits in batched] == [[0, 2], [1], [3]]
+
+
+class _RetrieveQdrant(_Qdrant):
+    def __init__(self, points):
+        super().__init__()
+        self.retrieves = []
+        self.returned = points
+
+    def retrieve(self, **kwargs):
+        self.retrieves.append(kwargs)
+        return self.returned
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [{"version_id": str(uuid4())}, {"chunk_index": 2}, {"owner_user_id": "student-b"},
+     {"extraction_manifest_digest": "e" * 64}, {"resource_id": str(uuid4())}],
+)
+def test_the_id_retrieve_revalidates_every_point_and_never_reads_vectors(mutation):
+    chunks = _deterministic_version(3)
+    returned = SimpleNamespace(id=str(chunks[0].id), payload={**chunks[0].payload, **mutation})
+    client = _RetrieveQdrant([returned]); store = LibraryHybridQdrantStore(client=client); store.provision()
+    with pytest.raises(HybridQdrantError, match="crossed an authorization filter"):
+        store.fetch_authorized_adjacent_points(
+            collection_name=HYBRID_STUDENT_COLLECTION, requests=[_request(chunks[1].payload, (0,))], timeout_seconds=5,
+        )
+    (call,) = client.retrieves
+    assert call["with_vectors"] is False and call["timeout"] == 5
+    assert call["ids"] == [str(chunks[0].id)]
+
+
+def test_the_id_retrieve_refuses_a_point_it_did_not_ask_for_and_overlapping_requests():
+    chunks = _deterministic_version(3)
+    stranger = SimpleNamespace(id=str(uuid4()), payload=dict(chunks[0].payload))
+    client = _RetrieveQdrant([stranger]); store = LibraryHybridQdrantStore(client=client); store.provision()
+    with pytest.raises(HybridQdrantError, match="response is invalid"):
+        store.fetch_authorized_adjacent_points(
+            collection_name=HYBRID_STUDENT_COLLECTION, requests=[_request(chunks[1].payload, (0,))],
+        )
+    with pytest.raises(HybridQdrantError, match="overlap"):
+        store.fetch_authorized_adjacent_points(
+            collection_name=HYBRID_STUDENT_COLLECTION,
+            requests=[_request(chunks[1].payload, (0, 2)), _request(chunks[1].payload, (2,))],
+        )
+    with pytest.raises(HybridQdrantError, match="owner"):
+        store.fetch_authorized_adjacent_points(
+            collection_name=HYBRID_STUDENT_COLLECTION, requests=[_request(chunks[1].payload, (0,), owner=None)],
+        )
+
+
+def test_one_batched_qdrant_call_returns_exactly_each_single_search():
+    """Plan 2026-11-11 wave 2.2b: dense and sparse, several texts, version batches, one round trip."""
+
+    import random
+    import warnings
+    from qdrant_client import QdrantClient
+
+    class _MemoryStore(LibraryHybridQdrantStore):
+        def _validate_indexes(self, _name, _indexes):
+            return None
+
+    class _CountingClient(QdrantClient):
+        batch_calls = 0
+        single_calls = 0
+
+        def query_batch_points(self, *args, **kwargs):
+            type(self).batch_calls += 1
+            return super().query_batch_points(*args, **kwargs)
+
+        def query_points(self, *args, **kwargs):
+            type(self).single_calls += 1
+            return super().query_points(*args, **kwargs)
+
+    rng = random.Random(1111)
+    client = _CountingClient(":memory:")
+    store = _MemoryStore(client=client, version_batch_size=50)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        store.provision()
+    course = "course/" + "f" * 64
+    versions = {uuid4(): uuid4() for _ in range(120)}
+    points = [_random_point(rng, course_ref=course, version_id=v, resource_id=r) for v, r in versions.items()]
+    for start in range(0, len(points), 16):
+        store.upsert_verified(collection_name=HYBRID_UNIVERSITY_COLLECTION, points=points[start:start + 16])
+    searches = []
+    for _ in range(3):
+        searches.append(dict(collection_name=HYBRID_UNIVERSITY_COLLECTION, vector_name=HYBRID_DENSE_VECTOR,
+                             authorized_versions=versions, course_ref=course, limit=20,
+                             dense_query=tuple(rng.uniform(-1.0, 1.0) for _ in range(VECTOR_SIZE)),
+                             excluded_page_kinds=("cover",)))
+        searches.append(dict(collection_name=HYBRID_UNIVERSITY_COLLECTION, vector_name=HYBRID_SPARSE_VECTOR,
+                             authorized_versions=versions, course_ref=course, limit=20,
+                             sparse_indices=(rng.randrange(1, 50), 70), sparse_values=(0.5, 0.9)))
+    singles = [store.search_authorized_versions(**search, timeout_seconds=5) for search in searches]
+    single_calls = _CountingClient.single_calls
+    many = store.search_authorized_versions_many(searches=searches, timeout_seconds=5)
+
+    assert _CountingClient.batch_calls == 1 and _CountingClient.single_calls == single_calls
+    assert [[(hit.id, hit.vector_name) for hit in hits] for hits in many] == \
+        [[(hit.id, hit.vector_name) for hit in hits] for hits in singles]
+    for got, want in zip(many, singles):
+        assert [hit.score for hit in got] == pytest.approx([hit.score for hit in want])
+    assert all(hits for hits in many) and len(many[0]) == 20
+
+
+def test_a_batched_search_revalidates_every_point_like_a_single_search():
+    chunks = _version_chunks(1, collection=HYBRID_UNIVERSITY_COLLECTION)
+    payload = {**chunks[0].payload, "course_ref": "course/other"}
+
+    class _BatchQdrant(_Qdrant):
+        def query_batch_points(self, **kwargs):
+            return [SimpleNamespace(points=[SimpleNamespace(id=str(uuid4()), score=0.5, payload=payload)])
+                    for _ in kwargs["requests"]]
+
+    store = LibraryHybridQdrantStore(client=_BatchQdrant()); store.provision()
+    version = UUID(chunks[0].payload["version_id"])
+    with pytest.raises(HybridQdrantError, match="crossed an authorization filter"):
+        store.search_authorized_versions_many(searches=[dict(
+            collection_name=HYBRID_UNIVERSITY_COLLECTION, vector_name=HYBRID_DENSE_VECTOR,
+            authorized_versions={version: UUID(chunks[0].payload["resource_id"])},
+            course_ref=chunks[0].payload["course_ref"], limit=5, dense_query=(0.1,) * VECTOR_SIZE,
+        )])

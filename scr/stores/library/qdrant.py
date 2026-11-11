@@ -51,6 +51,7 @@ from .contracts import LMS_RESOURCE_COMPONENTS
 
 
 __all__ = [
+    "AdjacentRequest",
     "LibraryAdjacentChunk",
     "LibraryQdrantError",
     "LibraryQdrantSettings",
@@ -316,6 +317,18 @@ def require_known_collection(
 
     if collection_name not in known:
         raise error_type(message)
+
+
+@dataclass(frozen=True, slots=True)
+class AdjacentRequest:
+    """The neighbours of one authorized seed (plan 2026-11-11, wave 2.2d)."""
+
+    version_id: UUID
+    resource_id: UUID
+    course_ref: str
+    extraction_manifest_digest: str
+    neighbor_indexes: tuple[int, ...]
+    owner_user_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

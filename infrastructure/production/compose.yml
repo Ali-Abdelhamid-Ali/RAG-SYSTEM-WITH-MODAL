@@ -250,6 +250,10 @@ x-app-environment: &app-environment
   RAVEN_JOB_DB_THREADS: ${RAG_JOB_DB_THREADS:-0}
   RAVEN_JOB_GPU_GATE_CACHE_SECONDS: ${RAG_JOB_GPU_GATE_CACHE_SECONDS:-5}
   RAVEN_JOB_ACCEPT_LOCK_WAIT_SECONDS: ${RAG_JOB_ACCEPT_LOCK_WAIT_SECONDS:-30}
+  # Plan 2026-11-11 wave 2.4: 0 never pauses claims while the model starts.
+  RAVEN_JOB_COLD_START_PAUSE_MARGIN_SECONDS: ${RAG_JOB_COLD_START_PAUSE_MARGIN_SECONDS:-0}
+  # Plan 2026-11-11 wave 2.3: 0 asks the gateway's /readyz on every claim.
+  RAVEN_MODEL_READINESS_READY_CACHE_SECONDS: ${RAG_MODEL_READINESS_READY_CACHE_SECONDS:-0}
   # The search-embedding and rerank clients to the gateway: one connection
   # per concurrent retrieval (httpx's own 100 would refuse the 101st).
   RAVEN_LIBRARY_GATEWAY_MAX_CONNECTIONS: ${RAG_LIBRARY_GATEWAY_MAX_CONNECTIONS:-320}
@@ -303,6 +307,12 @@ x-app-environment: &app-environment
   # (raven_job_service.py), so it is not set, exactly as in the overlay.
   RAVEN_LIBRARY_RERANK_CANDIDATES: "20"
   RAVEN_LIBRARY_DIVERSITY_ENABLED: "false"
+  # Plan 2026-11-11 wave 2.2d: neighbours in one ID read per collection.
+  RAVEN_LIBRARY_NEIGHBOR_BATCHED: ${RAG_LIBRARY_NEIGHBOR_BATCHED:-false}
+  # Plan 2026-11-11 wave 2.2a/c: one embedding and one grouped rerank per question.
+  RAVEN_LIBRARY_BATCHED_RETRIEVAL: ${RAG_LIBRARY_BATCHED_RETRIEVAL:-false}
+  # Plan 2026-11-11 wave 2.2b: those searches' Qdrant reads in one batch per collection.
+  RAVEN_LIBRARY_QDRANT_BATCHED: ${RAG_LIBRARY_QDRANT_BATCHED:-false}
   # LMS sync (M13 T12/T13, rest mode since 2026-11-03): the library worker
   # (scr.integrations.lms_sync_app) reads LMS Course/Chapter/Lesson and their
   # files with the read-only service account, runs the periodic full sync and

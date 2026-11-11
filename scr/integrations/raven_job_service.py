@@ -8,6 +8,7 @@ can be mistaken for durable work after an API restart.
 from __future__ import annotations
 
 from scr.shared import local_gpu_gate
+from scr.shared.env_flags import strict_boolean
 from scr.shared.image_type import MAX_QUESTION_IMAGES
 from scr.shared.course_outline import CourseOutline, CourseOutlineChapter
 from scr.shared.answer_quality import (
@@ -79,7 +80,7 @@ from scr.integrations.raven_job_contract import (
     deterministic_reply_id,
     failure_notice_text,
 )
-from scr.integrations.model_gateway_readiness import ModelGatewayReadiness
+from scr.integrations.model_gateway_readiness import ModelGatewayReadiness, ready_cache_seconds_from_environment
 from scr.DB.transient_errors import transient_db_errno
 from scr.integrations.gpu_scale import BacklogScaleController, GatewayGpuScaler, GpuScaleSettings, run_scale_loop
 from scr.shared.service_auth import ServicePurpose, sign_service_request
@@ -96,11 +97,13 @@ from scr.integrations.answer_queue_wait import (
     RETIRED_QUEUE_WAIT_ENVS,
     AnswerQueueWaitSettings,
     next_wait,
+    queue_deadline,
 )
 # Same slice (``answering``): the dispatcher's capacity knobs (capacity plan 2026-11-09).
 from scr.integrations.raven_job_capacity import (
     MAX_DISPATCH_CONCURRENCY,
     CachedReadinessGate,
+    ColdStartClaimPause,
     DispatcherCapacitySettings,
     DispatcherThreadLimiters,
 )
@@ -4421,6 +4424,7 @@ class RavenJobDispatcher:
         # (every test double and any composition without a gateway URL)
         # keeps the previous behaviour exactly.
         self._model_readiness = model_readiness
+        self._cold_pause = ColdStartClaimPause(margin_seconds=settings.capacity.cold_start_pause_margin_seconds)
         if not isinstance(settings.queue_wait, AnswerQueueWaitSettings):
             raise ValueError("the answer queue wait settings are required")
         # Jobs this process has already shown the one ``starting`` snapshot
@@ -4548,6 +4552,13 @@ class RavenJobDispatcher:
             if not await self._gpu_gate.ready():
                 await asyncio.sleep(self._settings.capacity.gpu_gate_retry_seconds)
                 return None
+            if self._model_readiness is not None and self._cold_pause.active():
+                # Wave 2.4: one probe instead of claiming and requeuing every
+                # waiting question while the model starts.
+                if await self._model_readiness.state(require_verified=True) == "starting":
+                    await asyncio.sleep(self._settings.capacity.gpu_gate_retry_seconds)
+                    return None
+                self._cold_pause.resume()
             job = await self._repo_call(
                 "claim_next_generation",
                 lease_seconds=self._settings.generation_lease_seconds,
@@ -4819,6 +4830,14 @@ class RavenJobDispatcher:
             failure_kind=failure_kind,
             counts_as_provider_rejection=False,
         )
+        if not exhausted and failure_kind == MODEL_COLD_START_FAILURE_KIND:
+            now = datetime.now(timezone.utc)
+            deadline = queue_deadline(
+                accepted_at=getattr(job, "accepted_at", None),
+                first_claimed_at=getattr(job, "first_pre_dispatch_at", None),
+                now=now, settings=self._settings.queue_wait,
+            )
+            self._cold_pause.note_wait(seconds_to_deadline=(deadline - now).total_seconds())
         if announce_cold_start and not exhausted and job.id not in self._cold_start_announced:
             if len(self._cold_start_announced) >= 1_024:
                 self._cold_start_announced.clear()
@@ -6296,7 +6315,10 @@ async def run_native_dispatcher_from_environment(
             await anyio.to_thread.run_sync(checkpoints.check_ready)
             native_memory = NativeLangGraphMemory(session_factory=session_factory, checkpoints=checkpoints, renderer=chat._memory)
         if runtime_settings.queue_wait.enabled:
-            model_readiness = ModelGatewayReadiness(gateway_url=chat_settings.model_gateway_url)
+            model_readiness = ModelGatewayReadiness(
+                gateway_url=chat_settings.model_gateway_url,
+                ready_cache_seconds=ready_cache_seconds_from_environment(),
+            )
         # Capacity review B2/B10: "job ended" over the chat Redis (``job_done_notify``).
         job_done_settings = JobDoneNotifySettings.from_environment()
         if job_done_settings.enabled:
@@ -6677,6 +6699,39 @@ def _library_rerank_timeout_seconds() -> float:
     return timeout
 
 
+def _library_qdrant_batched() -> bool:
+    """``RAVEN_LIBRARY_QDRANT_BATCHED`` (plan 2026-11-11 wave 2.2b, default off).
+
+    On, a question with several search texts sends all its dense and sparse
+    Qdrant reads in one ``query_batch_points`` per collection.  It acts only
+    with ``RAVEN_LIBRARY_BATCHED_RETRIEVAL``, which searches the texts together.
+    """
+
+    return strict_boolean("RAVEN_LIBRARY_QDRANT_BATCHED", os.environ.get("RAVEN_LIBRARY_QDRANT_BATCHED"))
+
+
+def _library_batched_retrieval() -> bool:
+    """``RAVEN_LIBRARY_BATCHED_RETRIEVAL`` (plan 2026-11-11 wave 2.2a/c, default off).
+
+    On, a question with extra queries (the English rewrite, sub-questions)
+    embeds all its search texts in one request and reranks all its windows in
+    one grouped request (falling back to one per window if that is refused).
+    """
+
+    return strict_boolean("RAVEN_LIBRARY_BATCHED_RETRIEVAL", os.environ.get("RAVEN_LIBRARY_BATCHED_RETRIEVAL"))
+
+
+def _library_neighbor_batched() -> bool:
+    """``RAVEN_LIBRARY_NEIGHBOR_BATCHED`` (plan 2026-11-11 wave 2.2d, default off).
+
+    On, every kept source's neighbours are read with one Qdrant ID
+    ``retrieve`` per collection instead of one filtered ``scroll`` per source;
+    the chunks and their order are the same (``LibraryManifestNeighbors``).
+    """
+
+    return strict_boolean("RAVEN_LIBRARY_NEIGHBOR_BATCHED", os.environ.get("RAVEN_LIBRARY_NEIGHBOR_BATCHED"))
+
+
 def _library_neighbor_timeout_seconds() -> float:
     """Bound the manifest-adjacent read that widens each kept source.
 
@@ -7038,6 +7093,7 @@ def compose_native_library_context(
         # B14: cover/title/copyright/TOC/index pages never reach a prompt.
         excluded_page_kinds=excluded_page_kinds_from_environment(),
         embedder=hybrid_embedder(),
+        qdrant_batched=_library_qdrant_batched(),
         **(
             {
                 "qdrant_timeout_seconds": local_settings.qdrant_timeout_seconds,
@@ -7086,10 +7142,13 @@ def compose_native_library_context(
             reranker.close()
             raise
     if neighbor_timeout:
-        neighbors = LibraryManifestNeighbors(hybrid_qdrant=hybrid_qdrant, deadline_seconds=neighbor_timeout)
+        neighbors = LibraryManifestNeighbors(
+            hybrid_qdrant=hybrid_qdrant, deadline_seconds=neighbor_timeout, batched=_library_neighbor_batched(),
+        )
     retrieval = AuthorizedLibraryRetrievalService(
         management=LibraryManagementService(session_factory),
         search=search,
+        batched=_library_batched_retrieval(),
         post_processor=(
             BoundedRetrievalPostProcessor(reranker=reranker, neighbors=neighbors, policy=post_processing)
             if reranker is not None or neighbors is not None

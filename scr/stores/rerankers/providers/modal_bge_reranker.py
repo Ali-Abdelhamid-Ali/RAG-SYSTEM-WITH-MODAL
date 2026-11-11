@@ -126,6 +126,71 @@ class ModalBGEReranker(RerankerInterface):
         self._validate_gateway()
         return self._score_request(query, documents)
 
+    def score_groups(self, groups: list[tuple[str, list[str]]]) -> list[RerankerScoreResult]:
+        """Score several (query, documents) groups in one ``/v1/rerank`` request.
+
+        Plan 2026-11-11 wave 2.2c: the question and its rewrites/sub-questions
+        are reranked together.  A grouped request the GPU server refuses as a
+        request (a 4xx such as an older server without ``groups``, or one
+        group's over-long pair) is retried group by group, so the caller gets
+        exactly the per-group result or error it got before.  A cold or busy
+        model (502/503/504/429) and a transport failure raise unchanged, so the
+        dispatcher's queue wait still sees the same error.
+        """
+
+        results = [RerankerScoreResult((), None) for _ in groups]
+        live = [index for index, (_query, documents) in enumerate(groups) if documents]
+        if not live:
+            return results
+        self._validate_gateway()
+        if len(live) == 1:
+            results[live[0]] = self._score_request(*groups[live[0]])
+            return results
+        try:
+            scored = self._score_grouped_request([groups[index] for index in live])
+        except _GroupedRefused:
+            scored = [self._score_request(*groups[index]) for index in live]
+        for index, result in zip(live, scored, strict=True):
+            results[index] = result
+        return results
+
+    def _score_grouped_request(self, groups: list[tuple[str, list[str]]]) -> list[RerankerScoreResult]:
+        response: httpx.Response | None = None
+        try:
+            body, headers = self._gateway_request({
+                "model": "bge-reranker-v2-m3",
+                "groups": [{"query": query, "documents": documents} for query, documents in groups],
+            })
+            headers = {**headers, **gateway_correlation_headers()}
+            response = self._http.post(f"{self.gateway_url}/v1/rerank", content=body, headers=headers)
+        except httpx.HTTPError as error:
+            raise RuntimeError("Reranker gateway is unreachable") from error
+        try:
+            if 400 <= response.status_code < 500 and response.status_code != 429:
+                raise _GroupedRefused()
+            if response.status_code != 200:
+                raise with_gateway_status(
+                    RuntimeError(f"Reranker gateway request failed with status {response.status_code}"),
+                    response.status_code,
+                    not_dispatched=refusal_before_dispatch(response.status_code, response.headers) is not None,
+                )
+            payload = response.json()
+            answered = payload.get("groups") if isinstance(payload, dict) else None
+            if not isinstance(answered, list) or len(answered) != len(groups):
+                raise ValueError("unexpected grouped rerank response")
+            revision = _revision(payload)
+            return [
+                RerankerScoreResult(
+                    _checked_scores(item.get("data") if isinstance(item, dict) else None, len(documents)), revision,
+                )
+                for item, (_query, documents) in zip(answered, groups, strict=True)
+            ]
+        except (KeyError, TypeError, ValueError) as error:
+            raise RuntimeError("Reranker gateway response is invalid") from error
+        finally:
+            if response is not None:
+                response.close()
+
     def _score_request(self, query: str, documents: list[str]) -> RerankerScoreResult:
         response: httpx.Response | None = None
         try:
@@ -154,30 +219,44 @@ class ModalBGEReranker(RerankerInterface):
                 data = payload.get("data") or payload.get("results")
             else:
                 raise ValueError("missing rerank results")
-            if not isinstance(data, list):
-                raise ValueError("missing rerank results")
-            if not all(isinstance(item, dict) and type(item.get("index")) is int for item in data):
-                raise ValueError("invalid rerank indexes")
-            indexed = sorted(data, key=lambda item: item["index"])
-            indexes = [item["index"] for item in indexed]
-            scores = [item.get("relevance_score", item.get("score")) for item in indexed]
-            try:
-                finite_scores = [math.isfinite(float(score)) for score in scores]
-            except (TypeError, ValueError, OverflowError):
-                finite_scores = []
-            if (
-                indexes != list(range(len(documents)))
-                or len(scores) != len(documents)
-                or any(not isinstance(score, (int, float)) or isinstance(score, bool) for score in scores)
-                or len(finite_scores) != len(scores) or not all(finite_scores)
-            ):
-                raise ValueError("unexpected reranker score count")
-            revision = payload.get("model_revision") if isinstance(payload, dict) else None
-            if not (isinstance(revision, str) and len(revision) == 40 and all(char in "0123456789abcdef" for char in revision)):
-                revision = None
-            return RerankerScoreResult(tuple(float(score) for score in scores), revision)
+            return RerankerScoreResult(_checked_scores(data, len(documents)), _revision(payload))
         except (KeyError, TypeError, ValueError) as error:
             raise RuntimeError("Reranker gateway response is invalid") from error
         finally:
             if response is not None:
                 response.close()
+
+
+class _GroupedRefused(Exception):
+    """The grouped request was refused as a request; fall back to one per group."""
+
+
+def _checked_scores(data: object, count: int) -> tuple[float, ...]:
+    """Validate one rerank result list (indexes 0..count-1, finite scores) in index order."""
+
+    if not isinstance(data, list):
+        raise ValueError("missing rerank results")
+    if not all(isinstance(item, dict) and type(item.get("index")) is int for item in data):
+        raise ValueError("invalid rerank indexes")
+    indexed = sorted(data, key=lambda item: item["index"])
+    indexes = [item["index"] for item in indexed]
+    scores = [item.get("relevance_score", item.get("score")) for item in indexed]
+    try:
+        finite_scores = [math.isfinite(float(score)) for score in scores]
+    except (TypeError, ValueError, OverflowError):
+        finite_scores = []
+    if (
+        indexes != list(range(count))
+        or len(scores) != count
+        or any(not isinstance(score, (int, float)) or isinstance(score, bool) for score in scores)
+        or len(finite_scores) != len(scores) or not all(finite_scores)
+    ):
+        raise ValueError("unexpected reranker score count")
+    return tuple(float(score) for score in scores)
+
+
+def _revision(payload: object) -> str | None:
+    revision = payload.get("model_revision") if isinstance(payload, dict) else None
+    if isinstance(revision, str) and len(revision) == 40 and all(char in "0123456789abcdef" for char in revision):
+        return revision
+    return None

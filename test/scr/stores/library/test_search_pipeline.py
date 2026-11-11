@@ -420,7 +420,7 @@ def test_search_reaches_the_index_only_through_read_port_operations() -> None:
         for node in ast.walk(tree)
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Attribute) and node.value.attr == "_qdrant"
     }
-    assert on_store == {"verify_ready", "close", "search_authorized_versions"}
+    assert on_store == {"verify_ready", "close", "search_authorized_versions", "search_authorized_versions_many"}
     assert on_store <= _public_methods(LibraryHybridIndexReader)
     named = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
     assert not (named & _WRITE_OPERATIONS)
@@ -723,3 +723,106 @@ def test_search_returns_the_pre_split_rankings_for_fixed_queries() -> None:
                 assert (value is None) == (expected_value is None), key
                 if expected_value is not None:
                     assert value == pytest.approx(expected_value, abs=1e-6), key
+
+
+def test_search_many_embeds_every_text_once_and_equals_one_search_per_text():
+    """Plan 2026-11-11 wave 2.2a: one embedding request; each text's hits are its own search's."""
+
+    class _Embedder:
+        def __init__(self): self.calls = []
+        def embed_texts(self, texts, *, timeout_seconds):
+            self.calls.append(list(texts))
+            return [SimpleNamespace(dense=(0.1 * (1 + len(text) % 3),) * VECTOR_SIZE, sparse_indices=(len(text),),
+                                    sparse_values=(0.2,)) for text in texts]
+        def close(self): pass
+
+    class _Qdrant:
+        def __init__(self): self.calls = []
+        def search_authorized_versions(self, **kwargs):
+            self.calls.append(kwargs)
+            key = kwargs.get("dense_query") or kwargs.get("sparse_indices")
+            values = []
+            for rank, (version_id, resource_id) in enumerate(kwargs["authorized_versions"].items()):
+                candidate = SimpleNamespace(version_id=version_id, resource_id=resource_id,
+                                            course_ref=kwargs["course_ref"], chapter_ref=None)
+                score = (hash(key) % 100) / 100 + rank * 0.01
+                values.append(HybridRawSearchHit(version_id, score, _hybrid_payload(candidate, owner_user_id=None, scope="public"),
+                                                 kwargs["collection_name"], kwargs["vector_name"]))
+            return values
+        def close(self): pass
+
+    course = _context().course_ref
+    candidates = [
+        LibrarySearchCandidate(resource_id=uuid4(), version_id=uuid4(), course_ref=course, chapter_ref=None,
+                               scope="public", lease=SearchLease(uuid4(), uuid4(), uuid4(), "holder"),
+                               index_profile="hybrid-v1")
+        for _ in range(3)
+    ]
+    texts = ("user: myopia", "myopia definition", "user: lens power?")
+    batched_embedder = _Embedder()
+    many = HybridLibrarySearchPipeline(qdrant=_Qdrant(), embedder=batched_embedder).search_many_with_query_vectors(
+        queries=texts, candidates=candidates, owner_user_id="student@example.invalid",
+    )
+    single_embedder = _Embedder()
+    single = [
+        HybridLibrarySearchPipeline(qdrant=_Qdrant(), embedder=single_embedder).search_with_query_vectors(
+            query=text, candidates=candidates, owner_user_id="student@example.invalid",
+        )
+        for text in texts
+    ]
+    assert batched_embedder.calls == [list(texts)] and len(single_embedder.calls) == 3
+    assert [[(hit.id, hit.fused_rank_score) for hit in run.hits] for run in many] == \
+        [[(hit.id, hit.fused_rank_score) for hit in run.hits] for run in single]
+
+
+def test_batched_qdrant_reads_fuse_each_text_exactly_like_its_own_search():
+    """Plan 2026-11-11 wave 2.2b: one batched call; per-text hits equal the per-read path."""
+
+    from scr.stores.library.hybrid_qdrant import HYBRID_SPARSE_VECTOR as _SPARSE
+
+    class _Embedder:
+        def embed_texts(self, texts, *, timeout_seconds):
+            return [SimpleNamespace(dense=(0.1 * (1 + i),) * VECTOR_SIZE,
+                                    sparse_indices=(() if i == 1 else (i + 1,)), sparse_values=(() if i == 1 else (0.3,)))
+                    for i, _ in enumerate(texts)]
+        def close(self): pass
+
+    class _Qdrant:
+        def __init__(self): self.single = 0; self.batched = 0
+        def search_authorized_versions(self, **kwargs):
+            self.single += 1
+            key = kwargs.get("dense_query") or kwargs.get("sparse_indices")
+            hits = []
+            for rank, (version_id, resource_id) in enumerate(sorted(kwargs["authorized_versions"].items())):
+                candidate = SimpleNamespace(version_id=version_id, resource_id=resource_id,
+                                            course_ref=kwargs["course_ref"], chapter_ref=None)
+                scope = "private" if kwargs["collection_name"] == HYBRID_STUDENT_COLLECTION else "public"
+                hits.append(HybridRawSearchHit(version_id, ((hash(key) + rank) % 97) / 97,
+                                               _hybrid_payload(candidate, owner_user_id=kwargs["owner_user_id"], scope=scope),
+                                               kwargs["collection_name"], kwargs["vector_name"]))
+            return hits
+        def search_authorized_versions_many(self, *, searches, timeout_seconds=None):
+            self.batched += 1
+            single = self.single
+            out = [self.search_authorized_versions(**search) for search in searches]
+            self.single = single
+            return out
+        def close(self): pass
+
+    course = _context().course_ref
+    candidates = [
+        LibrarySearchCandidate(resource_id=uuid4(), version_id=uuid4(), course_ref=course, chapter_ref=None,
+                               scope=scope, lease=SearchLease(uuid4(), uuid4(), uuid4(), "holder"),
+                               index_profile="hybrid-v1")
+        for scope in ("public", "public", "private")
+    ]
+    texts = ("user: a", "b b", "user: c?")
+    old_qdrant, new_qdrant = _Qdrant(), _Qdrant()
+    old = HybridLibrarySearchPipeline(qdrant=old_qdrant, embedder=_Embedder()).search_many_with_query_vectors(
+        queries=texts, candidates=candidates, owner_user_id="student@example.invalid")
+    new = HybridLibrarySearchPipeline(qdrant=new_qdrant, embedder=_Embedder(), qdrant_batched=True) \
+        .search_many_with_query_vectors(queries=texts, candidates=candidates, owner_user_id="student@example.invalid")
+    assert [[(h.id, h.fused_rank_score) for h in run.hits] for run in new] == \
+        [[(h.id, h.fused_rank_score) for h in run.hits] for run in old]
+    assert new_qdrant.batched == 1 and new_qdrant.single == 0 and old_qdrant.single == 10
+    assert _SPARSE == "sparse"

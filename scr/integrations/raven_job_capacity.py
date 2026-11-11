@@ -28,6 +28,13 @@ size; ``raven_job_service`` applies them.
   the queue's quota locks (MariaDB ``GET_LOCK``) before the queue counts as
   busy.  ``0`` keeps the earlier zero-wait lock with a short client backoff,
   under which a burst of 300 saw false "queue full" (503) answers.
+* ``RAVEN_JOB_COLD_START_PAUSE_MARGIN_SECONDS`` -- plan 2026-11-11 wave 2.4.
+  While the model is starting, the generation loop stops claiming (one
+  readiness probe per pause step instead of a claim, a probe and a requeue
+  per waiting question) until this many seconds before the earliest queue
+  deadline of the questions this dispatcher requeued; then it claims as
+  before, so a question past its deadline still fails with its notice.
+  ``0`` (the default) never pauses: the earlier behaviour.
 
 Each bound below is the range a value is checked against; the defaults are
 the code defaults, and production sets its measured values in
@@ -47,6 +54,7 @@ import anyio
 
 __all__ = [
     "CachedReadinessGate",
+    "ColdStartClaimPause",
     "DispatcherCapacitySettings",
     "DispatcherThreadLimiters",
     "MAX_DISPATCH_CONCURRENCY",
@@ -64,6 +72,7 @@ _BOUNDS: dict[str, tuple[str, float, float, float, bool]] = {
     "gpu_gate_cache_seconds": ("RAVEN_JOB_GPU_GATE_CACHE_SECONDS", 5.0, 0.0, 60.0, False),
     "gpu_gate_retry_seconds": ("RAVEN_JOB_GPU_GATE_RETRY_SECONDS", 2.0, 0.1, 60.0, False),
     "accept_lock_wait_seconds": ("RAVEN_JOB_ACCEPT_LOCK_WAIT_SECONDS", 30.0, 0.0, 120.0, False),
+    "cold_start_pause_margin_seconds": ("RAVEN_JOB_COLD_START_PAUSE_MARGIN_SECONDS", 0.0, 0.0, 120.0, False),
 }
 
 
@@ -90,6 +99,8 @@ class DispatcherCapacitySettings:
     #: The pause after the gate said "not ready" (was a literal 2 s).
     gpu_gate_retry_seconds: float = 2.0
     accept_lock_wait_seconds: float = 30.0
+    #: ``0``: never pause claims while the model starts (see the docstring).
+    cold_start_pause_margin_seconds: float = 0.0
 
     def __post_init__(self) -> None:
         for field_name, (env_name, _default, minimum, maximum, integer) in _BOUNDS.items():
@@ -111,6 +122,47 @@ class DispatcherCapacitySettings:
         """Threads for database calls: the explicit value, else every pooled connection."""
 
         return self.db_threads or max(1, int(pool_size) + int(max_overflow))
+
+
+class ColdStartClaimPause:
+    """When the generation loop may stop claiming while the model starts (wave 2.4).
+
+    It knows only the deadlines of the questions this process requeued for a
+    starting model.  It is active while the earliest of them is more than
+    ``margin_seconds`` away; the caller then probes readiness once and claims
+    nothing while the model is still starting.  At the margin, or once the
+    model is ready (``resume``), claiming goes on as before, which is where an
+    expired question is failed.  A question no process has claimed yet is
+    newer than every known one, so its deadline is later than the resumption.
+    """
+
+    def __init__(self, *, margin_seconds: float, clock: Callable[[], float] = time.monotonic) -> None:
+        self._margin = float(margin_seconds)
+        self._clock = clock
+        self._earliest: float | None = None
+
+    @property
+    def enabled(self) -> bool:
+        return self._margin > 0
+
+    def note_wait(self, *, seconds_to_deadline: float) -> None:
+        """Record one requeued question's queue deadline."""
+
+        if not self.enabled:
+            return
+        deadline = self._clock() + max(0.0, float(seconds_to_deadline))
+        self._earliest = deadline if self._earliest is None else min(self._earliest, deadline)
+
+    def active(self) -> bool:
+        if self._earliest is None:
+            return False
+        if self._clock() >= self._earliest - self._margin:
+            self._earliest = None  # claim again; requeued questions record afresh
+            return False
+        return True
+
+    def resume(self) -> None:
+        self._earliest = None
 
 
 @dataclass(frozen=True)

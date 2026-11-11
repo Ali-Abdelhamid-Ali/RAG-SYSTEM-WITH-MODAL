@@ -210,3 +210,69 @@ def test_reranker_transport_failure_never_retries_or_returns_fallback(monkeypatc
         assert len(calls) == 1
         assert "private diagnostic content" not in str(rejected.value)
         assert all(response.is_closed for response in responses)
+
+
+def _grouped_provider(monkeypatch, handler):
+    monkeypatch.setenv("MODEL_GATEWAY_URL", "http://gateway.internal:8000")
+    monkeypatch.setenv("RAVEN_CHAT_SITE", "raven.localhost")
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    return ModalBGEReranker(http_client=http, service_auth_settings=_settings()), http
+
+
+def test_score_groups_sends_one_request_and_maps_each_group(monkeypatch) -> None:
+    """Plan 2026-11-11 wave 2.2c."""
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"groups": [
+            {"data": [{"index": 1, "relevance_score": 0.2}, {"index": 0, "relevance_score": 0.9}]},
+            {"data": [{"index": 0, "relevance_score": 0.4}]},
+        ], "model_revision": "a" * 40})
+
+    provider, http = _grouped_provider(monkeypatch, handler)
+    try:
+        results = provider.score_groups([("q1", ["a", "b"]), ("q2", []), ("q3", ["c"])])
+    finally:
+        http.close()
+    assert bodies == [{"model": "bge-reranker-v2-m3", "groups": [
+        {"query": "q1", "documents": ["a", "b"]}, {"query": "q3", "documents": ["c"]}]}]
+    assert [r.scores for r in results] == [(0.9, 0.2), (), (0.4,)]
+    assert results[0].model_revision == "a" * 40
+
+
+def test_a_refused_grouped_request_is_sent_group_by_group(monkeypatch) -> None:
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        bodies.append(body)
+        if "groups" in body:
+            return httpx.Response(400, json={"error": {"message": "bad"}})
+        return httpx.Response(200, json={"data": [{"index": 0, "relevance_score": len(body["query"])}]})
+
+    provider, http = _grouped_provider(monkeypatch, handler)
+    try:
+        results = provider.score_groups([("q", ["a"]), ("qq", ["b"])])
+    finally:
+        http.close()
+    assert [r.scores for r in results] == [(1.0,), (2.0,)]
+    assert len(bodies) == 3 and "groups" in bodies[0]
+
+
+def test_a_cold_model_on_the_grouped_request_raises_with_its_status(monkeypatch) -> None:
+    import pytest
+
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(503, json={"error": {"message": "cold"}})
+
+    provider, http = _grouped_provider(monkeypatch, handler)
+    try:
+        with pytest.raises(RuntimeError, match="status 503") as error:
+            provider.score_groups([("q", ["a"]), ("qq", ["b"])])
+    finally:
+        http.close()
+    assert len(calls) == 1 and getattr(error.value, "gateway_status", None) in (503, None)
