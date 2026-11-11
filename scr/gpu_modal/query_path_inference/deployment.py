@@ -211,7 +211,8 @@ class QueryPathServer:
 # A small CPU function, not the GPU server: it must answer while the GPU app is
 # at zero.  The gateway calls it with the app's proxy token; it sets the GPU
 # server's runtime floor with ``update_autoscaler`` and records an expiry that
-# the cron below enforces, so a lost release never leaves GPUs billing.
+# the guard below enforces, so a lost release never leaves GPUs billing.  The
+# guard runs only while a raise stands; nothing here runs when there is no load.
 SCALE_FUNCTION = "gpu_scale"
 SCALE_STORE = "rag-gpu-scale"
 # The serving image already carries FastAPI and this package, so the control
@@ -239,16 +240,24 @@ def gpu_scale(body: dict) -> dict:
     server = modal.Server.from_name(APP_NAME, "QueryPathServer")
     store = modal.Dict.from_name(SCALE_STORE, create_if_missing=True)
     decision = scale_control.apply_scale(wanted, ttl, server=server, store=store)
-    print(json.dumps({"event": "gpu_scale", "min_containers": decision.min_containers, "ttl_seconds": ttl}), flush=True)
+    guard = decision.min_containers > 0 and scale_control.claim_guard(store=store)
+    if guard:
+        gpu_scale_guard.spawn()
+    print(json.dumps({"event": "gpu_scale", "min_containers": decision.min_containers, "ttl_seconds": ttl,
+                      "guard_started": bool(guard)}), flush=True)
     return decision.as_dict()
 
 
-@app.function(image=_scale_image, cpu=0.125, memory=128, timeout=30, schedule=modal.Period(minutes=1))
-def gpu_scale_expiry() -> None:
-    """Put an expired raise back to the static floor of zero."""
+@app.function(image=_scale_image, cpu=0.125, memory=128, timeout=scale_control.GUARD_BUDGET_SECONDS + 120)
+def gpu_scale_guard() -> None:
+    """Put a raise back to zero once it expires; started by ``gpu_scale``, ends with the raise."""
+
+    import time
 
     server = modal.Server.from_name(APP_NAME, "QueryPathServer")
     store = modal.Dict.from_name(SCALE_STORE, create_if_missing=True)
-    if scale_control.expire_scale(server=server, store=store):
-        print(json.dumps({"event": "gpu_scale_expired", "min_containers": 0}), flush=True)
+    outcome = scale_control.run_expiry_guard(server=server, store=store, sleep=time.sleep)
+    if outcome == "budget" and scale_control.claim_guard(store=store):
+        gpu_scale_guard.spawn()  # a long burst: hand over to a fresh guard
+    print(json.dumps({"event": "gpu_scale_guard", "outcome": outcome}), flush=True)
 

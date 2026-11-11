@@ -14,7 +14,8 @@ it asks for every container it needs at once:
 clamped to ``[0, max_containers]``.  ``N <= 1`` asks for nothing: one container
 is Modal's normal scale-from-zero.  A raise is renewed before its expiry while
 the backlog holds and released (``0``) when the backlog is gone; the Modal side
-also expires it on its own (``scale_control.expire_scale``).
+also expires it on its own (an expiry guard that lives only while a raise stands,
+``scale_control.run_expiry_guard``).
 
 The port (``GpuScaler``) is owned here; the gateway adapter lives below and is
 wired only by the dispatcher's composition root.

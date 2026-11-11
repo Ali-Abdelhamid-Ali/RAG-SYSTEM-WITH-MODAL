@@ -1409,7 +1409,7 @@ dc exec dispatcher python -m tools.chat_jobs resolve-uncertain <job_id> --yes
 - **التوسع:**
   - الـdispatcher بيحسب عدد الـcontainers اللي محتاجهم من الطابور (`RAVEN_GPU_SCALE_*`)؛
   - وبيطلبهم مرة واحدة من `POST /v1/gpu/scale` في الـgateway، اللي بيوصّلها لـfunction `gpu_scale` على Modal (`update_autoscaler`)؛
-  - **وكل طلب ليه صلاحية.** cron على Modal بيرجّع العدد لصفر بعد ما تخلص.
+  - **وكل طلب ليه صلاحية.** حارس (`gpu_scale_guard`) بيبدأ مع أول طلب توسّع، وبيرجّع العدد لصفر لما الصلاحية تخلص، وبيقفل مع انتهاء الطلب. مفيش أي function شغالة على Modal وقت مافيش ضغط (2026-11-11، كان قبلها cron كل دقيقة).
   - `GPU_SCALE_URL` بييجي من prepare2 بـ`prepare_secrets --import-env … --rotate modal`، ومن غيره التوسع مقفول.
 - **عدد عمليات الـdispatcher (2026-11-10):** عملية Python واحدة بتشتغل على حوالي core واحد (الـGIL)، والدفعة الباردة الأولى على السيرفر شغّلت 18 بس من الـ96 مكان. علشان كده:
   - `RAG_DISPATCHER_REPLICAS` في `.env.production` (الافتراضي 1) بيحدد عدد العمليات؛

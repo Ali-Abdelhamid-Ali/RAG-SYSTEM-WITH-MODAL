@@ -11,8 +11,12 @@ redeploy resets (Modal Server reference).
 
 Safety:
 * ``N`` is clamped to ``[0, ceiling]`` here, whatever the caller sends;
-* every raise carries an expiry; a cron function puts the floor back to 0
-  once it passes, so a lost "release" call never leaves GPUs billing;
+* every raise carries an expiry, and an expiry guard puts the floor back to 0
+  once it passes, so a lost "release" call never leaves GPUs billing.  The
+  guard exists only while a raise stands (2026-11-11, owner: nothing runs when
+  there is no load): the scale function starts it with the first raise, it
+  sleeps until the expiry, follows renewals, and ends once the floor is 0.  It
+  replaces a cron that woke every minute all day;
 * the static deploy stays ``min_containers=0`` (prepare2's scale-to-zero proof).
 
 This module is stdlib-only so the small CPU function can load it without the
@@ -24,12 +28,21 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Protocol
 
-__all__ = ["ScaleDecision", "ScaleRequestError", "apply_scale", "expire_scale", "parse_scale_request"]
+__all__ = [
+    "GUARD_BUDGET_SECONDS", "ScaleDecision", "ScaleRequestError", "apply_scale", "claim_guard", "expire_scale",
+    "parse_scale_request", "run_expiry_guard",
+]
 
 #: The longest a raise may stand before the cron puts it back.
 MAX_TTL_SECONDS = 1_800
 MIN_TTL_SECONDS = 30
 _STORE_KEY = "query_server_floor"
+_GUARD_KEY = "expiry_guard_until"
+#: How long one guard runs before it hands over to a fresh one (a Modal
+#: function has a timeout); a raise is at most MAX_TTL_SECONDS, renewals extend it.
+GUARD_BUDGET_SECONDS = 3_600
+#: The guard wakes this long after the recorded expiry, so it never races a renewal.
+GUARD_GRACE_SECONDS = 5
 
 
 class ScaleRequestError(ValueError):
@@ -93,3 +106,60 @@ def expire_scale(*, server: AutoscalerServer, store: FloorStore, clock: Callable
     server.update_autoscaler(min_containers=0)
     store[_STORE_KEY] = {"min_containers": 0, "expires_at": 0.0}
     return True
+
+
+def _floor(store: FloorStore) -> tuple[int, float]:
+    current = store.get(_STORE_KEY) or {}
+    if not isinstance(current, Mapping):
+        return 0, 0.0
+    floor = current.get("min_containers", 0)
+    expires = current.get("expires_at", 0.0)
+    return (floor if isinstance(floor, int) else 0), (float(expires) if isinstance(expires, (int, float)) else 0.0)
+
+
+def claim_guard(*, store: FloorStore, clock: Callable[[], float] = time.time) -> bool:
+    """``True`` when no guard is alive, after marking a new one alive for its budget.
+
+    The scale function calls this after a raise and starts a guard only on
+    ``True``, so one guard watches the floor however many renewals arrive.
+    """
+
+    alive_until = store.get(_GUARD_KEY) or 0.0
+    now = clock()
+    if isinstance(alive_until, (int, float)) and alive_until > now:
+        return False
+    store[_GUARD_KEY] = now + GUARD_BUDGET_SECONDS
+    return True
+
+
+def run_expiry_guard(
+    *, server: AutoscalerServer, store: FloorStore, sleep: Callable[[float], None],
+    clock: Callable[[], float] = time.time, budget_seconds: float = GUARD_BUDGET_SECONDS,
+) -> str:
+    """Wait for the standing raise to expire, then reset it; return why the guard ended.
+
+    ``reset``: the raise expired and the floor is 0 again.  ``released``: the
+    dispatcher already set 0.  ``budget``: the raise is still renewed when this
+    guard's time is up, so the caller starts a fresh guard.  On ``reset`` and
+    ``released`` the alive mark is cleared and the floor read once more, so a
+    raise that landed meanwhile is never left without a guard.
+    """
+
+    deadline = clock() + budget_seconds
+    while True:
+        floor, expires = _floor(store)
+        now = clock()
+        if floor and expires <= now:
+            expire_scale(server=server, store=store, clock=clock)
+            floor, outcome = 0, "reset"
+        elif not floor:
+            outcome = "released"
+        if not floor:
+            store[_GUARD_KEY] = 0.0
+            if _floor(store)[0]:          # a raise landed while ending
+                store[_GUARD_KEY] = clock() + budget_seconds
+                continue
+            return outcome
+        if now >= deadline:
+            return "budget"
+        sleep(max(0.0, min(expires - now + GUARD_GRACE_SECONDS, deadline - now)))
