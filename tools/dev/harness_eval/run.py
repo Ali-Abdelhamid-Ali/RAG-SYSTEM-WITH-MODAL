@@ -90,10 +90,14 @@ def push_overlay() -> None:
 OWNER = "student-a@test.albasarcamp.org"
 
 
-def load_cases(*, private: bool = True) -> list[dict]:
+def load_cases(*, private: bool = True, extra: Path | None = None) -> list[dict]:
     cases = json.loads(CASES.read_text(encoding="utf-8"))["cases"]
     if private and PRIVATE.exists():
         cases += json.loads(PRIVATE.read_text(encoding="utf-8"))["cases"]
+    if extra is not None:
+        # A separate labelled set (e.g. the 2026-11-11 image accuracy set) that
+        # never joins the dev/held-out corpus.
+        cases += json.loads(extra.read_text(encoding="utf-8"))["cases"]
     return cases
 
 
@@ -182,6 +186,8 @@ def main(argv=None) -> int:
     parser.add_argument("--abort-rate", type=float, default=0.04)
     parser.add_argument("--requeue-retries", type=int, default=3)
     parser.add_argument("--tag", default="")
+    parser.add_argument("--extra-cases", type=Path, default=None,
+                        help="a JSON file of more cases ({\"cases\": [...]}), kept apart from the corpus")
     parser.add_argument("--release", default="", help="run in a one-off container of this installed release")
     parser.add_argument("--overlay-src", action="store_true",
                         help="mount the working tree's scr/ over the release image (Probe on unreleased code)")
@@ -197,7 +203,7 @@ def main(argv=None) -> int:
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 2
-    cases = select(load_cases(), split=args.split, kinds=args.kinds, ids=args.ids, allow_heldout=args.allow_heldout)
+    cases = select(load_cases(extra=args.extra_cases), split=args.split, kinds=args.kinds, ids=args.ids, allow_heldout=args.allow_heldout)
     if not cases:
         raise SystemExit("no case matches")
     bundle = build_bundle(cases, variant, args)
