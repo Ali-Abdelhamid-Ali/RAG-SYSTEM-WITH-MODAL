@@ -666,3 +666,46 @@ def test_a_bulk_lease_refuses_a_version_that_stopped_being_active(session_factor
             repository.acquire_search_leases(actor=actors["student"], pairs=list(expected.items()),
                                              holder="request-stale", seconds=60)
         assert refused.value.code == "search_inactive_version"
+
+
+def test_an_acquisition_deletes_expired_leases_only_when_one_exists(session_factory, actors):
+    """2026-11-11: the range delete ran on every acquisition and deadlocked under load."""
+    from datetime import timedelta
+    from uuid import uuid4
+
+    from sqlalchemy import event
+    from scr.DB.models.rag_library import RagLibrarySearchLease
+
+    _local_chapter(session_factory, "chapter:expiry")
+    expected = _bulk_public_resources(session_factory, count=3, chapter_ref="chapter:expiry")
+    service = LibraryManagementService(session_factory)
+    deletes: list[str] = []
+
+    def count_deletes(conn, cursor, statement, *args):
+        if statement.lstrip().upper().startswith("DELETE") and "rag_library_search_leases" in statement:
+            deletes.append(statement)
+
+    with session_factory() as session:
+        engine = session.get_bind()
+    event.listen(engine, "before_cursor_execute", count_deletes)
+    try:
+        service.acquire_search_candidates(
+            actor=actors["student"], course_ref=COURSE, holder="request-clean",
+            chapter_refs=frozenset({"chapter:expiry"}), private_resource_ids=frozenset(),
+        )
+        assert deletes == []          # nothing expired: no locking delete at all
+        resource_id, version_id = next(iter(expected.items()))
+        from datetime import datetime, timezone
+        with session_factory.begin() as session:
+            session.add(RagLibrarySearchLease(id=uuid4(), resource_id=resource_id, version_id=version_id,
+                                              holder="crashed-request",
+                                              expires_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=5)))
+        service.acquire_search_candidates(
+            actor=actors["student"], course_ref=COURSE, holder="request-after-crash",
+            chapter_refs=frozenset({"chapter:expiry"}), private_resource_ids=frozenset(),
+        )
+        assert len(deletes) == 1      # the expired lease is still cleaned up
+        with session_factory() as session:
+            assert session.query(RagLibrarySearchLease).filter_by(holder="crashed-request").count() == 0
+    finally:
+        event.remove(engine, "before_cursor_execute", count_deletes)

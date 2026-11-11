@@ -1581,8 +1581,19 @@ class LibraryRepository:
         now = utc_now()
         expires_at = now + timedelta(seconds=seconds)
         for batch in _batched(version_ids, _LEASE_LOCK_BATCH):
-            self._session.execute(delete(RagLibrarySearchLease).where(
-                RagLibrarySearchLease.version_id.in_(batch), RagLibrarySearchLease.expires_at <= now))
+            # 2026-11-11 (one-container test, 80 users on one course): the
+            # range delete ran on every acquisition and locked rows other
+            # requests were deleting by holder -- InnoDB deadlocks, 1-1.4% of
+            # retrievals failed.  An expired lease exists only after a crashed
+            # request, so a lock-free read decides first; the delete (and its
+            # locks) runs only when there is something to delete.
+            expired = self._session.scalar(
+                select(RagLibrarySearchLease.id).where(
+                    RagLibrarySearchLease.version_id.in_(batch), RagLibrarySearchLease.expires_at <= now,
+                ).limit(1))
+            if expired is not None:
+                self._session.execute(delete(RagLibrarySearchLease).where(
+                    RagLibrarySearchLease.version_id.in_(batch), RagLibrarySearchLease.expires_at <= now))
         # A holder names one request, so its own earlier leases are read
         # without a lock (no gap lock that a concurrent insert could meet).
         existing: dict[UUID, RagLibrarySearchLease] = {}
