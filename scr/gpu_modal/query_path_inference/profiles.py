@@ -63,12 +63,21 @@ PROFILES: Mapping[str, Mapping[str, str]] = {
         "modal_gpu": "L40S",
         "max_containers": "4",
         "max_inputs": "320",
-        "target_inputs": "96",
+        # Plan 2026-11-11 wave 1B, measured on production (21ce86e, one L40S):
+        # 6.8 / 10.3 / 11.8 / 12.35 questions/s at 24 / 48 / 72 / 96 at once,
+        # the curve flattening at ~96 (lanes 60% busy, KV 12%, no SGLang queue).
+        # A question holds one GPU input at a time, so Modal opens the next
+        # container at 90% of that knee.
+        "target_inputs": "86",
         "sglang_max_running_requests": "128",
         "sglang_cuda_graph_max_batch_size": "128",
-        # Plan 2026-11-11 wave 1A.5: 11 graphs instead of 20; adopted only if
-        # decode throughput at 96 running is unchanged and the start is shorter.
+        # Plan 2026-11-11 wave 1A.5: 11 graphs instead of 20 (measured: the
+        # in-container start fell from ~170 s to ~98 s with 1A.6).
         "sglang_cuda_graph_batch_sizes": "1,2,4,8,16,24,32,48,64,96,128",
+        # Wave 1A.1/1A.6, measured 2026-11-11: start-up parity "within"; rerank
+        # lane 34% busy at 80 (was 75-81%); models ready 1.3 s after SGLang (was 25 s).
+        "rerank_scorer": "direct",
+        "query_models_preload": "parallel_cpu",
         "sglang_schedule_policy": "lpm",
         "max_queue_depth": "400",
     },
