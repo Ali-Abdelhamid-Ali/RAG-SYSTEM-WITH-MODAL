@@ -23,12 +23,12 @@ class MemoryFinalizerTests(SQLFinalizerFixture):
         with self.factory() as s:
             self.assertIsNone(s.get(UserMemoryFact, mine)); self.assertIsNotNone(s.get(UserMemoryFact, other))
 
-    def test_legacy_null_state_refuses_without_deleting_proven_state(self):
+    def test_legacy_null_state_preserved_while_proven_state_removed(self):
         mine = self.state(self.epoch); legacy = self.state(None)
-        with self.assertRaises(RetirementOperationConflict): self.run_final()
+        self.run_final()
         with self.factory() as s:
-            self.assertIsNotNone(s.get(UserMemoryFact, mine)); self.assertIsNotNone(s.get(UserMemoryFact, legacy))
-            self.assertIsNone(s.get(RetirementSQLReceipt, 'operation-123'))
+            self.assertIsNone(s.get(UserMemoryFact, mine)); self.assertIsNotNone(s.get(UserMemoryFact, legacy))
+            self.assertIsNotNone(s.get(RetirementSQLReceipt, 'operation-123'))
 
     def test_forged_v2_provenance_refuses(self):
         mine = self.state(self.epoch)

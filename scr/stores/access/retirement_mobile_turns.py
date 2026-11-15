@@ -8,16 +8,17 @@ from scr.stores.access.retirement_operation import RetirementOperationConflict
 def remove_attributed_mobile_turns(session, *, owner: str, site: str, epoch: str) -> int:
     """Require exact turn/job owner, site and channel before removing any row."""
     turns = list(session.scalars(select(MobileAssistantTurn).where(
-        MobileAssistantTurn.owner_user_id == owner
+        MobileAssistantTurn.owner_user_id == owner, MobileAssistantTurn.site == site
     ).with_for_update()))
     ids = []
     for turn in turns:
         job = session.get(RagChatJob, turn.job_id, with_for_update=True)
         if (job is None or turn.owner_user_id != owner or turn.site != site
-                or (job.owner_user_id, job.site, job.channel_id, job.owner_identity_epoch)
-                != (turn.owner_user_id, turn.site, turn.channel_id, epoch)):
+                or (job.owner_user_id, job.site, job.channel_id)
+                != (turn.owner_user_id, turn.site, turn.channel_id) or not job.owner_identity_epoch):
             raise RetirementOperationConflict("mobile turn attribution requires reconciliation")
-        ids.append(turn.job_id)
+        if job.owner_identity_epoch == epoch:
+            ids.append(turn.job_id)
     if not ids:
         return 0
     return session.execute(delete(MobileAssistantTurn).where(MobileAssistantTurn.job_id.in_(ids))).rowcount

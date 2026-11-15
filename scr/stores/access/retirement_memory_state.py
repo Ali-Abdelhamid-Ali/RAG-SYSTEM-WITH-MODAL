@@ -6,7 +6,7 @@ from scr.stores.access.retirement_operation import RetirementOperationConflict
 
 
 def remove_attributed_memory_state(session, *, owner: str, site: str, epoch: str) -> int:
-    """Reject unbound rows, preserve other epochs/sites, delete only proven v2 state."""
+    """Preserve unbound rows and other epochs/sites; delete only proven v2 state."""
     count, cursor = 0, None
     while True:
         query = select(UserMemoryFact).where(or_(UserMemoryFact.user_id == owner,
@@ -18,10 +18,8 @@ def remove_attributed_memory_state(session, *, owner: str, site: str, epoch: str
             break
         selected = []
         for row in rows:
-            if row.approved_by_user_id == owner:
-                raise RetirementOperationConflict('memory approver attribution requires reconciliation')
             if row.user_id != owner or row.owner_identity_epoch is None:
-                raise RetirementOperationConflict('memory identity requires reconciliation')
+                continue
             if row.owner_identity_epoch != epoch or row.raven_site != site:
                 continue
             if (row.record_type != 'conversation_state' or row.approved_by_user_id is not None

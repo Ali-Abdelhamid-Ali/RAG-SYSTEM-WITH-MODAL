@@ -40,12 +40,16 @@ def event_snapshot(row):
     return value
 
 
-def claim_feedback(session,*,scope,now=None):
-    now=normalize_utc(now or utc_now()).replace(tzinfo=None);prior=aliased(Event)
-    row=session.scalar(select(Event).where(Event.status.in_(('pending','leased')),Event.available_at<=now,
+def eligible_feedback(now):
+    prior=aliased(Event)
+    return (Event.status.in_(("pending","leased")), Event.available_at<=now,
         or_(Event.lease_expires_at.is_(None),Event.lease_expires_at<=now),
-        ~exists(select(1).where(prior.job_id==Event.job_id,prior.revision<Event.revision,prior.status!='delivered')),
-        ).order_by(Event.created_at,Event.id).limit(1).with_for_update(skip_locked=True))
+        ~exists(select(1).where(prior.job_id==Event.job_id,prior.revision<Event.revision,prior.status!='delivered')))
+
+
+def claim_feedback(session,*,scope,now=None,event_id=None):
+    now=normalize_utc(now or utc_now()).replace(tzinfo=None)
+    row=session.scalar(select(Event).where(Event.id == event_id if event_id is not None else True,*eligible_feedback(now)).order_by(Event.created_at,Event.id).limit(1).with_for_update(skip_locked=True))
     if row is None:return None
     inherited=session.scalar(select(Event.destination_scope).where(Event.job_id==row.job_id,
         Event.revision<row.revision,Event.destination_scope.is_not(None)).order_by(Event.revision.desc()).limit(1))

@@ -43,14 +43,15 @@ class SQLFinalizerTests(SQLFinalizerFixture):
             self.assertEqual(s.get(IdentityRetirementSubject, {'site':'site','owner_user_id':self.owner}).active_reference, 'operation-123')
             self.assertNotIn(self.owner, s.get(RetirementSQLReceipt, 'operation-123').counts_json)
 
-    def test_unattributed_resource_rolls_back_without_receipt(self):
+    def test_unattributed_resource_survives_scoped_pass(self):
+        resource = uuid4()
         with self.factory.begin() as s:
-            s.add(RagLibraryResource(id=uuid4(), scope='private', owner_user_id=self.owner,
+            s.add(RagLibraryResource(id=resource, scope='private', owner_user_id=self.owner,
                 owner_identity_epoch=None, course_ref='course', title='private', publication_state='deleted', created_by_user_id=self.owner))
-        with self.assertRaises(RetirementOperationConflict): self.run_final()
+        self.run_final()
         with self.factory() as s:
-            self.assertIsNone(s.get(RetirementSQLReceipt, 'operation-123'))
-            self.assertEqual(s.get(IdentityRetirementOperation, 'operation-123').state, 'known_checkpoints_swept')
+            self.assertIsNotNone(s.get(RagLibraryResource, resource))
+            self.assertIsNotNone(s.get(RetirementSQLReceipt, 'operation-123'))
 
     def seed_jobs_and_shared(self):
         mine, other, public = uuid4(), uuid4(), uuid4()

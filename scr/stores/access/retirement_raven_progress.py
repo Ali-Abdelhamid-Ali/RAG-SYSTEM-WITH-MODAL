@@ -1,0 +1,26 @@
+"""Report durable known-reference progress without claiming a complete inventory."""
+from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
+from scr.DB.models.retirement_raven_manifest import RetirementRavenReceipt
+from scr.stores.access.retirement_operation import RetirementOperationConflict, lock_retirement_subject
+from scr.stores.access.retirement_raven_manifest import stage_raven_job_manifest
+from scr.stores.access.retirement_raven_digest import current_raven_manifest_document, require_raven_removal_receipt
+
+
+def advance_known_raven_references(session_factory, *, reference, barrier_token):
+    """Persist known job references and wait for their signed removal receipt."""
+    stage_raven_job_manifest(session_factory, reference=reference, barrier_token=barrier_token)
+    with session_factory.begin() as session:
+        operation = session.get(IdentityRetirementOperation, reference)
+        if operation is None:
+            raise RetirementOperationConflict('retirement operation unavailable')
+        subject = lock_retirement_subject(session, site=operation.site, owner_user_id=operation.owner_user_id)
+        operation = session.get(IdentityRetirementOperation, reference, with_for_update=True, populate_existing=True)
+        if operation is None or subject.active_reference != reference:
+            raise RetirementOperationConflict('retirement subject fence unavailable')
+        document = current_raven_manifest_document(session, operation)
+        if not document['items']:
+            return 'known_raven_references_removed'
+        if session.get(RetirementRavenReceipt, reference, with_for_update=True) is None:
+            return 'raven_ack_pending'
+        require_raven_removal_receipt(session, operation)
+        return 'known_raven_references_removed'

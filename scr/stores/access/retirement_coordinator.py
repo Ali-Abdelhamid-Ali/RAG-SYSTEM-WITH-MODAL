@@ -1,7 +1,8 @@
-"""Resumable retirement preparation; deliberately does not complete or purge."""
+"""Resumable scoped retirement cleanup; does not complete the account."""
 from dataclasses import dataclass
 from scr.stores.access.retirement_cache_expiry import advance_cache_expiry
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
+from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
 from scr.stores.access.retirement_image_runner import run_retirement_image_cleanup
 from scr.stores.access.retirement_checkpoint_sweep import sweep_retirement_checkpoints
 from scr.stores.access.retirement_library_cleanup import stage_retirement_library_cleanup
@@ -10,6 +11,9 @@ from scr.stores.access.retirement_operation import RetirementOperationConflict
 from scr.stores.access.retirement_worker_barrier import _Lock
 from scr.stores.access.retirement_semantic_runner import run_retirement_semantic_sweep
 from scr.stores.access.retirement_upload_runner import run_retirement_upload_recovery
+from scr.stores.access.retirement_raven_progress import advance_known_raven_references
+from scr.stores.access.retirement_legacy_progress import legacy_evidence_status
+from scr.stores.access.retirement_sql_finalizer import finalize_retirement_sql
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,9 +48,17 @@ def _run_cycle(session_factory, *, reference, original_store, image_store, image
         raise RetirementOperationConflict("exclusive retirement barrier is unavailable")
     with session_factory() as session:
         operation = session.get(IdentityRetirementOperation, reference)
-        if operation is None or operation.state not in {"accepted", "cleaning", "library_jobs_completed", "semantic_swept", "known_checkpoints_swept"}:
+        if operation is not None and operation.state == "sql_pass_completed":
+            if session.get(RetirementSQLReceipt, reference) is None:
+                raise RetirementOperationConflict("SQL receipt unavailable")
+            state = "sql_pass_completed"
+        elif operation is None or operation.state not in {"accepted", "cleaning", "library_jobs_completed", "semantic_swept", "known_checkpoints_swept"}:
             raise RetirementOperationConflict("retirement operation is unavailable")
-        state = operation.state
+        else:
+            state = operation.state
+    if state == "sql_pass_completed":
+        legacy = legacy_evidence_status(session_factory, reference=reference)
+        return RetirementCycleResult("sql_pass_completed_legacy_pending" if legacy == "legacy_identity_evidence_pending" else state, 0, 0)
     uploads = 0
     if state in {"accepted", "cleaning"}:
         uploads = run_retirement_upload_recovery(session_factory, reference=reference, original_store=original_store)
@@ -68,5 +80,10 @@ def _run_cycle(session_factory, *, reference, original_store, image_store, image
     cache_state = advance_cache_expiry(session_factory, reference=reference, barrier_token=barrier_token)
     if cache_state != "cache_expired":
         return RetirementCycleResult(cache_state, uploads, images)
-    # Legacy checkpoint/image inventories and historical roots remain unproven.
-    return RetirementCycleResult("legacy_evidence_pending", uploads, images)
+    raven = advance_known_raven_references(session_factory, reference=reference, barrier_token=barrier_token)
+    if raven != "known_raven_references_removed":
+        return RetirementCycleResult(raven, uploads, images)
+    legacy = legacy_evidence_status(session_factory, reference=reference)
+    # This removes only independently attributed SQL, never completes the account.
+    finalize_retirement_sql(session_factory, reference=reference, barrier_token=barrier_token, semantic_root=semantic_root)
+    return RetirementCycleResult("sql_pass_completed_legacy_pending" if legacy == "legacy_identity_evidence_pending" else "sql_pass_completed", uploads, images)

@@ -973,6 +973,7 @@ def test_documented_schemes_and_the_middleware_enforcement_surface_agree_route_b
         # changed one -- every other entry in this map is byte-identical.
         "/v1/admin/identity-retirements": "admin",
         "/v1/admin/oauth-revocations": "admin",
+        "/v1/admin/retirement-status": "admin",
         "/v1/admin/raven-manifest": "admin",
         "/v1/admin/raven-removal-receipts": "admin",
         # Added visibly (M13 T13): the bridge's LMS change notice is routed to

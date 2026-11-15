@@ -1,0 +1,37 @@
+"""Composition of the explicit retirement worker without touching services."""
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+from scr.stores.access.retirement_process import run_retirement_process
+
+
+class RetirementProcessTests(unittest.TestCase):
+    def test_missing_roots_fail_before_opening_services(self):
+        with patch('scr.stores.access.retirement_process.create_session_factory') as factory:
+            with self.assertRaises(ValueError): run_retirement_process({},stop_event=Mock())
+        factory.assert_not_called()
+
+    def test_shared_roots_and_dependencies_are_passed_to_loop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            roots={name:str(Path(tmp)/name) for name in ('original','semantic','images')}
+            for root in roots.values(): Path(root).mkdir()
+            env={'RAVEN_LIBRARY_ORIGINAL_ROOT':roots['original'],
+                 'RAVEN_LIBRARY_SEMANTIC_CHECKPOINT_ROOT':roots['semantic'],
+                 'ASSISTANT_MOBILE_IMAGE_STORE':'file','ASSISTANT_MOBILE_IMAGE_DIR':roots['images']}
+            factory=Mock(); factory.kw={'bind':Mock()}; qdrant=Mock(); stop=Mock()
+            with (patch('scr.stores.access.retirement_process.create_session_factory',return_value=factory),
+                  patch('scr.stores.access.retirement_process.DatabaseSettings.from_environment'),
+                  patch('scr.stores.access.retirement_process.LibraryQdrantSettings.from_environment'),
+                  patch('scr.stores.access.retirement_process.LibraryHybridQdrantStore',return_value=qdrant),
+                  patch('scr.stores.access.retirement_process.NativeMySQLCheckpoints') as checkpoint,
+                  patch('scr.stores.access.retirement_process.run_retirement_loop') as loop):
+                run_retirement_process(env,stop_event=stop)
+            self.assertEqual(loop.call_args.args,(factory,))
+            self.assertEqual(loop.call_args.kwargs['stop_event'],stop)
+            args=loop.call_args.kwargs['worker_arguments']
+            self.assertEqual(args['image_root'],roots['images'])
+            self.assertEqual(args['semantic_root'],roots['semantic'])
+            self.assertEqual(args['checkpoint_store'],checkpoint.return_value)
+            self.assertTrue(args['retry_failed'])
+            qdrant.close.assert_called_once(); factory.kw['bind'].dispose.assert_called_once()

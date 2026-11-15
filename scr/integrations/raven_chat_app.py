@@ -97,6 +97,7 @@ from scr.stores.access import StudentAccessContext
 from scr.stores.access.identity_retirement import install_admin_bearer_settings, install_identity_retirement_route
 from scr.stores.access.retirement_revocation_route import install_retirement_revocation_route
 from scr.stores.access.retirement_raven_routes import install_retirement_raven_routes
+from scr.stores.access.retirement_status import install_retirement_status_route
 
 
 def create_raven_chat_app(
@@ -198,6 +199,7 @@ def create_raven_chat_app(
     install_identity_retirement_route(app)
     install_retirement_revocation_route(app)
     install_retirement_raven_routes(app)
+    install_retirement_status_route(app)
 
     # The shared router also supports a local-cookie authority when mounted by
     # `scr.main`.  This standalone process has no local session runtime, so

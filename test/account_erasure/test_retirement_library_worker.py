@@ -105,7 +105,7 @@ class ScopedLibraryWorkerTests(unittest.TestCase):
         _, legacy_version, legacy_path, legacy_digest = self.seed(epoch=None)
         self.ack()
         result = run_retirement_cleanup_batch(self.factory, **self.args)
-        self.assertEqual(result.state, 'library_cleanup_pending')
+        self.assertEqual(result.state, 'semantic_evidence_pending')
         self.assertFalse((self.originals.root/path).exists())
         self.assertFalse((self.semantic_root/semantic_scope_directory(version,digest)).exists())
         for v, p, d in ((other_version,other_path,other_digest),(legacy_version,legacy_path,legacy_digest)):

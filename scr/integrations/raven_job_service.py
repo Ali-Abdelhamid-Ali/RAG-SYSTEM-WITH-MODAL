@@ -6459,7 +6459,7 @@ async def run_native_dispatcher_from_environment(
         async with running_job_trace_sink(trace_sink), AsyncExitStack() as maintenance:
             maintenance.callback(_stop_on_signals(asyncio.get_running_loop(), dispatcher.stop))
             if feedback_maintenance is not None:
-                await maintenance.enter_async_context(feedback_maintenance(session_factory, trace_settings, trace_exporter))
+                await maintenance.enter_async_context(feedback_maintenance(session_factory, trace_settings, trace_exporter, worker_barrier=retirement_worker_barrier))
             if scale_loop is None:
                 await dispatcher.run_forever()
             else:

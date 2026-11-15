@@ -22,7 +22,7 @@ def _matching_jobs(session, row, *, epoch, retrieval):
     else:
         criteria += [RagChatJob.raven_reply_message_id == message]
     cursor = None
-    found = False
+    epochs = set()
     while True:
         query = select(RagChatJob).where(*criteria).order_by(RagChatJob.id).limit(_BATCH).with_for_update()
         if cursor is not None:
@@ -30,15 +30,16 @@ def _matching_jobs(session, row, *, epoch, retrieval):
         jobs = list(session.scalars(query))
         if not jobs:
             break
-        found = True
         for job in jobs:
             exact = (job.owner_user_id, job.site, job.channel_id,
                      job.question_message_id if retrieval else job.raven_reply_message_id)
-            if exact != (owner, site, channel, message) or job.owner_identity_epoch != epoch:
+            if exact != (owner, site, channel, message) or not job.owner_identity_epoch:
                 raise RetirementOperationConflict("answer evidence job attribution requires reconciliation")
+            epochs.add(job.owner_identity_epoch)
         cursor = jobs[-1].id
-    if not found:
+    if not epochs or (epoch in epochs and len(epochs) != 1):
         raise RetirementOperationConflict("answer evidence job attribution requires reconciliation")
+    return epoch in epochs
 
 
 def remove_attributed_answer_evidence(session, *, owner, site, epoch):
@@ -49,16 +50,22 @@ def remove_attributed_answer_evidence(session, *, owner, site, epoch):
     counts = {}
     for model, label, retrieval in ((RetrievalResult, 'retrieval_results', True),
                                     (MessageFeedback, 'message_feedback', False)):
-        count = 0
+        count, cursor = 0, None
         while True:
-            rows = list(session.scalars(select(model).where(model.raven_owner_user_id == owner)
-                .order_by(model.id).limit(_BATCH).with_for_update()))
+            query = select(model).where(model.raven_owner_user_id == owner, model.raven_site == site).order_by(model.id).limit(_BATCH).with_for_update()
+            if cursor is not None:
+                query = query.where(model.id > cursor)
+            rows = list(session.scalars(query))
             if not rows:
                 break
+            selected = []
             for row in rows:
                 if row.raven_owner_user_id != owner or row.raven_site != site:
                     raise RetirementOperationConflict("answer evidence scope requires reconciliation")
-                _matching_jobs(session, row, epoch=epoch, retrieval=retrieval)
-            count += session.execute(delete(model).where(model.id.in_([row.id for row in rows]))).rowcount
+                if _matching_jobs(session, row, epoch=epoch, retrieval=retrieval):
+                    selected.append(row.id)
+            cursor = rows[-1].id
+            if selected:
+                count += session.execute(delete(model).where(model.id.in_(selected))).rowcount
         counts[label] = count
     return counts

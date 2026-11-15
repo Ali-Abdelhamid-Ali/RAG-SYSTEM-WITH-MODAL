@@ -71,7 +71,7 @@ class LibraryProgressTests(unittest.TestCase):
             session.flush()
             self.assertEqual(self.advance(session), "cleaning")
 
-    def test_unknown_active_legacy_resource_prevents_advancement(self):
+    def test_unknown_active_legacy_resource_does_not_block_proven_scope(self):
         with self.factory.begin() as session:
             session.get(RagLibraryResource, self.resource).publication_state = "deleted"
             session.get(RagLibraryVersion, self.version).state = "deleted"
@@ -80,20 +80,20 @@ class LibraryProgressTests(unittest.TestCase):
                 owner_identity_epoch=None, course_ref="course", title="legacy", publication_state="private",
                 created_by_user_id="student@example.com"))
             session.flush()
-            self.assertEqual(self.advance(session), "cleaning")
+            self.assertEqual(self.advance(session), "library_jobs_completed")
 
-    def test_legacy_deleted_tombstone_still_requires_receipt_and_no_inflight_work(self):
+    def test_legacy_tombstone_and_jobs_remain_outside_proven_scope(self):
         with self.factory.begin() as session:
             resource = session.get(RagLibraryResource, self.resource)
             resource.owner_identity_epoch, resource.publication_state = None, "deleted"
             session.get(RagLibraryVersion, self.version).state = "deleted"
             session.delete(session.get(RagLibraryJob, self.job))
             session.flush()
-            self.assertEqual(self.advance(session), "cleaning")
+            self.assertEqual(self.advance(session), "library_jobs_completed")
             session.add(RagLibraryJob(id=uuid4(), job_key="legacy-index", kind="index", state="pending",
                 resource_id=self.resource, version_id=self.version))
             session.flush()
-            self.assertEqual(self.advance(session), "cleaning")
+            self.assertEqual(self.advance(session), "library_jobs_completed")
 
     def test_completed_receipt_cannot_mask_failed_cleanup(self):
         with self.factory.begin() as session:

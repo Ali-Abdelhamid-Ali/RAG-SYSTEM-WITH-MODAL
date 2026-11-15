@@ -85,7 +85,7 @@ class RetirementWorkerProgressTests(unittest.TestCase):
         self.assertFalse(semantic_path.exists())
         self.assertEqual(len(qdrant.deleted), 1)
         with factory.begin() as session:
-            expected = "cleaning" if include_legacy else "library_jobs_completed"
+            expected = "library_jobs_completed"
             self.assertEqual(advance_retirement_library(session, reference="operation-123"), expected)
             if include_legacy:
                 self.assertTrue((store._root / legacy_path).is_file())

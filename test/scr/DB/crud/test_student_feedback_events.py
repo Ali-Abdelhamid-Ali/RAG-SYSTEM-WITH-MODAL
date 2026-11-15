@@ -8,6 +8,8 @@ from sqlalchemy.orm import Session,sessionmaker
 from scr.DB.models import RagChatJob,MessageFeedback
 from scr.DB.models.student_feedback_event import StudentFeedbackEvent as Event,StudentFeedbackGate as Gate
 from scr.DB.models.base import utc_now
+from scr.DB.models.identity_retirement_operation import IdentityRetirementSubject
+from scr.stores.access.retirement_worker_barrier import RetirementWorkerBarrier
 from scr.DB.crud.student_feedback_events import enqueue_feedback,claim_feedback,settle_feedback,FeedbackQueueFull
 from scr.DB.crud.answer_read_model import AnswerReadModel
 from scr.DB.crud.conversation_activity import NativeConversationActivityRepository
@@ -17,7 +19,7 @@ from ._native_rows import seed_delivered_native_answer,verified_source
 @pytest.fixture
 def feedback_engine(tmp_path):
     engine=create_engine('sqlite:///'+str(tmp_path/'feedback.sqlite'))
-    for table in (RagChatJob.__table__,MessageFeedback.__table__,Gate.__table__,Event.__table__):table.create(engine)
+    for table in (RagChatJob.__table__,MessageFeedback.__table__,Gate.__table__,Event.__table__,IdentityRetirementSubject.__table__):table.create(engine)
     with engine.begin()as connection:connection.execute(Gate.__table__.insert().values(id=1))
     yield engine
     engine.dispose()
@@ -117,7 +119,7 @@ def test_default_off_worker_never_opens_session():
     assert StudentFeedbackDeliveryWorker(forbidden,SimpleNamespace(enabled=False),None).run_once()is False
 
 
-def test_remote_failure_retries_same_id_without_secret_log(feedback_engine,caplog):
+def test_remote_failure_retries_same_id_without_secret_log(feedback_engine,caplog,tmp_path):
     from scr.integrations.student_feedback_delivery import StudentFeedbackDeliveryWorker
     _,source=seed(feedback_engine)
     with Session(feedback_engine)as session:
@@ -125,7 +127,7 @@ def test_remote_failure_retries_same_id_without_secret_log(feedback_engine,caplo
     class Exporter:
         def student_feedback_scope(self,settings):return'a'*64
         def deliver_student_feedback(self,event,settings,*,owner_user_id):raise RuntimeError('PRIVATE SECRET FAKE TOKEN')
-    assert StudentFeedbackDeliveryWorker(sessionmaker(feedback_engine),SimpleNamespace(enabled=True),Exporter(),owner_reader=lambda session,job_id:AnswerReadModel(session).student_feedback_trace_owner(job_id)).run_once()
+    assert StudentFeedbackDeliveryWorker(sessionmaker(feedback_engine),SimpleNamespace(enabled=True),Exporter(),owner_reader=lambda session,job_id:AnswerReadModel(session).student_feedback_trace_owner(job_id),worker_barrier=RetirementWorkerBarrier(str(tmp_path),sessionmaker(feedback_engine))).run_once()
     assert'PRIVATE SECRET'not in caplog.text
     with Session(feedback_engine)as session:
         row=session.scalar(select(Event));assert row.status=='pending'and row.attempts==1 and row.failure_code=='remote_delivery_unconfirmed'

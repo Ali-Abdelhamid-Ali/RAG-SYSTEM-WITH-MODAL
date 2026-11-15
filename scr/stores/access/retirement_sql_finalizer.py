@@ -42,7 +42,7 @@ def finalize_retirement_sql(session_factory, *, reference, barrier_token, semant
     """Delete attributable rows atomically and record counts; retain active subject fence.
 
     A receipt reference is pseudonymous and still linkable while operation rows
-    remain. This pass deliberately refuses unbound rows rather than guessing.
+    remain. This pass leaves unbound rows intact rather than guessing.
     """
     if not isinstance(barrier_token, _Lock) or barrier_token.fd is None or barrier_token.retirement_reference != reference:
         raise RetirementOperationConflict("exclusive retirement barrier required")
@@ -73,31 +73,21 @@ def finalize_retirement_sql(session_factory, *, reference, barrier_token, semant
         if drain is None or drain.revoked_at is None or drain.started_at is None or drain.not_before is None or drain.not_before < drain.started_at + timedelta(seconds=MAX_POSITIVE_CACHE_SECONDS + 1) or now < drain.not_before:
             raise RetirementOperationConflict("revocation cache drain incomplete")
         owner, site, epoch = operation.owner_user_id, operation.site, operation.identity_epoch
-        # No name-wide deletion is allowed if any relevant row has no epoch.
-        ambiguous = (
-            (RagChatJob, (RagChatJob.owner_user_id == owner) & (RagChatJob.owner_identity_epoch.is_(None))),
-            (RagLibraryResource, (RagLibraryResource.scope == "private") & (RagLibraryResource.owner_user_id == owner) & (RagLibraryResource.owner_identity_epoch.is_(None))),
-            (BrowserAuthFamily, BrowserAuthFamily.owner_user_id == owner),
-            (BrowserAuthIdentity, BrowserAuthIdentity.owner_user_id == owner),
-        )
-        if any(_exists(session, model, predicate) for model, predicate in ambiguous):
-            raise RetirementOperationConflict("unattributed legacy rows require reconciliation")
-        if _exists(session, RagChatJob, (RagChatJob.owner_user_id == owner) & (RagChatJob.site == site) & (RagChatJob.owner_identity_epoch != epoch)):
-            raise RetirementOperationConflict("another account epoch has jobs")
-        if _exists(session, RagLibraryResource, (RagLibraryResource.scope == "private") & (RagLibraryResource.owner_user_id == owner) & (RagLibraryResource.owner_identity_epoch != epoch)):
-            raise RetirementOperationConflict("another account epoch has resources")
         if _exists(session, QuestionImageReservation, (QuestionImageReservation.site == site) & (QuestionImageReservation.owner_user_id == owner) & (QuestionImageReservation.identity_epoch == epoch) & (QuestionImageReservation.state != "cleaned")):
             raise RetirementOperationConflict("image cleanup incomplete")
         if advance_retirement_library(session, reference=reference) != "library_jobs_completed":
             raise RetirementOperationConflict("library cleanup incomplete")
         resource_ids = list(session.scalars(select(RagLibraryResource.id).where(RagLibraryResource.scope == "private", RagLibraryResource.owner_user_id == owner, RagLibraryResource.owner_identity_epoch == epoch).with_for_update()))
         versions = list(session.scalars(select(RagLibraryVersion.id).where(RagLibraryVersion.resource_id.in_(resource_ids)).with_for_update()))
-        # Creator/approver identifiers carry no epoch, including on another
-        # student's private resources. Never rewrite unbound provenance.
-        if _exists(session, RagLibraryResource, (RagLibraryResource.created_by_user_id == owner) & (~RagLibraryResource.id.in_(resource_ids))):
+        # Preserve independently bound private resources of another epoch.
+        other_epoch_resources = select(RagLibraryResource.id).where(
+            RagLibraryResource.scope == "private", RagLibraryResource.owner_user_id == owner,
+            or_(RagLibraryResource.owner_identity_epoch.is_(None), RagLibraryResource.owner_identity_epoch != epoch))
+        # Creator/approver identifiers elsewhere carry no epoch.
+        if _exists(session, RagLibraryResource, (RagLibraryResource.created_by_user_id == owner) & (~RagLibraryResource.id.in_(resource_ids)) & (~RagLibraryResource.id.in_(other_epoch_resources))):
             raise RetirementOperationConflict("unattributed resource provenance requires reconciliation")
         if _exists(session, RagLibraryVersion, or_(RagLibraryVersion.created_by_user_id == owner,
-                RagLibraryVersion.approved_by_user_id == owner) & (~RagLibraryVersion.resource_id.in_(resource_ids))):
+                RagLibraryVersion.approved_by_user_id == owner) & (~RagLibraryVersion.resource_id.in_(resource_ids)) & (~RagLibraryVersion.resource_id.in_(other_epoch_resources))):
             raise RetirementOperationConflict("unattributed version provenance requires reconciliation")
         for version in versions:
             receipt = session.get(RetirementSemanticReceipt, (reference, version), with_for_update=True)

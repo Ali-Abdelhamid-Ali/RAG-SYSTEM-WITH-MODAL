@@ -46,6 +46,9 @@ class RealWorkerPipelineTest(unittest.TestCase):
         RavenManifestClient=module('raven_manifest_client').RavenManifestClient
         file_fixture=importlib.import_module('raven_worker_file_fixture')
         file_fixture.CycleFixture.setup_cycle(self)
+        local_fixture=importlib.import_module('raven_worker_local_fixture')
+        self.local_job=local_fixture.setup_local_preparation(self)
+        self.photo_completion=module('photo_completion')
         LocalHTTP=importlib.import_module('raven_worker_connected_fixture').LocalHTTP
         from test.scr.integrations.test_raven_chat_app import _standalone_app
         with patch.dict(os.environ,{'RAVEN_INTEGRATION_MODE':'legacy_bridge'},clear=False): app=_standalone_app()
@@ -83,7 +86,9 @@ class RealWorkerPipelineTest(unittest.TestCase):
                'eye_college.account_deletion_raven_file_intents.stage_raven_file_intents_job':intents.stage_raven_file_intents_job,
                intents.WORKER:file_worker.run_raven_file_intent_job,
                'eye_college.account_deletion_raven_file_final_worker.finalize_raven_files_job':final.finalize_raven_files_job,
-               apply.ACK_WORKER:ack.acknowledge_job}
+               apply.ACK_WORKER:ack.acknowledge_job,
+               'eye_college.account_deletion_local_preparation.prepare_local_identity_job':self.local_job.prepare_local_identity_job,
+               self.photo_completion.WORKER:self.photo_completion.complete_photo_preparation_job}
         return table[path](**kwargs)
 
     def test_remote_commit_survives_lost_local_receipt_and_retry(self):
@@ -124,4 +129,11 @@ class RealWorkerPipelineTest(unittest.TestCase):
         with self.factory() as session:
             receipt=session.get(RetirementRavenReceipt,self.reference)
             self.assertIsNotNone(receipt)
+        self.assertEqual(self.run_next('eye_college.account_deletion_local_preparation.prepare_local_identity_job'), 'local_prepared')
+        self.commit_jobs()
+        self.assertIn(('Account Deletion Local Preparation',self.reference),self.db.rows)
+        self.assertEqual(self.db.rows['User',self.owner]['full_name'], 'Retired')
+        self.assertEqual(self.run_next(self.photo_completion.WORKER), 'photos_completed')
+        self.commit_jobs()
+        self.assertIn(('Account Deletion Photo Completion',self.reference),self.db.rows)
         self.assertEqual(self.queued,[])

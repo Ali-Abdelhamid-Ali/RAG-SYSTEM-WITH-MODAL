@@ -48,7 +48,7 @@ class MixedLibraryCleanupTests(unittest.TestCase):
             session.get(RagLibraryVersion, version).state = "deleted"
             session.scalar(select(RagLibraryJob).where(RagLibraryJob.version_id == version)).state = "completed"
             session.flush()
-            self.assertEqual(advance_retirement_library(session, reference=self.subject["reference"]), "cleaning")
+            self.assertEqual(advance_retirement_library(session, reference=self.subject["reference"]), "library_jobs_completed")
             self.assertEqual(session.get(IdentityRetirementSubject, {"site": "site", "owner_user_id": self.subject["owner_user_id"]}).active_reference, self.subject["reference"])
             self.assertEqual({key: snapshot(session, *key) for key in before}, before)
 

@@ -33,7 +33,7 @@ class MobileTurnFinalizerTests(SQLFinalizerFixture):
             self.assertIsNotNone(s.get(MobileAssistantTurn, other)); self.assertIsNotNone(s.get(RagChatJob, other))
 
     def test_missing_null_or_mismatched_binding_refuses_and_rolls_back(self):
-        for case in ('missing', 'null', 'owner', 'channel', 'site', 'epoch'):
+        for case in ('missing', 'null', 'owner', 'channel', 'site'):
             with self.subTest(case=case):
                 mine = self.add_turn(owner=self.owner, include_job=case != 'missing',
                     job_epoch=None if case == 'null' else ('b'*64 if case == 'epoch' else self.epoch),
@@ -47,3 +47,12 @@ class MobileTurnFinalizerTests(SQLFinalizerFixture):
                     s.delete(s.get(MobileAssistantTurn, mine))
                     job = s.get(RagChatJob, mine)
                     if job is not None: s.delete(job)
+
+    def test_other_site_turn_and_job_remain(self):
+        other = self.add_turn(owner=self.owner, job_epoch=self.epoch, job_site='other')
+        with self.factory.begin() as session:
+            session.get(MobileAssistantTurn, other).site = 'other'
+        self.run_final()
+        with self.factory() as session:
+            self.assertIsNotNone(session.get(MobileAssistantTurn, other))
+            self.assertIsNotNone(session.get(RagChatJob, other))

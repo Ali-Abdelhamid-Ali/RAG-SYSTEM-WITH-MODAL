@@ -20,6 +20,7 @@ from sqlalchemy.orm import sessionmaker
 from scr.DB.models.checkpoint_ownership import CheckpointOwnership
 from scr.DB.models.retirement_checkpoint_receipt import RetirementCheckpointReceipt
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
+from retirement_coordinator_schema_fixture import extra_models
 from scr.stores.Orchestration.checkpoint_scope import memory_thread_prefix
 import test_retirement_checkpoint_sweep as checkpoint_fixtures
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
@@ -53,7 +54,7 @@ class RetirementCoordinatorTests(unittest.TestCase):
                 connection.create_collation("utf8mb4_unicode_ci", lambda a, b: (a > b) - (a < b))
             for model in (IdentityRetirementSubject, IdentityRetirementOperation, PrivateUploadReservation,
                           QuestionImageReservation, RetirementSemanticReceipt, CheckpointOwnership,
-                          RetirementCheckpointReceipt, RetirementCacheDrain, RagLibraryResource,
+                          RetirementCheckpointReceipt, RetirementCacheDrain, *extra_models(), RagLibraryResource,
                           RagLibraryVersion, RagLibraryJob, RagLibrarySearchLease):
                 model.__table__.create(engine)
             factory = sessionmaker(engine, expire_on_commit=False)
@@ -132,15 +133,16 @@ class RetirementCoordinatorTests(unittest.TestCase):
             with factory.begin() as session:
                 row = session.get(RetirementCacheDrain, "operation-123")
                 self.assertEqual(row.not_before, deadline)
-                row.not_before = row.started_at - timedelta(seconds=1)
-            self.assertEqual(run_retirement_cycle(factory, **args).state, "legacy_evidence_pending")
+                row.started_at = row.started_at - timedelta(hours=2)
+                row.not_before = row.started_at + timedelta(seconds=3601)
+            self.assertEqual(run_retirement_cycle(factory, **args).state, "sql_pass_completed")
             self.assertNotIn(prefix + "0", checkpoint_store.saver.tables["checkpoints"])
             self.assertIn(legacy + "0", checkpoint_store.saver.tables["checkpoints"])
             self.assertFalse((originals.root / path).exists())
             self.assertFalse((Path(semantic_root) / semantic_scope_directory(version, digest)).exists())
             with factory() as session:
-                self.assertIsNotNone(session.get(RagLibraryResource, resource))
-                self.assertEqual(session.get(IdentityRetirementOperation, "operation-123").state, "known_checkpoints_swept")
+                self.assertIsNone(session.get(RagLibraryResource, resource))
+                self.assertEqual(session.get(IdentityRetirementOperation, "operation-123").state, "sql_pass_completed")
                 self.assertIsNotNone(session.get(RetirementCheckpointReceipt, ("operation-123", prefix)))
                 self.assertIsNotNone(session.get(IdentityRetirementSubject, {"site": "site", "owner_user_id": owner}).active_reference)
 

@@ -21,17 +21,12 @@ def advance_retirement_library(session, *, reference: str) -> str:
         return operation.state
     resources = list(session.scalars(select(RagLibraryResource).where(
         RagLibraryResource.scope == "private", RagLibraryResource.owner_user_id == operation.owner_user_id,
+        RagLibraryResource.owner_identity_epoch == operation.identity_epoch,
     ).order_by(RagLibraryResource.id).with_for_update()))
     for resource in resources:
         versions = list(session.scalars(select(RagLibraryVersion).where(
             RagLibraryVersion.resource_id == resource.id
         ).with_for_update()))
-        if resource.owner_identity_epoch is None:
-            if resource.publication_state != "deleted" or any(not is_cleaned_version(v) for v in versions):
-                operation.state = "cleaning"
-                return operation.state
-        elif resource.owner_identity_epoch != operation.identity_epoch:
-            continue
         if resource.publication_state != "deleted" or resource.active_version_id is not None:
             operation.state = "cleaning"
             return operation.state
