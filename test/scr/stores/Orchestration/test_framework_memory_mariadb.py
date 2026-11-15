@@ -152,17 +152,20 @@ from scr.stores.Orchestration.native_checkpoint import NativeMySQLCheckpoints,me
 from scr.stores.Orchestration.native_langgraph_memory import NativeLangGraphMemory
 engine=create_engine(url,pool_size=2,max_overflow=0)
 factory=sessionmaker(engine);resources=NativeMySQLCheckpoints(factory)
+from sqlalchemy import text
 with engine.connect() as connection:
  before=connection.connection.driver_connection.get_autocommit();original_connection_id=id(connection.connection.driver_connection)
+ baseline_collations=tuple(connection.execute(text('SELECT @@collation_server,@@collation_database,@@collation_connection')).one())
+ # SET NAMES defaults vary by server version/configuration; test the baseline behavior,
+ # not one collation name: https://mariadb.com/docs/server/server-management/variables-and-modes/server-system-variables#character_set_collations
+ assert connection.execute(text("SELECT 'Case' = 'case'")).scalar()==1
 with resources.open() as saver:
  assert id(saver.conn)==original_connection_id and saver.conn.get_autocommit() is True
 with engine.connect() as connection:
  assert id(connection.connection.driver_connection)==original_connection_id
  assert connection.connection.driver_connection.get_autocommit()==before==False
+ assert tuple(connection.execute(text('SELECT @@collation_server,@@collation_database,@@collation_connection')).one())==baseline_collations
  # Ordinary SQL must still roll back after the checkpoint autocommit scope.
- from sqlalchemy import text
- baseline_collations=tuple(connection.execute(text('SELECT @@collation_server,@@collation_database,@@collation_connection')).one())
- assert baseline_collations==('utf8mb4_unicode_ci','utf8mb4_unicode_ci','utf8mb4_uca1400_ai_ci')
  connection.execute(text("INSERT INTO rag_nonrag_test_sentinel(id,purpose) VALUES(99,'rollback-proof')"))
 with engine.connect() as connection:
  assert connection.execute(text('SELECT COUNT(*) FROM rag_nonrag_test_sentinel WHERE id=99')).scalar()==0
@@ -211,10 +214,12 @@ result=NativeLangGraphMemory(session_factory=factory,checkpoints=resources,rende
  access=StudentAccessContext(owner,'student',()),site=site,channel_id=channel,selection_epoch=epoch,
  sources=tuple(source(row,i) for i,row in enumerate(args['sources'])),summary=args.get('summary'),
  summary_version=args.get('summary_version',0),summary_watermark=args.get('summary_watermark'))
-with engine.connect() as connection:
- after=connection.connection.driver_connection.get_autocommit()
- assert tuple(connection.execute(text('SELECT @@collation_server,@@collation_database,@@collation_connection')).one())==baseline_collations
-assert before==after==False
+with engine.connect() as first, engine.connect() as second:
+ connections=(first,second)
+ assert original_connection_id in {id(connection.connection.driver_connection) for connection in connections}
+ for connection in connections:
+  assert connection.connection.driver_connection.get_autocommit()==before==False
+  assert tuple(connection.execute(text('SELECT @@collation_server,@@collation_database,@@collation_connection')).one())==baseline_collations
 with resources.open() as saver:
  saved=saver.get({'configurable':{'thread_id':thread}})
  current_ids=[m.id for m in saved['channel_values']['messages']]
