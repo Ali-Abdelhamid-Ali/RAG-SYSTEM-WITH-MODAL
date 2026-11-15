@@ -4,6 +4,7 @@ This is not evidence about an external trace project. Gate behavior is tested
 separately in test_retirement_trace_service.py.
 """
 from scr.DB.crud.retirement_job_data import RetirementJobData
+from scr.stores.library.retirement_lifecycle_data import LibraryLifecycleData
 from types import SimpleNamespace
 from uuid import UUID
 from scr.DB.models.retirement_trace import (RetirementTraceInventory, RetirementTraceProviderInventory,
@@ -47,7 +48,7 @@ class SyntheticSQLFinalizerFixture(SQLFinalizerFixture):
         with self.factory() as session:
             if session.get(RetirementTraceScopeReceipt, 'operation-123') is not None:
                 return 'trace_cleanup_completed'
-        return self.synthetic_trace.run(self.factory, reference='operation-123', barrier_token=self.token, job_data=RetirementJobData())
+        return self.synthetic_trace.run(self.factory, reference='operation-123', barrier_token=self.token, job_data=RetirementJobData(), library_data=LibraryLifecycleData())
 
     def run_final(self):
         self.ensure_synthetic_trace_receipt()

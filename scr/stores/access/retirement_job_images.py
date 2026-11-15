@@ -1,23 +1,21 @@
 """Erase image keys derived only from verified current mobile jobs."""
 from hashlib import sha256
 import os
-from sqlalchemy import select
-from scr.DB.models.question_image_reservation import QuestionImageReservation
-from scr.DB.models.rag_chat_job import RagChatJob
-from scr.stores.access.retirement_job_scope import current_retirement_jobs
 from scr.DB.models.retirement_raven_manifest import RetirementRavenManifest
-from scr.integrations.assistant_mobile.question_image_erasure import QuestionImageEvidence, erase_and_verify_file_images
 from scr.shared.image_type import MAX_QUESTION_IMAGES
 from scr.shared.retirement_contract import RetirementOperationConflict
-from scr.stores.access.retirement_raven_origin import classify_job_origin
+from scr.shared.retirement_erasure_ports import RetirementBinding, require_job_data, require_image_data
 
 
-def erase_current_job_images(session, operation, *, store=None, root=None, preflight=False):
+def erase_current_job_images(session, operation, *, image_data, job_data, store=None, root=None, preflight=False):
     """Check all shared bindings before any unlink; caller owns transaction and barrier."""
-    jobs = current_retirement_jobs(session, operation)
+    require_image_data(image_data)
+    require_job_data(job_data)
+    binding = RetirementBinding(operation.reference, operation.site, operation.owner_user_id, operation.identity_epoch)
+    jobs = job_data.current_jobs(session, binding)
     verified = []
     for job in jobs:
-        origin = classify_job_origin(session, job)
+        origin = job_data.origin(session, job)
         manifest = None if preflight else session.get(RetirementRavenManifest, (operation.reference, str(job.id)), with_for_update=True)
         if not preflight and (manifest is None or manifest.source_kind != origin):
             raise RetirementOperationConflict('mobile image manifest binding unavailable')
@@ -26,46 +24,32 @@ def erase_current_job_images(session, operation, *, store=None, root=None, prefl
                 raise RetirementOperationConflict('mobile image manifest binding changed')
             verified.append(job)
     ids = {job.id for job in verified}
-    owned_reservations = list(session.scalars(select(QuestionImageReservation).where(
-        QuestionImageReservation.site == operation.site,
-        QuestionImageReservation.owner_user_id == operation.owner_user_id,
-        QuestionImageReservation.identity_epoch == operation.identity_epoch).with_for_update()))
-    for row in owned_reservations:
-        matches = session.scalars(select(QuestionImageReservation).where(
-            QuestionImageReservation.channel_id == row.channel_id,
-            QuestionImageReservation.message_id == row.message_id,
-            QuestionImageReservation.image_index == row.image_index).with_for_update())
-        if any((other.site, other.owner_user_id, other.identity_epoch) !=
-               (operation.site, operation.owner_user_id, operation.identity_epoch) for other in matches):
+    owned_reservations = image_data.owned_reservations(session, binding)
+    expected = (operation.site, operation.owner_user_id, operation.identity_epoch)
+    for channel, message, index in owned_reservations:
+        matches = image_data.reservations_for_key(session, channel, message, index)
+        if any(other != expected for other in matches):
             raise RetirementOperationConflict('mobile image reservation binding is shared')
-        jobs_for_key = session.scalars(select(RagChatJob).where(
-            RagChatJob.channel_id == row.channel_id,
-            RagChatJob.question_message_id == row.message_id).with_for_update())
-        if any((other.site, other.owner_user_id, other.owner_identity_epoch) !=
-               (operation.site, operation.owner_user_id, operation.identity_epoch) for other in jobs_for_key):
+        jobs_for_key = image_data.jobs_for_key(session, channel, message)
+        if any(other[1:] != expected for other in jobs_for_key):
             raise RetirementOperationConflict('mobile image job binding is shared')
     if not verified:
         return {} if preflight else {'unclassified_job_origin_count': len(jobs), 'image_proof_scope': 'known_current_jobs_only',
                                     'known_mobile_image_jobs': 0, 'known_mobile_image_keys': 0}
     evidence = []
     for job in verified:
-        others = session.scalars(select(RagChatJob).where(
-            RagChatJob.channel_id == job.channel_id,
-            RagChatJob.question_message_id == job.question_message_id).with_for_update())
-        if any(other.id not in ids for other in others):
+        others = image_data.jobs_for_key(session, job.channel_id, job.question_message_id)
+        if any(other[0] not in ids for other in others):
             raise RetirementOperationConflict('mobile image job binding is shared')
-        reservations = session.scalars(select(QuestionImageReservation).where(
-            QuestionImageReservation.channel_id == job.channel_id,
-            QuestionImageReservation.message_id == job.question_message_id).with_for_update())
-        if any((row.site, row.owner_user_id, row.identity_epoch) !=
-               (operation.site, operation.owner_user_id, operation.identity_epoch) for row in reservations):
+        reservations = image_data.reservations_for_key(session, job.channel_id, job.question_message_id)
+        if any(row != expected for row in reservations):
             raise RetirementOperationConflict('mobile image reservation binding is shared')
-        evidence.extend(QuestionImageEvidence(job.channel_id, job.question_message_id, index)
+        evidence.extend((job.channel_id, job.question_message_id, index)
                         for index in range(MAX_QUESTION_IMAGES))
     if preflight:
         return {}
     try:
-        erase_and_verify_file_images(store, root, tuple(evidence))
+        image_data.erase_verified(store, root, tuple(evidence))
     except (ValueError, OSError) as error:
         raise RetirementOperationConflict('mobile image verification failed') from error
     return {'unclassified_job_origin_count': len(jobs) - len(verified), 'image_proof_scope': 'known_current_jobs_only',

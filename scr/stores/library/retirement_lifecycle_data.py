@@ -7,9 +7,11 @@ from scr.stores.library.core import LibraryRepository
 from scr.stores.library.identity_binding import bind_unbound_private_resources
 from scr.stores.library.retirement_tombstone import is_cleaned_version
 from scr.stores.library.retirement_reconcile import reconcile_resources
+from scr.stores.library.retirement_trace_data import trace_inventory_rows
 
 
 class LibraryLifecycleData:
+    trace_inventory_rows = staticmethod(trace_inventory_rows)
     writing_upload_ids = staticmethod(upload.writing_upload_ids)
     uploads_settled = staticmethod(upload.uploads_settled)
     recover_upload = staticmethod(upload.recover_upload)

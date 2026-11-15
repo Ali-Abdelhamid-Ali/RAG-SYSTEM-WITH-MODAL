@@ -33,11 +33,11 @@ class TraceRetirementService:
         self.redactor, self.ledger = redactor, TraceAttemptLedger(ledger_root)
         self.root = ledger_root
 
-    def run(self, session_factory, *, reference, barrier_token, job_data):
+    def run(self, session_factory, *, reference, barrier_token, job_data, library_data):
         if getattr(barrier_token, 'root', None) != self.root:
             raise RetirementOperationConflict('trace barrier root conflicts')
         digest = capture_trace_inventory(session_factory, reference=reference, barrier_token=barrier_token,
-                                         ledger_root=self.root, job_data=job_data)
+                                         ledger_root=self.root, job_data=job_data, library_data=library_data)
         with session_factory() as session:
             op = session.get(IdentityRetirementOperation, reference)
             scope = op.site, op.owner_user_id, op.identity_epoch

@@ -1,5 +1,6 @@
 """A real mobile ask reaches epoch-scoped state and the SQL cleanup pass."""
 from scr.DB.crud.retirement_job_data import RetirementJobData
+from scr.stores.library.retirement_lifecycle_data import LibraryLifecycleData
 from scr.integrations.retirement_erasure_composition import create_erasure_ports
 import asyncio
 from dataclasses import replace
@@ -105,7 +106,7 @@ class MobileEpochFlowTests(unittest.TestCase):
                     started_at=now-timedelta(hours=2),not_before=now-timedelta(hours=2)+timedelta(seconds=3601)))
             token = RetirementWorkerBarrier(root,self.factory).acquire_retirement(reference='operation-123')
             try:
-                synthetic_empty_trace_service(root).run(self.factory, reference='operation-123', barrier_token=token, job_data=RetirementJobData())
+                synthetic_empty_trace_service(root).run(self.factory, reference='operation-123', barrier_token=token, job_data=RetirementJobData(), library_data=LibraryLifecycleData())
                 stage_raven_job_manifest(self.factory,reference='operation-123',barrier_token=token, job_data=RetirementJobData())
                 with self.factory() as session:
                     from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation

@@ -1,5 +1,6 @@
 """SQL collation aliases are never included in one account's job cleanup."""
 from scr.DB.crud.retirement_job_data import RetirementJobData
+from scr.integrations.retirement_erasure_composition import create_erasure_ports
 from uuid import uuid4
 from retirement_sql_trace_fixture import SyntheticSQLFinalizerFixture as SQLFinalizerFixture
 from scr.DB.models.rag_chat_job import RagChatJob
@@ -48,7 +49,7 @@ class ExactJobScopeTest(SQLFinalizerFixture):
                 site='site', channel_id='forged', course='course', mode='quick', question_digest='a'*64))
         with self.factory.begin() as session:
             operation = session.get(IdentityRetirementOperation, 'operation-123')
-            self.assertEqual(erase_current_job_images(session, operation, preflight=True), {})
+            self.assertEqual(erase_current_job_images(session, operation, image_data=create_erasure_ports().answering_sql, job_data=RetirementJobData(), preflight=True), {})
 
     def test_terminal_stage_refuses_without_mutating_late_null_job(self):
         late = self.job(self.owner, None)

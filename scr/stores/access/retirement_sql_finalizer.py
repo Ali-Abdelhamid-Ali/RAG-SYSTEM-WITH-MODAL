@@ -15,6 +15,7 @@ from scr.DB.models.identity_retirement_operation import IdentityRetirementOperat
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
 from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
 from scr.stores.access.retirement_library_progress import advance_retirement_library
+from scr.stores.access.retirement_job_images import erase_current_job_images
 from scr.shared.retirement_contract import RetirementOperationConflict
 from scr.DB.identity_write_guard import lock_retirement_subject
 from scr.stores.access.retirement_trace_evidence import require_trace_scope_receipt, require_unchanged_trace_attempts
@@ -79,7 +80,7 @@ def finalize_retirement_sql(session_factory, *, reference, barrier_token, semant
         ports.conversation_sql.verify_checkpoints(session, binding, checkpoints)
         browser_counts = ports.browser_sql.remove(session, binding, tenant_scope=tenant_scope)
         approved_count = ports.conversation_sql.remove_approved_facts(session, binding)
-        counts = ports.answering_sql.erase_images(session, binding, store=image_store, root=image_root)
+        counts = erase_current_job_images(session, binding, image_data=ports.answering_sql, job_data=ports.job_data, store=image_store, root=image_root)
         counts.update(browser_counts)
         counts['approved_facts'] = approved_count
         counts['memory_states'] = ports.conversation_sql.remove_memory(session, binding)

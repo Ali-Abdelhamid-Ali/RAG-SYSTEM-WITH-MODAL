@@ -73,7 +73,7 @@ class JobImageTests(SQLFinalizerFixture):
         # Stage manifest and receipt using the same fixture, while substituting a mismatched root.
         def wrong_root(store, root, evidence):
             return erase_and_verify_file_images(store, root + '/wrong', evidence)
-        with patch('scr.stores.access.retirement_job_images.erase_and_verify_file_images', side_effect=wrong_root):
+        with patch('scr.DB.crud.retirement_image_data.erase_and_verify_file_images', side_effect=wrong_root):
             with self.assertRaises(RetirementOperationConflict): self.run_final()
         self.assertTrue(all(p.exists() for p in paths))
         with self.factory() as session:
@@ -99,3 +99,19 @@ class JobImageTests(SQLFinalizerFixture):
                 image_root=self.tmp.name, semantic_root=self.tmp.name, checkpoint_store=None,
                 retry_failed=False, barrier_token=self.token, trace_service=self.synthetic_trace, ports=create_erasure_ports())
         self.assertTrue(all(path.exists() for path in paths))
+
+    def test_later_job_collision_preserves_all_earlier_files(self):
+        first, first_paths = self.setup_images()
+        second, second_paths = self.setup_images()
+        with self.factory.begin() as session:
+            row = session.get(RagChatJob, second)
+            other = uuid4()
+            session.add(RagChatJob(id=other, job_key=other.hex, kind='answer', owner_user_id=self.owner,
+                owner_identity_epoch='b' * 64, site='site', channel_id=row.channel_id,
+                question_message_id=row.question_message_id))
+        with self.assertRaises(RetirementOperationConflict):
+            self.run_final()
+        self.assertTrue(all(path.exists() for path in first_paths + second_paths))
+        with self.factory() as session:
+            self.assertIsNotNone(session.get(RagChatJob, first))
+            self.assertIsNone(session.get(RetirementSQLReceipt, 'operation-123'))

@@ -46,10 +46,19 @@ class EvidencePort(AbsencePort, Protocol):
     def remove_evidence(self, session, binding: RetirementBinding) -> int: ...
 
 
+def require_image_data(provider):
+    if any(not callable(getattr(provider, name, None)) for name in ('reservation_states', 'owned_reservations', 'reservations_for_key', 'jobs_for_key', 'erase_reserved', 'erase_verified')):
+        raise RetirementOperationConflict('retirement image provider unavailable')
+
 class AnsweringSQLPort(Protocol):
     def lock_images(self, session, binding: RetirementBinding) -> object: ...
     def verify_images(self, proof: object) -> None: ...
-    def erase_images(self, session, binding: RetirementBinding, *, store: object, root: str) -> dict: ...
+    def reservation_states(self, session, binding): ...
+    def owned_reservations(self, session, binding): ...
+    def reservations_for_key(self, session, channel, message, index=None): ...
+    def jobs_for_key(self, session, channel, message): ...
+    def erase_reserved(self, factory, *, root, store, reservation_id, reference): ...
+    def erase_verified(self, store, root, evidence): ...
     def remove_turns(self, session, binding: RetirementBinding) -> int: ...
     def remove_jobs(self, session, binding: RetirementBinding) -> int: ...
     def remove_image_reservations(self, session, proof: object) -> int: ...
@@ -78,7 +87,7 @@ def require_library_data(provider):
     if any(not callable(getattr(provider, method, None)) for method in
            ('has_unbound', 'bind_unbound', 'stage', 'is_complete', 'reconcile',
             'writing_upload_ids', 'uploads_settled', 'recover_upload', 'semantic_version_ids',
-            'semantic_receipt_groups', 'semantic_checked_digest', 'semantic_scope_lock', 'semantic_remove_scope')):
+            'semantic_receipt_groups', 'semantic_checked_digest', 'semantic_scope_lock', 'semantic_remove_scope', 'trace_inventory_rows')):
         raise RetirementOperationConflict('retirement library provider unavailable')
 
 
@@ -87,11 +96,6 @@ class LibraryCyclePort(Protocol):
     def bind_and_stage(self, session, *, reference: str, lease: object, state: str, retry_failed: bool) -> None: ...
     def advance(self, session, *, reference: str) -> str: ...
     def sweep_semantic(self, factory, *, reference: str, root: str) -> str: ...
-
-
-class AnsweringCyclePort(Protocol):
-    def preflight_images(self, session, operation: object) -> None: ...
-    def cleanup_images(self, factory, *, reference: str, image_store: object, image_root: str) -> int: ...
 
 
 class ConversationCyclePort(Protocol):
@@ -112,7 +116,6 @@ class ErasurePorts:
     conversation_sql: ConversationSQLPort
     browser_sql: BrowserSQLPort
     library_cycle: LibraryCyclePort
-    answering_cycle: AnsweringCyclePort
     conversation_cycle: ConversationCyclePort
     legacy_evidence: LegacyEvidencePort
     job_data: RetirementJobDataPort
@@ -132,7 +135,7 @@ class ErasurePorts:
     def validate_sql(self) -> None:
         self.validate()
         require_library_data(getattr(self.library_cycle, 'library_data', None))
-        required = ((self.answering_sql, ('lock_images', 'verify_images', 'erase_images', 'remove_turns', 'remove_jobs', 'remove_image_reservations')),
+        required = ((self.answering_sql, ('lock_images', 'verify_images', 'reservation_states', 'owned_reservations', 'reservations_for_key', 'jobs_for_key', 'erase_reserved', 'erase_verified', 'remove_turns', 'remove_jobs', 'remove_image_reservations')),
             (self.library_sql, ('lock_uploads', 'preflight_resources', 'remove_resources', 'remove_uploads')),
             (self.conversation_sql, ('lock_checkpoints', 'verify_checkpoints', 'remove_approved_facts', 'remove_memory', 'remove_checkpoints')),
             (self.browser_sql, ('remove',)), (self.retrieval, ('remove_evidence',)), (self.conversation, ('remove_evidence',)))
@@ -142,7 +145,6 @@ class ErasurePorts:
     def validate_cycle(self) -> None:
         self.validate_sql()
         required = ((self.library_cycle, ('recover_uploads', 'bind_and_stage', 'advance', 'sweep_semantic')),
-                    (self.answering_cycle, ('preflight_images', 'cleanup_images')),
                     (self.conversation_cycle, ('sweep_checkpoints',)))
         if any(not callable(getattr(port, method, None)) for port, methods in required for method in methods):
             raise RetirementOperationConflict('retirement cycle provider unavailable')

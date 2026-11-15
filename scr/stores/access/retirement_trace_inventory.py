@@ -1,23 +1,24 @@
 """Capture trace source identifiers before library and job rows are cleaned."""
 from hashlib import sha256
+from dataclasses import asdict
 import json
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
 from scr.DB.models.rag_chat_job import RagChatJob
-from scr.DB.models.rag_library import RagLibraryJob, RagLibraryResource, RagLibraryVersion
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
 from scr.DB.models.retirement_trace import RetirementTraceInventory
 from scr.shared.retirement_contract import RetirementOperationConflict
-from scr.shared.retirement_erasure_ports import require_job_data
+from scr.shared.retirement_erasure_ports import RetirementBinding, require_job_data, require_library_data
 from scr.DB.identity_write_guard import lock_retirement_subject
 from scr.stores.access.retirement_job_binding import bind_retirement_jobs
 from scr.stores.access.retirement_worker_barrier import _Lock
 from scr.trace_attempt_ledger import TraceAttemptLedger
 
 
-def capture_trace_inventory(session_factory, *, reference, barrier_token, ledger_root, job_data):
+def capture_trace_inventory(session_factory, *, reference, barrier_token, ledger_root, job_data, library_data):
     """Persist snapshot under the subject lock; no provider cleanup is claimed."""
     require_job_data(job_data)
+    require_library_data(library_data)
     if (not isinstance(barrier_token, _Lock) or barrier_token.fd is None
             or barrier_token.retirement_reference != reference):
         raise RetirementOperationConflict('exclusive retirement barrier required')
@@ -47,23 +48,12 @@ def capture_trace_inventory(session_factory, *, reference, barrier_token, ledger
                         accepted_at=str(row.accepted_at) if row.accepted_at else None)
                    for row in jobs if (row.site, row.owner_user_id, row.owner_identity_epoch) == scope]
         excluded = [str(row.id) for row in jobs if (row.site, row.owner_user_id, row.owner_identity_epoch) != scope]
-        resources = list(session.scalars(select(RagLibraryResource).where(RagLibraryResource.scope == 'private',
-            RagLibraryResource.owner_user_id == scope[1]).with_for_update()))
-        resources = [row for row in resources if row.scope == 'private' and row.owner_user_id == scope[1]]
-        ids = [row.id for row in resources if row.owner_identity_epoch in (None, scope[2])]
-        excluded_resources = [row.id for row in resources if row.owner_identity_epoch not in (None, scope[2])]
-        excluded.extend(str(ident) for ident in session.scalars(select(RagLibraryJob.id).where(
-            RagLibraryJob.resource_id.in_(excluded_resources), RagLibraryJob.kind.in_(('index','reindex')))))
-        versions = list(session.scalars(select(RagLibraryVersion).where(
-            RagLibraryVersion.resource_id.in_(ids)).with_for_update()))
-        library_jobs = session.scalars(select(RagLibraryJob).where(RagLibraryJob.resource_id.in_(ids),
-            RagLibraryJob.kind.in_(('index', 'reindex'))).with_for_update())
-        ingestion = [dict(job_id=str(row.id), resource_id=str(row.resource_id), version_id=str(row.version_id),
-            kind=row.kind, attempts=row.attempts, traceparent=row.traceparent, created_at=str(row.created_at),
-            available_at=str(row.available_at)) for row in library_jobs]
+        library = library_data.trace_inventory_rows(session, RetirementBinding(reference, *scope))
+        excluded.extend(library.excluded_job_ids)
+        ingestion = [asdict(row) for row in library.ingestion_jobs]
         markers = TraceAttemptLedger(ledger_root).list_subject(site=scope[0], owner=scope[1], epoch=scope[2])
         snapshot = dict(version=1, answer_jobs=sorted(answers, key=lambda row:row['job_id']),
-            private_version_ids=sorted(str(row.id) for row in versions),
+            private_version_ids=sorted(library.version_ids),
             ingestion_jobs=sorted(ingestion, key=lambda row:row['job_id']),
             excluded_job_ids=sorted(excluded), attempts=list(markers))
         payload = json.dumps(snapshot, sort_keys=True, separators=(',', ':'), ensure_ascii=True)

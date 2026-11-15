@@ -1,5 +1,6 @@
 """Current-project trace inventory, staged plan, retry, and SQL gate on SQLite."""
 from scr.DB.crud.retirement_job_data import RetirementJobData
+from scr.stores.library.retirement_lifecycle_data import LibraryLifecycleData
 from types import SimpleNamespace
 from uuid import uuid4
 from langsmith.utils import LangSmithNotFoundError
@@ -48,7 +49,7 @@ class TraceServiceTest(SQLFinalizerFixture):
         self.service=TraceRetirementService(client=self.provider,project_name='synthetic',project_fingerprint='a'*64,
                                              redactor=Redactor(),ledger_root=self.tmp.name)
     def run_service(self):
-        return self.service.run(self.factory,reference='operation-123',barrier_token=self.token, job_data=RetirementJobData())
+        return self.service.run(self.factory,reference='operation-123',barrier_token=self.token, job_data=RetirementJobData(), library_data=LibraryLifecycleData())
     def test_inventory_delete_and_gate_replay(self):
         with self.factory.begin() as session:
             with self.assertRaises(RetirementOperationConflict): require_trace_scope_receipt(session,'operation-123')

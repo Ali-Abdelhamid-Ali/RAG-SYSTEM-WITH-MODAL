@@ -2,6 +2,8 @@
 from dataclasses import dataclass
 from scr.shared.retirement_erasure_ports import ErasurePorts
 from scr.stores.access.retirement_cache_expiry import advance_cache_expiry
+from scr.stores.access.retirement_job_images import erase_current_job_images
+from scr.stores.access.retirement_image_runner import run_retirement_image_cleanup
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
 from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
 from scr.shared.retirement_contract import RetirementOperationConflict
@@ -68,7 +70,7 @@ def _run_cycle(session_factory, *, reference, original_store, image_store, image
     stage_raven_job_manifest(session_factory, reference=reference, barrier_token=barrier_token, job_data=ports.job_data)
     if trace_service is None:
         return RetirementCycleResult("trace_cleanup_pending", 0, 0)
-    trace_state = trace_service.run(session_factory, reference=reference, barrier_token=barrier_token, job_data=ports.job_data)
+    trace_state = trace_service.run(session_factory, reference=reference, barrier_token=barrier_token, job_data=ports.job_data, library_data=ports.library_cycle.library_data)
     if trace_state != 'trace_cleanup_completed':
         return RetirementCycleResult(trace_state, 0, 0)
     uploads = 0
@@ -83,8 +85,8 @@ def _run_cycle(session_factory, *, reference, original_store, image_store, image
         operation = session.get(IdentityRetirementOperation, reference, with_for_update=True, populate_existing=True)
         if subject.active_reference != reference:
             raise RetirementOperationConflict("retirement subject fence unavailable")
-        ports.answering_cycle.preflight_images(session, operation)
-    images = ports.answering_cycle.cleanup_images(session_factory, reference=reference, image_store=image_store, image_root=image_root)
+        erase_current_job_images(session, operation, image_data=ports.answering_sql, job_data=ports.job_data, preflight=True)
+    images = run_retirement_image_cleanup(session_factory, reference=reference, image_store=image_store, image_root=image_root, image_data=ports.answering_sql)
     with session_factory.begin() as session:
         state = ports.library_cycle.advance(session, reference=reference)
     if state != "library_jobs_completed":

@@ -98,7 +98,7 @@ class TerminalExecutionTest(TerminalExecutionFixture):
         actual = create_erasure_ports()
         ports = ErasurePorts(provider, provider, provider, None, provider, actual.library_remap, actual.conversation_remap,
                              actual.answering_sql, actual.library_sql, actual.conversation_sql, actual.browser_sql,
-                             actual.library_cycle, actual.answering_cycle, actual.conversation_cycle, actual.legacy_evidence, actual.job_data)
+                             actual.library_cycle, actual.conversation_cycle, actual.legacy_evidence, actual.job_data)
         with self.assertRaisesRegex(RetirementOperationConflict, 'provider unavailable'):
             execute_retirement_completion(self.factory, self.command, request_body=self.command.wire_bytes(),
                 worker_barrier=self.barrier, tenant_scope=RetirementTenantScope(site='site'), ports=ports)
