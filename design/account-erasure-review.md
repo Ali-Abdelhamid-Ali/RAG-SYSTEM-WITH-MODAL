@@ -383,3 +383,10 @@ The full-native mobile failure was a test scheduling race: the first DELETE retu
 ### Current REST upload replay concurrency — 2026-11-15
 
 The two replay/worker concurrency cases previously stopped before overlap because their default legacy identity fixture could not authorize upload. Their fixture now uses the existing REST environment, a current synthetic Frappe User enrolled in the seeded canonical LMS course, and the existing LMS catalog helper. The actual private upload endpoint, resource-lock coordination, claim/completion operations, same-ID replay assertions, exact one-resource/version/job count and no external worker edge remain unchanged. Both original cases passed **2/2 native MariaDB tests**, zero skips, in one bounded run. An owned pytest process group was verified quiescent before database/schema/user/process/listener cleanup. Evidence: `replay-rest-pgid-native-candidate.log`. No product code or concurrency oracle changed; this selected result does not replace the non-green whole-native census.
+
+
+### Bounded external trace probe status — 2026-11-15
+
+A single additional synthetic probe with sanitized stage/error diagnostics returned `pending` at `root_create` with `LangSmithRateLimitError`; a separate read-only inspection of that exact root/child reference found zero rows and zero foreign-scope matches. Container identity remained unchanged. This confirms the current creation-rate failure, not successful deletion of existing provider data or the exact cause of an earlier attempt whose diagnostics were discarded. No further creation retries are scheduled by this change.
+
+The private recovery tooling now validates saved UUID/scope/project membership, persists a bounded deletion plan before effects, and reuses it after an unknown transport result; it never deletes a whole project. Recovery and safe diagnostics passed 18 offline fake-provider cases. These tooling tests are distinct from product tests and do not establish external erasure acceptance. The prior reference/result evidence is preserved. No production student data, runtime configuration, Build or deployment changed.
