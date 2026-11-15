@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 import httpx
+from scr.shared.lms_access import LMS_ACCESS_CONTRACT
 from tools.fastapi_modal_validation import validate as v
 from tools.fastapi_modal_validation import bridge_fixture as b
 class Fixture(unittest.TestCase):
@@ -22,7 +23,7 @@ class Fixture(unittest.TestCase):
   auth=ServiceAuthSettings(mode='signed',environment='isolated',authority='raven.localhost',keys=(ServiceKey('synthetic-result',ServicePurpose.RESULT_WRITE,'raven.localhost',b'r'*32),),replay_redis_url='redis://unused',allow_insecure_same_host_http=True)
   with tempfile.TemporaryDirectory() as t:
    d=Path(t)/'bundle';v.offline(d,'synthetic-delivery');fixture=v.fixture_read(d/'fixture.json')
-   payload=RavenDeliveryCallback(job_id=uuid4(),reply_message_id=uuid4(),owner_user_id=fixture['owner_user_id'],channel_id=fixture['channel'],question_message_id=fixture['question_message_id'],question_digest=hashlib.sha256(fixture['question'].encode()).hexdigest(),reply='SYNTHETIC ONLY: 12.5 mg, not 125 mg.')
+   payload=RavenDeliveryCallback(job_id=uuid4(),reply_message_id=uuid4(),owner_user_id=fixture['owner_user_id'],channel_id=fixture['channel'],question_message_id=fixture['question_message_id'],question_digest=hashlib.sha256(fixture['question'].encode()).hexdigest(),reply='SYNTHETIC ONLY: 12.5 mg, not 125 mg.',lms_access_contract=LMS_ACCESS_CONTRACT,lms_source_lessons=[])
    with patch.dict(os.environ,{'VALIDATION_FIXTURE_PATH':str(d/'fixture.json'),'VALIDATION_CALLBACK_DB':str(d/'callback.sqlite')}),patch.object(ServiceAuthSettings,'from_environment',return_value=auth),patch.object(RedisReplayStore,'from_url',return_value=Replay()):
     app=b.create_app()
     async def run():
@@ -80,7 +81,8 @@ class Fixture(unittest.TestCase):
  def test_callback_dedup_and_changed_payload_rejection(self):
   with tempfile.TemporaryDirectory() as t:
    store=b.CallbackStore(str(Path(t)/'cb.sqlite'))
-   p={'job_id':str(uuid4()),'owner_user_id':'synthetic-owner','channel_id':'synthetic-channel','question_message_id':'synthetic-question','source_revision':0,'reply_message_id':str(uuid4()),'question_digest':'a'*64,'reply':'SYNTHETIC reply'}
+   p={'job_id':str(uuid4()),'owner_user_id':'synthetic-owner','channel_id':'synthetic-channel','question_message_id':'synthetic-question','source_revision':0,'reply_message_id':str(uuid4()),'question_digest':'a'*64,'reply':'SYNTHETIC reply',
+      'lms_access_contract':LMS_ACCESS_CONTRACT,'lms_source_lessons':[]}
    self.assertEqual(p['reply_message_id'],store.accept(p)['raven_reply_message_id']);self.assertEqual(store.accept(p),store.accept(p));self.assertEqual(1,len(store.state()));self.assertEqual(3,store.state()[0]['attempts'])
    with self.assertRaises(ValueError):store.accept(dict(p,reply='changed'))
    d=Path(t)/'bundle';v.offline(d,'synthetic-history');fixture=v.fixture_read(d/'fixture.json')
