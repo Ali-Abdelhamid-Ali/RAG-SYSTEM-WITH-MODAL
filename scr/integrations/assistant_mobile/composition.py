@@ -48,6 +48,8 @@ from uuid import UUID
 from fastapi import FastAPI, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
+from scr.integrations.frappe_rest.job_identity_epoch import job_identity_epoch
+from scr.integrations.assistant_mobile.question_image_reservation import GuardedQuestionImageStager
 from scr.DB.schemas.native_library import cited_source_lines, strip_cited_sources_block, NativeLibrarySelection
 from scr.integrations.assistant_mobile.auth import (
     BearerIdentityVerifier,
@@ -568,7 +570,6 @@ def build_assistant_mobile_service(
         enrollments: Any = DevStaticEnrollmentReader(identities)
     else:
         client = integration.rest_client()
-        from scr.integrations.frappe_rest.job_identity_epoch import job_identity_epoch
         verifier = BearerTokenIdentity(mobile_bearer_verifier(
             client, settings, redis_url=getattr(chat_settings, "redis_url", "") or "",
             identity_epoch_resolver=partial(job_identity_epoch, integration.admission_identity_client()
@@ -623,8 +624,6 @@ def _image_stager(integration: Any, chat_settings: Any, settings: AssistantMobil
         return None
     if integration.mode != "rest":
         return None
-    from scr.integrations.assistant_mobile.question_image_reservation import GuardedQuestionImageStager
-    from scr.integrations.frappe_rest.job_identity_epoch import job_identity_epoch
     stager = MobileImageStager(
         store_factory(redis_url), ttl_seconds=settings.image_max_age_seconds,
         image_settings=ImageInputSettings.from_environment(),

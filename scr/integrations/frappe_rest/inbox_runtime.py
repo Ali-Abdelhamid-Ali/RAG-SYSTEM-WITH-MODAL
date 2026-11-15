@@ -52,6 +52,7 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
+from scr.integrations.frappe_rest.inbox_identity_barrier import InboxIdentityBarrier
 from scr.shared.account_epoch_evidence import message_account_epoch
 from scr.shared.retirement_http_admission import retirement_http_enabled
 from scr.DB.crud.jobs import RagChatJobRepository
@@ -450,7 +451,6 @@ def build_raven_inbox(
         if barrier is None or not callable(getattr(provider, 'account_evidence', None)):
             raise RuntimeError('inbox identity admission unavailable')
     client = integration.rest_client()
-    from scr.integrations.frappe_rest.inbox_identity_barrier import InboxIdentityBarrier
     identity_barrier = (InboxIdentityBarrier(barrier=barrier, identity_client=integration.admission_identity_client(),
                                              site=chat_settings.site) if barrier is not None else None)
     poller = RavenInboxPoller(

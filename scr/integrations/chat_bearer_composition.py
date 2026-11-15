@@ -34,6 +34,7 @@ from uuid import UUID
 import anyio
 from sqlalchemy import select
 
+from scr.integrations.frappe_rest.job_identity_epoch import job_identity_epoch
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.integrations.assistant_mobile.auth import (
     BearerIdentityVerifier,
@@ -163,7 +164,6 @@ def install_chat_bearer_authenticator(
     site = getattr(getattr(app.state, "raven_chat_settings", None), "site", None)
     if barrier is not None and (not isinstance(site, str) or not site):
         raise RuntimeError("chat bearer requires a retirement barrier site")
-    from scr.integrations.frappe_rest.job_identity_epoch import job_identity_epoch
     client = integration.rest_client()
     admission_client = integration.admission_identity_client() if barrier is not None else None
     setattr(app.state, CHAT_BEARER_AUTHENTICATOR_STATE, FrappeBearerChatAuthenticator(

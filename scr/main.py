@@ -26,6 +26,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
 
 
+from scr.integrations.retirement_http_barrier import RetirementHttpBarrierMiddleware
+from scr.integrations.retirement_erasure_composition import create_erasure_ports
 from scr.controllers.basecontroller import DomainError
 from scr.DB.crud.answer_read_model import AnswerReadModel
 from scr.integrations.browser_auth.composition import install_browser_auth, initialize_browser_auth, close_browser_auth
@@ -981,7 +983,6 @@ def create_app() -> FastAPI:
     # proves the bearer token of a ``/v1/chats*`` request before any body
     # byte, and the signed gate (inside it) leaves those paths alone.
     app.add_middleware(ChatBearerGateMiddleware)
-    from scr.integrations.retirement_http_barrier import RetirementHttpBarrierMiddleware
     app.add_middleware(RetirementHttpBarrierMiddleware)
     app.add_middleware(RequestObservabilityMiddleware)
     chat_auth = ChatApiAuthSettings.from_environment()
@@ -1064,7 +1065,6 @@ def create_app() -> FastAPI:
     # bridge flag. The old destructive endpoint remains an authenticated refusal.
     install_retirement_revocation_route(app)
     install_retirement_raven_routes(app)
-    from scr.integrations.retirement_erasure_composition import create_erasure_ports
     app.state.retirement_erasure_ports = create_erasure_ports()
     install_retirement_status_route(app)
     if surface.legacy_bridge_routes_enabled:

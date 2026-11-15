@@ -41,6 +41,9 @@ from fastapi import FastAPI, Request
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 
+from scr.integrations.retirement_http_barrier import RetirementHttpBarrierMiddleware, configure_retirement_http
+from scr.integrations.retirement_erasure_composition import create_erasure_ports
+from scr.integrations.frappe_rest.job_identity_epoch import compose_job_account_resolver
 from scr.DB.config import DatabaseSettings
 from scr.DB.crud.answer_read_model import AnswerReadModel
 from scr.DB.crud.jobs import RagChatJobNativeStore
@@ -165,12 +168,10 @@ def create_raven_chat_app(
         **documentation_urls(),
     )
     app.add_middleware(SignedServiceAuthMiddleware, maximum_bytes=MAX_SIGNED_BODY_BYTES)
-    from scr.integrations.retirement_http_barrier import RetirementHttpBarrierMiddleware
     app.add_middleware(RetirementHttpBarrierMiddleware)
     app.state.chat_service = service
     app.state.chat_store = service._store
     app.state.raven_chat_session_factory = session_factory
-    from scr.integrations.retirement_http_barrier import configure_retirement_http
     configure_retirement_http(app, session_factory)
     configure_account_epoch_evidence(app)
     app.state.lease_manager = active_leases
@@ -201,7 +202,6 @@ def create_raven_chat_app(
     install_identity_retirement_route(app)
     install_retirement_revocation_route(app)
     install_retirement_raven_routes(app)
-    from scr.integrations.retirement_erasure_composition import create_erasure_ports
     app.state.retirement_erasure_ports = create_erasure_ports()
     install_retirement_status_route(app)
 
@@ -371,7 +371,6 @@ def initialize_raven_chat_service(app: FastAPI) -> tuple[AsyncMedMoClient, Lease
     )
     app.state.chat_store = app.state.chat_service._store
     app.state.raven_chat_session_factory = session_factory
-    from scr.integrations.retirement_http_barrier import configure_retirement_http
     configure_retirement_http(app, session_factory)
     configure_account_epoch_evidence(app)
     app.state.lease_manager = leases
@@ -451,7 +450,6 @@ def install_native_raven_job_lifecycle(app: Any) -> NativeRavenRuntimePorts:
         service_auth_settings=getattr(app.state, "raven_service_auth_settings", None),
     )
     runtime = RavenJobRuntimeSettings.from_environment()
-    from scr.integrations.frappe_rest.job_identity_epoch import compose_job_account_resolver
     integration = raven_integration_for(app)
     identity_epoch_resolver = compose_job_account_resolver(integration)
     job_service = RavenJobService(
