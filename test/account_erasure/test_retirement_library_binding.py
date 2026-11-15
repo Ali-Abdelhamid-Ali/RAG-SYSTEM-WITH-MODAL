@@ -74,7 +74,7 @@ class LegacyLibraryBindingTest(unittest.TestCase):
     def test_staging_failure_rolls_back_binding_and_retry_cleans(self):
         own, version, path, _ = self.h.seed(epoch=None)
         self.h.ack()
-        with patch('scr.stores.access.retirement_coordinator.stage_retirement_library_cleanup',
+        with patch('scr.stores.library.retirement_cycle_adapter.stage_retirement_library_cleanup',
                    side_effect=ValueError('synthetic staging failure')):
             with self.assertRaises(ValueError):
                 run_retirement_cleanup_batch(self.h.factory, **self.h.args)
@@ -100,7 +100,7 @@ class LegacyLibraryBindingTest(unittest.TestCase):
             with self.subTest(state=state):
                 with self.h.factory.begin() as session:
                     session.get(IdentityRetirementOperation, self.reference).state = state
-                with patch('scr.stores.access.retirement_coordinator.stage_retirement_library_cleanup') as stage:
+                with patch('scr.stores.library.retirement_cycle_adapter.stage_retirement_library_cleanup') as stage:
                     args = dict(self.h.args, retry_failed=True)
                     result = run_retirement_cleanup_batch(self.h.factory, **args)
                     self.assertEqual(result.state, 'checkpoint_store_pending')

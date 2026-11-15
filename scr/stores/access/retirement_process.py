@@ -28,7 +28,7 @@ def _existing_root(environ, name):
 def run_retirement_process(environ, *, stop_event):
     """Run only when explicitly started with the existing shared storage settings."""
     ports = create_erasure_ports()
-    ports.validate_sql()
+    ports.validate_cycle()
     original_root=_existing_root(environ,'RAVEN_LIBRARY_ORIGINAL_ROOT')
     semantic_root=_existing_root(environ,'RAVEN_LIBRARY_SEMANTIC_CHECKPOINT_ROOT')
     settings=MobileImageStoreSettings.from_environment(environ)

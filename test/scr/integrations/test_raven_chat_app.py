@@ -596,6 +596,9 @@ def _standalone_asgi_call(app, method: str, path: str, body: bytes, headers: dic
 # because the gate intercepts the chats family unconditionally
 # (``test_service_auth_pre_parse.py::test_the_gap_as_it_was_and_as_it_is``).
 _STANDALONE_ENFORCEMENT_DECISIONS = {
+    # Completion joins the ADMIN surface; both probes must stop before routing.
+    ("/v1/admin/retirement-completions", "POST", "nothing"): (401, False),
+    ("/v1/admin/retirement-completions", "POST", "bogus-signature"): (401, False),
     ("/v1/admin/retirement-status", "POST", "nothing"): (401, False),
     ("/v1/admin/retirement-status", "POST", "bogus-signature"): (401, False),
     ("/v1/admin/raven-manifest", "POST", "nothing"): (401, False),
@@ -678,7 +681,7 @@ def test_the_standalone_app_enforcement_is_unchanged_by_the_documented_schema() 
             observed[(path, method.upper(), label)] = (status, bool(entered))
 
     assert observed == _STANDALONE_ENFORCEMENT_DECISIONS
-    assert len(observed) == 38
+    assert len(observed) == 40  # Includes both probes for the new completion operation.
 
     # The sharpest property the map carries, stated separately so it cannot be
     # lost in a wholesale re-record: every operation the schema now documents

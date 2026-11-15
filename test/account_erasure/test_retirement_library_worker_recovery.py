@@ -79,7 +79,7 @@ class RecoveryTests(unittest.TestCase):
     def test_closed_or_fake_barrier_rejected_before_database(self):
         from types import SimpleNamespace
         for token in (SimpleNamespace(fd=1, retirement_reference='operation-123'), _Lock(None)):
-            with self.subTest(token=token), patch('scr.stores.access.retirement_coordinator.run_retirement_upload_recovery') as effect:
+            with self.subTest(token=token), patch('scr.stores.library.retirement_cycle_adapter.run_retirement_upload_recovery') as effect:
                 with self.assertRaises(RetirementOperationConflict):
                     _run_cycle(lambda: self.fail('database touched'), reference='operation-123', original_store=None,
                         image_store=None, image_root='', semantic_root='', retry_failed=False, checkpoint_store=None,

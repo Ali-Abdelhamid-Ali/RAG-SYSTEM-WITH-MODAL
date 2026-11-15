@@ -19,7 +19,8 @@ def make_ports(calls):
         'answering', 'library', 'conversation', 'retrieval', 'browser')),
         library_remap=actual.library_remap, conversation_remap=actual.conversation_remap,
         answering_sql=actual.answering_sql, library_sql=actual.library_sql,
-        conversation_sql=actual.conversation_sql, browser_sql=actual.browser_sql)
+        conversation_sql=actual.conversation_sql, browser_sql=actual.browser_sql,
+        library_cycle=actual.library_cycle, answering_cycle=actual.answering_cycle, conversation_cycle=actual.conversation_cycle)
 
 
 def test_all_providers_run_in_original_lock_order_and_share_transaction():
@@ -71,3 +72,17 @@ def test_missing_sql_provider_refuses_before_manifest_or_database():
     with pytest.raises(RetirementOperationConflict, match='SQL provider unavailable'):
         finalize_retirement_sql(factory, reference='event-123', barrier_token=None, semantic_root='', ports=ports)
     factory.assert_not_called()
+
+
+def test_missing_cycle_provider_refuses_before_barrier_or_database():
+    from dataclasses import replace
+    from unittest.mock import Mock
+    from scr.integrations.retirement_erasure_composition import create_erasure_ports
+    from scr.stores.access.retirement_coordinator import run_retirement_cycle
+    ports = replace(create_erasure_ports(), conversation_cycle=None)
+    factory, barrier = Mock(), Mock()
+    with pytest.raises(RetirementOperationConflict, match='cycle provider unavailable'):
+        run_retirement_cycle(factory, reference='event-123', original_store=None, image_store=None,
+            image_root='', semantic_root='', worker_barrier=barrier, ports=ports)
+    factory.assert_not_called()
+    barrier.acquire_retirement.assert_not_called()

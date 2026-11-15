@@ -57,6 +57,22 @@ class BrowserSQLPort(Protocol):
     def remove(self, session, binding: RetirementBinding, *, tenant_scope: object) -> dict: ...
 
 
+class LibraryCyclePort(Protocol):
+    def recover_uploads(self, factory, *, reference: str, original_store: object) -> int: ...
+    def bind_and_stage(self, session, *, reference: str, lease: object, state: str, retry_failed: bool) -> None: ...
+    def advance(self, session, *, reference: str) -> str: ...
+    def sweep_semantic(self, factory, *, reference: str, root: str) -> str: ...
+
+
+class AnsweringCyclePort(Protocol):
+    def preflight_images(self, session, operation: object) -> None: ...
+    def cleanup_images(self, factory, *, reference: str, image_store: object, image_root: str) -> int: ...
+
+
+class ConversationCyclePort(Protocol):
+    def sweep_checkpoints(self, factory, *, reference: str, checkpoint_store: object, lease: object) -> None: ...
+
+
 @dataclass(frozen=True, slots=True)
 class ErasurePorts:
     answering: AbsencePort
@@ -70,6 +86,9 @@ class ErasurePorts:
     library_sql: LibrarySQLPort
     conversation_sql: ConversationSQLPort
     browser_sql: BrowserSQLPort
+    library_cycle: LibraryCyclePort
+    answering_cycle: AnsweringCyclePort
+    conversation_cycle: ConversationCyclePort
 
     def validate(self) -> None:
         if any(not callable(getattr(port, 'require_absent', None)) for port in (
@@ -88,3 +107,11 @@ class ErasurePorts:
             (self.browser_sql, ('remove',)), (self.retrieval, ('remove_evidence',)), (self.conversation, ('remove_evidence',)))
         if any(not callable(getattr(port, method, None)) for port, methods in required for method in methods):
             raise RetirementOperationConflict('retirement SQL provider unavailable')
+
+    def validate_cycle(self) -> None:
+        self.validate_sql()
+        required = ((self.library_cycle, ('recover_uploads', 'bind_and_stage', 'advance', 'sweep_semantic')),
+                    (self.answering_cycle, ('preflight_images', 'cleanup_images')),
+                    (self.conversation_cycle, ('sweep_checkpoints',)))
+        if any(not callable(getattr(port, method, None)) for port, methods in required for method in methods):
+            raise RetirementOperationConflict('retirement cycle provider unavailable')

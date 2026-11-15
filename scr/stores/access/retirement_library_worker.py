@@ -48,7 +48,7 @@ def run_retirement_cleanup_batch(session_factory, *, reference, original_store, 
     """Limit library claims only; existing image, upload and semantic scans are unbounded."""
     if not isinstance(ports, ErasurePorts):
         raise RetirementOperationConflict('retirement SQL provider unavailable')
-    ports.validate_sql()
+    ports.validate_cycle()
     if type(limit) is not int or not 1 <= limit <= 100 or type(retry_failed) is not bool:
         raise ValueError('retirement cleanup batch bounds invalid')
     token = worker_barrier.acquire_retirement(reference=reference)

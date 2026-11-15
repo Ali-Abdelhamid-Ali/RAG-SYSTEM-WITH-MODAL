@@ -6,7 +6,15 @@ from scr.DB.models.retrieval_result import RetrievalResult
 from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
 from scr.stores.access.retirement_operation import RetirementOperationConflict
 from retirement_sql_trace_fixture import SyntheticSQLFinalizerFixture as SQLFinalizerFixture
-from scr.stores.access.retirement_answer_evidence import remove_attributed_answer_evidence
+from scr.integrations.retirement_erasure_composition import create_erasure_ports
+from scr.shared.retirement_erasure_ports import RetirementBinding
+
+
+def remove_attributed_answer_evidence(session, *, owner, site, epoch):
+    binding = RetirementBinding(reference='test-reference', site=site, owner_user_id=owner, identity_epoch=epoch)
+    ports = create_erasure_ports()
+    return {'retrieval_results': ports.retrieval.remove_evidence(session, binding),
+            'message_feedback': ports.conversation.remove_evidence(session, binding)}
 
 
 class AnswerEvidenceTests(SQLFinalizerFixture):
