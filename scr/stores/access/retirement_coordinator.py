@@ -63,7 +63,7 @@ def _run_cycle(session_factory, *, reference, original_store, image_store, image
                 require_trace_scope_receipt(session, reference)
             except RetirementOperationConflict:
                 return RetirementCycleResult("sql_pass_completed_trace_pending", 0, 0)
-        legacy = legacy_evidence_status(session_factory, reference=reference)
+        legacy = legacy_evidence_status(session_factory, reference=reference, projection=ports.legacy_evidence)
         return RetirementCycleResult("sql_pass_completed_legacy_pending" if legacy == "legacy_identity_evidence_pending" else state, 0, 0)
     stage_raven_job_manifest(session_factory, reference=reference, barrier_token=barrier_token)
     if trace_service is None:
@@ -102,7 +102,7 @@ def _run_cycle(session_factory, *, reference, original_store, image_store, image
     raven = advance_known_raven_references(session_factory, reference=reference, barrier_token=barrier_token)
     if raven != "known_raven_references_removed":
         return RetirementCycleResult(raven, uploads, images)
-    legacy = legacy_evidence_status(session_factory, reference=reference)
+    legacy = legacy_evidence_status(session_factory, reference=reference, projection=ports.legacy_evidence)
     # This removes only independently attributed SQL, never completes the account.
     finalize_retirement_sql(session_factory, reference=reference, barrier_token=barrier_token, semantic_root=semantic_root, image_store=image_store, image_root=image_root, tenant_scope=tenant_scope, ports=ports)
     return RetirementCycleResult("sql_pass_completed_legacy_pending" if legacy == "legacy_identity_evidence_pending" else "sql_pass_completed", uploads, images)

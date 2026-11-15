@@ -2,7 +2,7 @@
 from uuid import UUID
 from sqlalchemy import CHAR, String, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
-from ..external_user import ERP_USER_NAME
+from scr.DB.external_user import ERP_USER_NAME
 from .base import Base
 
 

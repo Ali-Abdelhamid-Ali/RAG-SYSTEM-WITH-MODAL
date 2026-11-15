@@ -1,5 +1,5 @@
 """Fresh account verification under the retirement subject lock."""
-from scr.controllers.basecontroller import DependencyUnavailable
+from scr.shared.application_errors import DependencyUnavailable
 from scr.DB.identity_write_guard import require_identity_writable
 from scr.stores.library.contracts import LibraryAccessDenied
 

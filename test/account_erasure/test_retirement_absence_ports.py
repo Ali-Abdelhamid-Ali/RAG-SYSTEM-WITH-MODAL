@@ -20,7 +20,7 @@ def make_ports(calls):
         library_remap=actual.library_remap, conversation_remap=actual.conversation_remap,
         answering_sql=actual.answering_sql, library_sql=actual.library_sql,
         conversation_sql=actual.conversation_sql, browser_sql=actual.browser_sql,
-        library_cycle=actual.library_cycle, answering_cycle=actual.answering_cycle, conversation_cycle=actual.conversation_cycle)
+        library_cycle=actual.library_cycle, answering_cycle=actual.answering_cycle, conversation_cycle=actual.conversation_cycle, legacy_evidence=actual.legacy_evidence)
 
 
 def test_all_providers_run_in_original_lock_order_and_share_transaction():

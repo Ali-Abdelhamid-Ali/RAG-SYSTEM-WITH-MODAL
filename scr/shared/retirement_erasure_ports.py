@@ -16,6 +16,10 @@ class AbsencePort(Protocol):
     def require_absent(self, session, binding: RetirementBinding, *, tenant_scope: object, category: str) -> None: ...
 
 
+class LegacyEvidencePort(Protocol):
+    def has_unbound(self, session, binding: RetirementBinding) -> bool: ...
+
+
 class LibraryRemapPort(Protocol):
     def clear_approvals(self, session, binding: RetirementBinding, *, configured_site: str) -> int: ...
     def remap_creators(self, session, binding: RetirementBinding, *, configured_site: str, retained_alias: str) -> object: ...
@@ -97,8 +101,11 @@ class ErasurePorts:
     library_cycle: LibraryCyclePort
     answering_cycle: AnsweringCyclePort
     conversation_cycle: ConversationCyclePort
+    legacy_evidence: LegacyEvidencePort
 
     def validate(self) -> None:
+        if not callable(getattr(self.legacy_evidence, 'has_unbound', None)):
+            raise RetirementOperationConflict('legacy evidence provider unavailable')
         if any(not callable(getattr(port, 'require_absent', None)) for port in (
                 self.answering, self.library, self.conversation, self.retrieval, self.browser)):
             raise RetirementOperationConflict('retirement absence provider unavailable')

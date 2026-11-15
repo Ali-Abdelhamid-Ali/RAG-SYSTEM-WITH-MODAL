@@ -46,7 +46,7 @@ def _read_status(factory, body, worker_barrier=None, tenant_scope=None, *, ports
                 'image_proof_scope':counts.get('image_proof_scope'),
                 'historical_storage_scope':'unassessed', 'account_deletion_complete':False,
                 'data_erasure_ready':False}
-    result['legacy_identity_pending'] = legacy_evidence_status(factory, reference=body['reference']) == 'legacy_identity_evidence_pending'
+    result['legacy_identity_pending'] = legacy_evidence_status(factory, reference=body['reference'], projection=ports.legacy_evidence) == 'legacy_identity_evidence_pending'
     if result['state'] == 'sql_pass_completed' and worker_barrier is not None:
         ready = prepare_retirement_readiness(factory, body, worker_barrier=worker_barrier, tenant_scope=tenant_scope, ports=ports)
         result.update(ready)
