@@ -94,6 +94,7 @@ RUN_MODES = {
     "raven-inbox": API_MODE,
     "dispatcher": JOB_DISPATCHER_MODE,
     "library-worker": LIBRARY_WORKER_MODE,
+    "retirement": LIBRARY_WORKER_MODE,
     "qdrant-init": LIBRARY_WORKER_MODE,
     "migrate": API_MODE,
 }
@@ -134,7 +135,7 @@ def _render(value: str, values: dict[str, str]) -> str:
 
 
 def test_the_service_set_is_exactly_the_reviewed_one() -> None:
-    assert set(_SERVICES) == set(LONG_RUNNING) | set(ONE_SHOTS) | STARTUP_STEPS
+    assert set(_SERVICES) == set(LONG_RUNNING) | set(ONE_SHOTS) | STARTUP_STEPS | {"retirement"}
     assert _COMPOSE["name"] == "rag-assistant"
 
 

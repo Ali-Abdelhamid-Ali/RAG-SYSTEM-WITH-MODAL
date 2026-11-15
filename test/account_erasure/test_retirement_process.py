@@ -12,6 +12,14 @@ class RetirementProcessTests(unittest.TestCase):
             with self.assertRaises(ValueError): run_retirement_process({},stop_event=Mock())
         factory.assert_not_called()
 
+    def test_missing_semantic_root_fails_before_opening_services(self):
+        with tempfile.TemporaryDirectory() as root:
+            env={"RAVEN_LIBRARY_ORIGINAL_ROOT":root, "RAVEN_LIBRARY_SEMANTIC_CHECKPOINT_ROOT":str(Path(root)/"missing")}
+            with patch("scr.stores.access.retirement_process.create_session_factory") as factory:
+                with self.assertRaisesRegex(ValueError,"RAVEN_LIBRARY_SEMANTIC_CHECKPOINT_ROOT"):
+                    run_retirement_process(env,stop_event=Mock())
+            factory.assert_not_called()
+
     def test_shared_roots_and_dependencies_are_passed_to_loop(self):
         with tempfile.TemporaryDirectory() as tmp:
             roots={name:str(Path(tmp)/name) for name in ('original','semantic','images')}

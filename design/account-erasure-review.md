@@ -2,6 +2,14 @@
 
 This branch ports the locally reviewed account-erasure candidate to its authoritative repository. It is not ready to merge or deploy and does not establish complete account erasure.
 
+## Packaged worker wiring (not activated)
+
+The production Compose candidate includes an opt-in `retirement` service using the existing application image and originals/image volumes. It has no build, published port or egress-network attachment. Its explicit profile leaves it outside ordinary startup; naming the service explicitly also activates it, as documented by [Docker profiles](https://docs.docker.com/compose/how-tos/profiles/). No Compose command was run.
+
+The dispatcher now mounts the same originals root required by its retirement/feedback barrier. The existing originals initialization adds the exact semantic-checkpoint directory with the same UID/GID and 0700 mode. Initialization and schema migrations must already be completed before the opt-in service is started. No replacement root is created by the retirement worker.
+
+Supervisor validation for this wiring: 164 production-configuration/process tests passed using YAML anchor resolution and local tests. Docker CLI is unavailable, so this is not a `docker compose config` check, container start, live mount-identity test or production acceptance. The existing large Compose file was edited at its service/volume responsibilities to preserve release packaging rather than introduce a disconnected overlay.
+
 ## Provenance and validation
 
 - Base: main `f02f2afb797fc9b8edcbb8793899d5c952e06b98`.

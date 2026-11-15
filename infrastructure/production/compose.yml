@@ -448,12 +448,14 @@ services:
     environment:
       <<: *app-environment
       RAG_RUN_MODE: job-dispatcher
+      RAVEN_LIBRARY_ORIGINAL_ROOT: /var/lib/raven-library/originals
       # Short transactions only; its database threads default to this total.
       DB_POOL_SIZE: ${RAG_DISPATCHER_DB_POOL_SIZE:-20}
       DB_MAX_OVERFLOW: ${RAG_DISPATCHER_DB_MAX_OVERFLOW:-20}
     env_file: *app-env-files
     volumes:
       - rag-app-secrets:/run/rag-secrets:ro
+      - rag-library-originals:/var/lib/raven-library/originals
       - rag-mobile-images:/var/lib/rag-mobile-images
     read_only: true
     tmpfs:
@@ -596,6 +598,43 @@ services:
       auth-replay: {condition: service_healthy}
       gateway: {condition: service_healthy}
     networks: [backend, egress]
+
+  # Explicit-only: originals-init and database migrations must already have run.
+  # Missing prepared roots make the worker refuse startup; it does not create them.
+  # Profiles also activate when named directly:
+  # https://docs.docker.com/compose/how-tos/profiles/
+  retirement:
+    <<: [*app-image, *hardening]
+    profiles: ["retirement"]
+    command: ["python", "-m", "scr.stores.access.retirement_process"]
+    environment:
+      <<: *app-environment
+      RAG_RUN_MODE: library-worker
+      RAVEN_LIBRARY_ORIGINAL_ROOT: /var/lib/raven-library/originals
+      RAVEN_LIBRARY_SEMANTIC_CHECKPOINT_ROOT: /var/lib/raven-library/originals/.spool/semantic-checkpoints
+      RAG_TRACE_EXPORT_ENABLED: "false"
+      LANGSMITH_TRACING: "false"
+      LANGCHAIN_TRACING_V2: "false"
+    env_file:
+      - path: ${RAG_SECRETS_DIR:?set the absolute secrets directory}/app.env
+        required: true
+    volumes:
+      - rag-library-originals:/var/lib/raven-library/originals
+      - rag-mobile-images:/var/lib/rag-mobile-images
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 256
+    logging: *logging
+    restart: "no"
+    stop_grace_period: 60s
+    depends_on:
+      mariadb-rag: {condition: service_healthy}
+      qdrant: {condition: service_healthy}
+      qdrant-init: {condition: service_completed_successfully}
+    networks: [backend]
 
   # The only process holding the Modal URLs and the Modal proxy token
   # (${RAG_SECRETS_DIR}/gateway.env).  Egress to Modal only.
@@ -921,6 +960,7 @@ services:
         /var/lib/raven-library/originals/private
         /var/lib/raven-library/originals/academic
         /var/lib/raven-library/originals/.spool
+        /var/lib/raven-library/originals/.spool/semantic-checkpoints
         && chown 10001:10001 /var/lib/raven-library/originals
         && chmod 0700 /var/lib/raven-library/originals
         && chown 10001:10001 /var/lib/rag-mobile-images
