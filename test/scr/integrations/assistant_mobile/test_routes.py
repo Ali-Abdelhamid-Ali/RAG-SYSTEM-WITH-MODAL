@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from uuid import uuid4
 
 import anyio
@@ -19,6 +20,7 @@ from scr.integrations.assistant_mobile.routes import ASSISTANT_MOBILE_FILES_STAT
 from scr.integrations.assistant_mobile.service import AssistantMobileService, MobileRefusal, MobileUnavailable
 from scr.integrations.assistant_mobile.settings import AssistantMobileSettings
 from scr.shared.student_principal import StudentPrincipal
+from scr.integrations.retirement_http_barrier import RetirementHttpAdmission, RetirementHttpBarrierMiddleware
 
 
 def _call(app, method: str, path: str, *, body: bytes = b"", headers: dict[str, str] | None = None, query: str = ""):
@@ -91,8 +93,28 @@ class StubService(AssistantMobileService):
                                      "owner": owner}, "meta": {}}}
 
 
+class _AdmissionBarrier:
+    """Record the authenticated identity and release after the ASGI response."""
+    def __init__(self):
+        self.calls = []
+        self.closed = 0
+
+    def acquire_worker(self, *, site, owner_user_id, identity_epoch):
+        self.calls.append((site, owner_user_id, identity_epoch))
+        return SimpleNamespace(close=self._close)
+
+    def _close(self):
+        self.closed += 1
+
+
 def _app(service=None) -> FastAPI:
     app = FastAPI()
+    app.add_middleware(RetirementHttpBarrierMiddleware)
+    app.state.retirement_http_configured = True
+    app.state.retirement_http_barrier = _AdmissionBarrier()
+    app.state.retirement_http_admission = RetirementHttpAdmission()
+    app.state.raven_chat_settings = SimpleNamespace(site='synthetic.test')
+    app.state.raven_chat_session_factory = lambda: None
     app.include_router(router)
     setattr(app.state, ASSISTANT_MOBILE_SERVICE_STATE, service)
     return app
@@ -130,10 +152,13 @@ def test_an_identity_outage_is_503() -> None:
 
 def test_ask_hands_the_raw_body_to_the_service() -> None:
     service = StubService()
-    status, _, body, _ = _call(_app(service), "POST", "/v1/assistant/ask", body=b'{"q":1}', headers=AUTH)
+    app = _app(service)
+    status, _, body, _ = _call(app, "POST", "/v1/assistant/ask", body=b'{"q":1}', headers=AUTH)
+    assert app.state.retirement_http_barrier.calls == [("synthetic.test", "student@example.invalid", "a" * 64)]
+    assert app.state.retirement_http_barrier.closed == 1
     assert status == 200 and body["message"]["data"]["status"] == "answered"
     assert service.calls[-1] == ("ask", "student@example.invalid", b'{"q":1}')
-    assert service.ask_epoch is None  # This legacy route fixture has no retirement middleware.
+    assert service.ask_epoch == "a" * 64
 
 
 def test_an_oversized_body_is_417_not_413_or_422() -> None:

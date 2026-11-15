@@ -213,6 +213,8 @@ async def _authenticated(request: Request, *, require_epoch: bool = False, priva
     try:
         protected = private and retirement_http_enabled(request.scope)
         principal = await service.identify(token, client_ip=address, require_epoch=True) if require_epoch or protected else await service.identify(token, client_ip=address)
+        if private and not protected:
+            return _error(path, 503, "The assistant is not available.", reason="identity_unavailable", settings=service.settings)
         if protected:
             try:
                 await acquire_http_identity(request.scope, owner=principal.sub, epoch=principal.identity_epoch)
