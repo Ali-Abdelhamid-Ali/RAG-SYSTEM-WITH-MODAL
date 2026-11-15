@@ -7,18 +7,18 @@ from scr.integrations.library_browser import BrowserLibraryService
 from scr.integrations.browser_auth.context import BrowserContext
 from scr.integrations.library_api import LibraryApiService,MANUAL_UPLOAD_STATE
 from scr.stores.library.contracts import LibraryActor
-from test.scr.integrations.test_library_api import runtime
+from test.scr.integrations.test_library_api import runtime, _epoch
 
 CONTEXT=BrowserContext('parent',('thread',))
 
 def test_other_enrolled_owner_cannot_read_private_upload_status(runtime,monkeypatch):
     async def same_thread(function,*args,**kwargs):return function(*args,**kwargs)
     monkeypatch.setattr('scr.integrations.library_browser.run_in_threadpool',same_thread)
-    a=LibraryActor('student',frozenset(),frozenset({'course/hash'}))
+    a=LibraryActor('student',frozenset(),frozenset({'course/hash'}), identity_epoch=_epoch('student'))
     accepted=LibraryApiService(runtime).stage_file(actor=a,scope='private',course_ref='course/hash',chapter_ref=None,
         title=None,filename='private.txt',content_type='text/plain',content=b'private',idempotency_key='private-browser-a')
     service=BrowserLibraryService(None,None)
-    async def actor(request,owner):return NS(runtime=runtime,actor=LibraryActor(owner,frozenset(),frozenset({'course/hash'})))
+    async def actor(request,owner):return NS(runtime=runtime,actor=LibraryActor(owner,frozenset(),frozenset({'course/hash'}), identity_epoch=_epoch(owner)))
     monkeypatch.setattr(service,'_actor',actor)
     async def scenario():
         own=await service.status(None,identity=NS(owner_user_id='student'),context=CONTEXT,channel='thread',job=str(accepted.job_id))

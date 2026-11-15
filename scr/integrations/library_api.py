@@ -505,13 +505,16 @@ class LibraryApiService:
                         resource_id=resource.id, version_id=version_id, filename=filename, content=content)
                     if written_path != planned_path or stored_digest != digest:
                         raise LibraryConflict("staged original digest does not match accepted bytes")
+                # Course access can change during the file write even while
+                # the retirement subject lock keeps this identity admitted.
+                stage_actor = current_actor()
                 repository = LibraryRepository(session)
-                version = repository.stage_source_version(index_profile=index_profile, actor=actor,
+                version = repository.stage_source_version(index_profile=index_profile, actor=stage_actor,
                     resource_id=resource.id, version_id=version_id, idempotency_key=key,
                     request_digest=request_digest, draft=SourceVersionDraft(
                         original_relative_path=planned_path, original_digest=digest,
                         source_name=Path(filename).name, source_media_type=media_type))
-                job = repository.accept_index_job(actor=actor, resource_id=resource.id, version_id=version.id,
+                job = repository.accept_index_job(actor=stage_actor, resource_id=resource.id, version_id=version.id,
                                                   correlation=_library_correlation())
                 if reservation is not None and version.id == version_id:
                     reservation.state = "attached"
