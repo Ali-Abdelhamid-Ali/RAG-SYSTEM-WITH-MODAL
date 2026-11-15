@@ -917,9 +917,13 @@ def test_preview_delta_buffer_keeps_carry_order_and_drops_only_preview_overflow(
         def __init__(self) -> None:
             self.published: list[str] = []
 
-        async def _publish_job_preview(self, _job, _event_type, *, text, state):
+        async def _publish_job_preview(self, _job, event_type, *, text=None, state):
             assert state == "generating"
-            self.published.append(text)
+            if event_type == "started":
+                assert text is None
+            else:
+                assert event_type == "delta"
+                self.published.append(text)
             return True
 
     async def scenario() -> None:

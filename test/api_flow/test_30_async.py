@@ -25,7 +25,7 @@ from scr.stores.library.retrieval_context import apply_outside_sources_declarati
 
 from . import _harness as h
 from . import _journey as j
-from .test_80_raven_rest_inbox import LMS_COURSE, LMS_REF, _seed_lms_course
+from .test_80_raven_rest_inbox import LMS_CHAPTER_ALIAS, LMS_COURSE, LMS_REF, _seed_lms_course
 
 pytestmark = pytest.mark.anyio
 
@@ -100,19 +100,60 @@ def _stream_headers() -> dict[str, str]:
                             content_type=None, scheme="ws")
 
 
-async def test_a_streamed_answer_arrives_in_order_and_the_relay_closes_cleanly(db, start_api):
-    api = start_api("native", workers=True)
+def _capture_rest_delivery(monkeypatch):
+    from scr.integrations.frappe_rest.delivery import plain_text_to_raven_html
+    from scr.integrations.frappe_rest.rest_delivery import RestRavenDeliveryClient
+
+    records = []
+    original = RestRavenDeliveryClient.deliver
+
+    async def capture(self, payload):
+        expected_html = plain_text_to_raven_html(self._present(payload.reply))
+        receipt = await original(self, payload)
+        records.append((payload, receipt, expected_html))
+        return receipt
+
+    monkeypatch.setattr(RestRavenDeliveryClient, "deliver", capture)
+    return records
+
+
+def _delivered_text(api, records, job_id, message_id, channel):
+    [(payload, receipt, expected_html)] = [item for item in records if str(item[0].job_id) == job_id]
+    frappe = api.world.frappe
+    [row] = frappe.replies(message_id)
+    assert payload.owner_user_id == h.STUDENT_A and payload.channel_id == channel
+    assert payload.question_message_id == message_id
+    assert receipt.job_id == payload.job_id and receipt.requested_reply_message_id == str(payload.reply_message_id)
+    assert row["owner"] == frappe.assistant and row["channel_id"] == channel
+    assert row["linked_message"] == message_id and row["text"] == expected_html
+    with api.app.state.raven_chat_session_factory() as session:
+        reply_id = session.execute(text("SELECT raven_reply_message_id FROM rag_chat_jobs WHERE id = :id"),
+                                   {"id": job_id}).scalar_one()
+    assert row["name"] == receipt.raven_reply_message_id == reply_id
+    return payload.reply
+
+
+async def test_a_streamed_answer_arrives_in_order_and_the_relay_closes_cleanly(db, start_api, api_flow_world, tmp_path, monkeypatch):
+    records = _capture_rest_delivery(monkeypatch)
+    frappe = api_flow_world.frappe
+    frappe.add_user(h.STUDENT_A)
+    channel = frappe.dm(h.STUDENT_A)
+    message = frappe.post(channel, h.STUDENT_A, j.QUESTION_A)
+    originals = tmp_path / "originals"
+    originals.mkdir()
+    env = {**h.rest_mode_environment(api_flow_world, tmp_path),
+           "RAVEN_LIBRARY_ORIGINAL_ROOT": str(originals), "LEGACY_BRIDGE_ROUTES_ENABLED": "true"}
+    api = start_api("native", workers=True, env=env)
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
-    j.bootstrap(ctx)
     async with _async_client(api) as client:
         accepted = await _signed(client, "POST", "/v1/raven/jobs", purpose=ServicePurpose.JOBS, owner=h.STUDENT_A,
-                                 channel=j.CHANNEL_A, payload=j.job_body(ctx, owner=h.STUDENT_A, channel=j.CHANNEL_A,
-                                                                        message_id=ctx.ids["q_a"], question=j.QUESTION_A,
+                                 channel=channel, payload=j.job_body(ctx, owner=h.STUDENT_A, channel=channel,
+                                                                        message_id=message, question=j.QUESTION_A,
                                                                         selection=False))
         assert accepted.status_code == 202, accepted.text
         job_id = accepted.json()["job_id"]
     await anyio.to_thread.run_sync(api.settle)
-    reply = next(item["reply"] for item in api.world.bridge.deliveries if item["job_id"] == job_id)
+    reply = _delivered_text(api, records, job_id, message, channel)
     # The gateway SSE frames were consumed in order: the reply is exactly the
     # text the fake model streamed, chunk boundaries and all.
     streamed = [request for request in api.world.gateway.chat_requests if request.get("stream")]
@@ -143,7 +184,7 @@ async def test_a_streamed_answer_arrives_in_order_and_the_relay_closes_cleanly(d
     sequence = [frame["seq"] for frame in frames]
     assert sequence == sorted(sequence) and len(set(sequence)) == len(sequence), sequence
     for frame in frames:
-        assert frame["owner_user_id"] == h.STUDENT_A and frame["channel_id"] == j.CHANNEL_A and frame["site"] == h.SITE
+        assert frame["owner_user_id"] == h.STUDENT_A and frame["channel_id"] == channel and frame["site"] == h.SITE
     states = [frame.get("state") for frame in frames]
     lifecycle = {"pending": 0, "generating": 1, "generated": 2, "answered": 2, "delivered": 3}
     assert all(state in lifecycle for state in states), states
@@ -178,7 +219,7 @@ async def test_a_streamed_answer_arrives_in_order_and_the_relay_closes_cleanly(d
     assert all(later.startswith(earlier) for earlier, later in zip(previews, previews[1:], strict=False))
 
 
-async def test_an_outside_sources_answer_streams_the_model_text_then_finishes_on_the_declared_text(db, start_api):
+async def test_an_outside_sources_answer_streams_the_model_text_then_finishes_on_the_declared_text(db, start_api, api_flow_world, tmp_path, monkeypatch):
     """M5.3 (ق-ت) over the real stream: the declaration arrives only with ``generation_finished``.
 
     Since the restored RAG behaviour (3c2b076) the declaration is the closing
@@ -196,30 +237,31 @@ async def test_an_outside_sources_answer_streams_the_model_text_then_finishes_on
     from scr.DB.schemas.native_library import OUTSIDE_SOURCES_FOOTERS, outside_sources_declared
 
     footer = j.outside_sources_footer("en")
-    api = start_api("native+library", workers=True)
-    ctx = j.JourneyContext(api=api, runtime=api.runtime)
-    j.bootstrap(ctx)
-    j.submit_document(ctx)
-    j.admin_submit_resource(ctx)
-    await anyio.to_thread.run_sync(api.settle)
-    j.admin_publication(ctx)
-    await anyio.to_thread.run_sync(api.settle)
+    from .test_50_answer_quality import _library_rest
+
+    records = _capture_rest_delivery(monkeypatch)
+    ctx = _library_rest(start_api, api_flow_world, tmp_path)
+    api = ctx.api
+    frappe = api_flow_world.frappe
+    channel = frappe.dm(h.STUDENT_A)
 
     ctx.gateway.script.cite = "none"
     try:
-        message = ctx.bridge.post(j.CHANNEL_A, j.QUESTION_A)
+        message = frappe.post(channel, h.STUDENT_A, j.QUESTION_A)
         async with _async_client(api) as client:
+            payload = j.job_body(ctx, owner=h.STUDENT_A, channel=channel, message_id=message,
+                                 question=j.QUESTION_A, selection=True)
+            payload["library_selection"].update(course_ref=LMS_REF, chapter_refs=[LMS_CHAPTER_ALIAS])
             accepted = await _signed(
-                client, "POST", "/v1/raven/jobs", purpose=ServicePurpose.JOBS, owner=h.STUDENT_A, channel=j.CHANNEL_A,
-                payload=j.job_body(ctx, owner=h.STUDENT_A, channel=j.CHANNEL_A, message_id=message.message_id,
-                                   question=j.QUESTION_A, selection=True),
+                client, "POST", "/v1/raven/jobs", purpose=ServicePurpose.JOBS, owner=h.STUDENT_A, channel=channel,
+                payload=payload,
             )
             assert accepted.status_code == 202, accepted.text
             job_id = accepted.json()["job_id"]
         await anyio.to_thread.run_sync(api.settle)
     finally:
         ctx.gateway.script.cite = "first"
-    reply = next(item["reply"] for item in api.world.bridge.deliveries if item["job_id"] == job_id)
+    reply = _delivered_text(api, records, job_id, message, channel)
     assert not reply.endswith(footer) and not outside_sources_declared(reply), reply[-160:]
 
     session = WebSocketSession(api.asgi_app, _stream_headers())

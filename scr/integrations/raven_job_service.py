@@ -550,6 +550,10 @@ class _PreviewDeltaBuffer:
     async def _drain(self) -> None:
         carry: str | None = None
         try:
+            started = await self._dispatcher._publish_job_preview(self._job, "started", state="generating")
+            if not started:
+                self._unavailable = True
+                return
             while not self._stopped:
                 if carry is None:
                     try:
@@ -2282,7 +2286,6 @@ class NativeRavenJobGenerationHandler:
             await self._repo_call("mark_generation_started", job_id=job.id, lease_fence=job.lease_fence)
             generation_started = True
             if self._preview_dispatcher is not None and self._preview_dispatcher._stream_publisher is not None:
-                self._preview(job, "started", state="generating")
                 delta_buffer = _PreviewDeltaBuffer(self._preview_dispatcher, job)
                 delta_buffer.start()
             started = time.monotonic()
