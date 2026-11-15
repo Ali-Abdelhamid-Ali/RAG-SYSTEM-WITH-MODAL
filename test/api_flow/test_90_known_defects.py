@@ -172,7 +172,7 @@ def test_the_removed_analytics_and_training_operations_answer_404_in_every_runti
     assert getattr(api.app.state, "raven_native_training_pair_provider", None) is None
 
 
-def test_no_runtime_can_reach_the_retired_projection_schema(db, start_api):
+def test_no_runtime_can_reach_the_retired_projection_schema(db, start_api, api_flow_world, tmp_path):
     """Fixed LEGACY_RETIRED_SCHEMA_500 (defect 6): the legacy (non-native)
     runtime answered 500 on the chat routes once ``chats``/``messages`` were
     retired (alembic 20261002), because it read that projection.  The legacy
@@ -184,31 +184,42 @@ def test_no_runtime_can_reach_the_retired_projection_schema(db, start_api):
     is served natively and never 500, and with the native reader withdrawn it
     is the 503 that defect 6 should always have been."""
 
-    api = start_api("native", workers=False)
-    ctx = j.JourneyContext(api=api, runtime=api.runtime)
-    j.bootstrap(ctx)
-    path = f"/v1/chats/{api.chat_id(j.CHANNEL_A)}"
-    served = api.call("GET", path, purpose=ServicePurpose.CHAT_METADATA, owner=h.STUDENT_A, channel=j.CHANNEL_A)
+    frappe = api_flow_world.frappe
+    frappe.add_user(h.STUDENT_A, roles=("Student", "LMS Student"))
+    channel = frappe.dm(h.STUDENT_A)
+    frappe.post(channel, h.STUDENT_A, j.QUESTION_A)
+    originals = tmp_path / "originals"
+    originals.mkdir()
+    env = {**h.rest_mode_environment(api_flow_world, tmp_path), "RAVEN_LIBRARY_ORIGINAL_ROOT": str(originals)}
+    api = start_api("native", workers=False, env=env)
+    path = f"/v1/chats/{api.chat_id(channel)}"
+    served = api.call("GET", path, purpose=ServicePurpose.CHAT_METADATA, owner=h.STUDENT_A, channel=channel)
     assert served.status_code == 200 and served.json()["source"] == "native", served.text[:200]
     api.app.state.raven_native_read_enabled = False
-    response = api.call("GET", path, purpose=ServicePurpose.CHAT_METADATA, owner=h.STUDENT_A, channel=j.CHANNEL_A)
+    response = api.call("GET", path, purpose=ServicePurpose.CHAT_METADATA, owner=h.STUDENT_A, channel=channel)
     assert response.status_code == 503
     assert response.json() == {"error": "service_unavailable", "detail": "native_read_not_configured",
                                "request_id": response.headers["x-request-id"]}
 
 
-def test_the_private_file_list_reports_the_uploaded_size(db, start_api):
+def test_the_private_file_list_reports_the_uploaded_size(db, start_api, api_flow_world, tmp_path):
     """Fixed MY_FILES_SIZE_NULL: ``LibraryPrivateResourceItem.original_size_bytes``
     was never populated, so ``GET /v1/data/my-files`` always answered
     ``source_size_bytes: null``.  ``LibraryApiService`` now reads the size of
     the retained original the listing names (stat only, no content read)."""
 
-    api = start_api("native+library", workers=True)
+    from .test_80_raven_rest_inbox import LMS_COURSE, LMS_REF, _seed_lms_course
+
+    for owner in (h.STUDENT_A, h.STUDENT_B):
+        api_flow_world.frappe.add_user(owner, roles=("Student", "LMS Student"), lms_courses=(LMS_COURSE,))
+    api_flow_world.frappe.add_user(h.OUTSIDER, roles=("Student", "LMS Student"))
+    api = start_api("native+library", workers=True, env=h.rest_mode_environment(api_flow_world, tmp_path))
+    _seed_lms_course(api)
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
-    j.submit_document(ctx)
+    j.submit_document(ctx, course_ref=LMS_REF)
     api.settle()
     page = j.ok(api.call("GET", "/v1/data/my-files", purpose=ServicePurpose.LIBRARY, owner=h.STUDENT_A,
-                         params={"course_ref": h.COURSE_REF}))
+                         params={"course_ref": LMS_REF}))
     mine = next(item for item in page["items"] if item["file_id"] == ctx.ids["a_file"])
     assert mine["source_size_bytes"] == len(j.PRIVATE_A_TEXT.encode())
 

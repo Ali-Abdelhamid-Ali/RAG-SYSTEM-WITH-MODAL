@@ -282,8 +282,8 @@ def library_tree(ctx: JourneyContext) -> None:
 
 
 @step("POST", "/v1/data/documents")
-def submit_document(ctx: JourneyContext) -> None:
-    fields = {"course_ref": h.COURSE_REF, "title": "My cardiology notes", "idempotency_key": key("upload-a")}
+def submit_document(ctx: JourneyContext, *, course_ref: str = h.COURSE_REF) -> None:
+    fields = {"course_ref": course_ref, "title": "My cardiology notes", "idempotency_key": key("upload-a")}
     # The same valid library request in every runtime: without the library
     # mounted the refusal is the missing runtime, never validation.
     response = upload(ctx, path="/v1/data/documents", purpose=LIB, owner=h.STUDENT_A, fields=fields,
@@ -305,18 +305,18 @@ def submit_document(ctx: JourneyContext) -> None:
     assert ok(replay, 202)["version_id"] == accepted["version_id"]
     # Student B's own private note: it must never surface for student A.
     b = ok(upload(ctx, path="/v1/data/documents", purpose=LIB, owner=h.STUDENT_B,
-                  fields={"course_ref": h.COURSE_REF, "title": "B secret notes", "idempotency_key": key("upload-b")},
+                  fields={"course_ref": course_ref, "title": "B secret notes", "idempotency_key": key("upload-b")},
                   filename="b-notes.txt", content=PRIVATE_B_TEXT.encode()), 202)
     ctx.ids.update(b_file=b["resource_id"], b_job=b["job_id"])
     # Negative paths: unsupported type, missing course, unenrolled student.
     refused(ctx, upload(ctx, path="/v1/data/documents", purpose=LIB, owner=h.STUDENT_A,
-                        fields={"course_ref": h.COURSE_REF, "idempotency_key": key("bad-type")},
+                        fields={"course_ref": course_ref, "idempotency_key": key("bad-type")},
                         filename="run.exe", content=b"MZ\x00", media_type="application/octet-stream"), 400)
     refused(ctx, upload(ctx, path="/v1/data/documents", purpose=LIB, owner=h.STUDENT_A,
                         fields={"idempotency_key": key("no-course")},
                         filename="n.txt", content=b"text"), 400)
     refused(ctx, upload(ctx, path="/v1/data/documents", purpose=LIB, owner=h.OUTSIDER,
-                        fields={"course_ref": h.COURSE_REF, "idempotency_key": key("outsider")},
+                        fields={"course_ref": course_ref, "idempotency_key": key("outsider")},
                         filename="o.txt", content=b"outsider text"), 403)
 
 

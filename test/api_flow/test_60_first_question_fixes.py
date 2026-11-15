@@ -427,15 +427,20 @@ def _wait_for(predicate, *, timeout: float = 5.0) -> bool:
     return predicate()
 
 
-def test_opening_a_chat_sends_one_deduplicated_readiness_wake(db, start_api):
-    api = start_api("native")
+def test_opening_a_chat_sends_one_deduplicated_readiness_wake(db, start_api, api_flow_world, tmp_path):
+    frappe = api_flow_world.frappe
+    frappe.add_user(h.STUDENT_A)
+    channel = frappe.dm(h.STUDENT_A)
+    (tmp_path / "originals").mkdir()
+    env = {**h.rest_mode_environment(api_flow_world, tmp_path),
+           "RAVEN_LIBRARY_ORIGINAL_ROOT": str(tmp_path / "originals")}
+    api = start_api("native", env=env)
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
-    j.bootstrap(ctx)
     gateway = api.world.gateway
-    assert _open(ctx) == {"status": "recorded"}
+    assert _open(ctx, channel=channel) == {"status": "recorded"}
     assert _wait_for(lambda: gateway.readiness_requests == 1)
     # Re-opening the same conversation within the cooldown does not wake again.
-    assert _open(ctx) == {"status": "recorded"}
+    assert _open(ctx, channel=channel) == {"status": "recorded"}
     time.sleep(0.3)
     assert gateway.readiness_requests == 1
     # The wake is not a model call.
@@ -444,11 +449,17 @@ def test_opening_a_chat_sends_one_deduplicated_readiness_wake(db, start_api):
     assert [(call.method, call.path, call.body) for call in calls] == [("GET", "/readyz", b"")]
 
 
-def test_wake_on_open_can_be_switched_off(db, start_api):
-    api = start_api("native", env={"RAVEN_CHAT_WAKE_ON_OPEN": "false"})
+def test_wake_on_open_can_be_switched_off(db, start_api, api_flow_world, tmp_path):
+    frappe = api_flow_world.frappe
+    frappe.add_user(h.STUDENT_A)
+    channel = frappe.dm(h.STUDENT_A)
+    (tmp_path / "originals").mkdir()
+    env = {**h.rest_mode_environment(api_flow_world, tmp_path),
+           "RAVEN_LIBRARY_ORIGINAL_ROOT": str(tmp_path / "originals"),
+           "RAVEN_CHAT_WAKE_ON_OPEN": "false"}
+    api = start_api("native", env=env)
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
-    j.bootstrap(ctx)
-    assert _open(ctx) == {"status": "recorded"}
+    assert _open(ctx, channel=channel) == {"status": "recorded"}
     time.sleep(0.3)
     assert api.world.gateway.readiness_requests == 0
 
