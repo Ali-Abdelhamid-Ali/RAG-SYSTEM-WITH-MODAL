@@ -40,11 +40,11 @@ readonly QDRANT_SERVICE="qdrant"
 # The services that write to MariaDB, Qdrant or the originals volume: every
 # long-running service of the app image (the test derives this set from
 # compose.yml and compares it by equality).
-readonly WRITER_SERVICES="api dispatcher raven-inbox library-worker"
-# The only writer of Qdrant (index, re-index, withdraw).  backup.sh always
-# pauses it around the dump and the snapshots, so the two stores describe the
+readonly WRITER_SERVICES="api dispatcher raven-inbox library-worker retirement"
+# Qdrant writers (index, re-index, withdraw and retirement). backup.sh always
+# pauses them around the dump and the snapshots, so the two stores describe the
 # same moment even when the api and the dispatcher keep running.
-readonly INDEX_WRITER_SERVICE="library-worker"
+readonly INDEX_WRITER_SERVICES="library-worker retirement"
 # alembic/env.py VERSION_TABLE.
 readonly ALEMBIC_VERSION_TABLE="rag_alembic_version"
 readonly BACKUP_NAME_RE='^[0-9]{8}T[0-9]{6}Z$'
@@ -69,12 +69,12 @@ dc() {
   docker compose "${args[@]}" -f "$RAG_COMPOSE_FILE" "$@"
 }
 
-running_services() { dc ps --status running --services; }
+running_services() { dc --profile retirement ps --status running --services; }
 
 running_writers() {
   local running s out=""
   running=$(running_services) || die "cannot list the running services of $RAG_COMPOSE_PROJECT"
-  for s in $WRITER_SERVICES; do
+  for s in ${1:-$WRITER_SERVICES}; do
     if grep -qx -- "$s" <<<"$running"; then out+="$s "; fi
   done
   printf '%s' "${out% }"

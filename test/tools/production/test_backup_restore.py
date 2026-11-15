@@ -109,11 +109,12 @@ def test_the_shared_constants_are_the_production_stacks_own() -> None:
     app_image = services["api"]["image"]
     derived = {
         name for name, svc in services.items()
-        if svc.get("image") == app_image and not svc.get("profiles") and svc.get("restart", "no") != "no"
+        if svc.get("image") == app_image
+        and (svc.get("restart", "no") != "no" or svc.get("profiles") == ["retirement"])
     }
     assert set(_lib_value("WRITER_SERVICES").split()) == derived
-    assert derived >= {"api", "dispatcher", "library-worker"}            # anti-vacuity
-    assert _lib_value("INDEX_WRITER_SERVICE") in derived
+    assert derived >= {"api", "dispatcher", "library-worker", "retirement"}  # anti-vacuity
+    assert set(_lib_value("INDEX_WRITER_SERVICES").split()) == {"library-worker", "retirement"}
     volumes = _COMPOSE["volumes"]
     assert _lib_value("RAG_ORIGINALS_VOLUME") == volumes["rag-library-originals"]["name"]
     assert _lib_value("RAG_LMS_REPORTS_VOLUME") == volumes["rag-lms-sync-reports"]["name"]
@@ -644,12 +645,20 @@ def out(s):
 def http(status, body):
     out("HTTP/1.0 %d X\r\nContent-Type: application/json\r\n\r\n%s" % (status, json.dumps(body)))
 if args[:2] == ["volume", "inspect"]:
-    log.write("volume-inspect\n"); sys.exit(1)
+    log.write("volume-inspect\n"); sys.exit(0 if os.environ.get("STUB_ARCHIVE") else 1)
+if args[:1] == ["run"] and os.environ.get("STUB_ARCHIVE"):
+    log.write("volume-copy\n"); log.flush()
+    if "volume-copy" in fail: sys.exit(1)
+    sys.stdout.buffer.write(open(os.environ["STUB_ARCHIVE"], "rb").read()); sys.exit(0)
 if args[0] != "compose":
     log.write("unexpected %r\n" % args); sys.exit(9)
 rest = args[args.index("-f") + 2:]
+profile = rest[:2] == ["--profile", "retirement"]
+if profile:
+    rest = rest[2:]
 if rest[:1] == ["ps"]:
-    out(os.environ.get("STUB_RUNNING", "").replace(" ", "\n") + "\n"); sys.exit(0)
+    running = os.environ.get("STUB_RUNNING", "").split()
+    out("\n".join(s for s in running if profile or s != "retirement") + "\n"); sys.exit(0)
 if rest[:1] in (["stop"], ["start"]):
     log.write("%s %s\n" % (rest[0], " ".join(rest[1:])))
     sys.exit(1 if rest[0] in fail else 0)
@@ -714,18 +723,19 @@ def _calls(env: dict[str, str]) -> list[str]:
     return Path(env["STUB_LOG"]).read_text(encoding="utf-8").splitlines()
 
 
-def test_a_daily_backup_pauses_the_index_writer_for_the_dump_and_the_snapshots(tmp_path: Path) -> None:
-    env = _stubbed(tmp_path, running="mariadb-rag qdrant api dispatcher library-worker")
+@pytest.mark.parametrize("writers", ["library-worker", "retirement", "library-worker retirement", ""])
+def test_a_daily_backup_pauses_the_index_writer_for_the_dump_and_the_snapshots(tmp_path: Path, writers: str) -> None:
+    env = _stubbed(tmp_path, running=f"mariadb-rag qdrant api dispatcher {writers}")
     result = _run([_BASH, str(_BACKUP), "--min-free-mb", "0", "--label", "pre-upgrade"], env=env)
     assert result.returncode == 0, result.stderr
     calls = _calls(env)
-    stop, start = calls.index("stop library-worker"), calls.index("start library-worker")
-    # Paused before the dump, started after the last snapshot is copied and
-    # deleted, and before the volumes; api and dispatcher are never stopped.
-    assert stop < calls.index("mariadb-dump") < calls.index("read-snapshot c1") < start
-    assert calls.index("qdrant DELETE /collections/c1/snapshots/c1-1.snapshot?wait=true") < start
-    assert start < calls.index("volume-inspect")
-    assert [c for c in calls if c.startswith(("stop", "start"))] == ["stop library-worker", "start library-worker"]
+    lifecycle = [c for c in calls if c.startswith(("stop", "start"))]
+    assert lifecycle == ([f"stop {writers}", f"start {writers}"] if writers else [])
+    if writers:
+        stop, start = calls.index(f"stop {writers}"), calls.index(f"start {writers}")
+        assert stop < calls.index("mariadb-dump") < calls.index("read-snapshot c1") < start
+        assert calls.index("qdrant DELETE /collections/c1/snapshots/c1-1.snapshot?wait=true") < start
+        assert all(i < start for i, call in enumerate(calls) if call == "volume-inspect")
     backup = Path(result.stdout.strip().splitlines()[-1])
     manifest = json.loads((backup / "manifest.json").read_text())
     assert manifest["consistency"] == "index-writer-paused" and manifest["writers_stopped"] is False
@@ -735,23 +745,54 @@ def test_a_daily_backup_pauses_the_index_writer_for_the_dump_and_the_snapshots(t
 
 
 def test_a_stop_that_fails_half_way_still_restarts_every_writer(tmp_path: Path) -> None:
-    env = _stubbed(tmp_path, running="mariadb-rag qdrant api dispatcher library-worker", fail="stop")
+    env = _stubbed(tmp_path, running="mariadb-rag qdrant api dispatcher library-worker retirement", fail="stop")
     result = _run([_BASH, str(_BACKUP), "--min-free-mb", "0", "--stop-writers"], env=env)
     assert result.returncode == 1
-    assert _calls(env) == ["stop api dispatcher library-worker", "start api dispatcher library-worker"]
+    assert _calls(env) == ["stop api dispatcher library-worker retirement", "start api dispatcher library-worker retirement"]
     assert [p.name for p in (tmp_path / "backups").iterdir() if p.name != ".backup.lock"] == []
 
 
+@pytest.mark.parametrize("failure", [False, True])
+def test_retirement_stays_paused_during_volume_copy_and_resumes_on_failure(tmp_path: Path, failure: bool) -> None:
+    env = _stubbed(tmp_path, running="mariadb-rag qdrant retirement", fail="volume-copy" if failure else "")
+    archive = tmp_path / "volume.tar.gz"
+    with tarfile.open(archive, "w:gz") as output:
+        data = b"synthetic original"
+        item = tarfile.TarInfo("original.txt")
+        item.size = len(data)
+        output.addfile(item, io.BytesIO(data))
+    env["STUB_ARCHIVE"] = str(archive)
+    result = _run([_BASH, str(_BACKUP), "--min-free-mb", "0"], env=env)
+    assert result.returncode == (1 if failure else 0), result.stderr
+    calls = _calls(env)
+    assert calls.index("stop retirement") < calls.index("mariadb-dump") < calls.index("volume-copy")
+    assert calls.index("volume-copy") < calls.index("start retirement")
+    assert [c for c in calls if c.startswith(("stop", "start"))] == ["stop retirement", "start retirement"]
+    if failure:
+        assert [p.name for p in (tmp_path / "backups").iterdir() if p.name != ".backup.lock"] == []
+    else:
+        backup = Path(result.stdout.strip().splitlines()[-1])
+        assert json.loads((backup / "manifest.json").read_text())["volumes"]["library-originals"]["files"] == 1
+
+
 def test_a_failed_backup_deletes_its_snapshot_from_qdrant(tmp_path: Path) -> None:
-    env = _stubbed(tmp_path, running="mariadb-rag qdrant library-worker", fail="read-snapshot")
+    env = _stubbed(tmp_path, running="mariadb-rag qdrant library-worker retirement", fail="read-snapshot")
     result = _run([_BASH, str(_BACKUP), "--min-free-mb", "0"], env=env)
     assert result.returncode == 1
     calls = _calls(env)
     assert calls[calls.index("read-snapshot c1") + 1:] == [
-        "start library-worker",
+        "start library-worker retirement",
         "qdrant DELETE /collections/c1/snapshots/c1-1.snapshot?wait=true",
     ]
     assert [p.name for p in (tmp_path / "backups").iterdir() if p.name != ".backup.lock"] == []
+
+
+def test_restore_refuses_running_retirement_before_writes(tmp_path: Path) -> None:
+    backup = _fake_backup(tmp_path)
+    env = _stubbed(tmp_path, running="mariadb-rag qdrant retirement")
+    result = _run([_BASH, str(_RESTORE), "--only", "mariadb,qdrant", str(backup)], env=env)
+    assert result.returncode == 1 and "stop the writers first" in result.stderr
+    assert "retirement" in result.stderr and not any(c == "mariadb-load" or c.startswith("qdrant ") for c in _calls(env))
 
 
 def test_a_restore_that_stops_half_way_prints_the_command_that_finishes_it(tmp_path: Path) -> None:
@@ -975,7 +1016,7 @@ def test_backup_and_restore_round_trip_on_two_disposable_stacks(tmp_path: Path) 
         daily = _run([_BASH, str(_BACKUP), "--keep", "3", "--min-free-mb", "100", "--label", "pre-upgrade"],
                      env=source, timeout=900)
         assert daily.returncode == 0, daily.stderr
-        assert "pausing library-worker (the only Qdrant writer)" in daily.stderr
+        assert "pausing Qdrant writers for the dump, snapshots and volumes: library-worker" in daily.stderr
         running = _compose(source, "ps", "--status", "running", "--services", check=True).stdout.split()
         assert {"api", "library-worker"} <= set(running)               # both running again
         daily_dir = Path(daily.stdout.strip().splitlines()[-1])
