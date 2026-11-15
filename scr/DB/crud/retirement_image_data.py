@@ -1,8 +1,7 @@
-"""Answering-owned image reservation reads and storage primitives."""
+"""Answering-owned image reservation and collision reads."""
 from sqlalchemy import select
 from scr.DB.models.question_image_reservation import QuestionImageReservation
 from scr.DB.models.rag_chat_job import RagChatJob
-from scr.integrations.assistant_mobile.question_image_erasure import QuestionImageEvidence, erase_and_verify_file_images
 
 
 def reservation_states(session, binding):
@@ -30,12 +29,3 @@ def jobs_for_key(session, channel, message):
     rows = session.scalars(select(RagChatJob).where(RagChatJob.channel_id == channel,
         RagChatJob.question_message_id == message).with_for_update())
     return tuple((r.id, r.site, r.owner_user_id, r.owner_identity_epoch) for r in rows)
-
-
-def erase_reserved(factory, *, root, store, reservation_id, reference):
-    from scr.integrations.assistant_mobile.question_image_reservation import erase_reserved_image
-    return erase_reserved_image(factory, root=root, store=store, reservation_id=reservation_id, reference=reference)
-
-
-def erase_verified(store, root, evidence):
-    return erase_and_verify_file_images(store, root, tuple(QuestionImageEvidence(*item) for item in evidence))

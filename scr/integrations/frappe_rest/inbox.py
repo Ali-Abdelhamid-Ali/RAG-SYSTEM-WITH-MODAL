@@ -102,6 +102,7 @@ text, channel name or student email ever reaches a log line.
 """
 
 from __future__ import annotations
+from scr.integrations.frappe_rest.inbox_identity_barrier import InboxIdentityBlocked, InboxIdentityUnavailable
 
 import logging
 import time
@@ -852,7 +853,6 @@ class RavenInboxPoller:
             if self._identity_barrier is None or not isinstance(owner, str) or not owner or owner == self._assistant:
                 await self._handle_row(row, row_report, result)
             else:
-                from scr.integrations.frappe_rest.inbox_identity_barrier import InboxIdentityBlocked, InboxIdentityUnavailable
                 try:
                     created = frappe_datetime(row.get("creation"), self._zone)
                 except (FrappeValueError, ValueError):
@@ -1124,7 +1124,6 @@ class RavenInboxPoller:
                 if self._identity_barrier is None:
                     await self._follow_file(pending, report)
                 else:
-                    from scr.integrations.frappe_rest.inbox_identity_barrier import InboxIdentityBlocked
                     try:
                         await self._identity_barrier.message(owner=pending.owner, created_at=pending.created_at,
                             action=lambda: self._follow_file(pending, report))
@@ -1392,7 +1391,6 @@ class RavenInboxReconciler:
         barrier = self._poller._identity_barrier
         if barrier is None:
             return await action()
-        from scr.integrations.frappe_rest.inbox_identity_barrier import InboxIdentityBlocked, InboxIdentityUnavailable
         try:
             return await barrier.job(owner=job.owner_user_id, epoch=job.owner_identity_epoch, action=action)
         except InboxIdentityBlocked:

@@ -15,6 +15,9 @@ them exactly like an upload.  A worker without the service never claims an
 """
 
 from __future__ import annotations
+from scr.stores.access.retirement_worker_barrier import RetirementWorkerBarrier
+from scr.trace_writer_fence import TraceWriterFence
+from scr.stores.library.trace_ingestion_identity import IngestionTraceIdentity
 
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -1041,9 +1044,6 @@ def run_library_worker_from_environment(
         )
         session_factory = create_session_factory(DatabaseSettings.from_environment())
         if getattr(trace_sink, "enabled", False):
-            from scr.stores.access.retirement_worker_barrier import RetirementWorkerBarrier
-            from scr.trace_writer_fence import TraceWriterFence
-            from scr.stores.library.trace_ingestion_identity import IngestionTraceIdentity
             trace_sink.set_retirement_fence(TraceWriterFence(
                 RetirementWorkerBarrier(str(originals.root), session_factory),
                 ingestion_identity_reader=IngestionTraceIdentity(session_factory)))

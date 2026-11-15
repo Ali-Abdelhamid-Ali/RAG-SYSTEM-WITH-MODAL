@@ -6,6 +6,8 @@ can be mistaken for durable work after an API restart.
 """
 
 from __future__ import annotations
+from scr.stores.access.retirement_worker_barrier import RetirementWorkerBarrier
+from scr.trace_writer_fence import TraceWriterFence
 
 from scr.shared import local_gpu_gate
 from scr.shared.env_flags import strict_boolean
@@ -6425,13 +6427,11 @@ async def run_native_dispatcher_from_environment(
         job_done_settings = JobDoneNotifySettings.from_environment()
         if job_done_settings.enabled:
             job_done_publisher = RedisJobDonePublisher(job_done_settings, redis_client(chat_settings.redis_url))
-        from scr.stores.access.retirement_worker_barrier import RetirementWorkerBarrier
         barrier_root = os.getenv("RAVEN_LIBRARY_ORIGINAL_ROOT", "").strip()
         if not barrier_root or not os.path.isabs(barrier_root) or not os.path.isdir(barrier_root):
             raise RuntimeError("shared originals root is required for the retirement worker barrier")
         retirement_worker_barrier = RetirementWorkerBarrier(barrier_root, session_factory)
         if trace_exporter is not None:
-            from scr.trace_writer_fence import TraceWriterFence
             trace_sink.set_retirement_fence(TraceWriterFence(retirement_worker_barrier))
         dispatcher = create_native_raven_dispatcher(
             session_factory=session_factory,

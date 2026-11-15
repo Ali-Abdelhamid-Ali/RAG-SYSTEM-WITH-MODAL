@@ -1,4 +1,5 @@
 """Read signed administrator retirement progress without exposing subject data."""
+from scr.stores.access.retirement_completion_route import install_retirement_completion_route
 import json
 from fastapi import APIRouter, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
@@ -90,6 +91,5 @@ async def retirement_status(request: Request):
 
 
 def install_retirement_status_route(app):
-    from scr.stores.access.retirement_completion_route import install_retirement_completion_route
     app.include_router(router)
     install_retirement_completion_route(app)

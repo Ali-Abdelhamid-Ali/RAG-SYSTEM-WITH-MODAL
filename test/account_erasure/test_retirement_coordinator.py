@@ -113,7 +113,7 @@ class RetirementCoordinatorTests(unittest.TestCase):
             signed = ServiceAuthRequest("POST", "http", "testserver", "/receipt", "", {}, body)
             headers = sign_http_request(signed, key=key, owner_user_id=None, channel_id=None, nonce=uuid4().hex)
             self.assertEqual(TestClient(app).post("/receipt", content=body, headers=headers).status_code, 200)
-            with patch("scr.integrations.assistant_mobile.question_image_reservation.erase_reserved_image", side_effect=OSError("outage")):
+            with patch.object(type(args["ports"].answering_sql.image_storage), "erase_reserved", side_effect=OSError("outage")):
                 with self.assertRaises(OSError): run_retirement_cycle(factory, **args)
             with factory() as session:
                 self.assertEqual(session.get(IdentityRetirementOperation, "operation-123").state, "cleaning")

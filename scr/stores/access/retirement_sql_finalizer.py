@@ -15,6 +15,8 @@ from scr.DB.models.identity_retirement_operation import IdentityRetirementOperat
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
 from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
 from scr.DB.models.retirement_semantic_receipt import RetirementSemanticReceipt
+from scr.stores.access.retirement_memory_state import remove_attributed_memory_state
+from scr.stores.access.retirement_checkpoint_sweep import verify_checkpoint_receipts
 from scr.stores.access.retirement_library_progress import advance_retirement_library
 from scr.stores.access.retirement_job_images import erase_current_job_images
 from scr.shared.retirement_contract import RetirementOperationConflict
@@ -82,13 +84,13 @@ def finalize_retirement_sql(session_factory, *, reference, barrier_token, semant
             receipt = session.get(RetirementSemanticReceipt, (reference, version), with_for_update=True)
             if receipt is None or receipt.root_fingerprint != root_hash:
                 raise RetirementOperationConflict('semantic cleanup incomplete')
-        ports.conversation_sql.verify_checkpoints(session, binding, checkpoints)
+        verify_checkpoint_receipts(session, binding, checkpoints, conversation_data=ports.conversation_sql)
         browser_counts = ports.browser_sql.remove(session, binding, tenant_scope=tenant_scope)
         approved_count = ports.conversation_sql.remove_approved_facts(session, binding)
         counts = erase_current_job_images(session, binding, image_data=ports.answering_sql, job_data=ports.job_data, store=image_store, root=image_root)
         counts.update(browser_counts)
         counts['approved_facts'] = approved_count
-        counts['memory_states'] = ports.conversation_sql.remove_memory(session, binding)
+        counts['memory_states'] = remove_attributed_memory_state(session, binding, conversation_data=ports.conversation_sql)
         counts['retrieval_results'] = ports.retrieval.remove_evidence(session, binding)
         counts['message_feedback'] = ports.conversation.remove_evidence(session, binding)
         counts['mobile_turns'] = ports.answering_sql.remove_turns(session, binding)

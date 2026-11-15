@@ -4,6 +4,7 @@ Only this model-free graph is checkpointed. Approved facts and rendered prompts
 live in the per-invocation runtime context, never in checkpoint channels.
 """
 from __future__ import annotations
+from scr.stores.Orchestration.checkpoint_ownership import commit_checkpoint_scope
 
 from dataclasses import dataclass, field
 from typing import Annotated, Any, TypedDict
@@ -167,7 +168,6 @@ class NativeLangGraphMemory:
         thread = memory_thread_id(owner_user_id=access.user_id, site=site, channel_id=channel_id, selection_epoch=selection_epoch, identity_epoch=access.identity_epoch)
         config = {"configurable": {"thread_id": thread}}
         if access.identity_epoch is not None:
-            from scr.stores.Orchestration.checkpoint_ownership import commit_checkpoint_scope
             commit_checkpoint_scope(self._session_factory, owner_user_id=access.user_id,
                 identity_epoch=access.identity_epoch, site=site, channel_id=channel_id)
         with self._checkpoints.open() as saver:

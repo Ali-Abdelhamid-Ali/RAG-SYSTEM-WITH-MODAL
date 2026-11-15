@@ -73,7 +73,7 @@ class JobImageTests(SQLFinalizerFixture):
         # Stage manifest and receipt using the same fixture, while substituting a mismatched root.
         def wrong_root(store, root, evidence):
             return erase_and_verify_file_images(store, root + '/wrong', evidence)
-        with patch('scr.DB.crud.retirement_image_data.erase_and_verify_file_images', side_effect=wrong_root):
+        with patch('scr.integrations.retirement_image_storage.erase_and_verify_file_images', side_effect=wrong_root):
             with self.assertRaises(RetirementOperationConflict): self.run_final()
         self.assertTrue(all(p.exists() for p in paths))
         with self.factory() as session:

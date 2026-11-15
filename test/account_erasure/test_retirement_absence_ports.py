@@ -20,7 +20,7 @@ def make_ports(calls):
         library_remap=actual.library_remap, conversation_remap=actual.conversation_remap,
         answering_sql=actual.answering_sql, library_sql=actual.library_sql,
         conversation_sql=actual.conversation_sql, browser_sql=actual.browser_sql,
-        library_cycle=actual.library_cycle, conversation_cycle=actual.conversation_cycle, legacy_evidence=actual.legacy_evidence, job_data=actual.job_data)
+        library_cycle=actual.library_cycle, legacy_evidence=actual.legacy_evidence, job_data=actual.job_data)
 
 
 def test_all_providers_run_in_original_lock_order_and_share_transaction():
@@ -79,10 +79,26 @@ def test_missing_cycle_provider_refuses_before_barrier_or_database():
     from unittest.mock import Mock
     from scr.integrations.retirement_erasure_composition import create_erasure_ports
     from scr.stores.access.retirement_coordinator import run_retirement_cycle
-    ports = replace(create_erasure_ports(), conversation_cycle=None)
+    ports = replace(create_erasure_ports(), conversation_sql=None)
     factory, barrier = Mock(), Mock()
-    with pytest.raises(RetirementOperationConflict, match='cycle provider unavailable'):
+    with pytest.raises(RetirementOperationConflict, match='conversation provider unavailable'):
         run_retirement_cycle(factory, reference='event-123', original_store=None, image_store=None,
             image_root='', semantic_root='', worker_barrier=barrier, ports=ports)
     factory.assert_not_called()
     barrier.acquire_retirement.assert_not_called()
+
+
+def test_missing_conversation_data_refuses_before_sql_or_checkpoint_io():
+    from scr.stores.access.retirement_checkpoint_sweep import sweep_retirement_checkpoints, verify_checkpoint_receipts
+    from scr.stores.access.retirement_memory_state import remove_attributed_memory_state
+    def forbidden():
+        raise AssertionError('session opened')
+    calls = (
+        lambda: sweep_retirement_checkpoints(forbidden, reference='r', checkpoint_store=None,
+                                             barrier_token=None, conversation_data=None),
+        lambda: verify_checkpoint_receipts(None, None, (), conversation_data=None),
+        lambda: remove_attributed_memory_state(None, None, conversation_data=None),
+    )
+    for call in calls:
+        with pytest.raises(RetirementOperationConflict, match='conversation provider unavailable'):
+            call()

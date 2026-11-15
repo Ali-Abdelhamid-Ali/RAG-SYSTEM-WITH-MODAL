@@ -1,34 +1,24 @@
 """Conversation-owned checkpoint/fact transaction operations for retirement."""
 from sqlalchemy import delete
 from scr.DB.models.checkpoint_ownership import CheckpointOwnership
-from scr.DB.models.retirement_checkpoint_receipt import RetirementCheckpointReceipt
-from scr.shared.retirement_contract import RetirementOperationConflict
-from scr.stores.Orchestration.checkpoint_scope import memory_thread_prefix
-from scr.DB.identity_rows import exact_owned_rows
 from scr.stores.access.retirement_approved_facts import remove_nominal_approved_facts
-from scr.stores.access.retirement_memory_state import remove_attributed_memory_state
+from scr.DB.crud import retirement_checkpoint_data as checkpoints, retirement_memory_data as memory
 
 
 class ConversationSQL:
     def lock_checkpoints(self, session, binding):
-        return tuple(exact_owned_rows(session, CheckpointOwnership, owner=binding.owner_user_id,
-                                      site=binding.site, epoch=binding.identity_epoch))
-
-    def verify_checkpoints(self, session, binding, rows):
-        for row in rows:
-            expected = memory_thread_prefix(owner_user_id=row.owner_user_id, site=row.site,
-                channel_id=row.channel_id, identity_epoch=row.identity_epoch)
-            if row.prefix != expected or session.get(RetirementCheckpointReceipt,
-                    (binding.reference, row.prefix), with_for_update=True) is None:
-                raise RetirementOperationConflict('checkpoint cleanup incomplete')
+        return checkpoints.lock_owned(session, binding)
+    checkpoint_bindings = staticmethod(checkpoints.initial_bindings)
+    locked_checkpoint_prefixes = staticmethod(checkpoints.locked_prefixes)
+    expected_checkpoint_prefix = staticmethod(checkpoints.expected_prefix)
+    legacy_checkpoint_prefix = staticmethod(checkpoints.legacy_prefix)
+    remove_current_memory = staticmethod(memory.remove_current)
+    legacy_memory_rows = staticmethod(memory.legacy_rows)
+    remove_legacy_memory = staticmethod(memory.remove_legacy)
 
     def remove_approved_facts(self, session, binding):
         return remove_nominal_approved_facts(session, owner=binding.owner_user_id,
                                              site=binding.site, epoch=binding.identity_epoch)
-
-    def remove_memory(self, session, binding):
-        return remove_attributed_memory_state(session, owner=binding.owner_user_id,
-            site=binding.site, epoch=binding.identity_epoch, reference=binding.reference)
 
     def remove_checkpoints(self, session, rows):
         return session.execute(delete(CheckpointOwnership).where(

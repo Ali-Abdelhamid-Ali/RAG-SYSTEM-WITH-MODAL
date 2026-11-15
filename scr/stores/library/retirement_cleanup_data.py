@@ -1,4 +1,5 @@
 """Scoped library cleanup job selection and worker execution."""
+from scr.stores.library.worker import LibraryWorker
 from sqlalchemy import and_, or_, select
 from scr.DB.models.base import utc_now
 from scr.DB.models.rag_library import RagLibraryJob, RagLibraryResource, RagLibraryVersion
@@ -23,7 +24,6 @@ def eligible_jobs(session, binding, limit):
 
 
 def run_cleanup_jobs(session_factory, *, jobs, original_store, hybrid_qdrant, semantic_root):
-    from scr.stores.library.worker import LibraryWorker
     worker = LibraryWorker(session_factory=session_factory, pipeline=None, originals=original_store,
                            hybrid_qdrant=hybrid_qdrant, allowed_cleanup_job_ids=frozenset(jobs),
                            semantic_checkpoint_root=semantic_root)

@@ -1,7 +1,7 @@
 """Run library reconciliation after locking and validating the subject fence."""
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
 from scr.shared.retirement_erasure_ports import RetirementBinding, require_library_data
-from scr.stores.access.retirement_library_worker import _eligible_jobs
+from scr.stores.access.retirement_cleanup_admission import eligible_cleanup_jobs as _eligible_jobs
 
 
 def reconcile_retirement_resources(session_factory, *, reference, limit, library_data):

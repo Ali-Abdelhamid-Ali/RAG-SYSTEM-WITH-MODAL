@@ -20,6 +20,7 @@ from uuid import uuid4
 from datetime import datetime, timezone
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
 from scr.stores.access.retirement_checkpoint_sweep import sweep_retirement_checkpoints
+from scr.integrations.retirement_erasure_composition import create_erasure_ports
 from scr.stores.access.retirement_operation import RetirementOperationConflict, start_retirement
 from scr.stores.access.retirement_worker_barrier import RetirementWorkerBarrier
 from scr.stores.Orchestration.checkpoint_scope import memory_thread_prefix
@@ -85,7 +86,7 @@ class CheckpointSweepTests(unittest.TestCase):
 
     def sweep(self):
         return sweep_retirement_checkpoints(self.factory, reference="operation-123",
-                                             checkpoint_store=self.store, barrier_token=self.token)
+                                             checkpoint_store=self.store, barrier_token=self.token, conversation_data=create_erasure_ports().conversation_sql)
 
     def test_retry_removes_all_owned_rows_and_preserves_legacy_and_other(self):
         self.store.saver.fail_once = True

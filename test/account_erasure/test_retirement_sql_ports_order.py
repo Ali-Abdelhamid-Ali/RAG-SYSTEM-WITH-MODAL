@@ -15,9 +15,9 @@ class SQLPortsOrderTest(SyntheticSQLFinalizerFixture):
     def test_adapters_share_transaction_and_preserve_original_effect_order(self):
         methods = [(AnsweringSQL, 'lock_images'), (LibrarySQL, 'lock_uploads'),
             (ConversationSQL, 'lock_checkpoints'), (AnsweringSQL, 'verify_images'),
-            (LibrarySQL, 'preflight_resources'), (ConversationSQL, 'verify_checkpoints'),
+            (LibrarySQL, 'preflight_resources'), (None, 'verify_checkpoint_receipts'),
             (BrowserSQL, 'remove'), (ConversationSQL, 'remove_approved_facts'),
-            (None, 'erase_current_job_images'), (ConversationSQL, 'remove_memory'),
+            (None, 'erase_current_job_images'), (None, 'remove_attributed_memory_state'),
             (RetrievalAbsence, 'remove_evidence'), (ConversationAbsence, 'remove_evidence'),
             (AnsweringSQL, 'remove_turns'), (AnsweringSQL, 'remove_jobs'),
             (LibrarySQL, 'remove_resources'), (ConversationSQL, 'remove_checkpoints'),

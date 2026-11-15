@@ -10,16 +10,22 @@ from scr.stores.access.retirement_mobile_turns import remove_attributed_mobile_t
 
 
 class AnsweringSQL:
-    def __init__(self, job_data):
+    def __init__(self, job_data, image_storage):
         require_job_data(job_data)
-        self.job_data = job_data
+        if any(not callable(getattr(image_storage, name, None)) for name in ('erase_reserved', 'erase_verified')):
+            raise RetirementOperationConflict('retirement image storage unavailable')
+        self.job_data, self.image_storage = job_data, image_storage
 
     reservation_states = staticmethod(images.reservation_states)
     owned_reservations = staticmethod(images.owned_reservations)
     reservations_for_key = staticmethod(images.reservations_for_key)
     jobs_for_key = staticmethod(images.jobs_for_key)
-    erase_reserved = staticmethod(images.erase_reserved)
-    erase_verified = staticmethod(images.erase_verified)
+    def erase_reserved(self, factory, *, root, store, reservation_id, reference):
+        return self.image_storage.erase_reserved(factory, root=root, store=store,
+                                                  reservation_id=reservation_id, reference=reference)
+
+    def erase_verified(self, store, root, evidence):
+        return self.image_storage.erase_verified(store, root, evidence)
 
     def lock_images(self, session, binding):
         rows = exact_owned_rows(session, QuestionImageReservation, owner=binding.owner_user_id,

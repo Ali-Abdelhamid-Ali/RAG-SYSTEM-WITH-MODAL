@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from scr.shared.retirement_erasure_ports import ErasurePorts
 from scr.stores.access.retirement_cache_expiry import advance_cache_expiry
+from scr.stores.access.retirement_checkpoint_sweep import sweep_retirement_checkpoints
 from scr.stores.access.retirement_job_images import erase_current_job_images
 from scr.stores.access.retirement_image_runner import run_retirement_image_cleanup
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
@@ -96,8 +97,8 @@ def _run_cycle(session_factory, *, reference, original_store, image_store, image
         return RetirementCycleResult("semantic_evidence_pending", uploads, images)
     if checkpoint_store is None:
         return RetirementCycleResult("checkpoint_store_pending", uploads, images)
-    ports.conversation_cycle.sweep_checkpoints(session_factory, reference=reference, checkpoint_store=checkpoint_store,
-                                               lease=barrier_token)
+    sweep_retirement_checkpoints(session_factory, reference=reference, checkpoint_store=checkpoint_store,
+                                 barrier_token=barrier_token, conversation_data=ports.conversation_sql)
     cache_state = advance_cache_expiry(session_factory, reference=reference, barrier_token=barrier_token)
     if cache_state != "cache_expired":
         return RetirementCycleResult(cache_state, uploads, images)
