@@ -13,7 +13,7 @@ class ReconcileTests(unittest.TestCase):
         self.addCleanup(self.fixture.doCleanups)
         self.factory, self.owner, self.epoch = self.fixture.factory, self.fixture.owner, self.fixture.epoch
         self.args, self.ack = self.fixture.args, self.fixture.ack
-    def test_empty_and_interrupted_tombstones_are_repaired_without_touching_legacy(self):
+    def test_empty_and_interrupted_tombstones_include_owned_legacy(self):
         empty, recovered, foreign, legacy = (uuid4() for _ in range(4))
         version = uuid4()
         with self.factory.begin() as session:
@@ -30,5 +30,5 @@ class ReconcileTests(unittest.TestCase):
         result = run_retirement_cleanup_batch(self.factory, **self.args)
         self.assertNotEqual(result.state, 'library_cleanup_pending')
         with self.factory() as session:
-            for ident in (empty, recovered): self.assertEqual(session.get(RagLibraryResource, ident).publication_state, 'deleted')
-            for ident in (foreign, legacy): self.assertEqual(session.get(RagLibraryResource, ident).publication_state, 'deletion_pending')
+            for ident in (empty, recovered, legacy): self.assertEqual(session.get(RagLibraryResource, ident).publication_state, 'deleted')
+            self.assertEqual(session.get(RagLibraryResource, foreign).publication_state, 'deletion_pending')

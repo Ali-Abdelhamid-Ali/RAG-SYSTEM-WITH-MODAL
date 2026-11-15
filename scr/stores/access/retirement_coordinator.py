@@ -6,6 +6,7 @@ from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
 from scr.stores.access.retirement_image_runner import run_retirement_image_cleanup
 from scr.stores.access.retirement_checkpoint_sweep import sweep_retirement_checkpoints
 from scr.stores.access.retirement_library_cleanup import stage_retirement_library_cleanup
+from scr.stores.access.retirement_library_binding import bind_retirement_library_legacy
 from scr.stores.access.retirement_library_progress import advance_retirement_library
 from scr.stores.access.retirement_operation import RetirementOperationConflict, lock_retirement_subject
 from scr.stores.access.retirement_job_images import erase_current_job_images
@@ -63,9 +64,10 @@ def _run_cycle(session_factory, *, reference, original_store, image_store, image
     uploads = 0
     if state in {"accepted", "cleaning"}:
         uploads = run_retirement_upload_recovery(session_factory, reference=reference, original_store=original_store)
-        if state == "accepted" or retry_failed:
-            with session_factory.begin() as session:
-                stage_retirement_library_cleanup(session, reference=reference)
+    with session_factory.begin() as session:
+        bound = bind_retirement_library_legacy(session, reference=reference, barrier_token=barrier_token)
+        if state == "accepted" or bound or (state == "cleaning" and retry_failed):
+            stage_retirement_library_cleanup(session, reference=reference)
     with session_factory.begin() as session:
         operation = session.get(IdentityRetirementOperation, reference)
         subject = lock_retirement_subject(session, site=operation.site, owner_user_id=operation.owner_user_id)

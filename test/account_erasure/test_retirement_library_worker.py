@@ -101,19 +101,20 @@ class ScopedLibraryWorkerTests(unittest.TestCase):
             self.assertEqual(session.get(IdentityRetirementOperation, self.args['reference']).state, 'accepted')
             self.assertEqual(list(session.scalars(select(RagLibraryJob))), [])
 
-    def test_scopes_worker_to_operation_and_retains_legacy_and_foreign(self):
+    def test_scopes_worker_to_operation_and_cleans_legacy_but_retains_foreign(self):
         _, version, path, digest = self.seed(epoch=self.epoch)
         _, other_version, other_path, other_digest = self.seed(owner='other@example.com',epoch=self.epoch,pending=True)
         _, legacy_version, legacy_path, legacy_digest = self.seed(epoch=None)
         self.ack()
         result = run_retirement_cleanup_batch(self.factory, **self.args)
-        self.assertEqual(result.state, 'semantic_evidence_pending')
+        self.assertEqual(result.state, 'checkpoint_store_pending')
         self.assertFalse((self.originals.root/path).exists())
         self.assertFalse((self.semantic_root/semantic_scope_directory(version,digest)).exists())
-        for v, p, d in ((other_version,other_path,other_digest),(legacy_version,legacy_path,legacy_digest)):
-            self.assertTrue((self.originals.root/p).exists())
-            self.assertTrue((self.semantic_root/semantic_scope_directory(v,d)).exists())
-        self.assertEqual(self.qdrant.deleted, [version])
+        self.assertFalse((self.originals.root/legacy_path).exists())
+        self.assertFalse((self.semantic_root/semantic_scope_directory(legacy_version,legacy_digest)).exists())
+        self.assertTrue((self.originals.root/other_path).exists())
+        self.assertTrue((self.semantic_root/semantic_scope_directory(other_version,other_digest)).exists())
+        self.assertEqual(set(self.qdrant.deleted), {version, legacy_version})
         with self.factory() as session:
             self.assertEqual(session.scalar(select(RagLibraryJob).where(RagLibraryJob.version_id==other_version)).state, 'pending')
             subject=session.get(IdentityRetirementSubject, {'site':'site','owner_user_id':self.owner})
