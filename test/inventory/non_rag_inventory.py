@@ -35,6 +35,7 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/stores/Orchestration/retirement_cycle_conversation.py": "chat_memory_runtime",
     "scr/stores/library/retirement_cycle_adapter.py": "library_api",
     "scr/shared/retirement_evidence.py": "access_context",
+    "scr/shared/retirement_job_trace.py": "trace_retirement",
     "scr/integrations/retirement_erasure_composition.py": "application_lifecycle",
     "scr/shared/retirement_contract.py": "access_context",
     "scr/shared/raven_job_identity.py": "raven_native_chat",

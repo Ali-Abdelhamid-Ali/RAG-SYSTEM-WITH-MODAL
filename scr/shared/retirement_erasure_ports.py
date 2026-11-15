@@ -11,12 +11,12 @@ class RetirementBinding:
     owner_user_id: str
     identity_epoch: str
 
-
 class AbsencePort(Protocol):
     def require_absent(self, session, binding: RetirementBinding, *, tenant_scope: object, category: str) -> None: ...
 
 
 class RetirementJobDataPort(Protocol):
+    def trace_inventory_rows(self, session, binding): ...
     def current_jobs(self, session, binding): ...
     def unbound_jobs(self, session, binding): ...
     def origin(self, session, job): ...
@@ -25,7 +25,7 @@ class RetirementJobDataPort(Protocol):
 
 def require_job_data(provider):
     if any(not callable(getattr(provider, name, None)) for name in
-           ('current_jobs', 'unbound_jobs', 'origin', 'bind_unbound')):
+           ('current_jobs', 'unbound_jobs', 'origin', 'bind_unbound', 'trace_inventory_rows')):
         raise RetirementOperationConflict('retirement job provider unavailable')
 
 

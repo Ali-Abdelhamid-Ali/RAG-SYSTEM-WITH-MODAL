@@ -173,7 +173,7 @@ def create_raven_chat_app(
     app.state.chat_store = service._store
     app.state.raven_chat_session_factory = session_factory
     configure_retirement_http(app, session_factory)
-    configure_account_epoch_evidence(app)
+    configure_account_epoch_evidence(app, integration_for=raven_integration_for)
     app.state.lease_manager = active_leases
     app.state.raven_chat_settings = active
     job_runtime = RavenJobRuntimeSettings.from_environment()
@@ -372,7 +372,7 @@ def initialize_raven_chat_service(app: FastAPI) -> tuple[AsyncMedMoClient, Lease
     app.state.chat_store = app.state.chat_service._store
     app.state.raven_chat_session_factory = session_factory
     configure_retirement_http(app, session_factory)
-    configure_account_epoch_evidence(app)
+    configure_account_epoch_evidence(app, integration_for=raven_integration_for)
     app.state.lease_manager = leases
     app.state.raven_chat_settings = active
     job_runtime = RavenJobRuntimeSettings.from_environment()

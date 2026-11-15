@@ -2,9 +2,7 @@
 from hashlib import sha256
 from dataclasses import asdict
 import json
-from sqlalchemy import select
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
-from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
 from scr.DB.models.retirement_trace import RetirementTraceInventory
 from scr.shared.retirement_contract import RetirementOperationConflict
@@ -41,13 +39,9 @@ def capture_trace_inventory(session_factory, *, reference, barrier_token, ledger
             if sha256(previous.snapshot_json.encode()).hexdigest() != previous.snapshot_sha256:
                 raise RetirementOperationConflict('trace inventory digest conflicts')
             return previous.snapshot_sha256
-        jobs = list(session.scalars(select(RagChatJob).where(
-            RagChatJob.owner_user_id == scope[1]).with_for_update()))
-        jobs = [row for row in jobs if row.owner_user_id == scope[1]]
-        answers = [dict(job_id=str(row.id), kind=row.kind, channel_id=row.channel_id, traceparent=row.traceparent,
-                        accepted_at=str(row.accepted_at) if row.accepted_at else None)
-                   for row in jobs if (row.site, row.owner_user_id, row.owner_identity_epoch) == scope]
-        excluded = [str(row.id) for row in jobs if (row.site, row.owner_user_id, row.owner_identity_epoch) != scope]
+        jobs = job_data.trace_inventory_rows(session, RetirementBinding(reference, *scope))
+        answers = [asdict(row) for row in jobs.answer_jobs]
+        excluded = list(jobs.excluded_job_ids)
         library = library_data.trace_inventory_rows(session, RetirementBinding(reference, *scope))
         excluded.extend(library.excluded_job_ids)
         ingestion = [asdict(row) for row in library.ingestion_jobs]

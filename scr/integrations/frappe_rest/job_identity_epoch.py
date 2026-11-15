@@ -1,19 +1,9 @@
 """Resolve an uncached Frappe account epoch for a newly accepted job."""
-from dataclasses import dataclass
-from datetime import datetime
+from functools import partial
 from scr.integrations.frappe_rest.identity import user_account_created
 from scr.integrations.frappe_rest.parsing import frappe_bool, frappe_datetime
 from scr.shared.account_identity_epoch import identity_epoch_digest
-
-
-@dataclass(frozen=True, slots=True)
-class AccountEpochEvidence:
-    epoch: str
-    created_at: datetime
-
-    def __post_init__(self):
-        if not isinstance(self.created_at, datetime) or self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
-            raise ValueError("account creation time is invalid")
+from scr.shared.account_epoch_evidence import AccountEpochEvidence as AccountEpochEvidence
 
 
 def job_account_evidence(client, owner_user_id: str) -> AccountEpochEvidence:
@@ -39,5 +29,4 @@ def compose_job_account_resolver(integration):
     """Use REST identity evidence independently of optional memory features."""
     if integration.mode != "rest":
         return None
-    from functools import partial
     return partial(job_account_evidence, integration.admission_identity_client())

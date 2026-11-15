@@ -10,6 +10,10 @@ from __future__ import annotations
 from scr.shared import local_gpu_gate
 from scr.shared.env_flags import strict_boolean
 from scr.shared.image_type import MAX_QUESTION_IMAGES
+from scr.shared.account_epoch_evidence import AccountEpochEvidence
+from scr.shared.retirement_contract import RetirementOperationConflict, RetirementSubjectRace
+from scr.integrations.job_epoch_snapshot import stored_job_epoch
+from scr.DB.identity_write_guard import require_identity_writable
 from scr.shared.course_outline import CourseOutline, CourseOutlineChapter
 from scr.shared.answer_quality import (
     AnswerQualitySettings, condense_to_words, degenerate_answer, degenerate_history_answer, incomplete_answer,
@@ -752,7 +756,6 @@ class RavenJobService:
         )
         identity_epoch = None
         if self._job_identity_epoch_resolver is not None:
-            from scr.integrations.job_epoch_snapshot import stored_job_epoch
             exists, stored_epoch = await anyio.to_thread.run_sync(
                 stored_job_epoch, self._session_factory, job_id
             )
@@ -762,7 +765,6 @@ class RavenJobService:
                 evidence = await anyio.to_thread.run_sync(self._job_identity_epoch_resolver, source.owner_user_id)
             except Exception as error:
                 raise RavenJobIdentityUnavailable("native_job_identity_unavailable") from error
-            from scr.integrations.frappe_rest.job_identity_epoch import AccountEpochEvidence
             if (not isinstance(evidence, AccountEpochEvidence) or not isinstance(evidence.epoch, str)
                     or len(evidence.epoch) != 64 or any(char not in "0123456789abcdef" for char in evidence.epoch)
                     or not isinstance(source.message_created_at, datetime)
@@ -787,7 +789,6 @@ class RavenJobService:
                 # documented 503 ``job_queue_full`` with ``Retry-After``.
                 if type(error).__name__ == "JobQueueFull":
                     raise RavenJobQueueFull("job_queue_full") from error
-                from scr.shared.retirement_contract import RetirementOperationConflict, RetirementSubjectRace
                 if isinstance(error, RetirementSubjectRace):
                     raise RavenJobQueueFull("job_queue_busy") from error
                 if isinstance(error, RetirementOperationConflict):
@@ -906,7 +907,6 @@ class NativeRavenConversationStateStore:
         with self._session_factory() as session:
             with session.begin():
                 if identity_epoch is not None:
-                    from scr.DB.identity_write_guard import require_identity_writable
                     require_identity_writable(session, site=source.site, owner_user_id=source.owner_user_id,
                                               identity_epoch=identity_epoch)
                 ChatMemoryRepository(session).ensure_native_conversation_state(
@@ -5749,7 +5749,6 @@ async def _with_conflict_retry(method: str, invoke: Callable[[], Any]) -> Any:
         try:
             return await anyio.to_thread.run_sync(invoke)
         except Exception as error:
-            from scr.shared.retirement_contract import RetirementSubjectRace
             errno = "subject_race" if isinstance(error, RetirementSubjectRace) else _transient_db_errno(error)
             if errno is None or attempt == _CONFLICT_RETRIES:
                 raise

@@ -6,6 +6,7 @@ from sqlalchemy.orm import object_session
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.crud.retirement_job_origin import classify_job_origin
 from scr.shared.retirement_contract import RetirementOperationConflict
+from scr.shared.retirement_job_trace import JobTraceInventory, TraceAnswerJob
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +58,21 @@ def _register_locked(session, row):
 
 
 class RetirementJobData:
+    def trace_inventory_rows(self, session, binding):
+        rows = session.scalars(select(RagChatJob).where(
+            RagChatJob.owner_user_id == binding.owner_user_id).with_for_update())
+        answers, excluded = [], []
+        scope = (binding.site, binding.owner_user_id, binding.identity_epoch)
+        for row in rows:
+            if row.owner_user_id != binding.owner_user_id:
+                continue
+            if (row.site, row.owner_user_id, row.owner_identity_epoch) == scope:
+                answers.append(TraceAnswerJob(str(row.id), row.kind, row.channel_id, row.traceparent,
+                    str(row.accepted_at) if row.accepted_at else None))
+            else:
+                excluded.append(str(row.id))
+        return JobTraceInventory(tuple(answers), tuple(excluded))
+
     def current_jobs(self, session, binding):
         rows = session.scalars(select(RagChatJob).where(
             RagChatJob.site == binding.site, RagChatJob.owner_user_id == binding.owner_user_id,

@@ -1,7 +1,18 @@
 """Neutral contract for current verified account-creation evidence."""
 from datetime import datetime
+from dataclasses import dataclass
 from typing import Protocol
 from scr.shared.retirement_http_admission import retirement_http_enabled
+
+
+@dataclass(frozen=True, slots=True)
+class AccountEpochEvidence:
+    epoch: str
+    created_at: datetime
+
+    def __post_init__(self):
+        if not isinstance(self.created_at, datetime) or self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
+            raise ValueError("account creation time is invalid")
 
 
 class AccountEpochEvidencePort(Protocol):
