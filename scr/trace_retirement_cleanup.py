@@ -60,7 +60,7 @@ def remove_verified_trace(client, *, target: TraceRetirementTarget, barrier_toke
         raise RetirementOperationConflict('trace feedback binding conflicts')
     for row in feedback:
         client.delete_feedback(UUID(str(_get(row, 'id'))))
-    client.request_with_retries('POST', '/api/v1/runs/delete/traces',
+    client.request_with_retries('POST', '/api/v1/runs/delete',
         request_kwargs={'json': {'session_id': str(target.project_id), 'trace_ids': [str(target.root_id)]}},
         stop_after_attempt=1)
     if list(client.list_runs(project_id=target.project_id, trace_id=target.root_id, select=select, limit=1)):

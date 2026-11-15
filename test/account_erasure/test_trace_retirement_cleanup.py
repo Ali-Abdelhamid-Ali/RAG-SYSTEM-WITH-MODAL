@@ -35,7 +35,7 @@ class TraceCleanupTest(unittest.TestCase):
     def test_verified_tree_feedback_and_retry(self):
         self.assertEqual(self.run_cleanup(), 'removed')
         method, path, kwargs = self.client.deleted[0]
-        self.assertEqual((method, path), ('POST', '/api/v1/runs/delete/traces'))
+        self.assertEqual((method, path), ('POST', '/api/v1/runs/delete'))
         self.assertEqual(kwargs['request_kwargs']['json']['trace_ids'], [str(self.target.root_id)])
         self.assertEqual(self.run_cleanup(), 'absent')
         self.assertEqual(len(self.client.deleted), 1)
