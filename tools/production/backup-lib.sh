@@ -26,6 +26,7 @@ RAG_RELEASE_ENV=${RAG_RELEASE_ENV-$(dirname "$RAG_COMPOSE_FILE")/release.env}
 RAG_COMPOSE_PROJECT=${RAG_COMPOSE_PROJECT:-rag-assistant}
 RAG_ORIGINALS_VOLUME=${RAG_ORIGINALS_VOLUME:-rag-assistant-library-originals}
 RAG_LMS_REPORTS_VOLUME=${RAG_LMS_REPORTS_VOLUME:-rag-assistant-lms-sync-reports}
+RAG_MOBILE_IMAGES_VOLUME=${RAG_MOBILE_IMAGES_VOLUME:-rag-assistant-mobile-images}
 # The same alpine the production compose file uses for its one-shots.  On the
 # server that is the release's local alias (RAG_ALPINE_IMAGE in release.env):
 # `docker load` cannot restore the digest reference and the server never pulls.
@@ -238,7 +239,7 @@ volume_has_regular_files() {
 # compatible with Python 3.8+.  Subcommands are listed in main().
 # ---------------------------------------------------------------------------
 read -r -d '' PY_HELPER <<'PY' || true
-import gzip, hashlib, json, os, re, sys, tarfile
+import gzip, hashlib, json, os, posixpath, re, sys, tarfile
 
 def fail(msg):
     sys.stderr.write("ERROR: %s\n" % msg)
@@ -343,22 +344,24 @@ def dump_summary(path, version_table):
     }, sys.stdout, sort_keys=True)
 
 def norm(name):
-    while name.startswith("./"):
-        name = name[2:]
-    return name
+    return posixpath.normpath(name)
 
 def safe_member(name):
     """A relative path that stays inside the volume it is extracted into."""
-    n = norm(name)
-    return not (name.startswith("/") or n.startswith("/") or ".." in n.split("/"))
+    return not (name.startswith("/") or ".." in name.split("/"))
 
 def tar_listing(path, out):
     """SHA-256 of every regular file in the archive, from the archive itself."""
-    rows = []
+    rows = {}
+    seen = set()
     with tarfile.open(path, "r|gz") as tar:
         for member in tar:
             if not safe_member(member.name):
                 fail("unsafe path in %s: %r" % (path, member.name))
+            name = norm(member.name)
+            if name in seen:
+                fail("a path appears twice in %s" % path)
+            seen.add(name)
             if member.issym():
                 fail("symlink in volume archive: %s" % path)
             if member.islnk() and not safe_member(member.linkname):
@@ -368,14 +371,16 @@ def tar_listing(path, out):
                 f = tar.extractfile(member)
                 for block in iter(lambda: f.read(1 << 20), b""):
                     h.update(block)
-                rows.append((norm(member.name), h.hexdigest()))
-            elif not (member.isdir() or member.islnk()):
+                rows[name] = h.hexdigest()
+            elif member.islnk():
+                target = norm(member.linkname)
+                if target not in rows:
+                    fail("hard link target is not a previously verified file in %s: %r" % (path, member.linkname))
+                rows[name] = rows[target]
+            elif not member.isdir():
                 fail("unsupported member type in %s: %s" % (path, member.name))
-    names = [r[0] for r in rows]
-    if len(names) != len(set(names)):
-        fail("a path appears twice in %s" % path)
     with open(out, "w", encoding="utf-8") as f:
-        for name, digest in sorted(rows):
+        for name, digest in sorted(rows.items()):
             f.write("%s  %s\n" % (digest, name))
     print(len(rows))
 
@@ -389,7 +394,12 @@ def read_listing(path):
             digest, sep, name = line.partition("  ")
             if not sep or not re.fullmatch(r"[0-9a-f]{64}", digest):
                 fail("malformed listing line in %s" % path)
-            rows[norm(name)] = digest
+            if not safe_member(name):
+                fail("unsafe path in listing %s: %r" % (path, name))
+            normalized = norm(name)
+            if normalized in rows:
+                fail("a path appears twice in %s" % path)
+            rows[normalized] = digest
     return rows
 
 def compare_listings(expected, actual):
@@ -459,7 +469,7 @@ def manifest_keys(path, dotted):
     for key in sorted(dig(json.load(open(path, encoding="utf-8")), dotted)):
         print(key)
 
-VOLUME_KEYS = ("library-originals", "lms-sync-reports")
+VOLUME_KEYS = ("library-originals", "lms-sync-reports", "mobile-images")
 
 def check_manifest(path, fmt, collection_re):
     """The format is known, and every file the manifest names is the one fixed
@@ -480,6 +490,8 @@ def check_manifest(path, fmt, collection_re):
     for key, entry in sorted(data["volumes"].items()):
         if key not in VOLUME_KEYS:
             fail("unknown volume key in the manifest: %r" % key)
+        if key == "mobile-images" and (not isinstance(entry, dict) or not isinstance(entry.get("present"), bool)):
+            fail("mobile-images must declare whether the volume was present")
         if entry.get("present") is True and (
                 entry.get("file") != "volumes/%s.tar.gz" % key
                 or entry.get("listing") != "volumes/%s.sha256" % key):

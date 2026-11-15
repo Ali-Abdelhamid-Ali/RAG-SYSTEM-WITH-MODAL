@@ -118,6 +118,7 @@ def test_the_shared_constants_are_the_production_stacks_own() -> None:
     volumes = _COMPOSE["volumes"]
     assert _lib_value("RAG_ORIGINALS_VOLUME") == volumes["rag-library-originals"]["name"]
     assert _lib_value("RAG_LMS_REPORTS_VOLUME") == volumes["rag-lms-sync-reports"]["name"]
+    assert _lib_value("RAG_MOBILE_IMAGES_VOLUME") == volumes["rag-mobile-images"]["name"]
     assert _lib_value("RAG_COMPOSE_PROJECT") == _COMPOSE["name"]
     assert _lib_value("RAG_HELPER_IMAGE") == _pinned(services["originals-init"]["image"])
     assert services["qdrant"]["environment"]["QDRANT__STORAGE__SNAPSHOTS_PATH"] == "/qdrant/snapshots"
@@ -477,6 +478,113 @@ def _tar_gz(files: dict[str, bytes]) -> bytes:
     return buf.getvalue()
 
 
+def _hardlink_tar(entries: list[tuple[str, str, str | bytes]]) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for kind, name, value in entries:
+            item = tarfile.TarInfo(name)
+            if kind == "file":
+                item.size = len(value)
+                tar.addfile(item, io.BytesIO(value))
+            else:
+                item.type, item.linkname = tarfile.LNKTYPE, value
+                tar.addfile(item)
+    return buf.getvalue()
+
+
+def test_tar_listing_counts_hardlink_aliases_with_verified_content(tmp_path: Path) -> None:
+    archive = tmp_path / "files.tar.gz"
+    archive.write_bytes(_hardlink_tar([("file", "original", b"same"), ("link", "alias", "original"),
+                                       ("link", "chain", "alias")]))
+    listing = tmp_path / "listing"
+    result = _helper("tar-listing", str(archive), str(listing))
+    digest = hashlib.sha256(b"same").hexdigest()
+    assert result.returncode == 0 and result.stdout.strip() == "3"
+    assert listing.read_text().splitlines() == [f"{digest}  alias", f"{digest}  chain", f"{digest}  original"]
+
+
+@pytest.mark.parametrize("duplicate", ["dir/./file", "dir//file"])
+def test_restore_rejects_equivalent_archive_paths_before_writes(tmp_path: Path, duplicate: str) -> None:
+    backup = _fake_backup(tmp_path)
+    (backup / "volumes/library-originals.tar.gz").write_bytes(
+        _hardlink_tar([("file", "dir/file", b"same"), ("file", duplicate, b"same")])
+    )
+    digest = hashlib.sha256(b"same").hexdigest()
+    (backup / "volumes/library-originals.sha256").write_text(f"{digest}  dir/file\n{digest}  {duplicate}\n")
+    _reseal(backup)
+    env = _stubbed(tmp_path, running="mariadb-rag qdrant")
+    result = _run([_BASH, str(_RESTORE), "--only", "volumes", str(backup)], env=env)
+    assert result.returncode == 1 and "a path appears twice" in result.stderr
+    log = Path(env["STUB_LOG"])
+    assert not log.exists() or "volume-restore" not in log.read_text()
+
+
+def test_tar_listing_normalizes_hardlink_target_without_rejecting_valid_paths(tmp_path: Path) -> None:
+    archive = tmp_path / "files.tar.gz"
+    archive.write_bytes(_hardlink_tar([("file", "./dir/file", b"same"), ("link", "dir/alias", "dir//./file")]))
+    listing = tmp_path / "listing"
+    result = _helper("tar-listing", str(archive), str(listing))
+    digest = hashlib.sha256(b"same").hexdigest()
+    assert result.returncode == 0 and result.stdout.strip() == "2"
+    assert listing.read_text().splitlines() == [f"{digest}  dir/alias", f"{digest}  dir/file"]
+
+
+@pytest.mark.parametrize("name", ["dir/../file", "/dir/file"])
+def test_tar_listing_rejects_unsafe_raw_paths_before_normalizing(tmp_path: Path, name: str) -> None:
+    archive = tmp_path / "files.tar.gz"
+    archive.write_bytes(_hardlink_tar([("file", name, b"same")]))
+    result = _helper("tar-listing", str(archive), str(tmp_path / "listing"))
+    assert result.returncode == 1 and "unsafe path" in result.stderr
+
+
+def test_restore_refuses_unlisted_hardlink_before_writing(tmp_path: Path) -> None:
+    backup = _fake_backup(tmp_path)
+    archive = backup / "volumes/library-originals.tar.gz"
+    archive.write_bytes(_hardlink_tar([("file", "original", b"same"), ("link", "alias", "original")]))
+    (backup / "volumes/library-originals.sha256").write_text(f"{hashlib.sha256(b'same').hexdigest()}  original\n")
+    _reseal(backup)
+    env = _stubbed(tmp_path, running="mariadb-rag qdrant")
+    result = _run([_BASH, str(_RESTORE), "--only", "volumes", str(backup)], env=env)
+    assert result.returncode == 1 and "file content markers differ" in result.stderr
+    log = Path(env["STUB_LOG"])
+    assert not log.exists() or "volume-restore" not in log.read_text()
+
+
+@pytest.mark.parametrize("entries", [
+    [("link", "alias", "missing")],
+    [("link", "a", "b"), ("link", "b", "a")],
+    [("file", "same", b"x"), ("link", "same", "same")],
+    [("link", "alias", "original"), ("file", "original", b"x")],
+])
+def test_invalid_hardlinks_are_rejected_before_restore_writes(tmp_path: Path, entries) -> None:
+    backup = _fake_backup(tmp_path)
+    archive = backup / "volumes/library-originals.tar.gz"
+    archive.write_bytes(_hardlink_tar(entries))
+    _reseal(backup)
+    env = _stubbed(tmp_path, running="mariadb-rag qdrant")
+    result = _run([_BASH, str(_RESTORE), "--only", "volumes", str(backup)], env=env)
+    assert result.returncode == 1
+    log = Path(env["STUB_LOG"])
+    assert not log.exists() or "volume-restore" not in log.read_text()
+
+
+def test_restore_accepts_and_verifies_listed_hardlink_alias(tmp_path: Path) -> None:
+    backup = _fake_backup(tmp_path)
+    archive = backup / "volumes/library-originals.tar.gz"
+    archive.write_bytes(_hardlink_tar([("file", "original", b"same"), ("link", "alias", "original")]))
+    digest = hashlib.sha256(b"same").hexdigest()
+    listing = f"{digest}  alias\n{digest}  original\n"
+    (backup / "volumes/library-originals.sha256").write_text(listing)
+    _reseal(backup)
+    env = _stubbed(tmp_path, running="mariadb-rag qdrant")
+    env.update(STUB_RESTORE_STATE=str(tmp_path / "restored"), STUB_LISTING=listing,
+               RAG_ORIGINALS_VOLUME="synthetic-originals")
+    result = _run([_BASH, str(_RESTORE), "--only", "volumes", str(backup)], env=env)
+    assert result.returncode == 0, result.stderr
+    assert "volume synthetic-originals verified: 2 files" in result.stderr
+    assert _calls(env).count("volume-restore synthetic-originals:/dst") == 1
+
+
 def _fake_backup(root: Path) -> Path:
     """A backup laid out exactly as backup.sh writes one, sealed by its helper."""
     b = root / "20261013T030000Z"
@@ -517,6 +625,46 @@ def test_verify_only_accepts_an_intact_backup(tmp_path: Path) -> None:
     result = _verify(_fake_backup(tmp_path))
     assert result.returncode == 0, result.stderr
     assert "the backup is intact" in result.stderr
+    assert "older backup does not include mobile images" in result.stderr
+
+
+@pytest.mark.parametrize("present", [False, None])
+def test_mobile_image_presence_is_explicit(tmp_path: Path, present: bool | None) -> None:
+    backup = _fake_backup(tmp_path)
+    path = backup / "manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["volumes"]["mobile-images"] = {"present": present}
+    path.write_text(json.dumps(manifest))
+    _reseal(backup)
+    result = _verify(backup)
+    if present is False:
+        assert result.returncode == 0 and "mobile images volume was absent" in result.stderr
+    else:
+        assert result.returncode == 1 and "must declare" in result.stderr
+
+
+@pytest.mark.parametrize("damage", ["hash", "escape", "symlink"])
+def test_verify_refuses_damaged_mobile_image_archive(tmp_path: Path, damage: str) -> None:
+    backup = _fake_backup(tmp_path)
+    path = backup / "manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["volumes"]["mobile-images"] = {"present": True, "file": "volumes/mobile-images.tar.gz",
+                                               "listing": "volumes/mobile-images.sha256", "files": 1}
+    path.write_text(json.dumps(manifest))
+    archive = backup / "volumes/mobile-images.tar.gz"
+    listing = backup / "volumes/mobile-images.sha256"
+    listing.write_text(f"{hashlib.sha256(b'image').hexdigest()}  image.png\n")
+    if damage == "symlink":
+        with tarfile.open(archive, "w:gz") as output:
+            item = tarfile.TarInfo("image.png")
+            item.type, item.linkname = tarfile.SYMTYPE, "elsewhere"
+            output.addfile(item)
+    else:
+        archive.write_bytes(_tar_gz({"../outside" if damage == "escape" else "image.png": b"changed"}))
+    _reseal(backup)
+    result = _verify(backup)
+    assert result.returncode == 1
+    assert {"hash": "file content markers differ", "escape": "unsafe path", "symlink": "symlink"}[damage] in result.stderr
 
 
 def test_the_sums_file_is_sha256sum_compatible(tmp_path: Path) -> None:
@@ -645,7 +793,20 @@ def out(s):
 def http(status, body):
     out("HTTP/1.0 %d X\r\nContent-Type: application/json\r\n\r\n%s" % (status, json.dumps(body)))
 if args[:2] == ["volume", "inspect"]:
-    log.write("volume-inspect\n"); sys.exit(0 if os.environ.get("STUB_ARCHIVE") else 1)
+    log.write("volume-inspect\n"); sys.exit(0 if os.environ.get("STUB_ARCHIVE") or os.environ.get("STUB_RESTORE_STATE") else 1)
+if args[:1] == ["run"] and os.environ.get("STUB_RESTORE_STATE"):
+    state = os.environ["STUB_RESTORE_STATE"]
+    exists = os.path.exists(state)
+    if "-xzf" in args:
+        log.write("volume-restore " + args[args.index("-v") + 1] + "\n")
+        open(state, "wb").write(sys.stdin.buffer.read()); sys.exit(0)
+    if "-c" in args:
+        script = args[args.index("-c") + 1]
+        if "head -n 1" in script:
+            out("/src/image.png\n" if exists else "")
+        elif exists:
+            out(os.environ["STUB_LISTING"])
+        sys.exit(0)
 if args[:1] == ["run"] and os.environ.get("STUB_ARCHIVE"):
     log.write("volume-copy\n"); log.flush()
     if "volume-copy" in fail: sys.exit(1)
@@ -739,6 +900,7 @@ def test_a_daily_backup_pauses_the_index_writer_for_the_dump_and_the_snapshots(t
     backup = Path(result.stdout.strip().splitlines()[-1])
     manifest = json.loads((backup / "manifest.json").read_text())
     assert manifest["consistency"] == "index-writer-paused" and manifest["writers_stopped"] is False
+    assert manifest["volumes"]["mobile-images"]["present"] is False
     assert manifest["label"] == "pre-upgrade" and (backup / "KEEP").read_text() == "pre-upgrade\n"
     assert manifest["qdrant"]["collections"]["c1"]["points"] == 5
     assert _verify(backup).returncode == 0                     # KEEP is sealed with the rest
@@ -773,6 +935,7 @@ def test_retirement_stays_paused_during_volume_copy_and_resumes_on_failure(tmp_p
     else:
         backup = Path(result.stdout.strip().splitlines()[-1])
         assert json.loads((backup / "manifest.json").read_text())["volumes"]["library-originals"]["files"] == 1
+        assert json.loads((backup / "manifest.json").read_text())["volumes"]["mobile-images"]["files"] == 1
 
 
 def test_a_failed_backup_deletes_its_snapshot_from_qdrant(tmp_path: Path) -> None:
@@ -793,6 +956,50 @@ def test_restore_refuses_running_retirement_before_writes(tmp_path: Path) -> Non
     result = _run([_BASH, str(_RESTORE), "--only", "mariadb,qdrant", str(backup)], env=env)
     assert result.returncode == 1 and "stop the writers first" in result.stderr
     assert "retirement" in result.stderr and not any(c == "mariadb-load" or c.startswith("qdrant ") for c in _calls(env))
+
+
+def test_mobile_images_restore_is_verified_idempotent_and_refuses_other_files(tmp_path: Path) -> None:
+    backup = _fake_backup(tmp_path)
+    manifest_path = backup / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["volumes"]["library-originals"]["present"] = False
+    data = b"synthetic image"
+    (backup / "volumes/mobile-images.tar.gz").write_bytes(_tar_gz({"image.png": data}))
+    listing = f"{hashlib.sha256(data).hexdigest()}  image.png\n"
+    (backup / "volumes/mobile-images.sha256").write_text(listing)
+    manifest["volumes"]["mobile-images"] = {"present": True, "file": "volumes/mobile-images.tar.gz",
+                                               "listing": "volumes/mobile-images.sha256", "files": 1}
+    manifest_path.write_text(json.dumps(manifest))
+    _reseal(backup)
+    env = _stubbed(tmp_path, running="mariadb-rag qdrant")
+    env.update(STUB_RESTORE_STATE=str(tmp_path / "restored"), STUB_LISTING=listing,
+               RAG_MOBILE_IMAGES_VOLUME="synthetic-mobile-images")
+    cmd = [_BASH, str(_RESTORE), "--only", "volumes", str(backup)]
+    restored = _run(cmd, env=env)
+    assert restored.returncode == 0, restored.stderr
+    restore_call = "volume-restore synthetic-mobile-images:/dst"
+    assert _calls(env).count(restore_call) == 1
+    again = _run(cmd, env=env)
+    assert again.returncode == 0 and "already held exactly" in again.stderr
+    assert _calls(env).count(restore_call) == 1
+    env["STUB_LISTING"] = f"{'0' * 64}  image.png\n"
+    refused = _run(cmd, env=env)
+    assert refused.returncode == 1 and "nothing was written" in refused.stderr
+    assert _calls(env).count(restore_call) == 1
+
+
+def test_old_backup_restores_without_claiming_mobile_image_coverage(tmp_path: Path) -> None:
+    backup = _fake_backup(tmp_path)
+    path = backup / "manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["volumes"]["library-originals"]["present"] = False
+    path.write_text(json.dumps(manifest))
+    _reseal(backup)
+    env = _stubbed(tmp_path, running="mariadb-rag qdrant")
+    result = _run([_BASH, str(_RESTORE), "--only", "volumes", str(backup)], env=env)
+    assert result.returncode == 0, result.stderr
+    assert "older backup does not include mobile images" in result.stderr
+    assert not any(call.startswith("volume-restore") for call in _calls(env))
 
 
 def test_a_restore_that_stops_half_way_prints_the_command_that_finishes_it(tmp_path: Path) -> None:
@@ -898,6 +1105,8 @@ head -c 200000 /dev/urandom > /o/academic/course-1/scan.bin
 chown -R 10001:10001 /o && chmod -R go-rwx /o
 printf '{"run": 1}\n' > /r/report-1.json
 chown -R 10001:10001 /r
+printf 'synthetic image\n' > /i/image.png
+chown -R 10001:10001 /i && chmod -R go-rwx /i
 """
 
 
@@ -908,6 +1117,7 @@ def _stack_env(tmp: Path, project: str) -> dict[str, str]:
         "RAG_COMPOSE_PROJECT": project,
         "RAG_ORIGINALS_VOLUME": f"{project}_library-originals",
         "RAG_LMS_REPORTS_VOLUME": f"{project}_lms-sync-reports",
+        "RAG_MOBILE_IMAGES_VOLUME": f"{project}_mobile-images",
         "RAG_ROOT": str(tmp / "root"),
         "RAG_BACKUP_DIR": str(tmp / "backups"),
     }
@@ -980,6 +1190,7 @@ def test_backup_and_restore_round_trip_on_two_disposable_stacks(tmp_path: Path) 
         assert _points(source, "university_materials_hybrid_v1") == 300
         _run(["docker", "run", "--rm", "--network", "none",
               "-v", f"{source['RAG_ORIGINALS_VOLUME']}:/o", "-v", f"{source['RAG_LMS_REPORTS_VOLUME']}:/r",
+              "-v", f"{source['RAG_MOBILE_IMAGES_VOLUME']}:/i",
               _lib_value("RAG_HELPER_IMAGE"), "sh", "-c", _SEED_FILES], check=True)
 
         # ---- back up (with a writer that --stop-writers pauses) -------------
@@ -1000,6 +1211,7 @@ def test_backup_and_restore_round_trip_on_two_disposable_stacks(tmp_path: Path) 
             "university_materials_hybrid_v1": 300, "small_dense": 7}
         assert manifest["volumes"]["library-originals"]["files"] == 4
         assert manifest["volumes"]["lms-sync-reports"]["files"] == 1
+        assert manifest["volumes"]["mobile-images"]["files"] == 1
         # No snapshot is left behind in the source Qdrant.
         listing = _lib(source, 'qdrant_api GET /collections/university_materials_hybrid_v1/snapshots').stdout
         assert json.loads(listing)["result"] == []
@@ -1058,7 +1270,7 @@ def test_backup_and_restore_round_trip_on_two_disposable_stacks(tmp_path: Path) 
         # Resuming again skips the volumes that already hold exactly these files.
         again_volumes = _run([_BASH, str(_RESTORE), "--only", "volumes", str(backup)], env=target, timeout=300)
         assert again_volumes.returncode == 0, again_volumes.stderr
-        assert again_volumes.stderr.count("skipped: it already held exactly the backup's files") == 2
+        assert again_volumes.stderr.count("skipped: it already held exactly the backup's files") == 3
 
         # Independent of the script's own checks: the content is the source's.
         assert _table_counts(target) == _table_counts(source) == _EXPECTED_ROWS
@@ -1073,7 +1285,7 @@ def test_backup_and_restore_round_trip_on_two_disposable_stacks(tmp_path: Path) 
         hits = [json.loads(_lib(env, 'qdrant_api POST /collections/university_materials_hybrid_v1/points/search "$1"',
                                 search).stdout)["result"] for env in (source, target)]
         assert [h["id"] for h in hits[0]] == [h["id"] for h in hits[1]] and hits[0]
-        for key in ("RAG_ORIGINALS_VOLUME", "RAG_LMS_REPORTS_VOLUME"):
+        for key in ("RAG_ORIGINALS_VOLUME", "RAG_LMS_REPORTS_VOLUME", "RAG_MOBILE_IMAGES_VOLUME"):
             owners = _run(["docker", "run", "--rm", "--network", "none", "-v", f"{target[key]}:/v:ro",
                            _lib_value("RAG_HELPER_IMAGE"), "sh", "-c", "find /v -mindepth 1 -exec stat -c %u {} + | sort -u"],
                           check=True).stdout.split()

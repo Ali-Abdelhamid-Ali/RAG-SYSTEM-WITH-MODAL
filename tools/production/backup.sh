@@ -7,7 +7,7 @@
 # Writes /opt/rag-assistant/backups/<UTC timestamp>/ (0700) holding:
 #   mariadb.sql.gz            consistent dump (--single-transaction) of our database only
 #   qdrant/<collection>.snapshot   one Qdrant snapshot per collection
-#   volumes/<name>.tar.gz     the library originals and the LMS sync reports
+#   volumes/<name>.tar.gz     library originals, LMS sync reports and mobile images
 #   volumes/<name>.sha256     SHA-256 of every file in that archive (read from the archive)
 #   manifest.json             format, time, Alembic head, rows per table (counted from the
 #                             dump), points per collection, files per volume
@@ -274,7 +274,7 @@ done
 
 # ---- volumes ----------------------------------------------------------------
 py manifest-put "$manifest" volumes '{}' json
-for spec in "library-originals:$RAG_ORIGINALS_VOLUME" "lms-sync-reports:$RAG_LMS_REPORTS_VOLUME"; do
+for spec in "library-originals:$RAG_ORIGINALS_VOLUME" "lms-sync-reports:$RAG_LMS_REPORTS_VOLUME" "mobile-images:$RAG_MOBILE_IMAGES_VOLUME"; do
   key=${spec%%:*} volume=${spec#*:}
   if ! volume_exists "$volume"; then
     log "WARNING: volume $volume does not exist; recorded as absent"
