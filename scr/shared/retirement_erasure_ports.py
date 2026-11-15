@@ -57,6 +57,12 @@ class BrowserSQLPort(Protocol):
     def remove(self, session, binding: RetirementBinding, *, tenant_scope: object) -> dict: ...
 
 
+def require_library_data(provider):
+    if any(not callable(getattr(provider, method, None)) for method in
+           ('has_unbound', 'bind_unbound', 'stage', 'is_complete', 'reconcile')):
+        raise RetirementOperationConflict('retirement library provider unavailable')
+
+
 class LibraryCyclePort(Protocol):
     def recover_uploads(self, factory, *, reference: str, original_store: object) -> int: ...
     def bind_and_stage(self, session, *, reference: str, lease: object, state: str, retry_failed: bool) -> None: ...
@@ -101,6 +107,7 @@ class ErasurePorts:
 
     def validate_sql(self) -> None:
         self.validate()
+        require_library_data(getattr(self.library_cycle, 'library_data', None))
         required = ((self.answering_sql, ('lock_images', 'verify_images', 'erase_images', 'remove_turns', 'remove_jobs', 'remove_image_reservations')),
             (self.library_sql, ('lock_uploads', 'preflight_resources', 'remove_resources', 'remove_uploads')),
             (self.conversation_sql, ('lock_checkpoints', 'verify_checkpoints', 'remove_approved_facts', 'remove_memory', 'remove_checkpoints')),

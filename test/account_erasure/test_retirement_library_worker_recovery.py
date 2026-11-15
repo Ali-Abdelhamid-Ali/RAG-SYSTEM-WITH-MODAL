@@ -1,4 +1,5 @@
 """Exercise worker isolation, shared originals and rollback recovery."""
+from scr.stores.library.retirement_lifecycle_data import LibraryLifecycleData
 from datetime import UTC, datetime, timedelta
 import unittest
 from unittest.mock import patch
@@ -65,7 +66,7 @@ class RecoveryTests(unittest.TestCase):
                 ready = self.seed(epoch=self.epoch)
                 if state == 'pending': self.ack()
                 with self.factory.begin() as session:
-                    stage_retirement_library_cleanup(session, reference=self.args['reference'])
+                    stage_retirement_library_cleanup(session, reference=self.args['reference'], library_data=LibraryLifecycleData())
                     older = session.scalar(select(RagLibraryJob).where(RagLibraryJob.version_id == delayed[1]))
                     newer = session.scalar(select(RagLibraryJob).where(RagLibraryJob.version_id == ready[1]))
                     older.id, newer.id = UUID(int=1 if state == 'pending' else 3), UUID(int=2 if state == 'pending' else 4)
@@ -79,7 +80,7 @@ class RecoveryTests(unittest.TestCase):
     def test_closed_or_fake_barrier_rejected_before_database(self):
         from types import SimpleNamespace
         for token in (SimpleNamespace(fd=1, retirement_reference='operation-123'), _Lock(None)):
-            with self.subTest(token=token), patch('scr.stores.library.retirement_cycle_adapter.run_retirement_upload_recovery') as effect:
+            with self.subTest(token=token), patch('scr.stores.access.retirement_cycle_library.run_retirement_upload_recovery') as effect:
                 with self.assertRaises(RetirementOperationConflict):
                     _run_cycle(lambda: self.fail('database touched'), reference='operation-123', original_store=None,
                         image_store=None, image_root='', semantic_root='', retry_failed=False, checkpoint_store=None,

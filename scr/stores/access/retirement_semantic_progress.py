@@ -13,11 +13,11 @@ from scr.stores.access.retirement_library_progress import advance_retirement_lib
 from scr.stores.access.retirement_operation import RetirementOperationConflict
 
 
-def advance_retirement_semantic(session, *, reference: str, root: str) -> str:
+def advance_retirement_semantic(session, *, reference: str, root: str, library_data) -> str:
     """Advance only when every provable private version has this root's receipt."""
     if not isinstance(root, str) or not root.strip() or not os.path.isdir(root) or os.path.islink(root):
         raise RetirementOperationConflict("semantic checkpoint root is unavailable")
-    state = advance_retirement_library(session, reference=reference)
+    state = advance_retirement_library(session, reference=reference, library_data=library_data)
     if state != "library_jobs_completed":
         return state
     operation = session.get(IdentityRetirementOperation, reference, with_for_update=True)

@@ -64,7 +64,7 @@ def run_retirement_cleanup_batch(session_factory, *, reference, original_store, 
         if result.state != 'library_cleanup_pending':
             return result
         from scr.stores.access.retirement_library_reconcile import reconcile_retirement_resources
-        if reconcile_retirement_resources(session_factory, reference=reference, limit=limit):
+        if reconcile_retirement_resources(session_factory, reference=reference, limit=limit, library_data=ports.library_cycle.library_data):
             args['retry_failed'] = False
             after = _run_cycle(session_factory, **args)
             result = RetirementCycleResult(after.state, result.recovered_uploads + after.recovered_uploads,
@@ -82,7 +82,7 @@ def run_retirement_cleanup_batch(session_factory, *, reference, original_store, 
             outcome = worker.run_once()
             if outcome.outcome != 'completed':
                 break
-        reconcile_retirement_resources(session_factory, reference=reference, limit=limit)
+        reconcile_retirement_resources(session_factory, reference=reference, limit=limit, library_data=ports.library_cycle.library_data)
         args['retry_failed'] = False
         after = _run_cycle(session_factory, **args)
         return RetirementCycleResult(after.state, result.recovered_uploads + after.recovered_uploads,

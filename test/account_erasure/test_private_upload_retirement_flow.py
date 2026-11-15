@@ -1,4 +1,5 @@
 """Local file → retirement worker → semantic sweep, without SQL purge."""
+from scr.stores.library.retirement_lifecycle_data import LibraryLifecycleData
 from pathlib import Path
 import sys
 import tempfile
@@ -72,8 +73,8 @@ class PrivateUploadRetirementFlowTests(unittest.TestCase):
                                  identity_epoch="a" * 64)
             self.assertEqual(run_retirement_upload_recovery(factory, reference="operation-123", original_store=store), 0)
             with factory.begin() as session:
-                self.assertEqual(stage_retirement_library_cleanup(session, reference="operation-123"), 1)
-                self.assertEqual(advance_retirement_library(session, reference="operation-123"), "cleaning")
+                self.assertEqual(stage_retirement_library_cleanup(session, reference="operation-123", library_data=LibraryLifecycleData()), 1)
+                self.assertEqual(advance_retirement_library(session, reference="operation-123", library_data=LibraryLifecycleData()), "cleaning")
             qdrant = _Qdrant()
             worker = LibraryWorker(session_factory=factory, pipeline=None, originals=store,
                                    hybrid_qdrant=qdrant, semantic_checkpoint_root=semantic_root)
@@ -81,8 +82,8 @@ class PrivateUploadRetirementFlowTests(unittest.TestCase):
             self.assertFalse((store.root / path).exists())
             self.assertFalse((Path(semantic_root) / semantic_scope_directory(accepted.version_id, digest)).exists())
             with factory.begin() as session:
-                self.assertEqual(advance_retirement_library(session, reference="operation-123"), "library_jobs_completed")
-            self.assertEqual(run_retirement_semantic_sweep(factory, reference="operation-123", root=semantic_root),
+                self.assertEqual(advance_retirement_library(session, reference="operation-123", library_data=LibraryLifecycleData()), "library_jobs_completed")
+            self.assertEqual(run_retirement_semantic_sweep(factory, reference="operation-123", root=semantic_root, library_data=LibraryLifecycleData()),
                              "semantic_swept")
             with factory() as session:
                 self.assertEqual(session.get(IdentityRetirementOperation, "operation-123").state, "semantic_swept")

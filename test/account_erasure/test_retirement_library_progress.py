@@ -1,4 +1,5 @@
 """Library progress advances only on durable cleanup receipts, never on failures."""
+from scr.stores.library.retirement_lifecycle_data import LibraryLifecycleData
 from pathlib import Path
 import sys
 import unittest
@@ -39,7 +40,7 @@ class LibraryProgressTests(unittest.TestCase):
                 resource_id=self.resource, version_id=self.version))
 
     def advance(self, session):
-        return advance_retirement_library(session, reference="operation-123")
+        return advance_retirement_library(session, reference="operation-123", library_data=LibraryLifecycleData())
 
     def test_pending_processing_and_failed_never_advance_or_purge(self):
         for state in ("pending", "processing", "failed"):

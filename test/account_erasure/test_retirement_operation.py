@@ -1,4 +1,5 @@
 """Durable retirement identity and cleanup queue integration on SQLite."""
+from scr.stores.library.retirement_lifecycle_data import LibraryLifecycleData
 from pathlib import Path
 from datetime import UTC, datetime, timedelta
 import sys
@@ -71,7 +72,7 @@ class RetirementOperationTests(unittest.TestCase):
             session.get(RagLibraryResource, resource).publication_state = "deleted"
             session.get(RagLibraryVersion, version).state = "deleted"
         with self.factory.begin() as session:
-            self.assertEqual(stage_retirement_library_cleanup(session, reference=self.subject["reference"]), 0)
+            self.assertEqual(stage_retirement_library_cleanup(session, reference=self.subject["reference"], library_data=LibraryLifecycleData()), 0)
             self.assertEqual(session.get(IdentityRetirementOperation, self.subject["reference"]).state, "cleaning")
 
     def test_stages_existing_cleanup_and_retries_failed_job(self):
@@ -82,14 +83,14 @@ class RetirementOperationTests(unittest.TestCase):
             shared, _ = self.add_resource(session, scope="public")
             new_account, _ = self.add_resource(session, epoch="b" * 64)
         with self.factory.begin() as session:
-            self.assertEqual(stage_retirement_library_cleanup(session, reference=self.subject["reference"]), 1)
+            self.assertEqual(stage_retirement_library_cleanup(session, reference=self.subject["reference"], library_data=LibraryLifecycleData()), 1)
         with self.factory.begin() as session:
             job = session.scalar(select(RagLibraryJob).where(RagLibraryJob.version_id == version, RagLibraryJob.kind == "cleanup"))
             self.assertEqual(job.state, "pending")
             job.state = "failed"
             old_fence = job.lease_fence
         with self.factory.begin() as session:
-            self.assertEqual(stage_retirement_library_cleanup(session, reference=self.subject["reference"]), 1)
+            self.assertEqual(stage_retirement_library_cleanup(session, reference=self.subject["reference"], library_data=LibraryLifecycleData()), 1)
             job = session.scalar(select(RagLibraryJob).where(RagLibraryJob.version_id == version, RagLibraryJob.kind == "cleanup"))
             self.assertEqual(job.state, "pending")
             self.assertGreater(job.lease_fence, old_fence)
@@ -107,7 +108,7 @@ class RetirementOperationTests(unittest.TestCase):
             session.add(RagLibraryJob(id=uuid4(), job_key="index-key", resource_id=resource, version_id=version,
                 kind="index", state="processing", lease_fence=4, lease_expires_at=deadline))
         with self.factory.begin() as session:
-            stage_retirement_library_cleanup(session, reference=self.subject["reference"])
+            stage_retirement_library_cleanup(session, reference=self.subject["reference"], library_data=LibraryLifecycleData())
             index = session.scalar(select(RagLibraryJob).where(RagLibraryJob.kind == "index"))
             cleanup = session.scalar(select(RagLibraryJob).where(RagLibraryJob.kind == "cleanup"))
             self.assertNotEqual(index.state, "processing")
@@ -127,7 +128,7 @@ class RetirementOperationTests(unittest.TestCase):
             start_retirement(session, **self.subject)
             resource, version = self.add_resource(session)
         with self.factory() as session:
-            stage_retirement_library_cleanup(session, reference=self.subject["reference"])
+            stage_retirement_library_cleanup(session, reference=self.subject["reference"], library_data=LibraryLifecycleData())
             session.rollback()
         with self.factory() as session:
             self.assertEqual(session.get(IdentityRetirementOperation, self.subject["reference"]).state, "accepted")
@@ -140,7 +141,7 @@ class RetirementOperationTests(unittest.TestCase):
             start_retirement(session, **self.subject)
             legacy, version = self.add_resource(session, epoch=None)
         with self.factory.begin() as session:
-            self.assertEqual(stage_retirement_library_cleanup(session, reference=self.subject["reference"]), 0)
+            self.assertEqual(stage_retirement_library_cleanup(session, reference=self.subject["reference"], library_data=LibraryLifecycleData()), 0)
             self.assertEqual(session.get(RagLibraryResource, legacy).publication_state, "private")
             self.assertEqual(session.get(RagLibraryVersion, version).state, "staged")
             self.assertEqual(session.scalar(select(func.count()).select_from(RagLibraryJob)), 0)

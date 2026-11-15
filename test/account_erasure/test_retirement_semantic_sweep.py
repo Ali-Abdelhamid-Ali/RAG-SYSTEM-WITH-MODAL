@@ -1,4 +1,5 @@
 """Historical semantic sweep proves ownership and records only successful deletion."""
+from scr.stores.library.retirement_lifecycle_data import LibraryLifecycleData
 from pathlib import Path
 import sys
 import tempfile
@@ -61,29 +62,29 @@ class RetirementSemanticSweepTests(unittest.TestCase):
 
     def test_progress_waits_for_all_receipts_and_rechecks_root(self):
         with self.factory.begin() as session:
-            self.assertEqual(advance_retirement_semantic(session, reference="operation-123", root=self.root),
+            self.assertEqual(advance_retirement_semantic(session, reference="operation-123", root=self.root, library_data=LibraryLifecycleData()),
                              "library_jobs_completed")
         self.sweep()
         with self.factory.begin() as session:
-            self.assertEqual(advance_retirement_semantic(session, reference="operation-123", root=self.root),
+            self.assertEqual(advance_retirement_semantic(session, reference="operation-123", root=self.root, library_data=LibraryLifecycleData()),
                              "semantic_swept")
         other_root = str(Path(self.tmp.name) / "other-root")
         Path(other_root).mkdir()
         with self.factory.begin() as session:
-            self.assertEqual(advance_retirement_semantic(session, reference="operation-123", root=other_root),
+            self.assertEqual(advance_retirement_semantic(session, reference="operation-123", root=other_root, library_data=LibraryLifecycleData()),
                              "library_jobs_completed")
 
     def test_legacy_versions_require_independent_reconciliation(self):
         with self.factory.begin() as session:
             session.get(RagLibraryResource, self.resource).owner_identity_epoch = None
         with self.factory.begin() as session:
-            self.assertEqual(advance_retirement_semantic(session, reference="operation-123", root=self.root),
+            self.assertEqual(advance_retirement_semantic(session, reference="operation-123", root=self.root, library_data=LibraryLifecycleData()),
                              "library_jobs_completed")
 
     def test_runner_resumes_completed_sweep_without_duplicate_receipt(self):
-        self.assertEqual(run_retirement_semantic_sweep(self.factory, reference="operation-123", root=self.root),
+        self.assertEqual(run_retirement_semantic_sweep(self.factory, reference="operation-123", root=self.root, library_data=LibraryLifecycleData()),
                          "semantic_swept")
-        self.assertEqual(run_retirement_semantic_sweep(self.factory, reference="operation-123", root=self.root),
+        self.assertEqual(run_retirement_semantic_sweep(self.factory, reference="operation-123", root=self.root, library_data=LibraryLifecycleData()),
                          "semantic_swept")
         with self.factory() as session:
             self.assertEqual(len(session.query(RetirementSemanticReceipt).all()), 1)

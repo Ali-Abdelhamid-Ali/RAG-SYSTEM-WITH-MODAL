@@ -46,7 +46,7 @@ class SQLCycleTests(unittest.TestCase):
             self.assertIsNotNone(session.get(RetirementSQLReceipt,'operation-123'))
             self.assertEqual(session.get(IdentityRetirementSubject,('site',self.f.owner)).active_reference,'operation-123')
             self.assertEqual(session.get(IdentityRetirementOperation,'operation-123').state,'sql_pass_completed')
-        with patch('scr.stores.library.retirement_cycle_adapter.stage_retirement_library_cleanup',side_effect=AssertionError('restaged')):
+        with patch('scr.stores.access.retirement_cycle_library.stage_retirement_library_cleanup',side_effect=AssertionError('restaged')):
             self.assertEqual(self.run_cycle().state,'sql_pass_completed')
         with self.f.factory.begin() as session:
             session.execute(delete(RetirementSQLReceipt).where(RetirementSQLReceipt.reference=='operation-123'))

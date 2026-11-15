@@ -1,3 +1,4 @@
+from scr.stores.library.retirement_lifecycle_data import LibraryLifecycleData
 """Cleanup allowlist uses exact owner despite a case-insensitive SQL match."""
 import unittest
 from sqlalchemy import event, select
@@ -39,7 +40,7 @@ class ExactWorkerTests(unittest.TestCase):
         def casefold_owner(connection, cursor, statement, parameters, context, executemany):
             return statement.replace('rag_library_resources.owner_user_id = ?',
                                      'rag_library_resources.owner_user_id = ? COLLATE NOCASE'), parameters
-        self.assertEqual(reconcile_retirement_resources(self.factory, reference='operation-123', limit=100), 0)
+        self.assertEqual(reconcile_retirement_resources(self.factory, reference='operation-123', limit=100, library_data=LibraryLifecycleData()), 0)
         with self.factory() as session:
             self.assertEqual(session.get(RagLibraryResource, resource).publication_state, 'deletion_pending')
         self.assertTrue((self.originals.root / path).exists())

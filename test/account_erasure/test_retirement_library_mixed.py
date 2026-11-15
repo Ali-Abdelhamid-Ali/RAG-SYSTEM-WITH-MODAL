@@ -1,4 +1,5 @@
 """Mixed legacy and proven resource cleanup staging regression."""
+from scr.stores.library.retirement_lifecycle_data import LibraryLifecycleData
 from pathlib import Path
 import sys
 import unittest
@@ -36,7 +37,7 @@ class MixedLibraryCleanupTests(unittest.TestCase):
                                          (RagLibraryVersion, untouched_versions)) for ident in ids}
         for _ in range(2):
             with self.factory.begin() as session:
-                self.assertEqual(stage_retirement_library_cleanup(session, reference=self.subject["reference"]), 1)
+                self.assertEqual(stage_retirement_library_cleanup(session, reference=self.subject["reference"], library_data=LibraryLifecycleData()), 1)
                 job = session.scalar(select(RagLibraryJob).where(RagLibraryJob.version_id == version))
                 self.assertEqual((job.kind, job.state), ("cleanup", "pending"))
                 self.assertEqual(session.get(RagLibraryResource, target).publication_state, "deletion_pending")
@@ -48,7 +49,7 @@ class MixedLibraryCleanupTests(unittest.TestCase):
             session.get(RagLibraryVersion, version).state = "deleted"
             session.scalar(select(RagLibraryJob).where(RagLibraryJob.version_id == version)).state = "completed"
             session.flush()
-            self.assertEqual(advance_retirement_library(session, reference=self.subject["reference"]), "library_jobs_completed")
+            self.assertEqual(advance_retirement_library(session, reference=self.subject["reference"], library_data=LibraryLifecycleData()), "library_jobs_completed")
             self.assertEqual(session.get(IdentityRetirementSubject, {"site": "site", "owner_user_id": self.subject["owner_user_id"]}).active_reference, self.subject["reference"])
             self.assertEqual({key: snapshot(session, *key) for key in before}, before)
 

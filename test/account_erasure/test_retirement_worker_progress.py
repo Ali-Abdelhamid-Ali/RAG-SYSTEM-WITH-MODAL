@@ -1,4 +1,5 @@
 """Advance the retirement ledger using a real worker and temporary originals."""
+from scr.stores.library.retirement_lifecycle_data import LibraryLifecycleData
 from pathlib import Path
 import sys
 import tempfile
@@ -77,8 +78,8 @@ class RetirementWorkerProgressTests(unittest.TestCase):
         semantic_path = Path(semantic_root) / semantic_scope_directory(version_id, digest)
         self.assertTrue(semantic_path.is_dir())
         with factory.begin() as session:
-            self.assertEqual(stage_retirement_library_cleanup(session, reference="operation-123"), 1)
-            self.assertEqual(advance_retirement_library(session, reference="operation-123"), "cleaning")
+            self.assertEqual(stage_retirement_library_cleanup(session, reference="operation-123", library_data=LibraryLifecycleData()), 1)
+            self.assertEqual(advance_retirement_library(session, reference="operation-123", library_data=LibraryLifecycleData()), "cleaning")
         worker = LibraryWorker(session_factory=factory, pipeline=None, originals=store,
                                hybrid_qdrant=qdrant, lease_seconds=300, semantic_checkpoint_root=semantic_root)
         self.assertEqual(worker.run_once().outcome, "completed")
@@ -87,7 +88,7 @@ class RetirementWorkerProgressTests(unittest.TestCase):
         self.assertEqual(len(qdrant.deleted), 1)
         with factory.begin() as session:
             expected = "library_jobs_completed"
-            self.assertEqual(advance_retirement_library(session, reference="operation-123"), expected)
+            self.assertEqual(advance_retirement_library(session, reference="operation-123", library_data=LibraryLifecycleData()), expected)
             if include_legacy:
                 self.assertTrue((store._root / legacy_path).is_file())
                 self.assertEqual(session.get(RagLibraryResource, legacy_id).publication_state, "private")

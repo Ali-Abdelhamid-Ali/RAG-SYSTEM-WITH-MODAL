@@ -1,4 +1,5 @@
 """Private original reservations persist across interrupted writers."""
+from scr.stores.library.retirement_lifecycle_data import LibraryLifecycleData
 from pathlib import Path
 import sys
 import tempfile
@@ -60,12 +61,12 @@ class PrivateUploadReservationTests(unittest.TestCase):
         self.retire()
         with self.factory.begin() as session:
             with self.assertRaisesRegex(RetirementOperationConflict, "recovery"):
-                stage_retirement_library_cleanup(session, reference="operation-123")
+                stage_retirement_library_cleanup(session, reference="operation-123", library_data=LibraryLifecycleData())
         self.assertEqual(run_retirement_upload_recovery(self.factory, reference="operation-123", original_store=self.store), 1)
         self.assertEqual(run_retirement_upload_recovery(self.factory, reference="operation-123", original_store=self.store), 0)
         with self.factory.begin() as session:
             self.assertEqual(session.get(PrivateUploadReservation, self.version).state, "cleaned")
-            self.assertEqual(stage_retirement_library_cleanup(session, reference="operation-123"), 0)
+            self.assertEqual(stage_retirement_library_cleanup(session, reference="operation-123", library_data=LibraryLifecycleData()), 0)
 
     def test_crash_after_fsync_is_recovered_without_touching_other_owner(self):
         self.reserve()

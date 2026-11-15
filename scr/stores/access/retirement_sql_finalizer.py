@@ -14,6 +14,7 @@ from scr.DB.models.base import utc_timestamp
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
 from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
+from scr.stores.access.retirement_library_progress import advance_retirement_library
 from scr.stores.access.retirement_operation import RetirementOperationConflict, lock_retirement_subject
 from scr.stores.access.retirement_trace_evidence import require_trace_scope_receipt, require_unchanged_trace_attempts
 from scr.stores.access.retirement_raven_manifest import stage_raven_job_manifest
@@ -71,6 +72,8 @@ def finalize_retirement_sql(session_factory, *, reference, barrier_token, semant
         uploads = ports.library_sql.lock_uploads(session, binding)
         checkpoints = ports.conversation_sql.lock_checkpoints(session, binding)
         ports.answering_sql.verify_images(images)
+        if advance_retirement_library(session, reference=reference, library_data=ports.library_cycle.library_data) != 'library_jobs_completed':
+            raise RetirementOperationConflict('library cleanup incomplete')
         resources = ports.library_sql.preflight_resources(session, binding, root_hash=root_hash)
         ports.conversation_sql.verify_checkpoints(session, binding, checkpoints)
         browser_counts = ports.browser_sql.remove(session, binding, tenant_scope=tenant_scope)
