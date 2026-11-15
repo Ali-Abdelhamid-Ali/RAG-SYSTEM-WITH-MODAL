@@ -244,7 +244,8 @@ class ChatBearerGateMiddleware:
                         raise ChatBearerUnavailable("identity admission unavailable") from error
                     owner = principal.sub
                 else:
-                    owner = await authenticator.owner_for_token(token, client_ip=address)
+                    await authenticator.owner_for_token(token, client_ip=address)
+                    raise ChatBearerUnavailable("identity admission unavailable")
             except ChatBearerDenied:
                 refusal = (401, "unauthorized")
             except ChatBearerThrottled:
@@ -334,7 +335,8 @@ async def _resolve_raven_access(
     owner_value, channel = principal.owner_user_id, principal.channel_id
     if not isinstance(owner_value, str) or not isinstance(channel, str):
         raise HTTPException(status_code=401, detail="unauthorized")
-    if retirement_http_enabled(request.scope):
+    admission_enabled = retirement_http_enabled(request.scope)
+    if admission_enabled:
         try:
             evidence = await run_in_threadpool(account_evidence, request.app, owner_value)
             epoch = evidence.epoch
@@ -361,6 +363,8 @@ async def _resolve_raven_access(
         raise HTTPException(status_code=401, detail="unauthorized") from exc
     if mapped_chat_id != chat_id:
         raise HTTPException(status_code=404, detail="not_found")
+    if not admission_enabled:
+        raise HTTPException(status_code=503, detail="identity_unavailable")
     return ResolvedChatAccess(
         chat_id=chat_id,
         owner=owner,

@@ -66,10 +66,18 @@ def test_token_ask_poll_answered_with_citations_and_raven_untouched(db, start_ap
 
     # The three operations, in the walk-through order.
     j.mobile_ask(ctx)
+    token = ctx.ids["mobile_token"]
+    auth_counts = (frappe.introspect_calls.count(token), frappe.logged_user_calls.count(token))
+    # The account epoch is resolved between two token checks before caching.
+    assert auth_counts == (2, 1)
     j.mobile_turn(ctx)
+    assert (frappe.introspect_calls.count(token), frappe.logged_user_calls.count(token)) == auth_counts
     j.mobile_turns(ctx)
+    assert (frappe.introspect_calls.count(token), frappe.logged_user_calls.count(token)) == auth_counts
     j.mobile_courses(ctx)
+    assert (frappe.introspect_calls.count(token), frappe.logged_user_calls.count(token)) == auth_counts
     j.mobile_course_lessons(ctx)
+    assert (frappe.introspect_calls.count(token), frappe.logged_user_calls.count(token)) == auth_counts
     assert LMS_LESSON in ctx.ids["mobile_lesson_names"], "the listed name is the LMS lesson ask selects by"
 
     answered = ctx.ids["mobile_answered"]
@@ -94,9 +102,6 @@ def test_token_ask_poll_answered_with_citations_and_raven_untouched(db, start_ap
     # Raven was never written to: no placeholder, no reply.
     assert len(frappe.requests("POST", "send_message")) == sends_before
     assert not frappe.requests("PUT", "/Raven Message/")
-    # The token was introspected and named once, then served from the cache.
-    assert frappe.introspect_calls.count(ctx.ids["mobile_token"]) == 1
-    assert frappe.logged_user_calls.count(ctx.ids["mobile_token"]) == 1
     # The Raven reconciler does not see the mobile job.
     report = ctx.api.reconcile_inbox()
     assert (report.open_jobs, report.cancelled) == (0, 0)
