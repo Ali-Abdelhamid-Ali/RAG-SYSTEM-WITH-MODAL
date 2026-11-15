@@ -1070,7 +1070,7 @@ class LibraryRepository:
 
     def claim_next_job(
         self, *, lease_seconds: int, allowed_job_ids: frozenset[UUID] | None = None, include_lms_sync: bool = False,
-        include_index: bool = True,
+        include_index: bool = True, allowed_cleanup_job_ids: frozenset[UUID] | None = None,
     ) -> ClaimedLibraryJob | None:
         """Claim the next due job under a fresh fence.
 
@@ -1081,12 +1081,17 @@ class LibraryRepository:
         """
         if not 1 <= lease_seconds <= 3_600:
             raise LibraryConflict("library lease duration is invalid")
-        if allowed_job_ids is not None:
-            if not isinstance(allowed_job_ids, frozenset) or len(allowed_job_ids) > 100 or any(type(value) is not UUID for value in allowed_job_ids):
+        if allowed_job_ids is not None and allowed_cleanup_job_ids is not None:
+            raise LibraryConflict("library job allowlists conflict")
+        selected = allowed_cleanup_job_ids if allowed_cleanup_job_ids is not None else allowed_job_ids
+        if selected is not None:
+            if not isinstance(selected, frozenset) or len(selected) > 100 or any(type(value) is not UUID for value in selected):
                 raise LibraryConflict("library job allowlist is invalid")
-            if not allowed_job_ids:
+            if not selected:
                 return None
-        if allowed_job_ids is not None:
+        if allowed_cleanup_job_ids is not None:
+            scope = (RagLibraryJob.id.in_(allowed_cleanup_job_ids), RagLibraryJob.kind == "cleanup")
+        elif allowed_job_ids is not None:
             scope = (RagLibraryJob.id.in_(allowed_job_ids), RagLibraryJob.kind.in_(("index", "reindex")))
         elif not include_lms_sync:
             scope = (RagLibraryJob.kind != LMS_SYNC_JOB_KIND,)
@@ -1116,7 +1121,7 @@ class LibraryRepository:
                     expired.state, expired.available_at = "pending", now
             self._session.flush()
         candidates = scope
-        if include_lms_sync and allowed_job_ids is None and self._session.scalar(
+        if include_lms_sync and allowed_job_ids is None and allowed_cleanup_job_ids is None and self._session.scalar(
             select(RagLibraryJob.id).where(
                 RagLibraryJob.kind == LMS_SYNC_JOB_KIND, RagLibraryJob.state == "processing",
             ).limit(1)

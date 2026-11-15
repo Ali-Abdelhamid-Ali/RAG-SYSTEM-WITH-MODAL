@@ -498,6 +498,7 @@ class LibraryWorker:
         hybrid_qdrant: LibraryHybridQdrantStore,
         lease_seconds: int = 300,
         allowed_job_ids: frozenset[UUID] | None = None,
+        allowed_cleanup_job_ids: frozenset[UUID] | None = None,
         trace_sink=None,
         lms_sync: LmsSyncService | None = None,
         lms_sync_interval_seconds: int | None = None,
@@ -511,6 +512,10 @@ class LibraryWorker:
             raise ValueError("an LMS sync interval needs an LMS sync service")
         if allowed_job_ids is not None and (not isinstance(allowed_job_ids, frozenset) or len(allowed_job_ids) > 100 or any(type(value) is not UUID for value in allowed_job_ids)):
             raise ValueError("library job allowlist is invalid")
+        if allowed_cleanup_job_ids is not None and (allowed_job_ids is not None or not isinstance(allowed_cleanup_job_ids, frozenset)
+                or len(allowed_cleanup_job_ids) > 100 or any(type(value) is not UUID for value in allowed_cleanup_job_ids)):
+            raise ValueError("library cleanup allowlist is invalid")
+        self._allowed_cleanup_job_ids = allowed_cleanup_job_ids
         self._semantic_checkpoint_root = semantic_checkpoint_root
         self._allowed_job_ids = allowed_job_ids
         self._session_factory = session_factory
@@ -533,6 +538,9 @@ class LibraryWorker:
         self._model_gate = model_gate if model_gate is not None else ModelWaitGate(probe=None)
         # C2: optional operator alert when an LMS sync fails (locked by default).
         self._alert_sink = alert_sink
+
+    def _has_job_allowlist(self) -> bool:
+        return self._allowed_job_ids is not None or getattr(self, "_allowed_cleanup_job_ids", None) is not None
 
     def _begin_ingestion_trace(self, job: ClaimedLibraryJob, context: object) -> None:
         self._active_trace = None
@@ -567,7 +575,7 @@ class LibraryWorker:
     def _ensure_periodic_lms_sync_due(self) -> None:
         # A restricted worker, including an empty allowlist, must never queue
         # global work. Repository interval/busy guards remain authoritative.
-        if self._allowed_job_ids is not None or self._lms_sync is None or self._lms_sync_interval_seconds is None:
+        if self._has_job_allowlist() or self._lms_sync is None or self._lms_sync_interval_seconds is None:
             return
         now = monotonic()
         if self._next_lms_sync_check is not None and now < self._next_lms_sync_check:
@@ -591,7 +599,7 @@ class LibraryWorker:
             SafeStageTimer.begin("sql_transaction").fail(error)
             return LibraryWorkerResult(job_id=None, outcome="failed")
         if claimed is None:
-            if self._allowed_job_ids is not None:
+            if self._has_job_allowlist():
                 return LibraryWorkerResult(job_id=None, outcome="idle")
             try:
                 self._transaction(
@@ -867,7 +875,7 @@ class LibraryWorker:
         jobs never depend on it.
         """
 
-        if self._allowed_job_ids is not None:
+        if self._has_job_allowlist():
             return True
         return self._model_gate.gpu_claim_allowed(
             lambda: bool(self._transaction(lambda repository: repository.due_gpu_job_exists(datetime.now(UTC))))
@@ -877,9 +885,14 @@ class LibraryWorker:
         ready = local_gpu_gate.local_gpu_ready() and self._gpu_claim_allowed()
         def claim(repository: LibraryRepository):
             options = {"include_lms_sync": True} if self._lms_sync is not None else {}
+            if getattr(self, "_allowed_cleanup_job_ids", None) is not None:
+                options["allowed_cleanup_job_ids"] = self._allowed_cleanup_job_ids
+                options["include_index"] = False
+                options["include_lms_sync"] = False
             if not ready:
                 options["include_index"] = False
-            job = repository.claim_next_job(lease_seconds=self._lease_seconds, allowed_job_ids=self._allowed_job_ids, **options)
+            job = repository.claim_next_job(lease_seconds=self._lease_seconds,
+                allowed_job_ids=self._allowed_job_ids, **options)
             if job is None:
                 return None
             if job.kind == LMS_SYNC_JOB_KIND and self._lms_sync is not None:

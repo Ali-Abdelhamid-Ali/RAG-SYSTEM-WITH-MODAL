@@ -7,6 +7,7 @@ from scr.stores.access.retirement_checkpoint_sweep import sweep_retirement_check
 from scr.stores.access.retirement_library_cleanup import stage_retirement_library_cleanup
 from scr.stores.access.retirement_library_progress import advance_retirement_library
 from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.stores.access.retirement_worker_barrier import _Lock
 from scr.stores.access.retirement_semantic_runner import run_retirement_semantic_sweep
 from scr.stores.access.retirement_upload_runner import run_retirement_upload_recovery
 
@@ -37,6 +38,10 @@ def run_retirement_cycle(session_factory, *, reference: str, original_store, ima
 
 def _run_cycle(session_factory, *, reference, original_store, image_store, image_root, semantic_root,
                retry_failed, checkpoint_store, barrier_token):
+    """Internal shared runner: caller holds the exclusive token until return."""
+    if (not isinstance(barrier_token, _Lock) or barrier_token.fd is None
+            or barrier_token.retirement_reference != reference):
+        raise RetirementOperationConflict("exclusive retirement barrier is unavailable")
     with session_factory() as session:
         operation = session.get(IdentityRetirementOperation, reference)
         if operation is None or operation.state not in {"accepted", "cleaning", "library_jobs_completed", "semantic_swept", "known_checkpoints_swept"}:
