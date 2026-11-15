@@ -4,6 +4,7 @@ import json
 from scr.DB.models.retirement_trace import (RetirementTraceInventory, RetirementTraceProviderInventory,
     RetirementTraceReceipt, RetirementTraceScopeReceipt)
 from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.trace_attempt_ledger import TraceAttemptLedger
 
 
 def require_trace_scope_receipt(session, reference):
@@ -31,7 +32,6 @@ def require_trace_scope_receipt(session, reference):
 
 
 def require_unchanged_trace_attempts(session, reference, operation, barrier_token):
-    from scr.trace_attempt_ledger import TraceAttemptLedger
     root = getattr(barrier_token, 'root', None)
     if not isinstance(root, str) or not root:
         raise RetirementOperationConflict('trace barrier root unavailable')

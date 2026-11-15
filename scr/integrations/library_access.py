@@ -1046,6 +1046,7 @@ def initialize_isolated_library_runtime(
     *,
     identity_client_factory: Callable[[], StudentIdentityPort] | None = None,
     integration_mode: LibraryIntegrationMode = "legacy_bridge",
+    account_epoch_resolver: Callable[[str], str] | None = None,
 ) -> IsolatedLibraryRuntime | None:
     """Install library ports only for an explicit isolated or signed production deployment.
 
@@ -1088,12 +1089,8 @@ def initialize_isolated_library_runtime(
             )
         )
     )
-    account_epoch_resolver = None
-    if integration_mode == "rest":
-        from functools import partial
-        from scr.integrations.frappe_rest.composition import raven_integration_for
-        from scr.integrations.frappe_rest.job_identity_epoch import job_identity_epoch
-        account_epoch_resolver = partial(job_identity_epoch, raven_integration_for(app).admission_identity_client())
+    if integration_mode == "rest" and not callable(account_epoch_resolver):
+        raise RuntimeError("library account identity resolver unavailable")
     runtime = IsolatedLibraryRuntime(
         session_factory=session_factory,
         identity_resolver=RavenLibraryIdentityResolver(

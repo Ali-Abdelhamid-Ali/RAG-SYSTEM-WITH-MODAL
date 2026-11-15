@@ -20,21 +20,34 @@ class JobsHttpBarrierTests(unittest.TestCase):
 
     def test_signed_jobs_dependency_drains_and_blocks_late_work(self):
         principal = SimpleNamespace(owner_user_id=self.owner)
-        integration = SimpleNamespace(admission_identity_client=lambda: object())
         @self.app.get('/jobs')
         async def route(_principal=Depends(_require_mounted_bridge)):
             self.entered.set(); await asyncio.to_thread(self.release.wait); return {'ok':True}
         client = TestClient(self.app); results = []
         with patch('scr.integrations.raven_chat_service._mounted_settings', return_value=SimpleNamespace(site='site',service_token='x')), \
-             patch('scr.integrations.raven_chat_service.require_service_request', AsyncMock(return_value=principal)), \
-             patch('scr.integrations.frappe_rest.composition.raven_integration_for', return_value=integration), \
-             patch('scr.integrations.frappe_rest.job_identity_epoch.job_identity_epoch', return_value=self.epoch):
+             patch('scr.integrations.raven_chat_service.require_service_request', AsyncMock(return_value=principal)):
             thread = threading.Thread(target=lambda: results.append(client.get('/jobs')))
             thread.start(); self.addCleanup(lambda: (self.release.set(), thread.join(2)))
             self.assertTrue(self.entered.wait(3)); self.retire()
             self.release.set(); thread.join(3)
             self.assertEqual(results[0].status_code, 200)
             self.assertEqual(client.get('/jobs').status_code, 503)
+
+
+    def test_configured_missing_account_evidence_refuses_before_effect(self):
+        principal = SimpleNamespace(owner_user_id=self.owner)
+        self.app.state.retirement_http_configured = True
+        self.app.state.account_epoch_evidence = None
+        calls = []
+        @self.app.get('/missing-evidence')
+        async def route(_principal=Depends(_require_mounted_bridge)):
+            calls.append(True)
+            return {'ok': True}
+        with patch('scr.integrations.raven_chat_service._mounted_settings', return_value=SimpleNamespace(site='site', service_token='x')), \
+             patch('scr.integrations.raven_chat_service.require_service_request', AsyncMock(return_value=principal)):
+            with TestClient(self.app) as client:
+                self.assertEqual(client.get('/missing-evidence').status_code, 503)
+        self.assertEqual(calls, [])
 
 
 if __name__ == '__main__': unittest.main()

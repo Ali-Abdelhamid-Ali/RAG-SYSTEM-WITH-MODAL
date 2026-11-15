@@ -17,6 +17,7 @@ from uuid import UUID, uuid5
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from scr.shared.account_epoch_evidence import account_evidence
 from scr.DB.schemas.raven_provenance import RavenMessageRef
 from scr.integrations.api_contracts import (
     ApiErrorResponse,
@@ -150,10 +151,8 @@ async def approve_fact(
                     expected_role="user",
                 )
                 if owner.identity_epoch is not None:
-                    from scr.integrations.frappe_rest.composition import raven_integration_for
-                    from scr.integrations.frappe_rest.job_identity_epoch import job_account_evidence
                     try:
-                        evidence = job_account_evidence(raven_integration_for(request.app).admission_identity_client(), owner.user_id)
+                        evidence = account_evidence(request.app, owner.user_id)
                     except Exception as error:
                         raise HTTPException(status_code=503, detail="identity_unavailable") from error
                     if evidence.epoch != owner.identity_epoch or source.message_created_at < evidence.created_at:

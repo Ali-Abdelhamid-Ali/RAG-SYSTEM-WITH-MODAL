@@ -42,6 +42,9 @@ class HttpBarrierTests(unittest.TestCase):
         self.app.state.raven_chat_settings = SimpleNamespace(site='site')
         self.app.state.raven_chat_session_factory = self.factory
         self.app.state.retirement_http_barrier = self.barrier
+        from scr.integrations.retirement_http_barrier import RetirementHttpAdmission
+        self.app.state.retirement_http_admission = RetirementHttpAdmission()
+        self.app.state.account_epoch_evidence = SimpleNamespace(account_evidence=lambda owner: SimpleNamespace(epoch=self.epoch))
         self.entered, self.release = threading.Event(), threading.Event()
 
     def retire(self):
@@ -114,6 +117,27 @@ class HttpBarrierTests(unittest.TestCase):
                 owner_user_id=self.owner, identity_epoch=self.epoch)
         self.assertEqual(client.post('/v1/assistant/ask', content=b'{"q":1}', headers=headers).status_code, 503)
         self.assertEqual(len(calls), 1)
+
+
+    def test_configured_missing_admission_refuses_before_question_effect(self):
+        self.app.state.retirement_http_configured = True
+        self.app.state.retirement_http_admission = None
+        service = object.__new__(AssistantMobileService)
+        service.settings = SimpleNamespace(client_ip_header='', client_ip_trusted_hops=1, poll_after_seconds=1)
+        principal = StudentPrincipal(sub=self.owner, role='student', channel='mobile',
+            client_id='client', expires_at=None, identity_epoch=self.epoch)
+        calls = []
+        async def identify(token, *, client_ip, require_epoch=False): return principal
+        async def ask(*args, **kwargs): calls.append(True); return {}
+        service.identify, service.ask = identify, ask
+        service.selection_factory = lambda request: None
+        self.app.state.assistant_mobile_service = service
+        self.app.include_router(router)
+        with TestClient(self.app) as client:
+            response = client.post('/v1/assistant/ask', content=b'{"q":1}',
+                                   headers={'authorization':'Bearer token', 'content-type':'application/json'})
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(calls, [])
 
 
 if __name__ == '__main__': unittest.main()

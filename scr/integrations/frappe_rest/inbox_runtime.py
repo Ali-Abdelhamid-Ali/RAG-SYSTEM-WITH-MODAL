@@ -52,6 +52,8 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
+from scr.shared.account_epoch_evidence import message_account_epoch
+from scr.shared.retirement_http_admission import retirement_http_enabled
 from scr.DB.crud.jobs import RagChatJobRepository
 from scr.DB.crud.raven_inbox_cursor import SqlAlchemyInboxCursorStore
 from scr.integrations.frappe_rest.composition import RavenIntegration, raven_integration_for
@@ -148,7 +150,10 @@ class NativeJobInboxAcceptor:
         self._clock = clock
 
     async def accept(self, question: InboxQuestion) -> InboxAcceptance:
-        if question.parent_channel_id is not None and getattr(self._app.state, "retirement_http_barrier", None) is None:
+        protected = retirement_http_enabled({'app': self._app})
+        if protected and getattr(self._app.state, 'retirement_http_barrier', None) is None:
+            return InboxAcceptance('retry', reason='identity_unavailable')
+        if question.parent_channel_id is not None and not protected:
             try:
                 await _seed_thread_courses(
                     self._app, owner_user_id=question.owner_user_id, channel_id=question.channel_id,
@@ -262,7 +267,6 @@ class LibraryInboxFileIntake:
         if getattr(self._app.state, "rag_library_runtime", None) is None:
             return FileCourse("retry")
         try:
-            from scr.integrations.frappe_rest.memory_epoch_evidence import message_account_epoch
             epoch = await anyio.to_thread.run_sync(lambda: message_account_epoch(
                 self._app, owner_user_id=owner_user_id, message_created_at=message_created_at))
             if parent_channel_id is not None:
@@ -440,8 +444,12 @@ def build_raven_inbox(
     session_factory = getattr(app.state, "raven_chat_session_factory", None)
     if chat_settings is None or session_factory is None:
         raise RuntimeError("the Raven inbox requires the configured native chat runtime")
-    client = integration.rest_client()
     barrier = getattr(app.state, "retirement_http_barrier", None)
+    if retirement_http_enabled({'app': app}):
+        provider = getattr(app.state, 'account_epoch_evidence', None)
+        if barrier is None or not callable(getattr(provider, 'account_evidence', None)):
+            raise RuntimeError('inbox identity admission unavailable')
+    client = integration.rest_client()
     from scr.integrations.frappe_rest.inbox_identity_barrier import InboxIdentityBarrier
     identity_barrier = (InboxIdentityBarrier(barrier=barrier, identity_client=integration.admission_identity_client(),
                                              site=chat_settings.site) if barrier is not None else None)

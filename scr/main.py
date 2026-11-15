@@ -854,6 +854,7 @@ async def _lifespan(app: FastAPI):
                 app,
                 identity_client_factory=raven_integration.library_identity_client,
                 integration_mode=raven_integration.mode,
+                account_epoch_resolver=lambda owner: app.state.account_epoch_evidence.account_evidence(owner).epoch,
             )
         )
         # M13 T12: the LMS change-notice requester the notify route (T13,

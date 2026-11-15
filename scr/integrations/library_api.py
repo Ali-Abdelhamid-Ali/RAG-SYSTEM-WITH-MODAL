@@ -22,6 +22,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 from sqlalchemy import func, select
 
+from scr.shared.retirement_http_admission import acquire_http_identity, HttpIdentityUnavailable, retirement_http_enabled
 from scr.controllers.basecontroller import BadRequest, DependencyUnavailable
 from scr.integrations.library_access import (
     IsolatedLibraryRuntime,
@@ -127,9 +128,7 @@ async def resolve_library_actor(
     if not isinstance(owner, str):
         raise HTTPException(status_code=401, detail="unauthorized")
     resolved = await resolve_library_actor_for_owner(request, owner_user_id=owner)
-    from scr.integrations.retirement_http_barrier import retirement_http_enabled
     if purpose is ServicePurpose.LIBRARY and retirement_http_enabled(request.scope):
-        from scr.integrations.retirement_http_barrier import acquire_http_identity, HttpIdentityUnavailable
         try:
             await acquire_http_identity(request.scope, owner=owner, epoch=resolved.actor.identity_epoch)
         except HttpIdentityUnavailable as error:

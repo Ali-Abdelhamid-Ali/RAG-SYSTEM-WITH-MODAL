@@ -23,6 +23,10 @@ ARTIFACT_ROOT = PROJECT_ROOT / "infrastructure"
 CLASSIFICATION_BY_PREFIX = {
     # Account-retirement and identity-bound storage introduced by this candidate.
     "scr/shared/retirement_erasure_ports.py": "access_context",
+    "scr/shared/retirement_http_admission.py": "access_context",
+    "scr/shared/account_epoch_evidence.py": "access_context",
+    "scr/shared/provenance_key.py": "raven_provenance",
+    "scr/shared/conversation_epoch_key.py": "raven_provenance",
     "scr/stores/Orchestration/retirement_cycle_conversation.py": "chat_memory_runtime",
     "scr/stores/library/retirement_cycle_adapter.py": "library_api",
     "scr/shared/retirement_evidence.py": "access_context",

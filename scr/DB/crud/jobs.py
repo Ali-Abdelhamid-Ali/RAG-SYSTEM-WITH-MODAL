@@ -48,6 +48,8 @@ from .ownership import ChatNotFound
 from .raven_provenance import canonical_raven_provenance_key
 from scr.integrations.raven_native_source import deterministic_native_conversation_state_id
 from scr.shared.mobile_channel import MOBILE_CHANNEL_PREFIX
+from scr.shared.conversation_epoch_key import state_provenance_key
+from scr.stores.access.retirement_operation import require_identity_writable
 
 
 #: How long after a terminal answer failure the dispatcher keeps trying to
@@ -478,7 +480,6 @@ class RagChatJobRepository:
         if access.identity_epoch is not None:
             # Acceptance holds the owner advisory lock before this subject row;
             # retirement must not acquire that advisory lock while holding subject.
-            from scr.stores.access.retirement_operation import require_identity_writable
             require_identity_writable(self._session, site=site, owner_user_id=access.user_id,
                                       identity_epoch=access.identity_epoch)
         channel_id = validate_job_source_identifier(channel_id, "channel_id")
@@ -1222,7 +1223,6 @@ class RagChatJobRepository:
         validate_access_user_id(access.user_id)
         site = validate_job_site(site)
         channel_id = validate_job_source_identifier(channel_id, "channel_id")
-        from scr.DB.crud.memory_epoch import state_provenance_key
         state_key = state_provenance_key(owner=access.user_id, site=site, channel=channel_id,
                                          epoch=access.identity_epoch)
         state = self._session.scalar(
@@ -2931,7 +2931,6 @@ class RagChatJobNativeStore:
             with session.begin():
                 access = kwargs.get("access")
                 if access is not None and access.identity_epoch is not None:
-                    from scr.stores.access.retirement_operation import require_identity_writable
                     require_identity_writable(session, site=kwargs["site"], owner_user_id=access.user_id,
                                               identity_epoch=access.identity_epoch)
                 return RagChatJobRepository(session).preselect_course(**kwargs)
@@ -2941,7 +2940,6 @@ class RagChatJobNativeStore:
             with session.begin():
                 access = kwargs.get("access")
                 if access is not None and access.identity_epoch is not None:
-                    from scr.stores.access.retirement_operation import require_identity_writable
                     require_identity_writable(session, site=kwargs["site"], owner_user_id=access.user_id,
                                               identity_epoch=access.identity_epoch)
                 return RagChatJobRepository(session).inherit_course_selection(**kwargs)
@@ -2951,7 +2949,6 @@ class RagChatJobNativeStore:
             with session.begin():
                 access = kwargs.get("access")
                 if access is not None and access.identity_epoch is not None:
-                    from scr.stores.access.retirement_operation import require_identity_writable
                     require_identity_writable(session, site=kwargs["site"], owner_user_id=access.user_id,
                                               identity_epoch=access.identity_epoch)
                 return RagChatJobRepository(session).clear_preselected_course(**kwargs)

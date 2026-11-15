@@ -1,4 +1,5 @@
 """A real cached HTTP turn drains before signed revocation advances cleanup."""
+from scr.integrations.retirement_http_barrier import RetirementHttpAdmission
 from scr.integrations.retirement_erasure_composition import create_erasure_ports
 import asyncio
 from datetime import datetime, timezone
@@ -68,7 +69,7 @@ class HttpCoordinatorFlow(unittest.TestCase):
             barrier = RetirementWorkerBarrier(tmp, factory)
             app = FastAPI(); app.add_middleware(RetirementHttpBarrierMiddleware)
             app.state.raven_chat_settings = SimpleNamespace(site='site')
-            app.state.raven_chat_session_factory = factory; app.state.retirement_http_barrier = barrier
+            app.state.raven_chat_session_factory = factory; app.state.retirement_http_barrier = barrier; app.state.retirement_http_admission = RetirementHttpAdmission()
             owner, epoch, reference = 'user@example.invalid', 'a'*64, 'operation-123'
             principal = StudentPrincipal(sub=owner, role='student', channel='mobile', client_id='client',
                 expires_at=datetime.fromtimestamp(2000, timezone.utc), identity_epoch=epoch)

@@ -50,6 +50,7 @@ from scr.integrations.chat_api import install_chat_api_routes
 from scr.integrations.chat_metadata_api import install_chat_metadata_routes
 from scr.integrations.frappe_native_reader import NativeRavenRuntimePorts
 from scr.integrations.frappe_rest.composition import raven_integration_for
+from scr.integrations.frappe_rest.account_epoch_composition import configure_account_epoch_evidence
 from scr.integrations.library_browser import BrowserLibraryService
 from scr.integrations.model_gateway_readiness import (
     ModelGatewayReadiness,
@@ -171,6 +172,7 @@ def create_raven_chat_app(
     app.state.raven_chat_session_factory = session_factory
     from scr.integrations.retirement_http_barrier import configure_retirement_http
     configure_retirement_http(app, session_factory)
+    configure_account_epoch_evidence(app)
     app.state.lease_manager = active_leases
     app.state.raven_chat_settings = active
     job_runtime = RavenJobRuntimeSettings.from_environment()
@@ -371,6 +373,7 @@ def initialize_raven_chat_service(app: FastAPI) -> tuple[AsyncMedMoClient, Lease
     app.state.raven_chat_session_factory = session_factory
     from scr.integrations.retirement_http_barrier import configure_retirement_http
     configure_retirement_http(app, session_factory)
+    configure_account_epoch_evidence(app)
     app.state.lease_manager = leases
     app.state.raven_chat_settings = active
     job_runtime = RavenJobRuntimeSettings.from_environment()

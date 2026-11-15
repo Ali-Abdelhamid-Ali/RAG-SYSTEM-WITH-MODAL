@@ -46,6 +46,9 @@ from uuid import UUID
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from starlette.concurrency import run_in_threadpool
+from scr.shared.account_epoch_evidence import account_evidence
+from scr.shared.retirement_http_admission import acquire_http_identity, HttpIdentityUnavailable, retirement_http_enabled
 from scr.DB.validation import validate_access_user_id, validate_raven_identifier, validate_uuid
 from scr.stores.access import StudentAccessContext
 from scr.integrations.service_auth import (
@@ -230,13 +233,11 @@ class ChatBearerGateMiddleware:
                 trusted_hops=getattr(authenticator, "client_ip_trusted_hops", 1),
             )
             try:
-                from scr.integrations.retirement_http_barrier import retirement_http_enabled
                 if retirement_http_enabled(scope):
                     principal_fn = getattr(authenticator, "principal_for_token", None)
                     if not callable(principal_fn):
                         raise ChatBearerUnavailable("identity epoch unavailable")
                     principal = await principal_fn(token, client_ip=address)
-                    from scr.integrations.retirement_http_barrier import acquire_http_identity, HttpIdentityUnavailable
                     try:
                         await acquire_http_identity(scope, owner=principal.sub, epoch=principal.identity_epoch)
                     except HttpIdentityUnavailable as error:
@@ -333,15 +334,10 @@ async def _resolve_raven_access(
     owner_value, channel = principal.owner_user_id, principal.channel_id
     if not isinstance(owner_value, str) or not isinstance(channel, str):
         raise HTTPException(status_code=401, detail="unauthorized")
-    from scr.integrations.frappe_rest.composition import raven_integration_for
-    from scr.integrations.frappe_rest.job_identity_epoch import job_identity_epoch
-    from scr.integrations.retirement_http_barrier import acquire_http_identity, HttpIdentityUnavailable
-    from starlette.concurrency import run_in_threadpool
-    from scr.integrations.retirement_http_barrier import retirement_http_enabled
     if retirement_http_enabled(request.scope):
         try:
-            client = raven_integration_for(request.app).admission_identity_client()
-            epoch = await run_in_threadpool(job_identity_epoch, client, owner_value)
+            evidence = await run_in_threadpool(account_evidence, request.app, owner_value)
+            epoch = evidence.epoch
             await acquire_http_identity(request.scope, owner=owner_value, epoch=epoch)
         except Exception as error:
             raise HTTPException(status_code=503, detail="identity_unavailable") from error

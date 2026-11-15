@@ -32,6 +32,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from scr.shared.retirement_http_admission import acquire_http_identity, HttpIdentityUnavailable, retirement_http_enabled
 from scr.integrations.assistant_mobile.contract import (
     MAX_SELECTED_FILES,
     MAX_SELECTED_LESSONS,
@@ -210,7 +211,6 @@ async def _authenticated(request: Request, *, require_epoch: bool = False, priva
         trusted_hops=service.settings.client_ip_trusted_hops,
     )
     try:
-        from scr.integrations.retirement_http_barrier import acquire_http_identity, HttpIdentityUnavailable, retirement_http_enabled
         protected = private and retirement_http_enabled(request.scope)
         principal = await service.identify(token, client_ip=address, require_epoch=True) if require_epoch or protected else await service.identify(token, client_ip=address)
         if protected:

@@ -4,23 +4,19 @@ import re
 from functools import partial
 import anyio
 from scr.stores.access.retirement_worker_barrier import RetirementWorkerBarrier
+from scr.shared.retirement_http_admission import (HttpIdentityUnavailable, retirement_http_enabled, acquire_http_identity)
 
 _SCOPE_KEY = 'retirement_http_leases'
 _EPOCH = re.compile(r'\A[0-9a-f]{64}\Z')
 
 
-class HttpIdentityUnavailable(RuntimeError):
-    """A request cannot prove its identity or obtain the retirement lease."""
-
 
 def configure_retirement_http(app, session_factory):
-    """Expose the existing originals-volume capability only when configured."""
+    """Install admission while retaining the configured fail-closed marker."""
     root = os.getenv('RAVEN_LIBRARY_ORIGINAL_ROOT', '').strip()
+    app.state.retirement_http_configured = bool(root)
     app.state.retirement_http_barrier = RetirementWorkerBarrier(root, session_factory) if root else None
-
-
-def retirement_http_enabled(scope):
-    return getattr(getattr(scope.get('app'), 'state', None), 'retirement_http_barrier', None) is not None
+    app.state.retirement_http_admission = RetirementHttpAdmission() if root else None
 
 
 class RetirementHttpBarrierMiddleware:
@@ -38,7 +34,7 @@ class RetirementHttpBarrierMiddleware:
                 token.close()
 
 
-async def acquire_http_identity(scope, *, owner, epoch):
+async def _acquire_http_identity(scope, *, owner, epoch):
     """Acquire after authentication and before any private access or side effect."""
     if _SCOPE_KEY not in scope or not isinstance(epoch, str) or not _EPOCH.fullmatch(epoch):
         raise HttpIdentityUnavailable('identity admission is unavailable')
@@ -57,3 +53,8 @@ async def acquire_http_identity(scope, *, owner, epoch):
         raise HttpIdentityUnavailable('identity retirement is active')
     scope[_SCOPE_KEY].append(token)
     scope.setdefault("state", {})["retirement_identity_epoch"] = epoch
+
+
+class RetirementHttpAdmission:
+    async def acquire(self, scope, *, owner, epoch):
+        await _acquire_http_identity(scope, owner=owner, epoch=epoch)

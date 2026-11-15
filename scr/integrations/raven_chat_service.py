@@ -28,6 +28,8 @@ from uuid import UUID
 import anyio
 import httpx
 
+from scr.shared.account_epoch_evidence import account_evidence, message_account_epoch
+from scr.shared.retirement_http_admission import acquire_http_identity, HttpIdentityUnavailable, retirement_http_enabled
 from scr.shared.env_flags import strict_boolean
 from scr.observability import current_correlation_context, log_metric
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -2249,14 +2251,10 @@ async def _require_mounted_bridge(request: Request) -> ServicePrincipal:
         legacy_token=settings.service_token,
         require_owner_channel=True,
     )
-    from scr.integrations.frappe_rest.composition import raven_integration_for
-    from scr.integrations.frappe_rest.job_identity_epoch import job_identity_epoch
-    from scr.integrations.retirement_http_barrier import acquire_http_identity
-    from scr.integrations.retirement_http_barrier import retirement_http_enabled
     if retirement_http_enabled(request.scope):
         try:
-            client = raven_integration_for(request.app).admission_identity_client()
-            epoch = await anyio.to_thread.run_sync(job_identity_epoch, client, principal.owner_user_id)
+            evidence = await anyio.to_thread.run_sync(account_evidence, request.app, principal.owner_user_id)
+            epoch = evidence.epoch
             await acquire_http_identity(request.scope, owner=principal.owner_user_id, epoch=epoch)
         except Exception as error:
             raise HTTPException(status_code=503, detail="identity_unavailable") from error
@@ -2379,7 +2377,6 @@ async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh
             or source.question_digest != canonical_question_digest(payload.question)
         ):
             raise HTTPException(status_code=409, detail="native_source_conflict")
-        from scr.integrations.frappe_rest.memory_epoch_evidence import message_account_epoch
         try:
             selection_epoch = await anyio.to_thread.run_sync(partial(
                 message_account_epoch, request.app, owner_user_id=source.owner_user_id,
