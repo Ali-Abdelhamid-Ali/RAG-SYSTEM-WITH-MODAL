@@ -277,17 +277,24 @@ async def test_an_unsigned_or_wrong_purpose_stream_handshake_is_closed_without_a
         assert session.accepted is False and session.closed_code == 1008 and session.frames == []
 
 
-async def test_concurrent_acceptance_of_one_question_creates_one_job(db, start_api):
-    api = start_api("native", workers=False)
+async def test_concurrent_acceptance_of_one_question_creates_one_job(db, start_api, api_flow_world, tmp_path):
+    frappe = api_flow_world.frappe
+    frappe.add_user(h.STUDENT_A)
+    channel = frappe.dm(h.STUDENT_A)
+    message = frappe.post(channel, h.STUDENT_A, j.QUESTION_A)
+    originals = tmp_path / "originals"
+    originals.mkdir()
+    env = {**h.rest_mode_environment(api_flow_world, tmp_path),
+           "RAVEN_LIBRARY_ORIGINAL_ROOT": str(originals), "LEGACY_BRIDGE_ROUTES_ENABLED": "true"}
+    api = start_api("native", workers=False, env=env)
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
-    j.bootstrap(ctx)
-    payload = j.job_body(ctx, owner=h.STUDENT_A, channel=j.CHANNEL_A, message_id=ctx.ids["q_a"], question=j.QUESTION_A,
+    payload = j.job_body(ctx, owner=h.STUDENT_A, channel=channel, message_id=message, question=j.QUESTION_A,
                          selection=False)
     responses: list[httpx.Response] = []
     async with _async_client(api) as client:
         async def accept() -> None:
             responses.append(await _signed(client, "POST", "/v1/raven/jobs", purpose=ServicePurpose.JOBS,
-                                           owner=h.STUDENT_A, channel=j.CHANNEL_A, payload=payload))
+                                           owner=h.STUDENT_A, channel=channel, payload=payload))
 
         async with anyio.create_task_group() as group:
             for _ in range(4):
@@ -308,21 +315,26 @@ async def test_concurrent_acceptance_of_one_question_creates_one_job(db, start_a
     with api.app.state.raven_chat_session_factory() as session:
         rows = session.execute(text(
             "SELECT COUNT(*) FROM rag_chat_jobs WHERE kind = 'answer' AND question_message_id = :m"
-        ), {"m": ctx.ids["q_a"]}).scalar_one()
+        ), {"m": message}).scalar_one()
     assert rows == 1
 
 
-async def test_concurrent_memory_approvals_of_one_message_store_one_fact(db, start_api):
-    api = start_api("native", workers=False)
-    ctx = j.JourneyContext(api=api, runtime=api.runtime)
-    j.bootstrap(ctx)
-    path = f"/v1/chats/{api.chat_id(j.CHANNEL_A)}/memory/facts"
-    body = {"source": "native", "native_source_message_id": ctx.ids["q_a"], "kind": "preference"}
+async def test_concurrent_memory_approvals_of_one_message_store_one_fact(db, start_api, api_flow_world, tmp_path):
+    frappe = api_flow_world.frappe
+    frappe.add_user(h.STUDENT_A)
+    channel = frappe.dm(h.STUDENT_A)
+    message = frappe.post(channel, h.STUDENT_A, j.QUESTION_A)
+    originals = tmp_path / "originals"
+    originals.mkdir()
+    env = {**h.rest_mode_environment(api_flow_world, tmp_path), "RAVEN_LIBRARY_ORIGINAL_ROOT": str(originals)}
+    api = start_api("native", workers=False, env=env)
+    path = f"/v1/chats/{api.chat_id(channel)}/memory/facts"
+    body = {"source": "native", "native_source_message_id": message, "kind": "preference"}
     responses: list[httpx.Response] = []
     async with _async_client(api) as client:
         async def approve() -> None:
             responses.append(await _signed(client, "POST", path, purpose=ServicePurpose.CHAT_METADATA,
-                                           owner=h.STUDENT_A, channel=j.CHANNEL_A, payload=body))
+                                           owner=h.STUDENT_A, channel=channel, payload=body))
 
         async with anyio.create_task_group() as group:
             for _ in range(3):
@@ -330,7 +342,7 @@ async def test_concurrent_memory_approvals_of_one_message_store_one_fact(db, sta
         statuses = sorted(response.status_code for response in responses)
         assert 500 not in statuses and statuses.count(200) >= 1, [r.text for r in responses]
         listed = await _signed(client, "GET", path, purpose=ServicePurpose.CHAT_METADATA, owner=h.STUDENT_A,
-                               channel=j.CHANNEL_A)
+                               channel=channel)
     facts = listed.json()["facts"]
     assert len(facts) == 1, facts
     assert {r.json()["fact_id"] for r in responses if r.status_code == 200} == {facts[0]["fact_id"]}
