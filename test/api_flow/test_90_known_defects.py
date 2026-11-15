@@ -111,7 +111,7 @@ def test_a_full_student_queue_is_503_job_queue_full_not_500(db, start_api, api_f
     assert j.QUESTION_A not in response.text and h.STUDENT_A not in response.text
 
 
-def test_a_citation_from_an_unpaginated_source_keeps_the_key_set_the_bridge_accepts(db, start_api):
+def test_a_citation_from_an_unpaginated_source_keeps_the_key_set_the_bridge_accepts(db, start_api, api_flow_world, tmp_path):
     """Fixed CITATION_PAGE_KEY_DROPPED: ``response_model_exclude_none=True`` on
     /v1/raven/jobs/citations and /citations/reply dropped the nullable
     ``page_number_zero_based``; the bridge (events.py ``library_citations``)
@@ -119,9 +119,10 @@ def test_a_citation_from_an_unpaginated_source_keeps_the_key_set_the_bridge_acce
     citation response otherwise.  The API now always emits it (null when
     unpaginated)."""
 
-    api = start_api("native+library", workers=True)
-    ctx = j.JourneyContext(api=api, runtime=api.runtime)
-    j.bootstrap(ctx)
+    from .test_40_fail_closed import _rest_world
+
+    ctx = _rest_world(start_api, api_flow_world, tmp_path, workers=True)
+    api = ctx.api
     j.submit_document(ctx)
     api.settle()
     # Only cited sources are displayed (M5.8); cite every sent source so the
@@ -131,13 +132,13 @@ def test_a_citation_from_an_unpaginated_source_keeps_the_key_set_the_bridge_acce
         j.ask_question(ctx)
     finally:
         ctx.gateway.script.cite = "first"
-    result = j.ok(j.jobs(ctx, "/v1/raven/jobs/citations", j.status_body(h.STUDENT_A, j.CHANNEL_A, ctx.ids["q_a"]),
-                         owner=h.STUDENT_A, channel=j.CHANNEL_A))
+    result = j.ok(j.jobs(ctx, "/v1/raven/jobs/citations", j.status_body(h.STUDENT_A, ctx.channel_a, ctx.ids["q_a"]),
+                         owner=h.STUDENT_A, channel=ctx.channel_a))
     assert result["citations"] and all(set(item) in j.BRIDGE_CITATION_KEY_SETS for item in result["citations"])
     unpaginated = [item for item in result["citations"] if item["title"] == "My cardiology notes"]
     assert unpaginated and all(item["page_number_zero_based"] is None for item in unpaginated)
-    reply = j.ok(j.jobs(ctx, "/v1/raven/jobs/citations/reply", j.reply_body(h.STUDENT_A, j.CHANNEL_A, ctx.ids["reply_a"]),
-                        owner=h.STUDENT_A, channel=j.CHANNEL_A))
+    reply = j.ok(j.jobs(ctx, "/v1/raven/jobs/citations/reply", j.reply_body(h.STUDENT_A, ctx.channel_a, ctx.ids["reply_a"]),
+                        owner=h.STUDENT_A, channel=ctx.channel_a))
     assert reply["citations"] and all(set(item) in j.BRIDGE_CITATION_KEY_SETS for item in reply["citations"])
 
 
