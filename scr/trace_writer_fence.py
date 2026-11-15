@@ -1,27 +1,12 @@
 """Hold the subject barrier through private trace delivery and SDK drain."""
 from dataclasses import replace
 from scr.trace_attempt_ledger import TraceAttemptLedger
-from scr.DB.models.private_upload_reservation import PrivateUploadReservation
-from scr.DB.models.rag_library import RagLibraryResource
 
 
 class TraceWriterFence:
-    def __init__(self, barrier, session_factory, *, ledger=None):
-        self.barrier, self.sessions = barrier, session_factory
+    def __init__(self, barrier, *, ingestion_identity_reader=None, ledger=None):
+        self.barrier, self.ingestion_identity_reader = barrier, ingestion_identity_reader
         self.ledger = ledger if ledger is not None else TraceAttemptLedger(barrier._root)
-
-    def _ingestion_identity(self, record):
-        with self.sessions() as session:
-            reservation = session.get(PrivateUploadReservation, record.version_id)
-            resource = session.get(RagLibraryResource, record.resource_id)
-            if (reservation is None or resource is None or resource.scope != 'private'
-                    or reservation.resource_id != record.resource_id
-                    or reservation.owner_user_id != record.owner_user_id
-                    or resource.owner_user_id != record.owner_user_id
-                    or not reservation.site or not reservation.identity_epoch
-                    or resource.owner_identity_epoch != reservation.identity_epoch):
-                return None
-            return reservation.site, reservation.identity_epoch
 
     def answer(self, record, reload, emit):
         if not record.identity_epoch:
@@ -40,7 +25,9 @@ class TraceWriterFence:
             token.close()
 
     def ingestion(self, record, emit):
-        identity = self._ingestion_identity(record)
+        if not callable(self.ingestion_identity_reader):
+            return False
+        identity = self.ingestion_identity_reader(record)
         if identity is None:
             return False
         site, epoch = identity
@@ -48,7 +35,7 @@ class TraceWriterFence:
         if token is None:
             return False
         try:
-            if self._ingestion_identity(record) != identity:
+            if self.ingestion_identity_reader(record) != identity:
                 return False
             emit(replace(record, identity_site=site, identity_epoch=epoch))
             return True

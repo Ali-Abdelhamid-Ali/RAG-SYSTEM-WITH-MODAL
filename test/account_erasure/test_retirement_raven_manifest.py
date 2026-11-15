@@ -1,4 +1,5 @@
 """SQLite tests for conservative Raven reference capture; no Frappe deletes."""
+from scr.DB.crud.retirement_job_data import RetirementJobData
 import unittest
 from uuid import uuid4
 from retirement_sql_trace_fixture import SyntheticSQLFinalizerFixture as SQLFinalizerFixture
@@ -14,7 +15,7 @@ class ManifestTests(SQLFinalizerFixture):
         RetirementRavenManifest.__table__.create(self.engine)
         RetirementRavenReceipt.__table__.create(self.engine)
     def capture(self):
-        return stage_raven_job_manifest(self.factory, reference='operation-123', barrier_token=self.token)
+        return stage_raven_job_manifest(self.factory, reference='operation-123', barrier_token=self.token, job_data=RetirementJobData())
     def job(self, owner, epoch, site='site'):
         ident = uuid4()
         with self.factory.begin() as session:
@@ -50,4 +51,4 @@ class ManifestTests(SQLFinalizerFixture):
             self.assertEqual(session.query(RetirementRavenReceipt).count(), 0)
     def test_requires_barrier(self):
         with self.assertRaises(RetirementOperationConflict):
-            stage_raven_job_manifest(self.factory, reference='operation-123', barrier_token=None)
+            stage_raven_job_manifest(self.factory, reference='operation-123', barrier_token=None, job_data=RetirementJobData())

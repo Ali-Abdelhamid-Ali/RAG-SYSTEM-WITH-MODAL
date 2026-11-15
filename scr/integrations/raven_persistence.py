@@ -32,7 +32,7 @@ from uuid import UUID, uuid5
 
 # This value is a durable schema identifier, not a secret.  Changing it would
 # create a different ID space and sever existing Raven-to-chat mappings.
-RAVEN_PERSISTENCE_NAMESPACE = UUID("6e0b4d40-0dfd-5a56-9760-1df29b4e380b")
+from scr.shared.raven_job_identity import RAVEN_PERSISTENCE_NAMESPACE
 
 # The post-cutover native shape.  ``chats`` and ``messages`` are absent on
 # purpose: the isolated native cutover removed both tables after every

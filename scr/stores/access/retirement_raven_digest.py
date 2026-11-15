@@ -4,19 +4,19 @@ import json
 import re
 from uuid import UUID
 from sqlalchemy import select
-from scr.DB.models.rag_chat_job import RagChatJob
-from scr.stores.access.retirement_job_scope import current_retirement_jobs
+from scr.shared.retirement_erasure_ports import RetirementBinding, require_job_data
 from scr.DB.models.retirement_raven_manifest import RetirementRavenManifest, RetirementRavenReceipt
 from scr.shared.retirement_contract import RetirementOperationConflict
-from scr.stores.access.retirement_raven_origin import classify_job_origin
 
 SCOPE = 'known_physical_or_unclassified_references_removed'
 _HEX = re.compile(r'\A[0-9a-f]{64}\Z')
 
 
-def current_raven_manifest_document(session, operation):
+def current_raven_manifest_document(session, operation, *, job_data):
     """Check exact job coverage and return the canonical manifest document."""
-    jobs = current_retirement_jobs(session, operation)
+    require_job_data(job_data)
+    binding = RetirementBinding(operation.reference, operation.site, operation.owner_user_id, operation.identity_epoch)
+    jobs = job_data.current_jobs(session, binding)
     rows = list(session.scalars(select(RetirementRavenManifest).where(
         RetirementRavenManifest.reference == operation.reference).with_for_update()))
     indexed = {row.job_id: row for row in rows}
@@ -30,7 +30,7 @@ def current_raven_manifest_document(session, operation):
             operation.site, operation.owner_user_id, operation.identity_epoch, job.channel_id,
             job.question_message_id, job.raven_reply_message_id):
             raise RetirementOperationConflict('Raven job manifest binding changed')
-        if row.source_kind != classify_job_origin(session, job):
+        if row.source_kind != job_data.origin(session, job):
             raise RetirementOperationConflict('Raven source classification changed')
         if row.source_kind == 'mobile_verified':
             continue
@@ -46,11 +46,11 @@ def raven_manifest_digest(document):
     return sha256(json.dumps(document, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode()).hexdigest()
 
 
-def current_raven_manifest_digest(session, operation):
-    return raven_manifest_digest(current_raven_manifest_document(session, operation))
+def current_raven_manifest_digest(session, operation, *, job_data):
+    return raven_manifest_digest(current_raven_manifest_document(session, operation, job_data=job_data))
 
 
-def require_raven_removal_receipt(session, operation):
+def require_raven_removal_receipt(session, operation, *, job_data):
     """Validate persisted authenticated scope and still-current exact manifest.
 
     SQL is trusted; this is not later cryptographic re-verification of an expired
@@ -60,7 +60,7 @@ def require_raven_removal_receipt(session, operation):
     if receipt is None:
         raise RetirementOperationConflict('Raven removal acknowledgement required')
     validate_raven_receipt_metadata(receipt)
-    if receipt.manifest_digest != current_raven_manifest_digest(session, operation):
+    if receipt.manifest_digest != current_raven_manifest_digest(session, operation, job_data=job_data):
         raise RetirementOperationConflict('Raven receipt does not match current manifest')
     return receipt.manifest_digest
 

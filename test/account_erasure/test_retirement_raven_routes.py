@@ -1,4 +1,5 @@
 """The mounted Raven exchange refuses bad scope, auth and unavailable state."""
+from scr.integrations.retirement_erasure_composition import create_erasure_ports
 import json
 import unittest
 from types import SimpleNamespace
@@ -22,7 +23,7 @@ class MountedRavenRoutesTest(unittest.TestCase):
         RetirementRavenReceipt.__table__.create(self.engine)
         self.start = lambda: fixture.RavenExportTests.start(self)
         app=FastAPI(); app.state.raven_chat_settings=SimpleNamespace(site='site')
-        app.state.raven_chat_session_factory=self.factory; app.state.retirement_http_barrier=self.barrier
+        app.state.retirement_erasure_ports = create_erasure_ports(); app.state.raven_chat_session_factory=self.factory; app.state.retirement_http_barrier=self.barrier
         app.state.raven_service_auth_settings=self.app.state.raven_service_auth_settings
         app.state.raven_service_auth_replay_store=self.app.state.raven_service_auth_replay_store
         install_retirement_raven_routes(app)

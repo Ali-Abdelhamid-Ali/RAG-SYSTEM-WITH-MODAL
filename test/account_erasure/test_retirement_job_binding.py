@@ -1,4 +1,5 @@
 """Legacy jobs follow nominal retirement only before Raven evidence is frozen."""
+from scr.DB.crud.retirement_job_data import RetirementJobData
 from uuid import uuid4
 from sqlalchemy import select
 from retirement_sql_trace_fixture import SyntheticSQLFinalizerFixture as SQLFinalizerFixture
@@ -28,7 +29,7 @@ class JobBindingTest(SQLFinalizerFixture):
         return ident
 
     def stage(self):
-        return stage_raven_job_manifest(self.factory, reference='operation-123', barrier_token=self.token)
+        return stage_raven_job_manifest(self.factory, reference='operation-123', barrier_token=self.token, job_data=RetirementJobData())
 
     def test_owner_site_and_old_epochs_remain_separate(self):
         mine = self.job(); other = self.job(owner='other@example.invalid')
@@ -39,7 +40,7 @@ class JobBindingTest(SQLFinalizerFixture):
             self.assertIsNone(session.get(RagChatJob, other).owner_identity_epoch)
             self.assertIsNone(session.get(RagChatJob, other_site).owner_identity_epoch)
             self.assertEqual(session.get(RagChatJob, other_epoch).owner_identity_epoch, 'b'*64)
-            document = current_raven_manifest_document(session, session.get(IdentityRetirementOperation, 'operation-123'))
+            document = current_raven_manifest_document(session, session.get(IdentityRetirementOperation, 'operation-123'), job_data=RetirementJobData())
             self.assertEqual(document['items'][0]['job_id'], str(mine))
 
     def test_case_insensitive_sql_match_does_not_bind_different_spelling(self):
@@ -98,7 +99,7 @@ class JobBindingTest(SQLFinalizerFixture):
         self.assertEqual(self.stage(), 1)
         with self.factory() as session:
             self.assertEqual(session.get(RetirementRavenManifest, ('operation-123', str(ident))).source_kind, 'mobile_verified')
-            self.assertEqual(current_raven_manifest_document(session, session.get(IdentityRetirementOperation, 'operation-123'))['items'], [])
+            self.assertEqual(current_raven_manifest_document(session, session.get(IdentityRetirementOperation, 'operation-123'), job_data=RetirementJobData())['items'], [])
         result = self.run_final()
         self.assertEqual((result['jobs'], result['mobile_turns']), (1, 1))
         with self.factory() as session:

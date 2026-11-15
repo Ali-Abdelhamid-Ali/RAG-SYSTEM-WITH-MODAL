@@ -1,4 +1,5 @@
 """A real mobile ask reaches epoch-scoped state and the SQL cleanup pass."""
+from scr.DB.crud.retirement_job_data import RetirementJobData
 from scr.integrations.retirement_erasure_composition import create_erasure_ports
 import asyncio
 from dataclasses import replace
@@ -104,18 +105,18 @@ class MobileEpochFlowTests(unittest.TestCase):
                     started_at=now-timedelta(hours=2),not_before=now-timedelta(hours=2)+timedelta(seconds=3601)))
             token = RetirementWorkerBarrier(root,self.factory).acquire_retirement(reference='operation-123')
             try:
-                synthetic_empty_trace_service(root).run(self.factory, reference='operation-123', barrier_token=token)
-                stage_raven_job_manifest(self.factory,reference='operation-123',barrier_token=token)
+                synthetic_empty_trace_service(root).run(self.factory, reference='operation-123', barrier_token=token, job_data=RetirementJobData())
+                stage_raven_job_manifest(self.factory,reference='operation-123',barrier_token=token, job_data=RetirementJobData())
                 with self.factory() as session:
                     from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
-                    digest = current_raven_manifest_digest(session,session.get(IdentityRetirementOperation,'operation-123'))
+                    digest = current_raven_manifest_digest(session,session.get(IdentityRetirementOperation,'operation-123'), job_data=RetirementJobData())
                 app = FastAPI(); key = ServiceKey('admin',ServicePurpose.ADMIN,'site',b'x'*32)
                 app.state.raven_service_auth_settings = ServiceAuthSettings('signed','isolated','testserver',(key,),
                     'redis://localhost/0',allow_insecure_same_host_http=True)
                 app.state.raven_service_auth_replay_store = Replay()
                 @app.post('/receipt')
                 async def receipt(request: Request):
-                    return await receive_raven_removal(request,session_factory=self.factory,expected_site='site')
+                    return await receive_raven_removal(request,session_factory=self.factory,expected_site='site',job_data=RetirementJobData())
                 body = json.dumps(dict(site='site',owner_user_id=owner,identity_epoch='a'*64,reference='operation-123',
                                        scope=SCOPE,manifest_digest=digest),separators=(',',':')).encode()
                 signed = ServiceAuthRequest('POST','http','testserver','/receipt','',{},body)

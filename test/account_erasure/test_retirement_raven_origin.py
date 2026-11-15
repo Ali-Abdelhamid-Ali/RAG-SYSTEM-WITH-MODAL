@@ -1,4 +1,5 @@
 """Durable mobile provenance avoids exporting mobile IDs, while College ACK remains required."""
+from scr.DB.crud.retirement_job_data import RetirementJobData
 from scr.integrations.retirement_erasure_composition import create_erasure_ports
 from scr.integrations.assistant_mobile.question_images import FileMobileImageStore
 from uuid import uuid4
@@ -35,7 +36,7 @@ class RavenOriginTests(SQLFinalizerFixture):
         return ident
 
     def stage(self):
-        return stage_raven_job_manifest(self.factory, reference='operation-123', barrier_token=self.token)
+        return stage_raven_job_manifest(self.factory, reference='operation-123', barrier_token=self.token, job_data=RetirementJobData())
 
     def final(self):
         self.ensure_synthetic_trace_receipt()
@@ -60,7 +61,7 @@ class RavenOriginTests(SQLFinalizerFixture):
                 owner_identity_epoch=self.epoch, site='site', channel_id='raven-channel', question_message_id='question'))
         with self.assertRaisesRegex(RetirementOperationConflict, 'acknowledgement'): self.final()
         with self.factory() as s:
-            document = current_raven_manifest_document(s, s.get(IdentityRetirementOperation, 'operation-123'))
+            document = current_raven_manifest_document(s, s.get(IdentityRetirementOperation, 'operation-123'), job_data=RetirementJobData())
             self.assertEqual([item['job_id'] for item in document['items']], [str(native)])
             self.assertIsNotNone(s.get(RagChatJob, mobile)); self.assertIsNotNone(s.get(RagChatJob, native))
 

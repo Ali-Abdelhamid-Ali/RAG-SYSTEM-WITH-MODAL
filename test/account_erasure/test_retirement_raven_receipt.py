@@ -1,4 +1,5 @@
 """Real signed Raven acknowledgement, scoped to the durable job manifest."""
+from scr.DB.crud.retirement_job_data import RetirementJobData
 from scr.integrations.retirement_erasure_composition import create_erasure_ports
 import json
 from pathlib import Path
@@ -32,9 +33,9 @@ class SignedRavenReceiptTests(SQLFinalizerFixture):
             session.add(RagChatJob(id=self.mine,job_key=self.mine.hex,kind='answer',owner_user_id=self.owner,
                 owner_identity_epoch=self.epoch,site='site',channel_id='channel',question_message_id='question',
                 raven_reply_message_id='reply'))
-        stage_raven_job_manifest(self.factory,reference='operation-123',barrier_token=self.token)
+        stage_raven_job_manifest(self.factory,reference='operation-123',barrier_token=self.token, job_data=RetirementJobData())
         with self.factory() as session:
-            digest = current_raven_manifest_digest(session,session.get(IdentityRetirementOperation,'operation-123'))
+            digest = current_raven_manifest_digest(session,session.get(IdentityRetirementOperation,'operation-123'), job_data=RetirementJobData())
         self.body = dict(site='site', owner_user_id=self.owner, identity_epoch=self.epoch,
                          reference='operation-123',scope=SCOPE,manifest_digest=digest)
         self.key = ServiceKey('admin', ServicePurpose.ADMIN, 'site', b'x'*32)
@@ -46,7 +47,7 @@ class SignedRavenReceiptTests(SQLFinalizerFixture):
         app.state.raven_service_auth_replay_store = Replay()
         @app.post('/raven-receipt')
         async def route(request: Request):
-            return await receive_raven_removal(request,session_factory=self.factory,expected_site='site')
+            return await receive_raven_removal(request,session_factory=self.factory,expected_site='site',job_data=RetirementJobData())
         self.client = TestClient(app)
 
     def send(self, body=None, *, key=None, nonce=None, tamper=None):

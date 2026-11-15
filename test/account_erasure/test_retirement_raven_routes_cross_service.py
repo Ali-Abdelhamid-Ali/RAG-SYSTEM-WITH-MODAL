@@ -1,4 +1,5 @@
 """Actual college clients against each real mounted ASGI factory, no network."""
+from scr.integrations.retirement_erasure_composition import create_erasure_ports
 import os
 import importlib
 import json
@@ -67,7 +68,7 @@ class CrossServiceFactoryTest(unittest.TestCase):
             for build in (create_app,_standalone_app):
                 with self.subTest(factory=build.__name__):
                     app=build(); app.state.raven_chat_settings=SimpleNamespace(site='site')
-                    app.state.raven_chat_session_factory=self.factory; app.state.retirement_http_barrier=self.barrier
+                    app.state.retirement_erasure_ports = create_erasure_ports(); app.state.raven_chat_session_factory=self.factory; app.state.retirement_http_barrier=self.barrier
                     app.state.raven_service_auth_settings=self.app.state.raven_service_auth_settings
                     app.state.raven_service_auth_replay_store=fixture.Replay()
                     http=TestClient(app,base_url='https://testserver',raise_server_exceptions=True)

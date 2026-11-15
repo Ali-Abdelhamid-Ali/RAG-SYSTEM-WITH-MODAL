@@ -65,10 +65,10 @@ def _run_cycle(session_factory, *, reference, original_store, image_store, image
                 return RetirementCycleResult("sql_pass_completed_trace_pending", 0, 0)
         legacy = legacy_evidence_status(session_factory, reference=reference, projection=ports.legacy_evidence)
         return RetirementCycleResult("sql_pass_completed_legacy_pending" if legacy == "legacy_identity_evidence_pending" else state, 0, 0)
-    stage_raven_job_manifest(session_factory, reference=reference, barrier_token=barrier_token)
+    stage_raven_job_manifest(session_factory, reference=reference, barrier_token=barrier_token, job_data=ports.job_data)
     if trace_service is None:
         return RetirementCycleResult("trace_cleanup_pending", 0, 0)
-    trace_state = trace_service.run(session_factory, reference=reference, barrier_token=barrier_token)
+    trace_state = trace_service.run(session_factory, reference=reference, barrier_token=barrier_token, job_data=ports.job_data)
     if trace_state != 'trace_cleanup_completed':
         return RetirementCycleResult(trace_state, 0, 0)
     uploads = 0
@@ -99,7 +99,7 @@ def _run_cycle(session_factory, *, reference, original_store, image_store, image
     cache_state = advance_cache_expiry(session_factory, reference=reference, barrier_token=barrier_token)
     if cache_state != "cache_expired":
         return RetirementCycleResult(cache_state, uploads, images)
-    raven = advance_known_raven_references(session_factory, reference=reference, barrier_token=barrier_token)
+    raven = advance_known_raven_references(session_factory, reference=reference, barrier_token=barrier_token, job_data=ports.job_data)
     if raven != "known_raven_references_removed":
         return RetirementCycleResult(raven, uploads, images)
     legacy = legacy_evidence_status(session_factory, reference=reference, projection=ports.legacy_evidence)

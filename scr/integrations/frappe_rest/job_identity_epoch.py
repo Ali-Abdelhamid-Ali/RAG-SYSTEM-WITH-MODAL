@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from scr.integrations.frappe_rest.identity import user_account_created
 from scr.integrations.frappe_rest.parsing import frappe_bool, frappe_datetime
-from scr.stores.library.contracts import identity_epoch_digest
+from scr.shared.account_identity_epoch import identity_epoch_digest
 
 
 @dataclass(frozen=True, slots=True)

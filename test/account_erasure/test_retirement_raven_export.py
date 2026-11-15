@@ -1,4 +1,5 @@
 """Signed, paged Raven job-manifest export with a real local shared barrier."""
+from scr.DB.crud.retirement_job_data import RetirementJobData
 from scr.integrations.retirement_http_barrier import RetirementHttpAdmission
 import asyncio
 import json
@@ -55,7 +56,7 @@ class RavenExportTests(unittest.TestCase):
         app.state.raven_chat_session_factory = self.factory; app.state.retirement_http_barrier = self.barrier; app.state.retirement_http_admission = RetirementHttpAdmission()
         @app.post('/manifest')
         async def manifest(request: Request):
-            return await export_raven_manifest(request,session_factory=self.factory,expected_site='site',worker_barrier=self.barrier)
+            return await export_raven_manifest(request,session_factory=self.factory,expected_site='site',worker_barrier=self.barrier,job_data=RetirementJobData())
         self.app = app
         return TestClient(app)
 

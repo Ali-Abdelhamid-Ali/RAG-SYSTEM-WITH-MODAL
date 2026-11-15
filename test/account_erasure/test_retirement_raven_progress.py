@@ -1,4 +1,5 @@
 """Known-reference progress never claims historical Raven completeness."""
+from scr.DB.crud.retirement_job_data import RetirementJobData
 import unittest
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
@@ -16,7 +17,7 @@ class RavenProgressTests(unittest.TestCase):
         self.args=dict(reference='operation-123',barrier_token=self.fixture.token)
 
     def progress(self):
-        return advance_known_raven_references(self.fixture.factory,**self.args)
+        return advance_known_raven_references(self.fixture.factory,**self.args, job_data=RetirementJobData())
 
     def test_waits_for_verified_removal_then_only_claims_known_scope(self):
         self.assertEqual(self.progress(),'raven_ack_pending')
@@ -33,7 +34,7 @@ class RavenProgressTests(unittest.TestCase):
             session.delete(session.get(RagChatJob, self.fixture.mine))
         with self.fixture.factory() as session:
             self.fixture.body['manifest_digest'] = current_raven_manifest_digest(
-                session, session.get(IdentityRetirementOperation, 'operation-123'))
+                session, session.get(IdentityRetirementOperation, 'operation-123'), job_data=RetirementJobData())
         self.assertEqual(self.progress(), 'raven_ack_pending')
         with self.assertRaisesRegex(RetirementOperationConflict, 'Raven'):
             self.fixture.run_signed_final()

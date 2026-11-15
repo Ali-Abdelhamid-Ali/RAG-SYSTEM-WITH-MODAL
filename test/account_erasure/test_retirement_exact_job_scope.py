@@ -1,4 +1,5 @@
 """SQL collation aliases are never included in one account's job cleanup."""
+from scr.DB.crud.retirement_job_data import RetirementJobData
 from uuid import uuid4
 from retirement_sql_trace_fixture import SyntheticSQLFinalizerFixture as SQLFinalizerFixture
 from scr.DB.models.rag_chat_job import RagChatJob
@@ -32,7 +33,7 @@ class ExactJobScopeTest(SQLFinalizerFixture):
     def test_finalizer_keeps_case_alias_same_epoch_and_replays(self):
         own = self.job(self.owner, self.epoch)
         alias = self.job(self.owner.upper(), self.epoch)
-        self.assertEqual(stage_raven_job_manifest(self.factory, reference='operation-123', barrier_token=self.token), 1)
+        self.assertEqual(stage_raven_job_manifest(self.factory, reference='operation-123', barrier_token=self.token, job_data=RetirementJobData()), 1)
         result = self.run_final()
         self.assertEqual(result['jobs'], 1)
         with self.factory() as session:
@@ -54,6 +55,6 @@ class ExactJobScopeTest(SQLFinalizerFixture):
         with self.factory.begin() as session:
             session.get(IdentityRetirementOperation, 'operation-123').state = 'sql_pass_completed'
         with self.assertRaises(RetirementOperationConflict):
-            stage_raven_job_manifest(self.factory, reference='operation-123', barrier_token=self.token)
+            stage_raven_job_manifest(self.factory, reference='operation-123', barrier_token=self.token, job_data=RetirementJobData())
         with self.factory() as session:
             self.assertIsNone(session.get(RagChatJob, late).owner_identity_epoch)

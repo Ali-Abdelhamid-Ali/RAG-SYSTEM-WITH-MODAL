@@ -7,9 +7,9 @@ from scr.stores.access.retirement_raven_manifest import stage_raven_job_manifest
 from scr.stores.access.retirement_raven_digest import current_raven_manifest_document, require_raven_removal_receipt
 
 
-def advance_known_raven_references(session_factory, *, reference, barrier_token):
+def advance_known_raven_references(session_factory, *, reference, barrier_token, job_data):
     """Persist known job references and wait for their signed removal receipt."""
-    stage_raven_job_manifest(session_factory, reference=reference, barrier_token=barrier_token)
+    stage_raven_job_manifest(session_factory, reference=reference, barrier_token=barrier_token, job_data=job_data)
     with session_factory.begin() as session:
         operation = session.get(IdentityRetirementOperation, reference)
         if operation is None:
@@ -20,8 +20,8 @@ def advance_known_raven_references(session_factory, *, reference, barrier_token)
             raise RetirementOperationConflict('retirement subject fence unavailable')
         # Even an empty RAG-job list must wait for College. Its independently
         # inventoried inbox can contain attachments/messages with no RAG job.
-        current_raven_manifest_document(session, operation)
+        current_raven_manifest_document(session, operation, job_data=job_data)
         if session.get(RetirementRavenReceipt, reference, with_for_update=True) is None:
             return 'raven_ack_pending'
-        require_raven_removal_receipt(session, operation)
+        require_raven_removal_receipt(session, operation, job_data=job_data)
         return 'known_raven_references_removed'

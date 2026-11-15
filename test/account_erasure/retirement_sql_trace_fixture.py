@@ -3,6 +3,7 @@
 This is not evidence about an external trace project. Gate behavior is tested
 separately in test_retirement_trace_service.py.
 """
+from scr.DB.crud.retirement_job_data import RetirementJobData
 from types import SimpleNamespace
 from uuid import UUID
 from scr.DB.models.retirement_trace import (RetirementTraceInventory, RetirementTraceProviderInventory,
@@ -46,7 +47,7 @@ class SyntheticSQLFinalizerFixture(SQLFinalizerFixture):
         with self.factory() as session:
             if session.get(RetirementTraceScopeReceipt, 'operation-123') is not None:
                 return 'trace_cleanup_completed'
-        return self.synthetic_trace.run(self.factory, reference='operation-123', barrier_token=self.token)
+        return self.synthetic_trace.run(self.factory, reference='operation-123', barrier_token=self.token, job_data=RetirementJobData())
 
     def run_final(self):
         self.ensure_synthetic_trace_receipt()
@@ -60,9 +61,9 @@ def record_synthetic_raven_receipt(factory, *, reference, barrier_token):
     from scr.DB.models.retirement_raven_manifest import RetirementRavenReceipt
     from scr.stores.access.retirement_raven_digest import SCOPE, current_raven_manifest_digest
     from scr.stores.access.retirement_raven_manifest import stage_raven_job_manifest
-    stage_raven_job_manifest(factory, reference=reference, barrier_token=barrier_token)
+    stage_raven_job_manifest(factory, reference=reference, barrier_token=barrier_token, job_data=RetirementJobData())
     with factory.begin() as session:
         operation = session.get(IdentityRetirementOperation, reference)
-        digest = current_raven_manifest_digest(session, operation)
+        digest = current_raven_manifest_digest(session, operation, job_data=RetirementJobData())
         session.add(RetirementRavenReceipt(reference=reference, manifest_digest=digest,
             signed_ack=json.dumps({'scope': SCOPE, 'key_id': 'synthetic-only', 'body_sha256': 'a' * 64})))

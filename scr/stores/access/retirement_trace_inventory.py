@@ -8,14 +8,16 @@ from scr.DB.models.rag_library import RagLibraryJob, RagLibraryResource, RagLibr
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
 from scr.DB.models.retirement_trace import RetirementTraceInventory
 from scr.shared.retirement_contract import RetirementOperationConflict
+from scr.shared.retirement_erasure_ports import require_job_data
 from scr.DB.identity_write_guard import lock_retirement_subject
 from scr.stores.access.retirement_job_binding import bind_retirement_jobs
 from scr.stores.access.retirement_worker_barrier import _Lock
 from scr.trace_attempt_ledger import TraceAttemptLedger
 
 
-def capture_trace_inventory(session_factory, *, reference, barrier_token, ledger_root):
+def capture_trace_inventory(session_factory, *, reference, barrier_token, ledger_root, job_data):
     """Persist snapshot under the subject lock; no provider cleanup is claimed."""
+    require_job_data(job_data)
     if (not isinstance(barrier_token, _Lock) or barrier_token.fd is None
             or barrier_token.retirement_reference != reference):
         raise RetirementOperationConflict('exclusive retirement barrier required')
@@ -32,7 +34,7 @@ def capture_trace_inventory(session_factory, *, reference, barrier_token, ledger
         drain = session.get(RetirementCacheDrain, reference, with_for_update=True)
         if drain is None or drain.revoked_at is None:
             raise RetirementOperationConflict('committed revocation receipt unavailable')
-        bind_retirement_jobs(session, operation=operation, subject=subject, barrier_token=barrier_token)
+        bind_retirement_jobs(session, operation=operation, subject=subject, barrier_token=barrier_token, job_data=job_data)
         previous = session.get(RetirementTraceInventory, reference, with_for_update=True)
         if previous is not None:
             if sha256(previous.snapshot_json.encode()).hexdigest() != previous.snapshot_sha256:

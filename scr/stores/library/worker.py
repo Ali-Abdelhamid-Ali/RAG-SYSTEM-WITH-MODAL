@@ -1043,8 +1043,10 @@ def run_library_worker_from_environment(
         if getattr(trace_sink, "enabled", False):
             from scr.stores.access.retirement_worker_barrier import RetirementWorkerBarrier
             from scr.trace_writer_fence import TraceWriterFence
+            from scr.stores.library.trace_ingestion_identity import IngestionTraceIdentity
             trace_sink.set_retirement_fence(TraceWriterFence(
-                RetirementWorkerBarrier(str(originals.root), session_factory), session_factory))
+                RetirementWorkerBarrier(str(originals.root), session_factory),
+                ingestion_identity_reader=IngestionTraceIdentity(session_factory)))
         lms_sync = None if lms_sync_factory is None else lms_sync_factory(
             session_factory=session_factory, originals=originals,
         )

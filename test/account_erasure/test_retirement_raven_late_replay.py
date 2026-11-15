@@ -1,4 +1,5 @@
 """Only identical signed attestations replay after the scoped SQL pass."""
+from scr.integrations.retirement_erasure_composition import create_erasure_ports
 import json
 from dataclasses import replace
 import unittest
@@ -18,7 +19,7 @@ class LateRavenReplayTest(unittest.TestCase):
     def setUp(self):
         self.f=fixture.SignedRavenReceiptTests(); self.f.setUp(); self.addCleanup(self.f.doCleanups)
         app=FastAPI(); app.state.raven_chat_settings=SimpleNamespace(site='site')
-        app.state.raven_chat_session_factory=self.f.factory; app.state.retirement_http_barrier=self.f.barrier
+        app.state.retirement_erasure_ports = create_erasure_ports(); app.state.raven_chat_session_factory=self.f.factory; app.state.retirement_http_barrier=self.f.barrier
         app.state.raven_service_auth_settings=self.f.client.app.state.raven_service_auth_settings
         app.state.raven_service_auth_replay_store=fixture.Replay()
         install_retirement_raven_routes(app)

@@ -15,19 +15,21 @@ def _runtime(request):
     barrier = getattr(state, 'retirement_http_barrier', None)
     if not isinstance(site, str) or not site or not callable(factory) or barrier is None:
         raise HTTPException(status_code=503, detail='raven_exchange_unavailable')
-    return site, factory, barrier
+    ports = getattr(state, "retirement_erasure_ports", None)
+    job_data = getattr(ports, "job_data", None)
+    return site, factory, barrier, job_data
 
 
 @router.post(MANIFEST_PATH, tags=['admin-identity'], operation_id='export_known_raven_manifest')
 async def manifest(request: Request):
-    site, factory, barrier = _runtime(request)
-    return await export_raven_manifest(request, session_factory=factory, expected_site=site, worker_barrier=barrier)
+    site, factory, barrier, job_data = _runtime(request)
+    return await export_raven_manifest(request, session_factory=factory, expected_site=site, worker_barrier=barrier, job_data=job_data)
 
 
 @router.post(RECEIPT_PATH, tags=['admin-identity'], operation_id='receive_known_raven_removal')
 async def receipt(request: Request):
-    site, factory, _ = _runtime(request)
-    return await receive_raven_removal(request, session_factory=factory, expected_site=site)
+    site, factory, _, job_data = _runtime(request)
+    return await receive_raven_removal(request, session_factory=factory, expected_site=site, job_data=job_data)
 
 
 def install_retirement_raven_routes(app):

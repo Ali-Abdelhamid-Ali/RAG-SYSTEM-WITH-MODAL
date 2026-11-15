@@ -44,7 +44,7 @@ def finalize_retirement_sql(session_factory, *, reference, barrier_token, semant
         operation = session.get(IdentityRetirementOperation, reference)
         completed = operation is not None and operation.state == "sql_pass_completed"
     if not completed:
-        stage_raven_job_manifest(session_factory, reference=reference, barrier_token=barrier_token)
+        stage_raven_job_manifest(session_factory, reference=reference, barrier_token=barrier_token, job_data=ports.job_data)
     with session_factory.begin() as session:
         operation = session.get(IdentityRetirementOperation, reference)
         if operation is None:
@@ -60,7 +60,7 @@ def finalize_retirement_sql(session_factory, *, reference, barrier_token, semant
             if operation.state != "sql_pass_completed":
                 raise RetirementOperationConflict("SQL receipt state conflicts")
             return json.loads(prior.counts_json)
-        require_raven_removal_receipt(session, operation)
+        require_raven_removal_receipt(session, operation, job_data=ports.job_data)
         if operation.state != "known_checkpoints_swept":
             raise RetirementOperationConflict("checkpoint cleanup incomplete")
         drain = session.get(RetirementCacheDrain, reference, with_for_update=True)

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 import json
 from typing import Any, Literal, Protocol, runtime_checkable
-from uuid import UUID, uuid5
+from uuid import UUID
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator, model_validator
@@ -20,7 +20,7 @@ from scr.DB.validation import (
     validate_access_user_id,
     validate_raven_identifier,
 )
-from scr.integrations.raven_persistence import RAVEN_PERSISTENCE_NAMESPACE
+from scr.shared.raven_job_identity import RAVEN_PERSISTENCE_NAMESPACE, stable_uuid as _stable_uuid, deterministic_job_id
 from scr.integrations.frappe_native_reader import CALLBACK_TOKEN_HEADER, RavenDeliverySettings
 from scr.shared.service_auth import MAX_SIGNED_BODY_BYTES, ServiceAuthConfigurationError, ServiceAuthError, ServiceAuthSettings, ServicePurpose, legacy_development_mode_enabled, sign_service_request
 from scr.shared.image_type import MAX_QUESTION_IMAGES
@@ -297,22 +297,6 @@ def canonical_question_digest(question: str) -> str:
     return sha256(question.encode("utf-8")).hexdigest()
 
 
-def deterministic_job_id(site: str, channel_id: str, question_message_id: str, source_revision: int = 0) -> UUID:
-    """Stable native job identity, revision-aware after the legacy revision.
-
-    Revision zero deliberately remains byte-for-byte compatible with v1 so
-    existing accepted work and callback receipts keep their original IDs.
-    """
-
-    return _stable_uuid(
-        "raven-job-v1" if source_revision == 0 else "raven-job-v2",
-        site,
-        channel_id,
-        question_message_id,
-        source_revision=source_revision,
-    )
-
-
 def deterministic_reply_id(site: str, channel_id: str, question_message_id: str, source_revision: int = 0) -> UUID:
     return _stable_uuid(
         "raven-reply-v1" if source_revision == 0 else "raven-reply-v2",
@@ -341,20 +325,6 @@ def deterministic_generation_job_id(
     )
 
 
-def _stable_uuid(
-    kind: str, site: str, channel_id: str, question_message_id: str, *, source_revision: int = 0
-) -> UUID:
-    if isinstance(source_revision, bool) or not isinstance(source_revision, int) or not 0 <= source_revision <= MAX_DATABASE_INTEGER:
-        raise ValueError("source_revision must be a non-negative 32-bit integer")
-    values = (kind, site.strip(), channel_id.strip(), question_message_id.strip())
-    if not all(values):
-        raise ValueError("stable Raven identifiers require non-empty site, channel, and message IDs")
-    if source_revision:
-        values = (*values, source_revision)
-    return uuid5(
-        RAVEN_PERSISTENCE_NAMESPACE,
-        json.dumps(values, ensure_ascii=False, separators=(",", ":")),
-    )
 
 
 class RavenBridgeDeliveryClient:

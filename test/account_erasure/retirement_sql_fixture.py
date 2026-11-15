@@ -1,4 +1,5 @@
 """Synthetic SQLite coverage of the conservative SQL finalizer."""
+from scr.DB.crud.retirement_job_data import RetirementJobData
 from scr.integrations.retirement_erasure_composition import create_erasure_ports
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -73,10 +74,10 @@ class SQLFinalizerFixture(unittest.TestCase):
         with self.factory() as s:
             already = s.get(RetirementRavenReceipt, 'operation-123') is not None
         if not already:
-            stage_raven_job_manifest(self.factory, reference='operation-123', barrier_token=self.token)
+            stage_raven_job_manifest(self.factory, reference='operation-123', barrier_token=self.token, job_data=RetirementJobData())
             with self.factory.begin() as s:
                 operation = s.get(IdentityRetirementOperation, 'operation-123')
-                digest = current_raven_manifest_digest(s, operation)
+                digest = current_raven_manifest_digest(s, operation, job_data=RetirementJobData())
                 s.add(RetirementRavenReceipt(reference='operation-123', manifest_digest=digest,
                     signed_ack=json.dumps({'scope':SCOPE, 'key_id':'synthetic', 'body_sha256':'a'*64})))
         return finalize_retirement_sql(self.factory, ports=create_erasure_ports(), reference='operation-123', barrier_token=self.token, semantic_root=self.tmp.name,

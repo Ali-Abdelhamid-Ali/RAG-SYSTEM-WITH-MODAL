@@ -16,6 +16,19 @@ class AbsencePort(Protocol):
     def require_absent(self, session, binding: RetirementBinding, *, tenant_scope: object, category: str) -> None: ...
 
 
+class RetirementJobDataPort(Protocol):
+    def current_jobs(self, session, binding): ...
+    def unbound_jobs(self, session, binding): ...
+    def origin(self, session, job): ...
+    def bind_unbound(self, session, binding, jobs): ...
+
+
+def require_job_data(provider):
+    if any(not callable(getattr(provider, name, None)) for name in
+           ('current_jobs', 'unbound_jobs', 'origin', 'bind_unbound')):
+        raise RetirementOperationConflict('retirement job provider unavailable')
+
+
 class LegacyEvidencePort(Protocol):
     def has_unbound(self, session, binding: RetirementBinding) -> bool: ...
 
@@ -102,8 +115,10 @@ class ErasurePorts:
     answering_cycle: AnsweringCyclePort
     conversation_cycle: ConversationCyclePort
     legacy_evidence: LegacyEvidencePort
+    job_data: RetirementJobDataPort
 
     def validate(self) -> None:
+        require_job_data(self.job_data)
         if not callable(getattr(self.legacy_evidence, 'has_unbound', None)):
             raise RetirementOperationConflict('legacy evidence provider unavailable')
         if any(not callable(getattr(port, 'require_absent', None)) for port in (

@@ -1,4 +1,5 @@
 """Cleanup configuration never activates the trace exporting path."""
+from scr.DB.crud.retirement_job_data import RetirementJobData
 from pathlib import Path
 import tempfile
 from unittest.mock import Mock, patch
@@ -47,7 +48,7 @@ def test_disabled_export_cleanup_runs_real_service_with_fake_sdk():
         sdk.read_project.return_value = SimpleNamespace(id=uuid4())
         sdk.request_with_retries.return_value = SimpleNamespace(json=lambda: {'runs': []})
         service, _ = create_retirement_trace_client(env, ledger_root=fixture.tmp.name, client_factory=lambda _: sdk)
-        assert service.run(fixture.factory, reference='operation-123', barrier_token=fixture.token) == 'trace_cleanup_completed'
+        assert service.run(fixture.factory, reference='operation-123', barrier_token=fixture.token, job_data=RetirementJobData()) == 'trace_cleanup_completed'
         sdk.read_project.assert_called()
         sdk.create_run.assert_not_called()
         sdk.update_run.assert_not_called()
