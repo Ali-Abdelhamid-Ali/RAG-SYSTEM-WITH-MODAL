@@ -25,6 +25,7 @@ from scr.stores.library.retrieval_context import apply_outside_sources_declarati
 
 from . import _harness as h
 from . import _journey as j
+from .test_80_raven_rest_inbox import LMS_COURSE, LMS_REF, _seed_lms_course
 
 pytestmark = pytest.mark.anyio
 
@@ -335,9 +336,11 @@ async def test_concurrent_memory_approvals_of_one_message_store_one_fact(db, sta
     assert {r.json()["fact_id"] for r in responses if r.status_code == 200} == {facts[0]["fact_id"]}
 
 
-async def test_concurrent_uploads_under_one_idempotency_key_stage_one_version(db, start_api):
-    api = start_api("native+library", workers=False)
-    fields = {"course_ref": h.COURSE_REF, "title": "Notes", "idempotency_key": j.key("concurrent")}
+async def test_concurrent_uploads_under_one_idempotency_key_stage_one_version(db, start_api, api_flow_world, tmp_path):
+    api_flow_world.frappe.add_user(h.STUDENT_A, roles=("Student", "LMS Student"), lms_courses=(LMS_COURSE,))
+    api = start_api("native+library", workers=False, env=h.rest_mode_environment(api_flow_world, tmp_path))
+    _seed_lms_course(api)
+    fields = {"course_ref": LMS_REF, "title": "Notes", "idempotency_key": j.key("concurrent")}
     body, content_type = j.multipart(fields, filename="notes.txt", content=j.PRIVATE_A_TEXT.encode(), media_type="text/plain")
     responses: list[httpx.Response] = []
     async with _async_client(api) as client:
@@ -358,7 +361,7 @@ async def test_concurrent_uploads_under_one_idempotency_key_stage_one_version(db
     assert (resources, versions) == (1, 1)
 
 
-async def test_an_upload_holds_no_row_lock_while_its_bytes_are_written(db, start_api, monkeypatch):
+async def test_an_upload_holds_no_row_lock_while_its_bytes_are_written(db, start_api, monkeypatch, api_flow_world, tmp_path):
     """Phase 2 of ``stage_file`` writes the original with no transaction open.
 
     The original store's write is paused mid-upload; while it is paused a
@@ -367,7 +370,9 @@ async def test_an_upload_holds_no_row_lock_while_its_bytes_are_written(db, start
     held, so success proves the write is outside every transaction.
     """
 
-    api = start_api("native+library", workers=False)
+    api_flow_world.frappe.add_user(h.STUDENT_A, roles=("Student", "LMS Student"), lms_courses=(LMS_COURSE,))
+    api = start_api("native+library", workers=False, env=h.rest_mode_environment(api_flow_world, tmp_path))
+    _seed_lms_course(api)
     store = api.app.state.rag_library_runtime.original_store
     writing = threading.Event()
     release = threading.Event()
@@ -383,7 +388,7 @@ async def test_an_upload_holds_no_row_lock_while_its_bytes_are_written(db, start
     # The store is a frozen-slots object owned by the runtime; patch its class
     # binding for this one instance's type, restored by monkeypatch.
     monkeypatch.setattr(type(store), "write_private_original", lambda self, **kw: paused_write(**kw))
-    fields = {"course_ref": h.COURSE_REF, "title": "Big notes", "idempotency_key": j.key("locks")}
+    fields = {"course_ref": LMS_REF, "title": "Big notes", "idempotency_key": j.key("locks")}
     body, content_type = j.multipart(fields, filename="big.txt", content=b"Atrial fibrillation notes. " * 2000,
                                      media_type="text/plain")
     result: dict[str, httpx.Response] = {}
