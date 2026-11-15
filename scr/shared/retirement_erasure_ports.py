@@ -66,7 +66,7 @@ class AnsweringSQLPort(Protocol):
 
 class LibrarySQLPort(Protocol):
     def lock_uploads(self, session, binding: RetirementBinding) -> object: ...
-    def preflight_resources(self, session, binding: RetirementBinding, *, root_hash: str) -> object: ...
+    def preflight_resources(self, session, binding: RetirementBinding) -> object: ...
     def remove_resources(self, session, proof: object) -> int: ...
     def remove_uploads(self, session, proof: object) -> int: ...
 
@@ -87,7 +87,7 @@ def require_library_data(provider):
     if any(not callable(getattr(provider, method, None)) for method in
            ('has_unbound', 'bind_unbound', 'stage', 'is_complete', 'reconcile',
             'writing_upload_ids', 'uploads_settled', 'recover_upload', 'semantic_version_ids',
-            'semantic_receipt_groups', 'semantic_checked_digest', 'semantic_scope_lock', 'semantic_remove_scope', 'trace_inventory_rows')):
+            'semantic_receipt_groups', 'semantic_checked_digest', 'semantic_scope_lock', 'semantic_remove_scope', 'trace_inventory_rows', 'eligible_jobs', 'run_cleanup_jobs')):
         raise RetirementOperationConflict('retirement library provider unavailable')
 
 

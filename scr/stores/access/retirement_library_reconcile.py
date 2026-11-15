@@ -7,7 +7,7 @@ from scr.stores.access.retirement_library_worker import _eligible_jobs
 def reconcile_retirement_resources(session_factory, *, reference, limit, library_data):
     require_library_data(library_data)
     with session_factory.begin() as session:
-        _eligible_jobs(session, reference, limit)
+        _eligible_jobs(session, reference, limit, library_data)
         operation = session.get(IdentityRetirementOperation, reference)
         binding = RetirementBinding(reference, operation.site, operation.owner_user_id, operation.identity_epoch)
         return library_data.reconcile(session, binding, limit=limit)

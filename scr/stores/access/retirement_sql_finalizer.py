@@ -14,6 +14,7 @@ from scr.DB.models.base import utc_timestamp
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
 from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
+from scr.DB.models.retirement_semantic_receipt import RetirementSemanticReceipt
 from scr.stores.access.retirement_library_progress import advance_retirement_library
 from scr.stores.access.retirement_job_images import erase_current_job_images
 from scr.shared.retirement_contract import RetirementOperationConflict
@@ -76,7 +77,11 @@ def finalize_retirement_sql(session_factory, *, reference, barrier_token, semant
         ports.answering_sql.verify_images(images)
         if advance_retirement_library(session, reference=reference, library_data=ports.library_cycle.library_data) != 'library_jobs_completed':
             raise RetirementOperationConflict('library cleanup incomplete')
-        resources = ports.library_sql.preflight_resources(session, binding, root_hash=root_hash)
+        resources = ports.library_sql.preflight_resources(session, binding)
+        for version in resources.version_ids:
+            receipt = session.get(RetirementSemanticReceipt, (reference, version), with_for_update=True)
+            if receipt is None or receipt.root_fingerprint != root_hash:
+                raise RetirementOperationConflict('semantic cleanup incomplete')
         ports.conversation_sql.verify_checkpoints(session, binding, checkpoints)
         browser_counts = ports.browser_sql.remove(session, binding, tenant_scope=tenant_scope)
         approved_count = ports.conversation_sql.remove_approved_facts(session, binding)
@@ -88,7 +93,7 @@ def finalize_retirement_sql(session_factory, *, reference, barrier_token, semant
         counts['message_feedback'] = ports.conversation.remove_evidence(session, binding)
         counts['mobile_turns'] = ports.answering_sql.remove_turns(session, binding)
         counts['jobs'] = ports.answering_sql.remove_jobs(session, binding)
-        counts['private_resources'] = ports.library_sql.remove_resources(session, resources)
+        counts['private_resources'] = ports.library_sql.remove_resources(session, resources.resource_ids)
         counts['checkpoint_ownership'] = ports.conversation_sql.remove_checkpoints(session, checkpoints)
         counts['upload_reservations'] = ports.library_sql.remove_uploads(session, uploads)
         counts['image_reservations'] = ports.answering_sql.remove_image_reservations(session, images)

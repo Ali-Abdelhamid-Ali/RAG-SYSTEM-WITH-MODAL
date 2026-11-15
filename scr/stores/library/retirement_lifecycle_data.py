@@ -8,10 +8,13 @@ from scr.stores.library.identity_binding import bind_unbound_private_resources
 from scr.stores.library.retirement_tombstone import is_cleaned_version
 from scr.stores.library.retirement_reconcile import reconcile_resources
 from scr.stores.library.retirement_trace_data import trace_inventory_rows
+from scr.stores.library.retirement_cleanup_data import eligible_jobs, run_cleanup_jobs
 
 
 class LibraryLifecycleData:
     trace_inventory_rows = staticmethod(trace_inventory_rows)
+    eligible_jobs = staticmethod(eligible_jobs)
+    run_cleanup_jobs = staticmethod(run_cleanup_jobs)
     writing_upload_ids = staticmethod(upload.writing_upload_ids)
     uploads_settled = staticmethod(upload.uploads_settled)
     recover_upload = staticmethod(upload.recover_upload)

@@ -1,7 +1,6 @@
 """Capture attributable job references without claiming Raven privacy or deletion."""
 from sqlalchemy import select
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
-from scr.DB.models.rag_chat_job import RagChatJob
 from scr.shared.retirement_erasure_ports import RetirementBinding, require_job_data
 from scr.DB.models.retirement_raven_manifest import RetirementRavenManifest
 from scr.shared.retirement_contract import RetirementOperationConflict

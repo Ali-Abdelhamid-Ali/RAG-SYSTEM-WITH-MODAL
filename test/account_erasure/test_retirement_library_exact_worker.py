@@ -25,7 +25,7 @@ class ExactWorkerTests(unittest.TestCase):
             rows = list(session.scalars(select(RagLibraryJob)))
             own = next(row.id for row in rows if row.version_id == own_version)
             alias = next(row.id for row in rows if row.version_id == alias_version)
-            selected = _eligible_jobs(session, 'operation-123', 100)
+            selected = _eligible_jobs(session, 'operation-123', 100, LibraryLifecycleData())
             self.assertEqual(selected, (own,))
             self.assertNotIn(alias, selected)
         self.assertTrue((self.originals.root / path).exists())

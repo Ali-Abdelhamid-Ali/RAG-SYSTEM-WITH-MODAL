@@ -2,6 +2,7 @@
 import pytest
 from scr.shared.retirement_contract import RetirementOperationConflict
 from scr.stores.access.retirement_library_binding import bind_retirement_library_legacy
+from scr.stores.access.retirement_library_worker import _eligible_jobs
 from scr.stores.access.retirement_library_cleanup import stage_retirement_library_cleanup
 from scr.stores.access.retirement_library_progress import advance_retirement_library
 from scr.stores.access.retirement_library_reconcile import reconcile_retirement_resources
@@ -14,6 +15,7 @@ def test_missing_provider_fails_before_database_access():
     def forbidden():
         raise AssertionError('database access attempted')
     calls = (
+        lambda: _eligible_jobs(None, 'r', 1, None),
         lambda: bind_retirement_library_legacy(None, reference='r', barrier_token=None, library_data=None),
         lambda: stage_retirement_library_cleanup(None, reference='r', library_data=None),
         lambda: advance_retirement_library(None, reference='r', library_data=None),

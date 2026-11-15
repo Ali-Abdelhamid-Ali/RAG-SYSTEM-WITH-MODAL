@@ -1,6 +1,6 @@
 """Remove only approved facts with a proven nominal/current Raven binding."""
 from sqlalchemy import delete, or_, select
-from scr.DB.crud.raven_provenance import canonical_raven_provenance_key
+from scr.shared.provenance_key import canonical_raven_provenance_key
 from scr.DB.models.user_memory_fact import UserMemoryFact
 from scr.shared.retirement_contract import RetirementOperationConflict
 
