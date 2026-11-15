@@ -45,8 +45,16 @@ def test_artifact_fail_closed_before_graph_import(tmp_path,monkeypatch,kind):
     with pytest.raises((g.Refused,FileNotFoundError)):g.check(path=str(f))
 
 def test_startup_rejects_legacy_or_unexpected_policy_before_worker(monkeypatch):
+    from scr.stores.library import semantic_ingestion
+    calls=[]
     monkeypatch.setenv('RAVEN_LIBRARY_CHUNKING_MODE','legacy')
-    with pytest.raises(g.Refused,match='semantic_policy'):g.check(startup=True,path=str(ART))
+    monkeypatch.setattr(g,'checked_artifact',lambda path: calls.append(path) or path)
+    def unexpected_graph(**kwargs):
+        raise AssertionError('graph construction must not start')
+    monkeypatch.setattr(semantic_ingestion,'build_library_ingestion_graph',unexpected_graph)
+    path='/synthetic/public-tokenizer.json'
+    with pytest.raises(g.Refused,match='semantic_policy'):g.check(startup=True,path=path)
+    assert calls == [path]
 
 def test_install_gate_before_database_activation_and_image_has_gate():
     source=(C/'tools/production/install_release.sh').read_text();gate=source.index('semantic_preflight --check-only')

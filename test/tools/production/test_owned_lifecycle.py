@@ -479,6 +479,7 @@ def final_input_layout(monkeypatch):
         return SimpleNamespace(st_uid=uid,st_gid=gid,st_mode=0o40750)
     monkeypatch.setattr(Path,'stat',info)
     monkeypatch.setattr(Path,'read_bytes',lambda p:b'SYNTHETIC_INPUT_ONLY')
+    monkeypatch.setattr(Path,'is_file',lambda p:str(p) in files)
     project={'name':'rag-assistant','compose_files':[release+'compose.yml','/opt/rag-assistant/config/lifecycle.override.yml',ops],'env_files':[production,release+'release.env']}
     project['input_sha256']={name:hashlib.sha256(b'SYNTHETIC_INPUT_ONLY').hexdigest() for name in project['compose_files']+project['env_files']}
     return project,files,production,ops
@@ -498,3 +499,10 @@ def test_first_env_private_but_nonsecret_release_440_accepted(final_input_layout
     stack.verify_inputs(project)
     files[production][2]=0o640
     with pytest.raises(ValueError): stack.verify_inputs(project)
+
+
+def test_final_layout_refuses_missing_approved_input(final_input_layout):
+    project, files, _production, _ops = final_input_layout
+    del files[project['compose_files'][0]]
+    with pytest.raises(ValueError, match='input must be a regular file'):
+        stack.verify_inputs(project)
