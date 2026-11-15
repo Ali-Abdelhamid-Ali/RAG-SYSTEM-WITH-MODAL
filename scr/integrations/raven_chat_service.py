@@ -2332,17 +2332,24 @@ async def mounted_raven_job(
     return await accept_native_job(payload, request)
 
 
-async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh_library_identity: bool = False, selection_cleared: bool = False) -> RavenJobAccepted:
+async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh_library_identity: bool = False, selection_cleared: bool = False, parent_channel_id: str | None = None) -> RavenJobAccepted:
     """Shared application acceptance after the caller authenticates its own boundary.
 
     The caller supplies server-derived identity and trusted native envelope only.
     This use case independently resolves and compares current native evidence;
     it neither authenticates browser tokens nor fabricates service principals.
+    ``parent_channel_id`` is an internal hint from the inbox's proven channel;
+    it is never read from the HTTP body or headers.
     """
     try:
         payload = RavenJobRequest.model_validate(payload)
         if type(selection_cleared) is not bool or (selection_cleared and payload.library_selection is not None):
             raise ValueError("invalid native selection clear")
+        state = request.app.state
+        if (not retirement_http_enabled({'app': request.app})
+                or not callable(getattr(getattr(state, 'retirement_http_barrier', None), 'acquire_worker', None))
+                or not callable(getattr(getattr(state, 'account_epoch_evidence', None), 'account_evidence', None))):
+            raise HTTPException(status_code=503, detail="identity_unavailable")
         lifecycle = getattr(request.app.state, "raven_native_job_lifecycle", None)
         if lifecycle is None:
             # Native acceptance must be explicitly composed with a
@@ -2385,6 +2392,39 @@ async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh
             raise HTTPException(status_code=409, detail="job_epoch_reconciliation_required") from error
         except Exception as error:
             raise HTTPException(status_code=503, detail="job_identity_unavailable") from error
+        source_parent = source.message_channel_id if source.message_channel_id != source.conversation_channel_id else None
+        if parent_channel_id is not None and (
+            not isinstance(parent_channel_id, str) or not parent_channel_id
+            or parent_channel_id == source.conversation_channel_id
+            or (source_parent is not None and source_parent != parent_channel_id)
+        ):
+            raise HTTPException(status_code=409, detail="invalid_thread")
+        parent = parent_channel_id or source_parent
+        session_factory = getattr(request.app.state, "raven_chat_session_factory", None)
+        inherited = None
+        command = parse_assistant_command(source.content)
+        needs_inheritance = parent is not None and (parent_channel_id is not None or (
+            payload.library_selection is None and not selection_cleared
+            and not (payload.attachment_ids and command is None)))
+        if needs_inheritance and not callable(session_factory):
+            raise HTTPException(status_code=503, detail="native_persistence_not_configured")
+        if needs_inheritance:
+            try:
+                inherited = await anyio.to_thread.run_sync(partial(
+                    inherit_native_course_selection, session_factory,
+                    owner_user_id=source.owner_user_id, site=source.site,
+                    channel_id=source.conversation_channel_id, parent_channel_id=parent,
+                    clear_parent=source_parent is not None and command is not None and command.kind == "clear",
+                    identity_epoch=selection_epoch,
+                ))
+            except ValueError as error:
+                if parent_channel_id is None:
+                    raise
+                raise HTTPException(status_code=409, detail="invalid_thread") from error
+            except Exception as error:
+                if parent_channel_id is None:
+                    raise
+                raise HTTPException(status_code=503, detail="thread_seed_unavailable") from error
         library_selection = None
         selection_options = {"fresh_identity": True} if fresh_library_identity else {}
         assistant_turn = False
@@ -2435,22 +2475,15 @@ async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh
             # the fixed "choose a course first" reply instead of being dropped.
             # A text question in a conversation that chose nothing stays plain
             # chat, as before.
-            session_factory = getattr(request.app.state, "raven_chat_session_factory", None)
             saved = None
             command = parse_assistant_command(source.content)
-            if session_factory is not None and source.message_channel_id != source.conversation_channel_id:
+            if parent is not None and session_factory is not None:
                 # M13 T16: the root message of an AI thread lives in the
                 # parent DM (proven by the Raven resolver).  A course the LMS
                 # button chose for that DM seeds the thread on its first
                 # acceptance.  ``/الغاء`` typed in the DM itself also clears
                 # the DM's choice, so the next thread starts with none.
-                saved = await anyio.to_thread.run_sync(partial(
-                    inherit_native_course_selection, session_factory,
-                    owner_user_id=source.owner_user_id, site=source.site,
-                    channel_id=source.conversation_channel_id,
-                    parent_channel_id=source.message_channel_id,
-                    clear_parent=command is not None and command.kind == "clear", identity_epoch=selection_epoch,
-                ))
+                saved = inherited
             elif session_factory is not None:
                 saved = await anyio.to_thread.run_sync(partial(
                     load_native_course_selection, session_factory,

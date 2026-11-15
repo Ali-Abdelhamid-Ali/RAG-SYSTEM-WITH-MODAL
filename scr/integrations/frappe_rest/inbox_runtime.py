@@ -152,19 +152,8 @@ class NativeJobInboxAcceptor:
 
     async def accept(self, question: InboxQuestion) -> InboxAcceptance:
         protected = retirement_http_enabled({'app': self._app})
-        if protected and getattr(self._app.state, 'retirement_http_barrier', None) is None:
+        if not protected or getattr(self._app.state, 'retirement_http_barrier', None) is None:
             return InboxAcceptance('retry', reason='identity_unavailable')
-        if question.parent_channel_id is not None and not protected:
-            try:
-                await _seed_thread_courses(
-                    self._app, owner_user_id=question.owner_user_id, channel_id=question.channel_id,
-                    parent_channel_id=question.parent_channel_id,
-                )
-            except ValueError:
-                return InboxAcceptance("skipped", reason="invalid_thread")
-            except Exception as error:  # noqa: BLE001 - the store is unavailable: try this question again later
-                LOGGER.warning("raven_inbox_thread_seed_failed error_type=%s", type(error).__name__)
-                return InboxAcceptance("retry", reason="thread_seed_unavailable")
         try:
             payload = RavenJobRequest(
                 owner_user_id=question.owner_user_id,
@@ -187,7 +176,8 @@ class NativeJobInboxAcceptor:
             if over:
                 return InboxAcceptance("skipped", reason="rate_limited", status=429, notice=self._rate_limit.notice())
         try:
-            accepted = await accept_native_job(payload, _application_request(self._app))
+            parent = {"parent_channel_id": question.parent_channel_id} if question.parent_channel_id else {}
+            accepted = await accept_native_job(payload, _application_request(self._app), **parent)
         except HTTPException as error:
             reason = _refusal_code(error)
             if error.status_code in _SKIP_STATUSES:
@@ -446,10 +436,10 @@ def build_raven_inbox(
     if chat_settings is None or session_factory is None:
         raise RuntimeError("the Raven inbox requires the configured native chat runtime")
     barrier = getattr(app.state, "retirement_http_barrier", None)
-    if retirement_http_enabled({'app': app}):
-        provider = getattr(app.state, 'account_epoch_evidence', None)
-        if barrier is None or not callable(getattr(provider, 'account_evidence', None)):
-            raise RuntimeError('inbox identity admission unavailable')
+    provider = getattr(app.state, 'account_epoch_evidence', None)
+    if (not retirement_http_enabled({'app': app}) or barrier is None
+            or not callable(getattr(provider, 'account_evidence', None))):
+        raise RuntimeError('inbox identity admission unavailable')
     client = integration.rest_client()
     identity_barrier = (InboxIdentityBarrier(barrier=barrier, identity_client=integration.admission_identity_client(),
                                              site=chat_settings.site) if barrier is not None else None)
