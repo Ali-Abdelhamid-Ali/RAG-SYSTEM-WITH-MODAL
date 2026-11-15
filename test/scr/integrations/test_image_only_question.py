@@ -20,6 +20,7 @@ from scr.integrations.raven_job_service import _image_question_text
 from scr.integrations.raven_multimodal import NativeImageAttachmentReference
 from scr.shared.language import LANGUAGE_RULE_HEADER, image_language_rule
 from scr.stores.access.backend_client import StudentAccessContext
+from scr.shared.account_identity_epoch import identity_epoch_digest
 
 
 def _request(**overrides) -> RavenJobRequest:
@@ -139,7 +140,8 @@ def test_an_image_question_with_no_text_is_delivered_with_no_summary(migrated_na
     from scr.DB.models import RagChatJob
     from test.scr.DB.crud.test_jobs import _model_decision
 
-    access = StudentAccessContext(f"b1.{uuid4().hex[:8]}@example.invalid", "student", ())
+    owner = f"b1.{uuid4().hex[:8]}@example.invalid"
+    access = StudentAccessContext(owner, "student", (), identity_epoch=identity_epoch_digest(owner_user_id=owner, created="2025-01-01 00:00:00"))
     answer_job_id, summary_job_id = uuid4(), uuid4()
     with Session(migrated_native_schema) as session:
         repository = RagChatJobRepository(session)

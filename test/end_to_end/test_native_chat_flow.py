@@ -27,6 +27,9 @@ from scr.DB.crud.jobs import RagChatJobNativeStore, RagChatJobRepository
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.user_memory_fact import UserMemoryFact
 from scr.integrations.model_telemetry import TraceModelRunRecorder
+from scr.integrations.retirement_http_barrier import RetirementHttpAdmission, RetirementHttpBarrierMiddleware
+from scr.integrations.frappe_rest.job_identity_epoch import job_account_evidence
+from scr.stores.access.retirement_worker_barrier import RetirementWorkerBarrier
 from scr.integrations.raven_chat_app import install_raven_chat_routes
 from scr.integrations.raven_chat_service import (
     MedMoHttpChatClient,
@@ -203,8 +206,14 @@ def _fake_provider(request: httpx.Request, calls: list[httpx.Request]) -> httpx.
     )
 
 
-def _app_and_runtime(migrated_native_schema):
+def _app_and_runtime(migrated_native_schema, tmp_path):
     sessions = sessionmaker(bind=migrated_native_schema, autoflush=False, expire_on_commit=False)
+    barrier = RetirementWorkerBarrier(str(tmp_path), sessions)
+    identity_client = SimpleNamespace(
+        get_user=lambda owner: {"name": owner, "enabled": 1, "creation": "2025-01-01 00:00:00"},
+        settings=SimpleNamespace(zone=UTC),
+    )
+    resolve_identity = lambda owner: job_account_evidence(identity_client, owner)
     key = ServiceKey(key_id="jobs-e2e", purpose=ServicePurpose.JOBS, site=_SITE, secret=b"j" * 32)
     auth = ServiceAuthSettings(
         mode="signed",
@@ -249,6 +258,7 @@ def _app_and_runtime(migrated_native_schema):
         owner_queue_limit=8,
         native_acceptor_factory=lambda: native_store,
         native_state_store_factory=lambda: NativeRavenConversationStateStore(sessions),
+        job_identity_epoch_resolver=resolve_identity,
     )
     adapter = RavenNativeSourceAdapter(site=_SITE, resolver=_RavenResolver())
     lifecycle = RavenNativeJobLifecycle(source_adapter=adapter, job_service=service)
@@ -272,8 +282,15 @@ def _app_and_runtime(migrated_native_schema):
         native_worker_store_factory=lambda: native_store,
         native_generation_handler=handler,
         native_only=True,
+        retirement_worker_barrier=barrier,
     )
     app = FastAPI()
+    app.state.retirement_http_configured = True
+    app.state.retirement_http_barrier = barrier
+    app.state.retirement_http_admission = RetirementHttpAdmission()
+    app.state.account_epoch_evidence = SimpleNamespace(account_evidence=resolve_identity)
+    app.state.raven_chat_session_factory = sessions
+    app.add_middleware(RetirementHttpBarrierMiddleware)
     app.state.raven_service_auth_settings = auth
     app.state.raven_service_auth_replay_store = _ReplayStore()
     app.state.raven_chat_settings = _settings()
@@ -286,12 +303,12 @@ def _app_and_runtime(migrated_native_schema):
 
 
 @pytest.mark.non_rag_mariadb
-def test_signed_native_answer_flow_crosses_route_mariadb_worker_telemetry_and_receipt(migrated_native_schema, monkeypatch) -> None:
+def test_signed_native_answer_flow_crosses_route_mariadb_worker_telemetry_and_receipt(migrated_native_schema, monkeypatch, tmp_path) -> None:
     """Component integration only: no real network, browser, Raven, or MedMo service."""
 
     import scr.integrations.raven_job_service as job_service
 
-    app, key, dispatcher, delivery, provider, provider_calls, sessions = _app_and_runtime(migrated_native_schema)
+    app, key, dispatcher, delivery, provider, provider_calls, sessions = _app_and_runtime(migrated_native_schema, tmp_path)
     trace_sink = app.state.test_trace_sink
     stage_events: list[tuple[str, dict[str, object]]] = []
 
