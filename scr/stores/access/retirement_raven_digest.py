@@ -59,6 +59,16 @@ def require_raven_removal_receipt(session, operation):
     receipt = session.get(RetirementRavenReceipt, operation.reference, with_for_update=True)
     if receipt is None:
         raise RetirementOperationConflict('Raven removal acknowledgement required')
+    validate_raven_receipt_metadata(receipt)
+    if receipt.manifest_digest != current_raven_manifest_digest(session, operation):
+        raise RetirementOperationConflict('Raven receipt does not match current manifest')
+    return receipt.manifest_digest
+
+
+def validate_raven_receipt_metadata(receipt):
+    """Validate immutable attestation metadata without requiring live job rows."""
+    if receipt is None:
+        raise RetirementOperationConflict('Raven removal acknowledgement required')
     try:
         metadata = json.loads(receipt.signed_ack)
     except (TypeError, ValueError) as error:
@@ -66,6 +76,6 @@ def require_raven_removal_receipt(session, operation):
     if (not isinstance(metadata, dict) or set(metadata) != {'scope', 'key_id', 'body_sha256'}
             or metadata['scope'] != SCOPE or not isinstance(metadata['key_id'], str) or not metadata['key_id']
             or not isinstance(metadata['body_sha256'], str) or not _HEX.fullmatch(metadata['body_sha256'])
-            or receipt.manifest_digest != current_raven_manifest_digest(session, operation)):
-        raise RetirementOperationConflict('Raven receipt does not match current manifest')
-    return receipt.manifest_digest
+            or not isinstance(receipt.manifest_digest, str) or not _HEX.fullmatch(receipt.manifest_digest)):
+        raise RetirementOperationConflict('Raven receipt metadata invalid')
+    return metadata

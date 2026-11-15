@@ -1,4 +1,4 @@
-"""Signed, bounded export of known Raven job references; not a mounted route."""
+"""Signed, bounded export of known Raven job references."""
 from uuid import UUID
 from fastapi import HTTPException, Request
 from starlette.concurrency import run_in_threadpool
@@ -37,6 +37,8 @@ async def export_raven_manifest(request: Request, *, session_factory, expected_s
         result = await run_in_threadpool(_export, session_factory, body, worker_barrier)
     except RetirementOperationConflict as error:
         raise HTTPException(status_code=409, detail='raven_manifest_conflict') from error
+    except Exception as error:
+        raise HTTPException(status_code=503, detail='raven_manifest_unavailable') from error
     if result is None:
         raise HTTPException(status_code=503, detail='raven_manifest_busy', headers={'Retry-After': '1'})
     return result

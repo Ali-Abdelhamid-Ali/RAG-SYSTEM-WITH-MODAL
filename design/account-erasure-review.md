@@ -8,7 +8,7 @@ This branch ports the locally reviewed account-erasure candidate to its authorit
 - All 294 Python files in the previously captured deployed-source manifest match this base byte for byte. This is not a fresh production-state check.
 - The 39 captured Alembic Python files also match. Add the 11 new revisions as an overlay; do not replace historical migrations. The resulting revision graph has one head and no missing parent.
 - Initial port: 35 existing source files modified, 50 new source modules, no source deletion. Tests are portable under `test/account_erasure`.
-- Local validation: 415 tests passed and 43 pytest subtests passed, with 47 MariaDB tests explicitly skipped because no disposable schema is configured. Network sockets and dotenv/LangSmith tracing were disabled. This total includes the earlier candidate and regression test counts; do not add those counts together.
+- Local validation: 419 tests passed and 47 pytest subtests passed, with 47 MariaDB tests explicitly skipped because no disposable schema is configured. Network sockets and dotenv/LangSmith tracing were disabled. This total includes the earlier candidate and regression test counts; do not add those counts together.
 - New source, migrations and tests remain at or below 150 lines. Some existing modified files exceed that limit; existing responsibilities were preserved rather than split during a provenance-only port.
 
 Reproduce in an environment with the repository's test dependencies:
@@ -67,3 +67,11 @@ Eligibility filters the matching private owner/epoch/resource/version and due pe
 The limit bounds library job claims only. Existing upload, image and semantic/checkpoint scans are not globally bounded by it, and no overall time or transaction-size guarantee is made. Live MariaDB concurrency and full-store completion remain unproven. The explicit function is not activated on production; the coordinator still reports pending legacy evidence rather than complete.
 
 A cross-service test now uses the actual college RevocationDelivery, SignedAdminHTTP and AdminRevocationSigner against the real standalone assistant app, with temporary SQLite and synthetic keys. It checks durable receipt/idempotency and that a wrong response reference/hash is refused even with HTTP 200. It does not prove OAuth revocation or a real Frappe commit.
+
+## Mounted known-Raven-reference exchange
+
+Both actual application factories now install signed ADMIN POST routes `/v1/admin/raven-manifest` and `/v1/admin/raven-removal-receipts`, independently of the legacy bridge flag. They reuse the existing configured retirement barrier and refuse missing runtime/barrier/schema with fixed unavailable errors. Export and receipt SQL execute away from the ASGI event loop. This does not enable any cleanup scheduler or replace the old 410 refusal.
+
+The actual college RavenManifestClient and RavenRemovalDelivery exchange paged job-reference manifests and signed receipts with both actual ASGI factories in local tests. The page limit bounds response items, not the total underlying manifest scan. A receipt covers only known physical/unclassified references, never all Raven content or whole-account erasure. Historical/jobless content remains unresolved; the captured Raven source lacks enough Raven User lifecycle evidence to infer a historical account epoch from membership/name/timestamp alone.
+
+After a real local SQL-finalizer pass, an independently signed retry of the identical prior acknowledgement is accepted from the stored receipt without reconstructing deleted job rows. This requires the same operation binding, active subject, manifest digest and exact original body hash; it creates or changes no receipt. A newly valid same-site ADMIN key may authenticate the retry without overwriting the original receipt metadata. Changed bytes/owner/epoch/digest, reused nonce, missing receipt or a released subject are refused. This is not final account completion and does not release the fence.

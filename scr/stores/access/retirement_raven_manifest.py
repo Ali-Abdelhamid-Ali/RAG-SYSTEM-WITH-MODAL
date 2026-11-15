@@ -16,7 +16,7 @@ def stage_raven_job_manifest(session_factory, *, reference, barrier_token):
 
     Only exact persisted mobile bindings are classified; remaining jobs stay unclassified.
     Missing jobs do not prove an empty Raven inbox;
-    the signed receipt receiver is local and not mounted; it requires separate verified removal.
+    the signed receipt requires separate verified removal.
     """
     if not isinstance(barrier_token, _Lock) or barrier_token.fd is None or barrier_token.retirement_reference != reference:
         raise RetirementOperationConflict('exclusive retirement barrier required')

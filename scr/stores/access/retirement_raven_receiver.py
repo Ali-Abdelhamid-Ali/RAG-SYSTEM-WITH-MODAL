@@ -1,13 +1,15 @@
-"""Authenticated Raven reference-removal acknowledgement; no mounted route."""
+"""Authenticated Raven reference-removal acknowledgement."""
 from hashlib import sha256
 import json
 from fastapi import HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
 from scr.DB.models.retirement_raven_manifest import RetirementRavenReceipt
 from scr.integrations.service_auth import require_service_request
 from scr.shared.service_auth import ServicePurpose
 from scr.stores.access.retirement_operation import RetirementOperationConflict, lock_retirement_subject
-from scr.stores.access.retirement_raven_digest import SCOPE, current_raven_manifest_digest, require_raven_removal_receipt
+from scr.stores.access.retirement_raven_digest import (
+    SCOPE, current_raven_manifest_digest, require_raven_removal_receipt, validate_raven_receipt_metadata)
 
 
 async def receive_raven_removal(request: Request, *, session_factory, expected_site: str):
@@ -30,6 +32,12 @@ async def receive_raven_removal(request: Request, *, session_factory, expected_s
             or body['site'] != expected_site or body['scope'] != SCOPE):
         raise HTTPException(status_code=400, detail='invalid_raven_receipt')
     body_hash = sha256(await request.body()).hexdigest()
+    await run_in_threadpool(_record_removal, session_factory, body, principal.key_id, body_hash)
+    return {'status': 'raven_references_acknowledged', 'reference': body['reference'], 'body_sha256': body_hash}
+
+
+def _record_removal(session_factory, body, key_id, body_hash):
+    """Validate and persist the signed receipt away from the event loop."""
     try:
         with session_factory.begin() as session:
             operation = session.get(IdentityRetirementOperation, body['reference'])
@@ -41,16 +49,25 @@ async def receive_raven_removal(request: Request, *, session_factory, expected_s
                 (body['site'], body['owner_user_id'], body['identity_epoch'], body['reference'])
                     or subject.active_reference != operation.reference or operation.state == 'complete'):
                 raise RetirementOperationConflict('retirement binding conflict')
+            receipt = session.get(RetirementRavenReceipt, operation.reference, with_for_update=True)
+            if operation.state == 'sql_pass_completed':
+                # Jobs no longer exist; replay only the exact attested bytes.
+                # A newly verified ADMIN key for the same site may be rotated.
+                metadata = validate_raven_receipt_metadata(receipt)
+                if (receipt.manifest_digest != body['manifest_digest']
+                        or metadata['body_sha256'] != body_hash):
+                    raise RetirementOperationConflict('Raven receipt replay conflicts')
+                return
             digest = current_raven_manifest_digest(session, operation)
             if body['manifest_digest'] != digest:
                 raise RetirementOperationConflict('Raven manifest digest mismatch')
-            receipt = session.get(RetirementRavenReceipt, operation.reference, with_for_update=True)
             if receipt is None:
-                metadata = {'scope': SCOPE, 'key_id': principal.key_id, 'body_sha256': body_hash}
+                metadata = {'scope': SCOPE, 'key_id': key_id, 'body_sha256': body_hash}
                 session.add(RetirementRavenReceipt(reference=operation.reference, manifest_digest=digest,
                     signed_ack=json.dumps(metadata, sort_keys=True, separators=(',', ':'))))
             else:
                 require_raven_removal_receipt(session, operation)
     except RetirementOperationConflict as error:
         raise HTTPException(status_code=409, detail='raven_receipt_conflict') from error
-    return {'status': 'raven_references_acknowledged', 'reference': body['reference'], 'body_sha256': body_hash}
+    except Exception as error:
+        raise HTTPException(status_code=503, detail='raven_receipt_unavailable') from error

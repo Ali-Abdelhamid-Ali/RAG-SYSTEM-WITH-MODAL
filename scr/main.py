@@ -60,6 +60,7 @@ from scr.integrations.lms_sync_api import install_lms_sync_routes
 from scr.integrations.lms_sync_app import install_lms_sync_requester
 from scr.stores.access.identity_retirement import install_identity_retirement_route
 from scr.stores.access.retirement_revocation_route import install_retirement_revocation_route
+from scr.stores.access.retirement_raven_routes import install_retirement_raven_routes
 from scr.stores.library.search_pipeline import (
     HybridLibraryPipelineReadiness,
 )
@@ -1060,6 +1061,7 @@ def create_app() -> FastAPI:
     # The signed revocation receipt is available independently of the legacy
     # bridge flag. The old destructive endpoint remains an authenticated refusal.
     install_retirement_revocation_route(app)
+    install_retirement_raven_routes(app)
     if surface.legacy_bridge_routes_enabled:
         install_identity_retirement_route(app)
     # M13 T13: the bridge's LMS change notice.  Mounted here, like every
