@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import sessionmaker
 
+from scr.DB.models.retirement_completion import RetirementCompletion
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
 from scr.stores.access.retirement_revocation_route import REVOCATION_PATH
@@ -51,7 +52,7 @@ class RevocationCrossServiceTest(unittest.TestCase):
         @event.listens_for(self.engine, 'connect')
         def collation(conn, _):
             conn.create_collation('utf8mb4_unicode_ci', lambda a, b: (a > b) - (a < b))
-        for model in (IdentityRetirementSubject, IdentityRetirementOperation, RetirementCacheDrain):
+        for model in (IdentityRetirementSubject, IdentityRetirementOperation, RetirementCompletion, RetirementCacheDrain):
             model.__table__.create(self.engine)
         self.factory = sessionmaker(self.engine, expire_on_commit=False)
         app = app_fixture._standalone_app()

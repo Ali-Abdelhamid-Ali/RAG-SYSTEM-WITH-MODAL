@@ -26,6 +26,7 @@ def _job():
         id=uuid4(), chat_id=None, kind="answer", question="Explain anemia causes.", question_digest="a" * 64,
         question_message_id="mobile:" + str(uuid4()), owner_user_id="student-a", site="raven.localhost",
         channel_id="mobile:abc", source_revision=0, lease_fence=4, reply_message_id=None,
+        owner_identity_epoch="a" * 64,
     )
 
 
@@ -44,6 +45,10 @@ def _dispatcher(outcome, log: list[str], publisher=None) -> RavenJobDispatcher:
         native_worker_store_factory=lambda: SimpleNamespace(),
         native_generation_handler=lambda _job: None,
         native_only=True,
+        # These tests call delivery after admission; barrier admission itself is
+        # covered by account_erasure/test_retirement_worker_progress.py.
+        retirement_worker_barrier=SimpleNamespace(
+            acquire_worker=lambda **_scope: SimpleNamespace(close=lambda: None)),
         job_done_publisher=publisher if publisher is not None else _Publisher(log),
     )
 

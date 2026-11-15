@@ -13,6 +13,7 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
+from scr.DB.models.retirement_completion import RetirementCompletion
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
 from scr.shared.service_auth import ServiceAuthRequest, ServiceAuthSettings, ServiceKey, ServicePurpose, sign_http_request
@@ -36,7 +37,7 @@ class ReceiptTests(unittest.TestCase):
         self.addCleanup(self.engine.dispose)
         @event.listens_for(self.engine, 'connect')
         def collation(conn, _): conn.create_collation('utf8mb4_unicode_ci', lambda a,b: (a>b)-(a<b))
-        for model in (IdentityRetirementSubject, IdentityRetirementOperation, RetirementCacheDrain): model.__table__.create(self.engine)
+        for model in (IdentityRetirementSubject, IdentityRetirementOperation, RetirementCompletion, RetirementCacheDrain): model.__table__.create(self.engine)
         self.factory = sessionmaker(self.engine, expire_on_commit=False)
         self.body = dict(site='school', owner_user_id='student@example.org', identity_epoch='a'*64,
                          reference='operation-123', state='oauth_revoked')
@@ -101,16 +102,16 @@ class CacheGuardTests(unittest.TestCase):
     setUp = ReceiptTests.setUp
     def test_inflight_cache_writer_blocks_exclusive_and_late_writer_refused(self):
         site, owner = 'school', 'second@example.org'
-        writer = self.barrier.acquire_worker(site=site, owner_user_id=owner)
+        writer = self.barrier.acquire_worker(site=site, owner_user_id=owner, identity_epoch='c'*64)
         with self.factory.begin() as session:
             start_retirement(session, reference='second-123', site=site, owner_user_id=owner, identity_epoch='c'*64)
         self.assertIsNone(self.barrier.acquire_retirement(reference='second-123'))
         writer.close()
         exclusive = self.barrier.acquire_retirement(reference='second-123')
         try:
-            self.assertIsNone(self.barrier.acquire_worker(site=site, owner_user_id=owner))
+            self.assertIsNone(self.barrier.acquire_worker(site=site, owner_user_id=owner, identity_epoch='c'*64))
         finally: exclusive.close()
-        self.assertIsNone(self.barrier.acquire_worker(site=site, owner_user_id=owner))
+        self.assertIsNone(self.barrier.acquire_worker(site=site, owner_user_id=owner, identity_epoch='c'*64))
 
     def test_late_positive_cache_write_is_rejected(self):
         from test_mobile_image_epoch_auth_independent import Authority, Cache, Limiter
@@ -118,7 +119,7 @@ class CacheGuardTests(unittest.TestCase):
         cache = Cache()
         verifier = BearerIdentityVerifier(Authority([True]), policy=BearerVerificationPolicy(frozenset({'client'}), 60, 1),
             limiter=Limiter(), wall_clock=lambda: 1000, positive_cache=cache,
-            positive_cache_guard=lambda owner: self.barrier.acquire_worker(site='school', owner_user_id=owner))
+            positive_cache_guard=lambda owner, epoch: self.barrier.acquire_worker(site='school', owner_user_id=owner, identity_epoch=epoch))
         with self.factory.begin() as session:
             start_retirement(session, reference='another-123', site='school', owner_user_id='user@example.invalid', identity_epoch='b'*64)
         with self.assertRaises(MobileAuthUnavailable): verifier.verify('opaque', client_ip='x')

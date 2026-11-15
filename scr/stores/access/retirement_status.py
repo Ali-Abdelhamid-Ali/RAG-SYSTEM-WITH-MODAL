@@ -10,13 +10,19 @@ from scr.integrations.service_auth import require_service_request
 from scr.shared.service_auth import ServicePurpose
 from scr.stores.access.retirement_operation import RetirementOperationConflict
 from scr.stores.access.retirement_legacy_progress import legacy_evidence_status
+from scr.stores.access.retirement_completion_contract import retirement_binding_digest
+from scr.stores.access.retirement_completion_ready import completed_status, prepare_retirement_readiness
+from scr.stores.access.retirement_tenant import tenant_from_app_state
 
 STATUS_PATH = '/v1/admin/retirement-status'
 router = APIRouter()
 
 
-def _read_status(factory, body):
+def _read_status(factory, body, worker_barrier=None, tenant_scope=None):
     with factory() as session:
+        terminal = completed_status(session, body)
+        if terminal is not None:
+            return terminal
         operation = session.get(IdentityRetirementOperation, body['reference'])
         if operation is None or (operation.site, operation.owner_user_id, operation.identity_epoch) != (
                 body['site'], body['owner_user_id'], body['identity_epoch']):
@@ -34,8 +40,14 @@ def _read_status(factory, body):
                 'known_mobile_job_images':counts.get('known_mobile_image_jobs'),
                 'unclassified_job_origin_count':counts.get('unclassified_job_origin_count'),
                 'image_proof_scope':counts.get('image_proof_scope'),
-                'historical_storage_scope':'unassessed', 'account_deletion_complete':False}
+                'historical_storage_scope':'unassessed', 'account_deletion_complete':False,
+                'data_erasure_ready':False}
     result['legacy_identity_pending'] = legacy_evidence_status(factory, reference=body['reference']) == 'legacy_identity_evidence_pending'
+    if result['state'] == 'sql_pass_completed' and worker_barrier is not None:
+        ready = prepare_retirement_readiness(factory, body, worker_barrier=worker_barrier, tenant_scope=tenant_scope)
+        result.update(ready)
+        if ready.get('data_erasure_ready') is True:
+            result['historical_storage_scope'] = 'configured_application_sources'
     return result
 
 
@@ -59,7 +71,13 @@ async def retirement_status(request: Request):
             or body['site'] != site):
         raise HTTPException(status_code=400,detail='invalid_retirement_status')
     try:
-        return await run_in_threadpool(_read_status,factory,body)
+        retirement_binding_digest(**body)
+    except ValueError as error:
+        raise HTTPException(status_code=400,detail='invalid_retirement_status') from error
+    try:
+        tenant = tenant_from_app_state(state, site)
+        return await run_in_threadpool(_read_status, factory, body,
+            getattr(state, 'retirement_http_barrier', None), tenant)
     except RetirementOperationConflict as error:
         raise HTTPException(status_code=409,detail='retirement_status_conflict') from error
     except Exception as error:
@@ -67,4 +85,6 @@ async def retirement_status(request: Request):
 
 
 def install_retirement_status_route(app):
+    from scr.stores.access.retirement_completion_route import install_retirement_completion_route
     app.include_router(router)
+    install_retirement_completion_route(app)

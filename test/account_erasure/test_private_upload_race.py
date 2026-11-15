@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
+from scr.DB.models.retirement_completion import RetirementCompletion
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.DB.models.private_upload_reservation import PrivateUploadReservation
 from scr.DB.models.rag_library import RagLibraryVersion
@@ -27,7 +28,7 @@ class PrivateUploadRaceTests(unittest.TestCase):
             @event.listens_for(engine, "connect")
             def collation(connection, _record):
                 connection.create_collation("utf8mb4_unicode_ci", lambda a, b: (a > b) - (a < b))
-            for model in (IdentityRetirementSubject, IdentityRetirementOperation, PrivateUploadReservation, RagLibraryVersion):
+            for model in (IdentityRetirementSubject, IdentityRetirementOperation, RetirementCompletion, PrivateUploadReservation, RagLibraryVersion):
                 model.__table__.create(engine)
             factory = sessionmaker(engine)
             store = LibraryOriginalStore(Path(tmp) / "originals")

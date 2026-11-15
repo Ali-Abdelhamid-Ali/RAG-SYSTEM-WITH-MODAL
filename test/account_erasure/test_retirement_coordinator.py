@@ -21,8 +21,10 @@ from scr.DB.models.checkpoint_ownership import CheckpointOwnership
 from scr.DB.models.retirement_checkpoint_receipt import RetirementCheckpointReceipt
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
 from retirement_coordinator_schema_fixture import extra_models
+from retirement_sql_trace_fixture import synthetic_empty_trace_service, record_synthetic_raven_receipt
 from scr.stores.Orchestration.checkpoint_scope import memory_thread_prefix
 import test_retirement_checkpoint_sweep as checkpoint_fixtures
+from scr.DB.models.retirement_completion import RetirementCompletion
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.DB.models.private_upload_reservation import PrivateUploadReservation
 from scr.DB.models.question_image_reservation import QuestionImageReservation
@@ -38,7 +40,6 @@ from scr.stores.library.semantic_checkpoint import SemanticCheckpoint, checkpoin
 from scr.stores.library.storage import LibraryOriginalStore
 from scr.stores.library.worker import LibraryWorker
 
-
 class _Qdrant:
     def __init__(self): self.deleted = []
     def delete_version(self, *, collection_name, version_id): self.deleted.append(version_id)
@@ -52,7 +53,7 @@ class RetirementCoordinatorTests(unittest.TestCase):
             @event.listens_for(engine, "connect")
             def collation(connection, _record):
                 connection.create_collation("utf8mb4_unicode_ci", lambda a, b: (a > b) - (a < b))
-            for model in (IdentityRetirementSubject, IdentityRetirementOperation, PrivateUploadReservation,
+            for model in (IdentityRetirementSubject, IdentityRetirementOperation, RetirementCompletion, PrivateUploadReservation,
                           QuestionImageReservation, RetirementSemanticReceipt, CheckpointOwnership,
                           RetirementCheckpointReceipt, RetirementCacheDrain, *extra_models(), RagLibraryResource,
                           RagLibraryVersion, RagLibraryJob, RagLibrarySearchLease):
@@ -88,30 +89,16 @@ class RetirementCoordinatorTests(unittest.TestCase):
             image_key = _key(evidence.channel_id, evidence.message_id, evidence.index)
             image_store.put_reserved(image_key, b"synthetic-image", ttl_seconds=3600, reservation_id=rid)
             barrier = RetirementWorkerBarrier(str(originals.root), factory)
-            active_worker = barrier.acquire_worker(site="site", owner_user_id=owner)
+            active_worker = barrier.acquire_worker(site="site", owner_user_id=owner, identity_epoch=epoch)
             self.assertIsNotNone(active_worker)
             with factory.begin() as session:
                 start_retirement(session, reference="operation-123", site="site", owner_user_id=owner, identity_epoch=epoch)
             args = dict(reference="operation-123", original_store=originals, image_store=image_store,
-                        image_root=str(image_root), semantic_root=semantic_root, worker_barrier=barrier,
+                        image_root=str(image_root), semantic_root=semantic_root, worker_barrier=barrier, trace_service=synthetic_empty_trace_service(originals.root),
                         checkpoint_store=checkpoint_store)
             self.assertEqual(run_retirement_cycle(factory, **args).state, "worker_drain_pending")
             self.assertIsNotNone(image_store.get(image_key))
             active_worker.close()
-            with patch("scr.integrations.assistant_mobile.question_image_reservation.erase_reserved_image", side_effect=OSError("outage")):
-                with self.assertRaises(OSError): run_retirement_cycle(factory, **args)
-            with factory() as session:
-                self.assertEqual(session.get(IdentityRetirementOperation, "operation-123").state, "cleaning")
-                self.assertEqual(session.get(QuestionImageReservation, rid).state, "reserved")
-            result = run_retirement_cycle(factory, **args)
-            self.assertEqual((result.state, result.cleaned_images), ("library_cleanup_pending", 1))
-            self.assertIsNone(image_store.get(image_key))
-            qdrant = _Qdrant()
-            worker = LibraryWorker(session_factory=factory, pipeline=None, originals=originals,
-                                   hybrid_qdrant=qdrant, semantic_checkpoint_root=semantic_root)
-            self.assertEqual(worker.run_once().outcome, "completed")
-            result = run_retirement_cycle(factory, **args)
-            self.assertEqual(result.state, "revocation_ack_pending")
             app = FastAPI()
             key = ServiceKey("admin", ServicePurpose.ADMIN, "site", b"x" * 32)
             app.state.raven_service_auth_settings = ServiceAuthSettings("signed", "isolated", "testserver", (key,),
@@ -125,6 +112,20 @@ class RetirementCoordinatorTests(unittest.TestCase):
             signed = ServiceAuthRequest("POST", "http", "testserver", "/receipt", "", {}, body)
             headers = sign_http_request(signed, key=key, owner_user_id=None, channel_id=None, nonce=uuid4().hex)
             self.assertEqual(TestClient(app).post("/receipt", content=body, headers=headers).status_code, 200)
+            with patch("scr.integrations.assistant_mobile.question_image_reservation.erase_reserved_image", side_effect=OSError("outage")):
+                with self.assertRaises(OSError): run_retirement_cycle(factory, **args)
+            with factory() as session:
+                self.assertEqual(session.get(IdentityRetirementOperation, "operation-123").state, "cleaning")
+                self.assertEqual(session.get(QuestionImageReservation, rid).state, "reserved")
+            result = run_retirement_cycle(factory, **args)
+            self.assertEqual((result.state, result.cleaned_images), ("library_cleanup_pending", 1))
+            self.assertIsNone(image_store.get(image_key))
+            qdrant = _Qdrant()
+            worker = LibraryWorker(session_factory=factory, pipeline=None, originals=originals,
+                                   hybrid_qdrant=qdrant, semantic_checkpoint_root=semantic_root)
+            self.assertEqual(worker.run_once().outcome, "completed")
+            result = run_retirement_cycle(factory, **args)
+            self.assertEqual(result.state, "cache_expiry_pending")
             self.assertEqual(run_retirement_cycle(factory, **args).state, "cache_expiry_pending")
             with factory.begin() as session:
                 row = session.get(RetirementCacheDrain, "operation-123")
@@ -135,6 +136,12 @@ class RetirementCoordinatorTests(unittest.TestCase):
                 self.assertEqual(row.not_before, deadline)
                 row.started_at = row.started_at - timedelta(hours=2)
                 row.not_before = row.started_at + timedelta(seconds=3601)
+            self.assertEqual(run_retirement_cycle(factory, **args).state, "raven_ack_pending")
+            token = barrier.acquire_retirement(reference="operation-123")
+            try:
+                record_synthetic_raven_receipt(factory, reference="operation-123", barrier_token=token)
+            finally:
+                token.close()
             self.assertEqual(run_retirement_cycle(factory, **args).state, "sql_pass_completed")
             self.assertNotIn(prefix + "0", checkpoint_store.saver.tables["checkpoints"])
             self.assertIn(legacy + "0", checkpoint_store.saver.tables["checkpoints"])

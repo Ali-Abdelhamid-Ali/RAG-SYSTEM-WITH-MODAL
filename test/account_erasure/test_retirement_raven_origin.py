@@ -1,4 +1,4 @@
-"""Only durable and re-derived mobile provenance avoids Raven receipt."""
+"""Durable mobile provenance avoids exporting mobile IDs, while College ACK remains required."""
 from scr.integrations.assistant_mobile.question_images import FileMobileImageStore
 from uuid import uuid4
 from scr.DB.models.mobile_assistant_turn import MobileAssistantTurn
@@ -11,7 +11,7 @@ from scr.stores.access.retirement_operation import RetirementOperationConflict
 from scr.stores.access.retirement_raven_manifest import stage_raven_job_manifest
 from scr.stores.access.retirement_raven_digest import current_raven_manifest_document
 from scr.stores.access.retirement_sql_finalizer import finalize_retirement_sql
-from retirement_sql_fixture import SQLFinalizerFixture
+from retirement_sql_trace_fixture import SyntheticSQLFinalizerFixture as SQLFinalizerFixture, record_synthetic_raven_receipt
 
 
 class RavenOriginTests(SQLFinalizerFixture):
@@ -37,16 +37,20 @@ class RavenOriginTests(SQLFinalizerFixture):
         return stage_raven_job_manifest(self.factory, reference='operation-123', barrier_token=self.token)
 
     def final(self):
+        self.ensure_synthetic_trace_receipt()
         return finalize_retirement_sql(self.factory, reference='operation-123', barrier_token=self.token,
                                        semantic_root=self.tmp.name, image_root=self.tmp.name,
                                        image_store=FileMobileImageStore(self.tmp.name,min_free_bytes=0,sweep_seconds=60))
 
-    def test_mobile_only_does_not_require_raven_receipt(self):
-        ident = self.mobile(); result = self.final()
+    def test_mobile_only_still_requires_raven_receipt(self):
+        ident = self.mobile()
+        with self.assertRaisesRegex(RetirementOperationConflict, 'acknowledgement'): self.final()
+        record_synthetic_raven_receipt(self.factory, reference='operation-123', barrier_token=self.token)
+        result = self.final()
         self.assertEqual((result['jobs'], result['mobile_turns']), (1, 1))
         with self.factory() as s:
             self.assertEqual(s.get(RetirementRavenManifest, ('operation-123', str(ident))).source_kind, 'mobile_verified')
-            self.assertIsNone(s.get(RetirementRavenReceipt, 'operation-123'))
+            self.assertIsNotNone(s.get(RetirementRavenReceipt, 'operation-123'))
 
     def test_mixed_exports_only_unclassified_and_waits(self):
         mobile = self.mobile(); native = uuid4()
@@ -103,7 +107,9 @@ class RavenOriginTests(SQLFinalizerFixture):
         self.mobile(course="", delivered=True)
         self.mobile(conversation=str(uuid4()), delivered=True)
         self.mobile(course="", conversation=str(uuid4()), delivered=True)
+        with self.assertRaisesRegex(RetirementOperationConflict, 'acknowledgement'): self.final()
+        record_synthetic_raven_receipt(self.factory, reference='operation-123', barrier_token=self.token)
         result = self.final()
         self.assertEqual((result["jobs"], result["mobile_turns"]), (3, 3))
         with self.factory() as s:
-            self.assertIsNone(s.get(RetirementRavenReceipt, "operation-123"))
+            self.assertIsNotNone(s.get(RetirementRavenReceipt, "operation-123"))

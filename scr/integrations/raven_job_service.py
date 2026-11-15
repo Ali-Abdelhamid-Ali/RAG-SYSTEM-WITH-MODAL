@@ -4731,7 +4731,7 @@ class RavenJobDispatcher:
         barrier = self._retirement_worker_barrier
         try:
             token = await anyio.to_thread.run_sync(partial(
-                barrier.acquire_worker, site=job.site, owner_user_id=job.owner_user_id))
+                barrier.acquire_worker, site=job.site, owner_user_id=job.owner_user_id, identity_epoch=job.owner_identity_epoch))
         except Exception as error:
             LOGGER.warning("raven_worker_barrier_unavailable error_type=%s", type(error).__name__)
             return

@@ -17,6 +17,7 @@ from scr.stores.access.retirement_raven_progress import advance_known_raven_refe
 from scr.stores.access.retirement_raven_manifest import stage_raven_job_manifest
 from scr.stores.access.retirement_legacy_progress import legacy_evidence_status
 from scr.stores.access.retirement_sql_finalizer import finalize_retirement_sql
+from scr.stores.access.retirement_trace_evidence import require_trace_scope_receipt
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,7 +29,7 @@ class RetirementCycleResult:
 
 def run_retirement_cycle(session_factory, *, reference: str, original_store, image_store,
                          image_root: str, semantic_root: str, worker_barrier, checkpoint_store=None,
-                         retry_failed: bool = False) -> RetirementCycleResult:
+                         retry_failed: bool = False, trace_service=None, tenant_scope=None) -> RetirementCycleResult:
     """Take the exclusive worker barrier before any cleanup pass."""
     if type(retry_failed) is not bool:
         raise ValueError("retry_failed must be boolean")
@@ -38,13 +39,13 @@ def run_retirement_cycle(session_factory, *, reference: str, original_store, ima
     try:
         return _run_cycle(session_factory, reference=reference, original_store=original_store,
             image_store=image_store, image_root=image_root, semantic_root=semantic_root, retry_failed=retry_failed,
-            checkpoint_store=checkpoint_store, barrier_token=token)
+            checkpoint_store=checkpoint_store, barrier_token=token, trace_service=trace_service, tenant_scope=tenant_scope)
     finally:
         token.close()
 
 
 def _run_cycle(session_factory, *, reference, original_store, image_store, image_root, semantic_root,
-               retry_failed, checkpoint_store, barrier_token):
+               retry_failed, checkpoint_store, barrier_token, trace_service=None, tenant_scope=None):
     """Internal shared runner: caller holds the exclusive token until return."""
     if (not isinstance(barrier_token, _Lock) or barrier_token.fd is None
             or barrier_token.retirement_reference != reference):
@@ -60,9 +61,19 @@ def _run_cycle(session_factory, *, reference, original_store, image_store, image
         else:
             state = operation.state
     if state == "sql_pass_completed":
+        with session_factory() as session:
+            try:
+                require_trace_scope_receipt(session, reference)
+            except RetirementOperationConflict:
+                return RetirementCycleResult("sql_pass_completed_trace_pending", 0, 0)
         legacy = legacy_evidence_status(session_factory, reference=reference)
         return RetirementCycleResult("sql_pass_completed_legacy_pending" if legacy == "legacy_identity_evidence_pending" else state, 0, 0)
     stage_raven_job_manifest(session_factory, reference=reference, barrier_token=barrier_token)
+    if trace_service is None:
+        return RetirementCycleResult("trace_cleanup_pending", 0, 0)
+    trace_state = trace_service.run(session_factory, reference=reference, barrier_token=barrier_token)
+    if trace_state != 'trace_cleanup_completed':
+        return RetirementCycleResult(trace_state, 0, 0)
     uploads = 0
     if state in {"accepted", "cleaning"}:
         uploads = run_retirement_upload_recovery(session_factory, reference=reference, original_store=original_store)
@@ -97,5 +108,5 @@ def _run_cycle(session_factory, *, reference, original_store, image_store, image
         return RetirementCycleResult(raven, uploads, images)
     legacy = legacy_evidence_status(session_factory, reference=reference)
     # This removes only independently attributed SQL, never completes the account.
-    finalize_retirement_sql(session_factory, reference=reference, barrier_token=barrier_token, semantic_root=semantic_root, image_store=image_store, image_root=image_root)
+    finalize_retirement_sql(session_factory, reference=reference, barrier_token=barrier_token, semantic_root=semantic_root, image_store=image_store, image_root=image_root, tenant_scope=tenant_scope)
     return RetirementCycleResult("sql_pass_completed_legacy_pending" if legacy == "legacy_identity_evidence_pending" else "sql_pass_completed", uploads, images)

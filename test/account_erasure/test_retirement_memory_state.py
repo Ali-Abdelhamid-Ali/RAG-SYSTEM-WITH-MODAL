@@ -7,7 +7,7 @@ from scr.DB.models.retirement_checkpoint_receipt import RetirementCheckpointRece
 from scr.stores.Orchestration.checkpoint_scope import memory_thread_prefix
 from scr.stores.access import StudentAccessContext
 from scr.stores.access.retirement_operation import RetirementOperationConflict
-from retirement_sql_fixture import SQLFinalizerFixture
+from retirement_sql_trace_fixture import SyntheticSQLFinalizerFixture as SQLFinalizerFixture
 
 
 class MemoryFinalizerTests(SQLFinalizerFixture):

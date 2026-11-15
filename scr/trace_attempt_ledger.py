@@ -77,12 +77,21 @@ class TraceAttemptLedger:
             except FileNotFoundError: pass
             os.close(directory)
 
+    @staticmethod
+    def subject_digest(*, site, owner, epoch):
+        return _scope(site, owner, epoch)
+
     def list_subject(self, *, site, owner, epoch, limit=10000):
+        return self.list_scope_digest(self.subject_digest(site=site, owner=owner, epoch=epoch), limit=limit)
+
+    def list_scope_digest(self, scope_digest, *, limit=10000):
+        if not isinstance(scope_digest, str) or not _HEX.fullmatch(scope_digest):
+            raise ValueError('trace scope digest invalid')
         if type(limit) is not int or not 1 <= limit <= 10000:
             raise ValueError('trace attempt limit invalid')
         directory = self._directory()
         try:
-            prefix = _scope(site, owner, epoch) + '-'
+            prefix = scope_digest + '-'
             names = sorted(name for name in os.listdir(directory) if name.startswith(prefix) and name.endswith('.json'))
             if len(names) > limit:
                 raise ValueError('trace attempts exceed limit')

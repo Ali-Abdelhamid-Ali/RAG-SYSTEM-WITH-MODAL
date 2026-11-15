@@ -551,7 +551,7 @@ def build_assistant_mobile_service(
     adapter = RavenNativeSourceAdapter(site=chat_settings.site, resolver=None)  # type: ignore[arg-type]
     def cache_guard_for_site():
         barrier = getattr(app.state, "retirement_http_barrier", None)
-        return None if barrier is None else lambda owner: barrier.acquire_worker(site=chat_settings.site, owner_user_id=owner)
+        return None if barrier is None else lambda owner, epoch: barrier.acquire_worker(site=chat_settings.site, owner_user_id=owner, identity_epoch=epoch)
     if integration.identity_source.source == "dev_static":
         identities = integration.library_identity_client()
         verifier: Any = DevStaticTokenIdentity(secret=chat_settings.service_token, identities=identities)

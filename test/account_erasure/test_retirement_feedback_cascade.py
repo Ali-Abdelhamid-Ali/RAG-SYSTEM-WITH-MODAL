@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.student_feedback_event import StudentFeedbackEvent
-from retirement_sql_fixture import SQLFinalizerFixture
+from retirement_sql_trace_fixture import SyntheticSQLFinalizerFixture as SQLFinalizerFixture
 
 
 class FeedbackCascadeTests(SQLFinalizerFixture):

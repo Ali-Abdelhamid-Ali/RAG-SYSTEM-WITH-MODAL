@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import sessionmaker
+from scr.DB.models.retirement_completion import RetirementCompletion
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.DB.models.private_upload_reservation import PrivateUploadReservation
 from scr.DB.models.rag_library import RagLibraryJob, RagLibraryResource, RagLibrarySearchLease, RagLibraryVersion
@@ -23,7 +24,7 @@ class RetirementOperationTests(unittest.TestCase):
         @event.listens_for(self.engine, "connect")
         def collation(connection, _record):
             connection.create_collation("utf8mb4_unicode_ci", lambda a, b: (a > b) - (a < b))
-        for model in (PrivateUploadReservation, IdentityRetirementOperation, IdentityRetirementSubject, RagLibraryResource, RagLibraryVersion, RagLibraryJob, RagLibrarySearchLease):
+        for model in (PrivateUploadReservation, IdentityRetirementOperation, IdentityRetirementSubject, RetirementCompletion, RagLibraryResource, RagLibraryVersion, RagLibraryJob, RagLibrarySearchLease):
             model.__table__.create(self.engine)
         self.factory = sessionmaker(self.engine)
         self.subject = dict(reference="operation-123", site="site", owner_user_id="student@example.com", identity_epoch="a" * 64)

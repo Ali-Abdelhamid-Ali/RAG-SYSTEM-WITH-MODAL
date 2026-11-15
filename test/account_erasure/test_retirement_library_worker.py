@@ -7,6 +7,7 @@ from unittest.mock import patch
 from uuid import uuid4
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import sessionmaker
+from scr.DB.models.retirement_completion import RetirementCompletion
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.mobile_assistant_turn import MobileAssistantTurn
@@ -14,6 +15,8 @@ from scr.DB.models.private_upload_reservation import PrivateUploadReservation
 from scr.DB.models.question_image_reservation import QuestionImageReservation
 from scr.DB.models.retirement_semantic_receipt import RetirementSemanticReceipt
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
+from scr.DB.models.retirement_raven_manifest import RetirementRavenManifest
+from retirement_sql_trace_fixture import create_synthetic_trace_tables, synthetic_empty_trace_service
 from scr.DB.models.rag_library import RagLibraryJob, RagLibraryResource, RagLibraryVersion, RagLibrarySearchLease
 from scr.integrations.assistant_mobile.question_images import FileMobileImageStore, _key
 from scr.integrations.assistant_mobile.question_image_erasure import QuestionImageEvidence
@@ -40,10 +43,12 @@ class ScopedLibraryWorkerTests(unittest.TestCase):
         @event.listens_for(self.engine, 'connect')
         def collation(connection, _):
             connection.create_collation('utf8mb4_unicode_ci', lambda a,b: (a>b)-(a<b))
-        for model in (IdentityRetirementSubject, IdentityRetirementOperation, PrivateUploadReservation,
+        for model in (IdentityRetirementSubject, IdentityRetirementOperation, RetirementCompletion, PrivateUploadReservation,
                       QuestionImageReservation, RetirementSemanticReceipt, RetirementCacheDrain,
                       RagLibraryResource, RagLibraryVersion, RagLibraryJob, RagLibrarySearchLease, RagChatJob, MobileAssistantTurn):
             model.__table__.create(self.engine)
+        RetirementRavenManifest.__table__.create(self.engine, checkfirst=True)
+        create_synthetic_trace_tables(self.engine)
         self.factory = sessionmaker(self.engine, expire_on_commit=False)
         self.originals = LibraryOriginalStore(self.root/'originals'); self.originals.root.mkdir()
         self.image_root = self.root/'images'; self.image_root.mkdir()
@@ -54,7 +59,8 @@ class ScopedLibraryWorkerTests(unittest.TestCase):
         self.qdrant = Qdrant()
         self.args = dict(reference='operation-123', original_store=self.originals, image_store=self.image_store,
                          image_root=str(self.image_root), semantic_root=str(self.semantic_root),
-                         worker_barrier=self.barrier, hybrid_qdrant=self.qdrant)
+                         worker_barrier=self.barrier, hybrid_qdrant=self.qdrant,
+                         trace_service=synthetic_empty_trace_service(self.originals.root))
         with self.factory.begin() as session:
             start_retirement(session, reference=self.args['reference'], site='site',
                              owner_user_id=self.owner, identity_epoch=self.epoch)

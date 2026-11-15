@@ -14,6 +14,7 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import sessionmaker
+from scr.DB.models.retirement_completion import RetirementCompletion
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.mobile_assistant_turn import MobileAssistantTurn
@@ -32,7 +33,7 @@ class RavenExportTests(unittest.TestCase):
         self.engine = create_engine('sqlite:///' + self.tmp.name + '/db'); self.addCleanup(self.engine.dispose)
         @event.listens_for(self.engine, 'connect')
         def collation(conn, _): conn.create_collation('utf8mb4_unicode_ci',lambda a,b:(a>b)-(a<b))
-        for model in (IdentityRetirementSubject,IdentityRetirementOperation,RagChatJob,RetirementRavenManifest,MobileAssistantTurn):
+        for model in (IdentityRetirementSubject,IdentityRetirementOperation, RetirementCompletion,RagChatJob,RetirementRavenManifest,MobileAssistantTurn):
             model.__table__.create(self.engine)
         self.factory = sessionmaker(self.engine,expire_on_commit=False)
         self.barrier = RetirementWorkerBarrier(self.tmp.name,self.factory)
@@ -117,7 +118,7 @@ class RavenExportTests(unittest.TestCase):
         with self.factory.begin() as session:
             session.add(RagChatJob(id=ident,job_key=ident.hex,kind='answer',owner_user_id=self.owner,
                 owner_identity_epoch=self.epoch,site='site',channel_id='channel',question_message_id='question'))
-        worker = self.barrier.acquire_worker(site='site',owner_user_id=self.owner)
+        worker = self.barrier.acquire_worker(site='site',owner_user_id=self.owner,identity_epoch=self.epoch)
         self.start()
         try:
             self.assertEqual(self.send().status_code,503)

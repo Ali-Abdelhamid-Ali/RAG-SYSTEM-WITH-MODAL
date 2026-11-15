@@ -14,6 +14,7 @@ from sqlalchemy.orm import sessionmaker
 from scr.DB.crud.jobs import RagChatJobRepository
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.user_memory_fact import UserMemoryFact
+from scr.DB.models.retirement_completion import RetirementCompletion
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.stores.access.retirement_operation import start_retirement
 from scr.integrations.raven_job_service import (RavenJobService, RavenJobEpochReconciliation,
@@ -45,6 +46,7 @@ class ServiceReplayTests(unittest.TestCase):
             connection.create_collation("utf8mb4_unicode_ci", lambda a, b: (a > b) - (a < b))
         IdentityRetirementSubject.__table__.create(self.engine)
         IdentityRetirementOperation.__table__.create(self.engine)
+        RetirementCompletion.__table__.create(self.engine)
         RagChatJob.__table__.create(self.engine)
         UserMemoryFact.__table__.create(self.engine)
         self.factory, self.state = sessionmaker(self.engine), _State()

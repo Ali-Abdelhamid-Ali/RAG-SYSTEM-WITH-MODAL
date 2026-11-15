@@ -56,7 +56,7 @@ class InboxIdentityBarrier:
                 or (epoch is not None and epoch != evidence.epoch)):
             raise InboxIdentityBlocked('identity epoch changed')
         try:
-            token = await asyncio.to_thread(self._barrier.acquire_worker, site=self._site, owner_user_id=owner)
+            token = await asyncio.to_thread(self._barrier.acquire_worker, site=self._site, owner_user_id=owner, identity_epoch=evidence.epoch)
         except Exception as error:
             raise InboxIdentityUnavailable('identity barrier unavailable') from error
         if token is None:

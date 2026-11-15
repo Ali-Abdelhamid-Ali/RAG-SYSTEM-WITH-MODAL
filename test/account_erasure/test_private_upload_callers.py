@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import sessionmaker
 from scr.controllers.basecontroller import DependencyUnavailable
+from scr.DB.models.retirement_completion import RetirementCompletion
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.DB.models.private_upload_reservation import PrivateUploadReservation
 from scr.DB.models.rag_library import RagLibraryResource, RagLibraryVersion, RagLibraryJob, RagLibraryResourceKeyAlias
@@ -31,7 +32,7 @@ class PrivateUploadCallerTests(unittest.TestCase):
         @event.listens_for(engine, "connect")
         def collation(connection, _record):
             connection.create_collation("utf8mb4_unicode_ci", lambda a, b: (a > b) - (a < b))
-        for model in (IdentityRetirementSubject, IdentityRetirementOperation, PrivateUploadReservation,
+        for model in (IdentityRetirementSubject, IdentityRetirementOperation, RetirementCompletion, PrivateUploadReservation,
                       RagLibraryResource, RagLibraryVersion, RagLibraryJob, RagLibraryResourceKeyAlias):
             model.__table__.create(engine)
         self.factory = sessionmaker(engine, expire_on_commit=False)

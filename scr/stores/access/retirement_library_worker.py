@@ -6,6 +6,7 @@ from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
 from scr.DB.models.rag_library import RagLibraryJob, RagLibraryResource, RagLibraryVersion
 from scr.stores.access.retirement_coordinator import _run_cycle, RetirementCycleResult
 from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.stores.access.retirement_exact_rows import exact_owned_rows
 from scr.stores.library.worker import LibraryWorker
 
 
@@ -23,14 +24,16 @@ def _eligible_jobs(session, reference, limit):
     if (subject is None or subject.active_reference != reference or receipt is None
             or receipt.revoked_at is None or operation.state == 'complete'):
         raise RetirementOperationConflict('revocation evidence or subject fence unavailable')
+    resources = exact_owned_rows(session, RagLibraryResource, owner=operation.owner_user_id,
+        site=operation.site, epoch=operation.identity_epoch, epoch_field='owner_identity_epoch',
+        site_field=None, predicates=(RagLibraryResource.scope == 'private',))
+    resource_ids = [row.id for row in resources if row.scope == 'private']
     now = utc_now()
     return tuple(session.scalars(select(RagLibraryJob.id).join(
         RagLibraryResource, RagLibraryResource.id == RagLibraryJob.resource_id).join(
         RagLibraryVersion, (RagLibraryVersion.id == RagLibraryJob.version_id)
         & (RagLibraryVersion.resource_id == RagLibraryResource.id)).where(
-        RagLibraryResource.scope == 'private',
-        RagLibraryResource.owner_user_id == operation.owner_user_id,
-        RagLibraryResource.owner_identity_epoch == operation.identity_epoch,
+        RagLibraryResource.id.in_(resource_ids),
         RagLibraryJob.kind == 'cleanup',
         or_(and_(RagLibraryJob.state == 'pending', RagLibraryJob.available_at <= now),
             and_(RagLibraryJob.state == 'processing', RagLibraryJob.lease_expires_at.is_not(None),
@@ -40,7 +43,7 @@ def _eligible_jobs(session, reference, limit):
 
 def run_retirement_cleanup_batch(session_factory, *, reference, original_store, image_store,
                                  image_root, semantic_root, worker_barrier, hybrid_qdrant,
-                                 checkpoint_store=None, retry_failed=False, limit=100):
+                                 checkpoint_store=None, retry_failed=False, limit=100, trace_service=None, tenant_scope=None):
     """Limit library claims only; existing image, upload and semantic scans are unbounded."""
     if type(limit) is not int or not 1 <= limit <= 100 or type(retry_failed) is not bool:
         raise ValueError('retirement cleanup batch bounds invalid')
@@ -52,7 +55,7 @@ def run_retirement_cleanup_batch(session_factory, *, reference, original_store, 
             _eligible_jobs(session, reference, limit)
         args = dict(reference=reference, original_store=original_store, image_store=image_store,
                     image_root=image_root, semantic_root=semantic_root, checkpoint_store=checkpoint_store,
-                    retry_failed=retry_failed, barrier_token=token)
+                    retry_failed=retry_failed, barrier_token=token, trace_service=trace_service, tenant_scope=tenant_scope)
         result = _run_cycle(session_factory, **args)
         if result.state != 'library_cleanup_pending':
             return result

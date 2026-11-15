@@ -17,9 +17,9 @@ def advance_known_raven_references(session_factory, *, reference, barrier_token)
         operation = session.get(IdentityRetirementOperation, reference, with_for_update=True, populate_existing=True)
         if operation is None or subject.active_reference != reference:
             raise RetirementOperationConflict('retirement subject fence unavailable')
-        document = current_raven_manifest_document(session, operation)
-        if not document['items']:
-            return 'known_raven_references_removed'
+        # Even an empty RAG-job list must wait for College. Its independently
+        # inventoried inbox can contain attachments/messages with no RAG job.
+        current_raven_manifest_document(session, operation)
         if session.get(RetirementRavenReceipt, reference, with_for_update=True) is None:
             return 'raven_ack_pending'
         require_raven_removal_receipt(session, operation)

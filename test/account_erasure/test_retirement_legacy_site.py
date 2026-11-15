@@ -5,7 +5,7 @@ from scr.DB.models.user_memory_fact import UserMemoryFact
 from scr.DB.crud.memory import ChatMemoryRepository
 from scr.stores.access import StudentAccessContext
 from scr.stores.access.retirement_legacy_progress import legacy_evidence_status
-from retirement_sql_fixture import SQLFinalizerFixture
+from retirement_sql_trace_fixture import SyntheticSQLFinalizerFixture as SQLFinalizerFixture
 
 
 class LegacySiteTests(SQLFinalizerFixture):

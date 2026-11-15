@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT))
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from scr.DB.models.checkpoint_ownership import CheckpointOwnership
+from scr.DB.models.retirement_completion import RetirementCompletion
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.DB.models.retirement_checkpoint_receipt import RetirementCheckpointReceipt
 from scr.DB.models.user_memory_fact import UserMemoryFact
@@ -63,7 +64,7 @@ class CheckpointSweepTests(unittest.TestCase):
         @event.listens_for(self.engine, "connect")
         def collation(connection, _record):
             connection.create_collation("utf8mb4_unicode_ci", lambda a, b: (a > b) - (a < b))
-        for model in (IdentityRetirementSubject, IdentityRetirementOperation, CheckpointOwnership, RetirementCheckpointReceipt, UserMemoryFact, RetirementCacheDrain):
+        for model in (IdentityRetirementSubject, IdentityRetirementOperation, RetirementCompletion, CheckpointOwnership, RetirementCheckpointReceipt, UserMemoryFact, RetirementCacheDrain):
             model.__table__.create(self.engine)
         self.factory, self.store = sessionmaker(self.engine), _Store()
         owner, epoch = "student@example.com", "a" * 64

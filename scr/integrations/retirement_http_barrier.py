@@ -50,7 +50,7 @@ async def acquire_http_identity(scope, *, owner, epoch):
         barrier = getattr(app.state, 'retirement_http_barrier', None)
         if barrier is None or not callable(factory):
             raise HttpIdentityUnavailable('identity admission is unavailable')
-        token = await anyio.to_thread.run_sync(partial(barrier.acquire_worker, site=site, owner_user_id=owner))
+        token = await anyio.to_thread.run_sync(partial(barrier.acquire_worker, site=site, owner_user_id=owner, identity_epoch=epoch))
     except Exception as error:
         raise HttpIdentityUnavailable('identity admission is unavailable') from error
     if token is None:

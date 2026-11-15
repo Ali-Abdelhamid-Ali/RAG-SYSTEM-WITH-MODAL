@@ -11,7 +11,7 @@ from test.scr import test_trace_export as fixtures
 
 class Barrier:
     def __init__(self): self.held = False; self.allow = True
-    def acquire_worker(self, *, site, owner_user_id):
+    def acquire_worker(self, *, site, owner_user_id, identity_epoch):
         if not self.allow: return None
         self.held = True
         return SimpleNamespace(close=lambda: setattr(self, 'held', False))

@@ -4,7 +4,7 @@ from uuid import uuid4
 from scr.DB.models.question_image_reservation import QuestionImageReservation
 from scr.integrations.assistant_mobile.question_image_reservation import erase_reserved_image
 from scr.integrations.assistant_mobile.question_images import FileMobileImageStore, _key
-from retirement_sql_fixture import SQLFinalizerFixture
+from retirement_sql_trace_fixture import SyntheticSQLFinalizerFixture as SQLFinalizerFixture
 
 
 class ReservationPostconditionTests(SQLFinalizerFixture):

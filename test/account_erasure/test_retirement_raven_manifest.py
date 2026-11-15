@@ -1,7 +1,7 @@
 """SQLite tests for conservative Raven reference capture; no Frappe deletes."""
 import unittest
 from uuid import uuid4
-from retirement_sql_fixture import SQLFinalizerFixture
+from retirement_sql_trace_fixture import SyntheticSQLFinalizerFixture as SQLFinalizerFixture
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.retirement_raven_manifest import RetirementRavenManifest, RetirementRavenReceipt
 from scr.stores.access.retirement_raven_manifest import stage_raven_job_manifest

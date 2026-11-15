@@ -9,7 +9,7 @@ import json
 import os
 import stat
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
-from scr.stores.access.retirement_operation import RetirementOperationConflict, lock_retirement_subject
+from scr.stores.access.retirement_operation import RetirementOperationConflict, lock_retirement_subject, require_identity_writable
 
 
 class WorkerBarrierBlocked(RuntimeError):
@@ -56,29 +56,40 @@ class RetirementWorkerBarrier:
             except BlockingIOError:
                 os.close(fd)
                 return None
-            return _Lock(fd)
+            token = _Lock(fd)
+            token.root = self._root
+            return token
         except BaseException:
             os.close(fd)
             raise
 
-    def acquire_worker(self, *, site: str, owner_user_id: str):
+    def acquire_worker(self, *, site: str, owner_user_id: str, identity_epoch: str):
         """Acquire shared first, then check SQL fence; None means wait/refuse."""
+        if not identity_epoch:
+            return None
         # The subject row supplies the database-canonical spelling; hashing a
         # raw user string could split one case-insensitive SQL identity into
         # distinct lock files. Do not hold this transaction while taking flock.
-        with self._factory() as session:
-            with session.begin():
+        try:
+            with self._factory() as session, session.begin():
+                require_identity_writable(session, site=site, owner_user_id=owner_user_id, identity_epoch=identity_epoch)
                 canonical = lock_retirement_subject(session, site=site, owner_user_id=owner_user_id)
                 canonical_site, canonical_owner = canonical.site, canonical.owner_user_id
+        except RetirementOperationConflict:
+            return None
         token = self._lock(canonical_site, canonical_owner, exclusive=False)
         if token is None: return None
         try:
-            with self._factory() as session:
-                subject = session.get(IdentityRetirementSubject, {"site": site, "owner_user_id": owner_user_id})
-                if subject is not None and subject.active_reference is not None:
+            with self._factory() as session, session.begin():
+                require_identity_writable(session, site=site, owner_user_id=owner_user_id, identity_epoch=identity_epoch)
+                subject = lock_retirement_subject(session, site=site, owner_user_id=owner_user_id)
+                if (subject.site, subject.owner_user_id) != (canonical_site, canonical_owner):
                     token.close()
                     return None
             return token
+        except RetirementOperationConflict:
+            token.close()
+            return None
         except BaseException:
             token.close()
             raise

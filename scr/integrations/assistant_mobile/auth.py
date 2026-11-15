@@ -234,7 +234,7 @@ class BearerIdentityVerifier:
             self._positive.put(key, principal, ttl_seconds=ttl)
         else:
             try:
-                token = self._positive_cache_guard(principal.sub)
+                token = self._positive_cache_guard(principal.sub, principal.identity_epoch)
             except Exception as error:
                 raise MobileAuthUnavailable("identity admission unavailable") from error
             if token is None:

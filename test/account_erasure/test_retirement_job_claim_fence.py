@@ -12,9 +12,10 @@ sys.path.insert(0, str(ROOT))
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from scr.DB.crud.jobs import RagChatJobRepository
+from scr.DB.models.retirement_completion import RetirementCompletion
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.DB.models.rag_chat_job import RagChatJob
-from scr.stores.access.retirement_operation import require_subject_writable, start_retirement
+from scr.stores.access.retirement_operation import require_identity_writable, start_retirement
 
 
 class JobClaimFenceTests(unittest.TestCase):
@@ -26,7 +27,7 @@ class JobClaimFenceTests(unittest.TestCase):
         @event.listens_for(self.engine, "connect")
         def collation(connection, _record):
             connection.create_collation("utf8mb4_unicode_ci", lambda a, b: (a > b) - (a < b))
-        for model in (IdentityRetirementSubject, IdentityRetirementOperation, RagChatJob):
+        for model in (IdentityRetirementSubject, IdentityRetirementOperation, RetirementCompletion, RagChatJob):
             model.__table__.create(self.engine)
         self.factory = sessionmaker(self.engine)
         self.now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -38,22 +39,22 @@ class JobClaimFenceTests(unittest.TestCase):
                 owner, job_id, reference = method + "@example.com", uuid4(), "operation-" + uuid4().hex
                 with self.factory.begin() as session:
                     session.add(RagChatJob(id=job_id, job_key=uuid4().hex, kind="answer", owner_user_id=owner,
-                        site="site", channel_id="channel", question_message_id=str(job_id), question="question",
+                        site="site", owner_identity_epoch="a" * 64, channel_id="channel", question_message_id=str(job_id), question="question",
                         question_digest="a" * 64, state=state, available_at=self.now - timedelta(minutes=1),
                         completed_at=self.now if state == "failed" else None,
                         failure_kind="model_unavailable" if state == "failed" else None,
                         lease_expires_at=self.now - timedelta(minutes=1) if state == "generating" else None))
                 called = []
-                def start_between(session, *, site, owner_user_id):
+                def start_between(session, *, site, owner_user_id, identity_epoch):
                     if not called:
                         called.append(True)
                         with self.factory.begin() as other:
                             start_retirement(other, reference=reference, site=site, owner_user_id=owner_user_id,
                                              identity_epoch="a" * 64)
-                    return require_subject_writable(session, site=site, owner_user_id=owner_user_id)
+                    return require_identity_writable(session, site=site, owner_user_id=owner_user_id, identity_epoch=identity_epoch)
                 with self.factory.begin() as session:
                     repository = RagChatJobRepository(session)
-                    with patch("scr.DB.crud.job_claim_fence.require_subject_writable", side_effect=start_between):
+                    with patch("scr.DB.crud.job_claim_fence.require_identity_writable", side_effect=start_between):
                         kwargs = {"now": self.now} if method == "quarantine_expired_generations" else {
                             "now": self.now, "lease_seconds": 60}
                         result = getattr(repository, method)(**kwargs)
@@ -73,7 +74,7 @@ class JobClaimFenceTests(unittest.TestCase):
                 job_id = uuid4()
                 with self.factory.begin() as session:
                     session.add(RagChatJob(id=job_id, job_key=uuid4().hex, kind="answer",
-                        owner_user_id=method + "@example.com", site="site", channel_id="channel",
+                        owner_user_id=method + "@example.com", site="site", owner_identity_epoch="a" * 64, channel_id="channel",
                         question_message_id=str(job_id), question="question", question_digest="a" * 64,
                         state=initial, available_at=self.now - timedelta(minutes=1),
                         completed_at=self.now if initial == "failed" else None,

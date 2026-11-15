@@ -7,9 +7,12 @@ from scr.DB.models.user_memory_fact import UserMemoryFact
 from scr.DB.models.message_feedback import MessageFeedback
 from scr.DB.models.retrieval_result import RetrievalResult
 from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
+from scr.DB.models.retirement_trace import (RetirementTraceInventory, RetirementTraceProviderInventory,
+    RetirementTraceReceipt, RetirementTraceScopeReceipt)
 
 
 def extra_models():
     return (RetirementRavenManifest, RetirementRavenReceipt, RagChatJob, MobileAssistantTurn,
             BrowserAuthFamily, BrowserAuthIdentity, UserMemoryFact, MessageFeedback,
-            RetrievalResult, RetirementSQLReceipt)
+            RetrievalResult, RetirementSQLReceipt, RetirementTraceInventory, RetirementTraceProviderInventory,
+            RetirementTraceReceipt, RetirementTraceScopeReceipt)

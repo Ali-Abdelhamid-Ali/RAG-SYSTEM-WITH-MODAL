@@ -1,5 +1,5 @@
 """Durable retirement history and per-subject active-operation fence."""
-from sqlalchemy import CHAR, String
+from sqlalchemy import CHAR, Index, String
 from sqlalchemy.orm import Mapped, mapped_column
 from ..external_user import ERP_USER_NAME
 from .base import Base
@@ -12,7 +12,8 @@ class IdentityRetirementOperation(Base):
     owner_user_id: Mapped[str] = mapped_column(ERP_USER_NAME, nullable=False)
     identity_epoch: Mapped[str] = mapped_column(CHAR(64), nullable=False)
     state: Mapped[str] = mapped_column(String(24), nullable=False)
-    __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_unicode_ci"}
+    __table_args__ = (Index('ix_retirement_operation_subject_epoch', 'site', 'owner_user_id', 'identity_epoch'),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_unicode_ci"})
 
 
 class IdentityRetirementSubject(Base):

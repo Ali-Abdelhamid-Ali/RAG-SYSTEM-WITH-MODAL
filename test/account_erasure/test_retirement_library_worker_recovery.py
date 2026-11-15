@@ -47,7 +47,7 @@ class RecoveryTests(unittest.TestCase):
             result = run_retirement_cleanup_batch(self.factory, **self.args)
         self.assertNotEqual(result.state, 'complete')
         self.assertEqual(len(calls), 2)
-        self.assertIsNone(self.barrier.acquire_worker(site='site', owner_user_id=self.owner))
+        self.assertIsNone(self.barrier.acquire_worker(site='site', owner_user_id=self.owner, identity_epoch=self.epoch))
 
     def test_batch_limit_leaves_other_eligible_job_for_next_pass(self):
         first = self.seed(epoch=self.epoch)

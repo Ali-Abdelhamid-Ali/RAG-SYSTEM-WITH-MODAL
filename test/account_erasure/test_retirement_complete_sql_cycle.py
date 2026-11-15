@@ -23,7 +23,7 @@ class SQLCycleTests(unittest.TestCase):
         self.f=receipt_fixture.SignedRavenReceiptTests(); self.f.setUp(); self.addCleanup(self.f.doCleanups)
         self.args=dict(reference='operation-123',original_store=None,image_store=None,image_root=self.f.tmp.name,
                        semantic_root=self.f.tmp.name,retry_failed=False,checkpoint_store=checkpoint_fixture._Store(),
-                       barrier_token=self.f.token)
+                       barrier_token=self.f.token, trace_service=self.f.synthetic_trace)
 
     def run_cycle(self): return _run_cycle(self.f.factory,**self.args)
 

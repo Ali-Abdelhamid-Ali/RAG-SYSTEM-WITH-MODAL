@@ -5,6 +5,15 @@ from scr.DB.models.rag_chat_job import RagChatJob
 from scr.stores.access.retirement_operation import RetirementOperationConflict
 
 
+def verified_turn_epoch(session, turn, *, owner, site):
+    job = session.get(RagChatJob, turn.job_id, with_for_update=True)
+    if (job is None or turn.owner_user_id != owner or turn.site != site
+            or (job.owner_user_id, job.site, job.channel_id)
+            != (turn.owner_user_id, turn.site, turn.channel_id) or not job.owner_identity_epoch):
+        raise RetirementOperationConflict('mobile turn attribution requires reconciliation')
+    return job.owner_identity_epoch
+
+
 def remove_attributed_mobile_turns(session, *, owner: str, site: str, epoch: str) -> int:
     """Require exact turn/job owner, site and channel before removing any row."""
     turns = list(session.scalars(select(MobileAssistantTurn).where(
@@ -12,12 +21,7 @@ def remove_attributed_mobile_turns(session, *, owner: str, site: str, epoch: str
     ).with_for_update()))
     ids = []
     for turn in turns:
-        job = session.get(RagChatJob, turn.job_id, with_for_update=True)
-        if (job is None or turn.owner_user_id != owner or turn.site != site
-                or (job.owner_user_id, job.site, job.channel_id)
-                != (turn.owner_user_id, turn.site, turn.channel_id) or not job.owner_identity_epoch):
-            raise RetirementOperationConflict("mobile turn attribution requires reconciliation")
-        if job.owner_identity_epoch == epoch:
+        if verified_turn_epoch(session, turn, owner=owner, site=site) == epoch:
             ids.append(turn.job_id)
     if not ids:
         return 0

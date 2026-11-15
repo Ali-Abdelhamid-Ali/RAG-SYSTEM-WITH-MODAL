@@ -170,7 +170,7 @@ def install_chat_bearer_authenticator(
         chat_bearer_verifier(
             client, settings, mobile,
             redis_url=getattr(getattr(app.state, "raven_chat_settings", None), "redis_url", "") or "",
-            positive_cache_guard=None if barrier is None else lambda owner: barrier.acquire_worker(site=site, owner_user_id=owner),
+            positive_cache_guard=None if barrier is None else lambda owner, epoch: barrier.acquire_worker(site=site, owner_user_id=owner, identity_epoch=epoch),
             identity_epoch_resolver=None if admission_client is None else lambda owner: job_identity_epoch(admission_client, owner),
         ),
         session_factory,

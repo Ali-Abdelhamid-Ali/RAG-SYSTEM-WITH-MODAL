@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from scr.integrations.assistant_mobile.question_images import FileMobileImageStore
+from scr.DB.models.retirement_completion import RetirementCompletion
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
 from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
@@ -45,7 +46,7 @@ class SQLFinalizerFixture(unittest.TestCase):
         def collation(conn, _):
             conn.create_collation('utf8mb4_unicode_ci', lambda a,b: (a>b)-(a<b))
             conn.execute('PRAGMA foreign_keys=ON')
-        models = (IdentityRetirementSubject, IdentityRetirementOperation, RetirementCacheDrain,
+        models = (IdentityRetirementSubject, IdentityRetirementOperation, RetirementCompletion, RetirementCacheDrain,
                   RetirementSQLReceipt, RetirementSemanticReceipt, RetirementCheckpointReceipt,
                   PrivateUploadReservation, QuestionImageReservation, CheckpointOwnership,
                   BrowserAuthFamily, BrowserAuthIdentity, RagLibraryResource, RagLibraryVersion,

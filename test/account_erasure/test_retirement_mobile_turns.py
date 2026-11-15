@@ -6,7 +6,7 @@ from scr.DB.models.mobile_assistant_turn import MobileAssistantTurn
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
 from scr.stores.access.retirement_operation import RetirementOperationConflict
-from retirement_sql_fixture import SQLFinalizerFixture
+from retirement_sql_trace_fixture import SyntheticSQLFinalizerFixture as SQLFinalizerFixture
 
 
 class MobileTurnFinalizerTests(SQLFinalizerFixture):

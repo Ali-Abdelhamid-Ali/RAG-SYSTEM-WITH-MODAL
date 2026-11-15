@@ -8,7 +8,7 @@ from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
 from scr.integrations.assistant_mobile.question_images import FileMobileImageStore, _key
 from scr.shared.image_type import MAX_QUESTION_IMAGES
 from scr.stores.access.retirement_operation import RetirementOperationConflict
-from retirement_sql_fixture import SQLFinalizerFixture
+from retirement_sql_trace_fixture import SyntheticSQLFinalizerFixture as SQLFinalizerFixture
 import test_retirement_mobile_turns as turns
 
 
@@ -40,7 +40,7 @@ class JobImageTests(SQLFinalizerFixture):
         with self.factory.begin() as session:
             row = session.get(RagChatJob, job); other = uuid4()
             session.add(RagChatJob(id=other, job_key=other.hex, kind='answer', owner_user_id=self.owner,
-                owner_identity_epoch=None, site='site', channel_id=row.channel_id,
+                owner_identity_epoch='b'*64, site='site', channel_id=row.channel_id,
                 question_message_id=row.question_message_id))
         with self.assertRaises(RetirementOperationConflict): self.run_final()
         self.assertTrue(all(p.exists() for p in paths))
@@ -96,5 +96,5 @@ class JobImageTests(SQLFinalizerFixture):
         with self.assertRaises(RetirementOperationConflict):
             _run_cycle(self.factory, reference='operation-123', original_store=None, image_store=store,
                 image_root=self.tmp.name, semantic_root=self.tmp.name, checkpoint_store=None,
-                retry_failed=False, barrier_token=self.token)
+                retry_failed=False, barrier_token=self.token, trace_service=self.synthetic_trace)
         self.assertTrue(all(path.exists() for path in paths))

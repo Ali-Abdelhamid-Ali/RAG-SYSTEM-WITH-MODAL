@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from scr.DB.models.checkpoint_ownership import CheckpointOwnership
+from scr.DB.models.retirement_completion import RetirementCompletion
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.user_memory_fact import UserMemoryFact
@@ -36,6 +37,8 @@ from scr.integrations.retirement_http_barrier import RetirementHttpBarrierMiddle
 from scr.shared.service_auth import ServiceAuthRequest, ServiceAuthSettings, ServiceKey, ServicePurpose, sign_http_request
 from scr.shared.student_principal import StudentPrincipal
 from scr.stores.access.retirement_coordinator import run_retirement_cycle
+from retirement_sql_trace_fixture import create_synthetic_trace_tables, synthetic_empty_trace_service
+from scr.DB.models.retirement_raven_manifest import RetirementRavenManifest
 from scr.stores.access.retirement_revocation_receipt import receive_oauth_revocation
 from scr.stores.access.retirement_worker_barrier import RetirementWorkerBarrier
 from scr.stores.library.storage import LibraryOriginalStore
@@ -50,10 +53,12 @@ class HttpCoordinatorFlow(unittest.TestCase):
             engine = create_engine('sqlite:///' + tmp + '/db'); self.addCleanup(engine.dispose)
             @event.listens_for(engine, 'connect')
             def collation(conn, _): conn.create_collation('utf8mb4_unicode_ci', lambda a,b: (a>b)-(a<b))
-            for model in (IdentityRetirementSubject, IdentityRetirementOperation, PrivateUploadReservation,
+            for model in (IdentityRetirementSubject, IdentityRetirementOperation, RetirementCompletion, PrivateUploadReservation,
                           QuestionImageReservation, RetirementSemanticReceipt, CheckpointOwnership,
                           RetirementCheckpointReceipt, RetirementCacheDrain, RagLibraryResource, RagLibraryVersion,
                           RagLibraryJob, RagLibrarySearchLease, RagChatJob, MobileAssistantTurn, UserMemoryFact): model.__table__.create(engine)
+            RetirementRavenManifest.__table__.create(engine, checkfirst=True)
+            create_synthetic_trace_tables(engine)
             factory = sessionmaker(engine, expire_on_commit=False)
             originals = LibraryOriginalStore(Path(tmp) / 'originals'); originals.root.mkdir()
             image_root = Path(tmp) / 'images'; image_root.mkdir()
@@ -96,7 +101,8 @@ class HttpCoordinatorFlow(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json()['body_sha256'], sha256(body).hexdigest())
             args = dict(reference=reference, original_store=originals, image_store=images, image_root=str(image_root),
-                        semantic_root=str(semantic_root), worker_barrier=barrier, checkpoint_store=_Store())
+                        semantic_root=str(semantic_root), worker_barrier=barrier, checkpoint_store=_Store(),
+                        trace_service=synthetic_empty_trace_service(tmp))
             self.assertEqual(run_retirement_cycle(factory, **args).state, 'worker_drain_pending')
             release.set(); thread.join(3); self.assertEqual(results[0].status_code, 200)
             self.assertEqual(client.get('/v1/assistant/turns/123', headers={'authorization':'Bearer token'}).status_code, 503)

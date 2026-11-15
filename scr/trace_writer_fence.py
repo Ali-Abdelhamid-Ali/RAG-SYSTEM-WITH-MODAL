@@ -26,7 +26,7 @@ class TraceWriterFence:
     def answer(self, record, reload, emit):
         if not record.identity_epoch:
             return False
-        token = self.barrier.acquire_worker(site=record.site, owner_user_id=record.owner_user_id)
+        token = self.barrier.acquire_worker(site=record.site, owner_user_id=record.owner_user_id, identity_epoch=record.identity_epoch)
         if token is None:
             return False
         try:
@@ -44,7 +44,7 @@ class TraceWriterFence:
         if identity is None:
             return False
         site, epoch = identity
-        token = self.barrier.acquire_worker(site=site, owner_user_id=record.owner_user_id)
+        token = self.barrier.acquire_worker(site=site, owner_user_id=record.owner_user_id, identity_epoch=epoch)
         if token is None:
             return False
         try:

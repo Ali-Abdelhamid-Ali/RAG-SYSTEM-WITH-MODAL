@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session,sessionmaker
 from scr.DB.models import RagChatJob,MessageFeedback
 from scr.DB.models.student_feedback_event import StudentFeedbackEvent as Event,StudentFeedbackGate as Gate
 from scr.DB.models.base import utc_now
-from scr.DB.models.identity_retirement_operation import IdentityRetirementSubject
+from scr.DB.models.retirement_completion import RetirementCompletion
+from scr.DB.models.identity_retirement_operation import IdentityRetirementSubject, IdentityRetirementOperation
 from scr.stores.access.retirement_worker_barrier import RetirementWorkerBarrier
 from scr.DB.crud.student_feedback_events import enqueue_feedback,claim_feedback,settle_feedback,FeedbackQueueFull
 from scr.DB.crud.answer_read_model import AnswerReadModel
@@ -19,7 +20,7 @@ from ._native_rows import seed_delivered_native_answer,verified_source
 @pytest.fixture
 def feedback_engine(tmp_path):
     engine=create_engine('sqlite:///'+str(tmp_path/'feedback.sqlite'))
-    for table in (RagChatJob.__table__,MessageFeedback.__table__,Gate.__table__,Event.__table__,IdentityRetirementSubject.__table__):table.create(engine)
+    for table in (RagChatJob.__table__,MessageFeedback.__table__,Gate.__table__,Event.__table__,IdentityRetirementSubject.__table__,IdentityRetirementOperation.__table__,RetirementCompletion.__table__):table.create(engine)
     with engine.begin()as connection:connection.execute(Gate.__table__.insert().values(id=1))
     yield engine
     engine.dispose()
@@ -30,6 +31,7 @@ def seed(engine):
     with Session(engine)as session:
         with session.begin():
             job=seed_delivered_native_answer(session,owner='synthetic.student@example.invalid',channel=channel,question_id='question',answer_id='reply',question='private question sentinel',answer='answer sentinel')
+            job.owner_identity_epoch = 'a' * 64
             job_id=job.id
     source=verified_source(owner='synthetic.student@example.invalid',channel=channel,message_id='reply',content='answer sentinel',role='assistant')
     return job_id,source

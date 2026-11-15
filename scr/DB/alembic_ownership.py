@@ -130,7 +130,8 @@ RAVEN_INBOX_OWNED_TABLES = frozenset({"rag_raven_inbox_cursors"})
 # question and answer stay in ``rag_chat_jobs``.
 MOBILE_ASSISTANT_OWNED_TABLES = frozenset({"rag_mobile_assistant_turns"})
 CHECKPOINT_OWNED_TABLES = frozenset({"rag_checkpoint_ownership"})
-RETIREMENT_OWNED_TABLES = frozenset({"rag_identity_retirement_operations", "rag_identity_retirement_subjects", "rag_retirement_semantic_receipts", "rag_private_upload_reservations", "rag_mobile_image_reservations", "rag_retirement_checkpoint_receipts", "rag_retirement_cache_drains", "rag_retirement_sql_receipts", "rag_retirement_raven_manifest", "rag_retirement_raven_receipts"})
+RETIREMENT_OWNED_TABLES = frozenset({"rag_retirement_trace_provider_inventory", "rag_retirement_trace_inventory", "rag_retirement_trace_receipts", "rag_retirement_trace_scope_receipts", "rag_identity_retirement_operations", "rag_identity_retirement_subjects", "rag_retirement_semantic_receipts", "rag_private_upload_reservations", "rag_mobile_image_reservations", "rag_retirement_checkpoint_receipts", "rag_retirement_cache_drains", "rag_retirement_sql_receipts", "rag_retirement_raven_manifest", "rag_retirement_raven_receipts"})
+RETIREMENT_OWNED_TABLES = RETIREMENT_OWNED_TABLES | {'rag_retirement_completions'}
 ACTIVE_OWNED_TABLES = (
     ACTIVE_OWNED_TABLES | LIBRARY_OWNED_TABLES | BROWSER_AUTH_OWNED_TABLES | RAVEN_INBOX_OWNED_TABLES
     | MOBILE_ASSISTANT_OWNED_TABLES | CHECKPOINT_OWNED_TABLES | RETIREMENT_OWNED_TABLES

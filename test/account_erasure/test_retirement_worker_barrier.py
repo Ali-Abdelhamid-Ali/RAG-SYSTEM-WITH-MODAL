@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker
+from scr.DB.models.retirement_completion import RetirementCompletion
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.integrations.raven_job_service import RavenJobDispatcher
 from scr.stores.access.retirement_operation import start_retirement
@@ -33,10 +34,11 @@ class RetirementWorkerBarrierTests(unittest.IsolatedAsyncioTestCase):
                 "owner_user_id VARCHAR(140) COLLATE NOCASE NOT NULL, active_reference VARCHAR(64), "
                 "PRIMARY KEY (site, owner_user_id))"))
         IdentityRetirementOperation.__table__.create(self.engine)
+        RetirementCompletion.__table__.create(self.engine)
         self.factory = sessionmaker(self.engine)
         self.barrier = RetirementWorkerBarrier(self.tmp.name, self.factory)
         self.job = SimpleNamespace(id=uuid4(), site="site", owner_user_id="student@example.com",
-            kind="summary", chat_id=None, lease_fence=1, rag_library_selection_json=None)
+            owner_identity_epoch="a" * 64, kind="summary", chat_id=None, lease_fence=1, rag_library_selection_json=None)
         self.dispatcher = object.__new__(RavenJobDispatcher)
         self.dispatcher._retirement_worker_barrier = self.barrier
         self.dispatcher._job_execution_span = lambda *_args: nullcontext()
@@ -74,7 +76,7 @@ class RetirementWorkerBarrierTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(method=method):
                 # Separate user for each subtest keeps the first retirement fence independent.
                 owner = "delivery-" + method + "@example.com"
-                job = SimpleNamespace(id=uuid4(), site="site", owner_user_id=owner, kind="answer", chat_id=None,
+                job = SimpleNamespace(id=uuid4(), site="site", owner_user_id=owner, owner_identity_epoch="a" * 64, kind="answer", chat_id=None,
                     lease_fence=1, question="question", question_digest="a" * 64, channel_id="channel",
                     question_message_id="message", source_revision=0, failure_kind="provider_unavailable")
                 entered, release = asyncio.Event(), asyncio.Event()
@@ -100,7 +102,7 @@ class RetirementWorkerBarrierTests(unittest.IsolatedAsyncioTestCase):
                 token.close()
 
     async def test_database_equivalent_owner_spellings_share_the_same_barrier(self):
-        worker = self.barrier.acquire_worker(site="SITE", owner_user_id="Student@example.com")
+        worker = self.barrier.acquire_worker(site="SITE", owner_user_id="Student@example.com", identity_epoch="a" * 64)
         self.assertIsNotNone(worker)
         try:
             with self.factory.begin() as session:

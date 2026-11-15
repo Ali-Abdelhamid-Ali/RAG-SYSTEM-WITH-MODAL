@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
+from scr.DB.models.retirement_completion import RetirementCompletion
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.integrations.assistant_mobile.question_image_erasure import QuestionImageEvidence
 from scr.integrations.assistant_mobile.question_image_reservation import (
@@ -41,7 +42,7 @@ class ReservationRaceTest(unittest.TestCase):
             @event.listens_for(engine, 'connect')
             def collation(connection, _):
                 connection.create_collation('utf8mb4_unicode_ci', lambda a, b: (a > b) - (a < b))
-            for model in (IdentityRetirementSubject, IdentityRetirementOperation, QuestionImageReservation):
+            for model in (IdentityRetirementSubject, IdentityRetirementOperation, RetirementCompletion, QuestionImageReservation):
                 model.__table__.create(engine)
             factory = sessionmaker(engine)
             with factory.begin() as session:
@@ -65,7 +66,7 @@ class ReservationRaceTest(unittest.TestCase):
             @event.listens_for(engine, 'connect')
             def collation(connection, _):
                 connection.create_collation('utf8mb4_unicode_ci', lambda a, b: (a > b) - (a < b))
-            for model in (IdentityRetirementSubject, IdentityRetirementOperation, QuestionImageReservation):
+            for model in (IdentityRetirementSubject, IdentityRetirementOperation, RetirementCompletion, QuestionImageReservation):
                 model.__table__.create(engine)
             factory = sessionmaker(engine)
             owner, site, epoch, reference = 'one@example.invalid', 'site', 'a' * 64, 'retire-001'
@@ -92,7 +93,7 @@ class ReservationRaceTest(unittest.TestCase):
             @event.listens_for(engine, 'connect')
             def collation(connection, _):
                 connection.create_collation('utf8mb4_unicode_ci', lambda a, b: (a > b) - (a < b))
-            for model in (IdentityRetirementSubject, IdentityRetirementOperation, QuestionImageReservation):
+            for model in (IdentityRetirementSubject, IdentityRetirementOperation, RetirementCompletion, QuestionImageReservation):
                 model.__table__.create(engine)
             current = []
             class CapturingSession(Session):

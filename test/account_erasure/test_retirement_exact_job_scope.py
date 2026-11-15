@@ -1,6 +1,6 @@
 """SQL collation aliases are never included in one account's job cleanup."""
 from uuid import uuid4
-from retirement_sql_fixture import SQLFinalizerFixture
+from retirement_sql_trace_fixture import SyntheticSQLFinalizerFixture as SQLFinalizerFixture
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.mobile_assistant_turn import MobileAssistantTurn
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation

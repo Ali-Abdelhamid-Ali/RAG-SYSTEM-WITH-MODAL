@@ -12,6 +12,7 @@ from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import Session, sessionmaker
 from scr.DB.crud.jobs import JobConflict, RagChatJobRepository
 from scr.DB.models.rag_chat_job import RagChatJob
+from scr.DB.models.retirement_completion import RetirementCompletion
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.stores.access.retirement_operation import start_retirement, RetirementOperationConflict
 from scr.integrations.job_epoch_snapshot import stored_job_epoch
@@ -29,6 +30,7 @@ class NativeJobEpochTests(unittest.TestCase):
             connection.create_collation("utf8mb4_unicode_ci", lambda a, b: (a > b) - (a < b))
         IdentityRetirementSubject.__table__.create(self.engine)
         IdentityRetirementOperation.__table__.create(self.engine)
+        RetirementCompletion.__table__.create(self.engine)
         RagChatJob.__table__.create(self.engine)
         CheckpointOwnership.__table__.create(self.engine)
         self.factory = sessionmaker(self.engine)

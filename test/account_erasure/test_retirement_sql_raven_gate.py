@@ -6,7 +6,7 @@ from scr.DB.models.retirement_raven_manifest import RetirementRavenManifest, Ret
 from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
 from scr.stores.access.retirement_operation import RetirementOperationConflict
 from scr.stores.access.retirement_sql_finalizer import finalize_retirement_sql
-from retirement_sql_fixture import SQLFinalizerFixture
+from retirement_sql_trace_fixture import SyntheticSQLFinalizerFixture as SQLFinalizerFixture
 
 
 class RavenGateTests(SQLFinalizerFixture):
@@ -16,6 +16,7 @@ class RavenGateTests(SQLFinalizerFixture):
         RetirementRavenReceipt.__table__.create(self.engine)
 
     def finalize(self):
+        self.ensure_synthetic_trace_receipt()
         return finalize_retirement_sql(self.factory, reference='operation-123', barrier_token=self.token,
                                        semantic_root=self.tmp.name)
 
@@ -31,10 +32,10 @@ class RavenGateTests(SQLFinalizerFixture):
             self.assertIsNotNone(s.get(RetirementRavenManifest, ('operation-123', str(job))))
             self.assertIsNone(s.get(RetirementSQLReceipt, 'operation-123'))
 
-    def test_empty_jobs_need_no_raven_receipt(self):
-        result = self.finalize()
-        self.assertEqual(result['jobs'], 0)
-        with self.factory() as s: self.assertIsNotNone(s.get(RetirementSQLReceipt, 'operation-123'))
+    def test_empty_jobs_still_require_raven_receipt(self):
+        with self.assertRaisesRegex(RetirementOperationConflict, 'acknowledgement'):
+            self.finalize()
+        with self.factory() as s: self.assertIsNone(s.get(RetirementSQLReceipt, 'operation-123'))
 
     def test_malformed_receipt_never_authorizes_native_job(self):
         job = uuid4()

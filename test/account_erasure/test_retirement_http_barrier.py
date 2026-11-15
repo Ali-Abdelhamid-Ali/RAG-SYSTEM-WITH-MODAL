@@ -14,6 +14,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
+from scr.DB.models.retirement_completion import RetirementCompletion
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.integrations.assistant_mobile.auth import BearerIdentityVerifier, BearerVerificationPolicy
 from scr.integrations.assistant_mobile.routes import router
@@ -33,7 +34,7 @@ class HttpBarrierTests(unittest.TestCase):
         engine = create_engine('sqlite:///' + self.tmp.name + '/db'); self.addCleanup(engine.dispose)
         @event.listens_for(engine, 'connect')
         def collation(conn, _): conn.create_collation('utf8mb4_unicode_ci', lambda a,b: (a>b)-(a<b))
-        for model in (IdentityRetirementSubject, IdentityRetirementOperation): model.__table__.create(engine)
+        for model in (IdentityRetirementSubject, IdentityRetirementOperation, RetirementCompletion): model.__table__.create(engine)
         self.factory = sessionmaker(engine, expire_on_commit=False)
         self.barrier = RetirementWorkerBarrier(self.tmp.name, self.factory)
         self.owner, self.epoch = 'user@example.invalid', 'a'*64

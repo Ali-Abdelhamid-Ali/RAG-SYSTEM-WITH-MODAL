@@ -2,6 +2,7 @@
 from hashlib import sha256
 import json
 import re
+from uuid import UUID
 from sqlalchemy import select
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.stores.access.retirement_job_scope import current_retirement_jobs
@@ -78,3 +79,28 @@ def validate_raven_receipt_metadata(receipt):
             or not isinstance(receipt.manifest_digest, str) or not _HEX.fullmatch(receipt.manifest_digest)):
         raise RetirementOperationConflict('Raven receipt metadata invalid')
     return metadata
+
+
+def persisted_raven_manifest_digest(session, operation):
+    """Reconstruct the already-sealed manifest after its job rows were erased."""
+    if operation.state != 'sql_pass_completed':
+        raise RetirementOperationConflict('Raven post-SQL proof is unavailable')
+    rows = session.scalars(select(RetirementRavenManifest).where(
+        RetirementRavenManifest.reference == operation.reference).with_for_update())
+    items = []
+    for row in rows:
+        if ((row.site, row.owner_user_id, row.identity_epoch) !=
+                (operation.site, operation.owner_user_id, operation.identity_epoch)
+                or row.source_kind not in ('mobile_verified', 'unclassified')
+                or not row.channel_id or not row.question_message_id):
+            raise RetirementOperationConflict('Raven persisted manifest binding conflicts')
+        try:
+            if str(UUID(row.job_id)) != row.job_id: raise ValueError
+        except (ValueError, TypeError, AttributeError) as error:
+            raise RetirementOperationConflict('Raven persisted job identifier is invalid') from error
+        if row.source_kind != 'mobile_verified':
+            items.append(dict(job_id=row.job_id, channel_id=row.channel_id,
+                question_message_id=row.question_message_id, raven_reply_message_id=row.raven_reply_message_id,
+                source_kind=row.source_kind))
+    document = dict(version=2, reference=operation.reference, items=sorted(items, key=lambda item:item['job_id']))
+    return raven_manifest_digest(document)

@@ -12,6 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
+from scr.DB.models.retirement_completion import RetirementCompletion
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.integrations.frappe_rest.inbox import (RavenInboxPoller, RavenInboxReconciler, InboxQuestion,
     InboxAcceptance, InboxUnavailable, OpenAnswerJob, PollReport, _SeenSet, _PendingFile)
@@ -36,7 +37,7 @@ class InboxBarrierTests(unittest.IsolatedAsyncioTestCase):
         self.engine = create_engine('sqlite:///'+self.tmp.name+'/db'); self.addCleanup(self.engine.dispose)
         @event.listens_for(self.engine,'connect')
         def collation(conn,_): conn.create_collation('utf8mb4_unicode_ci',lambda a,b:(a>b)-(a<b))
-        for model in (IdentityRetirementSubject,IdentityRetirementOperation): model.__table__.create(self.engine)
+        for model in (IdentityRetirementSubject,IdentityRetirementOperation, RetirementCompletion): model.__table__.create(self.engine)
         self.factory = sessionmaker(self.engine,expire_on_commit=False)
         self.barrier = RetirementWorkerBarrier(self.tmp.name,self.factory)
         self.epoch = 'a'*64; self.owner = 'student@example.org'

@@ -92,6 +92,8 @@ class MobileEpochFlowTests(unittest.TestCase):
                       PrivateUploadReservation, QuestionImageReservation, CheckpointOwnership, BrowserAuthFamily,
                       BrowserAuthIdentity, RagLibraryResource, RagLibraryVersion, RagLibraryJob, RagLibrarySearchLease,
                       MessageFeedback, RetrievalResult, RetirementRavenManifest, RetirementRavenReceipt): model.__table__.create(self.engine)
+        from retirement_sql_trace_fixture import create_synthetic_trace_tables, synthetic_empty_trace_service
+        create_synthetic_trace_tables(self.engine)
         with tempfile.TemporaryDirectory() as root:
             with self.factory.begin() as session:
                 op = start_retirement(session,reference='operation-123',site='site',owner_user_id=owner,identity_epoch='a'*64)
@@ -101,6 +103,7 @@ class MobileEpochFlowTests(unittest.TestCase):
                     started_at=now-timedelta(hours=2),not_before=now-timedelta(hours=2)+timedelta(seconds=3601)))
             token = RetirementWorkerBarrier(root,self.factory).acquire_retirement(reference='operation-123')
             try:
+                synthetic_empty_trace_service(root).run(self.factory, reference='operation-123', barrier_token=token)
                 stage_raven_job_manifest(self.factory,reference='operation-123',barrier_token=token)
                 with self.factory() as session:
                     from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation

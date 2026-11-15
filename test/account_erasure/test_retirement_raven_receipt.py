@@ -16,7 +16,7 @@ from scr.stores.access.retirement_operation import RetirementOperationConflict
 from scr.stores.access.retirement_raven_digest import SCOPE, current_raven_manifest_digest
 from scr.stores.access.retirement_raven_receiver import receive_raven_removal
 from test_retirement_cache_receipt import Replay
-from retirement_sql_fixture import SQLFinalizerFixture
+from retirement_sql_trace_fixture import SyntheticSQLFinalizerFixture as SQLFinalizerFixture
 from scr.stores.access.retirement_raven_manifest import stage_raven_job_manifest
 from scr.stores.access.retirement_sql_finalizer import finalize_retirement_sql
 
@@ -55,6 +55,7 @@ class SignedRavenReceiptTests(SQLFinalizerFixture):
         return self.client.post('/raven-receipt',content=tamper or data,headers=headers)
 
     def run_signed_final(self):
+        self.ensure_synthetic_trace_receipt()
         return finalize_retirement_sql(self.factory,reference='operation-123',barrier_token=self.token,semantic_root=self.tmp.name)
 
     def test_scope_binding_signature_and_idempotency(self):

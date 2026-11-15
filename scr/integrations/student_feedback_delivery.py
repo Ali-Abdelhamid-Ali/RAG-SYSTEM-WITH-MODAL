@@ -23,25 +23,26 @@ class StudentFeedbackDeliveryWorker:
         if not self.settings.enabled or self.exporter is None:return False
         scope=self.exporter.student_feedback_scope(self.settings)
         with self.sessions() as session:
-            candidate=session.execute(select(StudentFeedbackEvent.id,RagChatJob.site,RagChatJob.owner_user_id)
+            candidate=session.execute(select(StudentFeedbackEvent.id,RagChatJob.site,RagChatJob.owner_user_id,RagChatJob.owner_identity_epoch)
                 .join(RagChatJob,RagChatJob.id==StudentFeedbackEvent.job_id)
                 .where(*eligible_feedback(utc_now().replace(tzinfo=None)),
+                    RagChatJob.owner_identity_epoch.is_not(None),
                     ~select(IdentityRetirementSubject.site).where(
                         IdentityRetirementSubject.site==RagChatJob.site,
                         IdentityRetirementSubject.owner_user_id==RagChatJob.owner_user_id,
                         IdentityRetirementSubject.active_reference.is_not(None)).exists())
                 .order_by(StudentFeedbackEvent.created_at,StudentFeedbackEvent.id).limit(1)).first()
         if candidate is None:return False
-        event_id,site,owner_id=candidate
-        token=self.barrier.acquire_worker(site=site,owner_user_id=owner_id)
+        event_id,site,owner_id,epoch=candidate
+        token=self.barrier.acquire_worker(site=site,owner_user_id=owner_id,identity_epoch=epoch)
         if token is None:return False
         try:
             with self.sessions() as session:
                 with session.begin():
-                    binding=session.execute(select(RagChatJob.site,RagChatJob.owner_user_id)
+                    binding=session.execute(select(RagChatJob.site,RagChatJob.owner_user_id,RagChatJob.owner_identity_epoch)
                         .join(StudentFeedbackEvent,StudentFeedbackEvent.job_id==RagChatJob.id)
                         .where(StudentFeedbackEvent.id==event_id).with_for_update()).first()
-                    if binding is None or tuple(binding)!=(site,owner_id):return False
+                    if binding is None or tuple(binding)!=(site,owner_id,epoch):return False
                     event=claim_feedback(session,scope=scope,event_id=event_id)
             if event is None:return False
             delivered=False;conflict=False

@@ -12,6 +12,10 @@ from scr.stores.access.retirement_worker_barrier import RetirementWorkerBarrier
 from scr.stores.library.hybrid_qdrant import LibraryHybridQdrantStore
 from scr.stores.library.qdrant import LibraryQdrantSettings
 from scr.stores.library.storage import LibraryOriginalStore
+from scr.stores.access.retirement_trace_service import TraceRetirementService
+from scr.trace_langsmith import LangSmithSettings, LangSmithTraceExporter
+from scr.trace_redaction import TraceExportSettings, TraceRedactor
+from scr.stores.access.retirement_tenant import RetirementTenantScope
 
 
 def _existing_root(environ, name):
@@ -33,16 +37,28 @@ def run_retirement_process(environ, *, stop_event):
     image_store=FileMobileImageStore(image_root,min_free_bytes=settings.min_free_bytes,
                                      sweep_seconds=settings.sweep_seconds)
     factory=create_session_factory(DatabaseSettings.from_environment(environ))
+    tenant_scope=RetirementTenantScope.from_environment(environ)
     qdrant=None
+    trace_exporter=None
     try:
+        trace_settings=TraceExportSettings.from_environment(environ)
+        trace_service=None
+        if trace_settings.enabled:
+            trace_exporter=LangSmithTraceExporter(LangSmithSettings.from_environment(trace_settings, environ))
+            trace_service=TraceRetirementService(client=trace_exporter._client,
+                project_name=trace_exporter._settings.project,
+                project_fingerprint=trace_exporter.private_project_fingerprint(),
+                redactor=TraceRedactor.from_settings(trace_settings),ledger_root=original_root)
         checkpoints=NativeMySQLCheckpoints(factory)
         barrier=RetirementWorkerBarrier(original_root,factory)
         qdrant=LibraryHybridQdrantStore(settings=LibraryQdrantSettings.from_environment(environ))
         run_retirement_loop(factory,stop_event=stop_event,worker_arguments=dict(
             original_store=LibraryOriginalStore(Path(original_root)),image_store=image_store,
             image_root=image_root,semantic_root=semantic_root,worker_barrier=barrier,
-            hybrid_qdrant=qdrant,checkpoint_store=checkpoints,retry_failed=True))
+            hybrid_qdrant=qdrant,checkpoint_store=checkpoints,retry_failed=True,trace_service=trace_service,
+            tenant_scope=tenant_scope))
     finally:
+        if trace_exporter is not None: trace_exporter.close()
         if qdrant is not None: qdrant.close()
         engine=getattr(factory,'kw',{}).get('bind')
         if engine is not None: engine.dispose()

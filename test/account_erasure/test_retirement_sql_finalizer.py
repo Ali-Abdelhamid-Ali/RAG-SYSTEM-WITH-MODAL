@@ -31,7 +31,7 @@ from scr.stores.access.retirement_worker_barrier import RetirementWorkerBarrier
 from scr.stores.access.retirement_sql_finalizer import finalize_retirement_sql
 
 
-from retirement_sql_fixture import SQLFinalizerFixture
+from retirement_sql_trace_fixture import SyntheticSQLFinalizerFixture as SQLFinalizerFixture
 
 
 class SQLFinalizerTests(SQLFinalizerFixture):

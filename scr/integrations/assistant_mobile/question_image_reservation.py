@@ -6,7 +6,7 @@ from sqlalchemy import select
 
 from scr.DB.models.question_image_reservation import QuestionImageReservation
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
-from scr.stores.access.retirement_operation import require_subject_writable
+from scr.stores.access.retirement_operation import require_identity_writable
 from scr.integrations.assistant_mobile.question_image_erasure import QuestionImageEvidence
 
 _EPOCH = re.compile(r'\A[0-9a-f]{64}\Z')
@@ -18,12 +18,7 @@ def reserve_image(session, *, site: str, owner_user_id: str, identity_epoch: str
     evidence.validate()
     if not isinstance(identity_epoch, str) or not _EPOCH.fullmatch(identity_epoch):
         raise ValueError('image account epoch is invalid')
-    require_subject_writable(session, site=site, owner_user_id=owner_user_id)
-    retired = session.scalar(select(IdentityRetirementOperation.reference).where(
-        IdentityRetirementOperation.site == site, IdentityRetirementOperation.owner_user_id == owner_user_id,
-        IdentityRetirementOperation.identity_epoch == identity_epoch).limit(1))
-    if retired is not None:
-        raise ValueError('image account epoch is retired')
+    require_identity_writable(session, site=site, owner_user_id=owner_user_id, identity_epoch=identity_epoch)
     rid = uuid5(NAMESPACE_URL, f'mobile-image-v1:{evidence.channel_id}:{evidence.message_id}:{evidence.index}')
     row = session.get(QuestionImageReservation, rid, with_for_update=True)
     binding = (site, owner_user_id, identity_epoch, evidence.channel_id, evidence.message_id, evidence.index)

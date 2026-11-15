@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 from scr.DB.crud.answer_read_model import AnswerReadModel
-from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
+from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.student_feedback_event import StudentFeedbackEvent
 from scr.integrations.student_feedback_delivery import StudentFeedbackDeliveryWorker
 from scr.stores.access.retirement_operation import start_retirement
@@ -12,10 +12,11 @@ from test.scr.DB.crud.test_student_feedback_events import feedback_engine, seed,
 
 
 def test_delivery_lease_drains_before_retirement_and_fenced_retry_never_sends(feedback_engine, tmp_path):
-    IdentityRetirementOperation.__table__.create(feedback_engine)
     factory = sessionmaker(feedback_engine)
     job, source = seed(feedback_engine)
-    with factory.begin() as session: write(session, source, 'like')
+    with factory.begin() as session:
+        session.get(RagChatJob, job).owner_identity_epoch = 'a' * 64
+        write(session, source, 'like')
     barrier = RetirementWorkerBarrier(str(tmp_path), factory)
     sent = []
     class Exporter:
@@ -42,8 +43,10 @@ def test_delivery_lease_drains_before_retirement_and_fenced_retry_never_sends(fe
 
 def test_changed_owner_binding_never_reaches_exporter(feedback_engine, tmp_path):
     factory = sessionmaker(feedback_engine)
-    _, source = seed(feedback_engine)
-    with factory.begin() as session: write(session, source, 'like')
+    job, source = seed(feedback_engine)
+    with factory.begin() as session:
+        session.get(RagChatJob, job).owner_identity_epoch = 'a' * 64
+        write(session, source, 'like')
     sent = []
     class Exporter:
         def student_feedback_scope(self, settings): return 'a'*64
