@@ -93,6 +93,14 @@ class JourneyContext:
     #: M13 (2026-10-13): whether this app was started with manual uploads open
     #: (``RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED``; the code default is open).
     manual_uploads: bool = True
+    channel_a: str = CHANNEL_A
+    channel_b: str = CHANNEL_B
+    course_ref: str = h.COURSE_REF
+    chapter_ref: str = h.CHAPTER
+    course_parent: str = "course:api-flow"
+    rest_source: bool = False
+    lesson_ref: str | None = None
+    lms_course: str | None = None
 
     @property
     def library(self) -> bool:
@@ -235,10 +243,10 @@ def bootstrap(ctx: JourneyContext) -> None:
     """Build the Raven side of the world: two students, two DM channels."""
 
     bridge = ctx.bridge
-    bridge.add_channel(CHANNEL_A, owner=h.STUDENT_A)
-    bridge.add_channel(CHANNEL_B, owner=h.STUDENT_B)
-    ctx.ids["q_a"] = bridge.post(CHANNEL_A, QUESTION_A).message_id
-    ctx.ids["q_b"] = bridge.post(CHANNEL_B, QUESTION_B).message_id
+    bridge.add_channel(ctx.channel_a, owner=h.STUDENT_A)
+    bridge.add_channel(ctx.channel_b, owner=h.STUDENT_B)
+    ctx.ids["q_a"] = bridge.post(ctx.channel_a, QUESTION_A).message_id
+    ctx.ids["q_b"] = bridge.post(ctx.channel_b, QUESTION_B).message_id
 
 
 # ---------------------------------------------------------------------------
@@ -275,14 +283,16 @@ def library_tree(ctx: JourneyContext) -> None:
     for item in items:
         exact_keys(item, _NODE_KEYS)
     aliases = {item["local_alias"] for item in items}
-    assert {"course:api-flow", h.CHAPTER} <= aliases
-    assert {item["course_ref"] for item in items} == {h.COURSE_REF}
+    assert {ctx.course_parent, ctx.chapter_ref} <= aliases
+    assert {item["course_ref"] for item in items} == {ctx.course_ref}
     # A student without an enrolment sees no catalogue at all.
     refused(ctx, ctx.api.call("GET", "/v1/data/library/tree", purpose=LIB, owner=h.OUTSIDER), 403)
 
 
 @step("POST", "/v1/data/documents")
-def submit_document(ctx: JourneyContext, *, course_ref: str = h.COURSE_REF) -> None:
+def submit_document(ctx: JourneyContext, *, course_ref: str | None = None) -> None:
+    if course_ref is None:
+        course_ref = ctx.course_ref
     fields = {"course_ref": course_ref, "title": "My cardiology notes", "idempotency_key": key("upload-a")}
     # The same valid library request in every runtime: without the library
     # mounted the refusal is the missing runtime, never validation.
@@ -336,7 +346,7 @@ _FILE_KEYS = {"file_id", "filename", "token_count", "storage_mode", "created_at"
 
 @step("GET", "/v1/data/my-files")
 def list_my_files(ctx: JourneyContext) -> None:
-    response = ctx.api.call("GET", "/v1/data/my-files", purpose=LIB, owner=h.STUDENT_A, params={"course_ref": h.COURSE_REF})
+    response = ctx.api.call("GET", "/v1/data/my-files", purpose=LIB, owner=h.STUDENT_A, params={"course_ref": ctx.course_ref})
     if not ctx.library:
         library_off(ctx, response)
         return
@@ -352,7 +362,7 @@ def list_my_files(ctx: JourneyContext) -> None:
     ctx.ids["my_files_size"] = mine["source_size_bytes"]
     assert mine["source_size_bytes"] == len(PRIVATE_A_TEXT.encode())
     b_ids = {item["file_id"] for item in ok(ctx.api.call(
-        "GET", "/v1/data/my-files", purpose=LIB, owner=h.STUDENT_B, params={"course_ref": h.COURSE_REF}))["items"]}
+        "GET", "/v1/data/my-files", purpose=LIB, owner=h.STUDENT_B, params={"course_ref": ctx.course_ref}))["items"]}
     assert ctx.ids["a_file"] not in b_ids and ctx.ids["b_file"] in b_ids
     refused(ctx, ctx.api.call("GET", "/v1/data/my-files", purpose=LIB, owner=h.STUDENT_A), 400)
 
@@ -364,7 +374,7 @@ def delete_my_file(ctx: JourneyContext) -> None:
         return
     # A disposable upload, so the files the later steps search stay intact.
     doomed = ok(upload(ctx, path="/v1/data/documents", purpose=LIB, owner=h.STUDENT_A,
-                       fields={"course_ref": h.COURSE_REF, "idempotency_key": key("doomed")},
+                       fields={"course_ref": ctx.course_ref, "idempotency_key": key("doomed")},
                        filename="doomed.txt", content=b"Temporary note about atrial fibrillation."), 202)
     ctx.api.settle()
     # Another student cannot delete it, and learns nothing about it.
@@ -387,26 +397,26 @@ def moderator(ctx: JourneyContext, method: str, path: str, **kwargs) -> httpx.Re
 
 @step("GET", "/v1/admin/academic-resources/tree")
 def admin_tree(ctx: JourneyContext) -> None:
-    response = moderator(ctx, "GET", "/v1/admin/academic-resources/tree", params={"course_ref": h.COURSE_REF})
+    response = moderator(ctx, "GET", "/v1/admin/academic-resources/tree", params={"course_ref": ctx.course_ref})
     if not ctx.library:
         library_off(ctx, response)
         return
     items = ok(response)["items"]
-    assert {item["local_alias"] for item in items} >= {"course:api-flow", h.CHAPTER}
+    assert {item["local_alias"] for item in items} >= {ctx.course_parent, ctx.chapter_ref}
     # A service signature alone never proves moderator authority.
     refused(ctx, ctx.api.call("GET", "/v1/admin/academic-resources/tree", purpose=LIB_ADMIN, owner=h.STUDENT_A), 403)
 
 
 @step("POST", "/v1/admin/academic-resources/chapters")
 def admin_create_chapter(ctx: JourneyContext) -> None:
-    payload = {"course_ref": h.COURSE_REF, "parent_alias": "course:api-flow", "title": "Arrhythmias"}
+    payload = {"course_ref": ctx.course_ref, "parent_alias": ctx.course_parent, "title": "Arrhythmias"}
     response = moderator(ctx, "POST", "/v1/admin/academic-resources/chapters", json_body=payload)
     if not ctx.library:
         library_off(ctx, response)
         return
     node = ok(response, 201)
     exact_keys(node, _NODE_KEYS)
-    assert node["kind"] == "chapter" and node["course_ref"] == h.COURSE_REF and node["title"] == "Arrhythmias"
+    assert node["kind"] == "chapter" and node["course_ref"] == ctx.course_ref and node["title"] == "Arrhythmias"
     ctx.ids["chapter_node"] = node["id"]
     refused(ctx, ctx.api.call("POST", "/v1/admin/academic-resources/chapters", purpose=LIB_ADMIN, owner=h.STUDENT_A,
                               json_body=payload), 403)
@@ -414,8 +424,10 @@ def admin_create_chapter(ctx: JourneyContext) -> None:
 
 @step("POST", "/v1/admin/academic-resources")
 def admin_submit_resource(ctx: JourneyContext) -> None:
-    fields = {"course_ref": h.COURSE_REF, "chapter_ref": h.CHAPTER, "title": "Heart failure guideline",
+    fields = {"course_ref": ctx.course_ref, "chapter_ref": ctx.chapter_ref, "title": "Heart failure guideline",
               "idempotency_key": key("public")}
+    if ctx.lesson_ref:
+        fields["lesson_ref"] = ctx.lesson_ref
     response = upload(ctx, path="/v1/admin/academic-resources", purpose=LIB_ADMIN, owner=h.MODERATOR, fields=fields,
                       filename="guideline.txt", content=PUBLIC_TEXT.encode())
     if not ctx.manual_uploads:
@@ -437,7 +449,7 @@ _RESOURCE_KEYS = {"id", "scope", "course_ref", "chapter_ref", "title", "publicat
 
 @step("GET", "/v1/admin/academic-resources")
 def admin_list_resources(ctx: JourneyContext) -> None:
-    response = moderator(ctx, "GET", "/v1/admin/academic-resources", params={"course_ref": h.COURSE_REF})
+    response = moderator(ctx, "GET", "/v1/admin/academic-resources", params={"course_ref": ctx.course_ref})
     if not ctx.library:
         library_off(ctx, response)
         return
@@ -495,9 +507,12 @@ def admin_delete_resource(ctx: JourneyContext) -> None:
     if not ctx.library:
         library_off(ctx, moderator(ctx, "DELETE", f"/v1/admin/academic-resources/{uuid4()}"))
         return
+    fields = {"course_ref": ctx.course_ref, "chapter_ref": ctx.chapter_ref, "title": "Withdrawn handout",
+              "idempotency_key": key("public-doomed")}
+    if ctx.lesson_ref:
+        fields["lesson_ref"] = ctx.lesson_ref
     doomed = ok(upload(ctx, path="/v1/admin/academic-resources", purpose=LIB_ADMIN, owner=h.MODERATOR,
-                       fields={"course_ref": h.COURSE_REF, "chapter_ref": h.CHAPTER, "title": "Withdrawn handout",
-                               "idempotency_key": key("public-doomed")},
+                       fields=fields,
                        filename="withdrawn.txt", content=b"A handout that will be withdrawn."), 202)
     ctx.api.settle()
     deleted = ok(moderator(ctx, "DELETE", f"/v1/admin/academic-resources/{doomed['resource_id']}"), 202)
@@ -520,19 +535,21 @@ def admin_delete_node(ctx: JourneyContext) -> None:
         library_off(ctx, moderator(ctx, "DELETE", f"/v1/admin/academic-resources/nodes/{uuid4()}"))
         return
     spare = ok(moderator(ctx, "POST", "/v1/admin/academic-resources/chapters",
-                         json_body={"course_ref": h.COURSE_REF, "parent_alias": "course:api-flow", "title": "Spare"}), 201)
+                         json_body={"course_ref": ctx.course_ref, "parent_alias": ctx.course_parent, "title": "Spare"}), 201)
     response = moderator(ctx, "DELETE", f"/v1/admin/academic-resources/nodes/{spare['id']}")
     assert response.status_code == 204 and response.content == b""
     # An imported (non-local) chapter that holds resources cannot be deleted.
-    tree = ok(moderator(ctx, "GET", "/v1/admin/academic-resources/tree", params={"course_ref": h.COURSE_REF}))["items"]
-    imported = next(item for item in tree if item["local_alias"] == h.CHAPTER)
+    tree = ok(moderator(ctx, "GET", "/v1/admin/academic-resources/tree", params={"course_ref": ctx.course_ref}))["items"]
+    imported = next(item for item in tree if item["local_alias"] == ctx.chapter_ref)
     refused(ctx, moderator(ctx, "DELETE", f"/v1/admin/academic-resources/nodes/{imported['id']}"), 409, 400, 403)
 
 
 @step("POST", "/v1/admin/academic-resources/web")
 def admin_submit_web(ctx: JourneyContext) -> None:
-    payload = {"course_ref": h.COURSE_REF, "chapter_ref": h.CHAPTER, "title": "Society guideline (web)",
+    payload = {"course_ref": ctx.course_ref, "chapter_ref": ctx.chapter_ref, "title": "Society guideline (web)",
                "url": "https://guideline.api-flow.test/hf", "idempotency_key": key("public-web")}
+    if ctx.lesson_ref:
+        payload["lesson_ref"] = ctx.lesson_ref
     response = moderator(ctx, "POST", "/v1/admin/academic-resources/web", json_body=payload)
     if not ctx.manual_uploads:
         manual_upload_off(ctx, response)
@@ -628,7 +645,7 @@ def lms_sync_notify(ctx: JourneyContext) -> None:
     refused(ctx, ctx.api.call("POST", path, json_body=_lms_notice(), sign=False), 401)
     refused(ctx, notify(_lms_notice(), owner=h.STUDENT_A), 403, detail="forbidden")
     refused(ctx, notify(_lms_notice(), owner=h.MODERATOR), 403, detail="forbidden")
-    refused(ctx, notify(_lms_notice(), channel=CHANNEL_A), 401)
+    refused(ctx, notify(_lms_notice(), channel=ctx.channel_a), 401)
     refused(ctx, notify(_lms_notice(), purpose=LIB), 401)
     refused(ctx, notify(_lms_notice(), purpose=ADMIN), 401)
     # A body that is not exactly a notice; the envelope echoes none of it.
@@ -667,8 +684,8 @@ def job_body(ctx: JourneyContext, *, owner: str, channel: str, message_id: str, 
                "source_revision": 0, "question": question}
     if selection and ctx.library:
         payload["library_selection"] = {
-            "course_ref": h.COURSE_REF,
-            "chapter_refs": [h.CHAPTER],
+            "course_ref": ctx.course_ref,
+            "chapter_refs": [ctx.chapter_ref],
             "private_resource_ids": [ctx.ids["a_file"]] if owner == h.STUDENT_A else [],
         }
     return payload
@@ -686,9 +703,34 @@ def reply_body(owner: str, channel: str, reply: str) -> dict:
     return {"owner_user_id": owner, "channel_id": channel, "reply_message_id": reply}
 
 
+def _posted(ctx: JourneyContext, channel: str, content: str):
+    if not ctx.rest_source:
+        return ctx.bridge.post(channel, content)
+    from types import SimpleNamespace
+    name = ctx.api.world.frappe.post(channel, h.STUDENT_A, content)
+    return SimpleNamespace(message_id=name, content=content)
+
+
+def _rest_reply(ctx: JourneyContext, message_id: str, job_id: str):
+    from sqlalchemy import text
+    from scr.shared.bidi import _strip_marks
+
+    frappe = ctx.api.world.frappe
+    [row] = frappe.replies(message_id)
+    source = frappe.site.documents["Raven Message"][message_id]
+    assert row["owner"] == frappe.assistant and row["channel_id"] == source["channel_id"]
+    assert row["linked_message"] == message_id and row["text"]
+    assert isinstance(row["content"], str) and row["content"]
+    with ctx.api.app.state.raven_chat_session_factory() as session:
+        job = session.execute(text("SELECT raven_reply_message_id, owner_user_id, channel_id, question_digest "
+                                   "FROM rag_chat_jobs WHERE id = :id"), {"id": job_id}).one()
+    assert row["name"] == job.raven_reply_message_id and job.channel_id == row["channel_id"]
+    return row, _strip_marks(row["content"]), job
+
+
 @step("POST", "/v1/raven/jobs")
 def ask_question(ctx: JourneyContext) -> None:
-    payload = job_body(ctx, owner=h.STUDENT_A, channel=CHANNEL_A, message_id=ctx.ids["q_a"], question=QUESTION_A, selection=True)
+    payload = job_body(ctx, owner=h.STUDENT_A, channel=ctx.channel_a, message_id=ctx.ids["q_a"], question=QUESTION_A, selection=True)
     if ctx.library:
         # Someone else's private resource id is refused, not silently ignored,
         # and nothing durable is accepted for it.  Moved here from the
@@ -697,36 +739,44 @@ def ask_question(ctx: JourneyContext) -> None:
         # the job is accepted (``resolve_native_library_selection``).
         foreign = {**payload, "library_selection": {**payload["library_selection"],
                                                     "private_resource_ids": [ctx.ids["b_file"]]}}
-        refused(ctx, jobs(ctx, "/v1/raven/jobs", foreign, owner=h.STUDENT_A, channel=CHANNEL_A), 403, 404)
-        refused(ctx, jobs(ctx, "/v1/raven/jobs/status", status_body(h.STUDENT_A, CHANNEL_A, ctx.ids["q_a"]),
-                          owner=h.STUDENT_A, channel=CHANNEL_A), 404)
+        refused(ctx, jobs(ctx, "/v1/raven/jobs", foreign, owner=h.STUDENT_A, channel=ctx.channel_a), 403, 404)
+        refused(ctx, jobs(ctx, "/v1/raven/jobs/status", status_body(h.STUDENT_A, ctx.channel_a, ctx.ids["q_a"]),
+                          owner=h.STUDENT_A, channel=ctx.channel_a), 404)
     requests_before = len(ctx.gateway.chat_requests)
     rerank_before = len(ctx.gateway.rerank_requests)
     embed_before = len(ctx.gateway.embedding_inputs)
-    response = jobs(ctx, "/v1/raven/jobs", payload, owner=h.STUDENT_A, channel=CHANNEL_A)
+    response = jobs(ctx, "/v1/raven/jobs", payload, owner=h.STUDENT_A, channel=ctx.channel_a)
     accepted = ok(response, 202)
     exact_keys(accepted, {"job_id", "reply_message_id", "status", "source_revision"})
     assert accepted["status"] == "pending" and accepted["source_revision"] == 0
     ctx.ids.update(job_a=accepted["job_id"], reply_uuid_a=accepted["reply_message_id"])
     # A resubmission of the same verified source is the same durable job.
-    again = ok(jobs(ctx, "/v1/raven/jobs", payload, owner=h.STUDENT_A, channel=CHANNEL_A), 202)
+    again = ok(jobs(ctx, "/v1/raven/jobs", payload, owner=h.STUDENT_A, channel=ctx.channel_a), 202)
     assert again["job_id"] == accepted["job_id"]
     # A question text that differs from what Raven stored is a conflict.
-    refused(ctx, jobs(ctx, "/v1/raven/jobs", {**payload, "question": "something else"}, owner=h.STUDENT_A, channel=CHANNEL_A), 409)
+    refused(ctx, jobs(ctx, "/v1/raven/jobs", {**payload, "question": "something else"}, owner=h.STUDENT_A, channel=ctx.channel_a), 409)
     # Student B asks too (plain chat, no library selection).
-    b = ok(jobs(ctx, "/v1/raven/jobs", job_body(ctx, owner=h.STUDENT_B, channel=CHANNEL_B, message_id=ctx.ids["q_b"],
-                                                question=QUESTION_B, selection=False), owner=h.STUDENT_B, channel=CHANNEL_B), 202)
+    b = ok(jobs(ctx, "/v1/raven/jobs", job_body(ctx, owner=h.STUDENT_B, channel=ctx.channel_b, message_id=ctx.ids["q_b"],
+                                                question=QUESTION_B, selection=False), owner=h.STUDENT_B, channel=ctx.channel_b), 202)
     ctx.ids["job_b"] = b["job_id"]
     ctx.api.settle()
-    deliveries = {d["job_id"]: d for d in ctx.bridge.deliveries}
-    assert accepted["job_id"] in deliveries, "the answer was never delivered to Raven"
-    delivered = deliveries[accepted["job_id"]]
-    assert delivered["owner_user_id"] == h.STUDENT_A and delivered["channel_id"] == CHANNEL_A
-    assert delivered["question_digest"] == hashlib.sha256(QUESTION_A.encode()).hexdigest()
-    assert delivered["reply"].strip(), "an empty reply was delivered"
-    assert "BRAVO-SEVEN" not in delivered["reply"], "student B's private note leaked into A's answer"
-    ctx.ids["reply_a"] = str(delivered["reply_message_id"])
-    ctx.ids["reply_text_a"] = delivered["reply"]
+    if ctx.rest_source:
+        row, reply, job = _rest_reply(ctx, ctx.ids["q_a"], accepted["job_id"])
+        assert job.owner_user_id == h.STUDENT_A and job.channel_id == ctx.channel_a
+        assert job.question_digest == hashlib.sha256(QUESTION_A.encode()).hexdigest()
+        assert "BRAVO-SEVEN" not in row["text"]
+        reply_id = row["name"]
+    else:
+        deliveries = {d["job_id"]: d for d in ctx.bridge.deliveries}
+        assert accepted["job_id"] in deliveries, "the answer was never delivered to Raven"
+        delivered = deliveries[accepted["job_id"]]
+        assert delivered["owner_user_id"] == h.STUDENT_A and delivered["channel_id"] == ctx.channel_a
+        assert delivered["question_digest"] == hashlib.sha256(QUESTION_A.encode()).hexdigest()
+        reply, reply_id = delivered["reply"], delivered["reply_message_id"]
+    assert reply.strip(), "an empty reply was delivered"
+    assert "BRAVO-SEVEN" not in reply, "student B's private note leaked into A's answer"
+    ctx.ids["reply_a"] = str(reply_id)
+    ctx.ids["reply_text_a"] = reply
     if ctx.library:
         # The labels of the sources actually sent in A's answer prompt.  B's
         # plain-chat job and the title/summary completions carry none.
@@ -789,8 +839,8 @@ _STATUS_KEYS = {"job_id", "status", "updated_at", "terminal"}
 
 @step("POST", "/v1/raven/jobs/status")
 def job_status(ctx: JourneyContext) -> None:
-    payload = status_body(h.STUDENT_A, CHANNEL_A, ctx.ids["q_a"])
-    response = jobs(ctx, "/v1/raven/jobs/status", payload, owner=h.STUDENT_A, channel=CHANNEL_A)
+    payload = status_body(h.STUDENT_A, ctx.channel_a, ctx.ids["q_a"])
+    response = jobs(ctx, "/v1/raven/jobs/status", payload, owner=h.STUDENT_A, channel=ctx.channel_a)
     status = ok(response)
     exact_keys(status, _STATUS_KEYS)
     assert status["job_id"] == ctx.ids["job_a"] and status["status"] == "delivered"
@@ -812,39 +862,39 @@ def job_status(ctx: JourneyContext) -> None:
         # Student-modes plan 2026-11-09 (owner): no footer at all.
         assert not ctx.ids["reply_text_a"].endswith(outside_sources_footer("en", "general")), ctx.ids["reply_text_a"][-120:]
     # Student B cannot read A's job, even naming A's channel under B's claims.
-    other = jobs(ctx, "/v1/raven/jobs/status", status_body(h.STUDENT_B, CHANNEL_A, ctx.ids["q_a"]),
-                 owner=h.STUDENT_B, channel=CHANNEL_A)
+    other = jobs(ctx, "/v1/raven/jobs/status", status_body(h.STUDENT_B, ctx.channel_a, ctx.ids["q_a"]),
+                 owner=h.STUDENT_B, channel=ctx.channel_a)
     refused(ctx, other, 404, detail="not_found")
     assert QUESTION_A not in other.text and ctx.ids["job_a"] not in other.text
 
 
 @step("POST", "/v1/raven/jobs/cancel-uncertain")
 def cancel_uncertain(ctx: JourneyContext) -> None:
-    payload = status_body(h.STUDENT_A, CHANNEL_A, ctx.ids["q_a"])
-    response = jobs(ctx, "/v1/raven/jobs/cancel-uncertain", payload, owner=h.STUDENT_A, channel=CHANNEL_A)
+    payload = status_body(h.STUDENT_A, ctx.channel_a, ctx.ids["q_a"])
+    response = jobs(ctx, "/v1/raven/jobs/cancel-uncertain", payload, owner=h.STUDENT_A, channel=ctx.channel_a)
     # A delivered answer is not uncertain.
     refused(ctx, response, 409, detail="job_not_uncertain")
     # An upstream 5xx after dispatch leaves the outcome uncertain; the student
     # can then acknowledge it without regenerating.
-    question = ctx.bridge.post(CHANNEL_A, "Is digoxin first line?")
+    question = _posted(ctx, ctx.channel_a, "Is digoxin first line?")
     ctx.gateway.script.mode = "http_500"
     try:
         # A conversation that used a library selection must keep one.
-        ok(jobs(ctx, "/v1/raven/jobs", job_body(ctx, owner=h.STUDENT_A, channel=CHANNEL_A, message_id=question.message_id,
+        ok(jobs(ctx, "/v1/raven/jobs", job_body(ctx, owner=h.STUDENT_A, channel=ctx.channel_a, message_id=question.message_id,
                                                  question=question.content, selection=True),
-                owner=h.STUDENT_A, channel=CHANNEL_A), 202)
+                owner=h.STUDENT_A, channel=ctx.channel_a), 202)
         ctx.api.settle()
     finally:
         ctx.gateway.script.mode = "echo"
-    status = ok(jobs(ctx, "/v1/raven/jobs/status", status_body(h.STUDENT_A, CHANNEL_A, question.message_id),
-                     owner=h.STUDENT_A, channel=CHANNEL_A))
+    status = ok(jobs(ctx, "/v1/raven/jobs/status", status_body(h.STUDENT_A, ctx.channel_a, question.message_id),
+                     owner=h.STUDENT_A, channel=ctx.channel_a))
     ctx.ids["uncertain_state"] = status["status"]
     assert status["status"] == "uncertain", status
-    cancelled = ok(jobs(ctx, "/v1/raven/jobs/cancel-uncertain", status_body(h.STUDENT_A, CHANNEL_A, question.message_id),
-                        owner=h.STUDENT_A, channel=CHANNEL_A))
+    cancelled = ok(jobs(ctx, "/v1/raven/jobs/cancel-uncertain", status_body(h.STUDENT_A, ctx.channel_a, question.message_id),
+                        owner=h.STUDENT_A, channel=ctx.channel_a))
     assert cancelled == {"status": "cancelled"}
-    after = ok(jobs(ctx, "/v1/raven/jobs/status", status_body(h.STUDENT_A, CHANNEL_A, question.message_id),
-                    owner=h.STUDENT_A, channel=CHANNEL_A))
+    after = ok(jobs(ctx, "/v1/raven/jobs/status", status_body(h.STUDENT_A, ctx.channel_a, question.message_id),
+                    owner=h.STUDENT_A, channel=ctx.channel_a))
     assert after["status"] == "cancelled"
 
 
@@ -891,8 +941,8 @@ def _authorized_titles(ctx: JourneyContext) -> set[str]:
 
 @step("POST", "/v1/raven/jobs/citations")
 def job_citations(ctx: JourneyContext) -> None:
-    payload = status_body(h.STUDENT_A, CHANNEL_A, ctx.ids["q_a"])
-    response = jobs(ctx, "/v1/raven/jobs/citations", payload, owner=h.STUDENT_A, channel=CHANNEL_A)
+    payload = status_body(h.STUDENT_A, ctx.channel_a, ctx.ids["q_a"])
+    response = jobs(ctx, "/v1/raven/jobs/citations", payload, owner=h.STUDENT_A, channel=ctx.channel_a)
     if not ctx.library:
         # Documented: 404 when no delivered library citations exist.
         refused(ctx, response, 404, detail="not_found")
@@ -900,8 +950,8 @@ def job_citations(ctx: JourneyContext) -> None:
     result = ok(response)
     exact_keys(result, {"state", "citations"})
     _check_citations(ctx, result)
-    other = jobs(ctx, "/v1/raven/jobs/citations", status_body(h.STUDENT_B, CHANNEL_A, ctx.ids["q_a"]),
-                 owner=h.STUDENT_B, channel=CHANNEL_A)
+    other = jobs(ctx, "/v1/raven/jobs/citations", status_body(h.STUDENT_B, ctx.channel_a, ctx.ids["q_a"]),
+                 owner=h.STUDENT_B, channel=ctx.channel_a)
     refused(ctx, other, 404, detail="not_found")
     assert "Heart failure guideline" not in other.text
 
@@ -954,16 +1004,16 @@ def _check_citations(ctx: JourneyContext, result: dict) -> None:
 
 @step("POST", "/v1/raven/jobs/citations/reply")
 def reply_citations(ctx: JourneyContext) -> None:
-    result = ok(jobs(ctx, "/v1/raven/jobs/citations/reply", reply_body(h.STUDENT_A, CHANNEL_A, ctx.ids["reply_a"]),
-                     owner=h.STUDENT_A, channel=CHANNEL_A))
+    result = ok(jobs(ctx, "/v1/raven/jobs/citations/reply", reply_body(h.STUDENT_A, ctx.channel_a, ctx.ids["reply_a"]),
+                     owner=h.STUDENT_A, channel=ctx.channel_a))
     exact_keys(result, {"state", "citations"})
     if ctx.library:
         _check_citations(ctx, result)
     else:
         assert result["citations"] == []
     # Another student's claim over A's reply yields nothing.
-    other = jobs(ctx, "/v1/raven/jobs/citations/reply", reply_body(h.STUDENT_B, CHANNEL_A, ctx.ids["reply_a"]),
-                 owner=h.STUDENT_B, channel=CHANNEL_A)
+    other = jobs(ctx, "/v1/raven/jobs/citations/reply", reply_body(h.STUDENT_B, ctx.channel_a, ctx.ids["reply_a"]),
+                 owner=h.STUDENT_B, channel=ctx.channel_a)
     if other.status_code == 200:
         assert other.json()["citations"] == [] and other.json()["state"] != "available", other.text
     else:
@@ -972,8 +1022,8 @@ def reply_citations(ctx: JourneyContext) -> None:
 
 @step("POST", "/v1/raven/jobs/relevance/reply")
 def reply_relevance(ctx: JourneyContext) -> None:
-    result = ok(jobs(ctx, "/v1/raven/jobs/relevance/reply", reply_body(h.STUDENT_A, CHANNEL_A, ctx.ids["reply_a"]),
-                     owner=h.STUDENT_A, channel=CHANNEL_A))
+    result = ok(jobs(ctx, "/v1/raven/jobs/relevance/reply", reply_body(h.STUDENT_A, ctx.channel_a, ctx.ids["reply_a"]),
+                     owner=h.STUDENT_A, channel=ctx.channel_a))
     exact_keys(result, {"state", "sources"})
     if not ctx.library:
         assert result["sources"] == []
@@ -981,8 +1031,8 @@ def reply_relevance(ctx: JourneyContext) -> None:
     assert result["state"] == "available" and result["sources"]
     # Relevance follows the displayed citations: only the cited sources.
     displayed = ok(jobs(ctx, "/v1/raven/jobs/citations/reply",
-                        reply_body(h.STUDENT_A, CHANNEL_A, ctx.ids["reply_a"]),
-                        owner=h.STUDENT_A, channel=CHANNEL_A))
+                        reply_body(h.STUDENT_A, ctx.channel_a, ctx.ids["reply_a"]),
+                        owner=h.STUDENT_A, channel=ctx.channel_a))
     _check_citations(ctx, displayed)
     assert {source["label"] for source in result["sources"]} == {
         item["label"] for item in displayed["citations"]
@@ -1009,8 +1059,8 @@ def _declared(reply_text: str) -> bool:
 
 @step("POST", "/v1/raven/jobs/terminal/reply")
 def reply_terminal(ctx: JourneyContext) -> None:
-    result = ok(jobs(ctx, "/v1/raven/jobs/terminal/reply", reply_body(h.STUDENT_A, CHANNEL_A, ctx.ids["reply_a"]),
-                     owner=h.STUDENT_A, channel=CHANNEL_A))
+    result = ok(jobs(ctx, "/v1/raven/jobs/terminal/reply", reply_body(h.STUDENT_A, ctx.channel_a, ctx.ids["reply_a"]),
+                     owner=h.STUDENT_A, channel=ctx.channel_a))
     exact_keys(result, {"state", "terminal"})
     assert result["state"] == "available"
     exact_keys(result["terminal"], {"outcome", "finish_reason", "fallback_status"}, optional={"observation_kind"})
@@ -1019,28 +1069,32 @@ def reply_terminal(ctx: JourneyContext) -> None:
         # M5.3 leg: a question the selected sources do not answer (the model
         # cites none of what it was sent) is delivered under the declaration,
         # its terminal says so, and it displays no source.
-        question = ctx.bridge.post(CHANNEL_A, "Which symptoms does congestion in heart failure cause?")
+        question = _posted(ctx, ctx.channel_a, "Which symptoms does congestion in heart failure cause?")
         ctx.gateway.script.cite = "none"
         try:
-            ok(jobs(ctx, "/v1/raven/jobs", job_body(ctx, owner=h.STUDENT_A, channel=CHANNEL_A,
+            accepted = ok(jobs(ctx, "/v1/raven/jobs", job_body(ctx, owner=h.STUDENT_A, channel=ctx.channel_a,
                                                      message_id=question.message_id, question=question.content,
                                                      selection=True),
-                    owner=h.STUDENT_A, channel=CHANNEL_A), 202)
+                    owner=h.STUDENT_A, channel=ctx.channel_a), 202)
             ctx.api.settle()
         finally:
             ctx.gateway.script.cite = "first"
-        delivered = next(d for d in ctx.bridge.deliveries if d["question_message_id"] == question.message_id)
+        if ctx.rest_source:
+            row, reply, _ = _rest_reply(ctx, question.message_id, accepted["job_id"])
+            delivered = {"reply": reply, "reply_message_id": row["name"]}
+        else:
+            delivered = next(d for d in ctx.bridge.deliveries if d["question_message_id"] == question.message_id)
         # Student-modes plan 2026-11-09 (owner): no fixed footer or declaration;
         # the terminal still records the answer as outside the sources.
         assert not delivered["reply"].endswith(outside_sources_footer("en")), delivered["reply"][-120:]
         assert not _declared(delivered["reply"]), delivered["reply"][-120:]
-        outside = reply_body(h.STUDENT_A, CHANNEL_A, str(delivered["reply_message_id"]))
-        terminal = ok(jobs(ctx, "/v1/raven/jobs/terminal/reply", outside, owner=h.STUDENT_A, channel=CHANNEL_A))
+        outside = reply_body(h.STUDENT_A, ctx.channel_a, str(delivered["reply_message_id"]))
+        terminal = ok(jobs(ctx, "/v1/raven/jobs/terminal/reply", outside, owner=h.STUDENT_A, channel=ctx.channel_a))
         assert terminal["state"] == "available" and terminal["terminal"]["outcome"] == "outside_sources", terminal
-        cited = ok(jobs(ctx, "/v1/raven/jobs/citations/reply", outside, owner=h.STUDENT_A, channel=CHANNEL_A))
+        cited = ok(jobs(ctx, "/v1/raven/jobs/citations/reply", outside, owner=h.STUDENT_A, channel=ctx.channel_a))
         assert cited == {"state": "available", "citations": []}, cited
-    unknown = jobs(ctx, "/v1/raven/jobs/terminal/reply", reply_body(h.STUDENT_A, CHANNEL_A, "reply-does-not-exist"),
-                   owner=h.STUDENT_A, channel=CHANNEL_A)
+    unknown = jobs(ctx, "/v1/raven/jobs/terminal/reply", reply_body(h.STUDENT_A, ctx.channel_a, "reply-does-not-exist"),
+                   owner=h.STUDENT_A, channel=ctx.channel_a)
     if unknown.status_code == 200:
         assert unknown.json() == {"state": "none", "terminal": None}, unknown.text
     else:
@@ -1052,50 +1106,50 @@ def reply_terminal(ctx: JourneyContext) -> None:
 # ---------------------------------------------------------------------------
 
 
-def meta(ctx: JourneyContext, method: str, path: str, *, owner: str = h.STUDENT_A, channel: str = CHANNEL_A, **kwargs):
-    return ctx.api.call(method, path, purpose=META, owner=owner, channel=channel, **kwargs)
+def meta(ctx: JourneyContext, method: str, path: str, *, owner: str = h.STUDENT_A, channel: str | None = None, **kwargs):
+    return ctx.api.call(method, path, purpose=META, owner=owner, channel=channel or ctx.channel_a, **kwargs)
 
 
 @step("GET", "/v1/chats/{chat_id}")
 def chat_header(ctx: JourneyContext) -> None:
-    response = meta(ctx, "GET", chat_path(ctx, CHANNEL_A))
+    response = meta(ctx, "GET", chat_path(ctx, ctx.channel_a))
     header = ok(response)
     exact_keys(header, {"source", "chat_id", "native_conversation", "title", "title_source", "created_at",
                         "last_activity_at", "last_activity_is_creation_fallback"})
     assert header["source"] == "native" and header["chat_id"] is None
-    assert header["native_conversation"] == {"site": h.SITE, "conversation_channel_id": CHANNEL_A}
+    assert header["native_conversation"] == {"site": h.SITE, "conversation_channel_id": ctx.channel_a}
     assert header["created_at"].endswith("Z") and header["last_activity_at"] >= header["created_at"]
     # The path's chat id must match the signed channel; B's channel under A's path is 404.
-    refused(ctx, meta(ctx, "GET", chat_path(ctx, CHANNEL_A), owner=h.STUDENT_B, channel=CHANNEL_B), 404)
-    refused(ctx, meta(ctx, "GET", chat_path(ctx, CHANNEL_A), owner=h.STUDENT_B, channel=CHANNEL_A), 404)
+    refused(ctx, meta(ctx, "GET", chat_path(ctx, ctx.channel_a), owner=h.STUDENT_B, channel=ctx.channel_b), 404)
+    refused(ctx, meta(ctx, "GET", chat_path(ctx, ctx.channel_a), owner=h.STUDENT_B, channel=ctx.channel_a), 404)
     refused(ctx, meta(ctx, "GET", "/v1/chats/not-a-uuid"), 422)
 
 
 @step("PATCH", "/v1/chats/{chat_id}")
 def chat_rename(ctx: JourneyContext) -> None:
     assert len(ARABIC_TITLE) == 200 and len(ARABIC_TITLE.encode("utf-8")) > 255
-    response = meta(ctx, "PATCH", chat_path(ctx, CHANNEL_A), json_body={"title": ARABIC_TITLE})
+    response = meta(ctx, "PATCH", chat_path(ctx, ctx.channel_a), json_body={"title": ARABIC_TITLE})
     renamed = ok(response)
     assert renamed["title"] == ARABIC_TITLE and renamed["title_source"] == "manual"
-    assert ok(meta(ctx, "GET", chat_path(ctx, CHANNEL_A)))["title"] == ARABIC_TITLE
+    assert ok(meta(ctx, "GET", chat_path(ctx, ctx.channel_a)))["title"] == ARABIC_TITLE
     # 256 characters is over the repository's 255-character limit.
-    refused(ctx, meta(ctx, "PATCH", chat_path(ctx, CHANNEL_A), json_body={"title": "ق" * 256}), 422)
-    refused(ctx, meta(ctx, "PATCH", chat_path(ctx, CHANNEL_A), json_body={"title": ARABIC_TITLE, "pinned": True}), 422)
+    refused(ctx, meta(ctx, "PATCH", chat_path(ctx, ctx.channel_a), json_body={"title": "ق" * 256}), 422)
+    refused(ctx, meta(ctx, "PATCH", chat_path(ctx, ctx.channel_a), json_body={"title": ARABIC_TITLE, "pinned": True}), 422)
 
 
 @step("GET", "/v1/chats/{chat_id}/messages")
 def chat_messages(ctx: JourneyContext) -> None:
-    response = meta(ctx, "GET", chat_path(ctx, CHANNEL_A, "/messages"), params={"limit": 2})
+    response = meta(ctx, "GET", chat_path(ctx, ctx.channel_a, "/messages"), params={"limit": 2})
     page = ok(response)
     exact_keys(page, {"messages", "next_cursor", "has_more"})
     assert len(page["messages"]) == 2 and page["has_more"] is True and page["next_cursor"]
     seen = list(page["messages"])
     while page["has_more"]:
-        page = ok(meta(ctx, "GET", chat_path(ctx, CHANNEL_A, "/messages"), params={"limit": 2, "before": page["next_cursor"]}))
+        page = ok(meta(ctx, "GET", chat_path(ctx, ctx.channel_a, "/messages"), params={"limit": 2, "before": page["next_cursor"]}))
         seen.extend(page["messages"])
     for item in seen:
         assert item["source"] == "native" and item["message_id"] is None
-        assert item["native_message"]["conversation_channel_id"] == CHANNEL_A
+        assert item["native_message"]["conversation_channel_id"] == ctx.channel_a
     timestamps = [item["timestamp"] for item in seen]
     assert timestamps == sorted(timestamps, reverse=True), "history is not newest-first"
     contents = [item["content"] for item in seen]
@@ -1104,10 +1158,10 @@ def chat_messages(ctx: JourneyContext) -> None:
     roles = {item["native_message"]["message_id"]: item["role"] for item in seen}
     assert roles[ctx.ids["q_a"]] == "user" and roles[ctx.ids["reply_a"]] == "assistant"
     # A cursor minted for A's channel is refused for B's.
-    first = ok(meta(ctx, "GET", chat_path(ctx, CHANNEL_A, "/messages"), params={"limit": 1}))
-    refused(ctx, meta(ctx, "GET", chat_path(ctx, CHANNEL_B, "/messages"), owner=h.STUDENT_B, channel=CHANNEL_B,
+    first = ok(meta(ctx, "GET", chat_path(ctx, ctx.channel_a, "/messages"), params={"limit": 1}))
+    refused(ctx, meta(ctx, "GET", chat_path(ctx, ctx.channel_b, "/messages"), owner=h.STUDENT_B, channel=ctx.channel_b,
                       params={"limit": 1, "before": first["next_cursor"]}), 422)
-    refused(ctx, meta(ctx, "GET", chat_path(ctx, CHANNEL_A, "/messages"), params={"limit": 101}), 422)
+    refused(ctx, meta(ctx, "GET", chat_path(ctx, ctx.channel_a, "/messages"), params={"limit": 101}), 422)
 
 
 # ---------------------------------------------------------------------------
@@ -1121,7 +1175,7 @@ _FACT_KEYS = {"source", "fact_id", "source_chat_id", "source_message_id", "nativ
 
 @step("GET", "/v1/chats/{chat_id}/memory/facts")
 def memory_list(ctx: JourneyContext) -> None:
-    response = meta(ctx, "GET", chat_path(ctx, CHANNEL_A, "/memory/facts"))
+    response = meta(ctx, "GET", chat_path(ctx, ctx.channel_a, "/memory/facts"))
     assert ok(response) == {"facts": []}
 
 
@@ -1129,68 +1183,68 @@ def memory_list(ctx: JourneyContext) -> None:
 def memory_approve(ctx: JourneyContext) -> None:
     # A ``legacy`` locator names a retired projection row; the native runtime
     # refuses it as an invalid fact rather than reading anything.
-    refused(ctx, meta(ctx, "POST", chat_path(ctx, CHANNEL_A, "/memory/facts"),
+    refused(ctx, meta(ctx, "POST", chat_path(ctx, ctx.channel_a, "/memory/facts"),
                       json_body={"source": "legacy", "source_message_id": str(uuid4())}), 422)
     # The expiry is set at approval, the only live way to give a fact one
     # since ``PATCH .../memory/facts/{fact_id}`` (no caller) was removed on
     # 2026-10-11.  A past expiry is refused.
-    refused(ctx, meta(ctx, "POST", chat_path(ctx, CHANNEL_A, "/memory/facts"),
+    refused(ctx, meta(ctx, "POST", chat_path(ctx, ctx.channel_a, "/memory/facts"),
                       json_body={"source": "native", "native_source_message_id": ctx.ids["q_a"], "kind": "preference",
                                  "expires_at": "2001-01-01T00:00:00Z"}), 422)
     expires = (datetime.now(UTC) + timedelta(days=30)).replace(microsecond=0)
-    fact = ok(meta(ctx, "POST", chat_path(ctx, CHANNEL_A, "/memory/facts"),
+    fact = ok(meta(ctx, "POST", chat_path(ctx, ctx.channel_a, "/memory/facts"),
                    json_body={"source": "native", "native_source_message_id": ctx.ids["q_a"], "kind": "preference",
                               "expires_at": expires.isoformat()}))
     exact_keys(fact, _FACT_KEYS)
     assert fact["source"] == "native" and fact["content"] == QUESTION_A
     assert datetime.fromisoformat(fact["expires_at"].replace("Z", "+00:00")) == expires
-    assert fact["native_source"] == {"site": h.SITE, "conversation_channel_id": CHANNEL_A, "message_id": ctx.ids["q_a"]}
+    assert fact["native_source"] == {"site": h.SITE, "conversation_channel_id": ctx.channel_a, "message_id": ctx.ids["q_a"]}
     ctx.ids["fact"] = fact["fact_id"]
-    listed = ok(meta(ctx, "GET", chat_path(ctx, CHANNEL_A, "/memory/facts")))["facts"]
+    listed = ok(meta(ctx, "GET", chat_path(ctx, ctx.channel_a, "/memory/facts")))["facts"]
     assert [item["fact_id"] for item in listed] == [fact["fact_id"]]
     # An assistant message is not the student's own statement.
-    refused(ctx, meta(ctx, "POST", chat_path(ctx, CHANNEL_A, "/memory/facts"),
+    refused(ctx, meta(ctx, "POST", chat_path(ctx, ctx.channel_a, "/memory/facts"),
                       json_body={"source": "native", "native_source_message_id": ctx.ids["reply_a"]}), 404, 422)
     # Another student's message cannot become A's memory.
-    refused(ctx, meta(ctx, "POST", chat_path(ctx, CHANNEL_A, "/memory/facts"),
+    refused(ctx, meta(ctx, "POST", chat_path(ctx, ctx.channel_a, "/memory/facts"),
                       json_body={"source": "native", "native_source_message_id": ctx.ids["q_b"]}), 404, 422)
     # B never sees A's fact.
-    b_facts = ok(meta(ctx, "GET", chat_path(ctx, CHANNEL_B, "/memory/facts"), owner=h.STUDENT_B, channel=CHANNEL_B))["facts"]
+    b_facts = ok(meta(ctx, "GET", chat_path(ctx, ctx.channel_b, "/memory/facts"), owner=h.STUDENT_B, channel=ctx.channel_b))["facts"]
     assert ctx.ids["fact"] not in {item["fact_id"] for item in b_facts}
 
 
 @step("DELETE", "/v1/chats/{chat_id}/memory/facts/{fact_id}")
 def memory_delete(ctx: JourneyContext) -> None:
-    refused(ctx, meta(ctx, "DELETE", chat_path(ctx, CHANNEL_B, f"/memory/facts/{ctx.ids['fact']}"), owner=h.STUDENT_B,
-                      channel=CHANNEL_B), 404)
-    assert ok(meta(ctx, "DELETE", chat_path(ctx, CHANNEL_A, f"/memory/facts/{ctx.ids['fact']}"))) == {"status": "deleted"}
-    assert ok(meta(ctx, "GET", chat_path(ctx, CHANNEL_A, "/memory/facts"))) == {"facts": []}
-    refused(ctx, meta(ctx, "DELETE", chat_path(ctx, CHANNEL_A, f"/memory/facts/{ctx.ids['fact']}")), 404)
+    refused(ctx, meta(ctx, "DELETE", chat_path(ctx, ctx.channel_b, f"/memory/facts/{ctx.ids['fact']}"), owner=h.STUDENT_B,
+                      channel=ctx.channel_b), 404)
+    assert ok(meta(ctx, "DELETE", chat_path(ctx, ctx.channel_a, f"/memory/facts/{ctx.ids['fact']}"))) == {"status": "deleted"}
+    assert ok(meta(ctx, "GET", chat_path(ctx, ctx.channel_a, "/memory/facts"))) == {"facts": []}
+    refused(ctx, meta(ctx, "DELETE", chat_path(ctx, ctx.channel_a, f"/memory/facts/{ctx.ids['fact']}")), 404)
 
 
 @step("PATCH", "/v1/chats/{chat_id}/messages/{message_id}/feedback")
 def message_feedback(ctx: JourneyContext) -> None:
-    path = chat_path(ctx, CHANNEL_A, f"/messages/{ctx.ids['reply_a']}/feedback")
+    path = chat_path(ctx, ctx.channel_a, f"/messages/{ctx.ids['reply_a']}/feedback")
     assert ok(meta(ctx, "PATCH", path, json_body={"feedback": "like", "reason_code": "helpful"})) == {"status": "updated"}
     assert ok(meta(ctx, "PATCH", path, json_body={"feedback": None})) == {"status": "updated"}
     # A user message is not rateable; another student cannot rate A's reply.
-    refused(ctx, meta(ctx, "PATCH", chat_path(ctx, CHANNEL_A, f"/messages/{ctx.ids['q_a']}/feedback"),
+    refused(ctx, meta(ctx, "PATCH", chat_path(ctx, ctx.channel_a, f"/messages/{ctx.ids['q_a']}/feedback"),
                       json_body={"feedback": "like"}), 404, 409, 422)
-    refused(ctx, meta(ctx, "PATCH", chat_path(ctx, CHANNEL_B, f"/messages/{ctx.ids['reply_a']}/feedback"), owner=h.STUDENT_B,
-                      channel=CHANNEL_B, json_body={"feedback": "dislike"}), 404)
+    refused(ctx, meta(ctx, "PATCH", chat_path(ctx, ctx.channel_b, f"/messages/{ctx.ids['reply_a']}/feedback"), owner=h.STUDENT_B,
+                      channel=ctx.channel_b, json_body={"feedback": "dislike"}), 404)
     refused(ctx, meta(ctx, "PATCH", path, json_body={"feedback": "love"}), 422)
 
 
 @step("POST", "/v1/chats/{chat_id}/events")
 def chat_events(ctx: JourneyContext) -> None:
     event = {"ui_session_id": str(uuid4()), "event_id": str(uuid4()), "event_type": "open"}
-    response = meta(ctx, "POST", chat_path(ctx, CHANNEL_A, "/events"), json_body=event)
+    response = meta(ctx, "POST", chat_path(ctx, ctx.channel_a, "/events"), json_body=event)
     assert ok(response) == {"status": "recorded"}
-    assert ok(meta(ctx, "POST", chat_path(ctx, CHANNEL_A, "/events"), json_body=event)) == {"status": "deduplicated"}
+    assert ok(meta(ctx, "POST", chat_path(ctx, ctx.channel_a, "/events"), json_body=event)) == {"status": "deduplicated"}
     # The same event id with other immutable data is a conflict, as before.
-    refused(ctx, meta(ctx, "POST", chat_path(ctx, CHANNEL_A, "/events"),
+    refused(ctx, meta(ctx, "POST", chat_path(ctx, ctx.channel_a, "/events"),
                       json_body={**event, "event_type": "close"}), 409)
-    refused(ctx, meta(ctx, "POST", chat_path(ctx, CHANNEL_A, "/events"), json_body={**event, "event_type": "scroll"}), 422)
+    refused(ctx, meta(ctx, "POST", chat_path(ctx, ctx.channel_a, "/events"), json_body={**event, "event_type": "scroll"}), 422)
     # M8.2: the event is not stored (``chat_events`` was dropped).
     from sqlalchemy import inspect
 
@@ -1217,53 +1271,68 @@ def chat_library_selection(ctx: JourneyContext) -> None:
 
     from scr.stores.library.contracts import canonical_lms_course_ref
 
-    if DM_A_LMS not in ctx.bridge.channels:
-        ctx.bridge.add_channel(DM_A_LMS, owner=h.STUDENT_A)
-    path = chat_path(ctx, DM_A_LMS, "/library-selection")
-    body = {"lms_course": LMS_COURSE_A}
+    dm = ctx.channel_a if ctx.rest_source else DM_A_LMS
+    course = ctx.lms_course if ctx.rest_source else LMS_COURSE_A
+    if not ctx.rest_source and dm not in ctx.bridge.channels:
+        ctx.bridge.add_channel(dm, owner=h.STUDENT_A)
+    path = chat_path(ctx, dm, "/library-selection")
+    body = {"lms_course": course}
     # No bridge credential: the gate refuses before the body is read.
     refused(ctx, ctx.api.call("PUT", path, json_body=body), 401)
     # A body no LMS Course name can be, or with anything else in it.
     for bad in ({"lms_course": " padded"}, {"lms_course": "x" * 141}, {**body, "owner_user_id": h.STUDENT_B}):
-        refused(ctx, meta(ctx, "PUT", path, channel=DM_A_LMS, json_body=bad), 422)
+        refused(ctx, meta(ctx, "PUT", path, channel=dm, json_body=bad), 422)
     if not ctx.library:
-        refused(ctx, meta(ctx, "PUT", path, channel=DM_A_LMS, json_body=body), 503, detail="library_not_configured")
+        refused(ctx, meta(ctx, "PUT", path, channel=dm, json_body=body), 503, detail="library_not_configured")
         return
     # An LMS course the student holds no grant for.
-    refused(ctx, meta(ctx, "PUT", path, channel=DM_A_LMS, json_body={"lms_course": "api-flow-lms-not-enrolled"}),
+    refused(ctx, meta(ctx, "PUT", path, channel=dm, json_body={"lms_course": "api-flow-lms-not-enrolled"}),
             403, detail="course_not_allowed")
     # The programme course A is enrolled in is linked to the LMS course (what
     # the LMS importer's ``link_lms_course`` records), so the course menu
     # offers it under the LMS key.
-    lms_ref = canonical_lms_course_ref(LMS_COURSE_A)
+    lms_ref = canonical_lms_course_ref(course)
     with ctx.api.app.state.raven_chat_session_factory() as session, session.begin():
         session.execute(text(
             "UPDATE rag_library_nodes SET lms_course_ref = :lms WHERE kind = 'course' AND course_ref = :course"
-        ), {"lms": lms_ref, "course": h.COURSE_REF})
-    assert ok(meta(ctx, "PUT", path, channel=DM_A_LMS, json_body=body)) == {"status": "selected"}
+        ), {"lms": lms_ref, "course": ctx.course_ref})
+    assert ok(meta(ctx, "PUT", path, channel=dm, json_body=body)) == {"status": "selected"}
     # Idempotent; a signed channel claim that is not this chat's is not found.
-    assert ok(meta(ctx, "PUT", path, channel=DM_A_LMS, json_body=body)) == {"status": "selected"}
-    refused(ctx, meta(ctx, "PUT", path, channel=CHANNEL_A, json_body=body), 404)
+    assert ok(meta(ctx, "PUT", path, channel=dm, json_body=body)) == {"status": "selected"}
+    refused(ctx, meta(ctx, "PUT", path, channel=ctx.channel_b if ctx.rest_source else ctx.channel_a, json_body=body), 404)
     # The student's next message in the DM opens an AI thread; it is answered
     # from the chosen course although the no-patch bridge sends no selection.
-    if THREAD_A_LMS not in ctx.bridge.channels:
-        ctx.bridge.add_thread(THREAD_A_LMS, owner=h.STUDENT_A, parent=DM_A_LMS)
-    question = ctx.bridge.post(THREAD_A_LMS, QUESTION_A_LMS)
-    payload = job_body(ctx, owner=h.STUDENT_A, channel=THREAD_A_LMS, message_id=question.message_id,
-                       question=QUESTION_A_LMS, selection=False)
-    accepted = ok(jobs(ctx, "/v1/raven/jobs", payload, owner=h.STUDENT_A, channel=THREAD_A_LMS), 202)
-    ctx.api.settle()
-    delivered = {item["job_id"] for item in ctx.bridge.deliveries}
-    assert accepted["job_id"] in delivered, "the thread's answer was never delivered"
+    if ctx.rest_source:
+        frappe = ctx.api.world.frappe
+        root = frappe.post(dm, h.STUDENT_A, "Thread root")
+        thread = frappe.thread(root)
+        message = frappe.post(thread, h.STUDENT_A, QUESTION_A_LMS)
+        ctx.api.poll_inbox()
+        ctx.api.settle()
+        with ctx.api.app.state.raven_chat_session_factory() as session:
+            accepted_id = session.execute(text("SELECT id FROM rag_chat_jobs WHERE question_message_id = :message AND kind = 'answer'"),
+                                          {"message": message}).scalar_one()
+        _rest_reply(ctx, message, str(accepted_id))
+    else:
+        thread = THREAD_A_LMS
+        if thread not in ctx.bridge.channels:
+            ctx.bridge.add_thread(thread, owner=h.STUDENT_A, parent=dm)
+        question = ctx.bridge.post(thread, QUESTION_A_LMS)
+        payload = job_body(ctx, owner=h.STUDENT_A, channel=thread, message_id=question.message_id,
+                           question=QUESTION_A_LMS, selection=False)
+        accepted = ok(jobs(ctx, "/v1/raven/jobs", payload, owner=h.STUDENT_A, channel=thread), 202)
+        ctx.api.settle()
+        assert accepted["job_id"] in {item["job_id"] for item in ctx.bridge.deliveries}, "never delivered"
+        accepted_id = accepted["job_id"]
     with ctx.api.app.state.raven_chat_session_factory() as session:
         selection = session.execute(text("SELECT rag_library_selection_json FROM rag_chat_jobs WHERE id = :id"),
-                                    {"id": accepted["job_id"]}).scalar_one()
+                                    {"id": accepted_id}).scalar_one()
         state = session.execute(text(
             "SELECT rag_library_course_selection FROM user_memory_facts WHERE record_type = 'conversation_state' "
             "AND raven_channel_id = :channel AND user_id = :owner"
-        ), {"channel": THREAD_A_LMS, "owner": h.STUDENT_A}).scalar_one()
+        ), {"channel": thread, "owner": h.STUDENT_A}).scalar_one()
     assert selection is not None, "the thread question was not scoped to the chosen course"
-    assert {entry["course_ref"] for entry in json.loads(selection)["courses"]} == {h.COURSE_REF}
+    assert {entry["course_ref"] for entry in json.loads(selection)["courses"]} == {ctx.course_ref}
     assert json.loads(state)["selected"] == [lms_ref] and json.loads(state)["menu"] == []
 
 
@@ -1283,17 +1352,37 @@ def _thread_question(ctx: JourneyContext, *, dm: str, thread: str, content: str)
 
     from sqlalchemy import text
 
-    ctx.bridge.add_thread(thread, owner=h.STUDENT_A, parent=dm)
-    message = ctx.bridge.post(thread, content)
-    payload = job_body(ctx, owner=h.STUDENT_A, channel=thread, message_id=message.message_id,
-                       question=content, selection=False)
-    accepted = ok(jobs(ctx, "/v1/raven/jobs", payload, owner=h.STUDENT_A, channel=thread), 202)
-    ctx.api.settle()
-    assert accepted["job_id"] in {item["job_id"] for item in ctx.bridge.deliveries}, "never delivered"
+    if ctx.rest_source:
+        frappe = ctx.api.world.frappe
+        if content == "/الغاء":
+            thread = dm
+        else:
+            root = frappe.post(dm, h.STUDENT_A, "Thread root")
+            thread = frappe.thread(root)
+        message = frappe.post(thread, h.STUDENT_A, content)
+        report = ctx.api.poll_inbox()
+        ctx.api.settle()
+        with ctx.api.app.state.raven_chat_session_factory() as session:
+            job_id = session.execute(text("SELECT id FROM rag_chat_jobs WHERE question_message_id = :message AND kind = 'answer'"),
+                                     {"message": message}).scalar_one_or_none()
+        if job_id is None:
+            print(f"journey synthetic inbox: read={report.read} accepted={report.accepted} skipped={report.skipped} reasons={report.reasons}")
+        assert job_id is not None, "thread message not accepted"
+        job_id = str(job_id)
+        _rest_reply(ctx, message, job_id)
+    else:
+        ctx.bridge.add_thread(thread, owner=h.STUDENT_A, parent=dm)
+        message = ctx.bridge.post(thread, content)
+        payload = job_body(ctx, owner=h.STUDENT_A, channel=thread, message_id=message.message_id,
+                           question=content, selection=False)
+        accepted = ok(jobs(ctx, "/v1/raven/jobs", payload, owner=h.STUDENT_A, channel=thread), 202)
+        ctx.api.settle()
+        assert accepted["job_id"] in {item["job_id"] for item in ctx.bridge.deliveries}, "never delivered"
+        job_id = accepted["job_id"]
     with ctx.api.app.state.raven_chat_session_factory() as session:
         selection = session.execute(text("SELECT rag_library_selection_json FROM rag_chat_jobs WHERE id = :id"),
-                                    {"id": accepted["job_id"]}).scalar_one()
-    return accepted["job_id"], selection
+                                    {"id": job_id}).scalar_one()
+    return job_id, selection
 
 
 DM_A_LMS_CLEAR = "dm-api-flow-a-lms-clear"
@@ -1313,40 +1402,42 @@ def chat_library_selection_clear(ctx: JourneyContext) -> None:
 
     from scr.stores.library.contracts import canonical_lms_course_ref
 
-    if DM_A_LMS_CLEAR not in ctx.bridge.channels:
-        ctx.bridge.add_channel(DM_A_LMS_CLEAR, owner=h.STUDENT_A)
-    path = chat_path(ctx, DM_A_LMS_CLEAR, "/library-selection")
+    dm = ctx.channel_a if ctx.rest_source else DM_A_LMS_CLEAR
+    course = ctx.lms_course if ctx.rest_source else LMS_COURSE_A
+    if not ctx.rest_source and dm not in ctx.bridge.channels:
+        ctx.bridge.add_channel(dm, owner=h.STUDENT_A)
+    path = chat_path(ctx, dm, "/library-selection")
     refused(ctx, ctx.api.call("DELETE", path), 401)
-    refused(ctx, meta(ctx, "DELETE", path, channel=CHANNEL_A), 404)
+    refused(ctx, meta(ctx, "DELETE", path, channel=ctx.channel_b if ctx.rest_source else ctx.channel_a), 404)
     # Nothing chosen yet: idempotent, and no library is needed to clear.
     for _ in range(2):
-        assert ok(meta(ctx, "DELETE", path, channel=DM_A_LMS_CLEAR)) == {"status": "cleared"}
-    assert _dm_selection(ctx, DM_A_LMS_CLEAR) == []
+        assert ok(meta(ctx, "DELETE", path, channel=dm)) == {"status": "cleared"}
+    assert _dm_selection(ctx, dm) == []
     if not ctx.library:
         return
-    lms_ref = canonical_lms_course_ref(LMS_COURSE_A)
+    lms_ref = canonical_lms_course_ref(course)
     with ctx.api.app.state.raven_chat_session_factory() as session, session.begin():
         session.execute(text(
             "UPDATE rag_library_nodes SET lms_course_ref = :lms WHERE kind = 'course' AND course_ref = :course"
-        ), {"lms": lms_ref, "course": h.COURSE_REF})
-    put = {"lms_course": LMS_COURSE_A}
+        ), {"lms": lms_ref, "course": ctx.course_ref})
+    put = {"lms_course": course}
 
     # 1. The button chose the course; ``/الغاء`` typed in the DM clears it there too.
-    assert ok(meta(ctx, "PUT", path, channel=DM_A_LMS_CLEAR, json_body=put)) == {"status": "selected"}
-    _, inherited = _thread_question(ctx, dm=DM_A_LMS_CLEAR, thread="thread-api-flow-clear-1", content=QUESTION_A_LMS)
+    assert ok(meta(ctx, "PUT", path, channel=dm, json_body=put)) == {"status": "selected"}
+    _, inherited = _thread_question(ctx, dm=dm, thread="thread-api-flow-clear-1", content=QUESTION_A_LMS)
     assert inherited is not None, "the first thread did not start from the chosen course"
-    _thread_question(ctx, dm=DM_A_LMS_CLEAR, thread="thread-api-flow-clear-2", content="/الغاء")
-    assert _dm_selection(ctx, DM_A_LMS_CLEAR) == []
-    _, after_cancel = _thread_question(ctx, dm=DM_A_LMS_CLEAR, thread="thread-api-flow-clear-3",
+    _thread_question(ctx, dm=dm, thread="thread-api-flow-clear-2", content="/الغاء")
+    assert _dm_selection(ctx, dm) == []
+    _, after_cancel = _thread_question(ctx, dm=dm, thread="thread-api-flow-clear-3",
                                        content=QUESTION_A_LMS)
     assert after_cancel is None, "a thread after /الغاء in the DM still inherited the cancelled course"
 
     # 2. Chosen again, then the assistant opened from a page that is no course.
-    assert ok(meta(ctx, "PUT", path, channel=DM_A_LMS_CLEAR, json_body=put)) == {"status": "selected"}
-    assert _dm_selection(ctx, DM_A_LMS_CLEAR) == [lms_ref]
-    assert ok(meta(ctx, "DELETE", path, channel=DM_A_LMS_CLEAR)) == {"status": "cleared"}
-    assert _dm_selection(ctx, DM_A_LMS_CLEAR) == []
-    _, after_clear = _thread_question(ctx, dm=DM_A_LMS_CLEAR, thread="thread-api-flow-clear-4",
+    assert ok(meta(ctx, "PUT", path, channel=dm, json_body=put)) == {"status": "selected"}
+    assert _dm_selection(ctx, dm) == [lms_ref]
+    assert ok(meta(ctx, "DELETE", path, channel=dm)) == {"status": "cleared"}
+    assert _dm_selection(ctx, dm) == []
+    _, after_clear = _thread_question(ctx, dm=dm, thread="thread-api-flow-clear-4",
                                       content=QUESTION_A_LMS)
     assert after_clear is None, "a thread after the DM was cleared still inherited the course"
 
