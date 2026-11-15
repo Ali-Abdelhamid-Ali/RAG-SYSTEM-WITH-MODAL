@@ -2345,17 +2345,17 @@ async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh
         payload = RavenJobRequest.model_validate(payload)
         if type(selection_cleared) is not bool or (selection_cleared and payload.library_selection is not None):
             raise ValueError("invalid native selection clear")
-        state = request.app.state
-        if (not retirement_http_enabled({'app': request.app})
-                or not callable(getattr(getattr(state, 'retirement_http_barrier', None), 'acquire_worker', None))
-                or not callable(getattr(getattr(state, 'account_epoch_evidence', None), 'account_evidence', None))):
-            raise HTTPException(status_code=503, detail="identity_unavailable")
         lifecycle = getattr(request.app.state, "raven_native_job_lifecycle", None)
         if lifecycle is None:
             # Native acceptance must be explicitly composed with a
             # server-side Raven resolver and native ledger.  There is no
             # projection path to fall back to.
             raise HTTPException(status_code=503, detail="native_persistence_not_configured")
+        state = request.app.state
+        if (not retirement_http_enabled({'app': request.app})
+                or not callable(getattr(getattr(state, 'retirement_http_barrier', None), 'acquire_worker', None))
+                or not callable(getattr(getattr(state, 'account_epoch_evidence', None), 'account_evidence', None))):
+            raise HTTPException(status_code=503, detail="identity_unavailable")
         access = StudentAccessContext(
             user_id=payload.owner_user_id,
             role="student",

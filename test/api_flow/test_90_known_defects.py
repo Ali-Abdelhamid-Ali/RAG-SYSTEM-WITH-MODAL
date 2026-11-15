@@ -21,6 +21,7 @@ from scr.shared.service_auth import ServicePurpose
 from . import _harness as h
 from . import _journey as j
 from . import _schema as s
+from ._retirement_admission import install_admission
 
 
 def _defect(defect_id: str):
@@ -36,7 +37,7 @@ def _source_body(path: str, owner: str, channel: str, message_id: str) -> dict:
 
 
 @pytest.mark.parametrize("path", _SOURCE_ROUTES)
-def test_another_students_source_is_the_same_404_as_an_absent_one_not_500(start_api, path):
+def test_another_students_source_is_the_same_404_as_an_absent_one_not_500(start_api, path, monkeypatch, tmp_path):
     """Fixed NATIVE_DENIAL_500: ``RavenNativeSourceDenied`` from
     ``resolve_question`` escaped acceptance, /status, /citations and
     /cancel-uncertain as 500.  It is now the 404 an absent source gets, with
@@ -44,6 +45,9 @@ def test_another_students_source_is_the_same_404_as_an_absent_one_not_500(start_
     channel or message."""
 
     api = start_api("native")
+    if path == "/v1/raven/jobs":
+        install_admission(api, monkeypatch=monkeypatch, tmp_path=tmp_path)
+        api.app.state.retirement_http_configured = True
     api.world.bridge.add_channel(j.CHANNEL_A, owner=h.STUDENT_A)
     message = api.world.bridge.post(j.CHANNEL_A, j.QUESTION_A)
 
@@ -61,11 +65,14 @@ def test_another_students_source_is_the_same_404_as_an_absent_one_not_500(start_
 
 
 @pytest.mark.parametrize("path", _SOURCE_ROUTES)
-def test_a_bridge_outage_is_503_with_retry_after_not_500(start_api, path):
+def test_a_bridge_outage_is_503_with_retry_after_not_500(start_api, path, monkeypatch, tmp_path):
     """Fixed NATIVE_DENIAL_500: ``RavenNativeSourceUnavailable`` escaped the
     same four routes as 500.  An outage is retryable, never an absence."""
 
     api = start_api("native")
+    if path == "/v1/raven/jobs":
+        install_admission(api, monkeypatch=monkeypatch, tmp_path=tmp_path)
+        api.app.state.retirement_http_configured = True
     api.world.bridge.add_channel(j.CHANNEL_A, owner=h.STUDENT_A)
     message = api.world.bridge.post(j.CHANNEL_A, j.QUESTION_A)
     api.world.bridge.unavailable = True
