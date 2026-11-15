@@ -341,3 +341,10 @@ After preserving the original missing-lifecycle error priority and explicitly co
 The twelve affected cases retained their expected 404/non-oracle, retry, revoked-selection and persistence-contract assertions. Their shared fixture supplies explicit synthetic User.creation evidence and the actual SQLite/flock barrier, with per-test engine disposal. Source-denial/outage tests isolate error translation; they do not demonstrate legacy integration support or native MariaDB behavior. Independent review found no guard bypass or weakened assertion. The changed existing test/integration files were already over 150 lines and received only relevant fixture/composition seams.
 
 The CPU result does not cover the skipped native schema cases, Linux/Python 3.12 CI, external trace hard deletion or activation on the College site. The separately passing 24-case REST/MariaDB group and the jobs-file run retain their exact scopes. The whole native suite has not been rerun; further targeted attribution continues. No Build, Deploy or student-data change occurred.
+
+
+### Targeted native claim-fixture acceptance — 2026-11-15
+
+Six additional native failures were isolated across pending-file claims, literal-refusal en/ar, course-selection assistant turns and LMS delivery provenance. Their positive worker-claim fixtures omitted the existing required identity epoch. Explicit synthetic epochs were added only to those positive contexts; legacy course-selection contexts and unknown historical provenance fields remain unchanged. The same six-file, original-harness group then passed **20/20 MariaDB cases, zero skips**, compared with 14/20 before the fixture correction. Owned loopback database resources were verified removed. No production code changed after the successful full CPU snapshot.
+
+The earlier open-answer/rate-window failures did not reproduce in this prompt targeted run; collection-time clock expiry is supported by that comparison but is not yet corrected or proven under the full delayed native suite. The last whole-native census therefore remains non-green and must not be replaced by these selected totals.

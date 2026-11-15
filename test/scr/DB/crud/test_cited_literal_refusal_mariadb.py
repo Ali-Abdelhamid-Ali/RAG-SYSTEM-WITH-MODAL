@@ -12,7 +12,7 @@ from test.scr.DB.crud.test_cited_literal_refusal_guard import decision
 @pytest.mark.non_rag_mariadb
 @pytest.mark.parametrize('language',['en','ar'])
 def test_owned_new_fenced_job_persists_canonical_refusal_without_model_or_delivery(migrated_native_schema,language):
-    access=StudentAccessContext('synthetic.student@example.invalid','student',())
+    access=StudentAccessContext('synthetic.student@example.invalid','student',(),identity_epoch='a'*64)
     key=uuid4();site='synthetic-literal-persistence.test';channel='literal-refusal-'+key.hex;source='source-'+key.hex
     question='Synthetic repository representation check; no model is called.'
     content=CITED_LITERAL_REFUSALS[language];value=decision()
