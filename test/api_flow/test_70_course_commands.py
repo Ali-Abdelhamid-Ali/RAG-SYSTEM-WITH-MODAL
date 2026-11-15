@@ -13,19 +13,28 @@ gateway and Raven are the in-process fakes (no network, no paid call).
 from __future__ import annotations
 
 import json
+import os
+import time
 
+import pytest
 from sqlalchemy import text
 
 from scr.integrations import assistant_commands as commands
-from scr.stores.library.contracts import AcademicNodeInput, LibraryActor, canonical_course_ref
+from scr.stores.library.contracts import LMS_SOURCE_SYSTEM, AcademicNodeInput, LibraryActor, canonical_lms_course_ref
+from scr.stores.library.lms_import import LMS_NODE_DOCTYPES, lms_node_alias
 from scr.stores.library.core import LibraryRepository
 
 from . import _harness as h
 from . import _journey as j
+from .test_50_answer_quality import _delivery
+from .test_80_raven_rest_inbox import (LMS_CHAPTER, LMS_CHAPTER_ALIAS, LMS_COURSE, LMS_LESSON, LMS_LESSON_ALIAS, LMS_REF, _seed_lms_course)
 
 COURSE_2 = "api-flow-course-2"
-COURSE_2_REF = canonical_course_ref(h.PROGRAM, 2, h.SEMESTER, COURSE_2)
-CHAPTER_2 = "chapter:api-flow-nephrology"
+COURSE_2_REF = canonical_lms_course_ref(COURSE_2)
+CHAPTER_2_NAME = "api-flow-nephrology-chapter"
+LESSON_2 = "api-flow-nephrology-lesson"
+CHAPTER_2 = lms_node_alias("chapter", CHAPTER_2_NAME)
+LESSON_2_ALIAS = lms_node_alias("lesson", LESSON_2)
 NEPHROLOGY_TEXT = "Nephrology notes: loop diuretics act on the thick ascending limb of the loop of Henle."
 
 
@@ -33,22 +42,22 @@ def _seed_second_course(api) -> None:
     actor = LibraryActor(h.MODERATOR, frozenset({"moderator"}), frozenset())
     with api.app.state.raven_chat_session_factory() as session, session.begin():
         repository = LibraryRepository(session)
-        repository.import_academic_node(actor=actor, node=AcademicNodeInput(
-            source_system="api-flow", source_id="course-2", source_context=h.PROGRAM,
-            local_alias="course:api-flow-2", kind="course", title="Nephrology",
-            course_source_id=COURSE_2, course_ref=COURSE_2_REF, study_level=2, semester_ref=h.SEMESTER,
-        ))
-        repository.import_academic_node(actor=actor, node=AcademicNodeInput(
-            source_system="api-flow", source_id="chapter-2", source_context=COURSE_2_REF,
-            local_alias=CHAPTER_2, kind="chapter", title="Diuretics", parent_alias="course:api-flow-2",
-            course_ref=COURSE_2_REF, study_level=2, semester_ref=h.SEMESTER,
-        ))
+        for kind, name, title, parent in (
+            ("course", COURSE_2, "Nephrology", None),
+            ("chapter", CHAPTER_2_NAME, "Diuretics", lms_node_alias("course", COURSE_2)),
+            ("lesson", LESSON_2, "Loop diuretics", CHAPTER_2),
+        ):
+            repository.import_academic_node(actor=actor, node=AcademicNodeInput(
+                source_system=LMS_SOURCE_SYSTEM, source_id=name, source_context=LMS_NODE_DOCTYPES[kind],
+                local_alias=lms_node_alias(kind, name), kind=kind, title=title, parent_alias=parent,
+                course_ref=COURSE_2_REF, lms_course_ref=COURSE_2_REF,
+            ))
 
 
-def _publish(ctx: j.JourneyContext, *, course_ref: str, chapter: str, title: str, content: str, slug: str) -> str:
+def _publish(ctx: j.JourneyContext, *, course_ref: str, chapter: str, lesson: str, title: str, content: str, slug: str) -> str:
     accepted = j.ok(j.upload(
         ctx, path="/v1/admin/academic-resources", purpose=j.LIB_ADMIN, owner=h.MODERATOR,
-        fields={"course_ref": course_ref, "chapter_ref": chapter, "title": title, "idempotency_key": j.key(slug)},
+        fields={"course_ref": course_ref, "chapter_ref": chapter, "lesson_ref": lesson, "title": title, "idempotency_key": j.key(slug)},
         filename=f"{slug}.txt", content=content.encode(),
     ), 202)
     ctx.api.settle()
@@ -57,33 +66,42 @@ def _publish(ctx: j.JourneyContext, *, course_ref: str, chapter: str, title: str
     return accepted["resource_id"]
 
 
-def _world(start_api) -> j.JourneyContext:
-    api = start_api("native+library", workers=True)
+def _world(start_api, world, tmp_path, *, env=None) -> j.JourneyContext:
+    frappe = world.frappe
+    frappe.add_user(h.STUDENT_A, roles=("Student", "LMS Student"), lms_courses=(LMS_COURSE, COURSE_2))
+    frappe.add_user(h.STUDENT_B, roles=("Student", "LMS Student"), lms_courses=(LMS_COURSE,))
+    frappe.add_user(h.MODERATOR, roles=("Moderator",), student_record=None)
+    for course, title, chapter, lesson in ((LMS_COURSE, "Cardiology", LMS_CHAPTER, LMS_LESSON),
+                                           (COURSE_2, "Nephrology", CHAPTER_2_NAME, LESSON_2)):
+        frappe.site.put("LMS Course", {"name": course, "title": title, "published": 1})
+        frappe.site.put("Course Lesson", {"name": lesson, "course": course, "chapter": chapter})
+    settings = {**h.rest_mode_environment(world, tmp_path), "LEGACY_BRIDGE_ROUTES_ENABLED": "true", **(env or {})}
+    api = start_api("native+library", workers=True, env=settings)
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
+    _seed_lms_course(api)
     _seed_second_course(api)
-    # Student A takes both courses; student B only the first.
-    ctx.bridge.add_user(h.STUDENT_A, roles=("Student",), program=h.PROGRAM, courses=(h.COURSE, COURSE_2))
-    j.bootstrap(ctx)
-    ctx.ids["cardiology"] = _publish(ctx, course_ref=h.COURSE_REF, chapter=h.CHAPTER, title="Heart failure guideline",
-                                     content=j.PUBLIC_TEXT, slug="cardiology")
-    ctx.ids["nephrology"] = _publish(ctx, course_ref=COURSE_2_REF, chapter=CHAPTER_2, title="Nephrology notes",
-                                     content=NEPHROLOGY_TEXT, slug="nephrology")
+    ctx.ids["cardiology"] = _publish(ctx, course_ref=LMS_REF, chapter=LMS_CHAPTER_ALIAS, lesson=LMS_LESSON_ALIAS,
+                                     title="Heart failure guideline", content=j.PUBLIC_TEXT, slug="cardiology")
+    ctx.ids["nephrology"] = _publish(ctx, course_ref=COURSE_2_REF, chapter=CHAPTER_2, lesson=LESSON_2_ALIAS,
+                                     title="Nephrology notes", content=NEPHROLOGY_TEXT, slug="nephrology")
     ctx.api.settle()
     return ctx
 
 
-def _send(ctx: j.JourneyContext, content: str, *, owner: str = h.STUDENT_A, channel: str = j.CHANNEL_A) -> dict:
-    """Post one student message the way the no-patch bridge hands it over (no selection)."""
-
-    message = ctx.bridge.post(channel, content)
-    payload = j.job_body(ctx, owner=owner, channel=channel, message_id=message.message_id, question=content,
-                         selection=False)
+def _send(ctx: j.JourneyContext, content: str, *, owner: str = h.STUDENT_A,
+          attachment_id: str | None = None, batch: str | None = None) -> dict:
+    """Send through the opted-in job endpoint using an actual REST Raven message."""
+    frappe = ctx.api.world.frappe
+    channel = frappe.dm(owner)
+    message = frappe.post(channel, owner, content, batch=batch)
+    payload = j.job_body(ctx, owner=owner, channel=channel, message_id=message, question=content, selection=False)
     assert "library_selection" not in payload
+    if attachment_id is not None:
+        payload["image_attachment_id"] = attachment_id
     accepted = j.ok(j.jobs(ctx, "/v1/raven/jobs", payload, owner=owner, channel=channel), 202)
     ctx.api.settle()
-    delivered = {item["job_id"]: item for item in ctx.bridge.deliveries}
-    assert accepted["job_id"] in delivered, "the reply was never delivered to Raven"
-    return {"message_id": message.message_id, "job_id": accepted["job_id"], "reply": delivered[accepted["job_id"]]["reply"]}
+    reply = _delivery(ctx, message)
+    return {"message_id": message, "job_id": accepted["job_id"], "reply": reply["reply"]}
 
 
 def _calls(ctx: j.JourneyContext) -> tuple[int, int, int]:
@@ -116,15 +134,15 @@ def _selected_course_refs(row: dict) -> set[str]:
     return {entry["course_ref"] for entry in payload["courses"]}
 
 
-def test_a_student_lists_picks_switches_and_clears_courses_by_chat_command(db, start_api) -> None:
-    ctx = _world(start_api)
+def test_a_student_lists_picks_switches_and_clears_courses_by_chat_command(db, start_api, api_flow_world, tmp_path) -> None:
+    ctx = _world(start_api, api_flow_world, tmp_path)
 
     # /مواد lists only A's enrolled courses that hold indexed content, numbered.
     listed = _command(ctx, "/مواد")["reply"]
     assert commands._LIST_HEADER in listed
     assert "1. Cardiology" in listed and "2. Nephrology" in listed
     # B is enrolled only in Cardiology, and never sees Nephrology.
-    other = _command(ctx, "/courses", owner=h.STUDENT_B, channel=j.CHANNEL_B)["reply"]
+    other = _command(ctx, "/courses", owner=h.STUDENT_B)["reply"]
     assert "1. Cardiology" in other and "Nephrology" not in other
 
     # An Arabic-Indic digit after the list chooses course 2.
@@ -152,7 +170,7 @@ def test_a_student_lists_picks_switches_and_clears_courses_by_chat_command(db, s
     assert "• Cardiology" in _command(ctx, "/مادتي")["reply"]
     asked = _send(ctx, "What relieves congestion in heart failure?")
     row = _job(ctx, asked["job_id"])
-    assert _selected_course_refs(row) == {h.COURSE_REF}
+    assert _selected_course_refs(row) == {LMS_REF}
     assert row["rag_library_selection_version"] == first_epoch + 1
     assert {resource for resource, _ in j._retrieved_resources(ctx, asked["message_id"])} == {ctx.ids["cardiology"]}
 
@@ -160,7 +178,7 @@ def test_a_student_lists_picks_switches_and_clears_courses_by_chat_command(db, s
     both = _command(ctx, "/مادة 1 2")["reply"]
     assert "• Cardiology" in both and "• Nephrology" in both
     asked = _send(ctx, "Compare the two treatments.")
-    assert _selected_course_refs(_job(ctx, asked["job_id"])) == {h.COURSE_REF, COURSE_2_REF}
+    assert _selected_course_refs(_job(ctx, asked["job_id"])) == {LMS_REF, COURSE_2_REF}
 
     # /الغاء returns to plain chat: no selection, no retrieval.
     assert _command(ctx, "/الغاء")["reply"] == commands._CLEARED
@@ -194,21 +212,27 @@ def test_a_student_lists_picks_switches_and_clears_courses_by_chat_command(db, s
     assert followups == set(), "a command reply enqueued a summary or a title"
 
 
-def test_a_course_the_student_left_is_dropped_with_a_clear_notice(db, start_api) -> None:
-    ctx = _world(start_api)
+def test_a_course_the_student_left_is_dropped_with_a_clear_notice(db, start_api, api_flow_world, tmp_path) -> None:
+    ctx = _world(start_api, api_flow_world, tmp_path)
     _command(ctx, "/مواد")
     _command(ctx, "/مادة 1")
     asked = _send(ctx, "What relieves congestion in heart failure?")
-    assert _selected_course_refs(_job(ctx, asked["job_id"])) == {h.COURSE_REF}
+    assert _selected_course_refs(_job(ctx, asked["job_id"])) == {LMS_REF}
 
     # The student leaves Cardiology (enrolment ended in the LMS / programme).
-    ctx.bridge.add_user(h.STUDENT_A, roles=("Student",), program=h.PROGRAM, courses=(COURSE_2,))
+    creation = ctx.api.world.frappe.site.documents["User"][h.STUDENT_A]["creation"]
+    enrolments = ctx.api.world.frappe.site.documents["LMS Enrollment"]
+    [enrolment] = [name for name, row in enrolments.items() if row["member"] == h.STUDENT_A and row["course"] == LMS_COURSE]
+    ctx.api.world.frappe.site.delete("LMS Enrollment", enrolment)
+    assert ctx.api.world.frappe.site.documents["User"][h.STUDENT_A]["creation"] == creation
+    # The production fresh-identity cache can retain the prior enrolment for 15 seconds.
+    time.sleep(16)
     before = _calls(ctx)
     notice = _send(ctx, "And what about diuretic resistance?")
     assert _calls(ctx) == before, "a question on a withdrawn course must not reach the model"
     row = _job(ctx, notice["job_id"])
     assert row["answer_reason"] == "assistant_command" and row["rag_library_selection_json"] is None
-    assert "«Cardiology»" in notice["reply"] and commands._DROPPED_ALL in notice["reply"]
+    assert "«Cardiology (LMS)»" in notice["reply"] and commands._DROPPED_ALL in notice["reply"]
     assert commands._RESEND in notice["reply"]
     # The choice is gone and the binding released: the next question is plain chat.
     plain = _send(ctx, "And what about diuretic resistance?")
@@ -219,8 +243,8 @@ def test_a_course_the_student_left_is_dropped_with_a_clear_notice(db, start_api)
     assert "Cardiology" not in listed and "1. Nephrology" in listed
 
 
-def test_numbers_are_a_question_until_a_list_was_shown_and_bad_numbers_are_explained(db, start_api) -> None:
-    ctx = _world(start_api)
+def test_numbers_are_a_question_until_a_list_was_shown_and_bad_numbers_are_explained(db, start_api, api_flow_world, tmp_path) -> None:
+    ctx = _world(start_api, api_flow_world, tmp_path)
     before = _calls(ctx)
     plain = _send(ctx, "2")
     assert _calls(ctx)[0] > before[0], "a bare number before any list is an ordinary message"
@@ -247,68 +271,29 @@ def _png() -> bytes:
     return buffer.getvalue()
 
 
-def _install_images(ctx: j.JourneyContext) -> dict[str, dict]:
-    """Teach the fake bridge the two image reader methods (bytes stay server-side)."""
+def _send_image(ctx: j.JourneyContext, content: str) -> dict:
+    from uuid import uuid4
 
-    import base64
-    from hashlib import sha256
-
-    from ._fakes import json_response
-
-    images: dict[str, dict] = {}
-    bridge = ctx.bridge
-
-    def attachment(payload):
-        channel = bridge._owned_channel(payload)
-        item = images.get(payload.get("attachment_id"))
-        if channel is None or item is None or item["message_id"] != payload.get("question_message_id"):
-            return None, None
-        content = item["content"]
-        return {
-            "attachment_id": payload["attachment_id"], "source_message_id": item["message_id"],
-            "source_revision": 0, "server_handle": f"/private/files/{payload['attachment_id']}.png",
-            "media_type": "image/png", "byte_size": len(content), "sha256": sha256(content).hexdigest(),
-        }, content
-
-    def resolve(payload):
-        evidence, _ = attachment(payload)
-        if evidence is None:
-            return json_response(404, {"exc_type": "DoesNotExistError"})
-        return json_response(200, {"message": {"attachment": evidence}})
-
-    def read(payload):
-        evidence, content = attachment(payload)
-        if evidence is None:
-            return json_response(404, {"exc_type": "DoesNotExistError"})
-        return json_response(200, {"message": {
-            "attachment": evidence, "content_base64": base64.b64encode(content).decode("ascii"),
-        }})
-
-    bridge._m_native_reader_resolve_native_image_reference = resolve
-    bridge._m_native_reader_read_native_image = read
-    return images
+    frappe = ctx.api.world.frappe
+    channel = frappe.dm(h.STUDENT_A)
+    batch = uuid4().hex
+    url = f"/private/files/{uuid4().hex}.png"
+    image = frappe.post(channel, h.STUDENT_A, "", message_type="Image", batch=batch)
+    frappe.site.documents["Raven Message"][image].update(text=None, content=None, file=url)
+    frappe.site.files[url] = _png()
+    sent = _send(ctx, content, attachment_id=image, batch=batch)
+    return {**sent, "attachment_id": image}
 
 
-def _send_image(ctx: j.JourneyContext, images: dict, content: str, *, owner: str = h.STUDENT_A,
-                channel: str = j.CHANNEL_A) -> dict:
-    """An image message as the no-patch bridge hands it over: an id, no selection."""
-
-    message = ctx.bridge.post(channel, content)
-    attachment_id = f"img-{message.message_id}"
-    images[attachment_id] = {"message_id": message.message_id, "content": _png()}
-    payload = j.job_body(ctx, owner=owner, channel=channel, message_id=message.message_id, question=content,
-                         selection=False)
-    payload["image_attachment_id"] = attachment_id
-    accepted = j.ok(j.jobs(ctx, "/v1/raven/jobs", payload, owner=owner, channel=channel), 202)
-    ctx.api.settle()
-    delivered = {item["job_id"]: item for item in ctx.bridge.deliveries}
-    assert accepted["job_id"] in delivered, "the reply was never delivered to Raven"
-    return {"message_id": message.message_id, "job_id": accepted["job_id"], "reply": delivered[accepted["job_id"]]["reply"],
-            "attachment_id": attachment_id}
-
-
-def test_an_image_is_read_inside_the_chosen_course_and_never_dropped_without_one(db, start_api, monkeypatch) -> None:
-    ctx = _world(start_api)
+@pytest.mark.parametrize("jpeg_fallback", [False, True], ids=["default-png", "jpeg-fallback"])
+def test_an_image_is_read_inside_the_chosen_course_and_never_dropped_without_one(
+    db, start_api, api_flow_world, tmp_path, monkeypatch, jpeg_fallback,
+) -> None:
+    for key in tuple(os.environ):
+        if key.startswith("QUESTION_IMAGE_"):
+            monkeypatch.delenv(key)
+    env = {"QUESTION_IMAGE_MAX_LOSSLESS_BYTES": "0"} if jpeg_fallback else {}
+    ctx = _world(start_api, api_flow_world, tmp_path, env=env)
     original_answer = ctx.gateway._answer_text
     image_payloads = []
     def educational_answer(payload):
@@ -324,21 +309,22 @@ def test_an_image_is_read_inside_the_chosen_course_and_never_dropped_without_one
                            for part in message["content"] if part.get("type") == "image_url"]
             assert len(image_parts) == 1
             uri = image_parts[0]["image_url"]["url"]
-            # The model reads the prepared JPEG of the student's image (scr/shared/image_input.py).
-            from scr.shared.image_input import prepare_question_image
-            assert uri.startswith("data:image/jpeg;base64,")
+            # The model reads the prepared PNG or configured JPEG fallback of the student's image.
+            from scr.shared.image_input import ImageInputSettings, prepare_question_image
+            media_type = "image/jpeg" if jpeg_fallback else "image/png"
+            assert uri.startswith(f"data:{media_type};base64,"), uri.split(",", 1)[0]
+            settings = ImageInputSettings(max_lossless_bytes=0) if jpeg_fallback else ImageInputSettings()
             assert sha256(base64.b64decode(uri.split(",", 1)[1], validate=True)).digest() == sha256(
-                prepare_question_image(_png())).digest()
+                prepare_question_image(_png(), settings)).digest()
             image_payloads.append(payload)
             return "The visible red diagram needs clearer detail for a certain interpretation."
         return original_answer(payload)
     monkeypatch.setattr(ctx.gateway, "_answer_text", educational_answer)
-    images = _install_images(ctx)
 
     # Student-modes plan 2026-11-09 (owner): an image needs no chosen course;
     # it goes to the model as its card shows (no system, no search).
     before = _calls(ctx)
-    unscoped = _send_image(ctx, images, "What does this diagram show?")
+    unscoped = _send_image(ctx, "What does this diagram show?")
     assert unscoped["reply"] != commands.IMAGE_NEEDS_COURSE and "visible red diagram" in unscoped["reply"]
     assert len(image_payloads) == 1
     row = _job(ctx, unscoped["job_id"])
@@ -348,7 +334,7 @@ def test_an_image_is_read_inside_the_chosen_course_and_never_dropped_without_one
     # After /مادة the image still ignores the chosen material.
     _command(ctx, "/مواد")
     _command(ctx, "/مادة 1")
-    scoped = _send_image(ctx, images, "Explain this image of heart failure.")
+    scoped = _send_image(ctx, "Explain this image of heart failure.")
     row = _job(ctx, scoped["job_id"])
     assert row["answer_reason"] != "assistant_command"
     selection = json.loads(row["rag_library_selection_json"])
@@ -365,7 +351,7 @@ def test_an_image_is_read_inside_the_chosen_course_and_never_dropped_without_one
     assert "visible red diagram" in scoped["reply"]
 
 
-def test_a_choice_the_api_cannot_scope_gets_a_fixed_reply_not_a_plain_answer(db, start_api) -> None:
+def test_a_choice_the_api_cannot_scope_gets_a_fixed_reply_not_a_plain_answer(db, start_api, api_flow_world, tmp_path) -> None:
     """The API and the worker run apart: the API's view must not turn into a plain answer.
 
     Here the API has no library runtime while the worker's catalogue says the
@@ -373,7 +359,7 @@ def test_a_choice_the_api_cannot_scope_gets_a_fixed_reply_not_a_plain_answer(db,
     and the worker answers it with a fixed line -- no model, no retrieval.
     """
 
-    ctx = _world(start_api)
+    ctx = _world(start_api, api_flow_world, tmp_path)
     _command(ctx, "/مواد")
     _command(ctx, "/مادة 1")
     runtime = ctx.api.app.state.rag_library_runtime
@@ -390,18 +376,18 @@ def test_a_choice_the_api_cannot_scope_gets_a_fixed_reply_not_a_plain_answer(db,
     assert row["answer_reason"] == "assistant_command" and row["rag_library_selection_json"] is None
     # The choice itself is untouched; once the API can scope it again, it does.
     asked = _send(ctx, "What relieves congestion in heart failure?")
-    assert _selected_course_refs(_job(ctx, asked["job_id"])) == {h.COURSE_REF}
+    assert _selected_course_refs(_job(ctx, asked["job_id"])) == {LMS_REF}
     prompt = json.dumps(ctx.gateway.chat_requests[before[0]:], ensure_ascii=False)
     assert commands.SELECTION_UNRESOLVED not in prompt
 
 
-def test_a_student_lists_chooses_and_deletes_own_files_by_chat_command(db, start_api) -> None:
+def test_a_student_lists_chooses_and_deletes_own_files_by_chat_command(db, start_api, api_flow_world, tmp_path) -> None:
     """2026-11-05 parity: ``/ملفاتي``, ``/ملف``, ``/امسح`` -- the Raven form of the mobile ``files``."""
 
-    ctx = _world(start_api)
+    ctx = _world(start_api, api_flow_world, tmp_path)
     uploaded = j.ok(j.upload(
         ctx, path="/v1/data/documents", purpose=j.LIB, owner=h.STUDENT_A,
-        fields={"course_ref": h.COURSE_REF, "title": "My cardiology notes", "idempotency_key": j.key("own-file")},
+        fields={"course_ref": LMS_REF, "title": "My cardiology notes", "idempotency_key": j.key("own-file")},
         filename="my-notes.txt", content=j.PRIVATE_A_TEXT.encode(),
     ), 202)
     ctx.api.settle()
@@ -420,7 +406,7 @@ def test_a_student_lists_chooses_and_deletes_own_files_by_chat_command(db, start
     row = _job(ctx, asked["job_id"])
     assert row["answer_reason"] != "assistant_command"
     courses = json.loads(row["rag_library_selection_json"])["courses"]
-    assert [entry["course_ref"] for entry in courses] == [h.COURSE_REF]
+    assert [entry["course_ref"] for entry in courses] == [LMS_REF]
     assert courses[0]["chapter_refs"] == [] and courses[0]["private_resource_ids"] == [uploaded["resource_id"]]
     assert {resource for resource, _ in j._retrieved_resources(ctx, asked["message_id"])} <= {uploaded["resource_id"]}
 
