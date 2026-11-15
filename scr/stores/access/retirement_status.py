@@ -9,7 +9,7 @@ from scr.DB.models.retirement_raven_manifest import RetirementRavenReceipt
 from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
 from scr.integrations.service_auth import require_service_request
 from scr.shared.service_auth import ServicePurpose
-from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.shared.retirement_contract import RetirementOperationConflict
 from scr.stores.access.retirement_legacy_progress import legacy_evidence_status
 from scr.stores.access.retirement_completion_contract import retirement_binding_digest
 from scr.stores.access.retirement_completion_ready import completed_status, prepare_retirement_readiness

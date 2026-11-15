@@ -7,7 +7,8 @@ from scr.DB.models.identity_retirement_operation import IdentityRetirementOperat
 from scr.DB.models.retirement_raven_manifest import RetirementRavenReceipt
 from scr.integrations.service_auth import require_service_request
 from scr.shared.service_auth import ServicePurpose
-from scr.stores.access.retirement_operation import RetirementOperationConflict, lock_retirement_subject
+from scr.shared.retirement_contract import RetirementOperationConflict
+from scr.DB.identity_write_guard import lock_retirement_subject
 from scr.stores.access.retirement_raven_digest import (
     SCOPE, current_raven_manifest_digest, require_raven_removal_receipt, validate_raven_receipt_metadata)
 

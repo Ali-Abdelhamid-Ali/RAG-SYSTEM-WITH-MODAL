@@ -8,7 +8,7 @@ from scr.stores.access.retirement_job_scope import current_retirement_jobs
 from scr.DB.models.retirement_raven_manifest import RetirementRavenManifest
 from scr.integrations.assistant_mobile.question_image_erasure import QuestionImageEvidence, erase_and_verify_file_images
 from scr.shared.image_type import MAX_QUESTION_IMAGES
-from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.shared.retirement_contract import RetirementOperationConflict
 from scr.stores.access.retirement_raven_origin import classify_job_origin
 
 

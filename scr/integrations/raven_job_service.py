@@ -787,7 +787,7 @@ class RavenJobService:
                 # documented 503 ``job_queue_full`` with ``Retry-After``.
                 if type(error).__name__ == "JobQueueFull":
                     raise RavenJobQueueFull("job_queue_full") from error
-                from scr.stores.access.retirement_operation import RetirementOperationConflict, RetirementSubjectRace
+                from scr.shared.retirement_contract import RetirementOperationConflict, RetirementSubjectRace
                 if isinstance(error, RetirementSubjectRace):
                     raise RavenJobQueueFull("job_queue_busy") from error
                 if isinstance(error, RetirementOperationConflict):
@@ -906,7 +906,7 @@ class NativeRavenConversationStateStore:
         with self._session_factory() as session:
             with session.begin():
                 if identity_epoch is not None:
-                    from scr.stores.access.retirement_operation import require_identity_writable
+                    from scr.DB.identity_write_guard import require_identity_writable
                     require_identity_writable(session, site=source.site, owner_user_id=source.owner_user_id,
                                               identity_epoch=identity_epoch)
                 ChatMemoryRepository(session).ensure_native_conversation_state(
@@ -5749,7 +5749,7 @@ async def _with_conflict_retry(method: str, invoke: Callable[[], Any]) -> Any:
         try:
             return await anyio.to_thread.run_sync(invoke)
         except Exception as error:
-            from scr.stores.access.retirement_operation import RetirementSubjectRace
+            from scr.shared.retirement_contract import RetirementSubjectRace
             errno = "subject_race" if isinstance(error, RetirementSubjectRace) else _transient_db_errno(error)
             if errno is None or attempt == _CONFLICT_RETRIES:
                 raise

@@ -4,7 +4,7 @@ from scr.DB.models.checkpoint_ownership import CheckpointOwnership
 from scr.DB.models.retirement_checkpoint_receipt import RetirementCheckpointReceipt
 from scr.shared.retirement_contract import RetirementOperationConflict
 from scr.stores.Orchestration.checkpoint_scope import memory_thread_prefix
-from scr.stores.access.retirement_exact_rows import exact_owned_rows
+from scr.DB.identity_rows import exact_owned_rows
 from scr.stores.access.retirement_approved_facts import remove_nominal_approved_facts
 from scr.stores.access.retirement_memory_state import remove_attributed_memory_state
 

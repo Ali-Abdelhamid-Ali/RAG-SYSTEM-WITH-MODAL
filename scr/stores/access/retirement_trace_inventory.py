@@ -7,7 +7,8 @@ from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.rag_library import RagLibraryJob, RagLibraryResource, RagLibraryVersion
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
 from scr.DB.models.retirement_trace import RetirementTraceInventory
-from scr.stores.access.retirement_operation import RetirementOperationConflict, lock_retirement_subject
+from scr.shared.retirement_contract import RetirementOperationConflict
+from scr.DB.identity_write_guard import lock_retirement_subject
 from scr.stores.access.retirement_job_binding import bind_retirement_jobs
 from scr.stores.access.retirement_worker_barrier import _Lock
 from scr.trace_attempt_ledger import TraceAttemptLedger

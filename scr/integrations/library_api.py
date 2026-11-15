@@ -375,7 +375,7 @@ async def resolve_lms_course_preselection(request: Request, *, owner_user_id: st
     raise HTTPException(status_code=403, detail="course_not_allowed")
 
 
-from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.shared.retirement_contract import RetirementOperationConflict
 from scr.stores.library.private_upload_identity import require_fresh_private_identity
 from scr.stores.library.private_upload_reservation import reserve_private_upload, private_upload_writer, recover_private_upload
 

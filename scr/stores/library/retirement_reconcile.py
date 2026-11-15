@@ -2,7 +2,7 @@
 from sqlalchemy import delete, select
 from scr.DB.models.base import utc_now
 from scr.DB.models.rag_library import RagLibraryResource, RagLibrarySearchLease, RagLibraryVersion
-from scr.stores.access.retirement_exact_rows import exact_owned_rows
+from scr.DB.identity_rows import exact_owned_rows
 from scr.stores.library.core import LibraryRepository
 
 

@@ -2,7 +2,7 @@
 from sqlalchemy import delete, select
 from scr.DB.models.mobile_assistant_turn import MobileAssistantTurn
 from scr.DB.models.rag_chat_job import RagChatJob
-from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.shared.retirement_contract import RetirementOperationConflict
 
 
 def verified_turn_epoch(session, turn, *, owner, site):

@@ -9,7 +9,8 @@ import json
 import os
 import stat
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
-from scr.stores.access.retirement_operation import RetirementOperationConflict, lock_retirement_subject, require_identity_writable
+from scr.shared.retirement_contract import RetirementOperationConflict
+from scr.DB.identity_write_guard import lock_retirement_subject, require_identity_writable
 from scr.shared.retirement_contract import RetirementLease as _Lock
 
 

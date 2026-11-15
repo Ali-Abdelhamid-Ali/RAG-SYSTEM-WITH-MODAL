@@ -2,7 +2,7 @@
 from sqlalchemy import delete, or_, select
 from scr.DB.crud.raven_provenance import canonical_raven_provenance_key
 from scr.DB.models.user_memory_fact import UserMemoryFact
-from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.shared.retirement_contract import RetirementOperationConflict
 
 
 def remove_nominal_approved_facts(session, *, owner, site, epoch):

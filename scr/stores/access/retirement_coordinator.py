@@ -4,7 +4,8 @@ from scr.shared.retirement_erasure_ports import ErasurePorts
 from scr.stores.access.retirement_cache_expiry import advance_cache_expiry
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
 from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
-from scr.stores.access.retirement_operation import RetirementOperationConflict, lock_retirement_subject
+from scr.shared.retirement_contract import RetirementOperationConflict
+from scr.DB.identity_write_guard import lock_retirement_subject
 from scr.stores.access.retirement_worker_barrier import _Lock
 from scr.stores.access.retirement_raven_progress import advance_known_raven_references
 from scr.stores.access.retirement_raven_manifest import stage_raven_job_manifest

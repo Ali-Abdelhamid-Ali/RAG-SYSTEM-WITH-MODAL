@@ -11,7 +11,7 @@ class LibraryCycle:
         self.library_data = library_data
 
     def recover_uploads(self, factory, *, reference, original_store):
-        return run_retirement_upload_recovery(factory, reference=reference, original_store=original_store)
+        return run_retirement_upload_recovery(factory, reference=reference, original_store=original_store, library_data=self.library_data)
 
     def bind_and_stage(self, session, *, reference, lease, state, retry_failed):
         bound = bind_retirement_library_legacy(session, reference=reference, barrier_token=lease, library_data=self.library_data)

@@ -10,7 +10,7 @@ from scr.DB.models.retirement_semantic_receipt import RetirementSemanticReceipt
 from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
 from scr.DB.models.retirement_trace import (RetirementTraceInventory, RetirementTraceProviderInventory,
     RetirementTraceReceipt, RetirementTraceScopeReceipt)
-from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.shared.retirement_contract import RetirementOperationConflict
 from scr.shared.retirement_erasure_ports import ErasurePorts, RetirementBinding
 from scr.stores.access.retirement_tenant import RetirementTenantScope
 

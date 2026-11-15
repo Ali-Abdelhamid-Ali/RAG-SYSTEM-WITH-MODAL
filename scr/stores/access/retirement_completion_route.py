@@ -8,7 +8,7 @@ from scr.integrations.service_auth import require_service_request
 from scr.shared.service_auth import ServicePurpose
 from scr.stores.access.retirement_completion_contract import COMPLETION_PATH, CompletionCommand
 from scr.stores.access.retirement_completion_execute import execute_retirement_completion
-from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.shared.retirement_contract import RetirementOperationConflict
 from scr.stores.access.retirement_tenant import tenant_from_app_state
 
 router = APIRouter()

@@ -8,9 +8,9 @@ from scr.DB.models.base import utc_timestamp
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
 from scr.integrations.service_auth import require_service_request
 from scr.shared.service_auth import ServicePurpose
-from scr.stores.access.retirement_operation import (
-    RetirementOperationConflict, RetirementSubjectRace, lock_retirement_subject, start_retirement,
-)
+from scr.shared.retirement_contract import RetirementOperationConflict, RetirementSubjectRace
+from scr.DB.identity_write_guard import lock_retirement_subject
+from scr.stores.access.retirement_operation import start_retirement
 
 
 async def receive_oauth_revocation(request: Request, *, session_factory, expected_site: str):

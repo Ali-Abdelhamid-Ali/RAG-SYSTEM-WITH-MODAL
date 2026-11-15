@@ -7,7 +7,7 @@ from sqlalchemy import select
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.stores.access.retirement_job_scope import current_retirement_jobs
 from scr.DB.models.retirement_raven_manifest import RetirementRavenManifest, RetirementRavenReceipt
-from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.shared.retirement_contract import RetirementOperationConflict
 from scr.stores.access.retirement_raven_origin import classify_job_origin
 
 SCOPE = 'known_physical_or_unclassified_references_removed'

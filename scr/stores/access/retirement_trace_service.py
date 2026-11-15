@@ -5,7 +5,8 @@ from uuid import UUID
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
 from scr.DB.models.retirement_trace import (RetirementTraceInventory, RetirementTraceProviderInventory,
     RetirementTraceReceipt, RetirementTraceScopeReceipt)
-from scr.stores.access.retirement_operation import RetirementOperationConflict, lock_retirement_subject
+from scr.shared.retirement_contract import RetirementOperationConflict
+from scr.DB.identity_write_guard import lock_retirement_subject
 from scr.stores.access.retirement_trace_catalog import scan_trace_roots
 from scr.stores.access.retirement_trace_evidence import require_trace_scope_receipt
 from scr.stores.access.retirement_trace_inventory import capture_trace_inventory

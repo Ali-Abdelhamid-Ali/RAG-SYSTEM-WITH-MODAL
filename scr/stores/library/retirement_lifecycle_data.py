@@ -1,5 +1,6 @@
 """Library-owned transactional reads and mutations for account retirement."""
 from sqlalchemy import select
+from scr.stores.library import retirement_semantic_data as semantic, retirement_upload_data as upload
 from scr.DB.models.rag_library import RagLibraryJob, RagLibraryResource, RagLibrarySearchLease, RagLibraryVersion
 from scr.stores.library.contracts import LibraryActor
 from scr.stores.library.core import LibraryRepository
@@ -9,6 +10,15 @@ from scr.stores.library.retirement_reconcile import reconcile_resources
 
 
 class LibraryLifecycleData:
+    writing_upload_ids = staticmethod(upload.writing_upload_ids)
+    uploads_settled = staticmethod(upload.uploads_settled)
+    recover_upload = staticmethod(upload.recover_upload)
+    semantic_version_ids = staticmethod(semantic.version_ids)
+    semantic_receipt_groups = staticmethod(semantic.receipt_version_groups)
+    semantic_checked_digest = staticmethod(semantic.checked_digest)
+    semantic_scope_lock = staticmethod(semantic.scope_lock)
+    semantic_remove_scope = staticmethod(semantic.remove_scope)
+
     def has_unbound(self, session, binding):
         return session.scalar(select(RagLibraryResource.id).where(
             RagLibraryResource.scope == 'private', RagLibraryResource.owner_user_id == binding.owner_user_id,

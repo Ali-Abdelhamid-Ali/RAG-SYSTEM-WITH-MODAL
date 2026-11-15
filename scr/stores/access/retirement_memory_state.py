@@ -2,7 +2,7 @@
 from sqlalchemy import delete, or_, select
 from scr.DB.crud.memory_epoch import state_provenance_key
 from scr.DB.models.user_memory_fact import UserMemoryFact
-from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.shared.retirement_contract import RetirementOperationConflict
 from scr.stores.access.retirement_legacy_memory import legacy_states
 from scr.DB.models.retirement_checkpoint_receipt import RetirementCheckpointReceipt
 from scr.stores.Orchestration.checkpoint_scope import memory_thread_prefix

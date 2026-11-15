@@ -5,7 +5,8 @@ from scr.DB.models.identity_retirement_operation import IdentityRetirementOperat
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.rag_library import RagLibraryResource
 from scr.DB.models.user_memory_fact import UserMemoryFact
-from scr.stores.access.retirement_operation import RetirementOperationConflict, lock_retirement_subject
+from scr.shared.retirement_contract import RetirementOperationConflict
+from scr.DB.identity_write_guard import lock_retirement_subject
 
 
 def legacy_evidence_status(session_factory, *, reference):

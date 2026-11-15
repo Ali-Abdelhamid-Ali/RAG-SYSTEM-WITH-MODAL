@@ -1,7 +1,8 @@
 """Report durable known-reference progress without claiming a complete inventory."""
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
 from scr.DB.models.retirement_raven_manifest import RetirementRavenReceipt
-from scr.stores.access.retirement_operation import RetirementOperationConflict, lock_retirement_subject
+from scr.shared.retirement_contract import RetirementOperationConflict
+from scr.DB.identity_write_guard import lock_retirement_subject
 from scr.stores.access.retirement_raven_manifest import stage_raven_job_manifest
 from scr.stores.access.retirement_raven_digest import current_raven_manifest_document, require_raven_removal_receipt
 

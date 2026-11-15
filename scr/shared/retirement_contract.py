@@ -16,6 +16,10 @@ class RetirementOperationConflict(ValueError):
     """The operation or proven subject binding cannot safely advance."""
 
 
+class RetirementSubjectRace(RetirementOperationConflict):
+    """Concurrent creation requires a complete transaction retry."""
+
+
 class RetirementLease:
     """The concrete descriptor handle issued by the existing flock adapter.
 

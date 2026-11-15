@@ -6,9 +6,8 @@ from sqlalchemy import select
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
 from scr.DB.models.private_upload_reservation import PrivateUploadReservation
 from scr.DB.models.rag_library import RagLibraryVersion
-from scr.stores.access.retirement_operation import (
-    RetirementOperationConflict, lock_retirement_subject, require_identity_writable,
-)
+from scr.shared.retirement_contract import RetirementOperationConflict
+from scr.DB.identity_write_guard import lock_retirement_subject, require_identity_writable
 from scr.stores.library.contracts import validate_relative_original_path
 from scr.stores.library.semantic_scope_lock import semantic_version_lock
 from scr.stores.library.private_upload_recovery import remove_reserved_private_files

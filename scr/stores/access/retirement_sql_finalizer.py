@@ -15,7 +15,8 @@ from scr.DB.models.identity_retirement_operation import IdentityRetirementOperat
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
 from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
 from scr.stores.access.retirement_library_progress import advance_retirement_library
-from scr.stores.access.retirement_operation import RetirementOperationConflict, lock_retirement_subject
+from scr.shared.retirement_contract import RetirementOperationConflict
+from scr.DB.identity_write_guard import lock_retirement_subject
 from scr.stores.access.retirement_trace_evidence import require_trace_scope_receipt, require_unchanged_trace_attempts
 from scr.stores.access.retirement_raven_manifest import stage_raven_job_manifest
 from scr.stores.access.retirement_raven_digest import require_raven_removal_receipt

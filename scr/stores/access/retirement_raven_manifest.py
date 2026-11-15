@@ -4,7 +4,8 @@ from scr.DB.models.identity_retirement_operation import IdentityRetirementOperat
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.stores.access.retirement_job_scope import current_retirement_jobs
 from scr.DB.models.retirement_raven_manifest import RetirementRavenManifest
-from scr.stores.access.retirement_operation import RetirementOperationConflict, lock_retirement_subject
+from scr.shared.retirement_contract import RetirementOperationConflict
+from scr.DB.identity_write_guard import lock_retirement_subject
 from scr.stores.access.retirement_worker_barrier import _Lock
 from scr.stores.access.retirement_raven_origin import classify_job_origin
 from scr.stores.access.retirement_job_binding import bind_retirement_jobs

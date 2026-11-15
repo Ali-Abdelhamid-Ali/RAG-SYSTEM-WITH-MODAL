@@ -51,7 +51,7 @@ class RetirementSemanticSweepTests(unittest.TestCase):
                 resource_id=self.resource, version_id=self.version))
 
     def sweep(self):
-        sweep_retired_semantic_version(self.factory, reference="operation-123", version_id=self.version, root=self.root)
+        sweep_retired_semantic_version(self.factory, reference="operation-123", version_id=self.version, root=self.root, library_data=LibraryLifecycleData())
 
     def test_sweep_removes_target_and_records_idempotent_receipt(self):
         self.sweep()

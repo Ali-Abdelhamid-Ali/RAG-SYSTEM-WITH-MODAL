@@ -9,7 +9,7 @@ from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
 from scr.shared.mobile_cache_policy import MAX_POSITIVE_CACHE_SECONDS
 from scr.stores.access.retirement_completion_contract import canonical_bytes
 from scr.stores.access.retirement_content_proof import require_owned_content_absent
-from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.shared.retirement_contract import RetirementOperationConflict
 from scr.stores.access.retirement_raven_digest import persisted_raven_manifest_digest, validate_raven_receipt_metadata
 from scr.stores.access.retirement_trace_evidence import require_trace_scope_receipt, require_unchanged_trace_attempts
 

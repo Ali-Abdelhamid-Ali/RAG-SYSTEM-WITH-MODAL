@@ -4,7 +4,7 @@ from scr.DB.models.private_upload_reservation import PrivateUploadReservation
 from scr.DB.models.rag_library import RagLibraryResource, RagLibraryVersion
 from scr.DB.models.retirement_semantic_receipt import RetirementSemanticReceipt
 from scr.shared.retirement_contract import RetirementOperationConflict
-from scr.stores.access.retirement_exact_rows import exact_owned_rows
+from scr.DB.identity_rows import exact_owned_rows
 from scr.stores.access.retirement_library_relations import require_consistent_library_children
 
 

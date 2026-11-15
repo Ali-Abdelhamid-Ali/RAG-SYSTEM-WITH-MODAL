@@ -62,8 +62,8 @@ class PrivateUploadReservationTests(unittest.TestCase):
         with self.factory.begin() as session:
             with self.assertRaisesRegex(RetirementOperationConflict, "recovery"):
                 stage_retirement_library_cleanup(session, reference="operation-123", library_data=LibraryLifecycleData())
-        self.assertEqual(run_retirement_upload_recovery(self.factory, reference="operation-123", original_store=self.store), 1)
-        self.assertEqual(run_retirement_upload_recovery(self.factory, reference="operation-123", original_store=self.store), 0)
+        self.assertEqual(run_retirement_upload_recovery(self.factory, reference="operation-123", original_store=self.store, library_data=LibraryLifecycleData()), 1)
+        self.assertEqual(run_retirement_upload_recovery(self.factory, reference="operation-123", original_store=self.store, library_data=LibraryLifecycleData()), 0)
         with self.factory.begin() as session:
             self.assertEqual(session.get(PrivateUploadReservation, self.version).state, "cleaned")
             self.assertEqual(stage_retirement_library_cleanup(session, reference="operation-123", library_data=LibraryLifecycleData()), 0)

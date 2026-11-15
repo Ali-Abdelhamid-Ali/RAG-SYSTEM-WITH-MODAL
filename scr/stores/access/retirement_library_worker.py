@@ -6,8 +6,8 @@ from scr.DB.models.identity_retirement_operation import IdentityRetirementOperat
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
 from scr.DB.models.rag_library import RagLibraryJob, RagLibraryResource, RagLibraryVersion
 from scr.stores.access.retirement_coordinator import _run_cycle, RetirementCycleResult
-from scr.stores.access.retirement_operation import RetirementOperationConflict
-from scr.stores.access.retirement_exact_rows import exact_owned_rows
+from scr.shared.retirement_contract import RetirementOperationConflict
+from scr.DB.identity_rows import exact_owned_rows
 from scr.stores.library.worker import LibraryWorker
 
 

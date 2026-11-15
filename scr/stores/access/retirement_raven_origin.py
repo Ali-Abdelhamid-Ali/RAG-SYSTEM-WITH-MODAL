@@ -3,7 +3,7 @@ from uuid import UUID
 from scr.DB.models.mobile_assistant_turn import MobileAssistantTurn
 from scr.integrations.raven_job_contract import deterministic_job_id
 from scr.shared.mobile_channel import mobile_channel_id, mobile_general_channel_id, mobile_message_id
-from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.shared.retirement_contract import RetirementOperationConflict
 
 
 def classify_job_origin(session, job):

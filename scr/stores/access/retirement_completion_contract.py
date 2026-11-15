@@ -1,37 +1,13 @@
 """Wire and pseudonymous binding contracts for terminal college confirmation."""
 from dataclasses import asdict, dataclass
 from hashlib import sha256
-import json
 import re
 from scr.DB.validation import validate_access_user_id
 from scr.shared.retirement_contract import EPOCH as _EPOCH, REFERENCE as _REFERENCE
+from scr.shared.retirement_epoch_contract import canonical_bytes, _site, retired_epoch_digest
 
 COMPLETION_PATH = '/v1/admin/retirement-completions'
 _ALIAS = re.compile(r'retired-[0-9a-f]{32}@account\.invalid\Z')
-
-
-def canonical_bytes(value):
-    return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(',', ':')).encode()
-
-
-def _site(value):
-    if (not isinstance(value, str) or not value or value != value.strip() or len(value) > 255
-            or any(character.isspace() or ord(character) < 33 or ord(character) == 127 for character in value)):
-        raise ValueError('terminal site is invalid')
-    return value
-
-
-def retired_epoch_digest(site, epoch):
-    """Retain a denial fingerprint after raw identity/operation records are pruned.
-
-    The epoch already binds the canonical User name and creation. The fingerprint
-    deliberately contains no raw owner and still fences an old authenticated
-    request after its original operation has been removed.
-    """
-    _site(site)
-    if not isinstance(epoch, str) or not _EPOCH.fullmatch(epoch):
-        raise ValueError('terminal epoch is invalid')
-    return sha256(canonical_bytes(['retired-epoch-v1', site, epoch])).hexdigest()
 
 
 def retirement_binding_digest(*, reference, site, owner_user_id, identity_epoch):

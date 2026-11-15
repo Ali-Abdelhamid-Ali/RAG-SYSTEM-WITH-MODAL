@@ -3,7 +3,7 @@ from hashlib import sha256
 import json
 from scr.DB.models.retirement_trace import (RetirementTraceInventory, RetirementTraceProviderInventory,
     RetirementTraceReceipt, RetirementTraceScopeReceipt)
-from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.shared.retirement_contract import RetirementOperationConflict
 from scr.trace_attempt_ledger import TraceAttemptLedger
 
 

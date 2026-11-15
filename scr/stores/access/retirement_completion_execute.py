@@ -6,7 +6,7 @@ from scr.DB.models.base import utc_now
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.DB.models.retirement_completion import RetirementCompletion
 from scr.stores.access.retirement_completion_contract import CompletionCommand, canonical_bytes, retirement_binding_digest
-from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.shared.retirement_contract import RetirementOperationConflict
 from scr.stores.access.retirement_ready_proofs import readiness_proofs
 from scr.stores.access.retirement_terminal_prune import prune_terminal_retirement
 from scr.stores.access.retirement_trace_artifacts import remove_accepted_trace_artifacts

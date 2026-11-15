@@ -5,12 +5,11 @@ fence new writes; this component does not authorize final SQL purge.
 """
 from hashlib import sha256
 import os
-from sqlalchemy import select
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
-from scr.DB.models.rag_library import RagLibraryResource, RagLibraryVersion
+from scr.shared.retirement_erasure_ports import RetirementBinding
 from scr.DB.models.retirement_semantic_receipt import RetirementSemanticReceipt
 from scr.stores.access.retirement_library_progress import advance_retirement_library
-from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.shared.retirement_contract import RetirementOperationConflict
 
 
 def advance_retirement_semantic(session, *, reference: str, root: str, library_data) -> str:
@@ -22,17 +21,10 @@ def advance_retirement_semantic(session, *, reference: str, root: str, library_d
         return state
     operation = session.get(IdentityRetirementOperation, reference, with_for_update=True)
     fingerprint = sha256(os.path.realpath(root).encode()).hexdigest()
-    resources = session.scalars(select(RagLibraryResource).where(
-        RagLibraryResource.scope == "private", RagLibraryResource.owner_user_id == operation.owner_user_id,
-    ).with_for_update())
-    for resource in resources:
-        if resource.owner_identity_epoch not in {None, operation.identity_epoch}:
-            continue
-        versions = list(session.scalars(select(RagLibraryVersion.id).where(
-            RagLibraryVersion.resource_id == resource.id
-        ).with_for_update()))
+    binding = RetirementBinding(reference, operation.site, operation.owner_user_id, operation.identity_epoch)
+    for unbound, versions in library_data.semantic_receipt_groups(session, binding):
         # A tombstone is not evidence assigning legacy checkpoints to an epoch.
-        if resource.owner_identity_epoch is None and versions:
+        if unbound and versions:
             return "library_jobs_completed"
         for version_id in versions:
             receipt = session.get(RetirementSemanticReceipt, (reference, version_id), with_for_update=True)

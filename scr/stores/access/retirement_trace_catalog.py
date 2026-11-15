@@ -1,6 +1,6 @@
 """Scan every current-project root and classify only exact snapshot bindings."""
 from uuid import UUID
-from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.shared.retirement_contract import RetirementOperationConflict
 from scr.shared.retirement_trace_pages import project_roots
 
 _FIELDS = ['id', 'session_id', 'parent_run_id', 'trace_id', 'name', 'extra']

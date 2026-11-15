@@ -7,7 +7,7 @@ that commit. This primitive does not grant retirement authority.
 import os
 import re
 
-from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.shared.retirement_contract import RetirementOperationConflict
 
 
 def remove_accepted_trace_artifacts(ledger, scope_digest, *, batch_size=100):

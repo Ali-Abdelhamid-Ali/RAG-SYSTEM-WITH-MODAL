@@ -5,8 +5,7 @@ checkpoint erasure, or the safety of the existing user-wide SQL purge.
 """
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
 from scr.shared.retirement_erasure_ports import RetirementBinding, require_library_data
-from scr.stores.access.retirement_operation import RetirementOperationConflict
-from scr.stores.access.retirement_upload_progress import private_uploads_settled
+from scr.shared.retirement_contract import RetirementOperationConflict
 
 
 def advance_retirement_library(session, *, reference: str, library_data) -> str:
@@ -15,10 +14,10 @@ def advance_retirement_library(session, *, reference: str, library_data) -> str:
     operation = session.get(IdentityRetirementOperation, reference, with_for_update=True)
     if operation is None or operation.state not in {"cleaning", "library_jobs_completed", "semantic_swept", "known_checkpoints_swept"}:
         raise RetirementOperationConflict("retirement cleanup has not been staged")
-    if not private_uploads_settled(session, operation):
+    binding = RetirementBinding(reference, operation.site, operation.owner_user_id, operation.identity_epoch)
+    if not library_data.uploads_settled(session, binding):
         operation.state = "cleaning"
         return operation.state
-    binding = RetirementBinding(reference, operation.site, operation.owner_user_id, operation.identity_epoch)
     if not library_data.is_complete(session, binding):
         operation.state = "cleaning"
         return operation.state

@@ -2,7 +2,7 @@
 from sqlalchemy import select
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
 from scr.DB.models.question_image_reservation import QuestionImageReservation
-from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.shared.retirement_contract import RetirementOperationConflict
 
 
 def run_retirement_image_cleanup(session_factory, *, reference: str, image_store, image_root: str) -> int:

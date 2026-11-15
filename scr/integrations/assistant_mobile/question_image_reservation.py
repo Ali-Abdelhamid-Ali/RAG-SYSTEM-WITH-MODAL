@@ -6,7 +6,7 @@ from sqlalchemy import select
 
 from scr.DB.models.question_image_reservation import QuestionImageReservation
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
-from scr.stores.access.retirement_operation import require_identity_writable, _subject_locked
+from scr.DB.identity_write_guard import require_identity_writable, _subject_locked
 from scr.integrations.assistant_mobile.question_image_erasure import (
     QuestionImageEvidence, erase_and_verify_file_images, verify_image_path_absent,
 )

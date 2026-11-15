@@ -2,7 +2,7 @@
 from sqlalchemy import select
 from scr.DB.crud.memory_epoch import state_provenance_key
 from scr.DB.models.user_memory_fact import UserMemoryFact
-from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.shared.retirement_contract import RetirementOperationConflict
 
 
 def legacy_states(session, *, owner, site):

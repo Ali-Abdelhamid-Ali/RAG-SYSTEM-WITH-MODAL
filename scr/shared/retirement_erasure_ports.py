@@ -59,7 +59,9 @@ class BrowserSQLPort(Protocol):
 
 def require_library_data(provider):
     if any(not callable(getattr(provider, method, None)) for method in
-           ('has_unbound', 'bind_unbound', 'stage', 'is_complete', 'reconcile')):
+           ('has_unbound', 'bind_unbound', 'stage', 'is_complete', 'reconcile',
+            'writing_upload_ids', 'uploads_settled', 'recover_upload', 'semantic_version_ids',
+            'semantic_receipt_groups', 'semantic_checked_digest', 'semantic_scope_lock', 'semantic_remove_scope')):
         raise RetirementOperationConflict('retirement library provider unavailable')
 
 

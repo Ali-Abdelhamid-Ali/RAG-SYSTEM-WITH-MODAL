@@ -1,7 +1,7 @@
 """Reject crossed library foreign keys before resource cascades."""
 from sqlalchemy import or_, select
 from scr.DB.models.rag_library import RagLibraryJob, RagLibrarySearchLease, RagLibraryVersion
-from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.shared.retirement_contract import RetirementOperationConflict
 
 
 def require_consistent_library_children(session, resource_ids):

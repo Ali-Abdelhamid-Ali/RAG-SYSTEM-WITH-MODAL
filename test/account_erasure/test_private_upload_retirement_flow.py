@@ -71,7 +71,7 @@ class PrivateUploadRetirementFlowTests(unittest.TestCase):
             with factory.begin() as session:
                 start_retirement(session, reference="operation-123", site="site", owner_user_id=owner,
                                  identity_epoch="a" * 64)
-            self.assertEqual(run_retirement_upload_recovery(factory, reference="operation-123", original_store=store), 0)
+            self.assertEqual(run_retirement_upload_recovery(factory, reference="operation-123", original_store=store, library_data=LibraryLifecycleData()), 0)
             with factory.begin() as session:
                 self.assertEqual(stage_retirement_library_cleanup(session, reference="operation-123", library_data=LibraryLifecycleData()), 1)
                 self.assertEqual(advance_retirement_library(session, reference="operation-123", library_data=LibraryLifecycleData()), "cleaning")

@@ -1,7 +1,8 @@
 """Apply existing library legacy ownership to one fenced retirement."""
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
-from scr.stores.access.retirement_operation import RetirementOperationConflict, lock_retirement_subject
+from scr.shared.retirement_contract import RetirementOperationConflict
+from scr.DB.identity_write_guard import lock_retirement_subject
 from scr.stores.access.retirement_worker_barrier import _Lock
 from scr.shared.retirement_erasure_ports import RetirementBinding, require_library_data
 

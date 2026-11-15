@@ -5,7 +5,7 @@ from sqlalchemy import select
 from scr.DB.models.browser_session import BrowserAuthFamily, BrowserAuthIdentity
 from scr.stores.access.retirement_browser_sql import remove_nominal_browser_auth
 from scr.stores.access.retirement_completion_contract import _site
-from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.shared.retirement_contract import RetirementOperationConflict
 
 
 @dataclass(frozen=True, slots=True)

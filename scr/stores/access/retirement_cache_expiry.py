@@ -4,7 +4,7 @@ from sqlalchemy import select
 from scr.DB.models.base import utc_timestamp
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
 from scr.shared.mobile_cache_policy import MAX_POSITIVE_CACHE_SECONDS
-from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.shared.retirement_contract import RetirementOperationConflict
 
 
 def advance_cache_expiry(session_factory, *, reference, barrier_token):

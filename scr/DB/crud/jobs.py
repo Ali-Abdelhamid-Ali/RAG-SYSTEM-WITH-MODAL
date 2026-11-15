@@ -49,7 +49,7 @@ from .raven_provenance import canonical_raven_provenance_key
 from scr.integrations.raven_native_source import deterministic_native_conversation_state_id
 from scr.shared.mobile_channel import MOBILE_CHANNEL_PREFIX
 from scr.shared.conversation_epoch_key import state_provenance_key
-from scr.stores.access.retirement_operation import require_identity_writable
+from scr.DB.identity_write_guard import require_identity_writable
 
 
 #: How long after a terminal answer failure the dispatcher keeps trying to

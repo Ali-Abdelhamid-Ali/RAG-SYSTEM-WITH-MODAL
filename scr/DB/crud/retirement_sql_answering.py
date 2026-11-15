@@ -3,7 +3,7 @@ from sqlalchemy import delete
 from scr.DB.models.question_image_reservation import QuestionImageReservation
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.shared.retirement_contract import RetirementOperationConflict
-from scr.stores.access.retirement_exact_rows import exact_owned_rows
+from scr.DB.identity_rows import exact_owned_rows
 from scr.stores.access.retirement_job_images import erase_current_job_images
 from scr.stores.access.retirement_job_scope import current_retirement_jobs
 from scr.stores.access.retirement_mobile_turns import remove_attributed_mobile_turns

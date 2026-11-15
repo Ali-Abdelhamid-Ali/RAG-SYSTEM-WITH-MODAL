@@ -2,7 +2,8 @@
 from sqlalchemy import select
 from scr.DB.models.identity_retirement_operation import IdentityRetirementSubject
 from scr.DB.models.rag_chat_job import RagChatJob
-from scr.stores.access.retirement_operation import RetirementOperationConflict, require_identity_writable
+from scr.shared.retirement_contract import RetirementOperationConflict
+from scr.DB.identity_write_guard import require_identity_writable
 
 
 def _not_retiring():

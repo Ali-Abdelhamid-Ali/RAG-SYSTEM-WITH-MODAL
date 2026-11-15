@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import and_, case, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, aliased
-from scr.stores.access.retirement_operation import RetirementSubjectRace
+from scr.shared.retirement_contract import RetirementSubjectRace
 
 from scr.DB.models.rag_library import (
     RagLibraryJob, RagLibraryNode, RagLibraryResource, RagLibraryResourceKeyAlias,
