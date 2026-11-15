@@ -239,6 +239,7 @@ def test_file_uploads_are_all_or_nothing_and_deletes_are_safe_to_repeat(db, star
     assert _refusal_message(reused) == "request_id was already used with different files."
     assert _my_file_ids(ctx, token) == {uploaded["file_id"]}
     ctx.api.settle()
+    ctx.api.stop_workers()
 
     # 1.2: a repeated delete is the same 202 while the file is on its way out ...
     path = f"/v1/assistant/files/{uploaded['file_id']}"
@@ -247,6 +248,7 @@ def test_file_uploads_are_all_or_nothing_and_deletes_are_safe_to_repeat(db, star
             "file_id": uploaded["file_id"], "status": "deleting"}
     # ... and another student gets 404 in every state, never a hint that it exists.
     j.frappe_refused(ctx, j.mobile_call(ctx, "DELETE", path, token=token_b), 404, "DoesNotExistError")
+    ctx.api.start_workers()
     # The library's delete job may still be running when ``settle`` returns
     # under a loaded full-suite run, so read until it has finished (bounded).
     deadline = time.monotonic() + 15
