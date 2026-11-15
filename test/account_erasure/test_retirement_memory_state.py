@@ -3,6 +3,8 @@ from uuid import uuid4
 from scr.DB.crud.memory import ChatMemoryRepository
 from scr.DB.models.user_memory_fact import UserMemoryFact
 from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
+from scr.DB.models.retirement_checkpoint_receipt import RetirementCheckpointReceipt
+from scr.stores.Orchestration.checkpoint_scope import memory_thread_prefix
 from scr.stores.access import StudentAccessContext
 from scr.stores.access.retirement_operation import RetirementOperationConflict
 from retirement_sql_fixture import SQLFinalizerFixture
@@ -23,11 +25,19 @@ class MemoryFinalizerTests(SQLFinalizerFixture):
         with self.factory() as s:
             self.assertIsNone(s.get(UserMemoryFact, mine)); self.assertIsNotNone(s.get(UserMemoryFact, other))
 
-    def test_legacy_null_state_preserved_while_proven_state_removed(self):
+    def test_legacy_requires_receipt_then_is_removed_without_touching_other_site(self):
         mine = self.state(self.epoch); legacy = self.state(None)
+        other = self.state(None, site='other')
+        with self.assertRaisesRegex(RetirementOperationConflict, 'legacy checkpoint'):
+            self.run_final()
+        with self.factory.begin() as s:
+            self.assertIsNotNone(s.get(UserMemoryFact, mine))
+            prefix = memory_thread_prefix(owner_user_id=self.owner, site='site', channel_id='channel')
+            s.add(RetirementCheckpointReceipt(reference='operation-123', prefix=prefix))
         self.run_final()
         with self.factory() as s:
-            self.assertIsNone(s.get(UserMemoryFact, mine)); self.assertIsNotNone(s.get(UserMemoryFact, legacy))
+            self.assertIsNone(s.get(UserMemoryFact, mine)); self.assertIsNone(s.get(UserMemoryFact, legacy))
+            self.assertIsNotNone(s.get(UserMemoryFact, other))
             self.assertIsNotNone(s.get(RetirementSQLReceipt, 'operation-123'))
 
     def test_forged_v2_provenance_refuses(self):
@@ -35,3 +45,13 @@ class MemoryFinalizerTests(SQLFinalizerFixture):
         with self.factory.begin() as s: s.get(UserMemoryFact, mine).raven_provenance_key = 'wrong'
         with self.assertRaises(RetirementOperationConflict): self.run_final()
         with self.factory() as s: self.assertIsNotNone(s.get(UserMemoryFact, mine))
+
+    def test_forged_legacy_state_refuses_without_deleting_current(self):
+        mine = self.state(self.epoch); legacy = self.state(None)
+        with self.factory.begin() as s: s.get(UserMemoryFact, legacy).raven_provenance_key = 'wrong'
+        with self.assertRaisesRegex(RetirementOperationConflict, 'legacy conversation'):
+            self.run_final()
+        with self.factory() as s:
+            self.assertIsNotNone(s.get(UserMemoryFact, mine))
+            self.assertIsNotNone(s.get(UserMemoryFact, legacy))
+            self.assertIsNone(s.get(RetirementSQLReceipt, 'operation-123'))

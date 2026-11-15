@@ -2,10 +2,12 @@
 from sqlalchemy import select
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
 from scr.DB.models.rag_chat_job import RagChatJob
+from scr.stores.access.retirement_job_scope import current_retirement_jobs
 from scr.DB.models.retirement_raven_manifest import RetirementRavenManifest
 from scr.stores.access.retirement_operation import RetirementOperationConflict, lock_retirement_subject
 from scr.stores.access.retirement_worker_barrier import _Lock
 from scr.stores.access.retirement_raven_origin import classify_job_origin
+from scr.stores.access.retirement_job_binding import bind_retirement_jobs
 
 _FIELDS = ('site', 'owner_user_id', 'identity_epoch', 'channel_id', 'question_message_id',
            'raven_reply_message_id', 'source_kind')
@@ -26,11 +28,12 @@ def stage_raven_job_manifest(session_factory, *, reference, barrier_token):
             raise RetirementOperationConflict('retirement operation unavailable')
         subject = lock_retirement_subject(session, site=operation.site, owner_user_id=operation.owner_user_id)
         operation = session.get(IdentityRetirementOperation, reference, with_for_update=True)
+        if operation is None or operation.state not in {'accepted', 'cleaning', 'library_jobs_completed', 'semantic_swept', 'known_checkpoints_swept'}:
+            raise RetirementOperationConflict('retirement operation is not active')
         if subject.active_reference != reference:
             raise RetirementOperationConflict('retirement subject fence unavailable')
-        jobs = list(session.scalars(select(RagChatJob).where(
-            RagChatJob.site == operation.site, RagChatJob.owner_user_id == operation.owner_user_id,
-            RagChatJob.owner_identity_epoch == operation.identity_epoch).with_for_update()))
+        bind_retirement_jobs(session, operation=operation, subject=subject, barrier_token=barrier_token)
+        jobs = current_retirement_jobs(session, operation)
         for job in jobs:
             binding = {'site': operation.site, 'owner_user_id': operation.owner_user_id,
                 'identity_epoch': operation.identity_epoch, 'channel_id': job.channel_id,

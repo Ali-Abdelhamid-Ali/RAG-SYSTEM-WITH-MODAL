@@ -7,7 +7,7 @@ from retirement_sql_fixture import SQLFinalizerFixture
 
 
 class FeedbackCascadeTests(SQLFinalizerFixture):
-    def test_current_feedback_cascades_and_legacy_feedback_survives(self):
+    def test_current_and_bound_legacy_feedback_cascade(self):
         StudentFeedbackEvent.__table__.create(self.engine)
         current, legacy = uuid4(), uuid4()
         with self.factory.begin() as session:
@@ -24,5 +24,5 @@ class FeedbackCascadeTests(SQLFinalizerFixture):
         with self.factory() as session:
             self.assertIsNone(session.get(RagChatJob, current))
             self.assertIsNone(session.get(StudentFeedbackEvent, str(current)))
-            self.assertIsNotNone(session.get(RagChatJob, legacy))
-            self.assertIsNotNone(session.get(StudentFeedbackEvent, str(legacy)))
+            self.assertIsNone(session.get(RagChatJob, legacy))
+            self.assertIsNone(session.get(StudentFeedbackEvent, str(legacy)))

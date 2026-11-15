@@ -22,6 +22,7 @@ from scr.DB.models.retirement_semantic_receipt import RetirementSemanticReceipt
 from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
 from scr.stores.access.retirement_operation import RetirementOperationConflict, lock_retirement_subject
 from scr.stores.access.retirement_job_images import erase_current_job_images
+from scr.stores.access.retirement_job_scope import current_retirement_jobs
 from scr.stores.access.retirement_mobile_turns import remove_attributed_mobile_turns
 from scr.stores.access.retirement_memory_state import remove_attributed_memory_state
 from scr.stores.access.retirement_answer_evidence import remove_attributed_answer_evidence
@@ -51,7 +52,11 @@ def finalize_retirement_sql(session_factory, *, reference, barrier_token, semant
         raise RetirementOperationConflict("semantic root unavailable")
     root_hash = sha256(os.path.realpath(semantic_root).encode()).hexdigest()
     # Commit the exact Raven references before any destructive SQL can run.
-    stage_raven_job_manifest(session_factory, reference=reference, barrier_token=barrier_token)
+    with session_factory() as session:
+        operation = session.get(IdentityRetirementOperation, reference)
+        completed = operation is not None and operation.state == "sql_pass_completed"
+    if not completed:
+        stage_raven_job_manifest(session_factory, reference=reference, barrier_token=barrier_token)
     with session_factory.begin() as session:
         operation = session.get(IdentityRetirementOperation, reference)
         if operation is None:
@@ -92,10 +97,11 @@ def finalize_retirement_sql(session_factory, *, reference, barrier_token, semant
         counts = erase_current_job_images(session, operation, store=image_store, root=image_root)
         def remove(label, model, predicate):
             counts[label] = session.execute(delete(model).where(predicate)).rowcount
-        counts["memory_states"] = remove_attributed_memory_state(session, owner=owner, site=site, epoch=epoch)
+        counts["memory_states"] = remove_attributed_memory_state(session, owner=owner, site=site, epoch=epoch, reference=reference)
         counts.update(remove_attributed_answer_evidence(session, owner=owner, site=site, epoch=epoch))
         counts["mobile_turns"] = remove_attributed_mobile_turns(session, owner=owner, site=site, epoch=epoch)
-        remove("jobs", RagChatJob, (RagChatJob.site == site) & (RagChatJob.owner_user_id == owner) & (RagChatJob.owner_identity_epoch == epoch))
+        job_ids = [job.id for job in current_retirement_jobs(session, operation)]
+        remove("jobs", RagChatJob, RagChatJob.id.in_(job_ids))
         remove("private_resources", RagLibraryResource, RagLibraryResource.id.in_(resource_ids))
         remove("checkpoint_ownership", CheckpointOwnership, (CheckpointOwnership.site == site) & (CheckpointOwnership.owner_user_id == owner) & (CheckpointOwnership.identity_epoch == epoch))
         remove("upload_reservations", PrivateUploadReservation, (PrivateUploadReservation.site == site) & (PrivateUploadReservation.owner_user_id == owner) & (PrivateUploadReservation.identity_epoch == epoch))

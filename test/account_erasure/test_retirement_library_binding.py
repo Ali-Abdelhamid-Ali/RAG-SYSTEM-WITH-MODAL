@@ -117,6 +117,22 @@ class LegacyLibraryBindingTest(unittest.TestCase):
         with self.h.factory() as session:
             self.assertEqual(session.get(RagLibraryResource, own).publication_state, 'deleted')
 
+    def test_binding_does_not_relabel_sql_collation_alias(self):
+        own, _, _, _ = self.h.seed(epoch=None)
+        alias, _, _, _ = self.h.seed(owner=self.h.owner.upper(), epoch=None)
+        connection = self.h.engine.raw_connection()
+        try:
+            connection.driver_connection.create_collation('utf8mb4_unicode_ci',
+                lambda a,b: (a.casefold()>b.casefold())-(a.casefold()<b.casefold()))
+        finally:
+            connection.close()
+        with self.h.factory.begin() as session:
+            self.assertEqual(bind_unbound_private_resources(session, owner_user_id=self.h.owner,
+                                                            identity_epoch=self.h.epoch), 1)
+        with self.h.factory() as session:
+            self.assertEqual(session.get(RagLibraryResource, own).owner_identity_epoch, self.h.epoch)
+            self.assertIsNone(session.get(RagLibraryResource, alias).owner_identity_epoch)
+
     def test_invalid_epoch_rejected(self):
         with self.h.factory.begin() as session:
             for epoch in ('', 'x'*64, None):

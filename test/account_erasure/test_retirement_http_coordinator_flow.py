@@ -20,6 +20,7 @@ from sqlalchemy.orm import sessionmaker
 from scr.DB.models.checkpoint_ownership import CheckpointOwnership
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.DB.models.rag_chat_job import RagChatJob
+from scr.DB.models.user_memory_fact import UserMemoryFact
 from scr.DB.models.mobile_assistant_turn import MobileAssistantTurn
 from scr.DB.models.private_upload_reservation import PrivateUploadReservation
 from scr.DB.models.question_image_reservation import QuestionImageReservation
@@ -52,7 +53,7 @@ class HttpCoordinatorFlow(unittest.TestCase):
             for model in (IdentityRetirementSubject, IdentityRetirementOperation, PrivateUploadReservation,
                           QuestionImageReservation, RetirementSemanticReceipt, CheckpointOwnership,
                           RetirementCheckpointReceipt, RetirementCacheDrain, RagLibraryResource, RagLibraryVersion,
-                          RagLibraryJob, RagLibrarySearchLease, RagChatJob, MobileAssistantTurn): model.__table__.create(engine)
+                          RagLibraryJob, RagLibrarySearchLease, RagChatJob, MobileAssistantTurn, UserMemoryFact): model.__table__.create(engine)
             factory = sessionmaker(engine, expire_on_commit=False)
             originals = LibraryOriginalStore(Path(tmp) / 'originals'); originals.root.mkdir()
             image_root = Path(tmp) / 'images'; image_root.mkdir()

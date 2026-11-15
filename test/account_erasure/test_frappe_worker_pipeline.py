@@ -48,6 +48,7 @@ class RealWorkerPipelineTest(unittest.TestCase):
         file_fixture.CycleFixture.setup_cycle(self)
         local_fixture=importlib.import_module('raven_worker_local_fixture')
         self.local_job=local_fixture.setup_local_preparation(self)
+        importlib.import_module('raven_worker_inbox_fixture').setup_local_inbox(self)
         self.photo_completion=module('photo_completion')
         LocalHTTP=importlib.import_module('raven_worker_connected_fixture').LocalHTTP
         from test.scr.integrations.test_raven_chat_app import _standalone_app

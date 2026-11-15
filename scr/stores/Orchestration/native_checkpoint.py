@@ -11,7 +11,7 @@ from typing import Iterator
 
 from langgraph.checkpoint.mysql.pymysql import PyMySQLSaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
-from sqlalchemy import Engine
+from sqlalchemy import Engine, inspect
 
 from scr.stores.Orchestration.checkpoint_scope import memory_thread_id, memory_thread_prefix
 
@@ -45,6 +45,13 @@ class NativeMySQLCheckpoints:
         if not isinstance(engine, Engine) or engine.dialect.name not in {"mysql", "mariadb"}:
             raise ValueError("native checkpoints require the existing MariaDB engine")
         self._engine = engine
+
+    def schema_presence(self):
+        """Inspect the configured database only; never install checkpoint tables."""
+        with self._engine.connect() as connection:
+            inspector = inspect(connection)
+            return frozenset(name for name in ('checkpoints', 'checkpoint_blobs', 'checkpoint_writes')
+                             if inspector.has_table(name))
 
     @contextmanager
     def open(self) -> Iterator[PyMySQLSaver]:

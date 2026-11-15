@@ -95,13 +95,14 @@ class SQLCycleTests(unittest.TestCase):
             self.assertIsNone(session.get(RagChatJob,self.f.mine))
         self.assertEqual(path.read_bytes(),b'other-epoch-private')
 
-    def test_unbound_legacy_job_preserved_while_proven_sql_progresses(self):
+    def test_legacy_job_after_existing_manifest_is_not_reinterpreted(self):
         legacy=uuid4()
         with self.f.factory.begin() as session:
             session.add(RagChatJob(id=legacy,job_key=legacy.hex,kind='answer',owner_user_id=self.f.owner,
                 owner_identity_epoch=None,site='site',channel_id='old',question_message_id='old'))
         self.assertEqual(self.f.send().status_code,200)
-        self.assertEqual(self.run_cycle().state,'sql_pass_completed_legacy_pending')
+        with self.assertRaisesRegex(RetirementOperationConflict, 'existing Raven evidence'):
+            self.run_cycle()
         with self.f.factory() as session:
-            self.assertIsNotNone(session.get(RagChatJob,legacy)); self.assertIsNone(session.get(RagChatJob,self.f.mine))
-            self.assertIsNotNone(session.get(RetirementSQLReceipt,'operation-123'))
+            self.assertIsNotNone(session.get(RagChatJob,legacy)); self.assertIsNotNone(session.get(RagChatJob,self.f.mine))
+            self.assertIsNone(session.get(RetirementSQLReceipt,'operation-123'))

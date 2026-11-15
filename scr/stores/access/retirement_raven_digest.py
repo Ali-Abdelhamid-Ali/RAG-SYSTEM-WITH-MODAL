@@ -4,6 +4,7 @@ import json
 import re
 from sqlalchemy import select
 from scr.DB.models.rag_chat_job import RagChatJob
+from scr.stores.access.retirement_job_scope import current_retirement_jobs
 from scr.DB.models.retirement_raven_manifest import RetirementRavenManifest, RetirementRavenReceipt
 from scr.stores.access.retirement_operation import RetirementOperationConflict
 from scr.stores.access.retirement_raven_origin import classify_job_origin
@@ -14,9 +15,7 @@ _HEX = re.compile(r'\A[0-9a-f]{64}\Z')
 
 def current_raven_manifest_document(session, operation):
     """Check exact job coverage and return the canonical manifest document."""
-    jobs = list(session.scalars(select(RagChatJob).where(
-        RagChatJob.site == operation.site, RagChatJob.owner_user_id == operation.owner_user_id,
-        RagChatJob.owner_identity_epoch == operation.identity_epoch).with_for_update()))
+    jobs = current_retirement_jobs(session, operation)
     rows = list(session.scalars(select(RetirementRavenManifest).where(
         RetirementRavenManifest.reference == operation.reference).with_for_update()))
     indexed = {row.job_id: row for row in rows}

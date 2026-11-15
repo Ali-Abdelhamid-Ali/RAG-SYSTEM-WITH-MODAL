@@ -4,6 +4,7 @@ import os
 from sqlalchemy import select
 from scr.DB.models.question_image_reservation import QuestionImageReservation
 from scr.DB.models.rag_chat_job import RagChatJob
+from scr.stores.access.retirement_job_scope import current_retirement_jobs
 from scr.DB.models.retirement_raven_manifest import RetirementRavenManifest
 from scr.integrations.assistant_mobile.question_image_erasure import QuestionImageEvidence, erase_and_verify_file_images
 from scr.shared.image_type import MAX_QUESTION_IMAGES
@@ -13,9 +14,7 @@ from scr.stores.access.retirement_raven_origin import classify_job_origin
 
 def erase_current_job_images(session, operation, *, store=None, root=None, preflight=False):
     """Check all shared bindings before any unlink; caller owns transaction and barrier."""
-    jobs = list(session.scalars(select(RagChatJob).where(
-        RagChatJob.site == operation.site, RagChatJob.owner_user_id == operation.owner_user_id,
-        RagChatJob.owner_identity_epoch == operation.identity_epoch).with_for_update()))
+    jobs = current_retirement_jobs(session, operation)
     verified = []
     for job in jobs:
         origin = classify_job_origin(session, job)

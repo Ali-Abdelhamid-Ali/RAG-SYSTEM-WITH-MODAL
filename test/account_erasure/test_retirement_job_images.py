@@ -83,6 +83,9 @@ class JobImageTests(SQLFinalizerFixture):
         from scr.DB.models.question_image_reservation import QuestionImageReservation
         from scr.stores.access.retirement_coordinator import _run_cycle
         job, paths = self.setup_images()
+        from scr.DB.models.retirement_raven_manifest import RetirementRavenManifest, RetirementRavenReceipt
+        RetirementRavenManifest.__table__.create(self.engine)
+        RetirementRavenReceipt.__table__.create(self.engine)
         with self.factory.begin() as session:
             row = session.get(RagChatJob, job)
             for owner in (self.owner, 'foreign@example.invalid'):

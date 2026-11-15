@@ -111,16 +111,16 @@ class AnswerEvidenceTests(SQLFinalizerFixture):
             self.assertIsNone(session.get(MessageFeedback, feedback))
             self.assertIsNone(session.get(RagChatJob, job))
 
-    def test_mixed_null_epoch_rolls_back_all_changes(self):
+    def test_mixed_null_epoch_is_bound_before_evidence_cleanup(self):
         job, retrieval, feedback = self.seed()
         legacy = uuid4()
         with self.factory.begin() as session:
             session.add(RagChatJob(id=legacy, job_key=legacy.hex, kind='answer', owner_user_id=self.owner,
                 owner_identity_epoch=None, site='site', channel_id='channel', question_message_id='question',
                 source_revision=1, raven_reply_message_id='reply'))
-        with self.assertRaises(RetirementOperationConflict): self.run_final()
+        self.run_final()
         with self.factory() as session:
             for model, ident in ((RagChatJob, job), (RagChatJob, legacy), (RetrievalResult, retrieval),
                                  (MessageFeedback, feedback)):
-                self.assertIsNotNone(session.get(model, ident))
-            self.assertIsNone(session.get(RetirementSQLReceipt, 'operation-123'))
+                self.assertIsNone(session.get(model, ident))
+            self.assertIsNotNone(session.get(RetirementSQLReceipt, 'operation-123'))

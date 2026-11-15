@@ -14,6 +14,7 @@ from scr.stores.access.retirement_worker_barrier import _Lock
 from scr.stores.access.retirement_semantic_runner import run_retirement_semantic_sweep
 from scr.stores.access.retirement_upload_runner import run_retirement_upload_recovery
 from scr.stores.access.retirement_raven_progress import advance_known_raven_references
+from scr.stores.access.retirement_raven_manifest import stage_raven_job_manifest
 from scr.stores.access.retirement_legacy_progress import legacy_evidence_status
 from scr.stores.access.retirement_sql_finalizer import finalize_retirement_sql
 
@@ -61,6 +62,7 @@ def _run_cycle(session_factory, *, reference, original_store, image_store, image
     if state == "sql_pass_completed":
         legacy = legacy_evidence_status(session_factory, reference=reference)
         return RetirementCycleResult("sql_pass_completed_legacy_pending" if legacy == "legacy_identity_evidence_pending" else state, 0, 0)
+    stage_raven_job_manifest(session_factory, reference=reference, barrier_token=barrier_token)
     uploads = 0
     if state in {"accepted", "cleaning"}:
         uploads = run_retirement_upload_recovery(session_factory, reference=reference, original_store=original_store)
