@@ -46,3 +46,24 @@ def erase_question_images(store, evidence: tuple[QuestionImageEvidence, ...]) ->
         row.validate()
     for row in evidence:
         forget_question_image_index(store, channel_id=row.channel_id, message_id=row.message_id, index=row.index)
+
+
+def erase_and_verify_file_images(store, root: str, evidence: tuple[QuestionImageEvidence, ...]) -> None:
+    """Erase exact keys and verify directory entries are absent, including expired files."""
+    import os
+    from scr.integrations.assistant_mobile.question_images import _key
+    if (not isinstance(store, FileMobileImageStore) or not isinstance(root, str)
+            or str(store._root) != root or os.path.islink(root) or not os.path.isdir(root)):
+        raise ValueError('shared file image store is required')
+    erase_question_images(store, evidence)
+    for row in evidence:
+        verify_image_path_absent(store._path(_key(row.channel_id, row.message_id, row.index)))
+
+
+def verify_image_path_absent(path) -> None:
+    """Check the directory entry itself, including expired files and symlinks."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return
+    raise ValueError('mobile image deletion was not verified')

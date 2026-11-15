@@ -8,6 +8,8 @@ from uuid import uuid4
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import sessionmaker
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
+from scr.DB.models.rag_chat_job import RagChatJob
+from scr.DB.models.mobile_assistant_turn import MobileAssistantTurn
 from scr.DB.models.private_upload_reservation import PrivateUploadReservation
 from scr.DB.models.question_image_reservation import QuestionImageReservation
 from scr.DB.models.retirement_semantic_receipt import RetirementSemanticReceipt
@@ -40,7 +42,7 @@ class ScopedLibraryWorkerTests(unittest.TestCase):
             connection.create_collation('utf8mb4_unicode_ci', lambda a,b: (a>b)-(a<b))
         for model in (IdentityRetirementSubject, IdentityRetirementOperation, PrivateUploadReservation,
                       QuestionImageReservation, RetirementSemanticReceipt, RetirementCacheDrain,
-                      RagLibraryResource, RagLibraryVersion, RagLibraryJob, RagLibrarySearchLease):
+                      RagLibraryResource, RagLibraryVersion, RagLibraryJob, RagLibrarySearchLease, RagChatJob, MobileAssistantTurn):
             model.__table__.create(self.engine)
         self.factory = sessionmaker(self.engine, expire_on_commit=False)
         self.originals = LibraryOriginalStore(self.root/'originals'); self.originals.root.mkdir()

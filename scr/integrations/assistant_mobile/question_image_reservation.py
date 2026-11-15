@@ -80,7 +80,7 @@ class GuardedQuestionImageStager:
 
 def erase_reserved_image(session_factory, *, root: str, store, reservation_id: UUID, reference: str) -> None:
     """Clean one authorized reservation under flock then subject lock; no broad scan."""
-    from scr.integrations.assistant_mobile.question_image_erasure import erase_question_images
+    from scr.integrations.assistant_mobile.question_image_erasure import erase_and_verify_file_images, verify_image_path_absent
     from scr.stores.access.retirement_operation import _subject_locked
     from scr.stores.library.semantic_scope_lock import semantic_version_lock
     from scr.integrations.assistant_mobile.question_images import FileMobileImageStore
@@ -100,7 +100,8 @@ def erase_reserved_image(session_factory, *, root: str, store, reservation_id: U
             row = session.get(QuestionImageReservation, reservation_id, with_for_update=True)
             if row.state not in ('reserved', 'cleaned'):
                 raise ValueError('image reservation state is invalid')
-            erase_question_images(store, (QuestionImageEvidence(row.channel_id, row.message_id, row.image_index),))
+            erase_and_verify_file_images(store, root, (QuestionImageEvidence(row.channel_id, row.message_id, row.image_index),))
             store.delete_reserved_temp(reservation_id)
+            verify_image_path_absent(store._root / f".reserved-{reservation_id.hex}")
             row.state = 'cleaned'
             session.flush()

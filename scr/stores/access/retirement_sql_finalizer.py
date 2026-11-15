@@ -7,10 +7,9 @@ Unattributed legacy records require separate reconciliation.
 from hashlib import sha256
 import json
 import os
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, select
 
 from scr.DB.models.base import utc_timestamp
-from scr.DB.models.browser_session import BrowserAuthFamily, BrowserAuthIdentity
 from scr.DB.models.checkpoint_ownership import CheckpointOwnership
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
 from scr.DB.models.private_upload_reservation import PrivateUploadReservation
@@ -22,12 +21,14 @@ from scr.DB.models.retirement_checkpoint_receipt import RetirementCheckpointRece
 from scr.DB.models.retirement_semantic_receipt import RetirementSemanticReceipt
 from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
 from scr.stores.access.retirement_operation import RetirementOperationConflict, lock_retirement_subject
+from scr.stores.access.retirement_job_images import erase_current_job_images
 from scr.stores.access.retirement_mobile_turns import remove_attributed_mobile_turns
 from scr.stores.access.retirement_memory_state import remove_attributed_memory_state
 from scr.stores.access.retirement_answer_evidence import remove_attributed_answer_evidence
 from scr.stores.access.retirement_raven_manifest import stage_raven_job_manifest
 from scr.stores.access.retirement_raven_digest import current_raven_manifest_document, require_raven_removal_receipt
 from scr.stores.access.retirement_library_progress import advance_retirement_library
+from scr.stores.access.retirement_library_relations import require_consistent_library_children
 from scr.stores.access.retirement_worker_barrier import _Lock
 from scr.stores.Orchestration.checkpoint_scope import memory_thread_prefix
 from scr.shared.mobile_cache_policy import MAX_POSITIVE_CACHE_SECONDS
@@ -38,7 +39,7 @@ def _exists(session, model, predicate):
     return session.scalar(select(func.count()).select_from(model).where(predicate)) != 0
 
 
-def finalize_retirement_sql(session_factory, *, reference, barrier_token, semantic_root):
+def finalize_retirement_sql(session_factory, *, reference, barrier_token, semantic_root, image_store=None, image_root=None):
     """Delete attributable rows atomically and record counts; retain active subject fence.
 
     A receipt reference is pseudonymous and still linkable while operation rows
@@ -79,16 +80,7 @@ def finalize_retirement_sql(session_factory, *, reference, barrier_token, semant
             raise RetirementOperationConflict("library cleanup incomplete")
         resource_ids = list(session.scalars(select(RagLibraryResource.id).where(RagLibraryResource.scope == "private", RagLibraryResource.owner_user_id == owner, RagLibraryResource.owner_identity_epoch == epoch).with_for_update()))
         versions = list(session.scalars(select(RagLibraryVersion.id).where(RagLibraryVersion.resource_id.in_(resource_ids)).with_for_update()))
-        # Preserve independently bound private resources of another epoch.
-        other_epoch_resources = select(RagLibraryResource.id).where(
-            RagLibraryResource.scope == "private", RagLibraryResource.owner_user_id == owner,
-            or_(RagLibraryResource.owner_identity_epoch.is_(None), RagLibraryResource.owner_identity_epoch != epoch))
-        # Creator/approver identifiers elsewhere carry no epoch.
-        if _exists(session, RagLibraryResource, (RagLibraryResource.created_by_user_id == owner) & (~RagLibraryResource.id.in_(resource_ids)) & (~RagLibraryResource.id.in_(other_epoch_resources))):
-            raise RetirementOperationConflict("unattributed resource provenance requires reconciliation")
-        if _exists(session, RagLibraryVersion, or_(RagLibraryVersion.created_by_user_id == owner,
-                RagLibraryVersion.approved_by_user_id == owner) & (~RagLibraryVersion.resource_id.in_(resource_ids)) & (~RagLibraryVersion.resource_id.in_(other_epoch_resources))):
-            raise RetirementOperationConflict("unattributed version provenance requires reconciliation")
+        require_consistent_library_children(session, resource_ids)
         for version in versions:
             receipt = session.get(RetirementSemanticReceipt, (reference, version), with_for_update=True)
             if receipt is None or receipt.root_fingerprint != root_hash:
@@ -97,7 +89,7 @@ def finalize_retirement_sql(session_factory, *, reference, barrier_token, semant
         for binding in bindings:
             if binding.prefix != memory_thread_prefix(owner_user_id=binding.owner_user_id, site=binding.site, channel_id=binding.channel_id, identity_epoch=binding.identity_epoch) or session.get(RetirementCheckpointReceipt, (reference, binding.prefix), with_for_update=True) is None:
                 raise RetirementOperationConflict("checkpoint cleanup incomplete")
-        counts = {}
+        counts = erase_current_job_images(session, operation, store=image_store, root=image_root)
         def remove(label, model, predicate):
             counts[label] = session.execute(delete(model).where(predicate)).rowcount
         counts["memory_states"] = remove_attributed_memory_state(session, owner=owner, site=site, epoch=epoch)

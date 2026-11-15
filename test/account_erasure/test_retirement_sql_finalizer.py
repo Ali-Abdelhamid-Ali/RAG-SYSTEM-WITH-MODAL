@@ -63,19 +63,18 @@ class SQLFinalizerTests(SQLFinalizerFixture):
                 title='shared academic material', publication_state='published', created_by_user_id=self.owner))
         return mine, other, public
 
-    def test_unbound_shared_provenance_refuses_without_touching_other_epoch(self):
+    def test_shared_provenance_remains_unchanged_while_current_deleted(self):
         mine, other, public = self.seed_jobs_and_shared()
-        with self.assertRaisesRegex(RetirementOperationConflict, 'provenance'):
-            self.run_final()
+        self.run_final()
         with self.factory() as s:
-            self.assertIsNotNone(s.get(RagChatJob, mine))
+            self.assertIsNone(s.get(RagChatJob, mine))
             self.assertIsNotNone(s.get(RagChatJob, other))
             resource = s.get(RagLibraryResource, public)
             self.assertEqual(resource.title, 'shared academic material')
             self.assertEqual(resource.created_by_user_id, self.owner)
-            self.assertIsNone(s.get(RetirementSQLReceipt, 'operation-123'))
+            self.assertIsNotNone(s.get(RetirementSQLReceipt, 'operation-123'))
 
-    def test_unbound_private_version_provenance_refuses(self):
+    def test_unbound_private_version_provenance_preserved(self):
         resource, version = uuid4(), uuid4()
         with self.factory.begin() as s:
             s.add(RagLibraryResource(id=resource, scope='private', owner_user_id='two@example.invalid',
@@ -84,11 +83,10 @@ class SQLFinalizerTests(SQLFinalizerFixture):
             s.flush()
             s.add(RagLibraryVersion(id=version, resource_id=resource, version_number=1, state='staged',
                 original_retention='private', created_by_user_id='two@example.invalid', approved_by_user_id=self.owner))
-        with self.assertRaisesRegex(RetirementOperationConflict, 'version provenance'):
-            self.run_final()
+        self.run_final()
         with self.factory() as s:
             self.assertEqual(s.get(RagLibraryVersion, version).approved_by_user_id, self.owner)
-            self.assertIsNone(s.get(RetirementSQLReceipt, 'operation-123'))
+            self.assertIsNotNone(s.get(RetirementSQLReceipt, 'operation-123'))
 
     def test_deletes_bound_job_without_touching_other_owner(self):
         mine, other, public = self.seed_jobs_and_shared()

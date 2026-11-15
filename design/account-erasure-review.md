@@ -2,6 +2,18 @@
 
 This branch ports the locally reviewed account-erasure candidate to its authoritative repository. It is not ready to merge or deploy and does not establish complete account erasure.
 
+## Account-specific image evidence and retained shared provenance
+
+The earlier unconditional `legacy_storage_evidence_pending=true` was not an account-specific finding. Status now reports historical storage as `unassessed` separately from inspected current data; absence of unbound SQL rows does not claim that no historical bytes exist.
+
+Before reservation cleanup, and again before deleting SQL jobs, the worker checks key collisions across jobs/reservations. Only jobs rederived as `mobile_verified` from their durable turn are eligible for known-job image erasure. It reuses the existing key function and MAX_QUESTION_IMAGES, removes those exact keys and verifies their directory entries are absent with `lstat`, including expired files. A reserved image with no accepted job also verifies both its final key and reserved temporary file before storing `cleaned`. A silent/no-op unlink cannot produce successful evidence.
+
+The existing SQL receipt records inspected jobs/keys, the actual root fingerprint when applicable, and unclassified-job count. Existing Raven manifests retain source tuples after SQL deletion. Unknown/orphan/NULL-epoch data are not silently attributed or erased; `account_deletion_complete` remains false. Filesystem changes precede SQL commit, so a failed transaction keeps the source rows for an idempotent retry rather than pretending to roll back removed bytes.
+
+Creator/approver references on shared resources and another student's resources are retained and no longer block an unrelated private-data pass. The pass rejects crossed resource/version child bindings before CASCADE can remove another resource's job or search lease. Legacy jobs are scoped to the operation's site; memory rows with a known different site are excluded, while unscoped rows remain unresolved.
+
+Supervisor validation after these changes: 495 selected offline tests and 47 subtests passed; two Frappe cases skipped in that run had passed separately earlier. The synthetic FK-enabled tests cover crossed children, preserved shared/foreign data and retries after physical unlink but failed SQL. No real student data, production process, Build or Deploy was changed.
+
 ## Packaged worker wiring (not activated)
 
 The production Compose candidate includes an opt-in `retirement` service using the existing application image and originals/image volumes. It has no build, published port or egress-network attachment. Its explicit profile leaves it outside ordinary startup; naming the service explicitly also activates it, as documented by [Docker profiles](https://docs.docker.com/compose/how-tos/profiles/). No Compose command was run.

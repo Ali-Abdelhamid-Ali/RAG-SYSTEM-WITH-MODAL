@@ -1,4 +1,5 @@
 """Read signed administrator retirement progress without exposing subject data."""
+import json
 from fastapi import APIRouter, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
@@ -26,12 +27,15 @@ def _read_status(factory, body):
         revocation = session.get(RetirementCacheDrain, operation.reference)
         raven = session.get(RetirementRavenReceipt, operation.reference)
         sql = session.get(RetirementSQLReceipt, operation.reference)
+        counts = json.loads(sql.counts_json) if sql else {}
         result = {'reference':operation.reference, 'state':operation.state,
                 'revocation_recorded':bool(revocation and revocation.revoked_at),
                 'known_raven_receipt_recorded':bool(raven), 'sql_receipt_recorded':bool(sql),
-                'account_deletion_complete':False}
+                'known_mobile_job_images':counts.get('known_mobile_image_jobs'),
+                'unclassified_job_origin_count':counts.get('unclassified_job_origin_count'),
+                'image_proof_scope':counts.get('image_proof_scope'),
+                'historical_storage_scope':'unassessed', 'account_deletion_complete':False}
     result['legacy_identity_pending'] = legacy_evidence_status(factory, reference=body['reference']) == 'legacy_identity_evidence_pending'
-    result['legacy_storage_evidence_pending'] = True
     return result
 
 

@@ -35,6 +35,8 @@ class StatusTests(unittest.TestCase):
         response=send(body); self.assertEqual(response.status_code,200)
         self.assertTrue(response.json()['revocation_recorded'])
         self.assertFalse(response.json()['account_deletion_complete'])
+        self.assertEqual(response.json()['historical_storage_scope'], 'unassessed')
+        self.assertIsNone(response.json()['known_mobile_job_images'])
         self.assertNotIn(self.owner,response.text); self.assertNotIn(self.epoch,response.text)
         self.assertEqual(send(dict(body,identity_epoch='b'*64)).status_code,409)
         self.assertEqual(send(dict(body,site='wrong')).status_code,400)

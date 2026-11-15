@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import AsyncMock
+from scr.integrations.assistant_mobile.question_images import FileMobileImageStore
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -116,7 +117,8 @@ class MobileEpochFlowTests(unittest.TestCase):
                 signed = ServiceAuthRequest('POST','http','testserver','/receipt','',{},body)
                 headers = sign_http_request(signed,key=key,owner_user_id=None,channel_id=None,nonce=uuid4().hex)
                 self.assertEqual(TestClient(app).post('/receipt',content=body,headers=headers).status_code,200)
-                counts = finalize_retirement_sql(self.factory,reference='operation-123',barrier_token=token,semantic_root=root)
+                counts = finalize_retirement_sql(self.factory,reference='operation-123',barrier_token=token,semantic_root=root,image_root=root,
+                    image_store=FileMobileImageStore(root,min_free_bytes=0,sweep_seconds=60))
             finally: token.close()
             self.assertEqual((counts['memory_states'],counts['mobile_turns']), (1,1))
             with self.factory() as session:

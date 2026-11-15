@@ -7,7 +7,8 @@ from scr.stores.access.retirement_image_runner import run_retirement_image_clean
 from scr.stores.access.retirement_checkpoint_sweep import sweep_retirement_checkpoints
 from scr.stores.access.retirement_library_cleanup import stage_retirement_library_cleanup
 from scr.stores.access.retirement_library_progress import advance_retirement_library
-from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.stores.access.retirement_operation import RetirementOperationConflict, lock_retirement_subject
+from scr.stores.access.retirement_job_images import erase_current_job_images
 from scr.stores.access.retirement_worker_barrier import _Lock
 from scr.stores.access.retirement_semantic_runner import run_retirement_semantic_sweep
 from scr.stores.access.retirement_upload_runner import run_retirement_upload_recovery
@@ -65,6 +66,13 @@ def _run_cycle(session_factory, *, reference, original_store, image_store, image
         if state == "accepted" or retry_failed:
             with session_factory.begin() as session:
                 stage_retirement_library_cleanup(session, reference=reference)
+    with session_factory.begin() as session:
+        operation = session.get(IdentityRetirementOperation, reference)
+        subject = lock_retirement_subject(session, site=operation.site, owner_user_id=operation.owner_user_id)
+        operation = session.get(IdentityRetirementOperation, reference, with_for_update=True, populate_existing=True)
+        if subject.active_reference != reference:
+            raise RetirementOperationConflict("retirement subject fence unavailable")
+        erase_current_job_images(session, operation, preflight=True)
     images = run_retirement_image_cleanup(session_factory, reference=reference, image_store=image_store, image_root=image_root)
     with session_factory.begin() as session:
         state = advance_retirement_library(session, reference=reference)
@@ -85,5 +93,5 @@ def _run_cycle(session_factory, *, reference, original_store, image_store, image
         return RetirementCycleResult(raven, uploads, images)
     legacy = legacy_evidence_status(session_factory, reference=reference)
     # This removes only independently attributed SQL, never completes the account.
-    finalize_retirement_sql(session_factory, reference=reference, barrier_token=barrier_token, semantic_root=semantic_root)
+    finalize_retirement_sql(session_factory, reference=reference, barrier_token=barrier_token, semantic_root=semantic_root, image_store=image_store, image_root=image_root)
     return RetirementCycleResult("sql_pass_completed_legacy_pending" if legacy == "legacy_identity_evidence_pending" else "sql_pass_completed", uploads, images)

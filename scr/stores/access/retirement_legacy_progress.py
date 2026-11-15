@@ -19,15 +19,15 @@ def legacy_evidence_status(session_factory, *, reference):
         if operation is None or subject.active_reference != reference:
             raise RetirementOperationConflict('retirement subject fence unavailable')
         owner=operation.owner_user_id
-        queries=((RagChatJob,(RagChatJob.owner_user_id == owner) & RagChatJob.owner_identity_epoch.is_(None)),
+        queries=((RagChatJob,(RagChatJob.owner_user_id == owner) & (RagChatJob.site == operation.site) & RagChatJob.owner_identity_epoch.is_(None)),
                  (RagLibraryResource,(RagLibraryResource.scope == 'private') &
                   (RagLibraryResource.owner_user_id == owner) & RagLibraryResource.owner_identity_epoch.is_(None)),
                  (UserMemoryFact,or_(UserMemoryFact.user_id == owner,UserMemoryFact.approved_by_user_id == owner) &
-                  UserMemoryFact.owner_identity_epoch.is_(None)),
+                  UserMemoryFact.owner_identity_epoch.is_(None) &
+                  or_(UserMemoryFact.raven_site.is_(None),UserMemoryFact.raven_site == operation.site)),
                  (BrowserAuthFamily,BrowserAuthFamily.owner_user_id == owner),
                  (BrowserAuthIdentity,BrowserAuthIdentity.owner_user_id == owner))
         if any(session.scalar(select(1).select_from(model).where(condition).limit(1).with_for_update()) is not None
                for model,condition in queries):
             return 'legacy_identity_evidence_pending'
-    # Existing deployment metadata does not establish all historical storage roots.
-    return 'legacy_storage_evidence_pending'
+    return 'no_unbound_identity_rows'

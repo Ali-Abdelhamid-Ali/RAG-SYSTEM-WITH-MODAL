@@ -12,6 +12,7 @@ from uuid import uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
+from scr.integrations.assistant_mobile.question_images import FileMobileImageStore
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
 from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
@@ -76,4 +77,5 @@ class SQLFinalizerFixture(unittest.TestCase):
                 digest = current_raven_manifest_digest(s, operation)
                 s.add(RetirementRavenReceipt(reference='operation-123', manifest_digest=digest,
                     signed_ack=json.dumps({'scope':SCOPE, 'key_id':'synthetic', 'body_sha256':'a'*64})))
-        return finalize_retirement_sql(self.factory, reference='operation-123', barrier_token=self.token, semantic_root=self.tmp.name)
+        return finalize_retirement_sql(self.factory, reference='operation-123', barrier_token=self.token, semantic_root=self.tmp.name,
+            image_store=FileMobileImageStore(self.tmp.name,min_free_bytes=0,sweep_seconds=60), image_root=self.tmp.name)

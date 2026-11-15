@@ -1,4 +1,5 @@
 """Only durable and re-derived mobile provenance avoids Raven receipt."""
+from scr.integrations.assistant_mobile.question_images import FileMobileImageStore
 from uuid import uuid4
 from scr.DB.models.mobile_assistant_turn import MobileAssistantTurn
 from scr.DB.models.rag_chat_job import RagChatJob
@@ -37,7 +38,8 @@ class RavenOriginTests(SQLFinalizerFixture):
 
     def final(self):
         return finalize_retirement_sql(self.factory, reference='operation-123', barrier_token=self.token,
-                                       semantic_root=self.tmp.name)
+                                       semantic_root=self.tmp.name, image_root=self.tmp.name,
+                                       image_store=FileMobileImageStore(self.tmp.name,min_free_bytes=0,sweep_seconds=60))
 
     def test_mobile_only_does_not_require_raven_receipt(self):
         ident = self.mobile(); result = self.final()
