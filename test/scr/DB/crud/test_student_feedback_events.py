@@ -1,4 +1,5 @@
 """Actual repositories on SQLite, plus separately required MariaDB coverage."""
+from scr.integrations.feedback_job_projection import SQLFeedbackJobProjection
 from datetime import timedelta
 from types import SimpleNamespace
 from uuid import uuid4
@@ -129,7 +130,7 @@ def test_remote_failure_retries_same_id_without_secret_log(feedback_engine,caplo
     class Exporter:
         def student_feedback_scope(self,settings):return'a'*64
         def deliver_student_feedback(self,event,settings,*,owner_user_id):raise RuntimeError('PRIVATE SECRET FAKE TOKEN')
-    assert StudentFeedbackDeliveryWorker(sessionmaker(feedback_engine),SimpleNamespace(enabled=True),Exporter(),owner_reader=lambda session,job_id:AnswerReadModel(session).student_feedback_trace_owner(job_id),worker_barrier=RetirementWorkerBarrier(str(tmp_path),sessionmaker(feedback_engine))).run_once()
+    assert StudentFeedbackDeliveryWorker(sessionmaker(feedback_engine),SimpleNamespace(enabled=True),Exporter(),owner_reader=lambda session,job_id:AnswerReadModel(session).student_feedback_trace_owner(job_id),worker_barrier=RetirementWorkerBarrier(str(tmp_path),sessionmaker(feedback_engine)),job_projection=SQLFeedbackJobProjection()).run_once()
     assert'PRIVATE SECRET'not in caplog.text
     with Session(feedback_engine)as session:
         row=session.scalar(select(Event));assert row.status=='pending'and row.attempts==1 and row.failure_code=='remote_delivery_unconfirmed'

@@ -94,6 +94,8 @@ from .model_wait import LibraryModelWaitSettings, ModelReadinessProbe, ModelWait
 from .pipeline import LibraryIndexPipeline, manifest_skipped_pages
 from .qdrant import LibraryQdrantError, LibraryQdrantSettings
 from .storage import LibraryOriginalStore
+from .semantic_scope_lock import semantic_version_lock
+from .semantic_checkpoint_cleanup import remove_semantic_checkpoint_scope
 
 LOGGER = logging.getLogger("raven.library.worker")
 
@@ -754,7 +756,6 @@ class LibraryWorker:
                     if observation is not None and self._active_trace is not None:
                         self._active_trace.observed(observation)
                     if self._semantic_checkpoint_root:
-                        from scr.stores.library.semantic_scope_lock import semantic_version_lock
                         with semantic_version_lock(self._semantic_checkpoint_root, context.version_id, create_root=True):
                             lease.renew_now()  # authoritative fence, checked after the filesystem lock
                             draft, chunks = self._pipeline.prepare(context)
@@ -840,8 +841,6 @@ class LibraryWorker:
                         retention=context.original_retention,
                     )
                 if self._semantic_checkpoint_root:
-                    from scr.stores.library.semantic_checkpoint_cleanup import remove_semantic_checkpoint_scope
-                    from scr.stores.library.semantic_scope_lock import semantic_version_lock
                     with semantic_version_lock(self._semantic_checkpoint_root, context.version_id):
                         lease.renew_now()  # verify this cleanup fence after waiting for the writer
                         remove_semantic_checkpoint_scope(root=self._semantic_checkpoint_root,

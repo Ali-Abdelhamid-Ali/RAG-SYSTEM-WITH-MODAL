@@ -1,4 +1,5 @@
 """Before first claim, only owned delivered job metadata licenses root pseudonym."""
+from scr.integrations.feedback_job_projection import SQLFeedbackJobProjection
 from types import SimpleNamespace
 from uuid import UUID
 import pytest
@@ -46,7 +47,7 @@ def test_worker_refuses_no_longer_delivered_job_before_any_remote_call(feedback_
     from scr.stores.access.retirement_worker_barrier import RetirementWorkerBarrier
     worker=StudentFeedbackDeliveryWorker(sessionmaker(feedback_engine),SimpleNamespace(enabled=True),Remote(),
         owner_reader=lambda session,job_id:AnswerReadModel(session).student_feedback_trace_owner(job_id),
-        worker_barrier=RetirementWorkerBarrier(str(tmp_path),sessionmaker(feedback_engine)))
+        worker_barrier=RetirementWorkerBarrier(str(tmp_path),sessionmaker(feedback_engine)),job_projection=SQLFeedbackJobProjection())
     assert worker.run_once()and called==[]
     with Session(feedback_engine)as session:
         row=session.scalar(select(Event));assert row.status=='blocked'and row.failure_code=='remote_binding_conflict'

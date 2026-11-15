@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import and_, case, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, aliased
+from scr.stores.access.retirement_operation import RetirementSubjectRace
 
 from scr.DB.models.rag_library import (
     RagLibraryJob, RagLibraryNode, RagLibraryResource, RagLibraryResourceKeyAlias,
@@ -61,7 +62,6 @@ TRANSACTION_RACE_ATTEMPTS = 3
 
 def is_transaction_race(error: BaseException) -> bool:
     """Whether ``error`` is a lost race that a fresh transaction may retry (B2)."""
-    from scr.stores.access.retirement_operation import RetirementSubjectRace
     if isinstance(error, RetirementSubjectRace):
         return True
     original = getattr(error, "orig", None)

@@ -1,4 +1,5 @@
 """Feedback delivery shares the live account retirement fence."""
+from scr.integrations.feedback_job_projection import SQLFeedbackJobProjection
 from types import SimpleNamespace
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
@@ -29,7 +30,7 @@ def test_delivery_lease_drains_before_retirement_and_fenced_retry_never_sends(fe
             assert barrier.acquire_retirement(reference='operation-123') is None
     worker = StudentFeedbackDeliveryWorker(factory, SimpleNamespace(enabled=True), Exporter(),
         owner_reader=lambda session, ident: AnswerReadModel(session).student_feedback_trace_owner(ident),
-        worker_barrier=barrier)
+        worker_barrier=barrier, job_projection=SQLFeedbackJobProjection())
     assert worker.run_once()
     token = barrier.acquire_retirement(reference='operation-123')
     assert token is not None
@@ -53,7 +54,7 @@ def test_changed_owner_binding_never_reaches_exporter(feedback_engine, tmp_path)
         def deliver_student_feedback(self, *args, **kwargs): sent.append(True)
     worker = StudentFeedbackDeliveryWorker(factory, SimpleNamespace(enabled=True), Exporter(),
         owner_reader=lambda session, ident: 'different@example.invalid',
-        worker_barrier=RetirementWorkerBarrier(str(tmp_path), factory))
+        worker_barrier=RetirementWorkerBarrier(str(tmp_path), factory), job_projection=SQLFeedbackJobProjection())
     assert worker.run_once()
     assert not sent
     with factory() as session:

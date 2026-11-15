@@ -361,6 +361,10 @@ def _orm_columns() -> dict[str, set[str]]:
     import scr.DB.models.private_upload_reservation  # noqa: F401
     import scr.DB.models.question_image_reservation  # noqa: F401
     import scr.DB.models.retirement_raven_manifest  # noqa: F401
+    import scr.DB.models.retirement_semantic_receipt  # noqa: F401
+    import scr.DB.models.retirement_checkpoint_receipt  # noqa: F401
+    import scr.DB.models.retirement_sql_receipt  # noqa: F401
+    import scr.DB.models.retirement_trace  # noqa: F401
     from scr.DB.models.base import Base
 
     return {name: {column.name for column in table.columns} for name, table in Base.metadata.tables.items()}

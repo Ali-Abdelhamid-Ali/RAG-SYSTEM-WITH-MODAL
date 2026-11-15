@@ -8,7 +8,7 @@ import re
 from uuid import UUID
 
 from scr.integrations.assistant_mobile.question_images import (
-    FileMobileImageStore, RedisMobileImageStore, forget_question_image_index,
+    FileMobileImageStore, RedisMobileImageStore, forget_question_image_index, _key,
 )
 from scr.shared.image_type import MAX_QUESTION_IMAGES
 
@@ -51,7 +51,6 @@ def erase_question_images(store, evidence: tuple[QuestionImageEvidence, ...]) ->
 def erase_and_verify_file_images(store, root: str, evidence: tuple[QuestionImageEvidence, ...]) -> None:
     """Erase exact keys and verify directory entries are absent, including expired files."""
     import os
-    from scr.integrations.assistant_mobile.question_images import _key
     if (not isinstance(store, FileMobileImageStore) or not isinstance(root, str)
             or str(store._root) != root or os.path.islink(root) or not os.path.isdir(root)):
         raise ValueError('shared file image store is required')

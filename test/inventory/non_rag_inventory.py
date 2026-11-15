@@ -23,6 +23,8 @@ ARTIFACT_ROOT = PROJECT_ROOT / "infrastructure"
 CLASSIFICATION_BY_PREFIX = {
     # Account-retirement and identity-bound storage introduced by this candidate.
     "scr/shared/retirement_erasure_ports.py": "access_context",
+    "scr/shared/feedback_job_binding.py": "raven_native_chat",
+    "scr/integrations/feedback_job_projection.py": "application_lifecycle",
     "scr/shared/retirement_http_admission.py": "access_context",
     "scr/shared/account_epoch_evidence.py": "access_context",
     "scr/shared/provenance_key.py": "raven_provenance",
@@ -2748,6 +2750,8 @@ GPU_PLATFORM_EXEMPTION = frozenset({
 MODULE_BY_PREFIX: dict[str, str] = {
     # Classify new owned records by the slice whose data or workflow they serve.
     "scr/DB/crud/retirement_absence_query.py": PLATFORM_MODULE,
+    # Joined read projection only; delivery/claim policy stays in conversation.
+    "scr/integrations/feedback_job_projection.py": COMPOSITION_ROOT_MODULE,
     "scr/DB/crud/retirement_cycle_answering.py": "answering",
     "scr/stores/Orchestration/retirement_cycle_conversation.py": "conversation",
     "scr/stores/library/retirement_cycle_adapter.py": "library",

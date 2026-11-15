@@ -6,8 +6,12 @@ from sqlalchemy import select
 
 from scr.DB.models.question_image_reservation import QuestionImageReservation
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
-from scr.stores.access.retirement_operation import require_identity_writable
-from scr.integrations.assistant_mobile.question_image_erasure import QuestionImageEvidence
+from scr.stores.access.retirement_operation import require_identity_writable, _subject_locked
+from scr.integrations.assistant_mobile.question_image_erasure import (
+    QuestionImageEvidence, erase_and_verify_file_images, verify_image_path_absent,
+)
+from scr.integrations.assistant_mobile.question_images import FileMobileImageStore
+from scr.stores.library.semantic_scope_lock import semantic_version_lock
 
 _EPOCH = re.compile(r'\A[0-9a-f]{64}\Z')
 
@@ -35,7 +39,6 @@ def reserve_image(session, *, site: str, owner_user_id: str, identity_epoch: str
 class GuardedQuestionImageStager:
     """File-only writer: commit reservation, then hold flock and subject through put."""
     def __init__(self, *, stager, session_factory, site, identity_epoch_resolver):
-        from scr.integrations.assistant_mobile.question_images import FileMobileImageStore
         if not isinstance(stager._store, FileMobileImageStore):
             raise ValueError('shared file image store is required')
         self._stager, self._factory, self._site = stager, session_factory, site
@@ -47,7 +50,6 @@ class GuardedQuestionImageStager:
         return self._stager.max_input_bytes
 
     def stage(self, *, owner_user_id, identity_epoch, channel_id, message_id, content, index=0):
-        from scr.stores.library.semantic_scope_lock import semantic_version_lock
         evidence = QuestionImageEvidence(channel_id, message_id, index)
         try:
             epoch = self._resolver(owner_user_id)
@@ -75,10 +77,6 @@ class GuardedQuestionImageStager:
 
 def erase_reserved_image(session_factory, *, root: str, store, reservation_id: UUID, reference: str) -> None:
     """Clean one authorized reservation under flock then subject lock; no broad scan."""
-    from scr.integrations.assistant_mobile.question_image_erasure import erase_and_verify_file_images, verify_image_path_absent
-    from scr.stores.access.retirement_operation import _subject_locked
-    from scr.stores.library.semantic_scope_lock import semantic_version_lock
-    from scr.integrations.assistant_mobile.question_images import FileMobileImageStore
     if not isinstance(store, FileMobileImageStore) or str(store._root) != root:
         raise ValueError('shared file image store is required')
     with semantic_version_lock(root, reservation_id):

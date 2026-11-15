@@ -32,6 +32,15 @@ import scr.DB.models.browser_session  # Register new owned auth metadata explici
 import scr.DB.models.raven_inbox_cursor  # noqa: F401  WS2: the inbox cursor, registered explicitly too.
 import scr.DB.models.mobile_assistant_turn  # noqa: F401  WS3: the mobile turns, registered explicitly too.
 import scr.DB.models.student_feedback_event  # noqa: F401
+# Match Alembic's explicit registration rather than another test's import order.
+import scr.DB.models.checkpoint_ownership  # noqa: F401
+import scr.DB.models.private_upload_reservation  # noqa: F401
+import scr.DB.models.question_image_reservation  # noqa: F401
+import scr.DB.models.retirement_raven_manifest  # noqa: F401
+import scr.DB.models.retirement_semantic_receipt  # noqa: F401
+import scr.DB.models.retirement_checkpoint_receipt  # noqa: F401
+import scr.DB.models.retirement_sql_receipt  # noqa: F401
+import scr.DB.models.retirement_trace  # noqa: F401
 from scr.DB.models import Base
 from scr.DB.models.base import UTC_DATETIME
 

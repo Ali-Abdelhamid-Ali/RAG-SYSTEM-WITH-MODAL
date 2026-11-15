@@ -39,7 +39,10 @@ def test_module_entrypoint_runs_the_canonical_dispatcher_once(monkeypatch) -> No
     assert isinstance(maintenance, partial)
     assert maintenance.func is running_student_feedback_delivery
     assert maintenance.args == ()
-    assert maintenance.keywords == {"owner_reader": namespace["read_feedback_trace_owner"]}
+    from scr.integrations.feedback_job_projection import SQLFeedbackJobProjection
+    assert maintenance.keywords["owner_reader"] is namespace["read_feedback_trace_owner"]
+    assert isinstance(maintenance.keywords["job_projection"], SQLFeedbackJobProjection)
+    assert set(maintenance.keywords) == {"owner_reader", "job_projection"}
     assert ports == [{
         "trace_loader_factory": SqlAlchemyJobTraceLoader,
         "trace_exporter_factory": langsmith_trace_exporter_factory,
