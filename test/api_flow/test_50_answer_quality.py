@@ -91,19 +91,19 @@ def _ask(ctx: j.JourneyContext, question: str, *, chapter_refs=None, private=Tru
 
 def _delivery(ctx, message_id):
     from scr.shared.bidi import _strip_marks
-    from scr.stores.documents.html_text import _html_to_text
 
     frappe = ctx.api.world.frappe
     [row] = frappe.replies(message_id)
     channel = frappe.site.documents["Raven Message"][message_id]["channel_id"]
     assert row["owner"] == frappe.assistant and row["channel_id"] == channel
     assert row["linked_message"] == message_id and row["name"] and row["text"]
+    assert isinstance(row["content"], str) and row["content"]
     with ctx.api.app.state.raven_chat_session_factory() as session:
         reply_id = session.execute(text("SELECT raven_reply_message_id FROM rag_chat_jobs "
                                         "WHERE kind = 'answer' AND question_message_id = :message"),
                                    {"message": message_id}).scalar_one()
     assert row["name"] == reply_id
-    return {"reply": _strip_marks(_html_to_text(row["text"], keep_source_newlines=False)),
+    return {"reply": _strip_marks(row["content"]),
             "reply_message_id": row["name"], "raw_html": row["text"]}
 
 

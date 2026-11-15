@@ -294,7 +294,7 @@ def test_over_limit_arabic_text_is_a_422_before_the_repository(start_api, path_s
     _assert_validation_envelope(response, f"{method} {path_suffix or '/'} {sorted(body)}")
 
 
-def test_at_limit_arabic_text_is_stored_through_mariadb(db, start_api):
+def test_at_limit_arabic_text_is_stored_through_mariadb(db, start_api, api_flow_world, tmp_path):
     """At-limit Arabic is accepted end to end at the migrated head; one over is
     the canonical 422, never a 500.  Needs MariaDB (``db`` marks it
     ``non_rag_mariadb``): SQLite ignores the ``VARCHAR`` lengths this proves.
@@ -305,31 +305,47 @@ def test_at_limit_arabic_text_is_stored_through_mariadb(db, start_api):
       at 2 048 bytes by the repository; 2 049 is refused as 422.
     """
 
-    api = start_api("native", workers=False)
+    from sqlalchemy import text
+
+    frappe = api_flow_world.frappe
+    frappe.add_user(h.STUDENT_A)
+    channel = frappe.dm(h.STUDENT_A)
+    frappe.post(channel, h.STUDENT_A, j.QUESTION_A)
+    originals = tmp_path / "originals"
+    originals.mkdir()
+    env = {**h.rest_mode_environment(api_flow_world, tmp_path), "RAVEN_LIBRARY_ORIGINAL_ROOT": str(originals)}
+    api = start_api("native", workers=False, env=env)
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
-    j.bootstrap(ctx)
-    path = j.chat_path(ctx, j.CHANNEL_A)
+    path = j.chat_path(ctx, channel)
     # A rename updates the typed ``conversation_state`` row and is 404 while
     # none exists; the first UI ``open`` event is what creates it in Raven
     # (``conversation_activity.py`` ``ensure_native_conversation_state_locked``).
     event = {"ui_session_id": str(uuid4()), "event_id": str(uuid4()), "event_type": "open"}
-    assert j.ok(j.meta(ctx, "POST", j.chat_path(ctx, j.CHANNEL_A, "/events"), json_body=event)) == {"status": "recorded"}
+    assert j.ok(j.meta(ctx, "POST", j.chat_path(ctx, channel, "/events"), channel=channel, json_body=event)) == {"status": "recorded"}
     for count in (85, 86, 255):
         title = _ARABIC_3 * count
-        renamed = j.ok(j.meta(ctx, "PATCH", path, json_body={"title": title}))
+        renamed = j.ok(j.meta(ctx, "PATCH", path, channel=channel, json_body={"title": title}))
         assert renamed["title"] == title and renamed["title_source"] == "manual"
-        assert j.ok(j.meta(ctx, "GET", path))["title"] == title
-    j.refused(ctx, j.meta(ctx, "PATCH", path, json_body={"title": _ARABIC_3 * 256}), 422)
+        assert j.ok(j.meta(ctx, "GET", path, channel=channel))["title"] == title
+        with db.connect() as connection:
+            saved = connection.execute(text("SELECT display_title FROM user_memory_facts WHERE record_type = 'conversation_state' AND user_id = :owner AND raven_channel_id = :channel"),
+                                       {"owner": h.STUDENT_A, "channel": channel}).scalar_one()
+        assert saved == title and len(saved) == count
+    j.refused(ctx, j.meta(ctx, "PATCH", path, channel=channel, json_body={"title": _ARABIC_3 * 256}), 422)
 
     for byte_count, accepted in ((2_047, True), (2_048, True), (2_049, False)):
         content = _arabic_exact_bytes(byte_count)
-        message_id = ctx.bridge.post(j.CHANNEL_A, content).message_id
-        response = j.meta(ctx, "POST", j.chat_path(ctx, j.CHANNEL_A, "/memory/facts"),
-                          json_body={"source": "native", "native_source_message_id": message_id})
+        message_id = frappe.post(channel, h.STUDENT_A, content)
+        response = j.meta(ctx, "POST", j.chat_path(ctx, channel, "/memory/facts"),
+                          channel=channel, json_body={"source": "native", "native_source_message_id": message_id})
         if accepted:
             fact = j.ok(response)
             assert fact["content"] == content
-            j.ok(j.meta(ctx, "DELETE", j.chat_path(ctx, j.CHANNEL_A, f"/memory/facts/{fact['fact_id']}")))
+            with db.connect() as connection:
+                saved = connection.execute(text("SELECT content FROM user_memory_facts WHERE raven_source_message_id = :message AND record_type = 'approved_fact'"),
+                                           {"message": message_id}).scalar_one()
+            assert saved == content and len(saved.encode("utf-8")) == byte_count
+            j.ok(j.meta(ctx, "DELETE", j.chat_path(ctx, channel, f"/memory/facts/{fact['fact_id']}"), channel=channel))
         else:
             payload = j.refused(ctx, response, 422, detail="invalid_memory_fact")
             assert payload["error"] == "validation_error"
