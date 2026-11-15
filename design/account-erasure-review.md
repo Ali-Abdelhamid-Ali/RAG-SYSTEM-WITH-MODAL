@@ -8,7 +8,7 @@ This branch ports the locally reviewed account-erasure candidate to its authorit
 - All 294 Python files in the previously captured deployed-source manifest match this base byte for byte. This is not a fresh production-state check.
 - The 39 captured Alembic Python files also match. Add the 11 new revisions as an overlay; do not replace historical migrations. The resulting revision graph has one head and no missing parent.
 - Initial port: 35 existing source files modified, 50 new source modules, no source deletion. Tests are portable under `test/account_erasure`.
-- Local validation: 419 tests passed and 47 pytest subtests passed, with 47 MariaDB tests explicitly skipped because no disposable schema is configured. Network sockets and dotenv/LangSmith tracing were disabled. This total includes the earlier candidate and regression test counts; do not add those counts together.
+- Local validation in separate runs: 437 selected offline tests passed (47 subtests), two optional Frappe-worker tests were skipped in that general run and then both passed in a Frappe-enabled test environment, and all 47 library-core tests passed on a fresh native MariaDB 10.11.19 synthetic schema. The native database used a private Unix socket with networking disabled; it is not the digest-pinned production image. General tests blocked network sockets and disabled dotenv/LangSmith tracing. This total includes the earlier candidate and regression test counts; do not add those counts together.
 - New source, migrations and tests remain at or below 150 lines. Some existing modified files exceed that limit; existing responsibilities were preserved rather than split during a provenance-only port.
 
 Reproduce in an environment with the repository's test dependencies:
@@ -46,7 +46,7 @@ The repository's existing SQL purge, library storage cleanup and signed service-
 - SQLAlchemy transaction/savepoint ownership: https://docs.sqlalchemy.org/en/21/orm/session_transaction.html#using-savepoint
 - LangGraph thread-scoped checkpoint persistence: https://docs.langchain.com/oss/python/langgraph/persistence
 
-No production deletion, route activation, scheduler activation, migration, Build or Deploy was performed for this port. Do not treat this document or a green test run as authorization to activate it.
+No production change, application Build or Deploy was performed for this port. Only disposable local test schemas were migrated during validation. Do not treat this document or a green test run as authorization to activate it.
 
 ## CI boundary for this review
 
@@ -75,3 +75,11 @@ Both actual application factories now install signed ADMIN POST routes `/v1/admi
 The actual college RavenManifestClient and RavenRemovalDelivery exchange paged job-reference manifests and signed receipts with both actual ASGI factories in local tests. The page limit bounds response items, not the total underlying manifest scan. A receipt covers only known physical/unclassified references, never all Raven content or whole-account erasure. Historical/jobless content remains unresolved; the captured Raven source lacks enough Raven User lifecycle evidence to infer a historical account epoch from membership/name/timestamp alone.
 
 After a real local SQL-finalizer pass, an independently signed retry of the identical prior acknowledgement is accepted from the stored receipt without reconstructing deleted job rows. This requires the same operation binding, active subject, manifest digest and exact original body hash; it creates or changes no receipt. A newly valid same-site ADMIN key may authenticate the retry without overwriting the original receipt metadata. Changed bytes/owner/epoch/digest, reused nonce, missing receipt or a released subject are refused. This is not final account completion and does not release the fence.
+
+## Historical migration correction and real MariaDB verification
+
+A fresh MariaDB upgrade initially failed in the applied 20261014 identity boundary: new retirement tables had been added to its historical IDENTITY_COLUMNS input, so it reflected a future checkpoint table before that table existed. Restored the exact original nine historical bindings and kept the five new retention bindings only in ACTIVE_IDENTITY_COLUMNS. No applied migration file changed, and current purge/clear/retain rules remain the same. Golden tests import the actual historical revision and verify that it reflects no future table; structural ownership tests still compare the active registry against ORM metadata.
+
+After the fix, the 47 library-core tests ran successfully from a new synthetic schema through Alembic head on the already available native MariaDB 10.11.19. The guarded schema name, synthetic-only sentinel, schema-limited user and private Unix socket were used. The owned temporary process was shut down and its data and credentials removed. This proves the tested migration/SQL paths on that local patch version, not production-image equivalence or live Frappe/Redis concurrency.
+
+The optional `test/account_erasure/test_frappe_worker_pipeline.py` test requires both EYE_COLLEGE_SOURCE and FRAPPE_TEST_SOURCE plus an interpreter with both projects' test dependencies. Its helpers contain no private paths. In a separate process the two cases passed through actual Frappe worker functions and after-commit queue callbacks, real signed mounted RAG endpoints, SQLite and temporary bytes. No revocation ACK or Raven Completion is forged by the fixture. It covers the callback sequence and retry after a remote commit but failed local receipt save; Frappe transactions/metadata are stand-ins, not a running site. The RAG library-cleanup function remains an explicit separate step; no automatic whole-account scheduler was activated.

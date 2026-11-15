@@ -14,6 +14,7 @@ def captured_purge():
     tree = ast.parse(SOURCE.read_text())
     names = {'PURGE_ROW', 'CLEAR_REFERENCE', 'RETAIN_ROW', 'IDENTITY_COLUMNS',
              'BROWSER_AUTH_IDENTITY_COLUMNS', 'MOBILE_ASSISTANT_IDENTITY_COLUMNS',
+             '_RETIREMENT_IDENTITY_COLUMNS',
              'ACTIVE_IDENTITY_COLUMNS'}
     nodes = []
     for node in tree.body:

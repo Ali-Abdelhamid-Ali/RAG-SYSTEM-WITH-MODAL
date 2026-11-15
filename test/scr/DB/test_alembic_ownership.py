@@ -14,6 +14,8 @@ from scr.DB.external_user import ERP_USER_NAME, external_user_table, is_external
 from scr.DB.alembic_ownership import (
     ACTIVE_OWNED_TABLES,
     BROWSER_AUTH_OWNED_TABLES,
+    CHECKPOINT_OWNED_TABLES,
+    RETIREMENT_OWNED_TABLES,
     CLEAR_REFERENCE,
     HISTORICAL_OWNED_TABLES,
     ACTIVE_IDENTITY_COLUMNS as IDENTITY_COLUMNS,
@@ -38,7 +40,7 @@ def test_active_database_scope_has_only_retained_native_tables() -> None:
     assert ACTIVE_OWNED_TABLES == {
         "rag_chat_jobs", "user_memory_facts", "message_feedback", "rag_student_feedback_events", "rag_student_feedback_gate",
         "retrieval_results", *LIBRARY_OWNED_TABLES, *BROWSER_AUTH_OWNED_TABLES, "rag_raven_inbox_cursors",
-        "rag_mobile_assistant_turns",
+        "rag_mobile_assistant_turns", *CHECKPOINT_OWNED_TABLES, *RETIREMENT_OWNED_TABLES,
     }
     assert LIBRARY_OWNED_TABLES == {
         "rag_library_nodes", "rag_library_resources", "rag_library_versions",
@@ -133,7 +135,7 @@ def test_every_identity_column_in_the_schema_is_registered_with_a_retention_rule
         f"{sorted(registered - discovered)}"
     )
     # WS3 adds the mobile turns' owner (PURGE_ROW, like the student's jobs).
-    assert len(IDENTITY_COLUMNS) == 12
+    assert len(IDENTITY_COLUMNS) == 17
     assert {rule for _t, _c, rule in IDENTITY_COLUMNS} == {PURGE_ROW, CLEAR_REFERENCE, RETAIN_ROW}
     # Browser auth adds two owned PURGE_ROW identities without ERP FKs.
     # The rules the dropped ERP foreign keys encoded (9 CASCADE, 2 SET NULL,
@@ -141,7 +143,7 @@ def test_every_identity_column_in_the_schema_is_registered_with_a_retention_rule
     # (3 CASCADE: training_examples, chat_events, model_runs; 1 SET NULL:
     # training_examples.reviewer_user_id; 1 RESTRICT: rag_library_audit).
     counts = {rule: sum(1 for _t, _c, r in IDENTITY_COLUMNS if r == rule) for rule in (PURGE_ROW, CLEAR_REFERENCE, RETAIN_ROW)}
-    assert counts == {PURGE_ROW: 9, CLEAR_REFERENCE: 1, RETAIN_ROW: 2}
+    assert counts == {PURGE_ROW: 9, CLEAR_REFERENCE: 1, RETAIN_ROW: 7}
     assert {table for table, _c, _r in IDENTITY_COLUMNS}.isdisjoint(RETIRED_TRACE_TABLES)
     assert {table for table, _c, _r in IDENTITY_COLUMNS} <= ACTIVE_OWNED_TABLES
 

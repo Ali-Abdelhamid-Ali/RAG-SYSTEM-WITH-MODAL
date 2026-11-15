@@ -165,13 +165,9 @@ RETAIN_ROW = "retain_row"          # was ON DELETE RESTRICT
 # ``rag_library_audit.actor_user_id``): there is nothing left in them to purge
 # or retain.  What a retirement cannot reach is the traced copy in LangSmith,
 # which is outside this database (see ``scr/stores/access/identity_retirement.py``).
+# Frozen input of applied revision 20261014. Later tables belong only in the
+# active registry below; reflecting them here breaks a fresh historical upgrade.
 IDENTITY_COLUMNS: tuple[tuple[str, str, str], ...] = (
-    # Retain until checkpoint deletion has been independently confirmed.
-    ("rag_checkpoint_ownership", "owner_user_id", RETAIN_ROW),
-    ("rag_identity_retirement_operations", "owner_user_id", RETAIN_ROW),
-    ("rag_identity_retirement_subjects", "owner_user_id", RETAIN_ROW),
-    ("rag_private_upload_reservations", "owner_user_id", RETAIN_ROW),
-    ("rag_mobile_image_reservations", "owner_user_id", RETAIN_ROW),
     ("retrieval_results", "raven_owner_user_id", PURGE_ROW),
     ("message_feedback", "raven_owner_user_id", PURGE_ROW),
     ("rag_chat_jobs", "owner_user_id", PURGE_ROW),
@@ -197,7 +193,18 @@ BROWSER_AUTH_IDENTITY_COLUMNS = (
 MOBILE_ASSISTANT_IDENTITY_COLUMNS = (
     ("rag_mobile_assistant_turns", "owner_user_id", PURGE_ROW),
 )
-ACTIVE_IDENTITY_COLUMNS = BROWSER_AUTH_IDENTITY_COLUMNS + IDENTITY_COLUMNS + MOBILE_ASSISTANT_IDENTITY_COLUMNS
+# Current retirement evidence did not exist at the 20261014 revision.
+_RETIREMENT_IDENTITY_COLUMNS = (
+    ("rag_checkpoint_ownership", "owner_user_id", RETAIN_ROW),
+    ("rag_identity_retirement_operations", "owner_user_id", RETAIN_ROW),
+    ("rag_identity_retirement_subjects", "owner_user_id", RETAIN_ROW),
+    ("rag_private_upload_reservations", "owner_user_id", RETAIN_ROW),
+    ("rag_mobile_image_reservations", "owner_user_id", RETAIN_ROW),
+)
+ACTIVE_IDENTITY_COLUMNS = (
+    BROWSER_AUTH_IDENTITY_COLUMNS + IDENTITY_COLUMNS + MOBILE_ASSISTANT_IDENTITY_COLUMNS
+    + _RETIREMENT_IDENTITY_COLUMNS
+)
 
 
 def purge_retired_identity(connection, user_id: str) -> dict[str, int]:

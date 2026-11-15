@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from scr.DB.config import DatabaseConfigurationError, DatabaseSettings
+from scr.DB.alembic_ownership import CHECKPOINT_OWNED_TABLES, RETIREMENT_OWNED_TABLES
 from scr.DB.migration import ACTIVE_OWNED_TABLES, BROWSER_AUTH_OWNED_TABLES, HISTORICAL_OWNED_TABLES, LIBRARY_OWNED_TABLES, owned_table_name
 
 
@@ -20,6 +21,7 @@ def test_active_database_scope_has_only_retained_native_tables() -> None:
         *LIBRARY_OWNED_TABLES, *BROWSER_AUTH_OWNED_TABLES,
         "rag_student_feedback_events", "rag_student_feedback_gate",
         "rag_raven_inbox_cursors", "rag_mobile_assistant_turns",
+        *CHECKPOINT_OWNED_TABLES, *RETIREMENT_OWNED_TABLES,
     }
     assert {"chats", "messages"} <= HISTORICAL_OWNED_TABLES
     assert {"chats", "messages"}.isdisjoint(ACTIVE_OWNED_TABLES)
