@@ -83,21 +83,27 @@ def test_a_bridge_outage_is_503_with_retry_after_not_500(start_api, path, monkey
     assert j.QUESTION_A not in response.text and h.STUDENT_A not in response.text
 
 
-def test_a_full_student_queue_is_503_job_queue_full_not_500(db, start_api):
-    """Fixed NATIVE_QUEUE_ERRORS_500: ``accept_verified_raven_source`` did not
-    map ``scr.DB.crud.jobs.JobQueueFull`` to ``RavenJobQueueFull`` the way
-    the legacy ``accept_answer`` does, so the route's documented 503
-    ``job_queue_full`` never fired on the native path.  (The concurrent
-    identical-question race is ``test_30_async``.)"""
-
-    api = start_api("native", workers=False, env={"RAVEN_JOB_OWNER_QUEUE_LIMIT": "1"})
+def test_a_full_student_queue_is_503_job_queue_full_not_500(db, start_api, api_flow_world, tmp_path):
+    """The opt-in compatibility jobs route reports a full native owner queue."""
+    frappe = api_flow_world.frappe
+    frappe.add_user(h.STUDENT_A)
+    channel = frappe.dm(h.STUDENT_A)
+    questions = (j.QUESTION_A, "And what about diuretic dosing?")
+    messages = [frappe.post(channel, h.STUDENT_A, question) for question in questions]
+    originals = tmp_path / "originals"
+    originals.mkdir()
+    env = {**h.rest_mode_environment(api_flow_world, tmp_path),
+           "RAVEN_LIBRARY_ORIGINAL_ROOT": str(originals),
+           "LEGACY_BRIDGE_ROUTES_ENABLED": "true", "RAVEN_JOB_OWNER_QUEUE_LIMIT": "1"}
+    api = start_api("native", workers=False, env=env)
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
-    j.bootstrap(ctx)
-    second = ctx.bridge.post(j.CHANNEL_A, "And what about diuretic dosing?")
-    for message_id, question in ((ctx.ids["q_a"], j.QUESTION_A), (second.message_id, second.content)):
-        response = j.jobs(ctx, "/v1/raven/jobs", j.job_body(ctx, owner=h.STUDENT_A, channel=j.CHANNEL_A,
-                                                            message_id=message_id, question=question, selection=False),
-                          owner=h.STUDENT_A, channel=j.CHANNEL_A)
+    responses = []
+    for message_id, question in zip(messages, questions, strict=True):
+        payload = j.job_body(ctx, owner=h.STUDENT_A, channel=channel, message_id=message_id,
+                             question=question, selection=False)
+        responses.append(j.jobs(ctx, "/v1/raven/jobs", payload, owner=h.STUDENT_A, channel=channel))
+    assert responses[0].status_code == 202, responses[0].text
+    response = responses[1]
     assert response.status_code == 503
     assert response.json() == {"error": "service_unavailable", "detail": "job_queue_full",
                                "request_id": response.headers["x-request-id"]}
