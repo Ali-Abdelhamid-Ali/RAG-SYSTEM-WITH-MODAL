@@ -1462,6 +1462,10 @@ AUTHORED_BEHAVIOR_TESTS.update({
 
 # M9.1 (MVP-2.4): the answer evaluation set, its export to simulation shards and the pure evaluator.
 AUTHORED_BEHAVIOR_TESTS.update({
+    "tools/student_simulation/json_depth.py:require_json_depth": (
+        "test/tools/student_simulation/test_json_depth.py::test_depth_boundary_counts_containers_not_strings_or_width",
+        "test/tools/student_simulation/test_json_depth.py::test_parser_refuses_over_limit_without_leaking_input",
+    ),
     "tools/student_simulation/questions.py:parse_strict_document": (
         "test/tools/student_simulation/test_questions.py::test_parse_strict_document_refuses_duplicates_tags_and_oversize",
         "test/tools/student_simulation/test_questions.py::test_a_document_nested_past_the_recursion_limit_is_refused_as_unparseable",
