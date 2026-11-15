@@ -6431,6 +6431,9 @@ async def run_native_dispatcher_from_environment(
         if not barrier_root or not os.path.isabs(barrier_root) or not os.path.isdir(barrier_root):
             raise RuntimeError("shared originals root is required for the retirement worker barrier")
         retirement_worker_barrier = RetirementWorkerBarrier(barrier_root, session_factory)
+        if trace_exporter is not None:
+            from scr.trace_writer_fence import TraceWriterFence
+            trace_sink.set_retirement_fence(TraceWriterFence(retirement_worker_barrier, session_factory))
         dispatcher = create_native_raven_dispatcher(
             session_factory=session_factory,
             chat_service=chat,

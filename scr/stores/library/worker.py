@@ -1041,6 +1041,11 @@ def run_library_worker_from_environment(
             hybrid_embedder=hybrid_embedder, embedding_timeout_seconds=runtime.embedding_timeout_seconds,
         )
         session_factory = create_session_factory(DatabaseSettings.from_environment())
+        if getattr(trace_sink, "enabled", False):
+            from scr.stores.access.retirement_worker_barrier import RetirementWorkerBarrier
+            from scr.trace_writer_fence import TraceWriterFence
+            trace_sink.set_retirement_fence(TraceWriterFence(
+                RetirementWorkerBarrier(str(originals.root), session_factory), session_factory))
         lms_sync = None if lms_sync_factory is None else lms_sync_factory(
             session_factory=session_factory, originals=originals,
         )

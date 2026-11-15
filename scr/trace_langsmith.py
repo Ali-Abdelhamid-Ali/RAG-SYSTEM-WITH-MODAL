@@ -788,6 +788,7 @@ class LangSmithTraceExporter:
         receipt_directory: str | None = None,
     ) -> None:
         self._settings = settings
+        self._private_client = None
         sdk_logger=logging.getLogger('langsmith.client')
         if not any(isinstance(f,_StudentFeedbackSDKLogFilter) for f in sdk_logger.filters):
             sdk_logger.addFilter(_StudentFeedbackSDKLogFilter())
@@ -870,8 +871,42 @@ class LangSmithTraceExporter:
         for run in payloads:
             self._client.create_run(**run)
 
+    def private_project_fingerprint(self):
+        """Bind marker to this endpoint, project and credential without persisting any value."""
+        key_hash = hashlib.sha256(self._settings.api_key.encode()).hexdigest()
+        return hashlib.sha256(json.dumps([self._settings.endpoint, self._settings.project, key_hash],
+            separators=(',', ':')).encode()).hexdigest()
+
+    def export_private(self, trace, *, ledger, site, owner, epoch, job_id, kind):
+        """Emit synchronously with a durable unresolved marker before the first request."""
+        if not isinstance(trace, RedactedTrace):
+            raise TypeError('private trace must be redacted')
+        if time.monotonic() < self._paused_until:
+            self.rate_limited += 1
+            return
+        if self._private_client is None:
+            client = _default_client(self._settings, synchronous=True)
+            for key in ('_pyo3_client', 'tracing_queue', 'compressed_traces', '_process_buffered_run_ops', 'otel_exporter'):
+                if not hasattr(client, key) or getattr(client, key) is not None:
+                    raise RuntimeError('private trace client is not synchronous')
+            self._private_client = client
+        payloads = build_langsmith_runs(trace, project_name=self._settings.project)
+        roots = [item for item in payloads if item.get('parent_run_id') is None]
+        if len(roots) != 1:
+            raise ValueError('private trace root is invalid')
+        project = self.private_project_fingerprint()
+        attempt = ledger.begin(site=site, owner=owner, epoch=epoch, project_fingerprint=project,
+                               root_id=roots[0]['id'], job_id=job_id, kind=kind)
+        for item in payloads:
+            self._private_client.create_run(**item)
+        ledger.accepted(attempt)
+
     async def export(self, trace: RedactedTrace) -> None:
         await asyncio.to_thread(self.export_sync, trace)
+
+    def flush_pending(self) -> None:
+        """Wait for the SDK queue to drain before releasing a subject barrier."""
+        self._client.flush()
 
     def close(self) -> None:
         flush = getattr(self._client, "flush", None)
@@ -885,7 +920,8 @@ def _is_rate_limit(error: BaseException) -> bool:
     return status == 429 or type(error).__name__ == "LangSmithRateLimitError"
 
 
-def _default_client(settings: LangSmithSettings, *, on_error: Callable[[BaseException], None] | None = None) -> Any:
+def _default_client(settings: LangSmithSettings, *, on_error: Callable[[BaseException], None] | None = None,
+                    synchronous: bool = False) -> Any:
     # Imported here so a process with tracing disabled never imports the SDK.
     from langsmith import Client  # noqa: PLC0415 - third-party, deliberately lazy
 
@@ -899,7 +935,8 @@ def _default_client(settings: LangSmithSettings, *, on_error: Callable[[BaseExce
     return Client(
         api_url=settings.endpoint,
         api_key=settings.api_key,
-        auto_batch_tracing=True,
+        auto_batch_tracing=not synchronous,
+        **({"tracing_mode": "langsmith"} if synchronous else {}),
         timeout_ms=_CLIENT_TIMEOUT_MS,
         omit_traced_runtime_info=True,
         **extra,
