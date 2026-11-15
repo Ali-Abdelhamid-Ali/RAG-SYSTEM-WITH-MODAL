@@ -1,7 +1,8 @@
-"""Signed ADMIN revocation acknowledgement; not mounted as an HTTP endpoint."""
+"""Signed ADMIN revocation acknowledgement for a committed retirement event."""
 from hashlib import sha256
 from fastapi import HTTPException, Request
 from sqlalchemy import select
+from starlette.concurrency import run_in_threadpool
 
 from scr.DB.models.base import utc_timestamp
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
@@ -33,6 +34,13 @@ async def receive_oauth_revocation(request: Request, *, session_factory, expecte
             or any(not isinstance(body[k], str) for k in fields)
             or body["site"] != expected_site or body["state"] != "oauth_revoked"):
         raise HTTPException(status_code=400, detail="invalid_revocation_receipt")
+    await run_in_threadpool(_record_revocation, session_factory, body)
+    return {"status": "revocation_acknowledged", "reference": body["reference"],
+            "body_sha256": sha256(await request.body()).hexdigest()}
+
+
+def _record_revocation(session_factory, body):
+    """Keep blocking SQL out of the ASGI event loop."""
     try:
         with session_factory.begin() as session:
             operation = start_retirement(session, reference=body["reference"], site=body["site"],
@@ -50,5 +58,5 @@ async def receive_oauth_revocation(request: Request, *, session_factory, expecte
         raise HTTPException(status_code=409, detail="retirement_binding_conflict") from error
     except ValueError as error:
         raise HTTPException(status_code=400, detail="invalid_revocation_receipt") from error
-    return {"status": "revocation_acknowledged", "reference": body["reference"],
-            "body_sha256": sha256(await request.body()).hexdigest()}
+    except Exception as error:
+        raise HTTPException(status_code=503, detail="revocation_unavailable") from error

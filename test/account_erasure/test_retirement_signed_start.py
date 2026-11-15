@@ -55,7 +55,7 @@ class SignedStartTests(unittest.TestCase):
     def test_receipt_write_failure_rolls_back_operation_and_fence(self):
         body = dict(self.body, reference='retire-new-123', owner_user_id='new@example.org', identity_epoch='c'*64)
         with patch('scr.stores.access.retirement_revocation_receipt.utc_timestamp', side_effect=RuntimeError('db error')):
-            with self.assertRaises(RuntimeError): self.send(body)
+            self.assertEqual(self.send(body).status_code, 503)
         with self.factory() as session:
             self.assertIsNone(session.get(IdentityRetirementOperation, body['reference']))
             self.assertIsNone(session.get(IdentityRetirementSubject, {'site':'school','owner_user_id':body['owner_user_id']}))

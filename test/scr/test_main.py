@@ -972,6 +972,7 @@ def test_documented_schemes_and_the_middleware_enforcement_surface_agree_route_b
         # the separate administrator purpose.  It is a new entry, not a
         # changed one -- every other entry in this map is byte-identical.
         "/v1/admin/identity-retirements": "admin",
+        "/v1/admin/oauth-revocations": "admin",
         # Added visibly (M13 T13): the bridge's LMS change notice is routed to
         # the library-admin purpose *before* the ``/v1/admin/`` catch-all, so
         # it is the library keyring and not the separate administrator one.
@@ -1478,13 +1479,8 @@ def test_the_mounted_identity_retirement_route_refuses_a_caller_without_an_admin
     assert b"retired-subject" not in payload
 
 
-def test_an_admin_signed_caller_reaches_the_mounted_identity_retirement_route(monkeypatch) -> None:
-    """The positive half: a valid ADMIN signature gets the audit report back.
-
-    The purge itself belongs to ``scr.DB.migration`` and needs a database.
-    What is under test here is reachability through the real composed app, the
-    real signed-auth middleware and the real ADMIN route policy.
-    """
+def test_a_signed_legacy_retirement_request_is_refused_in_the_main_app(monkeypatch) -> None:
+    """The real ADMIN middleware reaches the refusal without invoking purge."""
 
     from contextlib import nullcontext
 
@@ -1492,7 +1488,7 @@ def test_an_admin_signed_caller_reaches_the_mounted_identity_retirement_route(mo
 
     monkeypatch.setattr(
         "scr.stores.access.identity_retirement.purge_retired_identity",
-        lambda _session, _user_id: {"rag_chat_jobs.owner_user_id": 1},
+        lambda _session, _user_id: pytest.fail("legacy route must never purge"),
     )
     app = create_app()
     key = _admin_signed_app(
@@ -1514,14 +1510,8 @@ def test_an_admin_signed_caller_reaches_the_mounted_identity_retirement_route(mo
         },
     )
 
-    assert status == 200
-    import json as _json
-
-    answer = _json.loads(payload)
-    assert answer["status"] == "applied"
-    assert answer["confirmation_reference"] == "ticket-2026-0049"
-    assert answer["report"] == {"rag_chat_jobs.owner_user_id": 1}
-    # The response is keyed by the opaque reference; the subject is not echoed.
+    assert status == 410
+    assert b"retirement_endpoint_disabled" in payload
     assert b"retired-subject" not in payload
 
 
@@ -1711,10 +1701,12 @@ def test_the_manual_upload_gate_runs_inside_the_signed_gate() -> None:
     """
 
     from scr.integrations.library_api import ManualUploadGateMiddleware
+    from scr.integrations.retirement_http_barrier import RetirementHttpBarrierMiddleware
 
     app = create_app()
     assert [entry.cls for entry in app.user_middleware] == [
         main.RequestObservabilityMiddleware,
+        RetirementHttpBarrierMiddleware,
         # review-fix-a: a no-op unless CHAT_API_AUTH_MODE=frappe_bearer.
         main.ChatBearerGateMiddleware,
         main.SignedServiceAuthMiddleware,

@@ -95,6 +95,7 @@ from scr.integrations.service_auth import (
 from scr.shared.service_auth import MAX_SIGNED_BODY_BYTES
 from scr.stores.access import StudentAccessContext
 from scr.stores.access.identity_retirement import install_admin_bearer_settings, install_identity_retirement_route
+from scr.stores.access.retirement_revocation_route import install_retirement_revocation_route
 
 
 def create_raven_chat_app(
@@ -192,18 +193,9 @@ def create_raven_chat_app(
     # alternatives fail closed while trusted Raven bridge access still works.
     install_chat_api_routes(app)
     install_chat_metadata_routes(app, delivered_answers=AnswerReadModel)
-    # The standalone app composes the same identity-retirement endpoint the
-    # shared app does.  It is installed here, while the app is being
-    # assembled, rather than from the lifespan: a route added after startup
-    # has begun is a route some requests were already refused by.  It is also
-    # installed unconditionally -- it does not use the isolated-library
-    # runtime -- and its handler answers 404 unless both
-    # ``raven_chat_settings`` and ``raven_chat_session_factory`` are present
-    # on app state, so a deployment that never initialised them gets an
-    # absent endpoint and not a 500.  ``/v1/admin/`` already maps to the
-    # ADMIN purpose in the signed-auth middleware, so no keyring or auth file
-    # changes with it.
+    # Install the authenticated legacy refusal and the signed revocation receipt.
     install_identity_retirement_route(app)
+    install_retirement_revocation_route(app)
 
     # The shared router also supports a local-cookie authority when mounted by
     # `scr.main`.  This standalone process has no local session runtime, so

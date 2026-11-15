@@ -8,7 +8,7 @@ This branch ports the locally reviewed account-erasure candidate to its authorit
 - All 294 Python files in the previously captured deployed-source manifest match this base byte for byte. This is not a fresh production-state check.
 - The 39 captured Alembic Python files also match. Add the 11 new revisions as an overlay; do not replace historical migrations. The resulting revision graph has one head and no missing parent.
 - Candidate: 35 existing source files modified, 50 new source modules, no source deletion. Tests are portable under `test/account_erasure`.
-- Local validation: 241 tests passed, zero skipped, plus 35 pytest subtests, with network sockets disabled and dotenv/LangSmith tracing disabled. This total includes the 184 candidate tests; do not add those counts together.
+- Local validation: 325 tests passed, zero skipped, plus 37 pytest subtests, with network sockets disabled and dotenv/LangSmith tracing disabled. This total includes the earlier candidate and regression test counts; do not add those counts together.
 - New source, migrations and tests remain at or below 150 lines. Some existing modified files exceed that limit; existing responsibilities were preserved rather than split during a provenance-only port.
 
 Reproduce in an environment with the repository's test dependencies:
@@ -19,7 +19,8 @@ EYE_COLLEGE_SOURCE=/absolute/path/to/eye_college \
 python -m pytest test/account_erasure \
   test/scr/stores/access/test_identity_retirement.py \
   test/scr/integrations/assistant_mobile/test_files.py \
-  test/scr/stores/library/test_storage.py -q
+  test/scr/stores/library/test_storage.py \
+  test/scr/test_main.py test/scr/integrations/test_raven_chat_app.py -q
 ```
 
 `EYE_COLLEGE_SOURCE` is the local reviewed college app checkout for two cross-service contract tests. Without it those tests are explicitly skipped. The root pytest configuration blocks network sockets. SQLite, temporary bytes, ASGI test clients, subprocesses, synthetic signatures and fake external stores do not prove live MariaDB/Redis/Qdrant/Frappe concurrency or production behavior.
@@ -30,8 +31,8 @@ Identity-epoch binding for new work, scoped checkpoint ownership, durable upload
 
 ## Confirmed merge/deployment blockers
 
-1. The old `/v1/admin/identity-retirements` route is still mounted and performs the old SQL purge without the new lifecycle. It accepts a different body and returns `applied`; this is not the new signed acknowledgement contract and cannot prove physical erasure.
-2. The new revocation receiver, coordinator and SQL finalizer are not connected as a complete production workflow. The coordinator deliberately stops at `legacy_evidence_pending`; it must not report completion or release the subject based only on the current receipts.
+1. The signed `/v1/admin/oauth-revocations` route is now installed in both real application factories, independently of the shared app legacy-bridge flag. It atomically records an operation, subject fence and revocation receipt, then returns `revocation_acknowledged` with the exact body hash. Blocking SQL runs in the thread pool. The historical `/v1/admin/identity-retirements` endpoint authenticates then returns 410 without SQL; callers must explicitly migrate to the new contract. The old lower-level SQL helper remains internal compatibility code, not a route to complete erasure.
+2. Although the revocation receiver is mounted, the coordinator and SQL finalizer are not connected as a complete production workflow. The coordinator deliberately stops at `legacy_evidence_pending`; it must not report completion or release the subject based only on the current receipts.
 3. Ordinary request behavior changes before cleanup is invoked. The HTTP barrier is configured from the existing originals-root setting; new epoch/schema requirements affect private requests, uploads and jobs. The native job dispatcher now requires a real shared originals root. Validate both application factories, normal clients and all participating processes before activation.
 4. New tables/columns require reviewed migrations before any affected runtime runs. There is no automatic migration or schema creation in this branch. No migration has been run on production.
 5. Legacy unbound records, historical checkpoints/images, jobless Raven inventory, final identity/operation PII scrubbing and external trace retention remain incomplete. Do not infer ownership merely from a user name or creation time.
@@ -51,3 +52,7 @@ No production deletion, route activation, scheduler activation, migration, Build
 The existing pull-request workflow builds an API image. The initial Draft commit uses `[skip ci]` so this review does not start that Build; no workflow settings or permissions are changed. All repository workflows are push/pull_request or manual, with release limited to version tags; no pull_request_target workflow was present in the reviewed base. Required checks may remain pending and this Draft is not mergeable on the strength of the local tests. A future authorized validation must run the required checks before merge.
 
 GitHub's documented skip behavior: https://docs.github.com/en/actions/how-tos/manage-workflow-runs/skip-workflow-runs
+
+## Mounted receipt acceptance
+
+The real shared and standalone factories accept signed ADMIN receipts and preserve one operation/subject/receipt across independently signed retries. Tests prove exact body digest, wrong purpose and tampered body rejection, nonce replay rejection, conflicting identity rejection, clean failures for missing runtime/schema, and authenticated legacy refusal without calling SQL purge. The receipt confirms the sender assertion; it cannot independently prove that the sender revoked OAuth. The college sender must commit revocation and its outbox first. No cleanup worker or final completion is started by this endpoint.
