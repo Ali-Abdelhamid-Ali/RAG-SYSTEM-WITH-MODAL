@@ -303,7 +303,7 @@ _TAG_TEST_STEP: dict[str, str] = {
     "chat-activity": "Step 5c · needs an owner-scoped conversation from step 4a",
     ASSISTANT_MOBILE_TAG: "Step 6 · needs a student bearer token and an LMS course with a published, index-verified source",
     "health": "Step 7 · runnable without a credential; never contacts a model",
-    "admin-identity": "Administrator identity retirement controls",
+    "admin-identity": "Step 9 · signed ADMIN retirement receipts and completion; only after verified erasure",
 }
 
 # Sidebar sections for the same walk-through.  The grouping is presentation
@@ -1063,6 +1063,8 @@ def create_app() -> FastAPI:
     # bridge flag. The old destructive endpoint remains an authenticated refusal.
     install_retirement_revocation_route(app)
     install_retirement_raven_routes(app)
+    from scr.integrations.retirement_erasure_composition import create_erasure_ports
+    app.state.retirement_erasure_ports = create_erasure_ports()
     install_retirement_status_route(app)
     if surface.legacy_bridge_routes_enabled:
         install_identity_retirement_route(app)

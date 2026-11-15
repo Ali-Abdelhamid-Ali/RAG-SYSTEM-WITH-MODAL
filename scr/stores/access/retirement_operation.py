@@ -3,19 +3,13 @@
 The caller authenticates the confirmation. The subject row serializes starts
 and is released only after an independently proven terminal completion.
 """
-import re
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import or_, select
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.DB.models.retirement_completion import RetirementCompletion
 from scr.DB.validation import validate_access_user_id
-
-_REFERENCE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:-]{7,63}\Z")
-_EPOCH = re.compile(r"\A[0-9a-f]{64}\Z")
-
-
-class RetirementOperationConflict(ValueError):
-    """The operation or subject is already bound differently."""
+from scr.shared.retirement_contract import EPOCH as _EPOCH, REFERENCE as _REFERENCE, RetirementOperationConflict
+from scr.stores.access.retirement_completion_contract import retired_epoch_digest
 
 
 class RetirementSubjectRace(RetirementOperationConflict):
@@ -23,7 +17,6 @@ class RetirementSubjectRace(RetirementOperationConflict):
 
 
 def _deny_retired_epoch(session, *, site, identity_epoch, reference=None):
-    from scr.stores.access.retirement_completion_contract import retired_epoch_digest
     predicate = RetirementCompletion.epoch_digest == retired_epoch_digest(site, identity_epoch)
     if reference is not None:
         predicate = or_(predicate, RetirementCompletion.reference == reference)

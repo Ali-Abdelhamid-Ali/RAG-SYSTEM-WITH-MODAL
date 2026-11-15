@@ -1,4 +1,5 @@
 """A restarted coordinator resumes library, semantic and image cleanup locally."""
+from scr.integrations.retirement_erasure_composition import create_erasure_ports
 from pathlib import Path
 from datetime import timedelta
 import json
@@ -93,7 +94,7 @@ class RetirementCoordinatorTests(unittest.TestCase):
             self.assertIsNotNone(active_worker)
             with factory.begin() as session:
                 start_retirement(session, reference="operation-123", site="site", owner_user_id=owner, identity_epoch=epoch)
-            args = dict(reference="operation-123", original_store=originals, image_store=image_store,
+            args = dict(ports=create_erasure_ports(), reference="operation-123", original_store=originals, image_store=image_store,
                         image_root=str(image_root), semantic_root=semantic_root, worker_barrier=barrier, trace_service=synthetic_empty_trace_service(originals.root),
                         checkpoint_store=checkpoint_store)
             self.assertEqual(run_retirement_cycle(factory, **args).state, "worker_drain_pending")

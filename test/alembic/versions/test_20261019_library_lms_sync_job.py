@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[3]
 REVISION = ROOT / "alembic" / "versions" / "20261019_library_lms_sync_job.py"
 PREVIOUS = "20261018_course_selection"
 HEAD = "20261019_library_lms_sync_job"
-SCHEMA_HEAD = "20261109_owner_epoch"
+SCHEMA_HEAD = "20261115_retire_completion"
 
 
 def _module():

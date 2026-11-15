@@ -54,17 +54,18 @@ class StubService(AssistantMobileService):
         self.settings = AssistantMobileSettings(client_ip_header=client_ip_header, client_ip_trusted_hops=trusted_hops)
         self.addresses: list[str] = []
 
-    async def identify(self, token, *, client_ip):
+    async def identify(self, token, *, client_ip, require_epoch=False):
         self.calls.append(("identify", token))
         self.addresses.append(client_ip)
         if isinstance(self._identify, Exception):
             raise self._identify
         return StudentPrincipal(
             sub="student@example.invalid", role="student", channel="mobile", client_id="eye_college_mobile",
-            expires_at=None,
+            expires_at=None, identity_epoch="a" * 64,
         )
 
-    async def ask(self, owner, body, *, selections, images=()):
+    async def ask(self, owner, body, *, selections, images=(), identity_epoch=None):
+        self.ask_epoch = identity_epoch
         self.calls.append(("ask", owner, body) if not images else ("ask", owner, body, images))
         if isinstance(self._ask, Exception):
             raise self._ask
@@ -132,6 +133,7 @@ def test_ask_hands_the_raw_body_to_the_service() -> None:
     status, _, body, _ = _call(_app(service), "POST", "/v1/assistant/ask", body=b'{"q":1}', headers=AUTH)
     assert status == 200 and body["message"]["data"]["status"] == "answered"
     assert service.calls[-1] == ("ask", "student@example.invalid", b'{"q":1}')
+    assert service.ask_epoch is None  # This legacy route fixture has no retirement middleware.
 
 
 def test_an_oversized_body_is_417_not_413_or_422() -> None:
@@ -413,7 +415,7 @@ def test_a_503_retry_after_is_spread_over_the_jitter_window() -> None:
 
 def test_a_turn_still_in_progress_says_when_to_read_it_again_and_an_answer_does_not() -> None:
     class InProgress(StubService):
-        async def ask(self, owner, body, *, selections, images=()):
+        async def ask(self, owner, body, *, selections, images=(), identity_epoch=None):
             return {"message": {"data": {"status": "request_in_progress"}, "meta": {}}}
 
     service = InProgress()

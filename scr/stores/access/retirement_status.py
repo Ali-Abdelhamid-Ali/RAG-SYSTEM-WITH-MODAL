@@ -2,6 +2,7 @@
 import json
 from fastapi import APIRouter, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
+from scr.shared.retirement_erasure_ports import ErasurePorts
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
 from scr.DB.models.retirement_raven_manifest import RetirementRavenReceipt
@@ -18,7 +19,10 @@ STATUS_PATH = '/v1/admin/retirement-status'
 router = APIRouter()
 
 
-def _read_status(factory, body, worker_barrier=None, tenant_scope=None):
+def _read_status(factory, body, worker_barrier=None, tenant_scope=None, *, ports):
+    if not isinstance(ports, ErasurePorts):
+        raise RetirementOperationConflict('retirement absence provider unavailable')
+    ports.validate()
     with factory() as session:
         terminal = completed_status(session, body)
         if terminal is not None:
@@ -44,7 +48,7 @@ def _read_status(factory, body, worker_barrier=None, tenant_scope=None):
                 'data_erasure_ready':False}
     result['legacy_identity_pending'] = legacy_evidence_status(factory, reference=body['reference']) == 'legacy_identity_evidence_pending'
     if result['state'] == 'sql_pass_completed' and worker_barrier is not None:
-        ready = prepare_retirement_readiness(factory, body, worker_barrier=worker_barrier, tenant_scope=tenant_scope)
+        ready = prepare_retirement_readiness(factory, body, worker_barrier=worker_barrier, tenant_scope=tenant_scope, ports=ports)
         result.update(ready)
         if ready.get('data_erasure_ready') is True:
             result['historical_storage_scope'] = 'configured_application_sources'
@@ -75,9 +79,10 @@ async def retirement_status(request: Request):
     except ValueError as error:
         raise HTTPException(status_code=400,detail='invalid_retirement_status') from error
     try:
+        ports = getattr(state, 'retirement_erasure_ports', None)
         tenant = tenant_from_app_state(state, site)
         return await run_in_threadpool(_read_status, factory, body,
-            getattr(state, 'retirement_http_barrier', None), tenant)
+            getattr(state, 'retirement_http_barrier', None), tenant, ports=ports)
     except RetirementOperationConflict as error:
         raise HTTPException(status_code=409,detail='retirement_status_conflict') from error
     except Exception as error:

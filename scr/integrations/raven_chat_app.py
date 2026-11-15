@@ -199,6 +199,8 @@ def create_raven_chat_app(
     install_identity_retirement_route(app)
     install_retirement_revocation_route(app)
     install_retirement_raven_routes(app)
+    from scr.integrations.retirement_erasure_composition import create_erasure_ports
+    app.state.retirement_erasure_ports = create_erasure_ports()
     install_retirement_status_route(app)
 
     # The shared router also supports a local-cookie authority when mounted by

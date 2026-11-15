@@ -1,5 +1,6 @@
 """Run operation-scoped library cleanup under one retirement barrier."""
 from sqlalchemy import and_, or_, select
+from scr.shared.retirement_erasure_ports import ErasurePorts
 from scr.DB.models.base import utc_now
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
@@ -43,8 +44,11 @@ def _eligible_jobs(session, reference, limit):
 
 def run_retirement_cleanup_batch(session_factory, *, reference, original_store, image_store,
                                  image_root, semantic_root, worker_barrier, hybrid_qdrant,
-                                 checkpoint_store=None, retry_failed=False, limit=100, trace_service=None, tenant_scope=None):
+                                 checkpoint_store=None, retry_failed=False, limit=100, trace_service=None, tenant_scope=None, ports):
     """Limit library claims only; existing image, upload and semantic scans are unbounded."""
+    if not isinstance(ports, ErasurePorts):
+        raise RetirementOperationConflict('retirement SQL provider unavailable')
+    ports.validate_sql()
     if type(limit) is not int or not 1 <= limit <= 100 or type(retry_failed) is not bool:
         raise ValueError('retirement cleanup batch bounds invalid')
     token = worker_barrier.acquire_retirement(reference=reference)
@@ -55,7 +59,7 @@ def run_retirement_cleanup_batch(session_factory, *, reference, original_store, 
             _eligible_jobs(session, reference, limit)
         args = dict(reference=reference, original_store=original_store, image_store=image_store,
                     image_root=image_root, semantic_root=semantic_root, checkpoint_store=checkpoint_store,
-                    retry_failed=retry_failed, barrier_token=token, trace_service=trace_service, tenant_scope=tenant_scope)
+                    retry_failed=retry_failed, barrier_token=token, trace_service=trace_service, tenant_scope=tenant_scope, ports=ports)
         result = _run_cycle(session_factory, **args)
         if result.state != 'library_cleanup_pending':
             return result

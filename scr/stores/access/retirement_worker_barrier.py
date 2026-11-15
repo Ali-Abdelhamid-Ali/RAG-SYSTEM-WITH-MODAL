@@ -10,21 +10,11 @@ import os
 import stat
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.stores.access.retirement_operation import RetirementOperationConflict, lock_retirement_subject, require_identity_writable
+from scr.shared.retirement_contract import RetirementLease as _Lock
 
 
 class WorkerBarrierBlocked(RuntimeError):
     """A retirement or exclusive drain prevents starting this work."""
-
-
-class _Lock:
-    def __init__(self, fd):
-        self.fd = fd
-        self.retirement_reference = None
-    def close(self):
-        if self.fd is not None:
-            fd, self.fd = self.fd, None
-            try: fcntl.flock(fd, fcntl.LOCK_UN)
-            finally: os.close(fd)
 
 
 class RetirementWorkerBarrier:

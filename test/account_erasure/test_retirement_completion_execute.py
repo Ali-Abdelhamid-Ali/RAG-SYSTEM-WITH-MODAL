@@ -3,6 +3,7 @@ from dataclasses import replace
 from unittest.mock import patch
 
 from retirement_sql_trace_fixture import SyntheticSQLFinalizerFixture
+from scr.integrations.retirement_erasure_composition import create_erasure_ports
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.DB.models.retirement_completion import RetirementCompletion
 from scr.DB.models.retirement_trace import RetirementTraceInventory
@@ -18,7 +19,7 @@ class TerminalExecutionFixture(SyntheticSQLFinalizerFixture):
         super().setUp()
         self.run_final()
         body = dict(reference='operation-123', site='site', owner_user_id=self.owner, identity_epoch=self.epoch)
-        ready = prepare_readiness_locked(self.factory, body, barrier_token=self.token)
+        ready = prepare_readiness_locked(self.factory, body, barrier_token=self.token, ports=create_erasure_ports())
         self.command = CompletionCommand(site='site', reference='operation-123',
             ready_digest=ready['ready_digest'], college_completion_digest='d' * 64,
             retained_user_name='retired-' + 'c' * 32 + '@account.invalid')
@@ -27,7 +28,7 @@ class TerminalExecutionFixture(SyntheticSQLFinalizerFixture):
     def execute(self, command=None):
         command = command or self.command
         return execute_retirement_completion(self.factory, command, request_body=command.wire_bytes(),
-            worker_barrier=self.barrier, tenant_scope=RetirementTenantScope(site='site'))
+            worker_barrier=self.barrier, tenant_scope=RetirementTenantScope(site='site'), ports=create_erasure_ports())
 
 
 class TerminalExecutionTest(TerminalExecutionFixture):
@@ -89,3 +90,18 @@ class TerminalExecutionTest(TerminalExecutionFixture):
             require_identity_writable(session, site='site', owner_user_id=self.owner, identity_epoch='b' * 64)
         with self.factory() as session:
             self.assertIsNotNone(session.get(IdentityRetirementSubject, ('site', self.owner)))
+
+    def test_missing_absence_provider_refuses_before_terminal_mutation(self):
+        from scr.shared.retirement_erasure_ports import ErasurePorts
+        from unittest.mock import Mock
+        provider = Mock()
+        actual = create_erasure_ports()
+        ports = ErasurePorts(provider, provider, provider, None, provider, actual.library_remap, actual.conversation_remap,
+                             actual.answering_sql, actual.library_sql, actual.conversation_sql, actual.browser_sql)
+        with self.assertRaisesRegex(RetirementOperationConflict, 'provider unavailable'):
+            execute_retirement_completion(self.factory, self.command, request_body=self.command.wire_bytes(),
+                worker_barrier=self.barrier, tenant_scope=RetirementTenantScope(site='site'), ports=ports)
+        provider.require_absent.assert_not_called()
+        with self.factory() as session:
+            self.assertIsNotNone(session.get(IdentityRetirementOperation, self.command.reference))
+            self.assertEqual(session.get(RetirementCompletion, self.command.reference).state, 'ready')

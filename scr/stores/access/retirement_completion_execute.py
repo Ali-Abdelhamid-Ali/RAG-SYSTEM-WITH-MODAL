@@ -1,6 +1,7 @@
 """Commit terminal provenance before retryable filesystem cleanup and completion."""
 from hashlib import sha256
 
+from scr.shared.retirement_erasure_ports import ErasurePorts
 from scr.DB.models.base import utc_now
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.DB.models.retirement_completion import RetirementCompletion
@@ -27,8 +28,11 @@ def _require_replay(row, command, request_body):
         raise RetirementOperationConflict('terminal confirmation binding changed')
 
 
-def prepare_terminal_locked(factory, command, *, request_body, barrier_token, tenant_scope):
+def prepare_terminal_locked(factory, command, *, request_body, barrier_token, tenant_scope, ports):
     """The signed College command attests its committed disabled alias and purge."""
+    if not isinstance(ports, ErasurePorts):
+        raise RetirementOperationConflict('retirement absence provider unavailable')
+    ports.validate()
     if (not isinstance(command, CompletionCommand) or not isinstance(request_body, bytes)
             or not isinstance(barrier_token, _Lock) or barrier_token.fd is None
             or barrier_token.retirement_reference != command.reference):
@@ -53,14 +57,14 @@ def prepare_terminal_locked(factory, command, *, request_body, barrier_token, te
             raise RetirementOperationConflict('terminal operation binding changed')
         body = dict(reference=operation.reference, site=operation.site,
             owner_user_id=operation.owner_user_id, identity_epoch=operation.identity_epoch)
-        proofs = readiness_proofs(session, operation, barrier_token=barrier_token, tenant_scope=tenant_scope)
+        proofs = readiness_proofs(session, operation, barrier_token=barrier_token, tenant_scope=tenant_scope, ports=ports)
         if (row.binding_sha256 != retirement_binding_digest(**body)
                 or row.proofs_sha256 != sha256(canonical_bytes(proofs)).hexdigest()):
             raise RetirementOperationConflict('terminal readiness evidence changed')
         scope = TraceAttemptLedger.subject_digest(site=operation.site,
             owner=operation.owner_user_id, epoch=operation.identity_epoch)
         prune_terminal_retirement(session, operation,
-            retained_alias=command.retained_user_name, tenant_scope=tenant_scope)
+            retained_alias=command.retained_user_name, tenant_scope=tenant_scope, ports=ports)
         row.state = 'finalizing'
         row.trace_scope_digest = scope
         row.college_completion_digest = command.college_completion_digest
@@ -89,7 +93,10 @@ def finish_terminal_artifacts(factory, command, *, request_body, ledger_root):
         return command.response(request_body=request_body)
 
 
-def execute_retirement_completion(factory, command, *, request_body, worker_barrier, tenant_scope):
+def execute_retirement_completion(factory, command, *, request_body, worker_barrier, tenant_scope, ports):
+    if not isinstance(ports, ErasurePorts):
+        raise RetirementOperationConflict('retirement absence provider unavailable')
+    ports.validate()
     with factory() as session:
         phase = _bound_row(session, command).state
     if phase == 'ready':
@@ -108,7 +115,7 @@ def execute_retirement_completion(factory, command, *, request_body, worker_barr
                 return dict(reference=command.reference, state='worker_drain_pending', account_deletion_complete=False)
             try:
                 prepare_terminal_locked(factory, command, request_body=request_body,
-                    barrier_token=token, tenant_scope=tenant_scope)
+                    barrier_token=token, tenant_scope=tenant_scope, ports=ports)
             finally:
                 token.close()
     return finish_terminal_artifacts(factory, command, request_body=request_body, ledger_root=worker_barrier._root)

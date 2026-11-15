@@ -10,7 +10,7 @@ ROOT=Path(__file__).resolve().parents[2]
 def test_every_current_schema_consumer_matches_the_actual_single_revision_graph():
     config=Config(str(ROOT/'alembic.ini'));config.set_main_option('script_location',str(ROOT/'alembic'))
     heads=ScriptDirectory.from_config(config).get_heads()
-    assert heads==['20261109_owner_epoch']
+    assert heads==['20261115_retire_completion']
     assert raven_persistence._REQUIRED_NATIVE_SCHEMA_REVISION==heads[0]
     assert raven_persistence._COMPATIBLE_NATIVE_SCHEMA_REVISIONS==frozenset(heads)
     assert evaluation_entrypoint._EVALUATION_SCHEMA_HEADS==frozenset(heads)

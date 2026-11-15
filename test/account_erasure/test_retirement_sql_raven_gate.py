@@ -1,4 +1,5 @@
 """SQL pass fails closed until a signed Raven receipt is persisted."""
+from scr.integrations.retirement_erasure_composition import create_erasure_ports
 import json
 from uuid import uuid4
 from scr.DB.models.rag_chat_job import RagChatJob
@@ -17,7 +18,7 @@ class RavenGateTests(SQLFinalizerFixture):
 
     def finalize(self):
         self.ensure_synthetic_trace_receipt()
-        return finalize_retirement_sql(self.factory, reference='operation-123', barrier_token=self.token,
+        return finalize_retirement_sql(self.factory, ports=create_erasure_ports(), reference='operation-123', barrier_token=self.token,
                                        semantic_root=self.tmp.name)
 
     def test_missing_receipt_commits_manifest_without_deleting_job(self):

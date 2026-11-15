@@ -1,4 +1,4 @@
-"""Plan rule ق-أ: raw events only -- no column stores a pre-aggregated rate or count.
+"""Plan rule ق-أ: no column stores pre-aggregated business rates or counts.
 
 How the allowlist was built (2026-10-06, P11)
 --------------------------------------------
@@ -9,16 +9,19 @@ How the allowlist was built (2026-10-06, P11)
    Browser authentication adds six operational tables; immutable feedback delivery
    adds two owned tables (2026-10-16), bringing the reviewed schema to 17; the
    Raven inbox cursor (WS2, 2026-10-29) makes it 18, and the mobile assistant's
-   turns (WS3, 2026-10-29) 19.
+   turns (WS3, 2026-10-29) 19. Account erasure adds operational
+   ownership, reservation, completion and per-store receipt tables.
 2. Each column was read in its model file and given exactly one category
    below.  No column was given ``aggregate``: none stores a value summarised
-   over more than one event (a rate, a mean, a per-window count, a rank of a
-   student among students).
+   as a business metric (a rate, a mean, a per-window count, a rank of a
+   student among students). One erasure SQL receipt records deletion effects
+   for that operation as operational evidence, not a business rollup.
 3. Every column whose *name* looks like an aggregate (``AGGREGATE_NAME``) was
    then re-reviewed individually and its reason written into
    ``REVIEWED_AGGREGATE_LOOKING_COLUMNS``.  They are per-event facts (one
    call's token total, one candidate's rank or score) or per-row control state
-   the claim protocol needs (lease attempts) -- not business rollups.
+   the claim protocol needs (lease attempts), plus the one-operation erasure
+   receipt -- not business rollups.
 
 What fails
 ----------
@@ -57,6 +60,65 @@ CATEGORIES = frozenset({
 })
 
 _REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
+    # Erasure records bind one approved account operation, its per-store receipts,
+    # and the exact resources or provider roots handled by that operation.
+    "rag_identity_retirement_operations": {
+        "key": ("reference",), "locator": ("site", "owner_user_id"),
+        "digest": ("identity_epoch",), "state": ("state",),
+    },
+    "rag_identity_retirement_subjects": {
+        "key": ("site", "owner_user_id"), "operational_control": ("active_reference",),
+    },
+    "rag_checkpoint_ownership": {
+        "key": ("prefix",), "locator": ("site", "owner_user_id", "channel_id"),
+        "digest": ("identity_epoch",),
+    },
+    "rag_private_upload_reservations": {
+        "key": ("version_id",), "locator": ("resource_id", "site", "owner_user_id", "relative_path"),
+        "digest": ("identity_epoch",), "state": ("state",),
+    },
+    "rag_mobile_image_reservations": {
+        "key": ("id",), "locator": ("site", "owner_user_id", "channel_id", "message_id"),
+        "digest": ("identity_epoch",), "measurement": ("image_index",), "state": ("state",),
+    },
+    "rag_retirement_cache_drains": {
+        "key": ("reference",), "time": ("revoked_at", "started_at", "not_before"),
+    },
+    "rag_retirement_checkpoint_receipts": {"key": ("reference", "prefix")},
+    "rag_retirement_semantic_receipts": {
+        "key": ("reference", "version_id"), "digest": ("root_fingerprint",),
+    },
+    "rag_retirement_raven_manifest": {
+        "key": ("reference", "job_id"),
+        "locator": ("site", "owner_user_id", "channel_id", "question_message_id", "raven_reply_message_id"),
+        "digest": ("identity_epoch",), "state": ("source_kind",),
+    },
+    "rag_retirement_raven_receipts": {
+        "key": ("reference",), "digest": ("manifest_digest",), "content": ("signed_ack",),
+    },
+    "rag_retirement_sql_receipts": {
+        "key": ("reference",), "operational_control": ("counts_json",),
+    },
+    "rag_retirement_completions": {
+        "key": ("reference",), "locator": ("site",), "state": ("state",),
+        "time": ("ready_at", "completed_at"),
+        "digest": ("epoch_digest", "binding_sha256", "proofs_sha256", "ready_digest",
+                   "college_completion_digest", "request_sha256", "trace_scope_digest"),
+    },
+    "rag_retirement_trace_inventory": {
+        "key": ("reference",), "digest": ("snapshot_sha256",), "content": ("snapshot_json",),
+    },
+    "rag_retirement_trace_provider_inventory": {
+        "key": ("reference",), "locator": ("project_id",),
+        "digest": ("project_fingerprint", "roots_sha256", "snapshot_sha256"), "content": ("roots_json",),
+    },
+    "rag_retirement_trace_receipts": {
+        "key": ("reference", "root_id"), "state": ("phase",),
+        "digest": ("project_fingerprint", "snapshot_sha256", "plan_sha256"), "content": ("plan_json",),
+    },
+    "rag_retirement_trace_scope_receipts": {
+        "key": ("reference",), "digest": ("snapshot_sha256", "project_fingerprint", "roots_sha256"),
+    },
     # Browser rows are opaque authentication lifecycle/control facts, not analytics.
     "rag_browser_auth_transactions": {
         "digest": ("state_hash", "scope_hash"), "content": ("sealed_verifier",),
@@ -122,7 +184,7 @@ _REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
         # ``pending_file_keys_json`` (B9): the staging keys of THIS question's files.
         "content": ("question", "rag_library_selection_json", "answer_content", "answer_decision_json",
                     "pending_file_keys_json"),
-        "digest": ("question_digest", "rag_library_selection_digest", "answer_content_digest", "native_feedback_source_digest"),
+        "digest": ("question_digest", "rag_library_selection_digest", "answer_content_digest", "native_feedback_source_digest", "owner_identity_epoch"),
         "operational_control": ("summary_coalesce_version", "attempts", "pre_dispatch_retry_count", "lease_fence",
                                 "lease_expires_at", "native_feedback_source_revision"),
     },
@@ -161,7 +223,7 @@ _REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
         "state": ("record_type", "kind", "title_source", "rag_library_course_selection"),
         "configuration": ("rag_library_selection_version",),
         "content": ("content", "display_title", "summary"),
-        "digest": ("rag_library_selection_scope_digest",),
+        "digest": ("rag_library_selection_scope_digest", "owner_identity_epoch"),
         "operational_control": ("summary_version",),
     },
     "rag_library_nodes": {
@@ -240,6 +302,7 @@ AGGREGATE_NAME = re.compile(
 )
 
 REVIEWED_AGGREGATE_LOOKING_COLUMNS: dict[tuple[str, str], str] = {
+    ("rag_retirement_sql_receipts", "counts_json"): "counts of effects from one account erasure pass, retained as operational deletion evidence; not periodic business reporting",
     ("rag_browser_auth_gate", "count"): "bounded login-start admission counter in one rate window; operational security control, never student analytics",
     ("rag_student_feedback_events", "attempts"): "lease claim attempts for this immutable feedback revision delivery, never business statistics",
     ("rag_chat_jobs", "attempts"): "per-row lease-claim counter the fenced claim protocol reads; operational, never a business statistic",
@@ -294,6 +357,10 @@ def _orm_columns() -> dict[str, set[str]]:
     import scr.DB.models.raven_inbox_cursor  # noqa: F401
     import scr.DB.models.mobile_assistant_turn  # noqa: F401
     import scr.DB.models.student_feedback_event  # noqa: F401
+    import scr.DB.models.checkpoint_ownership  # noqa: F401
+    import scr.DB.models.private_upload_reservation  # noqa: F401
+    import scr.DB.models.question_image_reservation  # noqa: F401
+    import scr.DB.models.retirement_raven_manifest  # noqa: F401
     from scr.DB.models.base import Base
 
     return {name: {column.name for column in table.columns} for name, table in Base.metadata.tables.items()}
@@ -334,7 +401,7 @@ def aggregate_findings(columns: dict[str, set[str]]) -> list[str]:
 
 def test_every_orm_column_is_reviewed_and_none_stores_an_aggregate() -> None:
     columns = _orm_columns()
-    assert len(columns) == 20 and sum(len(names) for names in columns.values()) > 150, "anti-vacuity"
+    assert len(columns) == 36 and sum(len(names) for names in columns.values()) > 150, "anti-vacuity"
     assert aggregate_findings(columns) == []
 
 

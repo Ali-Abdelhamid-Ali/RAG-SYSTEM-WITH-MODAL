@@ -1,5 +1,6 @@
 """Prepare signed readiness only after verified owned-data erasure; not completion."""
 from hashlib import sha256
+from scr.shared.retirement_erasure_ports import ErasurePorts
 from scr.DB.models.base import utc_now
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.DB.models.retirement_completion import RetirementCompletion
@@ -19,7 +20,10 @@ def completed_status(session, body, *, lock=False):
                 ready_digest=row.ready_digest, account_deletion_complete=row.state == 'complete')
 
 
-def prepare_readiness_locked(factory, body, *, barrier_token, tenant_scope=None):
+def prepare_readiness_locked(factory, body, *, barrier_token, tenant_scope=None, ports):
+    if not isinstance(ports, ErasurePorts):
+        raise RetirementOperationConflict('retirement absence provider unavailable')
+    ports.validate()
     if (not isinstance(barrier_token, _Lock) or barrier_token.fd is None
             or barrier_token.retirement_reference != body['reference']):
         raise RetirementOperationConflict('exclusive retirement barrier is required')
@@ -39,7 +43,7 @@ def prepare_readiness_locked(factory, body, *, barrier_token, tenant_scope=None)
                 or (operation.site, operation.owner_user_id, operation.identity_epoch) !=
                    (body['site'], body['owner_user_id'], body['identity_epoch'])):
             raise RetirementOperationConflict('retirement subject binding conflicts')
-        proofs = readiness_proofs(session, operation, barrier_token=barrier_token, tenant_scope=tenant_scope)
+        proofs = readiness_proofs(session, operation, barrier_token=barrier_token, tenant_scope=tenant_scope, ports=ports)
         binding = retirement_binding_digest(**body)
         proofs_hash = sha256(canonical_bytes(proofs)).hexdigest()
         ready = sha256(canonical_bytes(['retirement-ready-v1', binding, proofs_hash])).hexdigest()
@@ -56,7 +60,10 @@ def prepare_readiness_locked(factory, body, *, barrier_token, tenant_scope=None)
                     data_erasure_ready=True, ready_digest=ready, account_deletion_complete=False)
 
 
-def prepare_retirement_readiness(factory, body, *, worker_barrier, tenant_scope=None):
+def prepare_retirement_readiness(factory, body, *, worker_barrier, tenant_scope=None, ports):
+    if not isinstance(ports, ErasurePorts):
+        raise RetirementOperationConflict('retirement absence provider unavailable')
+    ports.validate()
     retirement_binding_digest(**body)
     with factory.begin() as session:
         terminal = completed_status(session, body)
@@ -67,6 +74,6 @@ def prepare_retirement_readiness(factory, body, *, worker_barrier, tenant_scope=
         return dict(reference=body['reference'], data_erasure_ready=False,
                     state='worker_drain_pending', account_deletion_complete=False)
     try:
-        return prepare_readiness_locked(factory, body, barrier_token=token, tenant_scope=tenant_scope)
+        return prepare_readiness_locked(factory, body, barrier_token=token, tenant_scope=tenant_scope, ports=ports)
     finally:
         token.close()

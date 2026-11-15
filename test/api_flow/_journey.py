@@ -1616,13 +1616,40 @@ def mobile_delete_file(ctx: JourneyContext) -> None:
 
 @step("POST", "/v1/admin/identity-retirements")
 def identity_retirement(ctx: JourneyContext) -> None:
-    refused(ctx, admin(ctx, "POST", "/v1/admin/identity-retirements",
-                       json_body={"user_id": h.STUDENT_B, "confirmation_reference": "ticket-api-flow-1", "state": "active"}),
-            400, detail="invalid_retirement_confirmation")
     response = admin(ctx, "POST", "/v1/admin/identity-retirements",
                      json_body={"user_id": h.STUDENT_B, "confirmation_reference": "ticket-api-flow-1", "state": "retired"})
-    result = ok(response)
-    exact_keys(result, {"status", "confirmation_reference", "report"})
-    assert result["status"] == "applied" and result["confirmation_reference"] == "ticket-api-flow-1"
-    assert h.STUDENT_B not in response.text, "the retirement report echoed the retired identity"
-    assert all(isinstance(value, int) and value >= 0 for value in result["report"].values())
+    refused(ctx, response, 410, detail="retirement_endpoint_disabled")
+    assert h.STUDENT_B not in response.text
+
+
+def _retirement_refusal(ctx: JourneyContext, path: str) -> None:
+    # The journey has no College receipt: authenticated malformed input must
+    # fail closed, or report missing retirement runtime without touching data.
+    response = admin(ctx, "POST", path, json_body={"owner_user_id": h.STUDENT_B})
+    assert response.status_code in (400, 503), (path, response.status_code, response.text[:200])
+    assert h.STUDENT_B not in response.text
+
+
+@step("POST", "/v1/admin/oauth-revocations")
+def revocation_receipt(ctx: JourneyContext) -> None:
+    _retirement_refusal(ctx, "/v1/admin/oauth-revocations")
+
+
+@step("POST", "/v1/admin/raven-manifest")
+def raven_manifest(ctx: JourneyContext) -> None:
+    _retirement_refusal(ctx, "/v1/admin/raven-manifest")
+
+
+@step("POST", "/v1/admin/raven-removal-receipts")
+def raven_removal(ctx: JourneyContext) -> None:
+    _retirement_refusal(ctx, "/v1/admin/raven-removal-receipts")
+
+
+@step("POST", "/v1/admin/retirement-status")
+def retirement_status(ctx: JourneyContext) -> None:
+    _retirement_refusal(ctx, "/v1/admin/retirement-status")
+
+
+@step("POST", "/v1/admin/retirement-completions")
+def retirement_completion(ctx: JourneyContext) -> None:
+    _retirement_refusal(ctx, "/v1/admin/retirement-completions")

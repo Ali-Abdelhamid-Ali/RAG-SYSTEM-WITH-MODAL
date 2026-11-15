@@ -15,6 +15,7 @@ import pytest
 from scr.integrations.raven_chat_service import ServiceConfigurationError
 from scr.shared.service_auth import ServicePurpose
 
+from ._retirement_admission import install_admission
 from . import _harness as h
 from . import _journey as j
 from . import _schema as s
@@ -47,8 +48,9 @@ def _json_operations(schema: dict) -> list[tuple[str, str]]:
 # ``legacy-local`` (development auth with the local cookie routes) left the
 # matrix with the retired local-anonymous chat; every profile is signed now.
 @pytest.mark.parametrize("label", ["native+library"])
-def test_every_json_operation_rejects_a_malformed_body_with_the_canonical_envelope(start_api, label):
+def test_every_json_operation_rejects_a_malformed_body_with_the_canonical_envelope(start_api, label, monkeypatch, tmp_path):
     api = start_api(label)
+    install_admission(api, monkeypatch=monkeypatch, tmp_path=tmp_path)
     schema = api.call("GET", "/openapi.json").json()
     operations = _json_operations(schema)
     # 15 JSON operations since M8.2 removed the five JSON analytics/training
@@ -66,18 +68,13 @@ def test_every_json_operation_rejects_a_malformed_body_with_the_canonical_envelo
         _assert_validation_envelope(response, f"{method} {path}")
 
 
-def test_the_retirement_endpoint_validates_by_hand_and_echoes_nothing(start_api):
-    """It reads its body itself precisely so a validation error cannot echo an identity."""
-
+def test_legacy_retirement_endpoint_refuses_all_payloads_and_echoes_nothing(start_api):
     api = start_api("native")
-    response = api.call("POST", "/v1/admin/identity-retirements", purpose=ServicePurpose.ADMIN,
-                        json_body={"user_id": h.STUDENT_A + " ", "confirmation_reference": "ticket-0001", "state": "retired"})
-    assert response.status_code == 400
-    assert response.json() == j.envelope_of(response, error="bad_request", detail="invalid_retirement_confirmation")
-    assert h.STUDENT_A not in response.text
-    response = api.call("POST", "/v1/admin/identity-retirements", purpose=ServicePurpose.ADMIN,
-                        json_body={"user_id": h.STUDENT_A, "confirmation_reference": "has@email", "state": "retired"})
-    assert response.status_code == 400 and h.STUDENT_A not in response.text
+    for user in (h.STUDENT_A, h.STUDENT_A + " "):
+        response = api.call("POST", "/v1/admin/identity-retirements", purpose=ServicePurpose.ADMIN,
+                            json_body={"user_id": user, "confirmation_reference": "ticket-0001", "state": "retired"})
+        assert response.status_code == 410
+        assert h.STUDENT_A not in response.text
 
 
 def test_every_multipart_upload_without_a_file_is_a_validation_error(start_api):
@@ -117,8 +114,9 @@ def _job(**overrides) -> dict:
         pytest.param(_job(image_attachment_id="img\x00-1"), id="image-id-with-a-control-character"),
     ],
 )
-def test_job_acceptance_refuses_invalid_questions_with_422_not_500(start_api, payload):
+def test_job_acceptance_refuses_invalid_questions_with_422_not_500(start_api, payload, monkeypatch, tmp_path):
     api = start_api("native+library")
+    install_admission(api, monkeypatch=monkeypatch, tmp_path=tmp_path)
     owner = payload["owner_user_id"] if len(payload["owner_user_id"]) <= 140 else h.STUDENT_A
     response = api.call("POST", "/v1/raven/jobs", purpose=ServicePurpose.JOBS, owner=owner, channel=j.CHANNEL_A,
                         json_body=payload)
@@ -227,16 +225,22 @@ def _arabic_exact_bytes(count: int) -> str:
                      id="accept-control-char"),
     ],
 )
-def test_a_locator_the_repository_refuses_is_a_422_not_a_500(start_api, path, owner, fields):
+def test_invalid_locator_refused_before_repository(start_api, path, owner, fields, monkeypatch, tmp_path):
     api = start_api("native+library")
+    install_admission(api, monkeypatch=monkeypatch, tmp_path=tmp_path)
     owner = owner or h.STUDENT_A
     body = {"owner_user_id": owner, "channel_id": j.CHANNEL_A, **fields}
     response = api.call("POST", path, purpose=ServicePurpose.JOBS, owner=owner, channel=j.CHANNEL_A, json_body=body)
-    _assert_validation_envelope(response, f"POST {path}")
+    if owner == "student a@example.invalid":
+        assert response.status_code == 503
+        assert response.json()['detail'] == 'identity_unavailable'
+        assert owner not in response.text
+    else:
+        _assert_validation_envelope(response, f"POST {path}")
 
 
 @pytest.mark.parametrize("byte_count", [254, 255])
-def test_a_routing_claim_at_the_255_byte_limit_is_authenticated_and_never_500(start_api, byte_count):
+def test_a_routing_claim_at_the_255_byte_limit_is_authenticated_and_never_500(start_api, byte_count, monkeypatch, tmp_path):
     """The signed owner/channel claim is the one *byte*-bounded identifier.
 
     254 and 255 bytes of Arabic sign, verify and pass the 255-*character*
@@ -244,6 +248,7 @@ def test_a_routing_claim_at_the_255_byte_limit_is_authenticated_and_never_500(st
     """
 
     api = start_api("native+library")
+    install_admission(api, monkeypatch=monkeypatch, tmp_path=tmp_path)
     channel = _arabic_exact_bytes(byte_count)
     body = {"owner_user_id": h.STUDENT_A, "channel_id": channel, "question_message_id": "m-1"}
     response = api.call("POST", "/v1/raven/jobs/status", purpose=ServicePurpose.JOBS, owner=h.STUDENT_A,

@@ -14,7 +14,7 @@ from scr.stores.access.retirement_raven_digest import persisted_raven_manifest_d
 from scr.stores.access.retirement_trace_evidence import require_trace_scope_receipt, require_unchanged_trace_attempts
 
 
-def readiness_proofs(session, operation, *, barrier_token, tenant_scope=None):
+def readiness_proofs(session, operation, *, barrier_token, tenant_scope=None, ports):
     if operation.state != 'sql_pass_completed':
         raise RetirementOperationConflict('retirement SQL phase is incomplete')
     reference = operation.reference
@@ -32,7 +32,7 @@ def readiness_proofs(session, operation, *, barrier_token, tenant_scope=None):
         raise RetirementOperationConflict('retirement Raven proof changed')
     trace = require_trace_scope_receipt(session, reference)
     require_unchanged_trace_attempts(session, reference, operation, barrier_token)
-    require_owned_content_absent(session, operation, tenant_scope=tenant_scope)
+    require_owned_content_absent(session, operation, tenant_scope=tenant_scope, ports=ports)
     return dict(sql=sha256(sql.counts_json.encode()).hexdigest(),
         raven=sha256(canonical_bytes([raven.manifest_digest, metadata])).hexdigest(),
         trace=sha256(canonical_bytes([trace.snapshot_sha256, trace.project_fingerprint, trace.roots_sha256])).hexdigest(),

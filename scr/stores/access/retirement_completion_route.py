@@ -35,7 +35,8 @@ async def retirement_completion(request: Request):
         raise HTTPException(status_code=400, detail='invalid_retirement_completion') from error
     try:
         return await run_in_threadpool(execute_retirement_completion, factory, command,
-            request_body=raw, worker_barrier=barrier, tenant_scope=tenant_from_app_state(state, site))
+            request_body=raw, worker_barrier=barrier, tenant_scope=tenant_from_app_state(state, site),
+            ports=getattr(state, 'retirement_erasure_ports', None))
     except RetirementOperationConflict as error:
         raise HTTPException(status_code=409, detail='retirement_completion_conflict') from error
     except Exception as error:

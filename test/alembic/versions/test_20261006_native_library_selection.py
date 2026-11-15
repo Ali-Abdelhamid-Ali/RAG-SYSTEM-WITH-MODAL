@@ -58,7 +58,7 @@ def test_native_library_selection_columns_match_all_mapped_types_and_nullability
                 expected_type = str(mapped[name].type.compile(dialect=connection.dialect)).upper().split(" COLLATE ", 1)[0]
                 actual_type = str(actual[name]["type"]).upper()
                 assert expected_type == actual_type, (model.__tablename__, name, expected_type, actual_type)
-    assert revision == "20261109_owner_epoch"
+    assert revision == "20261115_retire_completion"
 
 
 def test_native_library_selection_downgrade_guard_checks_each_partial_column(monkeypatch) -> None:

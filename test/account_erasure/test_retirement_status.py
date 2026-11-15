@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from scr.shared.service_auth import ServiceAuthRequest, ServiceAuthSettings, ServiceKey, ServicePurpose, sign_http_request
 from scr.stores.access.retirement_status import STATUS_PATH, install_retirement_status_route
+from scr.integrations.retirement_erasure_composition import create_erasure_ports
 import retirement_sql_fixture as fixture
 import test_retirement_cache_receipt as auth_fixture
 
@@ -19,6 +20,7 @@ class StatusTests(unittest.TestCase):
         RetirementRavenReceipt.__table__.create(self.engine)
         app=FastAPI(); app.state.raven_chat_settings=SimpleNamespace(site='site')
         app.state.raven_chat_session_factory=self.factory
+        app.state.retirement_erasure_ports=create_erasure_ports()
         key=ServiceKey('admin',ServicePurpose.ADMIN,'site',b'x'*32)
         app.state.raven_service_auth_settings=ServiceAuthSettings('signed','isolated','testserver',(key,),
             'redis://localhost/0',allow_insecure_same_host_http=True)

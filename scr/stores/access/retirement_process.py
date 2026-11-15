@@ -14,6 +14,7 @@ from scr.stores.library.qdrant import LibraryQdrantSettings
 from scr.stores.library.storage import LibraryOriginalStore
 from scr.stores.access.retirement_trace_client import create_retirement_trace_client
 from scr.stores.access.retirement_tenant import RetirementTenantScope
+from scr.integrations.retirement_erasure_composition import create_erasure_ports
 
 
 def _existing_root(environ, name):
@@ -26,6 +27,8 @@ def _existing_root(environ, name):
 
 def run_retirement_process(environ, *, stop_event):
     """Run only when explicitly started with the existing shared storage settings."""
+    ports = create_erasure_ports()
+    ports.validate_sql()
     original_root=_existing_root(environ,'RAVEN_LIBRARY_ORIGINAL_ROOT')
     semantic_root=_existing_root(environ,'RAVEN_LIBRARY_SEMANTIC_CHECKPOINT_ROOT')
     settings=MobileImageStoreSettings.from_environment(environ)
@@ -47,7 +50,7 @@ def run_retirement_process(environ, *, stop_event):
             original_store=LibraryOriginalStore(Path(original_root)),image_store=image_store,
             image_root=image_root,semantic_root=semantic_root,worker_barrier=barrier,
             hybrid_qdrant=qdrant,checkpoint_store=checkpoints,retry_failed=True,trace_service=trace_service,
-            tenant_scope=tenant_scope))
+            tenant_scope=tenant_scope, ports=ports))
     finally:
         try:
             if trace_client is not None: trace_client.close()

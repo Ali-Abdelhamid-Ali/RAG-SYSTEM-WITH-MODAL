@@ -1,5 +1,6 @@
 """Resumable scoped retirement cleanup; does not complete the account."""
 from dataclasses import dataclass
+from scr.shared.retirement_erasure_ports import ErasurePorts
 from scr.stores.access.retirement_cache_expiry import advance_cache_expiry
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
 from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
@@ -29,8 +30,11 @@ class RetirementCycleResult:
 
 def run_retirement_cycle(session_factory, *, reference: str, original_store, image_store,
                          image_root: str, semantic_root: str, worker_barrier, checkpoint_store=None,
-                         retry_failed: bool = False, trace_service=None, tenant_scope=None) -> RetirementCycleResult:
+                         retry_failed: bool = False, trace_service=None, tenant_scope=None, ports) -> RetirementCycleResult:
     """Take the exclusive worker barrier before any cleanup pass."""
+    if not isinstance(ports, ErasurePorts):
+        raise RetirementOperationConflict('retirement SQL provider unavailable')
+    ports.validate_sql()
     if type(retry_failed) is not bool:
         raise ValueError("retry_failed must be boolean")
     token = worker_barrier.acquire_retirement(reference=reference)
@@ -39,13 +43,13 @@ def run_retirement_cycle(session_factory, *, reference: str, original_store, ima
     try:
         return _run_cycle(session_factory, reference=reference, original_store=original_store,
             image_store=image_store, image_root=image_root, semantic_root=semantic_root, retry_failed=retry_failed,
-            checkpoint_store=checkpoint_store, barrier_token=token, trace_service=trace_service, tenant_scope=tenant_scope)
+            checkpoint_store=checkpoint_store, barrier_token=token, trace_service=trace_service, tenant_scope=tenant_scope, ports=ports)
     finally:
         token.close()
 
 
 def _run_cycle(session_factory, *, reference, original_store, image_store, image_root, semantic_root,
-               retry_failed, checkpoint_store, barrier_token, trace_service=None, tenant_scope=None):
+               retry_failed, checkpoint_store, barrier_token, trace_service=None, tenant_scope=None, ports):
     """Internal shared runner: caller holds the exclusive token until return."""
     if (not isinstance(barrier_token, _Lock) or barrier_token.fd is None
             or barrier_token.retirement_reference != reference):
@@ -108,5 +112,5 @@ def _run_cycle(session_factory, *, reference, original_store, image_store, image
         return RetirementCycleResult(raven, uploads, images)
     legacy = legacy_evidence_status(session_factory, reference=reference)
     # This removes only independently attributed SQL, never completes the account.
-    finalize_retirement_sql(session_factory, reference=reference, barrier_token=barrier_token, semantic_root=semantic_root, image_store=image_store, image_root=image_root, tenant_scope=tenant_scope)
+    finalize_retirement_sql(session_factory, reference=reference, barrier_token=barrier_token, semantic_root=semantic_root, image_store=image_store, image_root=image_root, tenant_scope=tenant_scope, ports=ports)
     return RetirementCycleResult("sql_pass_completed_legacy_pending" if legacy == "legacy_identity_evidence_pending" else "sql_pass_completed", uploads, images)

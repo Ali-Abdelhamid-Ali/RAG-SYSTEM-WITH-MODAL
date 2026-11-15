@@ -1,6 +1,6 @@
 """Exhaust project root pages and reject broken or repeating cursors."""
 import json
-from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.shared.retirement_contract import RetirementOperationConflict
 
 
 def project_roots(client, project_id, fields):

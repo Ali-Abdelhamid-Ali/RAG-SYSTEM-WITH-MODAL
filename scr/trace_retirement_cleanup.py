@@ -1,8 +1,7 @@
 """Remove one independently bound LangSmith trace; no account-completion claim."""
 from dataclasses import dataclass
 from uuid import UUID
-from scr.stores.access.retirement_operation import RetirementOperationConflict
-from scr.stores.access.retirement_worker_barrier import _Lock
+from scr.shared.retirement_contract import RetirementLease, RetirementOperationConflict
 
 MAX_TRACE_RUNS = 500
 MAX_FEEDBACK = 500
@@ -30,7 +29,7 @@ def remove_verified_trace(client, *, target: TraceRetirementTarget, barrier_toke
     if (not isinstance(target, TraceRetirementTarget) or not target.reference
             or any(not isinstance(value, UUID) for value in (target.project_id, target.root_id, target.job_id))
             or not isinstance(target.student_pseudonym, str) or not target.student_pseudonym
-            or not isinstance(barrier_token, _Lock) or barrier_token.fd is None
+            or type(barrier_token) is not RetirementLease or barrier_token.fd is None
             or barrier_token.retirement_reference != target.reference):
         raise RetirementOperationConflict('trace retirement binding invalid')
     select = ['id', 'session_id', 'parent_run_id', 'trace_id', 'extra']

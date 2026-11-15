@@ -8,6 +8,7 @@ from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
 from scr.integrations.assistant_mobile.question_images import FileMobileImageStore, _key
 from scr.shared.image_type import MAX_QUESTION_IMAGES
 from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.integrations.retirement_erasure_composition import create_erasure_ports
 from retirement_sql_trace_fixture import SyntheticSQLFinalizerFixture as SQLFinalizerFixture
 import test_retirement_mobile_turns as turns
 
@@ -57,7 +58,7 @@ class JobImageTests(SQLFinalizerFixture):
 
     def test_sql_failure_after_unlink_can_retry(self):
         job, paths = self.setup_images()
-        with patch('scr.stores.access.retirement_sql_finalizer.remove_attributed_mobile_turns', side_effect=RuntimeError('rollback')):
+        with patch('scr.DB.crud.retirement_sql_answering.remove_attributed_mobile_turns', side_effect=RuntimeError('rollback')):
             with self.assertRaises(RuntimeError): self.run_final()
         with self.factory() as session:
             self.assertIsNotNone(session.get(RagChatJob, job))
@@ -96,5 +97,5 @@ class JobImageTests(SQLFinalizerFixture):
         with self.assertRaises(RetirementOperationConflict):
             _run_cycle(self.factory, reference='operation-123', original_store=None, image_store=store,
                 image_root=self.tmp.name, semantic_root=self.tmp.name, checkpoint_store=None,
-                retry_failed=False, barrier_token=self.token, trace_service=self.synthetic_trace)
+                retry_failed=False, barrier_token=self.token, trace_service=self.synthetic_trace, ports=create_erasure_ports())
         self.assertTrue(all(path.exists() for path in paths))

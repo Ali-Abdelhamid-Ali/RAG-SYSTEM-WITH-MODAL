@@ -55,7 +55,7 @@ def test_unattributed_root_refuses_but_known_other_epoch_is_preserved():
 
 
 def test_cursor_pages_and_invalid_empty_page():
-    from scr.stores.access.retirement_trace_pages import project_roots
+    from scr.shared.retirement_trace_pages import project_roots
     import json
     class Client:
         def request_with_retries(self, method, path, **kwargs):

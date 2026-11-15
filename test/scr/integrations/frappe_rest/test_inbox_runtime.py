@@ -320,7 +320,7 @@ def test_a_thread_question_seeds_the_thread_from_its_dm_before_the_use_case(monk
     assert result.outcome == "accepted"
     assert order == [
         ("inherit", "factory", {"owner_user_id": STUDENT, "site": "raven.localhost", "channel_id": "thread-1",
-                                "parent_channel_id": CHANNEL}),
+                                "parent_channel_id": CHANNEL, "identity_epoch": None}),
         ("accept", "thread-1"),
     ]
     # A DM question is not seeded.

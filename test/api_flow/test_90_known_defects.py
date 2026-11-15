@@ -244,7 +244,7 @@ def test_every_rendered_operation_belongs_to_a_walk_through_group(start_api, lab
     assert s.ungrouped(schema) == []
     used = {tag for item in schema["paths"].values() for operation in item.values() for tag in operation.get("tags", [])}
     assert used <= {tag["name"] for tag in schema["tags"]}
-    assert s.journey(schema)[-1].op == ("POST", "/v1/admin/identity-retirements")
+    assert ("POST", "/v1/admin/identity-retirements") in [step.op for step in s.journey(schema)]
 
 
 @pytest.mark.parametrize("label", h.RUNTIME_LABELS)

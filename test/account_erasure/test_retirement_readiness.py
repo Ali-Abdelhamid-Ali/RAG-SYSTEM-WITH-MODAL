@@ -3,6 +3,7 @@ import json
 from uuid import uuid4
 from sqlalchemy import delete, select
 from retirement_sql_trace_fixture import SyntheticSQLFinalizerFixture
+from scr.integrations.retirement_erasure_composition import create_erasure_ports
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.retirement_completion import RetirementCompletion
@@ -20,7 +21,7 @@ class ReadinessTest(SyntheticSQLFinalizerFixture):
                          owner_user_id=self.owner, identity_epoch=self.epoch)
 
     def ready(self, body=None):
-        return prepare_readiness_locked(self.factory, body or self.body, barrier_token=self.token)
+        return prepare_readiness_locked(self.factory, body or self.body, barrier_token=self.token, ports=create_erasure_ports())
 
     def assert_no_ready_row(self):
         with self.factory() as session:

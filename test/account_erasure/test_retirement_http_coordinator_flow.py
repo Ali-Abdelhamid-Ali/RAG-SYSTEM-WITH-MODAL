@@ -1,4 +1,5 @@
 """A real cached HTTP turn drains before signed revocation advances cleanup."""
+from scr.integrations.retirement_erasure_composition import create_erasure_ports
 import asyncio
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -100,7 +101,7 @@ class HttpCoordinatorFlow(unittest.TestCase):
             response = client.post('/receipt', content=body, headers=headers)
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json()['body_sha256'], sha256(body).hexdigest())
-            args = dict(reference=reference, original_store=originals, image_store=images, image_root=str(image_root),
+            args = dict(ports=create_erasure_ports(), reference=reference, original_store=originals, image_store=images, image_root=str(image_root),
                         semantic_root=str(semantic_root), worker_barrier=barrier, checkpoint_store=_Store(),
                         trace_service=synthetic_empty_trace_service(tmp))
             self.assertEqual(run_retirement_cycle(factory, **args).state, 'worker_drain_pending')

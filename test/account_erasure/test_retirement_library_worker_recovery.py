@@ -83,7 +83,7 @@ class RecoveryTests(unittest.TestCase):
                 with self.assertRaises(RetirementOperationConflict):
                     _run_cycle(lambda: self.fail('database touched'), reference='operation-123', original_store=None,
                         image_store=None, image_root='', semantic_root='', retry_failed=False, checkpoint_store=None,
-                        barrier_token=token)
+                        barrier_token=token, ports=self.args['ports'])
                 effect.assert_not_called()
 
     def test_allowlist_kind_cannot_claim_other_kinds(self):

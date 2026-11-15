@@ -974,6 +974,7 @@ def test_documented_schemes_and_the_middleware_enforcement_surface_agree_route_b
         "/v1/admin/identity-retirements": "admin",
         "/v1/admin/oauth-revocations": "admin",
         "/v1/admin/retirement-status": "admin",
+        "/v1/admin/retirement-completions": "admin",
         "/v1/admin/raven-manifest": "admin",
         "/v1/admin/raven-removal-receipts": "admin",
         # Added visibly (M13 T13): the bridge's LMS change notice is routed to
@@ -1954,3 +1955,17 @@ def test_every_mobile_assistant_operation_has_a_fixed_request_label() -> None:
     # An unlisted assistant path keeps a fixed label and never its raw segments.
     assert _request_route_label("/v1/assistant/student-secret/x") == "assistant_unknown"
     assert _request_route_label("/v1/assistant/courses/c/student-secret") == "assistant_unknown"
+
+
+def test_retirement_completion_rejects_wrong_signed_purpose_before_sql():
+    from scr.shared.service_auth import ServiceKey
+    from scr.stores.access.retirement_completion_contract import COMPLETION_PATH
+    app = create_app()
+    def forbidden_factory():
+        raise AssertionError('wrong-purpose request reached SQL')
+    _admin_signed_app(app, session_factory=forbidden_factory)
+    jobs = ServiceKey(key_id='jobs-a', purpose=ServicePurpose.JOBS, site='raven.localhost', secret=b'j' * 32)
+    app.state.raven_service_auth_settings.keys = (jobs,)
+    body = b'{}'
+    status, _ = _asgi_post(app, COMPLETION_PATH, body, _admin_signature(jobs, path=COMPLETION_PATH, body=body))
+    assert status == 401

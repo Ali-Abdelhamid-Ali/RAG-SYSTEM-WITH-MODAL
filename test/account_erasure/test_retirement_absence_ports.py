@@ -1,0 +1,73 @@
+"""Absence coordination preserves lock order and rejects partial providers."""
+from types import SimpleNamespace
+import pytest
+from scr.shared.retirement_contract import RetirementOperationConflict
+from scr.shared.retirement_erasure_ports import ErasurePorts
+from scr.stores.access.retirement_content_proof import require_owned_content_absent
+
+
+class Provider:
+    def __init__(self, label, calls): self.label, self.calls = label, calls
+    def require_absent(self, session, binding, *, tenant_scope, category):
+        self.calls.append((self.label, category, binding.reference, session, tenant_scope))
+
+
+def make_ports(calls):
+    from scr.integrations.retirement_erasure_composition import create_erasure_ports
+    actual = create_erasure_ports()
+    return ErasurePorts(*(Provider(label, calls) for label in (
+        'answering', 'library', 'conversation', 'retrieval', 'browser')),
+        library_remap=actual.library_remap, conversation_remap=actual.conversation_remap,
+        answering_sql=actual.answering_sql, library_sql=actual.library_sql,
+        conversation_sql=actual.conversation_sql, browser_sql=actual.browser_sql)
+
+
+def test_all_providers_run_in_original_lock_order_and_share_transaction():
+    calls = []; session = object(); tenant = object()
+    operation = SimpleNamespace(reference='event-123', site='site', owner_user_id='student', identity_epoch='a' * 64)
+    require_owned_content_absent(session, operation, tenant_scope=tenant, ports=make_ports(calls))
+    assert [(label, category) for label, category, *_ in calls] == [
+        ('answering', 'jobs'), ('library', 'resources'), ('conversation', 'facts'),
+        ('library', 'uploads'), ('answering', 'images'), ('conversation', 'checkpoints'),
+        ('browser', 'browser'), ('answering', 'turns'), ('retrieval', 'retrieval'), ('conversation', 'feedback')]
+    assert all(reference == operation.reference and tx is session and scope is tenant
+               for _, _, reference, tx, scope in calls)
+
+
+def test_missing_provider_refuses_before_any_provider_runs():
+    calls = []; ports = make_ports(calls)
+    object.__setattr__(ports, 'retrieval', None)
+    operation = SimpleNamespace(reference='event-123', site='site', owner_user_id='student', identity_epoch='a' * 64)
+    with pytest.raises(RetirementOperationConflict, match='provider unavailable'):
+        require_owned_content_absent(object(), operation, ports=ports)
+    assert calls == []
+
+
+@pytest.mark.parametrize('adapter_name', ['conversation', 'retrieval'])
+def test_missing_matcher_rejected_at_construction_before_query(adapter_name):
+    from scr.DB.crud.retirement_absence_conversation import ConversationAbsence
+    from scr.DB.crud.retirement_absence_retrieval import RetrievalAbsence
+    adapter = {'conversation': ConversationAbsence, 'retrieval': RetrievalAbsence}[adapter_name]
+    with pytest.raises(ValueError, match='matcher unavailable'):
+        adapter(None)
+
+
+def test_matcher_dependency_is_immutable():
+    from dataclasses import FrozenInstanceError
+    from scr.DB.crud.retirement_absence_conversation import ConversationAbsence
+    from scr.DB.crud.retirement_absence_retrieval import RetrievalAbsence
+    for adapter in (ConversationAbsence(lambda *a, **k: False), RetrievalAbsence(lambda *a, **k: False)):
+        with pytest.raises(FrozenInstanceError):
+            adapter._matches_job = None
+
+
+def test_missing_sql_provider_refuses_before_manifest_or_database():
+    from dataclasses import replace
+    from unittest.mock import Mock
+    from scr.integrations.retirement_erasure_composition import create_erasure_ports
+    from scr.stores.access.retirement_sql_finalizer import finalize_retirement_sql
+    ports = replace(create_erasure_ports(), answering_sql=None)
+    factory = Mock()
+    with pytest.raises(RetirementOperationConflict, match='SQL provider unavailable'):
+        finalize_retirement_sql(factory, reference='event-123', barrier_token=None, semantic_root='', ports=ports)
+    factory.assert_not_called()

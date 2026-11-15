@@ -43,7 +43,7 @@ def test_native_answer_decision_column_is_nullable_text_at_current_head(migrated
         ).upper()
     assert column["nullable"] is True
     assert str(column["type"]).upper() == expected_type
-    assert revision == "20261109_owner_epoch"
+    assert revision == "20261115_retire_completion"
 
 
 def test_native_answer_decision_downgrade_refuses_written_metadata(monkeypatch) -> None:
@@ -186,6 +186,9 @@ def test_repeated_round_trips_no_longer_exhaust_the_row_size_budget(migrated_nat
             rebuild()
 
     try:
+        # Isolate this revision before exhausting the instant-DDL budget;
+        # newer migrations also drop job columns when traversing from head.
+        command.downgrade(config, "20261007_answer_decision")
         # 1. Start from a physically clean table, so the budget measured below
         #    is this table's own and not whatever earlier tests in this shared
         #    disposable schema already consumed.  Without it the count
@@ -258,6 +261,6 @@ def test_repeated_round_trips_no_longer_exhaust_the_row_size_budget(migrated_nat
     with engine.connect() as connection:
         assert connection.execute(
             text("SELECT version_num FROM rag_alembic_version")
-        ).scalar_one() == "20261109_owner_epoch"
+        ).scalar_one() == "20261115_retire_completion"
     assert scratch not in columns()
     assert "answer_decision_json" in columns()

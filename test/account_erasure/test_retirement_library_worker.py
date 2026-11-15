@@ -1,4 +1,5 @@
 """Run real operation-scoped library cleanup on SQLite and temporary files."""
+from scr.integrations.retirement_erasure_composition import create_erasure_ports
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 import tempfile
@@ -57,7 +58,7 @@ class ScopedLibraryWorkerTests(unittest.TestCase):
         self.owner, self.epoch = 'student@example.com', 'a'*64
         self.barrier = RetirementWorkerBarrier(str(self.originals.root), self.factory)
         self.qdrant = Qdrant()
-        self.args = dict(reference='operation-123', original_store=self.originals, image_store=self.image_store,
+        self.args = dict(ports=create_erasure_ports(), reference='operation-123', original_store=self.originals, image_store=self.image_store,
                          image_root=str(self.image_root), semantic_root=str(self.semantic_root),
                          worker_barrier=self.barrier, hybrid_qdrant=self.qdrant,
                          trace_service=synthetic_empty_trace_service(self.originals.root))

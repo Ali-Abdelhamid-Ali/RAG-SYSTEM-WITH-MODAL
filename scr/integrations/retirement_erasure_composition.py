@@ -1,0 +1,21 @@
+"""Bind production absence adapters for the retirement readiness entry points."""
+from scr.DB.crud.retirement_sql_answering import AnsweringSQL
+from scr.DB.crud.retirement_sql_library import LibrarySQL
+from scr.DB.crud.retirement_sql_conversation import ConversationSQL
+from scr.DB.crud.retirement_sql_browser import BrowserSQL
+from scr.DB.crud.retirement_absence_answering import AnsweringAbsence
+from scr.DB.crud.retirement_absence_browser import BrowserAbsence
+from scr.DB.crud.retirement_absence_conversation import ConversationAbsence
+from scr.DB.crud.retirement_absence_library import LibraryAbsence
+from scr.DB.crud.retirement_absence_retrieval import RetrievalAbsence
+from scr.shared.retirement_erasure_ports import ErasurePorts
+from scr.stores.library.retirement_provenance import LibraryRemap
+from scr.DB.crud.retirement_foreign_approver import ConversationRemap
+from scr.DB.crud.retirement_job_evidence import matching_job_epoch
+
+
+def create_erasure_ports():
+    return ErasurePorts(answering=AnsweringAbsence(), library=LibraryAbsence(),
+        conversation=ConversationAbsence(matching_job_epoch), retrieval=RetrievalAbsence(matching_job_epoch), browser=BrowserAbsence(),
+        library_remap=LibraryRemap(), conversation_remap=ConversationRemap(), answering_sql=AnsweringSQL(),
+        library_sql=LibrarySQL(), conversation_sql=ConversationSQL(), browser_sql=BrowserSQL())

@@ -10,10 +10,8 @@ from scr.DB.models.retirement_semantic_receipt import RetirementSemanticReceipt
 from scr.DB.models.retirement_sql_receipt import RetirementSQLReceipt
 from scr.DB.models.retirement_trace import (RetirementTraceInventory, RetirementTraceProviderInventory,
     RetirementTraceReceipt, RetirementTraceScopeReceipt)
-from scr.stores.access.retirement_foreign_approver import pseudonymize_foreign_fact_approver
-from scr.stores.access.retirement_library_approver import clear_nominal_library_approvals
-from scr.stores.access.retirement_library_creator import remap_nominal_library_creators
 from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.shared.retirement_erasure_ports import ErasurePorts, RetirementBinding
 from scr.stores.access.retirement_tenant import RetirementTenantScope
 
 _LEDGERS = (RetirementRavenManifest, RetirementRavenReceipt, RetirementCacheDrain,
@@ -38,12 +36,15 @@ def _require_safe_counts(receipt):
         raise RetirementOperationConflict('retirement SQL receipt is not anonymous') from None
 
 
-def prune_terminal_retirement(session, operation, *, retained_alias, tenant_scope):
+def prune_terminal_retirement(session, operation, *, retained_alias, tenant_scope, ports):
     """Caller verifies College confirmation, readiness, exclusive lock, and commits.
 
     Tenant scope comes from trusted deployment configuration; operation and subject
     must already be locked. No commit, external I/O, or completion claim occurs here.
     """
+    if not isinstance(ports, ErasurePorts):
+        raise RetirementOperationConflict('retirement remap provider unavailable')
+    ports.validate()
     if not isinstance(tenant_scope, RetirementTenantScope) or tenant_scope.site != operation.site:
         raise RetirementOperationConflict('retirement tenant binding unavailable')
     reference, site, owner = operation.reference, operation.site, operation.owner_user_id
@@ -59,10 +60,11 @@ def prune_terminal_retirement(session, operation, *, retained_alias, tenant_scop
         references = session.scalars(select(model.reference).where(model.reference == reference).with_for_update())
         if any(value != reference for value in references):
             raise RetirementOperationConflict('retirement ledger reference mismatch')
-    clear_nominal_library_approvals(session, owner=owner, site=site, configured_site=tenant_scope.site)
-    remap_nominal_library_creators(session, owner=owner, site=site,
-        configured_site=tenant_scope.site, retained_alias=retained_alias)
-    pseudonymize_foreign_fact_approver(session, owner=owner, site=site, retained_alias=retained_alias)
+    binding = RetirementBinding(reference=reference, site=site, owner_user_id=owner,
+                                identity_epoch=operation.identity_epoch)
+    ports.library_remap.clear_approvals(session, binding, configured_site=tenant_scope.site)
+    ports.library_remap.remap_creators(session, binding, configured_site=tenant_scope.site, retained_alias=retained_alias)
+    ports.conversation_remap.remap_foreign_approver(session, binding, retained_alias=retained_alias)
     for model in _LEDGERS:
         session.execute(delete(model).where(model.reference == reference))
     session.delete(operation)

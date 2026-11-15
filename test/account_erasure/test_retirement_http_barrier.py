@@ -89,5 +89,31 @@ class HttpBarrierTests(unittest.TestCase):
         self.assertEqual(results[0].content, b'done')
         token = self.barrier.acquire_retirement(reference='operation-123'); self.assertIsNotNone(token); token.close()
 
+    def test_text_question_forwards_admitted_epoch_and_refuses_retired_owner(self):
+        service = object.__new__(AssistantMobileService)
+        service.settings = SimpleNamespace(client_ip_header='', client_ip_trusted_hops=1, poll_after_seconds=1)
+        principal = StudentPrincipal(sub=self.owner, role='student', channel='mobile',
+            client_id='client', expires_at=None, identity_epoch=self.epoch)
+        calls = []
+        async def identify(token, *, client_ip, require_epoch=False):
+            self.assertTrue(require_epoch)
+            return principal
+        async def ask(owner, body, *, selections, identity_epoch=None):
+            calls.append((owner, body, identity_epoch))
+            return {'message': {'data': {'status': 'answered'}}}
+        service.identify, service.ask = identify, ask
+        service.selection_factory = lambda request: None
+        self.app.state.assistant_mobile_service = service
+        self.app.include_router(router)
+        client = TestClient(self.app)
+        headers = {'authorization': 'Bearer token', 'content-type': 'application/json'}
+        self.assertEqual(client.post('/v1/assistant/ask', content=b'{"q":1}', headers=headers).status_code, 200)
+        self.assertEqual(calls, [(self.owner, b'{"q":1}', self.epoch)])
+        with self.factory.begin() as session:
+            start_retirement(session, reference='operation-123', site='site',
+                owner_user_id=self.owner, identity_epoch=self.epoch)
+        self.assertEqual(client.post('/v1/assistant/ask', content=b'{"q":1}', headers=headers).status_code, 503)
+        self.assertEqual(len(calls), 1)
+
 
 if __name__ == '__main__': unittest.main()

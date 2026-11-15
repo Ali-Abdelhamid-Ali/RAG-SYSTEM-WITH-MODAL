@@ -11,6 +11,7 @@ from scr.shared.service_auth import ServiceAuthRequest, ServiceAuthSettings, Ser
 from scr.stores.access.retirement_completion_contract import COMPLETION_PATH
 from scr.stores.access.retirement_status import install_retirement_status_route
 from test_retirement_completion_execute import TerminalExecutionFixture
+from scr.integrations.retirement_erasure_composition import create_erasure_ports
 from test_retirement_cache_receipt import Replay
 
 
@@ -21,6 +22,7 @@ class CompletionRouteTest(TerminalExecutionFixture):
         app.state.raven_chat_settings = SimpleNamespace(site='site')
         app.state.raven_chat_session_factory = self.factory
         app.state.retirement_http_barrier = self.barrier
+        app.state.retirement_erasure_ports = create_erasure_ports()
         self.key = ServiceKey('admin', ServicePurpose.ADMIN, 'site', b'x' * 32)
         self.other = ServiceKey('jobs', ServicePurpose.JOBS, 'site', b'y' * 32)
         app.state.raven_service_auth_settings = ServiceAuthSettings('signed', 'isolated', 'testserver',

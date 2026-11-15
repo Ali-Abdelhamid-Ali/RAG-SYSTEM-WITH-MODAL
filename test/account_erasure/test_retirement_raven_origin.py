@@ -1,4 +1,5 @@
 """Durable mobile provenance avoids exporting mobile IDs, while College ACK remains required."""
+from scr.integrations.retirement_erasure_composition import create_erasure_ports
 from scr.integrations.assistant_mobile.question_images import FileMobileImageStore
 from uuid import uuid4
 from scr.DB.models.mobile_assistant_turn import MobileAssistantTurn
@@ -38,7 +39,7 @@ class RavenOriginTests(SQLFinalizerFixture):
 
     def final(self):
         self.ensure_synthetic_trace_receipt()
-        return finalize_retirement_sql(self.factory, reference='operation-123', barrier_token=self.token,
+        return finalize_retirement_sql(self.factory, ports=create_erasure_ports(), reference='operation-123', barrier_token=self.token,
                                        semantic_root=self.tmp.name, image_root=self.tmp.name,
                                        image_store=FileMobileImageStore(self.tmp.name,min_free_bytes=0,sweep_seconds=60))
 

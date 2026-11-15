@@ -52,3 +52,16 @@ class TraceCleanupTest(unittest.TestCase):
         self.token.close()
         with self.assertRaises(RetirementOperationConflict): self.run_cleanup()
         self.assertEqual(self.client.deleted, [])
+
+    def test_fake_lease_and_subclass_cannot_authorize_provider_deletion(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from scr.shared.retirement_contract import RetirementLease
+        client = Mock()
+        fake = SimpleNamespace(fd=0, retirement_reference=self.target.reference, close=lambda: None)
+        with self.assertRaises(RetirementOperationConflict):
+            remove_verified_trace(client, target=self.target, barrier_token=fake)
+        client.list_runs.assert_not_called()
+        with self.assertRaises(TypeError):
+            type('FakeLease', (RetirementLease,), {'close': lambda self: None})
+        self.assertIs(_Lock, RetirementLease)

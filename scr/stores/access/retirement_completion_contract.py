@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 import re
 from scr.DB.validation import validate_access_user_id
-from scr.stores.access.retirement_operation import _EPOCH, _REFERENCE
+from scr.shared.retirement_contract import EPOCH as _EPOCH, REFERENCE as _REFERENCE
 
 COMPLETION_PATH = '/v1/admin/retirement-completions'
 _ALIAS = re.compile(r'retired-[0-9a-f]{32}@account\.invalid\Z')

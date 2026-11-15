@@ -8,6 +8,8 @@ over ``RavenJobDispatcher.wait_in_queue``), the library adapter
 
 from __future__ import annotations
 
+from test.scr.integrations.test_raven_job_service import _admitted_barrier
+
 import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -95,7 +97,7 @@ def _job(*, waited_seconds: float = 20.0, keys=KEYS) -> ClaimedRagChatJob:
     accepted = datetime.now(UTC) - timedelta(seconds=waited_seconds)
     selection = _selection()
     return ClaimedRagChatJob(
-        id=uuid4(), kind="answer", owner_user_id="student-a", site="raven.localhost", channel_id="dm-a",
+        id=uuid4(), kind="answer", owner_identity_epoch="a" * 64, owner_user_id="student-a", site="raven.localhost", channel_id="dm-a",
         question_message_id="q-1", source_revision=0, question=QUESTION,
         question_digest=canonical_question_digest(QUESTION), request_id=None, trace_id=None, traceparent=None,
         rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest,
@@ -126,6 +128,7 @@ def _wired(files, *, max_wait: float = 480.0):
         native_store_factory=lambda: SimpleNamespace(), pending_files=files,
     )
     dispatcher = RavenJobDispatcher(
+        retirement_worker_barrier=_admitted_barrier(),
         session_factory=lambda: None, chat_service=SimpleNamespace(_llm=object()), delivery_client=SimpleNamespace(),
         settings=RavenJobRuntimeSettings(queue_wait=AnswerQueueWaitSettings(max_wait_seconds=max_wait, poll_seconds=5.0)),
         native_worker_store_factory=lambda: SimpleNamespace(), native_generation_handler=handler,

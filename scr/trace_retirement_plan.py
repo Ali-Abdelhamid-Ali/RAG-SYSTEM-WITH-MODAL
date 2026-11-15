@@ -2,9 +2,9 @@
 from uuid import UUID
 from itertools import islice
 from langsmith.utils import LangSmithNotFoundError
-from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.shared.retirement_contract import RetirementOperationConflict
 from scr.trace_retirement_cleanup import MAX_FEEDBACK, MAX_TRACE_RUNS, _get
-from scr.stores.access.retirement_trace_pages import trace_pages
+from scr.shared.retirement_trace_pages import trace_pages
 
 _FIELDS = ['id', 'session_id', 'parent_run_id', 'trace_id', 'extra']
 

@@ -1,4 +1,5 @@
 """Drive the existing coordinator through a scoped SQL pass, not account completion."""
+from scr.integrations.retirement_erasure_composition import create_erasure_ports
 import unittest
 from sqlalchemy import delete
 from unittest.mock import patch
@@ -21,7 +22,7 @@ import test_retirement_checkpoint_sweep as checkpoint_fixture
 class SQLCycleTests(unittest.TestCase):
     def setUp(self):
         self.f=receipt_fixture.SignedRavenReceiptTests(); self.f.setUp(); self.addCleanup(self.f.doCleanups)
-        self.args=dict(reference='operation-123',original_store=None,image_store=None,image_root=self.f.tmp.name,
+        self.args=dict(ports=create_erasure_ports(), reference='operation-123',original_store=None,image_store=None,image_root=self.f.tmp.name,
                        semantic_root=self.f.tmp.name,retry_failed=False,checkpoint_store=checkpoint_fixture._Store(),
                        barrier_token=self.f.token, trace_service=self.f.synthetic_trace)
 

@@ -3,6 +3,7 @@ from datetime import datetime
 from uuid import uuid4
 from sqlalchemy import select
 from retirement_sql_trace_fixture import SyntheticSQLFinalizerFixture
+from scr.integrations.retirement_erasure_composition import create_erasure_ports
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
 from scr.DB.models.rag_library import RagLibraryResource, RagLibraryVersion
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
@@ -32,7 +33,7 @@ class TerminalPruneTests(SyntheticSQLFinalizerFixture):
     def prune(self, session, scope='site'):
         op = session.get(IdentityRetirementOperation, 'operation-123', with_for_update=True)
         return prune_terminal_retirement(session, op, retained_alias=self.alias,
-                                         tenant_scope=RetirementTenantScope(site=scope))
+                                         tenant_scope=RetirementTenantScope(site=scope), ports=create_erasure_ports())
 
     def test_rollback_preserves_ledgers_and_creator(self):
         with self.assertRaisesRegex(RuntimeError, 'rollback'):
@@ -77,3 +78,39 @@ class TerminalPruneTests(SyntheticSQLFinalizerFixture):
         with self.factory() as session:
             self.assertIsNotNone(session.get(IdentityRetirementOperation, 'operation-123'))
             self.assertEqual(session.get(RagLibraryResource, self.resource).created_by_user_id, self.owner)
+
+    def test_remap_ports_keep_original_order_and_share_transaction(self):
+        from dataclasses import replace
+        from unittest.mock import Mock
+        actual = create_erasure_ports(); calls = []
+        library = Mock()
+        conversation = Mock()
+        def clear(session, binding, **kwargs):
+            calls.append(('clear', session, binding)); return actual.library_remap.clear_approvals(session, binding, **kwargs)
+        def creators(session, binding, **kwargs):
+            calls.append(('creators', session, binding)); return actual.library_remap.remap_creators(session, binding, **kwargs)
+        def approver(session, binding, **kwargs):
+            calls.append(('approver', session, binding)); return actual.conversation_remap.remap_foreign_approver(session, binding, **kwargs)
+        library.clear_approvals.side_effect = clear
+        library.remap_creators.side_effect = creators
+        conversation.remap_foreign_approver.side_effect = approver
+        ports = replace(actual, library_remap=library, conversation_remap=conversation)
+        with self.factory.begin() as session:
+            op = session.get(IdentityRetirementOperation, 'operation-123', with_for_update=True)
+            prune_terminal_retirement(session, op, retained_alias=self.alias,
+                                      tenant_scope=RetirementTenantScope(site='site'), ports=ports)
+            assert [call[0] for call in calls] == ['clear', 'creators', 'approver']
+            assert all(call[1] is session and call[2].identity_epoch == self.epoch for call in calls)
+
+    def test_missing_remap_port_refuses_before_database_query(self):
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        ports = replace(create_erasure_ports(), library_remap=None)
+        session = Mock()
+        operation = SimpleNamespace(reference='operation-123', site='site', owner_user_id=self.owner, identity_epoch=self.epoch)
+        with self.assertRaisesRegex(RetirementOperationConflict, 'remap provider unavailable'):
+            prune_terminal_retirement(session, operation, retained_alias=self.alias,
+                                      tenant_scope=RetirementTenantScope(site='site'), ports=ports)
+        session.assert_not_called()
+        session.get.assert_not_called()
