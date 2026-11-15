@@ -1,0 +1,46 @@
+"""Capture attributable job references without claiming Raven privacy or deletion."""
+from sqlalchemy import select
+from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation
+from scr.DB.models.rag_chat_job import RagChatJob
+from scr.DB.models.retirement_raven_manifest import RetirementRavenManifest
+from scr.stores.access.retirement_operation import RetirementOperationConflict, lock_retirement_subject
+from scr.stores.access.retirement_worker_barrier import _Lock
+from scr.stores.access.retirement_raven_origin import classify_job_origin
+
+_FIELDS = ('site', 'owner_user_id', 'identity_epoch', 'channel_id', 'question_message_id',
+           'raven_reply_message_id', 'source_kind')
+
+
+def stage_raven_job_manifest(session_factory, *, reference, barrier_token):
+    """Idempotently retain exact scoped job references under the exclusive barrier.
+
+    Only exact persisted mobile bindings are classified; remaining jobs stay unclassified.
+    Missing jobs do not prove an empty Raven inbox;
+    the signed receipt receiver is local and not mounted; it requires separate verified removal.
+    """
+    if not isinstance(barrier_token, _Lock) or barrier_token.fd is None or barrier_token.retirement_reference != reference:
+        raise RetirementOperationConflict('exclusive retirement barrier required')
+    with session_factory.begin() as session:
+        operation = session.get(IdentityRetirementOperation, reference)
+        if operation is None:
+            raise RetirementOperationConflict('retirement operation unavailable')
+        subject = lock_retirement_subject(session, site=operation.site, owner_user_id=operation.owner_user_id)
+        operation = session.get(IdentityRetirementOperation, reference, with_for_update=True)
+        if subject.active_reference != reference:
+            raise RetirementOperationConflict('retirement subject fence unavailable')
+        jobs = list(session.scalars(select(RagChatJob).where(
+            RagChatJob.site == operation.site, RagChatJob.owner_user_id == operation.owner_user_id,
+            RagChatJob.owner_identity_epoch == operation.identity_epoch).with_for_update()))
+        for job in jobs:
+            binding = {'site': operation.site, 'owner_user_id': operation.owner_user_id,
+                'identity_epoch': operation.identity_epoch, 'channel_id': job.channel_id,
+                'question_message_id': job.question_message_id, 'raven_reply_message_id': job.raven_reply_message_id,
+                'source_kind': classify_job_origin(session, job)}
+            if any(not isinstance(binding[k], str) or not binding[k] for k in ('channel_id', 'question_message_id')):
+                raise RetirementOperationConflict('Raven reference is unavailable')
+            row = session.get(RetirementRavenManifest, (reference, str(job.id)), with_for_update=True)
+            if row is None:
+                session.add(RetirementRavenManifest(reference=reference, job_id=str(job.id), **binding))
+            elif any(getattr(row, key) != binding[key] for key in _FIELDS):
+                raise RetirementOperationConflict('Raven manifest binding changed')
+        return len(jobs)

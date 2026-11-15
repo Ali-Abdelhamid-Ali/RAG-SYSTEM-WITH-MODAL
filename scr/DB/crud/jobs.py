@@ -17,6 +17,7 @@ from uuid import UUID
 from sqlalchemy import Engine, and_, exists, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
+from scr.DB.crud.job_claim_fence import claim_fenced_candidate, discover_candidates, lock_fenced_candidate
 
 from scr.stores.access import StudentAccessContext
 
@@ -103,6 +104,7 @@ class OpenNativeAnswer:
     #: B3 (2026-11-05): ``model_cold_start`` while the answer waits for a
     #: sleeping model (``MODEL_WAIT_FAILURE_KINDS``); never an answer text.
     failure_kind: str | None = None
+    owner_identity_epoch: str | None = None
 
 
 #: Job states that hold no acceptance capacity (``_assert_acceptance_capacity``):
@@ -127,7 +129,7 @@ def _open_native_answer(row: RagChatJob) -> OpenNativeAnswer:
     return OpenNativeAnswer(
         job_id=row.id, owner_user_id=row.owner_user_id, site=row.site, channel_id=row.channel_id,
         question_message_id=row.question_message_id, source_revision=row.source_revision, state=row.state,
-        failure_kind=row.failure_kind,
+        failure_kind=row.failure_kind, owner_identity_epoch=row.owner_identity_epoch,
     )
 
 
@@ -244,6 +246,7 @@ class ClaimedRagChatJob:
     # B9: the staging keys of the files this answer still waits for
     # (``scr.DB.schemas.pending_files``); ``None`` once none is pending.
     pending_file_keys_json: str | None = None
+    owner_identity_epoch: str | None = None
 
 
 @dataclass(frozen=True)
@@ -466,8 +469,18 @@ class RagChatJobRepository:
         """
 
         validate_access_user_id(access.user_id)
+        if access.identity_epoch is not None and (not isinstance(access.identity_epoch, str) or len(access.identity_epoch) != 64 or any(
+            char not in "0123456789abcdef" for char in access.identity_epoch
+        )):
+            raise ValueError("identity epoch is invalid")
         validate_uuid(job_id, "job_id")
         site = validate_job_site(site)
+        if access.identity_epoch is not None:
+            # Acceptance holds the owner advisory lock before this subject row;
+            # retirement must not acquire that advisory lock while holding subject.
+            from scr.stores.access.retirement_operation import require_identity_writable
+            require_identity_writable(self._session, site=site, owner_user_id=access.user_id,
+                                      identity_epoch=access.identity_epoch)
         channel_id = validate_job_source_identifier(channel_id, "channel_id")
         question_message_id = validate_job_source_identifier(question_message_id, "question_message_id")
         source_revision = _source_revision(source_revision)
@@ -511,6 +524,8 @@ class RagChatJobRepository:
         if existing_by_id is not None:
             if (
                 existing_by_id.owner_user_id != access.user_id
+                or (existing_by_id.owner_identity_epoch is not None
+                    and existing_by_id.owner_identity_epoch != access.identity_epoch)
                 or existing_by_id.kind != "answer"
                 or existing_by_id.site != site
                 or existing_by_id.channel_id != channel_id
@@ -537,6 +552,7 @@ class RagChatJobRepository:
         )
         fields = {
             "owner_user_id": access.user_id,
+            "owner_identity_epoch": access.identity_epoch,
             "kind": "answer",
             "site": site,
             "channel_id": channel_id,
@@ -931,6 +947,7 @@ class RagChatJobRepository:
 
         return bool(self._session.scalar(select(exists().where(
             RagChatJob.owner_user_id == access.user_id,
+            RagChatJob.owner_identity_epoch == access.identity_epoch,
             RagChatJob.site == site,
             RagChatJob.channel_id == channel_id,
         ))))
@@ -1057,7 +1074,7 @@ class RagChatJobRepository:
             job_id=job_id, lease_fence=lease_fence,
             actual_raven_reply_message_id=actual_raven_reply_message_id,
         )
-        if job.owner_user_id != validate_access_user_id(access.user_id):
+        if job.owner_user_id != validate_access_user_id(access.user_id) or job.owner_identity_epoch != access.identity_epoch:
             raise JobLeaseLost("native delivery owner is no longer active")
         if job.answer_reason in ASSISTANT_TURN_REASONS:
             # M13 T15: a command reply is not conversation content; it gets
@@ -1205,14 +1222,15 @@ class RagChatJobRepository:
         validate_access_user_id(access.user_id)
         site = validate_job_site(site)
         channel_id = validate_job_source_identifier(channel_id, "channel_id")
-        state_key = canonical_raven_provenance_key(
-            record_type="conversation_state", values=(access.user_id, site, channel_id, "state")
-        )
+        from scr.DB.crud.memory_epoch import state_provenance_key
+        state_key = state_provenance_key(owner=access.user_id, site=site, channel=channel_id,
+                                         epoch=access.identity_epoch)
         state = self._session.scalar(
             select(UserMemoryFact)
             .where(
                 UserMemoryFact.record_type == "conversation_state",
                 UserMemoryFact.raven_provenance_key == state_key,
+                UserMemoryFact.owner_identity_epoch == access.identity_epoch,
             )
             .with_for_update()
         )
@@ -1224,6 +1242,7 @@ class RagChatJobRepository:
                 RagChatJob.kind == "summary", RagChatJob.chat_id.is_(None),
                 RagChatJob.owner_user_id == access.user_id, RagChatJob.site == site,
                 RagChatJob.channel_id == channel_id,
+                RagChatJob.owner_identity_epoch == access.identity_epoch,
                 RagChatJob.state.in_({"pending", "processing", "generating"}),
             )
             .order_by(RagChatJob.accepted_at.asc(), RagChatJob.id.asc())
@@ -1260,7 +1279,8 @@ class RagChatJobRepository:
         """CAS a native summary and resolve/coalesce its fenced auxiliary job."""
         current = utc_now()
         job = self._active_lease(job_id=job_id, lease_fence=lease_fence, state="generating", now=current)
-        if job.kind != "summary" or job.chat_id is not None or job.owner_user_id != access.user_id:
+        if (job.kind != "summary" or job.chat_id is not None or job.owner_user_id != access.user_id
+                or job.owner_identity_epoch != access.identity_epoch):
             raise JobLeaseLost("native summary job is no longer active")
         updated = ChatMemoryRepository(self._session).compare_and_set_native_summary(
             access=access, site=job.site, channel_id=job.channel_id,
@@ -1398,7 +1418,7 @@ class RagChatJobRepository:
         if not isinstance(window_seconds, (int, float)) or not 0 < window_seconds <= 86_400:
             raise ValueError("failure notice window is invalid")
         oldest = current - timedelta(seconds=window_seconds)
-        job = self._session.scalar(
+        statement = (
             select(RagChatJob)
             .where(
                 RagChatJob.kind == "answer",
@@ -1415,9 +1435,8 @@ class RagChatJobRepository:
                 or_(RagChatJob.lease_expires_at.is_(None), RagChatJob.lease_expires_at <= current),
             )
             .order_by(RagChatJob.completed_at.asc(), RagChatJob.id.asc())
-            .with_for_update(skip_locked=True)
-            .limit(1)
         )
+        job = claim_fenced_candidate(self._session, statement)
         if job is None:
             return None
         job.lease_fence += 1
@@ -1542,23 +1561,20 @@ class RagChatJobRepository:
             )
         )
         provenance = RagChatJob.chat_id.is_(None)
-        job = self._session.scalar(
+        answer_statement = (
             select(RagChatJob)
             .where(eligible, provenance, RagChatJob.kind == "answer", ~prior_answer)
             .order_by(RagChatJob.available_at.asc(), RagChatJob.accepted_at.asc(), RagChatJob.id.asc())
-            .with_for_update(skip_locked=True)
-            .limit(1)
         )
+        job = claim_fenced_candidate(self._session, answer_statement)
         if job is None:
-            job = self._session.scalar(
-                select(RagChatJob)
-                # Title jobs are no longer claimed (2026-11-02); a stored
-                # pending title row simply stays unclaimed.
-                .where(eligible, provenance, RagChatJob.kind == "summary")
+            # Title jobs are not claimed; only summary work remains.
+            summary_statement = (
+                select(RagChatJob).where(eligible, provenance, RagChatJob.kind == "summary")
                 .order_by(RagChatJob.available_at.asc(), RagChatJob.accepted_at.asc(), RagChatJob.id.asc())
-                .with_for_update(skip_locked=True)
-                .limit(1)
             )
+            job = claim_fenced_candidate(self._session, summary_statement)
+
         if job is None:
             return None
         job.state = "processing"
@@ -2281,13 +2297,11 @@ class RagChatJobRepository:
             ),
         )
         provenance = RagChatJob.chat_id.is_(None)
-        job = self._session.scalar(
-            select(RagChatJob)
-            .where(eligible, provenance)
+        statement = (
+            select(RagChatJob).where(eligible, provenance)
             .order_by(RagChatJob.accepted_at.asc(), RagChatJob.id.asc())
-            .with_for_update(skip_locked=True)
-            .limit(1)
         )
+        job = claim_fenced_candidate(self._session, statement)
         if job is None:
             return None
         job.state = "delivering"
@@ -2331,19 +2345,17 @@ class RagChatJobRepository:
         if not 1 <= limit <= 100:
             raise ValueError("limit must be between 1 and 100")
         current = _now(now)
-        jobs = list(
-            self._session.scalars(
-                select(RagChatJob)
-                .where(
-                    RagChatJob.state == "generating",
-                    RagChatJob.lease_expires_at.is_not(None),
-                    RagChatJob.lease_expires_at <= current,
-                )
-                .order_by(RagChatJob.lease_expires_at.asc(), RagChatJob.id.asc())
-                .with_for_update(skip_locked=True)
-                .limit(limit)
-            )
-        )
+        statement = select(RagChatJob).where(
+            RagChatJob.state == "generating", RagChatJob.lease_expires_at.is_not(None),
+            RagChatJob.lease_expires_at <= current,
+        ).order_by(RagChatJob.site, RagChatJob.owner_user_id, RagChatJob.id)
+        candidates = discover_candidates(self._session, statement, limit=limit)
+        jobs = []
+        for candidate in candidates:
+            job = lock_fenced_candidate(self._session, statement, candidate)
+            if job is not None:
+                jobs.append(job)
+
         for job in jobs:
             # No persisted answer can be inferred for an expired generation:
             # a native answer is only ever recorded through the fenced
@@ -2402,6 +2414,7 @@ class RagChatJobRepository:
         question_digest = hashlib.sha256(question.encode("utf-8")).hexdigest() if question is not None else None
         fields = {
             "owner_user_id": access.user_id,
+            "owner_identity_epoch": access.identity_epoch,
             "kind": kind,
             "site": site,
             "channel_id": channel_id,
@@ -2512,6 +2525,7 @@ class RagChatJobRepository:
         rag_library_selection_digest: str | None = None,
         rag_library_selection_version: int | None = None,
         pending_file_keys_json: str | None = None,
+        owner_identity_epoch: str | None = None,
     ) -> None:
         # Correlation is first-acceptance metadata, deliberately outside the
         # deterministic source identity.  A retry can arrive under a fresh
@@ -2521,6 +2535,7 @@ class RagChatJobRepository:
         if (
             job.job_key != job_key
             or job.owner_user_id != owner_user_id
+            or job.owner_identity_epoch != owner_identity_epoch
             or job.kind != kind
             or job.site != site
             or job.channel_id != channel_id
@@ -2612,6 +2627,7 @@ class RagChatJobRepository:
             failure_kind=job.failure_kind,
             answer_reason=job.answer_reason,
             pending_file_keys_json=job.pending_file_keys_json,
+            owner_identity_epoch=job.owner_identity_epoch,
         )
 
 
@@ -2913,16 +2929,31 @@ class RagChatJobNativeStore:
     def preselect_course(self, **kwargs) -> CourseSelectionState:
         with self._session_factory() as session:
             with session.begin():
+                access = kwargs.get("access")
+                if access is not None and access.identity_epoch is not None:
+                    from scr.stores.access.retirement_operation import require_identity_writable
+                    require_identity_writable(session, site=kwargs["site"], owner_user_id=access.user_id,
+                                              identity_epoch=access.identity_epoch)
                 return RagChatJobRepository(session).preselect_course(**kwargs)
 
     def inherit_course_selection(self, **kwargs) -> CourseSelectionState:
         with self._session_factory() as session:
             with session.begin():
+                access = kwargs.get("access")
+                if access is not None and access.identity_epoch is not None:
+                    from scr.stores.access.retirement_operation import require_identity_writable
+                    require_identity_writable(session, site=kwargs["site"], owner_user_id=access.user_id,
+                                              identity_epoch=access.identity_epoch)
                 return RagChatJobRepository(session).inherit_course_selection(**kwargs)
 
     def clear_preselected_course(self, **kwargs) -> CourseSelectionState:
         with self._session_factory() as session:
             with session.begin():
+                access = kwargs.get("access")
+                if access is not None and access.identity_epoch is not None:
+                    from scr.stores.access.retirement_operation import require_identity_writable
+                    require_identity_writable(session, site=kwargs["site"], owner_user_id=access.user_id,
+                                              identity_epoch=access.identity_epoch)
                 return RagChatJobRepository(session).clear_preselected_course(**kwargs)
 
 

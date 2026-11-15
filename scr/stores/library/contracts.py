@@ -549,6 +549,7 @@ class ClaimedCleanupContext:
     original_relative_path: str | None
     original_retention: OriginalRetention = "private"
     index_profile: StoredIndexProfile = INDEX_PROFILE
+    original_digest: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

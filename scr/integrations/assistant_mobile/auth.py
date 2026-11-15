@@ -127,7 +127,7 @@ class BearerVerificationPolicy:
             raise ValueError("allowed_client_ids must name at least one client")
         for name in ("cache_seconds", "negative_cache_seconds"):
             value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 3_600:
+            if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_POSITIVE_CACHE_SECONDS:
                 raise ValueError(f"{name} must be an integer between 0 and 3600")
         if self.channel not in PRINCIPAL_CHANNELS:
             raise ValueError("channel is invalid")
@@ -183,6 +183,9 @@ class VerdictCache(Protocol[_V]):
     def put(self, key: str, value: _V, *, ttl_seconds: float) -> None: ...
 
 
+from scr.shared.mobile_cache_policy import MAX_POSITIVE_CACHE_SECONDS
+
+
 class BearerIdentityVerifier:
     """``verify(token, client_ip=...) -> StudentPrincipal`` (see the module docstring)."""
 
@@ -196,8 +199,12 @@ class BearerIdentityVerifier:
         wall_clock: Callable[[], float] = time.time,
         positive_cache: VerdictCache[StudentPrincipal] | None = None,
         negative_cache: VerdictCache[bool] | None = None,
+        identity_epoch_resolver: Callable[[str], str] | None = None,
+        positive_cache_guard=None,
     ) -> None:
         self._authority = authority
+        self._positive_cache_guard = positive_cache_guard
+        self._identity_epoch_resolver = identity_epoch_resolver
         self._policy = policy
         self._limiter = limiter
         self._wall_clock = wall_clock
@@ -208,10 +215,10 @@ class BearerIdentityVerifier:
             negative_cache if negative_cache is not None else _DeadlineCache(max_entries=_CACHE_ENTRIES, clock=clock)
         )
 
-    def verify(self, token: str, *, client_ip: str) -> StudentPrincipal:
+    def verify(self, token: str, *, client_ip: str, require_epoch: bool = False) -> StudentPrincipal:
         key = sha256(token.encode("utf-8")).hexdigest()
         cached = self._positive.get(key)
-        if cached is not None:
+        if cached is not None and (not require_epoch or cached.identity_epoch is not None):
             return cached
         if self._limiter.throttled(client_ip):
             LOGGER.warning("mobile_auth_refused reason=throttled")
@@ -219,10 +226,23 @@ class BearerIdentityVerifier:
         if self._negative.get(key):
             self._deny(key, client_ip, "negative_cache", remember=False)
         try:
-            principal, lifetime = self._check(token)
+            principal, lifetime = self._check(token, require_epoch=require_epoch)
         except _Refused as refused:
             self._deny(key, client_ip, refused.reason, remember=True)
-        self._positive.put(key, principal, ttl_seconds=min(lifetime, float(self._policy.cache_seconds)))
+        ttl = min(lifetime, float(self._policy.cache_seconds))
+        if self._positive_cache_guard is None:
+            self._positive.put(key, principal, ttl_seconds=ttl)
+        else:
+            try:
+                token = self._positive_cache_guard(principal.sub)
+            except Exception as error:
+                raise MobileAuthUnavailable("identity admission unavailable") from error
+            if token is None:
+                raise MobileAuthUnavailable("identity retirement is active")
+            try:
+                self._positive.put(key, principal, ttl_seconds=ttl)
+            finally:
+                token.close()
         return principal
 
     def _deny(self, key: str, client_ip: str, reason: str, *, remember: bool) -> NoReturn:
@@ -232,7 +252,7 @@ class BearerIdentityVerifier:
         LOGGER.info("mobile_auth_refused reason=%s", reason)
         raise MobileAuthDenied("the bearer token was refused", reason=DENIAL_REASONS.get(reason, "token_refused"))
 
-    def _check(self, token: str) -> tuple[StudentPrincipal, float]:
+    def _check(self, token: str, *, require_epoch: bool = False) -> tuple[StudentPrincipal, float]:
         """The principal and how long (seconds) the token stays valid; ``_Refused`` or ``MobileAuthUnavailable``."""
 
         with _frappe_errors("introspect"):
@@ -248,14 +268,38 @@ class BearerIdentityVerifier:
             user = required_name(self._authority.get_logged_user(token))
         if facts.email is not None and facts.email.casefold() != user.casefold():
             raise _Refused("email_mismatch")
+        initial_exp = facts.exp
+        epoch = None
+        if require_epoch:
+            if self._identity_epoch_resolver is None:
+                raise MobileAuthUnavailable("identity epoch unavailable")
+            try:
+                epoch = self._identity_epoch_resolver(user)
+            except Exception as error:
+                raise MobileAuthUnavailable("identity epoch unavailable") from error
+            if not isinstance(epoch, str) or len(epoch) != 64 or any(c not in "0123456789abcdef" for c in epoch):
+                raise MobileAuthUnavailable("identity epoch unavailable")
+            with _frappe_errors("introspect"):
+                again = self._authority.introspect_token(token)
+            checked_at = self._wall_clock()
+            if again.active is not True:
+                raise _Refused("inactive")
+            if again.client_id != facts.client_id or again.client_id not in self._policy.allowed_client_ids:
+                raise _Refused("client_id")
+            if again.exp is None or min(initial_exp, again.exp) <= checked_at:
+                raise _Refused("expired")
+            if again.email is not None and again.email.casefold() != user.casefold():
+                raise _Refused("email_mismatch")
+            facts = again
+            now = checked_at
         principal = StudentPrincipal(
             sub=user,
             role="student",
             channel=self._policy.channel,
             client_id=facts.client_id,
-            expires_at=datetime.fromtimestamp(facts.exp, UTC),
+            expires_at=datetime.fromtimestamp(facts.exp, UTC), identity_epoch=epoch,
         )
-        return principal, facts.exp - now
+        return principal, min(initial_exp, facts.exp) - now
 
 
 class _Refused(Exception):

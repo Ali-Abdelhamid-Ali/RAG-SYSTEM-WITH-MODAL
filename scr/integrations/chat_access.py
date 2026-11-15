@@ -230,7 +230,20 @@ class ChatBearerGateMiddleware:
                 trusted_hops=getattr(authenticator, "client_ip_trusted_hops", 1),
             )
             try:
-                owner = await authenticator.owner_for_token(token, client_ip=address)  # type: ignore[union-attr]
+                from scr.integrations.retirement_http_barrier import retirement_http_enabled
+                if retirement_http_enabled(scope):
+                    principal_fn = getattr(authenticator, "principal_for_token", None)
+                    if not callable(principal_fn):
+                        raise ChatBearerUnavailable("identity epoch unavailable")
+                    principal = await principal_fn(token, client_ip=address)
+                    from scr.integrations.retirement_http_barrier import acquire_http_identity, HttpIdentityUnavailable
+                    try:
+                        await acquire_http_identity(scope, owner=principal.sub, epoch=principal.identity_epoch)
+                    except HttpIdentityUnavailable as error:
+                        raise ChatBearerUnavailable("identity admission unavailable") from error
+                    owner = principal.sub
+                else:
+                    owner = await authenticator.owner_for_token(token, client_ip=address)
             except ChatBearerDenied:
                 refusal = (401, "unauthorized")
             except ChatBearerThrottled:
@@ -320,9 +333,22 @@ async def _resolve_raven_access(
     owner_value, channel = principal.owner_user_id, principal.channel_id
     if not isinstance(owner_value, str) or not isinstance(channel, str):
         raise HTTPException(status_code=401, detail="unauthorized")
+    from scr.integrations.frappe_rest.composition import raven_integration_for
+    from scr.integrations.frappe_rest.job_identity_epoch import job_identity_epoch
+    from scr.integrations.retirement_http_barrier import acquire_http_identity, HttpIdentityUnavailable
+    from starlette.concurrency import run_in_threadpool
+    from scr.integrations.retirement_http_barrier import retirement_http_enabled
+    if retirement_http_enabled(request.scope):
+        try:
+            client = raven_integration_for(request.app).admission_identity_client()
+            epoch = await run_in_threadpool(job_identity_epoch, client, owner_value)
+            await acquire_http_identity(request.scope, owner=owner_value, epoch=epoch)
+        except Exception as error:
+            raise HTTPException(status_code=503, detail="identity_unavailable") from error
     try:
         owner = StudentAccessContext(
-            user_id=validate_access_user_id(owner_value), role="student", course_offering_ids=()
+            user_id=validate_access_user_id(owner_value), role="student", course_offering_ids=(),
+            identity_epoch=getattr(request.state, "retirement_identity_epoch", None),
         )
     except ValueError as exc:
         raise HTTPException(status_code=401, detail="unauthorized") from exc
@@ -364,7 +390,8 @@ async def _resolve_bearer_access(request: Request, *, chat_id: UUID) -> Resolved
         raise HTTPException(status_code=503, detail="chat_not_configured")
     try:
         owner = StudentAccessContext(
-            user_id=validate_access_user_id(owner_value), role="student", course_offering_ids=()
+            user_id=validate_access_user_id(owner_value), role="student", course_offering_ids=(),
+            identity_epoch=getattr(request.state, "retirement_identity_epoch", None),
         )
     except ValueError as exc:
         raise HTTPException(status_code=401, detail="unauthorized") from exc

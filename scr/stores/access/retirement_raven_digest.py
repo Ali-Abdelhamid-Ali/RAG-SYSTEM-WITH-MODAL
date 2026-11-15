@@ -1,0 +1,71 @@
+"""Canonical durable Raven job manifest and receipt validation."""
+from hashlib import sha256
+import json
+import re
+from sqlalchemy import select
+from scr.DB.models.rag_chat_job import RagChatJob
+from scr.DB.models.retirement_raven_manifest import RetirementRavenManifest, RetirementRavenReceipt
+from scr.stores.access.retirement_operation import RetirementOperationConflict
+from scr.stores.access.retirement_raven_origin import classify_job_origin
+
+SCOPE = 'known_physical_or_unclassified_references_removed'
+_HEX = re.compile(r'\A[0-9a-f]{64}\Z')
+
+
+def current_raven_manifest_document(session, operation):
+    """Check exact job coverage and return the canonical manifest document."""
+    jobs = list(session.scalars(select(RagChatJob).where(
+        RagChatJob.site == operation.site, RagChatJob.owner_user_id == operation.owner_user_id,
+        RagChatJob.owner_identity_epoch == operation.identity_epoch).with_for_update()))
+    rows = list(session.scalars(select(RetirementRavenManifest).where(
+        RetirementRavenManifest.reference == operation.reference).with_for_update()))
+    indexed = {row.job_id: row for row in rows}
+    if set(indexed) != {str(job.id) for job in jobs}:
+        raise RetirementOperationConflict('Raven job manifest is incomplete')
+    items = []
+    for job in jobs:
+        row = indexed[str(job.id)]
+        if (row.site, row.owner_user_id, row.identity_epoch, row.channel_id,
+            row.question_message_id, row.raven_reply_message_id) != (
+            operation.site, operation.owner_user_id, operation.identity_epoch, job.channel_id,
+            job.question_message_id, job.raven_reply_message_id):
+            raise RetirementOperationConflict('Raven job manifest binding changed')
+        if row.source_kind != classify_job_origin(session, job):
+            raise RetirementOperationConflict('Raven source classification changed')
+        if row.source_kind == 'mobile_verified':
+            continue
+        items.append({'job_id': row.job_id, 'channel_id': row.channel_id,
+                      'question_message_id': row.question_message_id,
+                      'raven_reply_message_id': row.raven_reply_message_id, 'source_kind': row.source_kind})
+    document = {'version': 2, 'reference': operation.reference,
+                'items': sorted(items, key=lambda item: item['job_id'])}
+    return document
+
+
+def raven_manifest_digest(document):
+    return sha256(json.dumps(document, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode()).hexdigest()
+
+
+def current_raven_manifest_digest(session, operation):
+    return raven_manifest_digest(current_raven_manifest_document(session, operation))
+
+
+def require_raven_removal_receipt(session, operation):
+    """Validate persisted authenticated scope and still-current exact manifest.
+
+    SQL is trusted; this is not later cryptographic re-verification of an expired
+    HTTP signature. A receipt is not evidence of an exhaustive Raven inventory.
+    """
+    receipt = session.get(RetirementRavenReceipt, operation.reference, with_for_update=True)
+    if receipt is None:
+        raise RetirementOperationConflict('Raven removal acknowledgement required')
+    try:
+        metadata = json.loads(receipt.signed_ack)
+    except (TypeError, ValueError) as error:
+        raise RetirementOperationConflict('Raven receipt metadata invalid') from error
+    if (not isinstance(metadata, dict) or set(metadata) != {'scope', 'key_id', 'body_sha256'}
+            or metadata['scope'] != SCOPE or not isinstance(metadata['key_id'], str) or not metadata['key_id']
+            or not isinstance(metadata['body_sha256'], str) or not _HEX.fullmatch(metadata['body_sha256'])
+            or receipt.manifest_digest != current_raven_manifest_digest(session, operation)):
+        raise RetirementOperationConflict('Raven receipt does not match current manifest')
+    return receipt.manifest_digest

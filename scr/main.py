@@ -977,6 +977,8 @@ def create_app() -> FastAPI:
     # proves the bearer token of a ``/v1/chats*`` request before any body
     # byte, and the signed gate (inside it) leaves those paths alone.
     app.add_middleware(ChatBearerGateMiddleware)
+    from scr.integrations.retirement_http_barrier import RetirementHttpBarrierMiddleware
+    app.add_middleware(RetirementHttpBarrierMiddleware)
     app.add_middleware(RequestObservabilityMiddleware)
     chat_auth = ChatApiAuthSettings.from_environment()
     setattr(app.state, CHAT_API_AUTH_SETTINGS_STATE, chat_auth)

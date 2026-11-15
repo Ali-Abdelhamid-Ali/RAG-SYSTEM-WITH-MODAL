@@ -164,10 +164,14 @@ class NativeLangGraphMemory:
         store_factory = self._fact_store_factory or NativeApprovedFactStore
         store = store_factory(self._session_factory, access=access, site=site, channel_id=channel_id)
         context = NativeMemoryContext(messages, summary, summary_version, summary_watermark, access, store.namespace, self._renderer, system_byte_budget)
-        thread = memory_thread_id(owner_user_id=access.user_id, site=site, channel_id=channel_id, selection_epoch=selection_epoch)
+        thread = memory_thread_id(owner_user_id=access.user_id, site=site, channel_id=channel_id, selection_epoch=selection_epoch, identity_epoch=access.identity_epoch)
         config = {"configurable": {"thread_id": thread}}
+        if access.identity_epoch is not None:
+            from scr.stores.Orchestration.checkpoint_ownership import commit_checkpoint_scope
+            commit_checkpoint_scope(self._session_factory, owner_user_id=access.user_id,
+                identity_epoch=access.identity_epoch, site=site, channel_id=channel_id)
         with self._checkpoints.open() as saver:
-            self._checkpoints.purge_other_epochs(saver, prefix=memory_thread_prefix(owner_user_id=access.user_id, site=site, channel_id=channel_id), current_thread=thread)
+            self._checkpoints.purge_other_epochs(saver, prefix=memory_thread_prefix(owner_user_id=access.user_id, site=site, channel_id=channel_id, identity_epoch=access.identity_epoch), current_thread=thread)
             graph = build_native_memory_graph(checkpointer=saver, store=store)
             previous = graph.get_state(config).values
             if _requires_purge(previous, context):
@@ -180,6 +184,6 @@ class NativeLangGraphMemory:
         return context.result[0]
 
     def purge(self, *, access: StudentAccessContext, site: str, channel_id: str, selection_epoch: int) -> None:
-        thread = memory_thread_id(owner_user_id=access.user_id, site=site, channel_id=channel_id, selection_epoch=selection_epoch)
+        thread = memory_thread_id(owner_user_id=access.user_id, site=site, channel_id=channel_id, selection_epoch=selection_epoch, identity_epoch=access.identity_epoch)
         with self._checkpoints.open() as saver:
             saver.delete_thread(thread)

@@ -503,6 +503,7 @@ class LibraryWorker:
         lms_sync_interval_seconds: int | None = None,
         model_gate: ModelWaitGate | None = None,
         alert_sink: LmsSyncAlertSink | None = None,
+        semantic_checkpoint_root: str | None = None,
     ) -> None:
         if not 1 <= lease_seconds <= 3_600:
             raise ValueError("RAVEN_LIBRARY_JOB_LEASE_SECONDS must be 1..3600")
@@ -510,6 +511,7 @@ class LibraryWorker:
             raise ValueError("an LMS sync interval needs an LMS sync service")
         if allowed_job_ids is not None and (not isinstance(allowed_job_ids, frozenset) or len(allowed_job_ids) > 100 or any(type(value) is not UUID for value in allowed_job_ids)):
             raise ValueError("library job allowlist is invalid")
+        self._semantic_checkpoint_root = semantic_checkpoint_root
         self._allowed_job_ids = allowed_job_ids
         self._session_factory = session_factory
         self._pipeline = pipeline
@@ -743,7 +745,13 @@ class LibraryWorker:
                 with observing as observation:
                     if observation is not None and self._active_trace is not None:
                         self._active_trace.observed(observation)
-                    draft, chunks = self._pipeline.prepare(context)
+                    if self._semantic_checkpoint_root:
+                        from scr.stores.library.semantic_scope_lock import semantic_version_lock
+                        with semantic_version_lock(self._semantic_checkpoint_root, context.version_id, create_root=True):
+                            lease.renew_now()  # authoritative fence, checked after the filesystem lock
+                            draft, chunks = self._pipeline.prepare(context)
+                    else:
+                        draft, chunks = self._pipeline.prepare(context)
             self._trace_stage("extraction", extraction_started)
             if self._active_trace is not None:
                 try:
@@ -823,6 +831,13 @@ class LibraryWorker:
                         relative_path=context.original_relative_path,
                         retention=context.original_retention,
                     )
+                if self._semantic_checkpoint_root:
+                    from scr.stores.library.semantic_checkpoint_cleanup import remove_semantic_checkpoint_scope
+                    from scr.stores.library.semantic_scope_lock import semantic_version_lock
+                    with semantic_version_lock(self._semantic_checkpoint_root, context.version_id):
+                        lease.renew_now()  # verify this cleanup fence after waiting for the writer
+                        remove_semantic_checkpoint_scope(root=self._semantic_checkpoint_root,
+                            version_id=context.version_id, original_digest=context.original_digest)
                 self._transaction(
                     lambda repository: repository.complete_job(
                         job_id=context.job_id,
@@ -1033,6 +1048,7 @@ def run_library_worker_from_environment(
             lms_sync_interval_seconds=None if lms_sync is None else lms_sync[1],
             model_gate=ModelWaitGate(probe=model_probe, settings=LibraryModelWaitSettings.from_environment()),
             alert_sink=alert_sink,
+            semantic_checkpoint_root=os.getenv("RAVEN_LIBRARY_SEMANTIC_CHECKPOINT_ROOT") or None,
         )
         hybrid_qdrant.provision()
         while True:

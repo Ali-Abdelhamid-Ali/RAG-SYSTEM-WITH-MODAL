@@ -10,9 +10,14 @@ import tempfile
 
 _scope = ContextVar('semantic_checkpoint_scope', default=None)
 
+
+def semantic_scope_directory(version_id, original_digest):
+    """Stable directory key shared by semantic checkpoint writes and cleanup."""
+    return sha256(f"{version_id}:{original_digest}".encode()).hexdigest()
+
 @contextmanager
 def checkpoint_scope(version_id, original_digest):
-    token = _scope.set(f'{version_id}:{original_digest}')
+    token = _scope.set(semantic_scope_directory(version_id, original_digest))
     try:
         yield
     finally:
@@ -28,7 +33,7 @@ class SemanticCheckpoint:
         if self.root is None or scope is None:
             return None
         key = sha256(json.dumps([self.profile, texts], ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
-        return self.root / sha256(scope.encode()).hexdigest() / (key + '.json')
+        return self.root / scope / (key + '.json')
 
     @staticmethod
     def validate(values, count):

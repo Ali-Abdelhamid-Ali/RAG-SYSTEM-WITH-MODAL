@@ -194,6 +194,8 @@ class IsolatedLibraryRuntime:
     session_factory: Callable[[], Any]
     identity_resolver: "RavenLibraryIdentityResolver"
     original_store: LibraryOriginalStore
+    site: str | None = None
+    account_epoch_resolver: Callable[[str], str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1086,12 +1088,20 @@ def initialize_isolated_library_runtime(
             )
         )
     )
+    account_epoch_resolver = None
+    if integration_mode == "rest":
+        from functools import partial
+        from scr.integrations.frappe_rest.composition import raven_integration_for
+        from scr.integrations.frappe_rest.job_identity_epoch import job_identity_epoch
+        account_epoch_resolver = partial(job_identity_epoch, raven_integration_for(app).admission_identity_client())
     runtime = IsolatedLibraryRuntime(
         session_factory=session_factory,
         identity_resolver=RavenLibraryIdentityResolver(
             session_factory, identity_client=identity_client
         ),
         original_store=LibraryOriginalStore(root),
+        site=getattr(settings, "site", None),
+        account_epoch_resolver=account_epoch_resolver,
     )
     app.state.rag_library_identity_client = identity_client
     app.state.rag_library_runtime = runtime

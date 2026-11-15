@@ -189,7 +189,7 @@ def _in_progress(content: Any) -> bool:
     return isinstance(data, dict) and data.get("status") == "request_in_progress"
 
 
-async def _authenticated(request: Request) -> tuple[AssistantMobileService, str] | JSONResponse:
+async def _authenticated(request: Request, *, require_epoch: bool = False, private: bool = True) -> tuple[AssistantMobileService, Any] | JSONResponse:
     """The header-only gate: token present, service mounted, token valid -- before any body byte.
 
     The client address (the failed-check budget's key) is the trusted header
@@ -210,12 +210,19 @@ async def _authenticated(request: Request) -> tuple[AssistantMobileService, str]
         trusted_hops=service.settings.client_ip_trusted_hops,
     )
     try:
-        principal = await service.identify(token, client_ip=address)
+        from scr.integrations.retirement_http_barrier import acquire_http_identity, HttpIdentityUnavailable, retirement_http_enabled
+        protected = private and retirement_http_enabled(request.scope)
+        principal = await service.identify(token, client_ip=address, require_epoch=True) if require_epoch or protected else await service.identify(token, client_ip=address)
+        if protected:
+            try:
+                await acquire_http_identity(request.scope, owner=principal.sub, epoch=principal.identity_epoch)
+            except HttpIdentityUnavailable:
+                return _error(path, 503, "The assistant is not available.", reason="identity_unavailable", settings=service.settings)
     except MobileRefusal as refusal:
         return _refusal(path, refusal, service.settings)
     except MobileUnavailable as unavailable:
         return _unavailable(path, service.settings, unavailable)
-    return service, principal.sub
+    return service, principal if require_epoch else principal.sub
 
 
 async def _run(request: Request, call: Any, settings: Any = None) -> JSONResponse:
@@ -281,22 +288,24 @@ router = APIRouter(tags=[ASSISTANT_MOBILE_TAG])
     }}},
 )
 async def assistant_ask(request: Request) -> JSONResponse:
-    gate = await _authenticated(request)
+    multipart = (request.headers.get("content-type") or "").lower().startswith("multipart/form-data")
+    gate = await _authenticated(request, require_epoch=True) if multipart else await _authenticated(request)
     if isinstance(gate, JSONResponse):
         return gate
     service, owner = gate
-    if (request.headers.get("content-type") or "").lower().startswith("multipart/form-data"):
-        return await _ask_with_image(request, service, owner)
+    if multipart:
+        return await _ask_with_image(request, service, owner.sub, owner.identity_epoch)
     declared = request.headers.get("content-length")
     if declared is not None and (not declared.isdigit() or int(declared) > _MAX_BODY_BYTES):
         return _error(_path(request), 417, "Invalid request.", reason="body_too_large", settings=service.settings)
     body = await request.body()
     if len(body) > _MAX_BODY_BYTES:
         return _error(_path(request), 417, "Invalid request.", reason="body_too_large", settings=service.settings)
-    return await _run(request, service.ask(owner, body, selections=service.selections(request)), service.settings)
+    epoch = getattr(request.state, "retirement_identity_epoch", None)
+    return await _run(request, service.ask(owner, body, selections=service.selections(request), identity_epoch=epoch), service.settings)
 
 
-async def _ask_with_image(request: Request, service: AssistantMobileService, owner: str) -> JSONResponse:
+async def _ask_with_image(request: Request, service: AssistantMobileService, owner: str, identity_epoch: str) -> JSONResponse:
     """``ask`` as ``multipart/form-data``: the same fields plus up to ``max_images`` ``image`` parts (2026-11-03)."""
 
     image_limit = getattr(service.image_stager, "max_input_bytes", MAX_IMAGE_BYTES)
@@ -327,7 +336,7 @@ async def _ask_with_image(request: Request, service: AssistantMobileService, own
         images = tuple([await _read_file(upload, image_limit) for upload in uploads])
         body = json.dumps(fields, ensure_ascii=False).encode("utf-8")
         return await _run(
-            request, service.ask(owner, body, selections=service.selections(request), images=images), service.settings,
+            request, service.ask(owner, body, selections=service.selections(request), images=images, identity_epoch=identity_epoch), service.settings,
         )
     except MobileRefusal as refusal:
         return _refusal(_path(request), refusal, service.settings)
@@ -394,7 +403,7 @@ async def assistant_conversations(
     responses={200: _ENVELOPE, **{status: _ERRORS[status] for status in (401, 429, 503)}},
 )
 async def assistant_status(request: Request) -> JSONResponse:
-    gate = await _authenticated(request)
+    gate = await _authenticated(request, private=False)
     if isinstance(gate, JSONResponse):
         return gate
     service, _owner = gate
@@ -462,10 +471,12 @@ async def _read_file(upload: Any, limit: int) -> bytes:
     responses={202: _ENVELOPE, **{status: _ERRORS[status] for status in (401, 403, 417, 429, 503)}},
 )
 async def assistant_upload_files(request: Request) -> JSONResponse:
-    gate = await _authenticated(request)
+    gate = await _authenticated(request, require_epoch=True)
     if isinstance(gate, JSONResponse):
         return gate
-    _service, owner = gate
+    _service, principal = gate
+    request.state.mobile_upload_principal = principal
+    owner = principal.sub
     files = _files(request)
     if isinstance(files, JSONResponse):
         return files

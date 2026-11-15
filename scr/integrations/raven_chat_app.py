@@ -161,9 +161,13 @@ def create_raven_chat_app(
         **documentation_urls(),
     )
     app.add_middleware(SignedServiceAuthMiddleware, maximum_bytes=MAX_SIGNED_BODY_BYTES)
+    from scr.integrations.retirement_http_barrier import RetirementHttpBarrierMiddleware
+    app.add_middleware(RetirementHttpBarrierMiddleware)
     app.state.chat_service = service
     app.state.chat_store = service._store
     app.state.raven_chat_session_factory = session_factory
+    from scr.integrations.retirement_http_barrier import configure_retirement_http
+    configure_retirement_http(app, session_factory)
     app.state.lease_manager = active_leases
     app.state.raven_chat_settings = active
     job_runtime = RavenJobRuntimeSettings.from_environment()
@@ -367,6 +371,8 @@ def initialize_raven_chat_service(app: FastAPI) -> tuple[AsyncMedMoClient, Lease
     )
     app.state.chat_store = app.state.chat_service._store
     app.state.raven_chat_session_factory = session_factory
+    from scr.integrations.retirement_http_barrier import configure_retirement_http
+    configure_retirement_http(app, session_factory)
     app.state.lease_manager = leases
     app.state.raven_chat_settings = active
     job_runtime = RavenJobRuntimeSettings.from_environment()
@@ -444,6 +450,9 @@ def install_native_raven_job_lifecycle(app: Any) -> NativeRavenRuntimePorts:
         service_auth_settings=getattr(app.state, "raven_service_auth_settings", None),
     )
     runtime = RavenJobRuntimeSettings.from_environment()
+    from scr.integrations.frappe_rest.job_identity_epoch import compose_job_account_resolver
+    integration = raven_integration_for(app)
+    identity_epoch_resolver = compose_job_account_resolver(integration)
     job_service = RavenJobService(
         session_factory=session_factory,
         adapter=chat_service._adapter,
@@ -453,6 +462,7 @@ def install_native_raven_job_lifecycle(app: Any) -> NativeRavenRuntimePorts:
         stream_publisher=getattr(app.state, "raven_stream_publisher", None),
         # Capacity plan 2026-11-09: a burst waits for the quota locks.
         accept_lock_wait_seconds=runtime.capacity.accept_lock_wait_seconds,
+        job_identity_epoch_resolver=identity_epoch_resolver,
     )
     app.state.raven_job_service = job_service
     app.state.raven_native_job_lifecycle = RavenNativeJobLifecycle(

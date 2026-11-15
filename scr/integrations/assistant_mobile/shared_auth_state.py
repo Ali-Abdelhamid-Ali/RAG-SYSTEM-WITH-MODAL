@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -79,8 +80,9 @@ def _skipped(operation: str) -> None:
 class RedisPrincipalVerdicts:
     """Token hash -> ``StudentPrincipal`` with a TTL (the verifier's positive cache)."""
 
-    def __init__(self, client: Any, *, channel: str) -> None:
+    def __init__(self, client: Any, *, channel: str, clock: Callable[[], float] = time.time) -> None:
         self._client = client
+        self._clock = clock
         self._prefix = f"{_PREFIX}ok:{channel}:"
 
     def get(self, key: str) -> StudentPrincipal | None:
@@ -93,10 +95,13 @@ class RedisPrincipalVerdicts:
             return None
         try:
             fields = json.loads(raw)
+            deadline = fields.get("cache_valid_until")
+            if isinstance(deadline, bool) or not isinstance(deadline, (int, float)) or not math.isfinite(deadline) or not self._clock() < deadline:
+                return None
             expires = fields.get("expires_at")
             return StudentPrincipal(
                 sub=fields["sub"], role=fields["role"], channel=fields["channel"], client_id=fields["client_id"],
-                expires_at=datetime.fromisoformat(expires) if expires is not None else None,
+                expires_at=datetime.fromisoformat(expires) if expires is not None else None, identity_epoch=fields.get("identity_epoch"),
             )
         except (KeyError, TypeError, ValueError):
             return None
@@ -104,9 +109,11 @@ class RedisPrincipalVerdicts:
     def put(self, key: str, value: StudentPrincipal, *, ttl_seconds: float) -> None:
         if ttl_seconds <= 0:
             return
+        # Mint before SET: a delayed Redis command cannot extend authorization.
+        deadline = self._clock() + ttl_seconds
         payload = json.dumps({
-            "sub": value.sub, "role": value.role, "channel": value.channel, "client_id": value.client_id,
-            "expires_at": value.expires_at.isoformat() if value.expires_at is not None else None,
+            "cache_valid_until": deadline, "sub": value.sub, "role": value.role, "channel": value.channel, "client_id": value.client_id,
+            "expires_at": value.expires_at.isoformat() if value.expires_at is not None else None, "identity_epoch": value.identity_epoch,
         })
         try:
             self._client.set(self._prefix + key, payload, px=max(int(ttl_seconds * 1000), 1))

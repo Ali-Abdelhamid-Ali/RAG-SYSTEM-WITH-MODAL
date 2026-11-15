@@ -61,6 +61,9 @@ TRANSACTION_RACE_ATTEMPTS = 3
 
 def is_transaction_race(error: BaseException) -> bool:
     """Whether ``error`` is a lost race that a fresh transaction may retry (B2)."""
+    from scr.stores.access.retirement_operation import RetirementSubjectRace
+    if isinstance(error, RetirementSubjectRace):
+        return True
     original = getattr(error, "orig", None)
     code = original.args[0] if original is not None and getattr(original, "args", None) else None
     return isinstance(error, OperationalError) and code in _TRANSACTION_RACE_CODES
@@ -2169,6 +2172,7 @@ class LibraryRepository:
             cleanup_path,
             version.original_retention,
             version.index_profile,
+            original_digest=version.original_digest,
         )
 
     def request_resource_deletion(self, *, actor: LibraryActor, resource_id: UUID) -> list[RagLibraryJob]:
@@ -2201,6 +2205,28 @@ class LibraryRepository:
         resource.private_content_key = None
         self._audit(actor, resource_id=resource.id, action="resource_deletion_requested")
         self._session.flush()
+        return jobs
+
+    def resume_private_resource_deletion(self, *, actor: LibraryActor, resource_id: UUID) -> list[RagLibraryJob]:
+        """Retry existing fenced cleanup jobs without reopening a withdrawn resource."""
+        resource = self._resource_locked(resource_id)
+        if (resource.scope != "private" or resource.owner_user_id != actor.owner_user_id
+                or resource.owner_identity_epoch != actor.identity_epoch
+                or actor.identity_epoch is None or not actor.permits_course(resource.course_ref)):
+            raise LibraryAccessDenied("private resource ownership does not match")
+        if resource.publication_state != "deletion_pending":
+            raise LibraryConflict("resource deletion is not pending")
+        jobs = []
+        versions = self._session.scalars(select(RagLibraryVersion).where(
+            RagLibraryVersion.resource_id == resource.id, RagLibraryVersion.state != "deleted"
+        ).with_for_update())
+        for version in versions:
+            if version.state != "deletion_pending":
+                raise LibraryConflict("pending resource has an unfenced version")
+            job = self._existing_job(kind="cleanup", version_id=version.id)
+            if job is None:
+                raise LibraryConflict("deletion-pending version has no cleanup job")
+            jobs.append(self._revive_cleanup_job(job, version))
         return jobs
 
     def finalize_resource_deletion(self, *, resource_id: UUID) -> None:
