@@ -12,9 +12,7 @@ from scr.stores.access.retirement_worker_barrier import RetirementWorkerBarrier
 from scr.stores.library.hybrid_qdrant import LibraryHybridQdrantStore
 from scr.stores.library.qdrant import LibraryQdrantSettings
 from scr.stores.library.storage import LibraryOriginalStore
-from scr.stores.access.retirement_trace_service import TraceRetirementService
-from scr.trace_langsmith import LangSmithSettings, LangSmithTraceExporter
-from scr.trace_redaction import TraceExportSettings, TraceRedactor
+from scr.stores.access.retirement_trace_client import create_retirement_trace_client
 from scr.stores.access.retirement_tenant import RetirementTenantScope
 
 
@@ -39,16 +37,9 @@ def run_retirement_process(environ, *, stop_event):
     factory=create_session_factory(DatabaseSettings.from_environment(environ))
     tenant_scope=RetirementTenantScope.from_environment(environ)
     qdrant=None
-    trace_exporter=None
+    trace_client=None
     try:
-        trace_settings=TraceExportSettings.from_environment(environ)
-        trace_service=None
-        if trace_settings.enabled:
-            trace_exporter=LangSmithTraceExporter(LangSmithSettings.from_environment(trace_settings, environ))
-            trace_service=TraceRetirementService(client=trace_exporter._client,
-                project_name=trace_exporter._settings.project,
-                project_fingerprint=trace_exporter.private_project_fingerprint(),
-                redactor=TraceRedactor.from_settings(trace_settings),ledger_root=original_root)
+        trace_service, trace_client = create_retirement_trace_client(environ, ledger_root=original_root)
         checkpoints=NativeMySQLCheckpoints(factory)
         barrier=RetirementWorkerBarrier(original_root,factory)
         qdrant=LibraryHybridQdrantStore(settings=LibraryQdrantSettings.from_environment(environ))
@@ -58,10 +49,14 @@ def run_retirement_process(environ, *, stop_event):
             hybrid_qdrant=qdrant,checkpoint_store=checkpoints,retry_failed=True,trace_service=trace_service,
             tenant_scope=tenant_scope))
     finally:
-        if trace_exporter is not None: trace_exporter.close()
-        if qdrant is not None: qdrant.close()
-        engine=getattr(factory,'kw',{}).get('bind')
-        if engine is not None: engine.dispose()
+        try:
+            if trace_client is not None: trace_client.close()
+        finally:
+            try:
+                if qdrant is not None: qdrant.close()
+            finally:
+                engine=getattr(factory,'kw',{}).get('bind')
+                if engine is not None: engine.dispose()
 
 
 def main():

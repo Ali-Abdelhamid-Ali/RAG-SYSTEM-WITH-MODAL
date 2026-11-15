@@ -777,6 +777,13 @@ def publish_verification_receipt(directory, receipt):
         os.close(descriptor)
 
 
+def private_project_fingerprint(settings: LangSmithSettings) -> str:
+    """Bind private evidence to endpoint, project and credential without exposing them."""
+    key_hash = hashlib.sha256(settings.api_key.encode()).hexdigest()
+    return hashlib.sha256(json.dumps([settings.endpoint, settings.project, key_hash],
+        separators=(',', ':')).encode()).hexdigest()
+
+
 class LangSmithTraceExporter:
     """Export redacted traces to LangSmith through the official SDK client."""
 
@@ -873,9 +880,7 @@ class LangSmithTraceExporter:
 
     def private_project_fingerprint(self):
         """Bind marker to this endpoint, project and credential without persisting any value."""
-        key_hash = hashlib.sha256(self._settings.api_key.encode()).hexdigest()
-        return hashlib.sha256(json.dumps([self._settings.endpoint, self._settings.project, key_hash],
-            separators=(',', ':')).encode()).hexdigest()
+        return private_project_fingerprint(self._settings)
 
     def export_private(self, trace, *, ledger, site, owner, epoch, job_id, kind):
         """Emit synchronously with a durable unresolved marker before the first request."""

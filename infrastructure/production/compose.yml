@@ -615,10 +615,10 @@ services:
       RAG_TRACE_EXPORT_ENABLED: "false"
       LANGSMITH_TRACING: "false"
       LANGCHAIN_TRACING_V2: "false"
-    env_file:
-      - path: ${RAG_SECRETS_DIR:?set the absolute secrets directory}/app.env
-        required: true
+    # Reuse the configured provider for read/delete only; no trace exporter.
+    env_file: *app-env-files
     volumes:
+      - rag-app-secrets:/run/rag-secrets:ro
       - rag-library-originals:/var/lib/raven-library/originals
       - rag-mobile-images:/var/lib/rag-mobile-images
     read_only: true
@@ -634,7 +634,8 @@ services:
       mariadb-rag: {condition: service_healthy}
       qdrant: {condition: service_healthy}
       qdrant-init: {condition: service_completed_successfully}
-    networks: [backend]
+    # Same existing outbound network used by API/library for LangSmith TLS.
+    networks: [backend, egress]
 
   # The only process holding the Modal URLs and the Modal proxy token
   # (${RAG_SECRETS_DIR}/gateway.env).  Egress to Modal only.

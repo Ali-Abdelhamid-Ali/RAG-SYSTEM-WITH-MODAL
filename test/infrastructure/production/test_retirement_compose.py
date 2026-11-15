@@ -5,7 +5,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def test_retirement_profile_uses_only_existing_backend_and_storage():
+def test_retirement_profile_uses_existing_storage_and_provider_egress():
     compose = yaml.safe_load((ROOT / 'infrastructure/production/compose.yml').read_text())
     services = compose['services']
     worker, api, dispatcher, library = (services[name] for name in ('retirement', 'api', 'dispatcher', 'library-worker'))
@@ -14,9 +14,10 @@ def test_retirement_profile_uses_only_existing_backend_and_storage():
     assert worker['image'] == api['image'] and worker['pull_policy'] == 'never'
     assert worker['command'] == ['python', '-m', 'scr.stores.access.retirement_process']
     assert (ROOT / 'scr/stores/access/retirement_process.py').is_file()
-    assert worker['networks'] == ['backend'] and compose['networks']['backend']['internal'] is True
+    assert worker['networks'] == ['backend', 'egress'] and compose['networks']['backend']['internal'] is True
     assert 'ports' not in worker and 'build' not in worker
     assert set(worker['volumes']) == {
+        'rag-app-secrets:/run/rag-secrets:ro',
         'rag-library-originals:/var/lib/raven-library/originals',
         'rag-mobile-images:/var/lib/rag-mobile-images'} <= set(api['volumes'])
     env = worker['environment']
@@ -27,6 +28,7 @@ def test_retirement_profile_uses_only_existing_backend_and_storage():
     assert env['ASSISTANT_MOBILE_IMAGE_DIR'] == api['environment']['ASSISTANT_MOBILE_IMAGE_DIR']
     assert env['RAVEN_LIBRARY_SEMANTIC_CHECKPOINT_ROOT'] == library['environment']['RAVEN_LIBRARY_SEMANTIC_CHECKPOINT_ROOT']
     assert all(env[name] == 'false' for name in ('RAG_TRACE_EXPORT_ENABLED', 'LANGSMITH_TRACING', 'LANGCHAIN_TRACING_V2'))
+    assert worker['env_file'] == api['env_file']
     assert worker['restart'] == 'no' and worker['read_only'] is True
 
 
