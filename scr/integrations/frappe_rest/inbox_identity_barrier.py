@@ -1,5 +1,6 @@
 """Retain the existing subject lease across all inbox side effects."""
 import asyncio
+from scr.shared.owned_async_task import run_owned
 from datetime import datetime
 from scr.integrations.frappe_rest.job_identity_epoch import job_account_evidence
 from scr.integrations.frappe_rest.errors import FrappeNotFound
@@ -28,22 +29,7 @@ class InboxIdentityBarrier:
         return await self._run(owner=owner, created_at=None, epoch=epoch, action=action)
 
     async def _run(self, *, owner, created_at, epoch, action):
-        # The child remains alive after cancellation until any in-flight I/O
-        # really returns; otherwise its thread could publish after flock closes.
-        task = asyncio.create_task(self._guarded(owner, created_at, epoch, action))
-        cancelled = False
-        while True:
-            try:
-                result = await asyncio.shield(task)
-                break
-            except asyncio.CancelledError:
-                cancelled = True
-                if task.done():
-                    result = task.result()
-                    break
-        if cancelled:
-            raise asyncio.CancelledError
-        return result
+        return await run_owned(self._guarded(owner, created_at, epoch, action))
 
     async def _guarded(self, owner, created_at, epoch, action):
         try:

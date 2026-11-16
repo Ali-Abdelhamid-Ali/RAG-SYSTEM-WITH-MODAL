@@ -10,6 +10,7 @@ from scr.DB.identity_write_guard import require_identity_writable, _subject_lock
 from scr.integrations.assistant_mobile.question_image_erasure import (
     QuestionImageEvidence, erase_and_verify_file_images, verify_image_path_absent,
 )
+from scr.integrations.assistant_mobile.question_request_scope import question_request_scope
 from scr.integrations.assistant_mobile.question_images import FileMobileImageStore
 from scr.stores.library.semantic_scope_lock import semantic_version_lock
 
@@ -44,6 +45,11 @@ class GuardedQuestionImageStager:
         self._stager, self._factory, self._site = stager, session_factory, site
         self._resolver = identity_epoch_resolver
         self._root = str(stager._store._root)
+
+    def request_scope(self, *, site, owner, request_id):
+        if site != self._site:
+            raise ValueError('question request site conflicts')
+        return question_request_scope(self._root, site=site, owner=owner, request_id=request_id)
 
     @property
     def max_input_bytes(self):

@@ -5,13 +5,18 @@ files are persistent; unlinking one could split an active lock into two inodes.
 """
 from contextlib import contextmanager
 import fcntl
+import errno
 import os
 import stat
 from uuid import UUID
 
 
+class SemanticLockBusy(Exception):
+    """A nonblocking scoped flock is already held."""
+
+
 @contextmanager
-def semantic_version_lock(root: str, version_id: UUID, *, create_root: bool = False):
+def semantic_version_lock(root: str, version_id: UUID, *, create_root: bool = False, blocking: bool = True):
     if not isinstance(root, str) or not root.strip() or not isinstance(version_id, UUID):
         raise ValueError("semantic lock scope is invalid")
     if create_root:
@@ -29,7 +34,12 @@ def semantic_version_lock(root: str, version_id: UUID, *, create_root: bool = Fa
             try:
                 if not stat.S_ISREG(os.fstat(lock_fd).st_mode):
                     raise ValueError("semantic lock file is invalid")
-                fcntl.flock(lock_fd, fcntl.LOCK_EX)
+                try:
+                    fcntl.flock(lock_fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+                except OSError as error:
+                    if not blocking and error.errno in (errno.EACCES, errno.EAGAIN):
+                        raise SemanticLockBusy from error
+                    raise
                 try:
                     yield
                 finally:

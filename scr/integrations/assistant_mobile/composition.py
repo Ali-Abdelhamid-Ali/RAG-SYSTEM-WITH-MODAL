@@ -580,6 +580,7 @@ def build_assistant_mobile_service(
             ttl_seconds=client.settings.identity_cache_seconds,
             max_entries=client.settings.identity_cache_entries,
         ))
+    image_stager = _image_stager(integration, chat_settings, settings, session_factory)
     return AssistantMobileService(
         settings=settings,
         verifier=verifier,
@@ -593,7 +594,8 @@ def build_assistant_mobile_service(
         selection_factory=RequestSelectionResolver,
         site=chat_settings.site,
         present_text=integration.bidi_settings.present,
-        image_stager=_image_stager(integration, chat_settings, settings, session_factory),
+        image_stager=image_stager,
+        request_scope_factory=image_stager.request_scope if image_stager is not None else None,
         course_catalog_factory=RequestCourseCatalog,
         release_material=NativeMaterialRelease(session_factory),
         job_done=job_done_listener(getattr(chat_settings, "redis_url", "") or ""),

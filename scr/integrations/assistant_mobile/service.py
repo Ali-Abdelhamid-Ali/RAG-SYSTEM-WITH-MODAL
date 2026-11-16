@@ -22,9 +22,10 @@ module only adds what the ``eye_college`` contract needs around that:
   (``rag_mobile_assistant_turns``); the job id is deterministic in the
   student, the course and the ``request_id``, so a replay finds the same
   turn and never sends a second question to the model.  A replay that
-  changes the course, lesson, mode or question is refused (417).  A turn
-  whose job was never written (the process stopped in between) is accepted
-  again on replay.
+  changes the course, lesson, mode, question or ordered image bytes is refused
+  (417). New requests bind image bytes, including the empty image list. A
+  matching new turn without a job can resume; legacy turns without a job
+  remain in progress because their original image bytes are unknown.
 * **Rate limit** (R5, 2026-11-05): at most ``rate_limit_per_window`` new
   questions per student per ``rate_window_seconds`` on Raven and mobile
   together (the student's answer jobs in ``rag_chat_jobs``, so every replica
@@ -62,10 +63,10 @@ import math
 import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, AsyncContextManager, Protocol, runtime_checkable
 from uuid import UUID
 
 import anyio
@@ -95,6 +96,7 @@ from scr.integrations.assistant_mobile.store import (
     TurnRecord,
 )
 from scr.integrations.raven_job_contract import canonical_question_digest, deterministic_job_id
+from scr.shared.owned_async_task import run_owned
 from scr.observability import correlation_context
 from scr.shared.lms_access import native_lms_name
 from scr.shared.mobile_channel import mobile_channel_id, mobile_general_channel_id, mobile_message_id
@@ -199,6 +201,10 @@ class SelectionResolver(Protocol):
         ...
 
 
+class QuestionRequestScope(Protocol):
+    def __call__(self, *, site: str, owner: str, request_id: UUID) -> AsyncContextManager[None]: ...
+
+
 @runtime_checkable
 class QuestionImageStager(Protocol):
     def stage(self, *, owner_user_id: str, identity_epoch: str | None, channel_id: str, message_id: str, content: bytes, index: int = 0) -> Any:
@@ -261,6 +267,7 @@ class AssistantMobileService:
     release_material: Callable[..., Any] | None = None
     #: "Job ended" hints (``job_done_notify``); ``None``: the wait polls only.
     job_done: JobDoneWaiter | None = None
+    request_scope_factory: QuestionRequestScope | None = None
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     monotonic: Callable[[], float] = time.monotonic
 
@@ -290,7 +297,20 @@ class AssistantMobileService:
             raise MobileRefusal(
                 417, "course is required unless material is none or the question carries images.", reason="course_required",
             )
-        digest = _turn_digest(request)
+        async def accept_in_scope():
+            scope = (self.request_scope_factory(site=self.site, owner=owner_user_id, request_id=request.request_id)
+                     if self.request_scope_factory else nullcontext())
+            async with scope:
+                return await self._ask_locked(owner_user_id, request, selections=selections,
+                                              images=images, identity_epoch=identity_epoch)
+
+        result = await run_owned(accept_in_scope(), cancellation_wins=True)
+        if isinstance(result, TurnRecord):
+            return self._envelope(await self._wait(result))
+        return result
+
+    async def _ask_locked(self, owner_user_id, request, *, selections, images, identity_epoch) -> TurnRecord | dict[str, Any]:
+        digest = await self._call(_request_digest, request, images)
         existing = await self._call(self.store.find, owner_user_id=owner_user_id, request_id=request.request_id)
         if existing is not None:
             return await self._replay(existing, request, digest, selections=selections, image=images, identity_epoch=identity_epoch)
@@ -331,20 +351,24 @@ class AssistantMobileService:
             winner = await self._call(self.store.find, owner_user_id=owner_user_id, request_id=request.request_id)
             if winner is None:
                 raise MobileUnavailable("turn unavailable", reason="turn_race_lost") from None
-            return await self._replay(winner, request, digest, selections=selections, identity_epoch=identity_epoch)
+            return await self._replay(winner, request, digest, selections=selections, image=images, identity_epoch=identity_epoch)
         await self._accept(record, request.question, selection, images=staged, identity_epoch=identity_epoch)
-        return self._envelope(await self._wait(record))
+        return record
 
     async def _replay(
         self, record: TurnRecord, request: AssistantAskRequest, digest: str, *, selections: SelectionResolver,
         image: tuple[bytes, ...] = (), identity_epoch: str | None = None,
-    ) -> dict[str, Any]:
-        if (record.course, record.lesson, record.mode, record.question_digest, record.channel_id) != (
-            request.course, request.lesson, request.mode, digest,
+    ) -> TurnRecord | dict[str, Any]:
+        legacy = record.question_digest == _turn_digest(request)
+        if (record.course, record.lesson, record.mode, record.channel_id) != (
+            request.course, request.lesson, request.mode,
             self._channel(record.owner_user_id, request.course, request.conversation),
-        ):
+        ) or (record.question_digest != digest and not legacy):
             raise MobileRefusal(417, "request_id was already used for another question.", reason="request_id_reused")
         if await self._call(self.store.job, record) is None:
+            if legacy:
+                # Historical image bytes were not bound; leave the turn for reconciliation.
+                return record
             # Recorded, but the process stopped before the job was written.
             message = mobile_message_id(record.request_id)
             images = await self._stage_image(record.owner_user_id, record.channel_id, message, image, identity_epoch)
@@ -353,12 +377,12 @@ class AssistantMobileService:
                 request, owner_user_id=record.owner_user_id, selections=selections, images=images
             )
             if selection is None and request.effective_material != "none":
-                await self._forget_image(record.channel_id, message, images)
-                await self._call(self.store.delete_unaccepted, record)
+                if await self._call(self.store.delete_unaccepted, record):
+                    await self._forget_image(record.channel_id, message, images)
                 return self._envelope(TurnView("no_sources", record.request_id, record.course, record.lesson, None, None,
                                                question=request.question))
             await self._accept(record, request.question, selection, images=images, identity_epoch=identity_epoch)
-        return self._envelope(await self._wait(record))
+        return record
 
     async def _selection(
         self, request: AssistantAskRequest, *, owner_user_id: str, selections: SelectionResolver,
@@ -427,8 +451,8 @@ class AssistantMobileService:
                 message_id=mobile_message_id(record.request_id), question=question, asked_at=record.created_at,
             )
         except MobileRefusal:
-            await self._forget_image(record.channel_id, message, images)
-            await self._call(self.store.delete_unaccepted, record)
+            if await self._call(self.store.delete_unaccepted, record):
+                await self._forget_image(record.channel_id, message, images)
             raise MobileRefusal(417, "The question could not be accepted.", reason="source_refused") from None
         try:
             if selection is None and self.release_material is not None:
@@ -443,8 +467,8 @@ class AssistantMobileService:
             with correlation_context(**client_request_fields(record.request_id)):
                 job_id = await self.acceptor.accept(source, library_selection=selection)
         except (MobileUnavailable, MobileRefusal):
-            await self._forget_image(record.channel_id, message, images)
-            await self._call(self.store.delete_unaccepted, record)
+            if await self._call(self.store.delete_unaccepted, record):
+                await self._forget_image(record.channel_id, message, images)
             raise
         if job_id != record.job_id:
             raise MobileUnavailable("job identity mismatch", reason="job_identity_mismatch")
@@ -860,3 +884,11 @@ def _turn_digest(request: AssistantAskRequest) -> str:
     )
     return canonical_question_digest(bound)
 
+
+
+def _request_digest(request: AssistantAskRequest, images: tuple[bytes, ...]) -> str:
+    """Bind the exact ordered input bytes, including a proven empty image list."""
+    from hashlib import sha256
+    value = ["mobile-assistant-request-v2", _turn_digest(request),
+             [sha256(image).hexdigest() for image in images]]
+    return sha256(json.dumps(value, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
