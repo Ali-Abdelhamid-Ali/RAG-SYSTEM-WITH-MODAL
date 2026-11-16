@@ -13,11 +13,12 @@ from scr.DB.models.retirement_trace import (RetirementTraceInventory, Retirement
 from scr.shared.retirement_contract import RetirementOperationConflict
 from scr.shared.retirement_erasure_ports import ErasurePorts, RetirementBinding
 from scr.stores.access.retirement_tenant import RetirementTenantScope
+from scr.stores.access.retirement_image_coverage import checked_image_counts
 
 _LEDGERS = (RetirementRavenManifest, RetirementRavenReceipt, RetirementCacheDrain,
     RetirementCheckpointReceipt, RetirementSemanticReceipt, RetirementTraceInventory,
     RetirementTraceProviderInventory, RetirementTraceReceipt, RetirementTraceScopeReceipt)
-_COUNTS = frozenset(('unclassified_job_origin_count', 'known_mobile_image_jobs', 'known_mobile_image_keys',
+_COUNTS = frozenset(('unclassified_job_origin_count', 'unclassified_image_keys_checked', 'known_mobile_image_jobs', 'known_mobile_image_keys',
     'browser_access', 'browser_refresh', 'browser_families', 'browser_identities', 'approved_facts',
     'memory_states', 'retrieval_results', 'message_feedback', 'mobile_turns', 'jobs',
     'private_resources', 'checkpoint_ownership', 'upload_reservations', 'image_reservations'))
@@ -30,7 +31,7 @@ def _require_safe_counts(receipt):
         for key, value in counts.items():
             if key in _COUNTS and type(value) is int and value >= 0: continue
             if key == 'image_proof_scope' and value == 'known_current_jobs_only': continue
-            if key == 'known_mobile_image_root_fingerprint' and isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value): continue
+            if key in ('known_mobile_image_root_fingerprint', 'unclassified_image_root_fingerprint') and isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value): continue
             raise ValueError
     except (TypeError, ValueError):
         raise RetirementOperationConflict('retirement SQL receipt is not anonymous') from None
@@ -55,6 +56,7 @@ def prune_terminal_retirement(session, operation, *, retained_alias, tenant_scop
     if receipt is None or receipt.reference != reference:
         raise RetirementOperationConflict('retirement SQL receipt unavailable')
     _require_safe_counts(receipt)
+    checked_image_counts(receipt)
     # Case-insensitive SQL collations must not broaden the reference scope.
     for model in _LEDGERS:
         references = session.scalars(select(model.reference).where(model.reference == reference).with_for_update())

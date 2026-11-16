@@ -12,6 +12,7 @@ from scr.stores.access.retirement_content_proof import require_owned_content_abs
 from scr.shared.retirement_contract import RetirementOperationConflict
 from scr.stores.access.retirement_raven_digest import persisted_raven_manifest_digest, validate_raven_receipt_metadata
 from scr.stores.access.retirement_trace_evidence import require_trace_scope_receipt, require_unchanged_trace_attempts
+from scr.stores.access.retirement_image_coverage import checked_image_counts
 
 
 def readiness_proofs(session, operation, *, barrier_token, tenant_scope=None, ports):
@@ -23,6 +24,7 @@ def readiness_proofs(session, operation, *, barrier_token, tenant_scope=None, po
     raven = session.get(RetirementRavenReceipt, reference, with_for_update=True)
     if sql is None or drain is None or drain.revoked_at is None:
         raise RetirementOperationConflict('retirement revocation or SQL receipt is unavailable')
+    checked_image_counts(sql)
     now = session.scalar(select(utc_timestamp()))
     if (drain.started_at is None or drain.not_before is None or now < drain.not_before
             or drain.not_before < drain.started_at + timedelta(seconds=MAX_POSITIVE_CACHE_SECONDS + 1)):

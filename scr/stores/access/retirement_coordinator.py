@@ -86,7 +86,8 @@ def _run_cycle(session_factory, *, reference, original_store, image_store, image
         operation = session.get(IdentityRetirementOperation, reference, with_for_update=True, populate_existing=True)
         if subject.active_reference != reference:
             raise RetirementOperationConflict("retirement subject fence unavailable")
-        erase_current_job_images(session, operation, image_data=ports.answering_sql, job_data=ports.job_data, preflight=True)
+        erase_current_job_images(session, operation, image_data=ports.answering_sql, job_data=ports.job_data,
+            store=image_store, root=image_root, preflight=True)
     images = run_retirement_image_cleanup(session_factory, reference=reference, image_store=image_store, image_root=image_root, image_data=ports.answering_sql)
     with session_factory.begin() as session:
         state = ports.library_cycle.advance(session, reference=reference)

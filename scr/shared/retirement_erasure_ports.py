@@ -48,7 +48,7 @@ class EvidencePort(AbsencePort, Protocol):
 
 
 def require_image_data(provider):
-    if any(not callable(getattr(provider, name, None)) for name in ('reservation_states', 'owned_reservations', 'reservations_for_key', 'jobs_for_key', 'erase_reserved', 'erase_verified')):
+    if any(not callable(getattr(provider, name, None)) for name in ('reservation_states', 'owned_reservations', 'reservations_for_key', 'jobs_for_key', 'erase_reserved', 'erase_verified', 'check_candidates_absent')):
         raise RetirementOperationConflict('retirement image provider unavailable')
 
 def require_library_data(provider):
@@ -107,7 +107,7 @@ class ErasurePorts:
         self.validate()
         require_library_data(getattr(self.library_cycle, 'library_data', None))
         require_conversation_data(self.conversation_sql)
-        required = ((self.answering_sql, ('lock_images', 'verify_images', 'reservation_states', 'owned_reservations', 'reservations_for_key', 'jobs_for_key', 'erase_reserved', 'erase_verified', 'remove_turns', 'remove_jobs', 'remove_image_reservations')),
+        required = ((self.answering_sql, ('lock_images', 'verify_images', 'reservation_states', 'owned_reservations', 'reservations_for_key', 'jobs_for_key', 'erase_reserved', 'erase_verified', 'check_candidates_absent', 'remove_turns', 'remove_jobs', 'remove_image_reservations')),
             (self.library_sql, ('lock_uploads', 'preflight_resources', 'remove_resources', 'remove_uploads')),
             (self.browser_sql, ('remove',)), (self.retrieval, ('remove_evidence',)), (self.conversation, ('remove_evidence',)))
         if any(not callable(getattr(port, method, None)) for port, methods in required for method in methods):

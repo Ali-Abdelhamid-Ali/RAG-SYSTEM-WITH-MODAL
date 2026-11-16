@@ -13,7 +13,7 @@ def erase_current_job_images(session, operation, *, image_data, job_data, store=
     require_job_data(job_data)
     binding = RetirementBinding(operation.reference, operation.site, operation.owner_user_id, operation.identity_epoch)
     jobs = job_data.current_jobs(session, binding)
-    verified = []
+    verified, candidates = [], []
     for job in jobs:
         origin = job_data.origin(session, job)
         manifest = None if preflight else session.get(RetirementRavenManifest, (operation.reference, str(job.id)), with_for_update=True)
@@ -23,6 +23,17 @@ def erase_current_job_images(session, operation, *, image_data, job_data, store=
             if not preflight and (manifest.channel_id, manifest.question_message_id) != (job.channel_id, job.question_message_id):
                 raise RetirementOperationConflict('mobile image manifest binding changed')
             verified.append(job)
+        else:
+            candidates.extend((job.channel_id, job.question_message_id, index)
+                              for index in range(MAX_QUESTION_IMAGES))
+    if candidates:
+        try:
+            image_data.check_candidates_absent(store, root, tuple(candidates))
+        except (ValueError, OSError) as error:
+            raise RetirementOperationConflict('unclassified job image coverage unresolved') from error
+    coverage = {} if not candidates else {
+        'unclassified_image_keys_checked': len(candidates),
+        'unclassified_image_root_fingerprint': sha256(os.path.realpath(root).encode()).hexdigest()}
     ids = {job.id for job in verified}
     owned_reservations = image_data.owned_reservations(session, binding)
     expected = (operation.site, operation.owner_user_id, operation.identity_epoch)
@@ -35,7 +46,7 @@ def erase_current_job_images(session, operation, *, image_data, job_data, store=
             raise RetirementOperationConflict('mobile image job binding is shared')
     if not verified:
         return {} if preflight else {'unclassified_job_origin_count': len(jobs), 'image_proof_scope': 'known_current_jobs_only',
-                                    'known_mobile_image_jobs': 0, 'known_mobile_image_keys': 0}
+                                    'known_mobile_image_jobs': 0, 'known_mobile_image_keys': 0, **coverage}
     evidence = []
     for job in verified:
         others = image_data.jobs_for_key(session, job.channel_id, job.question_message_id)
@@ -53,5 +64,6 @@ def erase_current_job_images(session, operation, *, image_data, job_data, store=
     except (ValueError, OSError) as error:
         raise RetirementOperationConflict('mobile image verification failed') from error
     return {'unclassified_job_origin_count': len(jobs) - len(verified), 'image_proof_scope': 'known_current_jobs_only',
+            **coverage,
             'known_mobile_image_jobs': len(verified), 'known_mobile_image_keys': len(evidence),
             'known_mobile_image_root_fingerprint': sha256(os.path.realpath(root).encode()).hexdigest()}

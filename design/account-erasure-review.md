@@ -1,5 +1,19 @@
 # Account erasure candidate — review only
 
+## Follow-up image-completion correction — 2026-11-16
+
+The earlier whole-suite results below apply to de559cd, before this subsequent application correction. A corrected red regression used `FileMobileImageStore._path(_key(...))`, not the prefixed logical key as a filename: a present, expired or symlink candidate could survive while the real SQL/readiness/terminal path returned complete and discarded its job attribution. Those tests use synthetic files, SQLite and synthetic provider/Raven receipts; they do not demonstrate a real student's leftover file.
+
+The storage adapter now checks every possible configured-store key of an unclassified job using the existing non-destructive absence primitive. It runs before unlink and before removing SQL attribution; an existing entry or read error preserves the unresolved operation and its evidence. Actual absence allows normal non-mobile/Raven jobs to proceed, so lack of MobileTurn is not treated as a blanket origin rejection. [Python's Path.lstat contract](https://docs.python.org/3.12/library/pathlib.html#pathlib.Path.lstat) supports checking the directory entry itself, including dangling symlinks; a TTL-aware get would conceal or delete expired entries and is deliberately not used.
+
+The receipt records the checked candidate-key count and configured root fingerprint. One domain validator is reused by SQL replay, readiness and terminal pruning: an old positive unclassified count without this evidence cannot claim readiness; a missing count is not assumed zero. Existing receipts with an explicit zero retain their earlier limited scope. No ownership is inferred from names and unknown bytes are never unlinked. An old positive-count receipt whose jobs were already removed requires separate evidence reconciliation; the counter alone cannot reconstruct the deleted keys.
+
+The final local Linux/amd64 account-erasure plus boundary run passed **625 tests and75 subtests**, with10 explicit paired-source skips,3 historical XFAIL and1 historical XPASS, in47.10s. The enforced architecture ratchet remains287 versus288 baseline. This run reused the matched114-distribution test image, with the exact changed-source overlay hashed privately; it is not a rebuilt application image or a rerun of the earlier10,082-test suite. Corrected red, final input hashes and green logs are retained in `local-linux-runtime/image-coverage-*` and `unclassified-*`.
+
+A separate Mac/Python3.14 source/mock/SQLite run passed **462 tests and81 subtests**, without skips, in12.69s with the unchanged College8ab95c9 and Frappe sources. Existing QA dependencies were reused as a fallback; this is not the production114-package runtime or live Frappe acceptance. Earlier attempts using an incorrect Frappe parent and then missing QA dependencies were recorded as failed setup attempts, not application regressions. The corrected existing-dependency run is retained separately; no packages were installed to force the result.
+
+The proof remains bounded to current configured file storage and participating guarded writers. It does not establish every historical root, live volume identity, provider deletion, deployed worker behavior or full real-account erasure. No server, student data, mobile binary, GitHub Actions or deployment was changed. The feature PR remains a review candidate.
+
 ## Latest local result — 2026-11-16
 
 The tested code/test source is **`de559cd7ca1ae955b00d6181eba8db8e409e1c4c`**. The main Linux validation below ran locally on the Mac in an isolated Linux/amd64 VM; the separate Mac/Python3.14 result is identified explicitly. Python3.12.16 and the114 runtime Python distribution names/versions match the read-only deployed-container metadata snapshot. The test image adds19 test-only distributions; this is version/metadata matching, not a wheel-hash, operating-system or live-environment identity claim. The disposable database reports11.8.9-MariaDB-ubu2404.

@@ -19,6 +19,7 @@ from scr.stores.access.retirement_memory_state import remove_attributed_memory_s
 from scr.stores.access.retirement_checkpoint_sweep import verify_checkpoint_receipts
 from scr.stores.access.retirement_library_progress import advance_retirement_library
 from scr.stores.access.retirement_job_images import erase_current_job_images
+from scr.stores.access.retirement_image_coverage import checked_image_counts
 from scr.shared.retirement_contract import RetirementOperationConflict
 from scr.DB.identity_write_guard import lock_retirement_subject
 from scr.stores.access.retirement_trace_evidence import require_trace_scope_receipt, require_unchanged_trace_attempts
@@ -63,7 +64,7 @@ def finalize_retirement_sql(session_factory, *, reference, barrier_token, semant
         if prior is not None:
             if operation.state != "sql_pass_completed":
                 raise RetirementOperationConflict("SQL receipt state conflicts")
-            return json.loads(prior.counts_json)
+            return checked_image_counts(prior)
         require_raven_removal_receipt(session, operation, job_data=ports.job_data)
         if operation.state != "known_checkpoints_swept":
             raise RetirementOperationConflict("checkpoint cleanup incomplete")

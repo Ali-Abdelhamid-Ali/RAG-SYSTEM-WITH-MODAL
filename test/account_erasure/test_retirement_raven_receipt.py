@@ -1,6 +1,7 @@
 """Real signed Raven acknowledgement, scoped to the durable job manifest."""
 from scr.DB.crud.retirement_job_data import RetirementJobData
 from scr.integrations.retirement_erasure_composition import create_erasure_ports
+from scr.integrations.assistant_mobile.question_images import FileMobileImageStore
 import json
 from pathlib import Path
 import sys
@@ -26,6 +27,7 @@ from scr.stores.access.retirement_sql_finalizer import finalize_retirement_sql
 class SignedRavenReceiptTests(SQLFinalizerFixture):
     def setUp(self):
         super().setUp()
+        self.image_store = FileMobileImageStore(self.tmp.name, min_free_bytes=0, sweep_seconds=60)
         RetirementRavenManifest.__table__.create(self.engine)
         RetirementRavenReceipt.__table__.create(self.engine)
         self.mine = uuid4()
@@ -58,7 +60,8 @@ class SignedRavenReceiptTests(SQLFinalizerFixture):
 
     def run_signed_final(self):
         self.ensure_synthetic_trace_receipt()
-        return finalize_retirement_sql(self.factory, ports=create_erasure_ports(),reference='operation-123',barrier_token=self.token,semantic_root=self.tmp.name)
+        return finalize_retirement_sql(self.factory, ports=create_erasure_ports(),reference='operation-123',barrier_token=self.token,
+            semantic_root=self.tmp.name, image_store=self.image_store, image_root=self.tmp.name)
 
     def test_scope_binding_signature_and_idempotency(self):
         self.assertEqual(self.send(key=self.other).status_code,401)

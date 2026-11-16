@@ -12,7 +12,7 @@ from scr.stores.access.retirement_mobile_turns import remove_attributed_mobile_t
 class AnsweringSQL:
     def __init__(self, job_data, image_storage):
         require_job_data(job_data)
-        if any(not callable(getattr(image_storage, name, None)) for name in ('erase_reserved', 'erase_verified')):
+        if any(not callable(getattr(image_storage, name, None)) for name in ('erase_reserved', 'erase_verified', 'check_candidates_absent')):
             raise RetirementOperationConflict('retirement image storage unavailable')
         self.job_data, self.image_storage = job_data, image_storage
 
@@ -26,6 +26,9 @@ class AnsweringSQL:
 
     def erase_verified(self, store, root, evidence):
         return self.image_storage.erase_verified(store, root, evidence)
+
+    def check_candidates_absent(self, store, root, candidates):
+        return self.image_storage.check_candidates_absent(store, root, candidates)
 
     def lock_images(self, session, binding):
         rows = exact_owned_rows(session, QuestionImageReservation, owner=binding.owner_user_id,
