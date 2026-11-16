@@ -102,11 +102,11 @@ lxml>=5.0,<7.0
 # Exactly pinned, like the four tools below, because this one owns schema DDL:
 # a minor version that changes emitted DDL or revision-graph handling would
 # silently alter what the migration guards assert. The pin sits inside the
-# `>=1.14,<2.0` range that requirements-chat.txt already declares for the
-# runtime, so CI cannot pass against an Alembic the chat image never ships.
+# `>=1.14,<2.0` range that requirements-chat.txt declares. Version 1.20.1
+# matches the observed production runtime; recheck the pin when it changes.
 # Nothing under alembic/ is touched by installing this, and the migration
 # tests that need a real schema still skip without a disposable MariaDB.
-alembic==1.17.1
+alembic==1.20.1
 
 # --- P1 modular-monolith enforcement (lint only; never in a runtime image) ---
 # Exact pins, not ranges. These tools decide whether a change is a boundary
