@@ -1,6 +1,27 @@
 # Account erasure candidate — review only
 
-## Current validation authority — 2026-11-16
+## Latest local result — 2026-11-16
+
+The tested code/test source is **`de559cd7ca1ae955b00d6181eba8db8e409e1c4c`**. The main Linux validation below ran locally on the Mac in an isolated Linux/amd64 VM; the separate Mac/Python3.14 result is identified explicitly. Python3.12.16 and the114 runtime Python distribution names/versions match the read-only deployed-container metadata snapshot. The test image adds19 test-only distributions; this is version/metadata matching, not a wheel-hash, operating-system or live-environment identity claim. The disposable database reports11.8.9-MariaDB-ubu2404.
+
+| Check | Verified result |
+| --- | --- |
+| Original API image and matched-runtime API image | Offline read-only import smokes passed, including absence checks for torch, modal, sentence_transformers and FlagEmbedding. |
+| Dependency compatibility | All114 runtime distributions still match after adding test tools; pip check passed. |
+| Full MariaDB suite | **10,082 passed;30 skipped;3 XFAIL;1 XPASS;95 subtests passed**,1754.05s; container exit0, no OOM. |
+| Reviewed offline acceptance manifest | Manifest validated; contracts stage **9,534 passed;578 skipped;3 XFAIL;1 XPASS;95 subtests passed**,907.33s; result=passed, cleanup=passed, container exit0. |
+| Focused migration/stream/auth/inbox checks |520 passed before the full native run; the harness checks passed9. These overlap the full suite and are not additional unique-pass totals. |
+| Line-and-branch coverage |86.23458696633485%, report only; no threshold or baseline changed. |
+| Architecture/workflow checks |Ratchet287 versus288 baseline;22 planted workflow violations detected and real workflow check passed. Existing expected architecture failures are still explicit. |
+| PR-range secret scan |Gitleaks8.30.1: zero findings through de559cd (70 nonempty commits). The separate70 historical base findings remain recorded, not suppressed. |
+
+The MariaDB census selected554 tests against the configured disposable schema; the hook's wording alone is not a pass count for every body because opt-in skips can still apply. Both full skip lists are retained. Linux's30 skips include10 paired College/Frappe-source checks, opt-in capacity/live-library/Docker checks, Redis fixtures and optional source/wheel caches. Frappe's source requires Python3.14, so those paired cases were not forced into the Python3.12 API image. The unchanged account-erasure source/tests separately passed450 tests and72 subtests without skips on the existing Mac/Python3.14 paired sources. The College candidate remains unchanged at8ab95c9. This does not convert the Linux skips into Linux executions or prove a live Frappe site.
+
+The models, raven, quality and report stages were explicitly not executed by the reviewed offline manifest; GPU/paid-model/live Raven acceptance is not claimed. The final local receipts, full logs, dependency snapshot, cleanup and coverage are preserved privately in `assistant-erasure-candidate-nov15-l8npuys0/local-linux-runtime`, including `matched-native-de559cd-result.json` and `matched-offline-de559cd-result.json`. The schema was dropped and private DB config removed; the owned database was stopped after preserving evidence.
+
+**Still not established:** deletion of an existing provider trace/root/child/feedback, live paired deployment/worker acceptance, or complete erasure of a real account. The provider's latest read-only query still rejected ingestion at its5000 unique-trace limit; an absent-scope202 response is not deletion proof. No GitHub Actions, server mutation, mobile Build, deployment, real-student data change or new provider write took place in this local round. The candidate is locally validated, not activated or certified as whole-account completion. Earlier dated/in-progress sections below preserve the investigation history and are superseded by this result where applicable.
+
+## Validation investigation history — 2026-11-16 (earlier stages superseded)
 
 Salah superseded the earlier CI-only test-image allowance after the manager required all checks to run locally. The approved scope now includes the backend test image and isolated local Linux/MariaDB checks, with no GitHub Actions, server modification, mobile Build or Deploy. Earlier dated CI instructions below are historical evidence, not the current execution policy. GitHub billing does not block these local checks.
 
