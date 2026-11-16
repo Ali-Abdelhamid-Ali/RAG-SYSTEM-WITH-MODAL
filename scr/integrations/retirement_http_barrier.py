@@ -28,7 +28,18 @@ class RetirementHttpBarrierMiddleware:
             return
         scope[_SCOPE_KEY] = []
         try:
-            await self.app(scope, receive, send)
+            errors = []
+
+            async def run_app():
+                try:
+                    await self.app(scope, receive, send)
+                except BaseException as error:
+                    errors.append(error)
+
+            async with anyio.create_task_group() as group:
+                group.start_soon(run_app)
+            if errors:
+                raise errors[0]
         finally:
             for token in reversed(scope.pop(_SCOPE_KEY)):
                 token.close()
