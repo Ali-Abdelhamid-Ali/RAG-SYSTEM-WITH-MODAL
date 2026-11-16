@@ -9,7 +9,7 @@ import json
 import os
 import stat
 from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
-from scr.shared.retirement_contract import RetirementOperationConflict
+from scr.shared.retirement_contract import RetirementOperationConflict, RetirementSubjectRace
 from scr.DB.identity_write_guard import lock_retirement_subject, require_identity_writable
 from scr.shared.retirement_contract import RetirementLease as _Lock
 
@@ -23,6 +23,27 @@ class RetirementWorkerBarrier:
         if not isinstance(root, str) or not root or not os.path.isabs(root):
             raise ValueError("worker barrier requires an absolute shared root")
         self._root, self._factory = root, session_factory
+
+    def _canonical_worker_identity(self, *, site, owner_user_id, identity_epoch):
+        # Four attempts cover the four simultaneous first admissions exercised
+        # by the API contract. Retry only a race raised inside the transaction,
+        # after its context has rolled back, never an uncertain commit failure.
+        for attempt in range(4):
+            body_race = None
+            try:
+                with self._factory() as session, session.begin():
+                    try:
+                        require_identity_writable(session, site=site, owner_user_id=owner_user_id,
+                                                  identity_epoch=identity_epoch)
+                        subject = lock_retirement_subject(session, site=site, owner_user_id=owner_user_id)
+                        canonical = subject.site, subject.owner_user_id
+                    except RetirementSubjectRace as error:
+                        body_race = error
+                        raise
+                return canonical
+            except RetirementSubjectRace as error:
+                if error is not body_race or attempt == 3:
+                    raise
 
     def _lock(self, site: str, owner_user_id: str, *, exclusive: bool):
         if any(not isinstance(v, str) or not v for v in (site, owner_user_id)):
@@ -62,10 +83,8 @@ class RetirementWorkerBarrier:
         # raw user string could split one case-insensitive SQL identity into
         # distinct lock files. Do not hold this transaction while taking flock.
         try:
-            with self._factory() as session, session.begin():
-                require_identity_writable(session, site=site, owner_user_id=owner_user_id, identity_epoch=identity_epoch)
-                canonical = lock_retirement_subject(session, site=site, owner_user_id=owner_user_id)
-                canonical_site, canonical_owner = canonical.site, canonical.owner_user_id
+            canonical_site, canonical_owner = self._canonical_worker_identity(
+                site=site, owner_user_id=owner_user_id, identity_epoch=identity_epoch)
         except RetirementOperationConflict:
             return None
         token = self._lock(canonical_site, canonical_owner, exclusive=False)
