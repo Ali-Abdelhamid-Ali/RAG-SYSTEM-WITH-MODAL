@@ -28,7 +28,7 @@ What this module guarantees
   ``account_names.py``; any disagreement refuses ``run``.
 * **No extra model.**  Only the folders a deployed app reads are prepared;
   repository paths no serving code reads (``onnx/``, ``imgs/``) are not
-  downloaded; the MedMO mirror downloads exactly the pinned manifest's files.
+  downloaded; the MedMO base is downloaded to the quantizer's scratch disk only.
 * **One app, one L4.**  Only ``rag-query-path-inference`` is deployed; it
   serves MedMO, ``/v1/embeddings``, ``/v1/hybrid/embeddings`` (enabled by its
   own container-start self-check) and ``/v1/rerank``.  The standalone
@@ -44,10 +44,9 @@ What this module guarantees
   ``query_path_inference/medmo_model.json`` names the serving folder, the base
   model and its source (2026-11-16: ``MBZUAI/MedMO-8B-Next``, ``requantize``).
   ``requantize`` downloads the pinned base and applies the text-only FP8 recipe
-  on one GPU (``QUANTIZE_GPU``), on any account, with no manual step.  ``mirror``
-  (``prithivMLmods/MedMO-8B-FP8``, verified file by file against
-  ``medmo_content_manifest.json``) is accepted only when the contract serves the
-  mirror's own base model, so the old weights can never land under the new name.
+  on one GPU (``QUANTIZE_GPU``), on any account, with no manual step; the BF16
+  base lives on the container's scratch disk and is never kept on a Volume.
+  The old ``prithivMLmods/MedMO-8B-FP8`` mirror path was removed on 2026-11-16.
   The server refuses to start unless the folder's ``.prepare2.json`` names the
   contracted model.
 * **Idempotent.**  Every artifact gets a ``<dir>.prepare2.json`` manifest
@@ -86,14 +85,13 @@ from .query_path_inference.profiles import DEFAULT_PROFILE as DEFAULT_DEPLOY_PRO
 from .query_path_inference.profiles import apply_profile as apply_deploy_profile
 from .query_path_inference.medmo_model import load_medmo_model_contract
 from .query_path_inference.runtime import default_query_model_paths
-from .shared.model_files import validate_model_artifacts, verify_model_content
+from .shared.model_files import validate_model_artifacts
 
 GPU_MODAL_ROOT = Path(__file__).resolve().parent
 REPOSITORY_ROOT = GPU_MODAL_ROOT.parents[1]
 LIVE_DEPLOYMENT = GPU_MODAL_ROOT / "query_path_inference" / "deployment.py"
 GATEWAY_CONFIG = GPU_MODAL_ROOT / "gateway" / "config.py"
 GATEWAY_APP = GPU_MODAL_ROOT / "gateway" / "app.py"
-MEDMO_CONTENT_MANIFEST_NAME = "medmo_content_manifest.json"
 
 ACCOUNT_TABLE = Path(ACCOUNT.__file__).resolve()
 
@@ -115,9 +113,7 @@ MANIFEST_SCHEMA = "raven-prepare2-artifact/2"
 HF_CACHE_DIRECTORY = ".cache"
 
 KIND_SNAPSHOT = "snapshot"
-KIND_MEDMO_MIRROR = "medmo-mirror"
 KIND_MEDMO_REQUANTIZE = "medmo-requantize"
-MEDMO_SOURCES = ("mirror", "requantize")
 
 #: Each serving package with a ``model_provenance.py`` validates a provenance
 #: file at startup; preparation writes it with the same module, for the
@@ -558,12 +554,9 @@ class ArtifactSpec:
     provenance_package: str | None = None
     revision_metadata_file: str | None = None
     expected_bytes: int | None = None
-    content_manifest: str | None = None
-    content_manifest_sha256: str | None = None
     recipe: dict[str, Any] | None = None
     base_repository: str | None = None
     base_revision: str | None = None
-    base_path: str | None = None
     expected_files: tuple[str, ...] | None = None
     code_sources: tuple[str, ...] = ()
     allow_patterns: tuple[str, ...] | None = None
@@ -589,22 +582,16 @@ def _read_json(path: Path) -> dict[str, Any]:
     return value
 
 
-def build_artifacts(names: AccountNames = NAMES, *, medmo_source: str | None = None) -> tuple[ArtifactSpec, ...]:
+def build_artifacts(names: AccountNames = NAMES) -> tuple[ArtifactSpec, ...]:
     """Exactly the folders the deployed apps read; excluded apps contribute nothing.
 
-    ``medmo_source`` defaults to the one ``medmo_model.json`` names.
+    The MedMO folder is the one ``medmo_model.json`` names, quantized from its base.
     """
 
     served = load_medmo_model_contract()
-    medmo_source = served.source if medmo_source is None else medmo_source
-    if medmo_source not in MEDMO_SOURCES:
-        raise PlanError(f"medmo source must be one of {MEDMO_SOURCES}")
     live = names.live_app
     paths = default_query_model_paths()
     contract = _read_json(paths.contract_manifest)
-    medmo_manifest_path = paths.contract_manifest.with_name(MEDMO_CONTENT_MANIFEST_NAME)
-    medmo_manifest_bytes = medmo_manifest_path.read_bytes()
-    medmo = json.loads(medmo_manifest_bytes)
     entries: dict[tuple[str, str], dict[str, Any]] = {}
 
     runtime_source = f"{Path(inspect.getsourcefile(default_query_model_paths)).relative_to(REPOSITORY_ROOT)}:{inspect.getsourcelines(default_query_model_paths)[1]}"
@@ -622,16 +609,9 @@ def build_artifacts(names: AccountNames = NAMES, *, medmo_source: str | None = N
             entry[key] = value
         entry["consumers"].append(consumer)
 
-    if medmo_source == "mirror" and medmo["base_model_publisher_claim"] != [served.base_repository]:
-        raise PlanError(f"the mirror {medmo['repository']} is built from {medmo['base_model_publisher_claim']}, but "
-                        f"medmo_model.json serves {served.base_repository}; use --medmo-source requantize")
     medmo_volume, medmo_relative = _locate(paths.medmo_model, live.volumes)
-    if medmo_source == "mirror":
-        medmo_repository, medmo_revision = medmo["repository"], medmo["revision"]
-    else:
-        medmo_repository, medmo_revision = served.base_repository, served.base_revision
-    add(medmo_volume, medmo_relative, f"{live.app_name}:{paths.medmo_model}", medmo_repository, medmo_revision,
-        source=runtime_source, medmo=True)
+    add(medmo_volume, medmo_relative, f"{live.app_name}:{paths.medmo_model}", served.base_repository,
+        served.base_revision, source=runtime_source, medmo=True)
     for model, metadata, record in (
         (paths.embedding_model, paths.embedding_metadata, contract["embedding"]),
         (paths.reranker_model, paths.reranker_metadata, contract["reranker"]),
@@ -664,20 +644,11 @@ def build_artifacts(names: AccountNames = NAMES, *, medmo_source: str | None = N
                       code_sources=tuple(entry["sources"]), expected_files=ACCOUNT.VOLUME_FILES.get((volume, relative)),
                       provenance_package=entry.get("provenance_package"),
                       revision_metadata_file=entry.get("revision_metadata_file"))
-        if entry.get("medmo") and medmo_source == "mirror":
+        if entry.get("medmo"):
             specs.append(ArtifactSpec(
-                repository=entry["repository"], revision=entry["revision"], kind=KIND_MEDMO_MIRROR,
-                expected_bytes=sum(int(item["size"]) for item in medmo["expected_files"].values()),
-                content_manifest=medmo_manifest_bytes.decode("utf-8"),
-                content_manifest_sha256=hashlib.sha256(medmo_manifest_bytes).hexdigest(),
-                recipe=TEXT_ONLY_FP8_RECIPE, allow_patterns=tuple(sorted(medmo["expected_files"])), **common,
-            ))
-        elif entry.get("medmo"):
-            base_repository, base_revision = served.base_repository, served.base_revision
-            specs.append(ArtifactSpec(
-                repository=base_repository, revision=base_revision, kind=KIND_MEDMO_REQUANTIZE,
-                recipe=TEXT_ONLY_FP8_RECIPE, base_repository=base_repository, base_revision=base_revision,
-                base_path=str(PurePosixPath("models") / PurePosixPath(base_repository).name), **common,
+                repository=served.base_repository, revision=served.base_revision, kind=KIND_MEDMO_REQUANTIZE,
+                recipe=TEXT_ONLY_FP8_RECIPE, base_repository=served.base_repository,
+                base_revision=served.base_revision, **common,
             ))
         else:
             specs.append(ArtifactSpec(repository=entry["repository"], revision=entry["revision"], kind=KIND_SNAPSHOT,
@@ -780,13 +751,6 @@ def account_mismatches(names: AccountNames = NAMES, artifacts: Sequence[Artifact
         )
     if set(ACCOUNT.VOLUME_FILES) != {(volume, folder) for volume, folders in ACCOUNT.VOLUME_FOLDERS.items() for folder in folders}:
         problems.append(f"table: VOLUME_FILES and VOLUME_FOLDERS name different folders ({_table_citation('VOLUME_FILES')})")
-    for spec in artifacts:
-        if spec.content_manifest:
-            pinned = sorted(json.loads(spec.content_manifest)["expected_files"])
-            problems += _compare(
-                f"file in {spec.volume}:{spec.path}", ACCOUNT.VOLUME_FILES.get((spec.volume, spec.path)) or (), pinned,
-                lambda _name: f"{MEDMO_CONTENT_MANIFEST_NAME} expected_files",
-            )
     return problems + endpoint_mismatches(names)
 
 
@@ -864,12 +828,12 @@ def deploy_proofs(names: AccountNames, base_environment: Mapping[str, str]) -> d
     return {app.app_name: scale_to_zero_proof(app, deploy_environment(app, base_environment)) for app in names.deployed_apps}
 
 
-def build_plan(names: AccountNames = NAMES, *, medmo_source: str | None = None, verify_load: bool = False,
+def build_plan(names: AccountNames = NAMES, *, verify_load: bool = False,
                environ: Mapping[str, str] | None = None) -> dict[str, Any]:
     """Everything a run would do, read only from local files."""
 
     environ = os.environ if environ is None else environ
-    artifacts = build_artifacts(names, medmo_source=medmo_source)
+    artifacts = build_artifacts(names)
     mismatches = account_mismatches(names, build_artifacts(names))
     proofs, proof_error = _settings_or_error(lambda: deploy_proofs(names, environ))
     if proof_error is None and proofs is None:
@@ -887,7 +851,6 @@ def build_plan(names: AccountNames = NAMES, *, medmo_source: str | None = None, 
          "reason": ACCOUNT.INTENTIONALLY_NOT_RECREATED[app.app_name]}
         for app in names.serving_apps if app.app_name in ACCOUNT.INTENTIONALLY_NOT_RECREATED
     ]
-    medmo_manifest_sha256 = next((spec.content_manifest_sha256 for spec in artifacts if spec.content_manifest_sha256), None)
     live = names.live_app
     return {
         "contacts_modal": False,
@@ -928,7 +891,6 @@ def build_plan(names: AccountNames = NAMES, *, medmo_source: str | None = None, 
                             "holds": "the gateway proxy token; created only when the existing one is not on the active account; never printed"},
             "loaded_by": "infrastructure/raven_isolated/api.compose.yml raven-isolated-gateway env_file, after .gateway.runtime.env",
         },
-        "medmo_content_manifest_sha256": medmo_manifest_sha256,
         "functions": {
             "prepare_artifact": {"gpu": None, "cpu": PREPARE_CPU_CORES, "memory_mib": PREPARE_MEMORY_MIB,
                                  "timeout_seconds": PREPARE_TIMEOUT_SECONDS, "max_containers": 1},
@@ -997,8 +959,6 @@ def render_plan(plan: Mapping[str, Any]) -> str:
     if plan["superseded_preparation_apps"]:
         lines.append("Superseded (do not run on the new account): "
                      + ", ".join(item["module"] for item in plan["superseded_preparation_apps"]))
-    if plan["medmo_content_manifest_sha256"]:
-        lines.append(f"Optional serving content check: RAG_QUERY_VERIFY_MEDMO_CONTENT=true RAG_QUERY_MEDMO_CONTENT_MANIFEST_SHA256={plan['medmo_content_manifest_sha256']}")
     return "\n".join(lines)
 
 
@@ -1059,15 +1019,7 @@ def check_serving_postconditions(spec: Mapping[str, Any], target: Path, *, clock
             raise RuntimeError(f"{spec['key']}: download metadata does not record {spec['revision']}")
     if spec.get("provenance_package"):
         PROVENANCE_MODULES[spec["provenance_package"]].validate_pinned_model_provenance(target)
-    if spec["kind"] == KIND_MEDMO_MIRROR:
-        with tempfile.TemporaryDirectory(prefix="prepare2-") as scratch:
-            pinned = Path(scratch) / MEDMO_CONTENT_MANIFEST_NAME
-            pinned.write_bytes(spec["content_manifest"].encode("utf-8"))
-            result["content_receipt"] = verify_model_content(
-                target, pinned, expected_sha256=spec["content_manifest_sha256"],
-                deadline=clock() + PREPARE_TIMEOUT_SECONDS / 2, clock=clock,
-            )
-    if spec["kind"] in (KIND_MEDMO_MIRROR, KIND_MEDMO_REQUANTIZE):
+    if spec["kind"] == KIND_MEDMO_REQUANTIZE:
         result["quantization"] = check_text_only_quantization(json.loads((target / "config.json").read_text(encoding="utf-8")))
     return result
 
@@ -1140,16 +1092,6 @@ def prepare_artifact_at(
         current, reason = artifact_status(spec, volume_root)
         if current:
             return {**summary, "status": "skipped", "reason": reason}
-        if spec["kind"] == KIND_MEDMO_MIRROR and target.is_dir():
-            # A byte-identical copy (for example one copied from another
-            # account) passes the pinned content check without a download.
-            try:
-                checks = check_serving_postconditions(spec, target)
-            except (OSError, ValueError, RuntimeError):
-                pass
-            else:
-                manifest = _write_manifest(spec, volume_root, checks)
-                return {**summary, "status": "adopted", "reason": "matches the pinned content manifest", "bytes": manifest["total_bytes"]}
     manifest_path(volume_root, spec["path"]).unlink(missing_ok=True)
     if force and target.exists():
         shutil.rmtree(target)
@@ -1188,7 +1130,11 @@ def downloader_for(spec: Mapping[str, Any]) -> Callable[[str, str, Path], None]:
 
 
 def _requantize_medmo(spec: Mapping[str, Any], volume_root: Path) -> None:
-    """Re-apply the current text-only FP8 recipe to the pinned base model."""
+    """Apply the text-only FP8 recipe to the pinned base model.
+
+    The BF16 base is downloaded to the container's own scratch disk and
+    discarded with it: only the quantized folder reaches the Volume.
+    """
 
     from huggingface_hub import snapshot_download
     import torch
@@ -1196,8 +1142,9 @@ def _requantize_medmo(spec: Mapping[str, Any], volume_root: Path) -> None:
     from llmcompressor.modifiers.quantization import QuantizationModifier
     from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
 
-    source = volume_root / spec["base_path"]
     target = volume_root / spec["path"]
+    scratch = tempfile.TemporaryDirectory(prefix="prepare2-base-")
+    source = Path(scratch.name)
     snapshot_download(repo_id=spec["base_repository"], revision=spec["base_revision"], local_dir=str(source))
     config = json.loads((source / "config.json").read_text(encoding="utf-8"))
     model = Qwen3VLForConditionalGeneration.from_pretrained(
@@ -1213,6 +1160,7 @@ def _requantize_medmo(spec: Mapping[str, Any], volume_root: Path) -> None:
     for name in BASE_FILES_KEPT_VERBATIM:
         if (source / name).is_file():
             shutil.copyfile(source / name, target / name)
+    scratch.cleanup()
 
 
 # --- Modal ------------------------------------------------------------------
@@ -1463,8 +1411,6 @@ def _parser() -> argparse.ArgumentParser:
     for sub in (plan, run):
         sub.add_argument("--profile", choices=sorted(DEPLOY_PROFILES), default=DEFAULT_DEPLOY_PROFILE,
                          help="tracked deploy profile (query_path_inference/profiles.py) applied to RAG_QUERY_*")
-        sub.add_argument("--medmo-source", choices=MEDMO_SOURCES, default=None,
-                         help="default: the source query_path_inference/medmo_model.json names")
         sub.add_argument("--verify-load", action="store_true",
                          help="after preparing, load every model once on one GPU (costs GPU seconds)")
     return parser
@@ -1490,7 +1436,7 @@ def main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, ou
         return EXIT_REFUSED
     if args.command == "plan":
         try:
-            plan = build_plan(NAMES, medmo_source=args.medmo_source, verify_load=args.verify_load, environ=environ)
+            plan = build_plan(NAMES, verify_load=args.verify_load, environ=environ)
         except (Refused, PlanError) as error:
             # `build_artifacts` refuses an unpinned non-live app before a plan exists: one line, never a traceback.
             _say(out, f"REFUSED: {error}")
@@ -1507,7 +1453,7 @@ def main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, ou
         mismatches = account_mismatches()
         if mismatches:
             raise Refused(f"{len(mismatches)} name mismatch(es) between account_names.py and the serving code; see `plan`")
-        specs = build_artifacts(medmo_source=args.medmo_source)
+        specs = build_artifacts()
         unknown = sorted(set(args.only) - {spec.key for spec in specs})
         if unknown:
             raise Refused(f"unknown artifact keys: {unknown}")

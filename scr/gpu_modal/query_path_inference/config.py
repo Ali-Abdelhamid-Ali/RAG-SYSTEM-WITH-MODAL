@@ -102,8 +102,6 @@ class QueryPathSettings(BaseModel):
     vision_wire_diagnostic_request_id: str | None = Field(
         None, description="One canonical request UUID for one metadata-only last-hop capture per container; off by default."
     )
-    verify_medmo_content: bool = False
-    medmo_content_manifest_sha256: str | None = None
     min_containers: int = Field(1, ge=0, description="Warm-container floor; fixed at one pending measurements.")
     max_containers: int = Field(1, ge=1, description="Container ceiling; at most max_containers_ceiling.")
     # Plan 2026-11-10 (owner: a cold 3500-question burst inside 8 minutes):
@@ -399,8 +397,6 @@ class QueryPathSettings(BaseModel):
 
     @model_validator(mode="after")
     def _validate_relationships(self) -> "QueryPathSettings":
-        if self.verify_medmo_content and (not self.medmo_content_manifest_sha256 or not re.fullmatch(r"[0-9a-f]{64}", self.medmo_content_manifest_sha256)):
-            raise ValueError("MedMo content verification requires pinned manifest SHA-256")
         if self.sglang_tensor_parallel_size != 1:
             raise ValueError("sglang_tensor_parallel_size must be exactly one")
         if self.uvicorn_workers != 1:

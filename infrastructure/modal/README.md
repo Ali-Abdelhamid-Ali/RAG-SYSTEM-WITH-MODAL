@@ -82,8 +82,9 @@ deployment module do not start GPU containers.
 The preparation and deployment command below contacts Modal and can incur costs;
 run it only when ready to perform the GPU smoke test.
 
-The `medmo-model` Volume must contain `MedMO-8B-FP8/config.json` and the
-complete checkpoint, and the `rag-models` Volume the pinned BGE-M3 and
+The `medmo-model` Volume must contain the folder `medmo_model.json` names
+(`MedMO-8B-Next-FP8`, quantized by `prepare2` from `MBZUAI/MedMO-8B-Next`)
+with its `.prepare2.json` record, and the `rag-models` Volume the pinned BGE-M3 and
 reranker snapshots. The serving app does not create empty model volumes or
 download missing weights automatically. Startup checks every shard listed in a
 weight index and rejects missing or empty files. This verifies completeness, not
@@ -97,7 +98,7 @@ python -m scr.gpu_modal.prepare2 run --yes
 ```
 
 The live `rag-query-path-inference` app mounts `medmo-model` at `/weights/medmo`
-(so it reads `/weights/medmo/MedMO-8B-FP8`) and `rag-models` for its
+(so it reads `/weights/medmo/MedMO-8B-Next-FP8`) and `rag-models` for its
 co-resident BGE weights. It validates the pinned BGE and reranker revisions and
 the SHA-256 of its `model_contract.json` at startup.
 

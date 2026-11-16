@@ -126,13 +126,6 @@ SNAPSHOT_IGNORE_PATTERNS = ("onnx/*", "imgs/*")
 #: Paths an older account may hold that no deployed app reads, with the reason.
 #: prepare2 lists them and never creates, downloads or deletes them.
 UNSERVED_PATHS: dict[str, dict[str, str]] = {
-    "medmo-model": {
-        "MedMO-8B-FP8": (
-            "prithivMLmods/MedMO-8B-FP8 (MedMO-8B), served until 2026-11-16; kept only to roll back by pointing "
-            "medmo_model.json at it again (source mirror); no deployed app reads it"
-        ),
-        "models/MedMO-8B-Next": "the BF16 base prepare2 quantizes from; no deployed app reads it",
-    },
     "rag-models": {
         "source/bge-m3-hybrid-5617a9f61b028005": (
             "duplicate of source/bge-m3 (same BAAI/bge-m3 revision 5617a9f61b028005a4858fdac845db406aefb181, about "
@@ -148,11 +141,11 @@ PREPARE2_MANIFEST_SUFFIX = ".prepare2.json"
 
 #: file:line for every name above that the code declares.
 CITATIONS = {
-    "rag-query-path-inference": "scr/gpu_modal/query_path_inference/deployment.py:23,26",
-    "rag-query-path-inference-diagnostic": "scr/gpu_modal/query_path_inference/deployment.py:27",
+    "rag-query-path-inference": "scr/gpu_modal/query_path_inference/deployment.py:22,25",
+    "rag-query-path-inference-diagnostic": "scr/gpu_modal/query_path_inference/deployment.py:26",
     "medmo-8b-fp8-inference": "tools/check_modal_runtime_cost.py:104",
-    "medmo-model": "scr/gpu_modal/query_path_inference/deployment.py:30",
-    "rag-models": "scr/gpu_modal/query_path_inference/deployment.py:30",
+    "medmo-model": "scr/gpu_modal/query_path_inference/deployment.py:28",
+    "rag-models": "scr/gpu_modal/query_path_inference/deployment.py:29",
     "MedMO-8B-Next-FP8": "scr/gpu_modal/query_path_inference/medmo_model.json served_folder",
     "source/bge-m3": "scr/gpu_modal/query_path_inference/runtime.py:54,57",
     "source/bge-reranker-v2-m3": "scr/gpu_modal/query_path_inference/runtime.py:54,58",

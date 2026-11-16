@@ -19,7 +19,7 @@ from typing import Literal
 CONTRACT_FILE = Path(__file__).with_name("medmo_model.json")
 MEDMO_MOUNT = Path("/weights/medmo")
 PREPARE2_MANIFEST_SUFFIX = ".prepare2.json"
-MedmoSource = Literal["mirror", "requantize"]
+MedmoSource = Literal["requantize"]
 _FOLDER = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 _REVISION = re.compile(r"\A[0-9a-f]{40}\Z")
 
@@ -44,8 +44,8 @@ def load_medmo_model_contract(path: Path = CONTRACT_FILE) -> MedmoModelContract:
     repository, revision = data.get("base_repository"), data.get("base_revision")
     if not isinstance(folder, str) or not _FOLDER.fullmatch(folder):
         raise ValueError(f"{path.name}: served_folder must be one plain folder name")
-    if source not in ("mirror", "requantize"):
-        raise ValueError(f"{path.name}: source must be mirror or requantize")
+    if source != "requantize":
+        raise ValueError(f"{path.name}: source must be requantize")
     if not isinstance(repository, str) or repository.count("/") != 1:
         raise ValueError(f"{path.name}: base_repository must be <owner>/<name>")
     if not isinstance(revision, str) or not _REVISION.fullmatch(revision):
@@ -63,8 +63,6 @@ def prepared_model_problem(model_dir: Path, contract: MedmoModelContract) -> str
         return f"no readable prepare2 record next to {model_dir.name}; run prepare2 on this account"
     if identity.get("kind") != f"medmo-{contract.source}":
         return f"{model_dir.name} was prepared as {identity.get('kind')!r}, not medmo-{contract.source}"
-    if contract.source == "mirror":
-        return None  # the mirror's bytes are pinned by medmo_content_manifest.json instead
     held = (identity.get("base_repository"), identity.get("base_revision"))
     if held != (contract.base_repository, contract.base_revision):
         return f"{model_dir.name} holds {held[0]}@{held[1]}, not {contract.base_repository}@{contract.base_revision}"

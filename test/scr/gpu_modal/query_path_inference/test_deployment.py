@@ -47,38 +47,9 @@ def test_serving_rejects_unapproved_pool_overrides(minimum, maximum, buffer):
     assert (options["min_containers"], options["max_containers"], options["buffer_containers"]) == (0, 1, 0)
 
 
-def test_content_verification_and_http_start_share_startup_deadline(monkeypatch):
-    from types import SimpleNamespace
-    from scr.gpu_modal.query_path_inference import deployment as module
-    settings=QueryPathSettings(verify_medmo_content=True, medmo_content_manifest_sha256='a'*64)
-    monkeypatch.setattr(module, '_settings', settings)
-    ticks=iter([100.0, 400.0]); monkeypatch.setattr(module.time,'monotonic',lambda: next(ticks))
-    events=[]
-    def verify(*args,**kwargs):
-        assert kwargs['deadline']==1000.0
-        events.append('verified');return {'files_verified':17}
-    monkeypatch.setattr(module,'verify_model_content',verify)
-    monkeypatch.setattr(module.subprocess,'Popen',lambda *a,**k: events.append('spawn') or object())
-    monkeypatch.setattr(module,'wait_for_server',lambda process,port,timeout,**kwargs: events.append(timeout))
-    module.QueryPathServer._get_user_cls().start._get_raw_f()(SimpleNamespace())
-    assert events==['verified','spawn',600.0]
 
 
-def test_content_verification_failure_prevents_http_process(monkeypatch):
-    from types import SimpleNamespace
-    from scr.gpu_modal.query_path_inference import deployment as module
-    monkeypatch.setattr(module,'_settings',QueryPathSettings(verify_medmo_content=True,medmo_content_manifest_sha256='a'*64))
-    def fail(*a,**k):raise RuntimeError('content mismatch')
-    monkeypatch.setattr(module,'verify_model_content',fail)
-    monkeypatch.setattr(module.subprocess,'Popen',lambda *a,**k: pytest.fail('must not start HTTP'))
-    with pytest.raises(RuntimeError,match='content mismatch'):
-        module.QueryPathServer._get_user_cls().start._get_raw_f()(SimpleNamespace())
 
-
-def test_verified_round_caps_preserve_default_requests():
-    plain = server_options(QueryPathSettings())
-    assert 'cpu' not in plain and 'memory' not in plain
-    bounded = server_options(QueryPathSettings(verify_medmo_content=True, medmo_content_manifest_sha256='a'*64))
-    assert bounded['cpu'] == (0.125, 4)
-    assert bounded['memory'] == (128, 32768)
-    assert (bounded['min_containers'], bounded['max_containers'], bounded['buffer_containers']) == (1, 1, 0)
+def test_the_old_content_verification_setting_is_gone():
+    assert "verify_medmo_content" not in QueryPathSettings.model_fields
+    assert "medmo_content_manifest_sha256" not in QueryPathSettings.model_fields
