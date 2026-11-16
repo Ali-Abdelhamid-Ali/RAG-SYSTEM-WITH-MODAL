@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from test.scr.gpu_modal.query_path_inference.medmo_record import write_prepared_medmo_record
 from scr.gpu_modal.query_path_inference import runtime as runtime_module
 from scr.gpu_modal.query_path_inference import serving_metrics as sm
 from scr.gpu_modal.query_path_inference.config import QueryPathSettings
@@ -75,6 +76,7 @@ def _runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, server_info: di
     for path in (medmo, embedding, reranker):
         path.mkdir()
     (medmo / "config.json").write_text(json.dumps(_MEDMO_CONFIG if medmo_config is None else medmo_config))
+    write_prepared_medmo_record(medmo)
     (embedding / "config.json").write_text(json.dumps({"max_position_embeddings": 8192}))
     embedding_metadata = tmp_path / "embedding.metadata"
     reranker_metadata = tmp_path / "reranker.metadata"

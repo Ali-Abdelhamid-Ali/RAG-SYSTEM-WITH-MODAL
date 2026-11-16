@@ -8,6 +8,7 @@ import signal
 
 import pytest
 
+from test.scr.gpu_modal.query_path_inference.medmo_record import write_prepared_medmo_record
 from scr.gpu_modal.query_path_inference.config import QueryPathSettings
 from scr.gpu_modal.query_path_inference import runtime as runtime_module
 from scr.gpu_modal.query_path_inference.runtime import QueryModelPaths, QueryRuntime, validate_hybrid_parity_receipt
@@ -54,6 +55,7 @@ def test_startup_health_failure_terminates_the_sglang_process_group(
     for path in (medmo, embedding, reranker):
         path.mkdir()
     (medmo / "config.json").write_text(json.dumps({"quantization_config": {"quant_method": "compressed-tensors"}}))
+    write_prepared_medmo_record(medmo)
     (medmo / "tokenizer_config.json").write_text('{}')
     (medmo / "preprocessor_config.json").write_text(json.dumps({"processor_class": "Qwen3VLProcessor", "patch_size": 16, "merge_size": 2}))
     (embedding / "config.json").write_text(json.dumps({"max_position_embeddings": 8192}))
@@ -95,6 +97,7 @@ def test_start_refuses_a_packaged_contract_that_differs_from_server_owned_digest
     for path in (medmo, embedding, reranker):
         path.mkdir()
     (medmo / "config.json").write_text(json.dumps({"quantization_config": {"quant_method": "compressed-tensors"}}))
+    write_prepared_medmo_record(medmo)
     (embedding / "config.json").write_text(json.dumps({"max_position_embeddings": 8192}))
     metadata = tmp_path / "metadata"
     metadata.write_text("5617a9f61b028005a4858fdac845db406aefb181\n")
@@ -115,6 +118,7 @@ def test_start_refuses_mounted_bge_below_the_active_index_length(tmp_path: Path)
     for path in (medmo, embedding, reranker):
         path.mkdir()
     (medmo / "config.json").write_text(json.dumps({"quantization_config": {"quant_method": "compressed-tensors"}}))
+    write_prepared_medmo_record(medmo)
     (embedding / "config.json").write_text(json.dumps({"max_position_embeddings": 1024}))
     metadata = tmp_path / "metadata"
     metadata.write_text("5617a9f61b028005a4858fdac845db406aefb181\n")

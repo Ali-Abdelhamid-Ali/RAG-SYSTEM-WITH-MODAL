@@ -51,10 +51,12 @@ def test_deployed_and_excluded_apps_are_disjoint_and_every_endpoint_has_a_route(
     assert set(table.VOLUME_FILES) == {(volume, folder) for volume, folders in table.VOLUME_FOLDERS.items() for folder in folders}
 
 
-def test_the_medmo_file_list_in_the_table_is_the_pinned_manifest(monkeypatch) -> None:
+def test_the_served_medmo_folder_is_the_one_medmo_model_json_names(monkeypatch) -> None:
     table = _table(monkeypatch)
-    manifest = json.loads((GPU_MODAL / "query_path_inference" / "medmo_content_manifest.json").read_text())
-    assert set(table.VOLUME_FILES[("medmo-model", "MedMO-8B-FP8")]) == set(manifest["expected_files"])
+    served = json.loads((GPU_MODAL / "query_path_inference" / "medmo_model.json").read_text())
+    assert table.VOLUME_FOLDERS["medmo-model"] == (served["served_folder"],)
+    required = set(table.VOLUME_FILES[("medmo-model", served["served_folder"])])
+    assert {"config.json", "chat_template.jinja", "tokenizer.json", "preprocessor_config.json"} <= required
 
 
 def test_every_citation_names_a_file_that_exists(monkeypatch) -> None:

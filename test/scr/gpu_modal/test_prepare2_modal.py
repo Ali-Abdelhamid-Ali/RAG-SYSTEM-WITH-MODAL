@@ -74,7 +74,7 @@ def test_downloads_and_the_gpu_fallback_are_separate_apps(monkeypatch) -> None:
     assert functions["app0"]["name"] == "prepare_artifact" and functions["app1"]["name"] == "requantize_artifact"
     download, quantize = functions["app0"]["options"], functions["app1"]["options"]
     assert "gpu" not in download and download["image"] is module.download_image
-    assert quantize["gpu"] == module.core.QUANTIZE_GPU == "L4" and quantize["image"] is module.quantize_image
+    assert quantize["gpu"] == module.core.QUANTIZE_GPU == "L40S" and quantize["image"] is module.quantize_image
     for options in (download, quantize):
         assert options["max_containers"] == 1 and options["retries"] == 0 and options["timeout"] > 0
         assert "min_containers" not in options and "buffer_containers" not in options  # no warm floor

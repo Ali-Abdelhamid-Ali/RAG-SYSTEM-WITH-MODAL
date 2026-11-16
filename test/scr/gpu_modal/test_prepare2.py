@@ -237,7 +237,7 @@ def test_prepare2_prepares_and_deploys_exactly_what_the_name_table_says(monkeypa
     assert {(item["volume"], item["path"]) for item in plan["artifacts"]} == {
         (volume, folder) for volume, folders in table.VOLUME_FOLDERS.items() for folder in folders
     }
-    medmo = next(item for item in plan["artifacts"] if item["kind"] == module.KIND_MEDMO_MIRROR)
+    medmo = next(item for item in plan["artifacts"] if item["kind"] == module.KIND_MEDMO_REQUANTIZE)
     assert tuple(medmo["required_files"]) == table.VOLUME_FILES[(medmo["volume"], medmo["path"])]
 
 
@@ -290,8 +290,8 @@ def test_no_account_workspace_or_environment_name_is_stored_or_required(monkeypa
 
 @pytest.mark.parametrize("attribute, value, expected", [
     ("VOLUMES", ("Medmo-model", "rag-models"), ["volume: spelling differs -- table 'Medmo-model'", "vs code 'medmo-model' (scr/gpu_modal/"]),
-    ("VOLUME_FOLDERS", {"medmo-model": ("MedMO_8B_FP8",), "rag-models": ("source/bge-m3", "source/bge-reranker-v2-m3")},
-     ["folder in medmo-model: spelling differs -- table 'MedMO_8B_FP8'", "vs code 'MedMO-8B-FP8' (scr/gpu_modal/query_path_inference/runtime.py:"]),
+    ("VOLUME_FOLDERS", {"medmo-model": ("MedMO_8B_Next_FP8",), "rag-models": ("source/bge-m3", "source/bge-reranker-v2-m3")},
+     ["folder in medmo-model: spelling differs -- table 'MedMO_8B_Next_FP8'", "vs code 'MedMO-8B-Next-FP8' (scr/gpu_modal/query_path_inference/runtime.py:"]),
     ("SERVING_APPS", ("rag-query-path-inference", "rag-extra-app"),
      ["serving app: table has 'rag-extra-app' (scr/gpu_modal/account_names.py)"]),
     ("INTENTIONALLY_NOT_RECREATED", {"rag-query-path-inference": "planted exclusion of the live app"},
@@ -406,10 +406,9 @@ def test_unread_repository_paths_are_never_downloaded(monkeypatch, isolated_modu
     specs = {spec.key: spec.to_dict() for spec in module.build_artifacts()}
 
     module.downloader_for(specs["bge-m3"])("BAAI/bge-m3", "r", tmp_path)
-    module.downloader_for(specs["MedMO-8B-FP8"])("p/MedMO", "r", tmp_path)
 
     assert calls[0]["ignore_patterns"] == ["onnx/*", "imgs/*"] and calls[0]["allow_patterns"] is None
-    assert set(calls[1]["allow_patterns"]) == set(_table().VOLUME_FILES[("medmo-model", "MedMO-8B-FP8")])
+    assert specs["MedMO-8B-Next-FP8"]["kind"] == module.KIND_MEDMO_REQUANTIZE
 
 
 def test_every_endpoint_variable_maps_to_a_deployed_app_that_serves_the_route(monkeypatch, isolated_modules) -> None:
@@ -580,14 +579,15 @@ def _run_prepare(module, monkeypatch, log: list, specs) -> tuple[list, list]:
     return module._real_prepare(specs, False), snapshots
 
 
-def test_the_mirror_path_runs_only_the_download_app_from_a_snapshot(monkeypatch, isolated_modules) -> None:
+def test_the_default_path_downloads_then_quantizes_from_one_snapshot(monkeypatch, isolated_modules) -> None:
     module, log = _load(monkeypatch)
 
     results, snapshots = _run_prepare(module, monkeypatch, log, module.build_artifacts())
 
     assert [result["status"] for result in results] == ["stubbed"] * 3
-    assert [label for label, _a, _k in log if label.endswith(".run")] == ["download_app.run"]
-    assert [label for label, _a, _k in log if label.startswith("remote:")] == ["remote:prepare_artifact"] * 3
+    assert [label for label, _a, _k in log if label.endswith(".run")] == ["download_app.run", "requantize_app.run"]
+    assert [label for label, _a, _k in log if label.startswith("remote:")] == (
+        ["remote:prepare_artifact"] * 2 + ["remote:requantize_artifact"])
     assert len(set(snapshots)) == 1 and "prepare2-source-" in str(snapshots[0])
     assert (snapshots[0] is not None) and not snapshots[0].exists()  # a private copy, removed after the run
     assert module.SOURCE_SNAPSHOT is None
@@ -1088,13 +1088,21 @@ def test_the_live_runtime_demands_the_recipe_format(monkeypatch, isolated_module
     assert f'!= "{module.TEXT_ONLY_FP8_RECIPE["quant_method"]}"' in runtime
 
 
-def test_mirror_is_the_default_medmo_source(monkeypatch, isolated_modules) -> None:
+def test_the_served_model_comes_from_medmo_model_json_on_every_account(monkeypatch, isolated_modules) -> None:
     module, _log = _load(monkeypatch)
     run = module._parser()._subparsers._group_actions[0].choices["run"]
-    assert run.get_default("medmo_source") == "mirror"
-    (medmo,) = [spec for spec in module.build_artifacts() if spec.key == "MedMO-8B-FP8"]
-    manifest = json.loads((GPU_MODAL / "query_path_inference" / "medmo_content_manifest.json").read_text())
-    assert (medmo.kind, medmo.repository, medmo.revision) == (module.KIND_MEDMO_MIRROR, manifest["repository"], manifest["revision"])
+    assert run.get_default("medmo_source") is None
+    served = json.loads((GPU_MODAL / "query_path_inference" / "medmo_model.json").read_text())
+    (medmo,) = [spec for spec in module.build_artifacts() if spec.volume == "medmo-model"]
+    assert (medmo.kind, medmo.path, medmo.base_repository, medmo.base_revision) == (
+        module.KIND_MEDMO_REQUANTIZE, served["served_folder"], served["base_repository"], served["base_revision"])
+    assert medmo.recipe == module.TEXT_ONLY_FP8_RECIPE
+
+
+def test_the_old_mirror_can_never_fill_the_next_folder(monkeypatch, isolated_modules) -> None:
+    module, _log = _load(monkeypatch)
+    with pytest.raises(module.PlanError, match="use --medmo-source requantize"):
+        module.build_artifacts(medmo_source="mirror")
 
 
 # --- the MedMO mirror against a pinned content manifest -----------------------

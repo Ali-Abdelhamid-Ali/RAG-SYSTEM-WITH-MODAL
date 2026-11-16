@@ -40,12 +40,16 @@ What this module guarantees
   from the serving code's own settings class that the result is
   ``min_containers=0`` with a 300-second idle scale-down before deploying.
   Any other serving app is refused: no settings class proves its floor.
-* **The MedMO weights are the ones the current code reads.**  The default
-  ``mirror`` source downloads ``prithivMLmods/MedMO-8B-FP8`` at the revision
-  pinned in ``query_path_inference/medmo_content_manifest.json`` and verifies
-  every file against its SHA-256 with the server's own ``verify_model_content``.
-  ``--medmo-source requantize`` re-applies the same text-only FP8 recipe to the
-  pinned base model on one L4; its bytes cannot match the pinned manifest.
+* **The MedMO weights are the ones the current code serves.**
+  ``query_path_inference/medmo_model.json`` names the serving folder, the base
+  model and its source (2026-11-16: ``MBZUAI/MedMO-8B-Next``, ``requantize``).
+  ``requantize`` downloads the pinned base and applies the text-only FP8 recipe
+  on one GPU (``QUANTIZE_GPU``), on any account, with no manual step.  ``mirror``
+  (``prithivMLmods/MedMO-8B-FP8``, verified file by file against
+  ``medmo_content_manifest.json``) is accepted only when the contract serves the
+  mirror's own base model, so the old weights can never land under the new name.
+  The server refuses to start unless the folder's ``.prepare2.json`` names the
+  contracted model.
 * **Idempotent.**  Every artifact gets a ``<dir>.prepare2.json`` manifest
   (identity, per-file SHA-256, quantization summary, tool versions); a rerun
   whose manifest, checksums and serving checks still hold skips it.
@@ -80,6 +84,7 @@ from .bge_reranker_v2_m3_inference import model_provenance as reranker_provenanc
 from .query_path_inference.config import _ENV_PREFIX as QUERY_ENV_PREFIX, QueryPathSettings
 from .query_path_inference.profiles import DEFAULT_PROFILE as DEFAULT_DEPLOY_PROFILE, PROFILES as DEPLOY_PROFILES
 from .query_path_inference.profiles import apply_profile as apply_deploy_profile
+from .query_path_inference.medmo_model import load_medmo_model_contract
 from .query_path_inference.runtime import default_query_model_paths
 from .shared.model_files import validate_model_artifacts, verify_model_content
 
@@ -123,12 +128,13 @@ PROVENANCE_MODULES = {
 }
 
 # --- capacity -------------------------------------------------------------
-# Downloads need no GPU; only re-quantization and the load check do.  L4 is the
-# GPU every current serving app and the current MedMO preparation use.
+# Downloads need no GPU; only re-quantization and the load check do.  L40S, the
+# production serving GPU: L4 capacity ran out on 2026-11-01 and a BF16 8B model
+# (17.5 GB) plus calibration-free FP8 fits its 48 GB with room to spare.
 PREPARE_CPU_CORES = 1.0
 PREPARE_MEMORY_MIB = 2_048
 PREPARE_TIMEOUT_SECONDS = 2 * 60 * 60
-QUANTIZE_GPU = QueryPathSettings.model_fields["modal_gpu"].default
+QUANTIZE_GPU = "L40S"
 QUANTIZE_CPU_CORES = 4.0
 QUANTIZE_MEMORY_MIB = 32_768
 QUANTIZE_TIMEOUT_SECONDS = 2 * 60 * 60
@@ -161,6 +167,11 @@ TEXT_ONLY_FP8_RECIPE: dict[str, Any] = {
     "input_activations": {"num_bits": 8, "type": "float", "strategy": "token", "symmetric": True, "dynamic": True},
     "kept_bf16": ["lm_head", "model.visual.*"],
 }
+#: Base-model files copied unchanged next to the quantized weights.
+BASE_FILES_KEPT_VERBATIM = (
+    "chat_template.jinja", "generation_config.json", "preprocessor_config.json", "video_preprocessor_config.json",
+    "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "added_tokens.json", "vocab.json", "merges.txt",
+)
 VISION_MODULE_PREFIX = "model.visual."
 TEXT_LAYER_PREFIX = "model.language_model.layers."
 _VISION_BLOCK_LINEARS = ("attn.qkv", "attn.proj", "mlp.linear_fc1", "mlp.linear_fc2")
@@ -578,9 +589,14 @@ def _read_json(path: Path) -> dict[str, Any]:
     return value
 
 
-def build_artifacts(names: AccountNames = NAMES, *, medmo_source: str = "mirror") -> tuple[ArtifactSpec, ...]:
-    """Exactly the folders the deployed apps read; excluded apps contribute nothing."""
+def build_artifacts(names: AccountNames = NAMES, *, medmo_source: str | None = None) -> tuple[ArtifactSpec, ...]:
+    """Exactly the folders the deployed apps read; excluded apps contribute nothing.
 
+    ``medmo_source`` defaults to the one ``medmo_model.json`` names.
+    """
+
+    served = load_medmo_model_contract()
+    medmo_source = served.source if medmo_source is None else medmo_source
     if medmo_source not in MEDMO_SOURCES:
         raise PlanError(f"medmo source must be one of {MEDMO_SOURCES}")
     live = names.live_app
@@ -606,8 +622,15 @@ def build_artifacts(names: AccountNames = NAMES, *, medmo_source: str = "mirror"
             entry[key] = value
         entry["consumers"].append(consumer)
 
+    if medmo_source == "mirror" and medmo["base_model_publisher_claim"] != [served.base_repository]:
+        raise PlanError(f"the mirror {medmo['repository']} is built from {medmo['base_model_publisher_claim']}, but "
+                        f"medmo_model.json serves {served.base_repository}; use --medmo-source requantize")
     medmo_volume, medmo_relative = _locate(paths.medmo_model, live.volumes)
-    add(medmo_volume, medmo_relative, f"{live.app_name}:{paths.medmo_model}", medmo["repository"], medmo["revision"],
+    if medmo_source == "mirror":
+        medmo_repository, medmo_revision = medmo["repository"], medmo["revision"]
+    else:
+        medmo_repository, medmo_revision = served.base_repository, served.base_revision
+    add(medmo_volume, medmo_relative, f"{live.app_name}:{paths.medmo_model}", medmo_repository, medmo_revision,
         source=runtime_source, medmo=True)
     for model, metadata, record in (
         (paths.embedding_model, paths.embedding_metadata, contract["embedding"]),
@@ -650,8 +673,7 @@ def build_artifacts(names: AccountNames = NAMES, *, medmo_source: str = "mirror"
                 recipe=TEXT_ONLY_FP8_RECIPE, allow_patterns=tuple(sorted(medmo["expected_files"])), **common,
             ))
         elif entry.get("medmo"):
-            (base_repository,) = medmo["base_model_publisher_claim"]
-            base_revision = medmo["current_base_catalog_metadata"][base_repository]["sha"]
+            base_repository, base_revision = served.base_repository, served.base_revision
             specs.append(ArtifactSpec(
                 repository=base_repository, revision=base_revision, kind=KIND_MEDMO_REQUANTIZE,
                 recipe=TEXT_ONLY_FP8_RECIPE, base_repository=base_repository, base_revision=base_revision,
@@ -842,7 +864,7 @@ def deploy_proofs(names: AccountNames, base_environment: Mapping[str, str]) -> d
     return {app.app_name: scale_to_zero_proof(app, deploy_environment(app, base_environment)) for app in names.deployed_apps}
 
 
-def build_plan(names: AccountNames = NAMES, *, medmo_source: str = "mirror", verify_load: bool = False,
+def build_plan(names: AccountNames = NAMES, *, medmo_source: str | None = None, verify_load: bool = False,
                environ: Mapping[str, str] | None = None) -> dict[str, Any]:
     """Everything a run would do, read only from local files."""
 
@@ -912,7 +934,7 @@ def build_plan(names: AccountNames = NAMES, *, medmo_source: str = "mirror", ver
                                  "timeout_seconds": PREPARE_TIMEOUT_SECONDS, "max_containers": 1},
             "requantize_artifact": {"gpu": QUANTIZE_GPU, "cpu": QUANTIZE_CPU_CORES, "memory_mib": QUANTIZE_MEMORY_MIB,
                                     "timeout_seconds": QUANTIZE_TIMEOUT_SECONDS, "max_containers": 1,
-                                    "used": medmo_source == "requantize"},
+                                    "used": any(spec.kind == KIND_MEDMO_REQUANTIZE for spec in artifacts)},
             "verify_load": {"enabled": verify_load,
                             "command": " ".join(verify_load_command(names)[2:]),
                             "timeout_seconds": (proofs[live.app_name]["startup_timeout_seconds"] + proofs[live.app_name]["request_timeout_seconds"]) if proofs else None},
@@ -1186,6 +1208,11 @@ def _requantize_medmo(spec: Mapping[str, Any], volume_root: Path) -> None:
         shutil.rmtree(target)
     model.save_pretrained(target, save_compressed=True)
     AutoProcessor.from_pretrained(source, local_files_only=True).save_pretrained(target)
+    # The serving files the model card ships are kept byte for byte, whatever
+    # this transformers version would write in their place.
+    for name in BASE_FILES_KEPT_VERBATIM:
+        if (source / name).is_file():
+            shutil.copyfile(source / name, target / name)
 
 
 # --- Modal ------------------------------------------------------------------
@@ -1436,7 +1463,8 @@ def _parser() -> argparse.ArgumentParser:
     for sub in (plan, run):
         sub.add_argument("--profile", choices=sorted(DEPLOY_PROFILES), default=DEFAULT_DEPLOY_PROFILE,
                          help="tracked deploy profile (query_path_inference/profiles.py) applied to RAG_QUERY_*")
-        sub.add_argument("--medmo-source", choices=MEDMO_SOURCES, default="mirror")
+        sub.add_argument("--medmo-source", choices=MEDMO_SOURCES, default=None,
+                         help="default: the source query_path_inference/medmo_model.json names")
         sub.add_argument("--verify-load", action="store_true",
                          help="after preparing, load every model once on one GPU (costs GPU seconds)")
     return parser

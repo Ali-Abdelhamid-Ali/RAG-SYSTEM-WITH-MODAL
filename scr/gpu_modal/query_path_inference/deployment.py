@@ -144,6 +144,10 @@ image = image.add_local_file(
     "/root/scr/gpu_modal/query_path_inference/model_contract.json",
     copy=True,
 ).add_local_file(
+    Path(__file__).with_name("medmo_model.json"),
+    "/root/scr/gpu_modal/query_path_inference/medmo_model.json",
+    copy=True,
+).add_local_file(
     Path(__file__).with_name("medmo_content_manifest.json"),
     "/root/scr/gpu_modal/query_path_inference/medmo_content_manifest.json",
     copy=True,
