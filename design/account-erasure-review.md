@@ -1,5 +1,11 @@
 # Account erasure candidate — review only
 
+## Native MariaDB follow-up — 2026-11-16
+
+The deployed assistant's database reported 11.8.9-MariaDB-ubu2404 in a read-only version query, matching the disposable local database. The full local run at 975f481 ended with 10,095 passed, 30 skipped, 3 XFAIL, 1 XPASS, 104 passing subtests and **one failure**. The 300-request admission test observed MariaDB error 1305 (missing savepoint). Its isolated rerun on the same runtime passed both tests. The original failure remains recorded and its cause is unconfirmed. The complete run is not a clean pass.
+
+The added native regression passed on the migrated disposable schema. A candidate image blocked SQL finalization and preserved the job and both files. After the test explicitly removed its own synthetic candidate, the actual SQL, readiness and terminal code completed and preserved the other identity's job and file. The provider, Raven, College receipt and preceding phase evidence were synthetic. Both targeted runs dropped their disposable schemas and removed their local connection config.
+
 ## Follow-up image-completion correction — 2026-11-16
 
 The earlier whole-suite results below apply to de559cd, before this subsequent application correction. A corrected red regression used `FileMobileImageStore._path(_key(...))`, not the prefixed logical key as a filename: a present, expired or symlink candidate could survive while the real SQL/readiness/terminal path returned complete and discarded its job attribution. Those tests use synthetic files, SQLite and synthetic provider/Raven receipts; they do not demonstrate a real student's leftover file.
