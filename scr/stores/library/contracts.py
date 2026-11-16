@@ -124,7 +124,9 @@ ExtractionPolicy = Literal["strict", "lms_tolerant"]
 #   1  the T12 policy (no record: every refusal made before F3 counts as 1)
 #   2  the 100-letter file floor applies only when pages were left out
 #      (T17, ``bc01409``)
-LMS_EXTRACTION_POLICY_VERSION = 2
+#   3  presentations: legacy ``.ppt``, speaker notes and OCR of slide
+#      pictures; a picture-only PDF page is left out (2026-11-16)
+LMS_EXTRACTION_POLICY_VERSION = 3
 # The ``failure_code`` of an extraction refusal: the closed
 # ``DocumentExtractionRejected`` codes (pinned equal by a test).  Only these
 # are retried after a policy change; a fetch, embedding or contract failure

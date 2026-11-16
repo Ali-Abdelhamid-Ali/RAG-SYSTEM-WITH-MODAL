@@ -257,7 +257,7 @@ _INBOX_NUMBERS: dict[str, _Bound] = {
     # ``scr.shared.image_type.MAX_QUESTION_IMAGES``, repeated as a literal so
     # this module stays free of first-party imports (a test pins the two).
     "max_images": _Bound("QUESTION_MAX_IMAGES", 4, 1, 4, integer=True),
-    # W6 (2026-11-05): a PDF/DOCX/PPTX/TXT the student sends in the DM goes
+    # W6 (2026-11-05): a PDF/DOCX/PPTX/PPT/TXT the student sends in the DM goes
     # into their private library.  50 MiB is the library's own upload cap
     # (``MAX_UPLOAD_BYTES``), repeated as a literal for the same reason.
     "file_max_bytes": _Bound("RAVEN_INBOX_FILE_MAX_BYTES", 50 * 1024 * 1024, 1, 50 * 1024 * 1024, integer=True),
@@ -310,7 +310,7 @@ class RavenInboxSettings:
         and edits their "⏳" to ``cold_start_text``
         (``RAVEN_INBOX_COLD_START_CHECK_SECONDS``, ``RAVEN_INBOX_COLD_START_TEXT``).
     ``file_intake_enabled`` / ``file_*`` (W6, 2026-11-05)
-        A PDF/DOCX/PPTX/TXT file message goes into the student's private
+        A PDF/DOCX/PPTX/PPT/TXT file message goes into the student's private
         library in the conversation's chosen course
         (``RAVEN_INBOX_FILE_INTAKE_ENABLED``).  ``file_max_bytes`` bounds the
         download; the "📄" reply is checked at most every

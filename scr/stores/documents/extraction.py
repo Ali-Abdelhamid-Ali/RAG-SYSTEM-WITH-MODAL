@@ -33,6 +33,9 @@ from langchain_core.documents import Document
 
 from scr.helper import MAX_DOCUMENT_SOURCE_BYTES, MAX_EXTRACTED_CHARACTERS, MAX_PDF_PAGES
 
+from .legacy_ppt import LegacyPptRejected, read_legacy_ppt
+from .slide_image_ocr import SlideImageOcrSettings, confident_text, ocr_languages, png_for_ocr
+
 
 MAX_OFFICE_ARCHIVE_MEMBERS = 2_000
 MAX_OFFICE_UNCOMPRESSED_BYTES = 128 * 1024 * 1024
@@ -46,8 +49,20 @@ except ValueError as error:  # pragma: no cover - import-time settings validatio
     raise RuntimeError("RAG_OCR_DOCUMENT_TIMEOUT_SECONDS must be an integer") from error
 if not 1 <= OCR_DOCUMENT_TIMEOUT_SECONDS <= 600:
     raise RuntimeError("RAG_OCR_DOCUMENT_TIMEOUT_SECONDS must be 1..600")
+#: A PDF page with no text layer whose OCR finds no confident words (a photo
+#: or a diagram): ``skip`` leaves it out and the file is read (2026-11-16,
+#: owner: lecture PDFs are full of such pages); ``reject`` refuses the file.
+PDF_PICTURE_PAGES = os.getenv("RAG_PDF_PICTURE_PAGES", "skip").strip().lower()
+if PDF_PICTURE_PAGES not in ("skip", "reject"):
+    raise RuntimeError("RAG_PDF_PICTURE_PAGES must be skip or reject")
 MAX_PPTX_SHAPE_NODES = 10_000
 MAX_PPTX_GROUP_DEPTH = 20
+#: ``MSO_SHAPE_TYPE`` values counted as shown-but-unread: chart, embedded and
+#: linked OLE object, media, SmartArt diagram.
+_PPTX_COUNTED_VISUALS = frozenset({3, 7, 10, 16, 21})
+#: Policy tag of the presentation loaders (2026-11-16): slide text, speaker
+#: notes and OCR of slide pictures.
+PRESENTATION_EXTRACTION_POLICY = "presentation-ocr-v1"
 
 
 class DocumentExtractionUnavailable(RuntimeError):
@@ -395,14 +410,20 @@ def load_docx_documents(source: str) -> list[Document]:
     return [Document(page_content=text, metadata={"source": source, "extraction_policy": "docx-ordered-tables-v2"})]
 
 
-def _shape_text(shape, parts: list[str], *, nodes: list[int], depth: int = 0, tolerant: bool = False) -> None:
-    """Collect supported text shapes; reject visual-only slide content.
+def _shape_text(
+    shape, parts: list[str], *, nodes: list[int], depth: int = 0, tolerant: bool = False,
+    pictures: list[bytes] | None = None, omitted: list[int] | None = None,
+) -> None:
+    """Collect a slide's text shapes in drawing order, and its pictures.
 
-    ``tolerant`` (LMS content only, decision ق-J/ق-K) ignores a picture or
-    other visual shape instead of refusing the whole presentation: images are
-    not indexed yet, and the slide's own text still is.
+    A picture's bytes go to ``pictures`` for OCR (2026-11-16, owner: lectures
+    are mostly pictures).  Any other shape with no text (a chart, a media or
+    OLE frame) is counted in ``omitted[0]``; a line or connector carries no
+    content and is passed over.  ``tolerant`` is kept for the LMS caller and
+    no longer changes the result.
     """
 
+    del tolerant
     if depth > MAX_PPTX_GROUP_DEPTH:
         raise DocumentExtractionRejected("PPTX shape nesting is unsafe", code="extraction_resource_limit")
     nodes[0] += 1
@@ -423,12 +444,22 @@ def _shape_text(shape, parts: list[str], *, nodes: list[int], depth: int = 0, to
     nested = getattr(shape, "shapes", None)
     if nested is not None:
         for child in nested:
-            _shape_text(child, parts, nodes=nodes, depth=depth + 1, tolerant=tolerant)
+            _shape_text(child, parts, nodes=nodes, depth=depth + 1, pictures=pictures, omitted=omitted)
         return
-    if not getattr(shape, "has_table", False) and not getattr(shape, "has_text_frame", False):
-        if tolerant:
-            return
-        raise DocumentExtractionRejected("PPTX contains unsupported non-text slide content", code="extraction_unsupported_content")
+    if getattr(shape, "has_table", False) or getattr(shape, "has_text_frame", False):
+        return
+    image = None
+    try:
+        image = shape.image
+    except (AttributeError, KeyError, ValueError):
+        image = None
+    if image is not None:
+        if pictures is not None:
+            pictures.append(image.blob)
+        return
+    if getattr(shape, "has_chart", False) or getattr(shape, "shape_type", None) in _PPTX_COUNTED_VISUALS:
+        if omitted is not None:
+            omitted[0] += 1
 
 
 # --- Tracing coverage (2026-11-01): what one extraction observed ------------
@@ -481,11 +512,18 @@ def note_extraction(**facts: object) -> None:
         return
 
 
-def load_pptx_documents(source: str) -> list[Document]:
-    """Extract visible text per slide from a safely bounded PPTX container."""
+@dataclass(slots=True)
+class _Slide:
+    """One slide, whichever presentation format it came from."""
 
-    path = Path(source)
-    _require_regular_bounded_file(path)
+    index: int
+    texts: list[str]
+    pictures: list[bytes]
+    visuals_omitted: int
+    notes: list[str]
+
+
+def _pptx_slides(path: Path) -> list[_Slide]:
     _validate_office_archive(path=path, document_kind="PPTX", required_member="ppt/presentation.xml")
     try:
         from pptx import Presentation
@@ -497,33 +535,172 @@ def load_pptx_documents(source: str) -> list[Document]:
         raise DocumentExtractionRejected("PPTX could not be parsed safely", code="extraction_invalid_document") from error
     if len(presentation.slides) > MAX_PDF_PAGES:
         raise DocumentExtractionRejected("PPTX exceeds MAX_PDF_PAGES", code="extraction_resource_limit")
-    note_extraction(page_count=len(presentation.slides))
-
-    documents: list[Document] = []
-    characters = 0
+    slides: list[_Slide] = []
     for slide_index, slide in enumerate(presentation.slides):
         parts: list[str] = []
+        pictures: list[bytes] = []
+        omitted = [0]
         nodes = [0]
         for shape in slide.shapes:
-            _shape_text(shape, parts, nodes=nodes)
-        text = "\n".join(parts).strip("\r\n ")
-        # Blank slides contain no omitted content. Slides containing visual or
-        # embedded objects were rejected above rather than reported as partial
-        # text extraction.
+            _shape_text(shape, parts, nodes=nodes, pictures=pictures, omitted=omitted)
+        notes: list[str] = []
+        if slide.has_notes_slide:
+            text = slide.notes_slide.notes_text_frame.text.strip() if slide.notes_slide.notes_text_frame else ""
+            if text:
+                notes.append(text)
+        slides.append(_Slide(slide_index, parts, pictures, omitted[0], notes))
+    return slides
+
+
+def _ppt_slides(path: Path) -> list[_Slide]:
+    try:
+        legacy = read_legacy_ppt(path)
+    except LegacyPptRejected as error:
+        raise DocumentExtractionRejected(f"PPT could not be read safely: {error}", code=error.code) from error
+    except ImportError as error:  # pragma: no cover - exercised via import boundary in minimal images
+        raise DocumentExtractionUnavailable("PPT support requires olefile") from error
+    if len(legacy) > MAX_PDF_PAGES:
+        raise DocumentExtractionRejected("PPT exceeds MAX_PDF_PAGES", code="extraction_resource_limit")
+    return [
+        _Slide(slide.index, list(slide.texts), [picture.data for picture in slide.pictures], slide.visuals_omitted, list(slide.notes))
+        for slide in legacy
+    ]
+
+
+def require_tesseract() -> tuple[str, tuple[str, ...]]:
+    """The local tesseract command and the configured language data it has."""
+
+    tesseract = shutil.which(os.getenv("RAG_OCR_TESSERACT", "tesseract"))
+    if tesseract is None:
+        raise DocumentExtractionUnavailable("Slide picture OCR requires a local tesseract")
+    languages = _configured_languages()
+    try:
+        result = subprocess.run(
+            [tesseract, "--list-langs"], check=True, capture_output=True, text=True, timeout=OCR_COMMAND_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise DocumentExtractionUnavailable("Tesseract OCR capability check failed") from error
+    available = {line.strip() for line in result.stdout.splitlines() if line.strip()}
+    if set(languages) - available:
+        raise DocumentExtractionUnavailable("Configured Tesseract OCR language data is unavailable")
+    return tesseract, languages
+
+
+def _confident_ocr(
+    tesseract: str, image_path: Path, languages: tuple[str, ...], *, min_words: int, started_at: float, failure: str,
+) -> str:
+    """Confident words of one prepared PNG: Otsu first, then the configured retry method."""
+
+    settings = SlideImageOcrSettings.from_environment()
+    methods = [0] + ([settings.retry_thresholding_method] if settings.retry_thresholding_method not in (-1, 0) else [])
+    for method in methods:
+        tsv = _run_checked(
+            [tesseract, str(image_path), "stdout", "-l", "+".join(languages), "--psm", "3",
+             "-c", f"thresholding_method={method}", "tsv"],
+            timeout=_ocr_command_timeout(started_at=started_at),
+            failure=failure,
+        ).stdout
+        text = confident_text(tsv, min_word_confidence=settings.min_word_confidence, min_words=min_words)
+        if text:
+            return text
+    return ""
+
+
+def _ocr_slide_pictures(slides: list[_Slide]) -> dict[int, list[str]]:
+    """slide index -> the confident text of its pictures (``slide_image_ocr``)."""
+
+    settings = SlideImageOcrSettings.from_environment()
+    if not settings.enabled or not any(slide.pictures for slide in slides):
+        return {}
+    tesseract, configured = require_tesseract()
+    languages = ocr_languages(configured, "\n".join(text for slide in slides for text in slide.texts + slide.notes))
+    found: dict[int, list[str]] = {}
+    read = 0
+    started_at = monotonic()
+    note_extraction(ocr_started_at=datetime.now(UTC))
+    with tempfile.TemporaryDirectory(prefix="rag-slide-ocr-") as directory:
+        image_path = Path(directory) / "picture.png"
+        for slide in slides:
+            for picture in slide.pictures:
+                if read >= settings.max_images_per_document:
+                    break
+                png = png_for_ocr(
+                    picture, min_pixels=settings.min_pixels, max_pixels=MAX_OCR_PAGE_PIXELS,
+                    upscale_min_side=settings.upscale_min_side,
+                )
+                if png is None:
+                    continue
+                read += 1
+                image_path.write_bytes(png)
+                text = _confident_ocr(
+                    tesseract, image_path, languages, min_words=settings.min_words,
+                    started_at=started_at, failure="Slide picture OCR failed",
+                )
+                if text:
+                    found.setdefault(slide.index, []).append(text)
+    note_extraction(ocr_page_count=read, ocr_ended_at=datetime.now(UTC))
+    return found
+
+
+def _slide_document_text(slide: _Slide, picture_texts: list[str]) -> str:
+    parts = [text for text in slide.texts if text]
+    if picture_texts:
+        parts.append("[Image text]\n" + "\n".join(picture_texts))
+    if slide.notes:
+        parts.append("[Speaker notes]\n" + "\n".join(slide.notes))
+    return "\n".join(parts).strip("\r\n ")
+
+
+def _presentation_documents(path: Path, slides: list[_Slide], kind: str) -> tuple[list[Document], dict[int, str]]:
+    """One Document per slide with text, and the slides without (index -> ``no_text``)."""
+
+    note_extraction(page_count=len(slides))
+    picture_texts = _ocr_slide_pictures(slides)
+    documents: list[Document] = []
+    empty: dict[int, str] = {}
+    characters = 0
+    for slide in slides:
+        text = _slide_document_text(slide, picture_texts.get(slide.index, []))
         if not text:
+            empty[slide.index] = "no_text"
             continue
         characters += len(text)
         if characters > MAX_EXTRACTED_CHARACTERS:
             raise DocumentExtractionRejected("Extracted document exceeds MAX_EXTRACTED_CHARACTERS", code="extraction_resource_limit")
-        documents.append(
-            Document(
-                page_content=text,
-                metadata={"source": str(path), "page": slide_index, "slide": slide_index},
-            )
-        )
+        documents.append(Document(
+            page_content=text,
+            metadata={
+                "source": str(path), "page": slide.index, "slide": slide.index,
+                "extraction_policy": PRESENTATION_EXTRACTION_POLICY, "format": kind,
+                "images": len(slide.pictures), "images_with_text": len(picture_texts.get(slide.index, [])),
+                "visuals_omitted": slide.visuals_omitted,
+            },
+        ))
+    return documents, empty
+
+
+def _load_presentation(source: str, kind: str) -> list[Document]:
+    path = Path(source)
+    _require_regular_bounded_file(path)
+    slides = _pptx_slides(path) if kind == "pptx" else _ppt_slides(path)
+    documents, _empty = _presentation_documents(path, slides, kind)
+    # A blank slide or a picture with no readable text omits nothing a
+    # student can read; its pictures are counted in the metadata.
     if not documents:
-        raise DocumentExtractionRejected("PPTX did not contain indexable text", code="extraction_invalid_document")
+        raise DocumentExtractionRejected(f"{kind.upper()} did not contain indexable text", code="extraction_invalid_document")
     return documents
+
+
+def load_pptx_documents(source: str) -> list[Document]:
+    """Slide text, speaker notes and OCR of slide pictures from a bounded PPTX container."""
+
+    return _load_presentation(source, "pptx")
+
+
+def load_ppt_documents(source: str) -> list[Document]:
+    """The same as ``load_pptx_documents`` for a legacy binary ``.ppt`` (``legacy_ppt``)."""
+
+    return _load_presentation(source, "ppt")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1450,6 +1627,7 @@ def load_pdf_documents(source: str) -> list[Document]:
         )
     }
     blank_indices = [index for index, text in enumerate(extracted) if not text and index not in decorative_blank_indices]
+    picture_pages: set[int] = set()
     capability: OcrCapabilities | None = None
     if blank_indices:
         capability = require_ocr_capabilities()
@@ -1480,11 +1658,26 @@ def load_pdf_documents(source: str) -> list[Document]:
                 image_path = image_prefix.with_suffix(".png")
                 if not image_path.is_file() or image_path.stat().st_size > MAX_OCR_RENDERED_BYTES:
                     raise DocumentExtractionRejected("PDF OCR rendering exceeded safety limit", code="extraction_resource_limit")
-                recognized = _run_checked(
-                    [capability.tesseract, str(image_path), "stdout", "-l", "+".join(capability.languages), "--psm", "3"],
-                    timeout=_ocr_command_timeout(started_at=started_at),
-                    failure="PDF OCR failed",
-                ).stdout.strip()
+                if PDF_PICTURE_PAGES == "skip":
+                    # Confident words only, as for slide pictures: a photo
+                    # page adds nothing rather than invented letters.
+                    ocr_settings = SlideImageOcrSettings.from_environment()
+                    prepared = png_for_ocr(image_path.read_bytes(), min_pixels=1, max_pixels=MAX_OCR_PAGE_PIXELS)
+                    if prepared is not None:
+                        image_path.write_bytes(prepared)
+                    recognized = _confident_ocr(
+                        capability.tesseract, image_path, capability.languages,
+                        min_words=ocr_settings.page_min_words, started_at=started_at, failure="PDF OCR failed",
+                    )
+                    if not recognized:
+                        picture_pages.add(index)
+                        continue
+                else:
+                    recognized = _run_checked(
+                        [capability.tesseract, str(image_path), "stdout", "-l", "+".join(capability.languages), "--psm", "3"],
+                        timeout=_ocr_command_timeout(started_at=started_at),
+                        failure="PDF OCR failed",
+                    ).stdout.strip()
                 if not recognized:
                     raise DocumentExtractionRejected("PDF OCR did not extract text from every scanned page", code="extraction_invalid_document")
                 total += len(recognized)
@@ -1495,9 +1688,13 @@ def load_pdf_documents(source: str) -> list[Document]:
 
     documents: list[Document] = []
     for page_index, text in enumerate(extracted):
+        if page_index in picture_pages:
+            continue
         if not text and page_index not in decorative_blank_indices:
             raise DocumentExtractionRejected("PDF did not contain indexable text on every page", code="extraction_invalid_document")
         documents.append(Document(page_content=text, metadata={"source": str(path), "page": page_index}))
+    if not any(document.page_content for document in documents):
+        raise DocumentExtractionRejected("PDF did not contain indexable text", code="extraction_invalid_document")
     return documents
 
 
@@ -1688,43 +1885,30 @@ def load_pdf_documents_tolerant(source: str) -> TolerantExtraction:
     return _tolerant_result(documents, skipped, page_count)
 
 
-def load_pptx_documents_tolerant(source: str) -> TolerantExtraction:
-    """``load_pptx_documents`` for LMS content: pictures are ignored, bad slides left out."""
-
+def _load_presentation_tolerant(source: str, kind: str) -> TolerantExtraction:
     path = Path(source)
     _require_regular_bounded_file(path)
-    _validate_office_archive(path=path, document_kind="PPTX", required_member="ppt/presentation.xml")
-    try:
-        from pptx import Presentation
-    except ImportError as error:  # pragma: no cover - exercised via import boundary in minimal images
-        raise DocumentExtractionUnavailable("PPTX support requires python-pptx") from error
-    try:
-        presentation = Presentation(str(path))
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        raise DocumentExtractionRejected("PPTX could not be parsed safely", code="extraction_invalid_document") from error
-    page_count = len(presentation.slides)
-    if not page_count or page_count > MAX_PDF_PAGES:
-        if not page_count:
-            raise DocumentExtractionRejected("PPTX did not contain indexable text", code="extraction_invalid_document")
-        raise DocumentExtractionRejected("PPTX exceeds MAX_PDF_PAGES", code="extraction_resource_limit")
-    note_extraction(page_count=page_count)
-    documents: list[Document] = []
-    skipped: dict[int, str] = {}
-    characters = 0
-    for slide_index, slide in enumerate(presentation.slides):
-        parts: list[str] = []
-        nodes = [0]
-        for shape in slide.shapes:
-            _shape_text(shape, parts, nodes=nodes, tolerant=True)
-        text = "\n".join(parts).strip("\r\n ")
-        reason = "no_text" if not text else page_readability_issue(text)
+    slides = _pptx_slides(path) if kind == "pptx" else _ppt_slides(path)
+    if not slides:
+        raise DocumentExtractionRejected(f"{kind.upper()} did not contain indexable text", code="extraction_invalid_document")
+    documents, skipped = _presentation_documents(path, slides, kind)
+    readable: list[Document] = []
+    for document in documents:
+        reason = page_readability_issue(document.page_content)
         if reason is not None:
-            skipped[slide_index] = reason
+            skipped[document.metadata["slide"]] = reason
             continue
-        characters += len(text)
-        if characters > MAX_EXTRACTED_CHARACTERS:
-            raise DocumentExtractionRejected("Extracted document exceeds MAX_EXTRACTED_CHARACTERS", code="extraction_resource_limit")
-        documents.append(Document(
-            page_content=text, metadata={"source": str(path), "page": slide_index, "slide": slide_index},
-        ))
-    return _tolerant_result(documents, skipped, page_count)
+        readable.append(document)
+    return _tolerant_result(readable, skipped, len(slides))
+
+
+def load_pptx_documents_tolerant(source: str) -> TolerantExtraction:
+    """``load_pptx_documents`` for LMS content: unreadable slides are left out."""
+
+    return _load_presentation_tolerant(source, "pptx")
+
+
+def load_ppt_documents_tolerant(source: str) -> TolerantExtraction:
+    """``load_ppt_documents`` for LMS content: unreadable slides are left out."""
+
+    return _load_presentation_tolerant(source, "ppt")

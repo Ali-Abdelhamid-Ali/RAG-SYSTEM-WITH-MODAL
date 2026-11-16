@@ -67,7 +67,11 @@ _SUPPORTED_FILES: dict[str, tuple[str, ...]] = {
     ".pptx": (
         "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     ),
+    # Legacy PowerPoint 97-2003 (2026-11-16, owner): read by ``legacy_ppt``.
+    ".ppt": ("application/vnd.ms-powerpoint",),
 }
+#: The first eight bytes of an OLE compound file (a legacy ``.ppt``).
+_OLE_SIGNATURE = bytes.fromhex("D0CF11E0A1B11AE1")
 logger = logging.getLogger("rag.library.api")
 
 
@@ -948,6 +952,8 @@ def _validate_file(*, filename: str, content_type: str | None, content: bytes) -
             raise BadRequest("library PDF signature is invalid")
     elif suffix in {".docx", ".pptx"} and not zipfile.is_zipfile(BytesIO(content)):
         raise BadRequest("library Office Open XML container is invalid")
+    elif suffix == ".ppt" and not content.startswith(_OLE_SIGNATURE):
+        raise BadRequest("library PowerPoint 97-2003 signature is invalid")
     return normalized_type
 
 

@@ -14,6 +14,8 @@ from .extraction import (
     load_docx_documents,
     load_pdf_documents,
     load_pdf_documents_tolerant,
+    load_ppt_documents,
+    load_ppt_documents_tolerant,
     load_pptx_documents,
     load_pptx_documents_tolerant,
 )
@@ -26,6 +28,7 @@ class InputKind(StrEnum):
     DIRECTORY = "directory"
     WEB = "web"
     PPTX = "pptx"
+    PPT = "ppt"
     UNSTRUCTURED = "unstructured"
 
 
@@ -74,6 +77,8 @@ class DocumentLoaderRouter:
             return InputKind.PDF
         if path.suffix.lower() == ".pptx" or content_type == "application/vnd.openxmlformats-officedocument.presentationml.presentation":
             return InputKind.PPTX
+        if path.suffix.lower() == ".ppt" or content_type == "application/vnd.ms-powerpoint":
+            return InputKind.PPT
         if path.suffix.lower() in self.text_extensions or (content_type or "").startswith("text/"):
             return InputKind.TEXT
         return InputKind.UNSTRUCTURED
@@ -89,6 +94,8 @@ class DocumentLoaderRouter:
             loaded = load_pdf_documents_tolerant(source)
         elif kind is InputKind.PPTX:
             loaded = load_pptx_documents_tolerant(source)
+        elif kind is InputKind.PPT:
+            loaded = load_ppt_documents_tolerant(source)
         else:
             return self.load(kind=kind, source=source)
         return TolerantExtraction(
@@ -103,6 +110,8 @@ class DocumentLoaderRouter:
             return _bounded_documents(load_pdf_documents(source), max_pages=MAX_PDF_PAGES)
         if kind is InputKind.PPTX:
             return _bounded_documents(load_pptx_documents(source), max_pages=MAX_PDF_PAGES)
+        if kind is InputKind.PPT:
+            return _bounded_documents(load_ppt_documents(source), max_pages=MAX_PDF_PAGES)
         if kind is InputKind.TEXT:
             from langchain_community.document_loaders import TextLoader
 

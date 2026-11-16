@@ -136,10 +136,13 @@ def test_pdf_named_colour_full_page_fill_is_decorative(
     ]
 
 
+@pytest.mark.parametrize("policy", ["skip", "reject"])
 def test_pdf_image_page_next_to_a_fill_is_still_ocr_and_fails_closed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, policy: str
 ) -> None:
-    """A scanned page (an image XObject) goes to OCR; an empty OCR result refuses the file."""
+    """A scanned page (an image XObject) goes to OCR.  An empty OCR result is a
+    picture page: ``skip`` (default, 2026-11-16) leaves it out and reads the
+    rest; ``reject`` refuses the file."""
 
     source = tmp_path / "scan-after-fill.pdf"
     source.write_bytes(_three_page_pdf_with_middle_content(
@@ -164,9 +167,14 @@ def test_pdf_image_page_next_to_a_fill_is_still_ocr_and_fails_closed(
         return CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(extraction, "_run_checked", empty_ocr)
-    with pytest.raises(DocumentExtractionRejected, match="did not extract text") as error:
-        extraction.load_pdf_documents(str(source))
-    assert error.value.code == "extraction_invalid_document"
+    monkeypatch.setattr(extraction, "PDF_PICTURE_PAGES", policy)
+    if policy == "reject":
+        with pytest.raises(DocumentExtractionRejected, match="did not extract text") as error:
+            extraction.load_pdf_documents(str(source))
+        assert error.value.code == "extraction_invalid_document"
+    else:
+        documents = extraction.load_pdf_documents(str(source))
+        assert [document.metadata["page"] for document in documents] == [0, 2]
     assert ocr_pages == ["2"]
 
 
@@ -348,19 +356,26 @@ def test_pptx_loader_checks_source_size_before_opening_archive(
         DocumentLoaderRouter().load(kind=InputKind.PPTX, source=str(source))
 
 
-def test_pptx_loader_rejects_visual_content_instead_of_silently_omitting_it(tmp_path: Path) -> None:
+def test_pptx_loader_reads_a_slide_picture_with_ocr_instead_of_refusing_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     image = tmp_path / "figure.png"
-    Image.new("RGB", (2, 2), color="white").save(image)
+    Image.new("RGB", (400, 300), color="white").save(image)
     source = tmp_path / "with-figure.pptx"
     presentation = Presentation()
     slide = presentation.slides.add_slide(presentation.slide_layouts[6])
     slide.shapes.add_textbox(Inches(1), Inches(1), Inches(5), Inches(1)).text_frame.text = "Visible title"
     slide.shapes.add_picture(str(image), Inches(1), Inches(2), Inches(1), Inches(1))
     presentation.save(source)
+    monkeypatch.setattr(extraction, "require_tesseract", lambda: ("tesseract", ("eng",)))
+    monkeypatch.setattr(
+        extraction, "_run_checked", lambda command, **_kwargs: CompletedProcess(command, 0, _tsv("Cornea Lens Retina"), ""),
+    )
 
-    with pytest.raises(DocumentExtractionRejected, match="unsupported non-text") as error:
-        DocumentLoaderRouter().load(kind=InputKind.PPTX, source=str(source))
-    assert error.value.code == "extraction_unsupported_content"
+    (document,) = DocumentLoaderRouter().load(kind=InputKind.PPTX, source=str(source))
+    assert document.page_content == "Visible title\n[Image text]\nCornea Lens Retina"
+    assert (document.metadata["images"], document.metadata["images_with_text"]) == (1, 1)
+    assert document.metadata["extraction_policy"] == extraction.PRESENTATION_EXTRACTION_POLICY
 
 
 def test_scanned_pdf_requires_explicit_local_ocr_capability(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -387,7 +402,7 @@ def test_scanned_pdf_ocr_keeps_page_provenance_and_rejects_empty_result(
         if command[0] == "renderer":
             Path(command[-1]).with_suffix(".png").write_bytes(b"fixture-image")
             return CompletedProcess(command, 0, "", "")
-        return CompletedProcess(command, 0, "OCR page text", "")
+        return CompletedProcess(command, 0, _tsv("OCR page text"), "")
 
     monkeypatch.setattr(extraction, "_run_checked", successful_run)
     documents = DocumentLoaderRouter().load(kind=InputKind.PDF, source=str(source))
@@ -401,7 +416,7 @@ def test_scanned_pdf_ocr_keeps_page_provenance_and_rejects_empty_result(
         return CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(extraction, "_run_checked", empty_ocr)
-    with pytest.raises(DocumentExtractionRejected, match="did not extract text") as error:
+    with pytest.raises(DocumentExtractionRejected, match="did not contain indexable text") as error:
         DocumentLoaderRouter().load(kind=InputKind.PDF, source=str(source))
     assert error.value.code == "extraction_invalid_document"
 
@@ -889,3 +904,13 @@ def test_text_pdf_with_proven_empty_middle_page_keeps_page_numbers_without_ocr(t
     assert documents[1].page_content == ''
     assert documents[2].metadata['page'] == 2
     assert 'anchor' in documents[0].page_content
+
+
+def _tsv(text: str) -> str:
+    """tesseract ``tsv`` output with every word at confidence 95 (the shape ``confident_text`` reads)."""
+
+    rows = ["level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext"]
+    for line_number, line in enumerate(text.splitlines(), start=1):
+        for word_number, word in enumerate(line.split(), start=1):
+            rows.append(f"5\t1\t1\t1\t{line_number}\t{word_number}\t0\t0\t1\t1\t95\t{word}")
+    return "\n".join(rows) + "\n"

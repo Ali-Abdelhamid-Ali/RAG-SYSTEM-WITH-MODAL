@@ -37,6 +37,7 @@ from scr.integrations.library_api import (
     resolve_library_actor,
     resolve_library_actor_for_owner,
     resolve_native_library_selection,
+    student_file_media_type,
 )
 from scr.stores.library.contracts import LibraryAccessDenied, LibraryActor, LibraryConflict
 from scr.stores.library.core import LibraryRepository
@@ -272,6 +273,9 @@ def test_stage_file_writes_only_an_immutable_original_version_and_pending_job(ru
         ("notes.pdf", "application/pdf", b"not-a-pdf"),
         ("notes.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", b"not-a-zip"),
         ("notes.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation", b"x"),
+        ("notes.ppt", "application/vnd.ms-powerpoint", b"PK\x03\x04 not an OLE file"),
+        ("notes.ppt", "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+         bytes.fromhex("D0CF11E0A1B11AE1")),
     ],
 )
 def test_file_stage_rejects_unsupported_or_invalid_containers_before_storage(filename, media_type, content) -> None:
@@ -292,6 +296,14 @@ def test_file_stage_accepts_pptx_for_the_bounded_worker_extractor(tmp_path: Path
         content_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
         content=source.read_bytes(),
     ) == "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+
+
+def test_file_stage_accepts_a_legacy_ppt_by_its_ole_signature() -> None:
+    content = bytes.fromhex("D0CF11E0A1B11AE1") + b"\0" * 64
+    assert _validate_file(
+        filename="lecture.ppt", content_type="application/vnd.ms-powerpoint", content=content,
+    ) == "application/vnd.ms-powerpoint"
+    assert student_file_media_type("Lecture.PPT") == "application/vnd.ms-powerpoint"
 
 
 def test_stage_file_coalesces_a_lost_response_retry_only_for_the_same_scoped_request(

@@ -194,3 +194,43 @@ def test_library_target_needs_a_chapter(setup) -> None:
     manifest.write_text(json.dumps(document))
     code, out, _ = run(["plan", "--manifest", str(manifest), "--target", "library"])
     assert code == 2 and "chapter is required" in out
+
+
+OLE_PPT = bytes.fromhex("D0CF11E0A1B11AE1") + b"\0" * 64
+
+
+def test_a_legacy_ppt_is_taken_by_the_library_target_only(setup) -> None:
+    root, manifest, _ = setup
+    (root / "lecture.ppt").write_bytes(OLE_PPT)
+    document = json.loads(manifest.read_text())
+    for item in document["items"]:
+        item["path"], item["sha256"] = "lecture.ppt", hashlib.sha256(OLE_PPT).hexdigest()
+    manifest.write_text(json.dumps(document))
+
+    assert run(["plan", "--manifest", str(manifest), "--target", "library"])[0] == 0
+    code, out, _ = run(["plan", "--manifest", str(manifest), "--target", "lms"])
+    assert code == 2 and "pdf/pptx/docx/txt" in out
+
+
+def test_remove_can_be_limited_to_named_items(setup) -> None:
+    _, manifest, _ = setup
+    deleted: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "DELETE":
+            deleted.append(request.url.path.rsplit("/", 1)[-1])
+        return httpx.Response(200, json={"resource_id": "x"})
+
+    document = json.loads(manifest.read_text())
+    for number, item in enumerate(document["items"]):
+        item["result"] = {"target": "library", "resource_id": f"R{number}"}
+    manifest.write_text(json.dumps(document))
+    base = ["--manifest", str(manifest), "--target", "library", "--api-url", "https://api.test",
+            "--owner", "admin@x.test", "--site", "motc.test"]
+    kwargs = {"transport": httpx.MockTransport(handler), "signer_factory": lambda site, owner: lambda *a: {}}
+
+    assert run(["remove", *base, "--yes", "--only-id", "nope"], **kwargs)[0] == 2
+    assert run(["remove", *base, "--yes", "--only-id", "r1"], **kwargs)[0] == 0
+    assert deleted == ["R1"]
+    remaining = json.loads(manifest.read_text())["items"]
+    assert [item["id"] for item in remaining if item.get("result")] == ["c1"]

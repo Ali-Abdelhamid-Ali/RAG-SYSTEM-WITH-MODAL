@@ -38,6 +38,8 @@ requests>=2.31,<3.0
 ./scr/shared
 python-dotenv>=1.2,<2
 python-pptx>=1.0,<2.0
+# Legacy PowerPoint 97-2003 (.ppt) container reader (BSD-2), 2026-11-16.
+olefile==0.47
 modal>=1.5.1,<2
 # Exact pins, identical to requirements-api.txt, so the GPU-free CI job
 # cannot pass against a LangGraph/LangChain the API image never ships.

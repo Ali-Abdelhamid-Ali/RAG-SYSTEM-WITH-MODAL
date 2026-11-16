@@ -8,7 +8,7 @@
   },
   "contract.source": {
     "prompt_version": "raven-native-library-answer-v12",
-    "prompt_contract_sha256": "15497b864cf6bca5f50747b9398da74e3faa8c100bcd80a674688ae46c52dae9"
+    "prompt_contract_sha256": "595774f64f405c9eebe50b4a0a463daa93cf513f33c80f875423704102daec4d"
   },
   "current_question.ar.cite=False": "CURRENT QUESTION (answer every question in this message, in Arabic):\nAnswer instructions (follow them; never repeat or translate them in the answer): (No image was sent with this message.) Reply in Arabic. In an Arabic reply keep every medical term and name in English.\n\"ما هو الجلوكوما؟\"",
   "current_question.ar.cite=True": "CURRENT QUESTION (answer every question in this message, in Arabic; end each sentence taken from a source with its label, e.g. [S1]):\nAnswer instructions (follow them; never repeat or translate them in the answer): (No image was sent with this message.) Reply in Arabic. In an Arabic reply keep every medical term and name in English.\n\"ما هو الجلوكوما؟\"",

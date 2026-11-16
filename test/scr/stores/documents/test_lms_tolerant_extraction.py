@@ -285,12 +285,15 @@ def test_a_tolerant_pptx_ignores_pictures_and_leaves_out_empty_slides(tmp_path) 
     assert [(item.page, item.reason) for item in loaded.skipped] == [(1, "no_text"), (3, "low_letter_ratio")]
 
 
-def test_the_strict_pptx_loader_still_refuses_a_picture(tmp_path) -> None:
+def test_the_strict_pptx_loader_counts_a_picture_it_cannot_read(tmp_path, monkeypatch) -> None:
+    """2026-11-16: a picture no longer refuses the deck; it is read by OCR or counted."""
+
+    monkeypatch.setenv("RAG_SLIDE_IMAGE_OCR_ENABLED", "false")
     source = _write(tmp_path, "slides.pptx", pptx_bytes([GOOD, GOOD_2], picture_on=(1,)))
 
-    with pytest.raises(DocumentExtractionRejected) as raised:
-        load_pptx_documents(source)
-    assert raised.value.code == "extraction_unsupported_content"
+    documents = load_pptx_documents(source)
+    assert [document.metadata["images"] for document in documents] == [0, 1]
+    assert all(document.metadata["images_with_text"] == 0 for document in documents)
 
 
 # -- the router and the ingestion graph -----------------------------------------

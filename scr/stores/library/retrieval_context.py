@@ -219,7 +219,7 @@ _MAX_HEADER_TITLE_CHARS = 160
 #: decided by the stored file's format, never by the LMS ``component``: a
 #: lecture uploaded as PDF is ``component="slides"`` (plan T12) yet its pages
 #: are PDF pages, which is what the student's viewer numbers.
-_SLIDE_FILE_SUFFIXES: tuple[str, ...] = (".pptx",)
+_SLIDE_FILE_SUFFIXES: tuple[str, ...] = (".pptx", ".ppt")
 #: LMS components that have no page (lesson bodies are HTML turned to text).
 _PAGELESS_COMPONENTS: frozenset[str] = frozenset({"notes"})
 #: Payload pages are zero-based; the header and the source line show this base.

@@ -175,7 +175,7 @@ def test_ocr_notes_its_page_count_and_interval_without_changing_the_result(tmp_p
         if command[0] == "renderer":
             Path(command[-1]).with_suffix(".png").write_bytes(b"fixture-image")
             return CompletedProcess(command, 0, "", "")
-        return CompletedProcess(command, 0, "OCR page text", "")
+        return CompletedProcess(command, 0, _tsv("OCR page text"), "")
 
     monkeypatch.setattr(e, "_run_checked", run)
     plain = e.load_pdf_documents(str(source))
@@ -193,3 +193,36 @@ def test_a_note_outside_an_observation_is_a_no_op_and_never_raises():
         e.note_extraction(page_count=3, unknown_fact="ignored")
     assert observation.page_count == 3 and not hasattr(observation, "unknown_fact")
     assert e._OBSERVATION.get() is None
+
+
+def _tsv(text: str) -> str:
+    """tesseract ``tsv`` output with every word at confidence 95 (the shape ``confident_text`` reads)."""
+
+    rows = ["level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext"]
+    for line_number, line in enumerate(text.splitlines(), start=1):
+        for word_number, word in enumerate(line.split(), start=1):
+            rows.append(f"5\t1\t1\t1\t{line_number}\t{word_number}\t0\t0\t1\t1\t95\t{word}")
+    return "\n".join(rows) + "\n"
+
+
+def test_ocr_retries_with_sauvola_when_otsu_keeps_no_word(tmp_path, monkeypatch):
+    """Dark text on a coloured slide: Otsu reads nothing, Sauvola reads it (measured 2026-11-16)."""
+
+    image = tmp_path / "page.png"
+    image.write_bytes(b"png")
+    methods: list[str] = []
+
+    def run(command, **_kwargs):
+        method = next(part for part in command if part.startswith("thresholding_method="))
+        methods.append(method)
+        return CompletedProcess(command, 0, _tsv("The lid margin is 2mm broad") if method.endswith("=2") else _tsv(""), "")
+
+    monkeypatch.setattr(e, "_run_checked", run)
+    text = e._confident_ocr("tesseract", image, ("eng",), min_words=1, started_at=e.monotonic(), failure="x")
+    assert text == "The lid margin is 2mm broad"
+    assert methods == ["thresholding_method=0", "thresholding_method=2"]
+
+    methods.clear()
+    monkeypatch.setenv("RAG_SLIDE_IMAGE_OCR_RETRY_THRESHOLDING_METHOD", "-1")
+    assert e._confident_ocr("tesseract", image, ("eng",), min_words=1, started_at=e.monotonic(), failure="x") == ""
+    assert methods == ["thresholding_method=0"]
