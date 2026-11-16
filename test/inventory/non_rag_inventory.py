@@ -151,6 +151,8 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/shared/client_ip.py": "assistant_mobile_api",
     # Capacity plan 2026-11-09: the API process's worker-thread budget.
     "scr/shared/thread_budget.py": "application_lifecycle",
+    # Shared ownership/draining of async work through resource cleanup.
+    "scr/shared/owned_async_task.py": "application_lifecycle",
     # R5 (2026-11-05): the one question limit both channels (mobile and Raven) read.
     "scr/shared/question_rate_limit.py": "assistant_mobile_api",
     "scr/shared/student_file.py": "library_api",
