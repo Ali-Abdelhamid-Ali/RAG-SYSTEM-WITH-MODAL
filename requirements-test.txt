@@ -69,6 +69,9 @@ python-multipart>=0.0.9,<1
 # Security floor (MVP-6.2a): 12.3.0 is the first release that fixes all 18
 # pip-audit advisories against 11.3.0. test/boundaries/test_dependency_security_floors.py pins it.
 pillow>=12.3.0,<13
+# DICOM question-image and synthetic-fixture tests import this directly.
+# Match the API runtime pin; CPU-only, without model or codec downloads.
+pydicom==3.0.1
 # CPU-only imports exercised by semantic chunking and monitoring tests.
 tokenizers==0.23.2
 transformers==5.17.0

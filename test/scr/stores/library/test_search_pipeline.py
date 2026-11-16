@@ -717,7 +717,10 @@ def test_search_returns_the_pre_split_rankings_for_fixed_queries() -> None:
         # ids, collections and chunk indexes exactly; scores to 1e-6, because
         # qdrant-client local mode scores in float32 and the last bits of the
         # same query's score can differ between calls.
-        assert [row[:3] for row in rows] == [row[:3] for row in expected_rows], key
+        assert [row[:3] for row in rows] == [row[:3] for row in expected_rows], (
+            f"{key}: actual ranked rows (including raw scores)={rows!r}; "
+            f"expected ranked rows={expected_rows!r}"
+        )
         for row, expected_row in zip(rows, expected_rows, strict=True):
             for value, expected_value in zip(row[3:], expected_row[3:], strict=True):
                 assert (value is None) == (expected_value is None), key
