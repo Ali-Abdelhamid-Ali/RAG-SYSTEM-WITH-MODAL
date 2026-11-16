@@ -24,8 +24,9 @@ httpx>=0.28,<1
 # websockets >= 15: stream.py passes ``proxy=None`` to
 # websockets.asyncio.client.connect, a keyword added in 15.0 (14.x forwards it
 # to create_connection and raises TypeError, which reads as stream_unavailable).
+# Include 17.x, used by the observed Python 3.12 production runtime.
 PyYAML>=6.0,<7
-websockets>=15,<17
+websockets>=15,<18
 opentelemetry-api>=1.28,<2.0
 opentelemetry-sdk>=1.28,<2.0
 structlog>=26.1,<27.0
