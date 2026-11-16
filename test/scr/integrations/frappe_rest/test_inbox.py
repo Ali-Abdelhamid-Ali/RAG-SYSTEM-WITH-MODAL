@@ -1105,16 +1105,20 @@ def _many_students(fake: FakeFrappe, count: int, *, per_student: int = 1) -> lis
 
 @dataclass
 class ConcurrentAcceptor(RecordingAcceptor):
-    """Holds each acceptance briefly and records how many ran at once."""
+    """Records concurrency, optionally holding acceptances behind a test gate."""
 
     running: int = 0
     most: int = 0
+    gate: anyio.Event | None = None
 
     async def accept(self, question: InboxQuestion) -> InboxAcceptance:
         self.running += 1
         self.most = max(self.most, self.running)
         try:
-            await anyio.sleep(0.002)
+            if self.gate is None:
+                await anyio.sleep(0.002)
+            else:
+                await self.gate.wait()
             return await super().accept(question)
         finally:
             self.running -= 1
@@ -1124,7 +1128,22 @@ def test_a_burst_of_students_is_accepted_in_one_poll_at_most_the_inbox_concurren
     world = _world(concurrency=8)
     world.acceptor = ConcurrentAcceptor()
     students = _many_students(world.fake, 60)
-    report = _run(world.poller().poll_once)
+
+    async def poll_with_held_acceptances():
+        world.acceptor.gate = anyio.Event()
+        reports = []
+
+        async def poll():
+            reports.append(await world.poller().poll_once())
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(poll)
+            await anyio.wait_all_tasks_blocked()
+            assert world.acceptor.running == 8
+            world.acceptor.gate.set()
+        return reports[0]
+
+    report = _run(poll_with_held_acceptances)
     accepted = {question.owner_user_id for question in world.acceptor.received}
     assert set(students) <= accepted and report.accepted == 62
     assert world.acceptor.most == 8, "bounded, and really concurrent"
