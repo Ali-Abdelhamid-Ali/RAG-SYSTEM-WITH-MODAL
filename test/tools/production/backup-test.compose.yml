@@ -81,7 +81,7 @@ services:
     network_mode: none
     command: ["sh", "-c", "trap 'exit 0' TERM; while :; do sleep 1; done"]
 
-  # Creates (and labels) the two file volumes, like originals-init does.
+  # Creates the three file volumes used by the backup.
   volumes-init:
     image: alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
     profiles: ["init"]
@@ -90,6 +90,7 @@ services:
     volumes:
       - library-originals:/originals
       - lms-sync-reports:/reports
+      - mobile-images:/images
 
 networks:
   backend:
@@ -101,6 +102,7 @@ volumes:
   qdrant-snapshots:
   library-originals:
   lms-sync-reports:
+  mobile-images:
 
 secrets:
   mariadb_root_password:

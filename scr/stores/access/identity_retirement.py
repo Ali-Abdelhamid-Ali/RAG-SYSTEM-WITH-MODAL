@@ -1,4 +1,8 @@
-"""The one caller that acts on a retired identity, and its audit record.
+"""Historical SQL purge helper and authenticated refusal of its legacy HTTP route.
+
+The legacy HTTP route never invokes this helper. The separate signed revocation
+endpoint records a receipt only; it does not claim erasure is complete.
+The historical helper remains for explicit internal compatibility and tests.
 
 Why this exists
 ---------------
@@ -61,7 +65,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from starlette.concurrency import run_in_threadpool
 
 from scr.DB.migration import purge_retired_identity
 from scr.DB.validation import validate_access_user_id
@@ -181,15 +184,10 @@ identity_retirement_router = APIRouter()
     IDENTITY_RETIREMENT_PATH,
     tags=["admin-identity"],
     operation_id="apply_identity_retirement",
-    summary="Apply this project's retention rules for one API-confirmed retired identity",
+    summary="Reject the retired legacy identity deletion endpoint",
 )
 async def apply_identity_retirement(request: Request) -> dict[str, Any]:
-    """Act on a retirement confirmed through this API, and nowhere else.
-
-    The body is read and validated by hand rather than through a response
-    model: a FastAPI validation error echoes the offending input, and the
-    offending input here is a student identity.
-    """
+    """Authenticate callers before refusing the legacy destructive contract."""
 
     settings = getattr(request.app.state, "raven_chat_settings", None)
     site = getattr(settings, "site", None)
@@ -206,35 +204,9 @@ async def apply_identity_retirement(request: Request) -> dict[str, Any]:
         legacy_token=None if signed else getattr(admin, "token", None),
         require_owner_channel=False,
     )
-    try:
-        payload = await request.json()
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail="invalid_retirement_confirmation") from error
-    try:
-        confirmation = confirmation_from_api_payload(payload)
-    except RetirementNotConfirmed as error:
-        # No identity, and no echo of the rejected value, reaches this response.
-        raise HTTPException(status_code=400, detail="invalid_retirement_confirmation") from error
-    try:
-        report = await run_in_threadpool(
-            apply_confirmed_identity_retirement,
-            session_factory=session_factory,
-            confirmation=confirmation,
-        )
-    except RetirementNotConfirmed as error:
-        raise HTTPException(status_code=400, detail="invalid_retirement_confirmation") from error
-    except Exception as error:
-        logger.error(
-            "identity_retirement_failed confirmation=%s error_type=%s",
-            confirmation.confirmation_reference,
-            type(error).__name__,
-        )
-        raise HTTPException(status_code=503, detail="identity_retirement_unavailable") from error
-    return {
-        "status": "applied",
-        "confirmation_reference": confirmation.confirmation_reference,
-        "report": report,
-    }
+    # The old payload asserts retirement but proves neither OAuth revocation nor
+    # completion of external cleanup. Keep the authenticated route as a refusal.
+    raise HTTPException(status_code=410, detail="retirement_endpoint_disabled")
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,6 +248,6 @@ def install_admin_bearer_settings(app: Any) -> None:
 
 
 def install_identity_retirement_route(app: Any) -> None:
-    """Mount the one endpoint that can retire an identity."""
+    """Mount the authenticated legacy endpoint refusal."""
 
     app.include_router(identity_retirement_router)

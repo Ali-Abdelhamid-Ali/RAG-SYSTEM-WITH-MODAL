@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 
 from sqlalchemy import text
 
@@ -25,6 +26,9 @@ from . import _journey as j
 from ._fakes import ChatScript
 from .test_70_course_commands import (
     CHAPTER_2,
+    CHAPTER_2_NAME,
+    LESSON_2,
+    LESSON_2_ALIAS,
     COURSE_2,
     COURSE_2_REF,
     NEPHROLOGY_TEXT,
@@ -34,6 +38,9 @@ from .test_70_course_commands import (
     _publish,
     _seed_second_course,
     _send,
+)
+from .test_80_raven_rest_inbox import (
+    LMS_CHAPTER, LMS_CHAPTER_ALIAS, LMS_COURSE, LMS_LESSON, LMS_LESSON_ALIAS, LMS_REF, _seed_lms_course,
 )
 
 # Each page is longer than ``page_kind.SPARSE_PAGE_WORDS`` (40) words, so the
@@ -87,7 +94,7 @@ def _pdf(pages: tuple[str, ...]) -> bytes:
 def _publish_pdf(ctx: j.JourneyContext, *, title: str, pages: tuple[str, ...], slug: str) -> str:
     accepted = j.ok(j.upload(
         ctx, path="/v1/admin/academic-resources", purpose=j.LIB_ADMIN, owner=h.MODERATOR,
-        fields={"course_ref": h.COURSE_REF, "chapter_ref": h.CHAPTER, "title": title, "idempotency_key": j.key(slug)},
+        fields={"course_ref": LMS_REF, "chapter_ref": LMS_CHAPTER_ALIAS, "lesson_ref": LMS_LESSON_ALIAS, "title": title, "idempotency_key": j.key(slug)},
         filename=f"{slug}.pdf", content=_pdf(pages), media_type="application/pdf",
     ), 202)
     ctx.api.settle()
@@ -96,21 +103,29 @@ def _publish_pdf(ctx: j.JourneyContext, *, title: str, pages: tuple[str, ...], s
     return accepted["resource_id"]
 
 
-def _world(start_api) -> j.JourneyContext:
-    api = start_api("native+library", workers=True)
+def _world(start_api, world, tmp_path) -> j.JourneyContext:
+    frappe = world.frappe
+    frappe.add_user(h.STUDENT_A, roles=("Student", "LMS Student"), lms_courses=(LMS_COURSE, COURSE_2))
+    frappe.add_user(h.STUDENT_B, roles=("Student", "LMS Student"), lms_courses=(LMS_COURSE,))
+    frappe.add_user(h.MODERATOR, roles=("Moderator",), student_record=None)
+    for course, title, chapter, lesson in ((LMS_COURSE, "Cardiology", LMS_CHAPTER, LMS_LESSON),
+                                           (COURSE_2, "Nephrology", CHAPTER_2_NAME, LESSON_2)):
+        frappe.site.put("LMS Course", {"name": course, "title": title, "published": 1})
+        frappe.site.put("Course Lesson", {"name": lesson, "course": course, "chapter": chapter})
+    env = {**h.rest_mode_environment(world, tmp_path), "LEGACY_BRIDGE_ROUTES_ENABLED": "true"}
+    api = start_api("native+library", workers=True, env=env)
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
+    _seed_lms_course(api)
     _seed_second_course(api)
-    ctx.bridge.add_user(h.STUDENT_A, roles=("Student",), program=h.PROGRAM, courses=(h.COURSE, COURSE_2))
-    j.bootstrap(ctx)
     # Three Cardiology books and one Nephrology book.  The book menu is ordered
     # by course title, then book title: Arrhythmia, Heart failure, Valve, then
     # Nephrology.
     ctx.ids["atlas"] = _publish_pdf(ctx, title="Heart failure atlas", pages=HEART_PAGES, slug="atlas")
-    ctx.ids["arrhythmia"] = _publish(ctx, course_ref=h.COURSE_REF, chapter=h.CHAPTER, title="Arrhythmia handbook",
+    ctx.ids["arrhythmia"] = _publish(ctx, course_ref=LMS_REF, chapter=LMS_CHAPTER_ALIAS, lesson=LMS_LESSON_ALIAS, title="Arrhythmia handbook",
                                      content=ARRHYTHMIA_TEXT, slug="arrhythmia")
-    ctx.ids["valve"] = _publish(ctx, course_ref=h.COURSE_REF, chapter=h.CHAPTER, title="Valve disease primer",
+    ctx.ids["valve"] = _publish(ctx, course_ref=LMS_REF, chapter=LMS_CHAPTER_ALIAS, lesson=LMS_LESSON_ALIAS, title="Valve disease primer",
                                 content=VALVE_TEXT, slug="valve")
-    ctx.ids["nephrology"] = _publish(ctx, course_ref=COURSE_2_REF, chapter=CHAPTER_2, title="Nephrology notes",
+    ctx.ids["nephrology"] = _publish(ctx, course_ref=COURSE_2_REF, chapter=CHAPTER_2, lesson=LESSON_2_ALIAS, title="Nephrology notes",
                                      content=NEPHROLOGY_TEXT, slug="nephrology")
     ctx.api.settle()
     return ctx
@@ -160,15 +175,15 @@ TITLES = {"atlas": "Heart failure atlas", "arrhythmia": "Arrhythmia handbook", "
           "nephrology": "Nephrology notes"}
 
 
-def test_two_chosen_books_are_searched_alone_and_their_pages_are_printed_under_the_answer(db, start_api) -> None:
-    ctx = _world(start_api)
+def test_two_chosen_books_are_searched_alone_and_their_pages_are_printed_under_the_answer(db, start_api, api_flow_world, tmp_path) -> None:
+    ctx = _world(start_api, api_flow_world, tmp_path)
     title_of = {ctx.ids[key]: value for key, value in TITLES.items()}
 
     # /كتب with no course chosen lists every offered course's books, numbered.
     listed = _command(ctx, "/كتب")["reply"]
     assert commands._BOOKS_HEADER in listed
-    for line in ("1. Arrhythmia handbook (Cardiology)", "2. Heart failure atlas (Cardiology)",
-                 "3. Valve disease primer (Cardiology)", "4. Nephrology notes (Nephrology)"):
+    for line in ("1. Arrhythmia handbook (Cardiology (LMS))", "2. Heart failure atlas (Cardiology (LMS))",
+                 "3. Valve disease primer (Cardiology (LMS))", "4. Nephrology notes (Nephrology)"):
         assert line in listed, listed
 
     # Two books, by number.
@@ -241,8 +256,8 @@ def test_two_chosen_books_are_searched_alone_and_their_pages_are_printed_under_t
     assert _block(follow["reply"]), "a cited follow-up has its own source line"
 
 
-def test_an_uncited_answer_has_no_source_line(db, start_api) -> None:
-    ctx = _world(start_api)
+def test_an_uncited_answer_has_no_source_line(db, start_api, api_flow_world, tmp_path) -> None:
+    ctx = _world(start_api, api_flow_world, tmp_path)
     _command(ctx, "/كتب")
     _command(ctx, "/كتب 2")
     ctx.gateway.script = ChatScript(cite="none")
@@ -260,8 +275,8 @@ def test_an_uncited_answer_has_no_source_line(db, start_api) -> None:
     assert json.loads(stored["answer_decision_json"])["outcome"] == "outside_sources"
 
 
-def test_choosing_courses_again_drops_the_books_and_answers_from_whole_courses(db, start_api) -> None:
-    ctx = _world(start_api)
+def test_choosing_courses_again_drops_the_books_and_answers_from_whole_courses(db, start_api, api_flow_world, tmp_path) -> None:
+    ctx = _world(start_api, api_flow_world, tmp_path)
     _command(ctx, "/مواد")
     _command(ctx, "/مادة 1")  # Cardiology
     listed = _command(ctx, "/كتب")["reply"]
@@ -276,7 +291,7 @@ def test_choosing_courses_again_drops_the_books_and_answers_from_whole_courses(d
     asked = _send(ctx, "How is the ventricular rate slowed?")
     row = _job(ctx, asked["job_id"])
     assert _selected_books(row) == set()
-    assert {entry["course_ref"] for entry in json.loads(row["rag_library_selection_json"])["courses"]} == {h.COURSE_REF}
+    assert {entry["course_ref"] for entry in json.loads(row["rag_library_selection_json"])["courses"]} == {LMS_REF}
     # /الغاء clears books and courses: plain chat.
     _command(ctx, "/كتب")
     _command(ctx, "2")  # a bare number after /كتب picks a book
@@ -285,15 +300,22 @@ def test_choosing_courses_again_drops_the_books_and_answers_from_whole_courses(d
     assert _job(ctx, plain["job_id"])["rag_library_selection_json"] is None
 
 
-def test_a_book_whose_course_the_student_left_is_refused_with_a_notice(db, start_api) -> None:
-    ctx = _world(start_api)
+def test_a_book_whose_course_the_student_left_is_refused_with_a_notice(db, start_api, api_flow_world, tmp_path) -> None:
+    ctx = _world(start_api, api_flow_world, tmp_path)
     _command(ctx, "/كتب")
     _command(ctx, "/كتب 4")  # Nephrology notes
     asked = _send(ctx, "Where do loop diuretics act?")
     assert _selected_books(_job(ctx, asked["job_id"])) == {ctx.ids["nephrology"]}
 
     # The enrolment in Nephrology ends: the chosen book is no longer allowed.
-    ctx.bridge.add_user(h.STUDENT_A, roles=("Student",), program=h.PROGRAM, courses=(h.COURSE,))
+    frappe = ctx.api.world.frappe
+    creation = frappe.site.documents["User"][h.STUDENT_A]["creation"]
+    [enrolment] = [name for name, row in frappe.site.documents["LMS Enrollment"].items()
+                   if row["member"] == h.STUDENT_A and row["course"] == COURSE_2]
+    frappe.site.delete("LMS Enrollment", enrolment)
+    assert frappe.site.documents["User"][h.STUDENT_A]["creation"] == creation
+    # Allow the default 15-second fresh-identity cache to expire.
+    time.sleep(16)
     before = _calls(ctx)
     refused = _send(ctx, "Where do loop diuretics act?")
     assert _calls(ctx) == before, "a question on a book of a course the student left reached the model"
@@ -308,4 +330,4 @@ def test_a_book_whose_course_the_student_left_is_refused_with_a_notice(db, start
 def test_course_2_is_a_real_second_course() -> None:
     """Guard the fixture: the Nephrology course is not the default one."""
 
-    assert COURSE_2_REF != h.COURSE_REF and COURSE_2 != h.COURSE
+    assert COURSE_2_REF != LMS_REF and COURSE_2 != LMS_COURSE

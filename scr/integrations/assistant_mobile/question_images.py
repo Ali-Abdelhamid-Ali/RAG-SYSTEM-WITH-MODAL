@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, Literal, Mapping, Protocol
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from scr.integrations.raven_multimodal import NativeImageAttachmentReference, VerifiedNativeImageAttachment
 from scr.integrations.raven_native_source import RavenNativeSourceDenied
@@ -172,11 +172,25 @@ class FileMobileImageStore:
         return self._root / name
 
     def put(self, key: str, content: bytes, *, ttl_seconds: int) -> None:
+        self._put(key, content, ttl_seconds=ttl_seconds, temporary=self._root / f".tmp-{uuid4().hex}")
+
+    def put_reserved(self, key: str, content: bytes, *, ttl_seconds: int, reservation_id: UUID) -> None:
+        if not isinstance(reservation_id, UUID):
+            raise ValueError("invalid image reservation")
+        temporary = self._root / f".reserved-{reservation_id.hex}"
+        temporary.unlink(missing_ok=True)  # Caller holds this reservation's flock.
+        self._put(key, content, ttl_seconds=ttl_seconds, temporary=temporary)
+
+    def delete_reserved_temp(self, reservation_id: UUID) -> None:
+        if not isinstance(reservation_id, UUID):
+            raise ValueError("invalid image reservation")
+        (self._root / f".reserved-{reservation_id.hex}").unlink(missing_ok=True)
+
+    def _put(self, key: str, content: bytes, *, ttl_seconds: int, temporary: Path) -> None:
         path = self._path(key)
         if shutil.disk_usage(self._root).free - len(content) < self._min_free_bytes:
             raise OSError("the mobile image store is below its free-space floor")
         self._sweep_if_due()
-        temporary = self._root / f".tmp-{uuid4().hex}"
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
             with os.fdopen(descriptor, "wb") as handle:
@@ -276,7 +290,8 @@ class MobileImageStager:
 
         return self._image_settings.max_input_bytes
 
-    def stage(self, *, channel_id: str, message_id: str, content: bytes, index: int = 0) -> NativeImageAttachmentReference:
+    def stage(self, *, channel_id: str, message_id: str, content: bytes, index: int = 0,
+              reservation_id: UUID | None = None) -> NativeImageAttachmentReference:
         """``ValueError`` for a file that is not a readable image; the reference otherwise.
 
         The stored bytes are the model-ready JPEG (``scr.shared.image_input``):
@@ -293,7 +308,12 @@ class MobileImageStager:
             raise ValueError("too many images")
         key = _key(channel_id, message_id, index)
         reference = _reference(message_id=message_id, index=index, key=key, content=content)
-        self._store.put(key, content, ttl_seconds=self._ttl_seconds)
+        if reservation_id is not None:
+            if not isinstance(self._store, FileMobileImageStore):
+                raise ValueError("reserved image store is unsupported")
+            self._store.put_reserved(key, content, ttl_seconds=self._ttl_seconds, reservation_id=reservation_id)
+        else:
+            self._store.put(key, content, ttl_seconds=self._ttl_seconds)
         return reference
 
     def forget(self, *, channel_id: str, message_id: str) -> None:
@@ -304,7 +324,14 @@ def forget_question_image(store: ImageBytesStore, *, channel_id: str, message_id
     """Drop every stored image of one mobile question (the API and the mobile delivery both call it)."""
 
     for index in range(MAX_QUESTION_IMAGES):
-        store.delete(_key(channel_id, message_id, index))
+        forget_question_image_index(store, channel_id=channel_id, message_id=message_id, index=index)
+
+
+def forget_question_image_index(store: ImageBytesStore, *, channel_id: str, message_id: str, index: int) -> None:
+    """Drop one specifically evidenced image using the existing storage key."""
+    if type(index) is not int or not 0 <= index < MAX_QUESTION_IMAGES:
+        raise ValueError("invalid question image index")
+    store.delete(_key(channel_id, message_id, index))
 
 
 class MobileQuestionImageResolver:

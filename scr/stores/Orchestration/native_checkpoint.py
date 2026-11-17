@@ -6,14 +6,14 @@ The request path never creates tables or resumes a model-generation graph.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from hashlib import sha256
 from importlib.metadata import version
-import json
 from typing import Iterator
 
 from langgraph.checkpoint.mysql.pymysql import PyMySQLSaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
-from sqlalchemy import Engine
+from sqlalchemy import Engine, inspect
+
+from scr.stores.Orchestration.checkpoint_scope import memory_thread_id, memory_thread_prefix
 
 _MYSQL_CHECKPOINT_VERSION = version("langgraph-checkpoint-mysql")
 
@@ -37,17 +37,6 @@ class NativePyMySQLSaver(PyMySQLSaver):
         return query.replace(original, "on BINARY bl.channel = BINARY channel_versions.channel", 1)
 
 
-def memory_thread_prefix(*, owner_user_id: str, site: str, channel_id: str) -> str:
-    if any(not isinstance(value, str) or not value for value in (owner_user_id, site, channel_id)):
-        raise ValueError("native memory scope is required")
-    scope = json.dumps(["raven-memory-v1", owner_user_id, site, channel_id], separators=(",", ":"))
-    return "raven-memory-" + sha256(scope.encode()).hexdigest() + ":"
-
-
-def memory_thread_id(*, owner_user_id: str, site: str, channel_id: str, selection_epoch: int) -> str:
-    if type(selection_epoch) is not int or selection_epoch < 0:
-        raise ValueError("native memory selection epoch is invalid")
-    return memory_thread_prefix(owner_user_id=owner_user_id, site=site, channel_id=channel_id) + str(selection_epoch)
 
 
 class NativeMySQLCheckpoints:
@@ -56,6 +45,13 @@ class NativeMySQLCheckpoints:
         if not isinstance(engine, Engine) or engine.dialect.name not in {"mysql", "mariadb"}:
             raise ValueError("native checkpoints require the existing MariaDB engine")
         self._engine = engine
+
+    def schema_presence(self):
+        """Inspect the configured database only; never install checkpoint tables."""
+        with self._engine.connect() as connection:
+            inspector = inspect(connection)
+            return frozenset(name for name in ('checkpoints', 'checkpoint_blobs', 'checkpoint_writes')
+                             if inspector.has_table(name))
 
     @contextmanager
     def open(self) -> Iterator[PyMySQLSaver]:

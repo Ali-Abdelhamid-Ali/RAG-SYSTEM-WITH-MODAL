@@ -277,8 +277,9 @@ def _keyring_file(tmp_path, *, mode: int = 0o600):
 
 
 def _write_keyring(path, *, status: str, not_after: int | None) -> None:
-    """Replace the test-only keyring while preserving its private mode."""
+    """Replace the private test keyring with an observably changed mtime."""
 
+    previous = path.stat()
     path.write_text(
         json.dumps(
             [
@@ -295,9 +296,9 @@ def _write_keyring(path, *, status: str, not_after: int | None) -> None:
         encoding="utf-8",
     )
     path.chmod(0o600)
-    # Filesystems with coarse mtimes may otherwise defer the reload in this
-    # test. The settings refresh policy remains unchanged in production.
-    os.utime(path, None)
+    # Two writes may share one filesystem clock tick even with *_ns fields.
+    # Advance explicitly; do not sleep or change the production refresh policy.
+    os.utime(path, ns=(previous.st_atime_ns, previous.st_mtime_ns + 2_000_000_000))
 
 
 def _set_auth_clock(monkeypatch: pytest.MonkeyPatch, instant: datetime) -> None:
@@ -592,25 +593,9 @@ def test_noncanonical_claim_encoding_is_rejected_without_replay_consumption() ->
     assert replay.calls == []
 
 
-def test_keyring_reload_revokes_existing_key_without_restart(tmp_path) -> None:
-    import base64
-    import json
-
-    keyring = tmp_path / "service-keys.json"
-    keyring.write_text(
-        json.dumps(
-            [{
-                "key_id": "bridge-a",
-                "purpose": "jobs",
-                "site": "raven.localhost",
-                "secret": base64.b64encode(b"a" * 32).decode("ascii"),
-                "status": "active",
-                "not_after": None,
-            }]
-        ),
-        encoding="utf-8",
-    )
-    keyring.chmod(0o600)
+@pytest.mark.parametrize("signing", [False, True])
+def test_keyring_reload_revokes_existing_key_without_restart(tmp_path, signing) -> None:
+    keyring = _keyring_file(tmp_path)
     settings = ServiceAuthSettings.from_keyring_file(
         environment="isolated",
         authority="rag-chat-api:8080",
@@ -619,24 +604,37 @@ def test_keyring_reload_revokes_existing_key_without_restart(tmp_path) -> None:
         allow_insecure_same_host_http=True,
     )
     assert settings.signing_key(purpose=ServicePurpose.JOBS, site="raven.localhost").key_id == "bridge-a"
-    keyring.write_text(
-        json.dumps(
-            [{
-                "key_id": "bridge-a",
-                "purpose": "jobs",
-                "site": "raven.localhost",
-                "secret": base64.b64encode(b"a" * 32).decode("ascii"),
-                "status": "revoked",
-                "not_after": None,
-            }]
-        ),
-        encoding="utf-8",
+    _write_keyring(keyring, status="revoked", not_after=None)
+    with pytest.raises(ServiceAuthError):
+        if signing:
+            settings.signing_key(purpose=ServicePurpose.JOBS, site="raven.localhost")
+        else:
+            settings.key("bridge-a", purpose=ServicePurpose.JOBS, site="raven.localhost")
+
+
+@pytest.mark.parametrize("signing", [False, True])
+def test_keyring_refresh_revokes_when_the_filesystem_keeps_the_mtime(tmp_path, monkeypatch, signing) -> None:
+    clock = [100.0]
+    monkeypatch.setattr("scr.shared.service_auth.time.monotonic", lambda: clock[0])
+    keyring = _keyring_file(tmp_path)
+    settings = ServiceAuthSettings.from_keyring_file(
+        environment="isolated",
+        authority="rag-chat-api:8080",
+        keyring_file=keyring,
+        replay_redis_url="redis://replay-auth:6379/0",
+        allow_insecure_same_host_http=True,
     )
-    keyring.chmod(0o600)
+    assert settings.key("bridge-a", purpose=ServicePurpose.JOBS, site="raven.localhost").status == "active"
+    previous = keyring.stat()
+    _write_keyring(keyring, status="revoked", not_after=None)
+    os.utime(keyring, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+    assert keyring.stat().st_mtime_ns == previous.st_mtime_ns
+    clock[0] += settings.keyring_refresh_seconds
     with pytest.raises(ServiceAuthError):
-        settings.key("bridge-a", purpose=ServicePurpose.JOBS, site="raven.localhost")
-    with pytest.raises(ServiceAuthError):
-        settings.signing_key(purpose=ServicePurpose.JOBS, site="raven.localhost")
+        if signing:
+            settings.signing_key(purpose=ServicePurpose.JOBS, site="raven.localhost")
+        else:
+            settings.key("bridge-a", purpose=ServicePurpose.JOBS, site="raven.localhost")
 
 
 def test_incoming_active_signature_survives_retirement_until_deadline_but_never_consumes_denied_nonces(

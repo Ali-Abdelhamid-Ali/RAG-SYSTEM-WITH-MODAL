@@ -32,6 +32,12 @@ QUESTION = InboxQuestion(owner_user_id=STUDENT, channel_id=CHANNEL, message_id="
                          question="ما هو القلب؟", image_attachment_ids=("img1", "img2"))
 
 
+def _configured_state(**values):
+    """Unit seam only: the poller owns the actual subject lease in integration tests."""
+    return SimpleNamespace(retirement_http_configured=True, retirement_http_barrier=object(),
+                           account_epoch_evidence=SimpleNamespace(account_evidence=lambda _: None), **values)
+
+
 def _accept(monkeypatch, outcome):
     seen: list = []
 
@@ -48,7 +54,7 @@ def _accept(monkeypatch, outcome):
 def test_the_acceptor_calls_the_existing_use_case_with_the_app_and_the_contract_payload(monkeypatch) -> None:
     reply = uuid4()
     seen = _accept(monkeypatch, RavenJobAccepted(job_id=uuid4(), reply_message_id=reply, status="pending"))
-    app = SimpleNamespace(state=SimpleNamespace(marker="the-app"))
+    app = SimpleNamespace(state=_configured_state(marker="the-app"))
     acceptor = runtime.NativeJobInboxAcceptor(app)
     assert isinstance(acceptor, InboxQuestionAcceptor)
     result = anyio.run(acceptor.accept, QUESTION)
@@ -70,7 +76,7 @@ def test_the_acceptor_calls_the_existing_use_case_with_the_app_and_the_contract_
 ])
 def test_the_use_cases_refusals_map_to_skip_or_retry(monkeypatch, error, outcome, retry) -> None:
     _accept(monkeypatch, error)
-    result = anyio.run(runtime.NativeJobInboxAcceptor(SimpleNamespace()).accept, QUESTION)
+    result = anyio.run(runtime.NativeJobInboxAcceptor(SimpleNamespace(state=_configured_state())).accept, QUESTION)
     assert (result.outcome, result.retry_after_seconds) == (outcome, retry)
     assert result.reason == error.detail
 
@@ -78,7 +84,7 @@ def test_the_use_cases_refusals_map_to_skip_or_retry(monkeypatch, error, outcome
 def test_a_question_the_contract_refuses_is_skipped_without_calling_the_use_case(monkeypatch) -> None:
     seen = _accept(monkeypatch, AssertionError("not called"))
     long = InboxQuestion(owner_user_id=STUDENT, channel_id=CHANNEL, message_id="q1", source_revision=-1, question="x")
-    result = anyio.run(runtime.NativeJobInboxAcceptor(SimpleNamespace()).accept, long)
+    result = anyio.run(runtime.NativeJobInboxAcceptor(SimpleNamespace(state=_configured_state())).accept, long)
     assert result.outcome == "skipped" and seen == []
 
 
@@ -183,7 +189,7 @@ def _limited_app():
     def factory():
         yield SimpleNamespace()
 
-    return SimpleNamespace(state=SimpleNamespace(
+    return SimpleNamespace(state=_configured_state(
         raven_chat_settings=SimpleNamespace(site="raven.localhost"), raven_chat_session_factory=factory))
 
 
@@ -254,10 +260,11 @@ def test_an_unreadable_count_retries_the_question_later(monkeypatch) -> None:
 def test_the_inbox_reads_the_limit_once_from_the_environment(monkeypatch) -> None:
     monkeypatch.setenv("RAVEN_STUDENT_RATE_LIMIT_PER_WINDOW", "3")
     monkeypatch.setenv("RAVEN_STUDENT_RATE_WINDOW_SECONDS", "120")
-    app = SimpleNamespace(state=SimpleNamespace(
+    app = SimpleNamespace(state=_configured_state(
         raven_chat_settings=SimpleNamespace(site="raven.localhost"), raven_chat_session_factory=lambda: None,
     ))
     integration = RavenIntegration(mode="rest", rest_client=FakeFrappe().client())
+    monkeypatch.setattr(integration, "admission_identity_client", integration.rest_client)
     built = runtime.build_raven_inbox(app, integration=integration, owner="inbox-test")
     assert built.poller._acceptor._rate_limit == runtime.QuestionRateLimitSettings(3, 120)
     given = runtime.QuestionRateLimitSettings(5, 60)
@@ -265,13 +272,14 @@ def test_the_inbox_reads_the_limit_once_from_the_environment(monkeypatch) -> Non
     assert built.poller._acceptor._rate_limit is given
 
 
-def test_the_inbox_is_wired_only_in_rest_mode_and_only_on_a_started_app() -> None:
+def test_the_inbox_is_wired_only_in_rest_mode_and_only_on_a_started_app(monkeypatch) -> None:
     with pytest.raises(RuntimeError, match="rest"):
         runtime.build_raven_inbox(SimpleNamespace(state=SimpleNamespace()), integration=RavenIntegration(mode="legacy_bridge"))
     integration = RavenIntegration(mode="rest", rest_client=FakeFrappe().client())
+    monkeypatch.setattr(integration, "admission_identity_client", integration.rest_client)
     with pytest.raises(RuntimeError, match="native chat runtime"):
         runtime.build_raven_inbox(SimpleNamespace(state=SimpleNamespace()), integration=integration)
-    app = SimpleNamespace(state=SimpleNamespace(
+    app = SimpleNamespace(state=_configured_state(
         raven_chat_settings=SimpleNamespace(site="raven.localhost"), raven_chat_session_factory=lambda: None,
     ))
     built = runtime.build_raven_inbox(app, integration=integration, owner="inbox-test")
@@ -305,27 +313,24 @@ def _app(**state):
     ))
 
 
-def test_a_thread_question_seeds_the_thread_from_its_dm_before_the_use_case(monkeypatch) -> None:
+def test_a_thread_question_passes_its_proven_parent_to_the_use_case(monkeypatch) -> None:
     order: list = []
     monkeypatch.setattr(runtime, "inherit_native_course_selection",
                         lambda factory, **kwargs: order.append(("inherit", factory, kwargs)) or CourseSelectionState())
     reply = uuid4()
 
-    async def fake_accept(payload, request):
-        order.append(("accept", payload.channel_id))
+    async def fake_accept(payload, request, **kwargs):
+        order.append(("accept", payload.channel_id, kwargs))
         return RavenJobAccepted(job_id=uuid4(), reply_message_id=reply, status="pending")
 
     monkeypatch.setattr(runtime, "accept_native_job", fake_accept)
-    result = anyio.run(runtime.NativeJobInboxAcceptor(_app()).accept, THREAD_QUESTION)
+    app = _app(retirement_http_configured=True, retirement_http_barrier=object())
+    result = anyio.run(runtime.NativeJobInboxAcceptor(app).accept, THREAD_QUESTION)
     assert result.outcome == "accepted"
-    assert order == [
-        ("inherit", "factory", {"owner_user_id": STUDENT, "site": "raven.localhost", "channel_id": "thread-1",
-                                "parent_channel_id": CHANNEL}),
-        ("accept", "thread-1"),
-    ]
+    assert order == [("accept", "thread-1", {"parent_channel_id": CHANNEL})]
     # A DM question is not seeded.
     order.clear()
-    anyio.run(runtime.NativeJobInboxAcceptor(_app()).accept, QUESTION)
+    anyio.run(runtime.NativeJobInboxAcceptor(app).accept, QUESTION)
     assert [step[0] for step in order] == ["accept"]
 
 

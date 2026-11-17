@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -23,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from scr.DB.validation import validate_feedback_reason_code
 from scr.integrations.raven_job_contract import MAX_QUESTION_CHARS
+from tools.student_simulation.json_depth import require_json_depth
 
 SCHEMA_ID = "student-simulation-questions/1"
 ISOLATED_SITE = "raven.localhost"
@@ -266,7 +268,9 @@ def parse_strict_document(raw: bytes, suffix: str, *, max_bytes: int) -> object:
         raise QuestionFileError(("question_file: not_utf8",)) from None
     try:
         if suffix == ".json":
-            return json.loads(text, object_pairs_hook=_reject_duplicate_json_keys)
+            value = json.loads(text, object_pairs_hook=_reject_duplicate_json_keys)
+            require_json_depth(value, sys.getrecursionlimit())
+            return value
         return yaml.load(text, Loader=_UniqueKeySafeLoader)  # noqa: S506 - a SafeLoader subclass
     except (ValueError, yaml.YAMLError, RecursionError):
         # Parser messages quote the offending line, which may be question text.

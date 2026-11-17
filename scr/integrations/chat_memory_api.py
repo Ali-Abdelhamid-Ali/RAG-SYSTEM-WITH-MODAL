@@ -17,6 +17,7 @@ from uuid import UUID, uuid5
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from scr.shared.account_epoch_evidence import account_evidence
 from scr.DB.schemas.raven_provenance import RavenMessageRef
 from scr.integrations.api_contracts import (
     ApiErrorResponse,
@@ -149,10 +150,17 @@ async def approve_fact(
                     message_id=payload.native_source_message_id,
                     expected_role="user",
                 )
+                if owner.identity_epoch is not None:
+                    try:
+                        evidence = account_evidence(request.app, owner.user_id)
+                    except Exception as error:
+                        raise HTTPException(status_code=503, detail="identity_unavailable") from error
+                    if evidence.epoch != owner.identity_epoch or source.message_created_at < evidence.created_at:
+                        raise PermissionError("native memory source predates account identity")
                 reference = _native_source_ref(source)
                 fact = memory.add_native_approved_fact(
                     access=owner,
-                    fact_id=_native_fact_id(reference, payload.kind),
+                    fact_id=_native_fact_id(reference, payload.kind, identity_epoch=owner.identity_epoch),
                     source=reference,
                     content=source.content,
                     kind=payload.kind,
@@ -241,13 +249,14 @@ def install_chat_memory_routes(app: Any) -> None:
     app.include_router(router)
 
 
-def _native_fact_id(source: RavenMessageRef, kind: str) -> UUID:
+def _native_fact_id(source: RavenMessageRef, kind: str, *, identity_epoch: str | None = None) -> UUID:
     """Idempotency is anchored to a resolver-proven native source, never a UUID projection."""
 
-    return uuid5(
+    legacy = uuid5(
         _MEMORY_NAMESPACE,
         f"native:{source.owner_user_id}:{source.site}:{source.channel_id}:{source.message_id}:{kind}",
     )
+    return legacy if identity_epoch is None else uuid5(legacy, "account-epoch-v2:" + identity_epoch)
 
 
 def _fact_response(fact: Any) -> dict[str, Any]:

@@ -17,7 +17,7 @@ from scr.stores.library.retrieval_context import SOURCE_GROUNDED_PROMPT_VERSION
 @pytest.mark.non_rag_mariadb
 def test_native_answer_and_lesson_evidence_commit_atomically_and_legacy_rows_stay_unknown(migrated_native_schema):
     job_id = uuid4()
-    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", (), identity_epoch="a" * 64)
     groups = (LmsSourceLessons("Synthetic native course", ("Synthetic lesson / العربية",)),)
     decision = NativeAnswerDecision(outcome="model", finish_reason="stop", citation_status="valid",
         valid_citation_count=1, unknown_citation_count=0, source_count=1, threshold_status="not_configured",

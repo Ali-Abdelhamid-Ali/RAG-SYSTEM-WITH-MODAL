@@ -364,14 +364,20 @@ def test_dev_static_with_a_token_site_checks_real_tokens_but_keeps_local_enrolme
 
 # -- student files adapter ---------------------------------------------------------
 
+def _verified_file_request(owner):
+    principal = StudentPrincipal(sub=owner, role="student", channel="mobile", client_id="eye_college_mobile",
+                                 expires_at=None, identity_epoch="a" * 64)
+    return SimpleNamespace(state=SimpleNamespace(mobile_upload_principal=principal))
+
+
 @pytest.mark.parametrize(("error", "status"), [
     (LibraryAccessDenied("x"), 403), (LibraryNotFound("x"), 404), (LibraryConflict("x"), 417),
     (RuntimeError("x"), 503),
 ])
 def test_the_files_adapter_maps_library_errors_onto_the_contract(monkeypatch, error, status) -> None:
-    resolved = SimpleNamespace(actor="actor", runtime="runtime")
+    resolved = SimpleNamespace(actor=SimpleNamespace(owner_user_id="s@x", identity_epoch="a" * 64), runtime="runtime")
 
-    async def actor(request, *, owner_user_id):
+    async def actor(request, *, owner_user_id, fresh_identity=False):
         return resolved
 
     class Failing:
@@ -383,7 +389,7 @@ def test_the_files_adapter_maps_library_errors_onto_the_contract(monkeypatch, er
 
     monkeypatch.setattr(composition, "resolve_library_actor_for_owner", actor)
     monkeypatch.setattr(composition, "StudentFiles", Failing)
-    adapter = composition.RequestStudentFiles(request=object())
+    adapter = composition.RequestStudentFiles(request=_verified_file_request("s@x"))
     call = adapter.stage(owner_user_id="s@x", course="C1", filename="a.pdf", content_type="application/pdf",
                          content=b"%PDF-", idempotency_key="mobile-key-0000000001")
     if status == 503:
@@ -396,7 +402,7 @@ def test_the_files_adapter_maps_library_errors_onto_the_contract(monkeypatch, er
 
 
 def test_deleting_another_students_file_is_404_not_403(monkeypatch) -> None:
-    async def actor(request, *, owner_user_id):
+    async def actor(request, *, owner_user_id, fresh_identity=False):
         return SimpleNamespace(actor="actor", runtime="runtime")
 
     class Foreign:
@@ -415,7 +421,7 @@ def test_deleting_another_students_file_is_404_not_403(monkeypatch) -> None:
 
 
 def _delete_with(monkeypatch, error: Exception | None):
-    async def actor(request, *, owner_user_id):
+    async def actor(request, *, owner_user_id, fresh_identity=False):
         return SimpleNamespace(actor="actor", runtime="runtime")
 
     class Library:
@@ -460,8 +466,8 @@ def test_other_conflicts_of_a_delete_stay_the_generic_refusal(monkeypatch) -> No
 # Plan 1.4 (2026-11-10): a request_id reused with different files says so.
 
 def test_a_reused_request_id_is_417_with_its_own_message(monkeypatch) -> None:
-    async def actor(request, *, owner_user_id):
-        return SimpleNamespace(actor="actor", runtime="runtime")
+    async def actor(request, *, owner_user_id, fresh_identity=False):
+        return SimpleNamespace(actor=SimpleNamespace(owner_user_id=owner_user_id, identity_epoch="a" * 64), runtime="runtime")
 
     class Reused:
         def __init__(self, runtime):
@@ -474,7 +480,7 @@ def test_a_reused_request_id_is_417_with_its_own_message(monkeypatch) -> None:
     monkeypatch.setattr(composition, "resolve_library_actor_for_owner", actor)
     monkeypatch.setattr(composition, "StudentFiles", Reused)
     with pytest.raises(composition.MobileRefusal) as refused:
-        anyio.run(lambda: composition.RequestStudentFiles(request=object()).stage(
+        anyio.run(lambda: composition.RequestStudentFiles(request=_verified_file_request("s@x")).stage(
             owner_user_id="s@x", course="C1", filename="a.pdf", content_type="application/pdf", content=b"%PDF-",
             idempotency_key="mobile-key-0000000001"))
     assert (refused.value.status_code, refused.value.message) == (
@@ -496,7 +502,7 @@ def test_validate_runs_the_librarys_file_check_and_maps_a_refusal_to_417() -> No
 
 
 def test_an_unenrolled_actor_is_403(monkeypatch) -> None:
-    async def actor(request, *, owner_user_id):
+    async def actor(request, *, owner_user_id, fresh_identity=False):
         raise HTTPException(status_code=403, detail="forbidden")
 
     monkeypatch.setattr(composition, "resolve_library_actor_for_owner", actor)

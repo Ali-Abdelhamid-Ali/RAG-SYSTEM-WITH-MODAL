@@ -94,6 +94,7 @@ RUN_MODES = {
     "raven-inbox": API_MODE,
     "dispatcher": JOB_DISPATCHER_MODE,
     "library-worker": LIBRARY_WORKER_MODE,
+    "retirement": LIBRARY_WORKER_MODE,
     "qdrant-init": LIBRARY_WORKER_MODE,
     "migrate": API_MODE,
 }
@@ -134,7 +135,7 @@ def _render(value: str, values: dict[str, str]) -> str:
 
 
 def test_the_service_set_is_exactly_the_reviewed_one() -> None:
-    assert set(_SERVICES) == set(LONG_RUNNING) | set(ONE_SHOTS) | STARTUP_STEPS
+    assert set(_SERVICES) == set(LONG_RUNNING) | set(ONE_SHOTS) | STARTUP_STEPS | {"retirement"}
     assert _COMPOSE["name"] == "rag-assistant"
 
 
@@ -170,7 +171,8 @@ def test_backend_is_internal_and_only_egress_users_join_egress() -> None:
     assert networks["backend"]["internal"] is True
     assert not networks["egress"].get("internal", False)
     on_egress = {name for name, service in _SERVICES.items() if "egress" in (service.get("networks") or [])}
-    assert on_egress == {"api", "dispatcher", "raven-inbox", "library-worker", "gateway"}
+    # The opt-in retirement worker reads/deletes the existing LangSmith project.
+    assert on_egress == {"api", "dispatcher", "raven-inbox", "library-worker", "gateway", "retirement"}
     for name in ("keys-init", "originals-init"):
         assert _SERVICES[name]["network_mode"] == "none"
 

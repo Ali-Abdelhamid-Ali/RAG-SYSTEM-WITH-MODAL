@@ -25,6 +25,7 @@ from ..validation import (
 )
 from .ownership import ChatNotFound
 from .raven_provenance import canonical_raven_provenance_key
+from .memory_epoch import state_id_for_epoch, state_provenance_key
 from scr.DB.schemas.course_selection import CourseSelectionState
 from ..schemas.native_library import NativeLibrarySelection
 from ..schemas.raven_provenance import RavenConversationRef, RavenMessageRef
@@ -83,7 +84,7 @@ class ChatMemoryRepository:
         if ids:
             self._session.execute(
                 update(UserMemoryFact)
-                .where(UserMemoryFact.user_id == user_id, UserMemoryFact.record_type == "approved_fact", UserMemoryFact.id.in_(ids))
+                .where(UserMemoryFact.user_id == user_id, UserMemoryFact.owner_identity_epoch == access.identity_epoch, UserMemoryFact.record_type == "approved_fact", UserMemoryFact.id.in_(ids))
                 .values(last_used_at=utc_now())
             )
 
@@ -119,6 +120,7 @@ class ChatMemoryRepository:
             if (
                 existing.record_type != "approved_fact"
                 or existing.user_id != user_id
+                or existing.owner_identity_epoch != access.identity_epoch
                 or existing.raven_site != source.site
                 or existing.raven_channel_id != source.channel_id
                 or existing.raven_source_message_id != source.message_id
@@ -133,6 +135,7 @@ class ChatMemoryRepository:
             select(UserMemoryFact.id)
             .where(
                 UserMemoryFact.user_id == user_id,
+                UserMemoryFact.owner_identity_epoch == access.identity_epoch,
                 UserMemoryFact.raven_site == source.site,
                 UserMemoryFact.record_type == "approved_fact",
                 or_(UserMemoryFact.expires_at.is_(None), UserMemoryFact.expires_at > utc_now()),
@@ -143,6 +146,7 @@ class ChatMemoryRepository:
         fact = UserMemoryFact(
             id=fact_id,
             user_id=user_id,
+            owner_identity_epoch=access.identity_epoch,
             approved_by_user_id=user_id,
             dev_session_id=None,
             source_chat_id=None,
@@ -167,7 +171,7 @@ class ChatMemoryRepository:
             if winner is None:
                 raise
             if (
-                winner.raven_provenance_key != key or winner.content != content
+                winner.owner_identity_epoch != access.identity_epoch or winner.raven_provenance_key != key or winner.content != content
                 or winner.kind != kind or winner.expires_at != normalized_expiry
             ):
                 raise ValueError("native memory fact identifier is already bound to different data")
@@ -183,6 +187,7 @@ class ChatMemoryRepository:
         enable_default_title: bool,
     ) -> UserMemoryFact:
         """Idempotently initialize state without interpreting a Raven title."""
+        state_id = state_id_for_epoch(state_id, access.identity_epoch)
         if not isinstance(enable_default_title, bool):
             raise ValueError("enable_default_title must be boolean")
         validate_uuid(state_id, "state_id")
@@ -214,7 +219,7 @@ class ChatMemoryRepository:
                 self._session.refresh(current)
             return current
         return self.upsert_native_conversation_state(
-            access=access, state_id=state_id, site=site, channel_id=channel_id,
+            access=access, state_id=state_id, site=site, channel_id=channel_id, _epoch_id=True,
             display_title=None,
             title_source="default" if enable_default_title else None,
             summary=None, summary_version=0, summary_token_count=None,
@@ -238,12 +243,12 @@ class ChatMemoryRepository:
         """
         user_id = validate_access_user_id(access.user_id)
         reference = RavenConversationRef(owner_user_id=user_id, site=site, channel_id=channel_id)
-        key = canonical_raven_provenance_key(
-            record_type="conversation_state", values=(reference.owner_user_id, reference.site, reference.channel_id, "state")
-        )
+        key = state_provenance_key(owner=reference.owner_user_id, site=reference.site,
+                                   channel=reference.channel_id, epoch=access.identity_epoch)
         state = self._session.scalar(
             select(UserMemoryFact)
-            .where(UserMemoryFact.record_type == "conversation_state", UserMemoryFact.raven_provenance_key == key)
+            .where(UserMemoryFact.record_type == "conversation_state", UserMemoryFact.raven_provenance_key == key,
+                   UserMemoryFact.owner_identity_epoch == access.identity_epoch)
             .with_for_update()
         )
         if state is None:
@@ -256,6 +261,7 @@ class ChatMemoryRepository:
                 .where(
                     UserMemoryFact.record_type == "conversation_state",
                     UserMemoryFact.raven_provenance_key == key,
+                    UserMemoryFact.owner_identity_epoch == access.identity_epoch,
                 )
                 .with_for_update()
             )
@@ -416,13 +422,13 @@ class ChatMemoryRepository:
 
         user_id = validate_access_user_id(access.user_id)
         reference = RavenConversationRef(owner_user_id=user_id, site=site, channel_id=channel_id)
-        key = canonical_raven_provenance_key(
-            record_type="conversation_state", values=(reference.owner_user_id, reference.site, reference.channel_id, "state")
-        )
+        key = state_provenance_key(owner=reference.owner_user_id, site=reference.site,
+                                   channel=reference.channel_id, epoch=access.identity_epoch)
         state = self._session.scalar(
             select(UserMemoryFact).where(
                 UserMemoryFact.record_type == "conversation_state",
                 UserMemoryFact.raven_provenance_key == key,
+                    UserMemoryFact.owner_identity_epoch == access.identity_epoch,
             )
         )
         if state is not None and (
@@ -444,6 +450,7 @@ class ChatMemoryRepository:
             .where(
                 UserMemoryFact.record_type == "approved_fact",
                 UserMemoryFact.user_id == reference.owner_user_id,
+                UserMemoryFact.owner_identity_epoch == access.identity_epoch,
                 UserMemoryFact.raven_site == reference.site,
                 or_(UserMemoryFact.expires_at.is_(None), UserMemoryFact.expires_at > utc_now()),
             )
@@ -463,6 +470,7 @@ class ChatMemoryRepository:
                 UserMemoryFact.id == fact_id,
                 UserMemoryFact.record_type == "approved_fact",
                 UserMemoryFact.user_id == user_id,
+                UserMemoryFact.owner_identity_epoch == access.identity_epoch,
                 UserMemoryFact.raven_site == site,
             )
         )
@@ -494,8 +502,11 @@ class ChatMemoryRepository:
         summary_version: int | None,
         summary_token_count: int | None,
         summary_watermark_message_id: str | None,
+        _epoch_id: bool = False,
     ) -> UserMemoryFact:
         """Create or compare one typed state row without fabricating approval."""
+        if not _epoch_id:
+            state_id = state_id_for_epoch(state_id, access.identity_epoch)
 
         user_id = validate_access_user_id(access.user_id)
         validate_uuid(state_id, "state_id")
@@ -517,9 +528,8 @@ class ChatMemoryRepository:
                 owner_user_id=user_id, site=site, channel_id=channel_id,
                 message_id=summary_watermark_message_id,
             )
-        key = canonical_raven_provenance_key(
-            record_type="conversation_state", values=(reference.owner_user_id, reference.site, reference.channel_id, "state")
-        )
+        key = state_provenance_key(owner=reference.owner_user_id, site=reference.site,
+                                   channel=reference.channel_id, epoch=access.identity_epoch)
         current = self.get_native_conversation_state(access=access, site=site, channel_id=channel_id)
         if current is not None:
             if current.id != state_id:
@@ -556,6 +566,7 @@ class ChatMemoryRepository:
             source_chat_id=None,
             source_message_id=None,
             record_type="conversation_state",
+            owner_identity_epoch=access.identity_epoch,
             raven_site=reference.site,
             raven_channel_id=reference.channel_id,
             raven_provenance_key=key,
@@ -608,15 +619,15 @@ class ChatMemoryRepository:
             )
         user_id = validate_access_user_id(access.user_id)
         reference = RavenConversationRef(owner_user_id=user_id, site=site, channel_id=channel_id)
-        key = canonical_raven_provenance_key(
-            record_type="conversation_state", values=(reference.owner_user_id, reference.site, reference.channel_id, "state")
-        )
+        key = state_provenance_key(owner=reference.owner_user_id, site=reference.site,
+                                   channel=reference.channel_id, epoch=access.identity_epoch)
         writable = true() if title_source == "manual" else UserMemoryFact.title_source.is_distinct_from("manual")
         result = self._session.execute(
             update(UserMemoryFact)
             .where(
                 UserMemoryFact.record_type == "conversation_state",
                 UserMemoryFact.raven_provenance_key == key,
+                    UserMemoryFact.owner_identity_epoch == access.identity_epoch,
                 writable,
             )
             .values(display_title=title, title_source=title_source, state_updated_at=utc_now())
@@ -648,9 +659,8 @@ class ChatMemoryRepository:
         RavenMessageRef(owner_user_id=user_id, site=site, channel_id=channel_id, message_id=watermark_message_id)
         if expected_watermark_message_id is not None:
             RavenMessageRef(owner_user_id=user_id, site=site, channel_id=channel_id, message_id=expected_watermark_message_id)
-        key = canonical_raven_provenance_key(
-            record_type="conversation_state", values=(reference.owner_user_id, reference.site, reference.channel_id, "state")
-        )
+        key = state_provenance_key(owner=reference.owner_user_id, site=reference.site,
+                                   channel=reference.channel_id, epoch=access.identity_epoch)
         watermark_guard = (
             UserMemoryFact.summary_watermark_message_id.is_(None)
             if expected_watermark_message_id is None
@@ -661,6 +671,7 @@ class ChatMemoryRepository:
             .where(
                 UserMemoryFact.record_type == "conversation_state",
                 UserMemoryFact.raven_provenance_key == key,
+                    UserMemoryFact.owner_identity_epoch == access.identity_epoch,
                 UserMemoryFact.summary_version == expected_version,
                 watermark_guard,
             )
@@ -706,10 +717,8 @@ class ChatMemoryRepository:
                 channel_id=channel_id,
                 message_id=expected_watermark_message_id,
             )
-        key = canonical_raven_provenance_key(
-            record_type="conversation_state",
-            values=(reference.owner_user_id, reference.site, reference.channel_id, "state"),
-        )
+        key = state_provenance_key(owner=reference.owner_user_id, site=reference.site,
+                                   channel=reference.channel_id, epoch=access.identity_epoch)
         watermark_guard = (
             UserMemoryFact.summary_watermark_message_id.is_(None)
             if expected_watermark_message_id is None
@@ -720,6 +729,7 @@ class ChatMemoryRepository:
             .where(
                 UserMemoryFact.record_type == "conversation_state",
                 UserMemoryFact.raven_provenance_key == key,
+                    UserMemoryFact.owner_identity_epoch == access.identity_epoch,
                 UserMemoryFact.summary_version == expected_version,
                 watermark_guard,
             )

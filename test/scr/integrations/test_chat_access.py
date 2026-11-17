@@ -9,6 +9,8 @@ from fastapi import HTTPException
 from starlette.requests import Request
 
 from scr.integrations.chat_access import resolve_chat_access
+from scr.integrations.retirement_http_barrier import RetirementHttpAdmission
+from test.scr.integrations.test_chat_bearer_auth import _RecordingBarrier
 from scr.shared.service_auth import (
     ServicePrincipal,
     ServicePurpose,
@@ -19,7 +21,10 @@ def _signed_request(*, principal: ServicePrincipal, chat_id, mapped_chat_id) -> 
     adapter = SimpleNamespace(site="raven.localhost", chat_id_for_channel=lambda _: mapped_chat_id)
     app = SimpleNamespace(
         state=SimpleNamespace(
-            raven_chat_settings=SimpleNamespace(service_token="legacy-only" * 4, cursor_secret="c" * 32),
+            raven_chat_settings=SimpleNamespace(site="raven.localhost", service_token="legacy-only" * 4, cursor_secret="c" * 32),
+            retirement_http_configured=True, retirement_http_barrier=_RecordingBarrier(),
+            retirement_http_admission=RetirementHttpAdmission(),
+            account_epoch_evidence=SimpleNamespace(account_evidence=lambda owner: SimpleNamespace(epoch="a" * 64)),
             chat_service=SimpleNamespace(_adapter=adapter),
             raven_chat_session_factory=lambda: None,
             raven_service_auth_settings=SimpleNamespace(mode="signed"),
@@ -40,6 +45,7 @@ def _signed_request(*, principal: ServicePrincipal, chat_id, mapped_chat_id) -> 
         "client": ("127.0.0.1", 1),
         "server": ("rag-chat-api", 8080),
         "app": app,
+        "retirement_http_leases": [],
         "state": {
             "raven_service_auth_principal": principal,
             "raven_service_auth_purpose": ServicePurpose.CHAT_METADATA.value,
@@ -62,6 +68,7 @@ def test_signed_metadata_principal_without_authorization_never_falls_back_to_coo
         mapped_chat_id=chat_id,
     )
     access = asyncio.run(resolve_chat_access(request, chat_id, state_changing=False))
+    assert request.app.state.retirement_http_barrier.calls == [("raven.localhost", "student-a", "a" * 64)]
     assert access.owner_kind == "raven"
     assert access.owner.user_id == "student-a"
     assert access.channel_id == "channel-a"

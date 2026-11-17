@@ -6,10 +6,16 @@ can be mistaken for durable work after an API restart.
 """
 
 from __future__ import annotations
+from scr.stores.access.retirement_worker_barrier import RetirementWorkerBarrier
+from scr.trace_writer_fence import TraceWriterFence
 
 from scr.shared import local_gpu_gate
 from scr.shared.env_flags import strict_boolean
 from scr.shared.image_type import MAX_QUESTION_IMAGES
+from scr.shared.account_epoch_evidence import AccountEpochEvidence
+from scr.shared.retirement_contract import RetirementOperationConflict, RetirementSubjectRace
+from scr.integrations.job_epoch_snapshot import stored_job_epoch
+from scr.DB.identity_write_guard import require_identity_writable
 from scr.shared.course_outline import CourseOutline, CourseOutlineChapter
 from scr.shared.answer_quality import (
     AnswerQualitySettings, condense_to_words, degenerate_answer, degenerate_history_answer, incomplete_answer,
@@ -440,6 +446,14 @@ class RavenJobServiceError(RuntimeError):
     """A safe, route-mappable failure while accepting a durable job."""
 
 
+class RavenJobEpochReconciliation(RavenJobServiceError):
+    """A stored job cannot safely be bound to the current account."""
+
+
+class RavenJobIdentityUnavailable(RavenJobServiceError):
+    """The current account identity could not be verified; retry later."""
+
+
 class RavenJobQueueFull(RavenJobServiceError):
     """The durable queue has reached an explicit administrator-set bound."""
 
@@ -536,6 +550,10 @@ class _PreviewDeltaBuffer:
     async def _drain(self) -> None:
         carry: str | None = None
         try:
+            started = await self._dispatcher._publish_job_preview(self._job, "started", state="generating")
+            if not started:
+                self._unavailable = True
+                return
             while not self._stopped:
                 if carry is None:
                     try:
@@ -671,6 +689,7 @@ class RavenJobService:
         native_state_store_factory: Callable[[], Any] | None = None,
         stream_publisher: RavenStreamPublisher | None = None,
         accept_lock_wait_seconds: float = 0.0,
+        job_identity_epoch_resolver: Callable[[str], Any] | None = None,
     ) -> None:
         if global_queue_limit <= 0 or owner_queue_limit <= 0:
             raise ValueError("durable job queue limits must be positive")
@@ -681,6 +700,7 @@ class RavenJobService:
         # queues instead of answering a false "queue full"; 0 keeps the
         # zero-wait lock and the short client backoff below.
         self._accept_lock_wait_seconds = float(accept_lock_wait_seconds)
+        self._job_identity_epoch_resolver = job_identity_epoch_resolver
         self._session_factory = session_factory
         self._adapter = adapter
         self._global_queue_limit = global_queue_limit
@@ -740,7 +760,29 @@ class RavenJobService:
         reply_intent = deterministic_reply_id(
             source.site, source.conversation_channel_id, source.message_id, source.source_revision
         )
-        access = StudentAccessContext(user_id=source.owner_user_id, role="student", course_offering_ids=())
+        identity_epoch = None
+        if self._job_identity_epoch_resolver is not None:
+            exists, stored_epoch = await anyio.to_thread.run_sync(
+                stored_job_epoch, self._session_factory, job_id
+            )
+            if exists and stored_epoch is None:
+                raise RavenJobEpochReconciliation("native_job_epoch_reconciliation_required")
+            try:
+                evidence = await anyio.to_thread.run_sync(self._job_identity_epoch_resolver, source.owner_user_id)
+            except Exception as error:
+                raise RavenJobIdentityUnavailable("native_job_identity_unavailable") from error
+            if (not isinstance(evidence, AccountEpochEvidence) or not isinstance(evidence.epoch, str)
+                    or len(evidence.epoch) != 64 or any(char not in "0123456789abcdef" for char in evidence.epoch)
+                    or not isinstance(source.message_created_at, datetime)
+                    or source.message_created_at.tzinfo is None or source.message_created_at.utcoffset() is None):
+                raise RavenJobIdentityUnavailable("native_job_identity_unavailable")
+            identity_epoch = evidence.epoch
+            if source.message_created_at < evidence.created_at:
+                raise RavenJobEpochReconciliation("native_job_epoch_reconciliation_required")
+            if exists and identity_epoch != stored_epoch:
+                raise RavenJobEpochReconciliation("native_job_epoch_reconciliation_required")
+        access = StudentAccessContext(user_id=source.owner_user_id, role="student", course_offering_ids=(),
+            identity_epoch=identity_epoch)
         ambient = current_correlation_context()
         request_id = _server_request_id(ambient.get("request_id"))
 
@@ -753,10 +795,15 @@ class RavenJobService:
                 # documented 503 ``job_queue_full`` with ``Retry-After``.
                 if type(error).__name__ == "JobQueueFull":
                     raise RavenJobQueueFull("job_queue_full") from error
+                if isinstance(error, RetirementSubjectRace):
+                    raise RavenJobQueueFull("job_queue_busy") from error
+                if isinstance(error, RetirementOperationConflict):
+                    raise RavenJobEpochReconciliation("native_job_epoch_reconciliation_required") from error
                 raise
 
         def accept_native_once() -> Any:
-            self._native_state_store().ensure_state(source=source)
+            state_args = {"identity_epoch": identity_epoch} if identity_epoch is not None else {}
+            self._native_state_store().ensure_state(source=source, **state_args)
             return self._native_acceptor_factory().accept_native_answer(
                 access=access,
                 job_id=job_id,
@@ -858,12 +905,16 @@ class NativeRavenConversationStateStore:
     def __init__(self, session_factory: Any) -> None:
         self._session_factory = session_factory
 
-    def ensure_state(self, *, source: Any) -> None:
+    def ensure_state(self, *, source: Any, identity_epoch: str | None = None) -> None:
         from scr.DB.crud.memory import ChatMemoryRepository
 
-        access = StudentAccessContext(user_id=source.owner_user_id, role="student", course_offering_ids=())
+        access = StudentAccessContext(user_id=source.owner_user_id, role="student", course_offering_ids=(),
+                                      identity_epoch=identity_epoch)
         with self._session_factory() as session:
             with session.begin():
+                if identity_epoch is not None:
+                    require_identity_writable(session, site=source.site, owner_user_id=source.owner_user_id,
+                                              identity_epoch=identity_epoch)
                 ChatMemoryRepository(session).ensure_native_conversation_state(
                     access=access,
                     state_id=deterministic_native_conversation_state_id(source.site, source.conversation_channel_id),
@@ -876,7 +927,7 @@ class NativeRavenConversationStateStore:
 
 
 def load_native_course_selection(
-    session_factory: Any, *, owner_user_id: str, site: str, channel_id: str,
+    session_factory: Any, *, owner_user_id: str, site: str, channel_id: str, identity_epoch: str | None = None,
 ) -> Any:
     """The courses one conversation chose by chat command (M13 T15).
 
@@ -886,7 +937,7 @@ def load_native_course_selection(
     """
 
     return RagChatJobNativeStore(session_factory).load_course_selection(
-        access=StudentAccessContext(user_id=owner_user_id, role="student", course_offering_ids=()),
+        access=StudentAccessContext(user_id=owner_user_id, role="student", course_offering_ids=(), identity_epoch=identity_epoch),
         site=site,
         channel_id=channel_id,
     )
@@ -1278,6 +1329,7 @@ def inherit_native_course_selection(
     channel_id: str,
     parent_channel_id: str,
     clear_parent: bool = False,
+    identity_epoch: str | None = None,
 ) -> Any:
     """The thread's chosen courses, seeded from its parent DM (M13 T16).
 
@@ -1290,7 +1342,7 @@ def inherit_native_course_selection(
     """
 
     return RagChatJobNativeStore(session_factory).inherit_course_selection(
-        access=StudentAccessContext(user_id=owner_user_id, role="student", course_offering_ids=()),
+        access=StudentAccessContext(user_id=owner_user_id, role="student", course_offering_ids=(), identity_epoch=identity_epoch),
         site=site,
         channel_id=channel_id,
         parent_channel_id=parent_channel_id,
@@ -1299,7 +1351,7 @@ def inherit_native_course_selection(
 
 
 def clear_preselected_native_course(
-    session_factory: Any, *, owner_user_id: str, site: str, channel_id: str,
+    session_factory: Any, *, owner_user_id: str, site: str, channel_id: str, identity_epoch: str | None = None,
 ) -> Any:
     """Forget the LMS button's course for a conversation (M13 T16).
 
@@ -1309,14 +1361,14 @@ def clear_preselected_native_course(
     """
 
     return RagChatJobNativeStore(session_factory).clear_preselected_course(
-        access=StudentAccessContext(user_id=owner_user_id, role="student", course_offering_ids=()),
+        access=StudentAccessContext(user_id=owner_user_id, role="student", course_offering_ids=(), identity_epoch=identity_epoch),
         site=site,
         channel_id=channel_id,
     )
 
 
 def preselect_native_course(
-    session_factory: Any, *, owner_user_id: str, site: str, channel_id: str, course_key: str,
+    session_factory: Any, *, owner_user_id: str, site: str, channel_id: str, course_key: str, identity_epoch: str | None = None,
 ) -> Any:
     """Store one chosen course for a conversation (M13 T16, the LMS button).
 
@@ -1325,7 +1377,7 @@ def preselect_native_course(
     """
 
     return RagChatJobNativeStore(session_factory).preselect_course(
-        access=StudentAccessContext(user_id=owner_user_id, role="student", course_offering_ids=()),
+        access=StudentAccessContext(user_id=owner_user_id, role="student", course_offering_ids=(), identity_epoch=identity_epoch),
         site=site,
         channel_id=channel_id,
         course_key=course_key,
@@ -1603,7 +1655,8 @@ class NativeRavenJobGenerationHandler:
         )
         from scr.stores.Orchestration.memory_store import ApprovedMemoryFact, PersistentChatMemory
 
-        access = StudentAccessContext(user_id=job.owner_user_id, role="student", course_offering_ids=())
+        access = StudentAccessContext(user_id=job.owner_user_id, role="student", course_offering_ids=(),
+            identity_epoch=job.owner_identity_epoch)
         stage = "native_reconcile"
         stage_started = time.monotonic()
         run_id: UUID | None = None
@@ -2233,7 +2286,6 @@ class NativeRavenJobGenerationHandler:
             await self._repo_call("mark_generation_started", job_id=job.id, lease_fence=job.lease_fence)
             generation_started = True
             if self._preview_dispatcher is not None and self._preview_dispatcher._stream_publisher is not None:
-                self._preview(job, "started", state="generating")
                 delta_buffer = _PreviewDeltaBuffer(self._preview_dispatcher, job)
                 delta_buffer.start()
             started = time.monotonic()
@@ -3964,7 +4016,8 @@ class NativeRavenJobGenerationHandler:
             summarize_records_with_telemetry,
         )
 
-        access = StudentAccessContext(user_id=job.owner_user_id, role="student", course_offering_ids=())
+        access = StudentAccessContext(user_id=job.owner_user_id, role="student", course_offering_ids=(),
+                                      identity_epoch=job.owner_identity_epoch)
         lease = await self._chat._leases.acquire(
             key=f"raven-chat:{job.site}:{job.channel_id}",
             lease_seconds=self._chat._settings.request_timeout_seconds + 10,
@@ -4423,8 +4476,12 @@ class RavenJobDispatcher:
         model_readiness: ModelGatewayReadiness | None = None,
         gpu_gate: CachedReadinessGate | None = None,
         job_done_publisher: JobDonePublisher | None = None,
+        retirement_worker_barrier: Any | None = None,
     ) -> None:
+        if retirement_worker_barrier is None:
+            raise ValueError("native dispatcher requires a retirement worker barrier")
         self._session_factory = session_factory
+        self._retirement_worker_barrier = retirement_worker_barrier
         # Capacity review B2/B10 (2026-11-10): "job <id> ended", published
         # after the final state is committed, wakes a held mobile wait early.
         # ``None`` keeps the waiters on their polling alone.
@@ -4609,9 +4666,12 @@ class RavenJobDispatcher:
                         return None
                     return claim(lease_seconds=self._settings.delivery_lease_seconds)
 
-        return await anyio.to_thread.run_sync(invoke)
+        return await _with_conflict_retry("claim_next_failure_notice", invoke)
 
     async def _run_claimed_failure_notice(self, job: Any) -> None:
+        await self._run_with_retirement_barrier(job, self._run_claimed_failure_notice_unfenced)
+
+    async def _run_claimed_failure_notice_unfenced(self, job: Any) -> None:
         """Deliver the closed failure notice for one terminally failed answer.
 
         Same signed callback, same deterministic reply name and the same wire
@@ -4672,7 +4732,25 @@ class RavenJobDispatcher:
                     return
                 LOGGER.warning("raven_failure_notice_failed job_id=%s error_type=%s", job.id, type(error).__name__)
 
+    async def _run_with_retirement_barrier(self, job: Any, handler) -> None:
+        barrier = self._retirement_worker_barrier
+        try:
+            token = await anyio.to_thread.run_sync(partial(
+                barrier.acquire_worker, site=job.site, owner_user_id=job.owner_user_id, identity_epoch=job.owner_identity_epoch))
+        except Exception as error:
+            LOGGER.warning("raven_worker_barrier_unavailable error_type=%s", type(error).__name__)
+            return
+        if token is None:
+            return
+        try:
+            await handler(job)
+        finally:
+            token.close()
+
     async def _run_claimed_generation(self, job: Any) -> None:
+        await self._run_with_retirement_barrier(job, self._run_claimed_generation_unfenced)
+
+    async def _run_claimed_generation_unfenced(self, job: Any) -> None:
         """Restore the accepted native trace before one worker attempt."""
 
         with self._job_execution_span(job, "job_generation"):
@@ -4914,6 +4992,9 @@ class RavenJobDispatcher:
         return False
 
     async def _run_claimed_delivery(self, job: Any) -> None:
+        await self._run_with_retirement_barrier(job, self._run_claimed_delivery_unfenced)
+
+    async def _run_claimed_delivery_unfenced(self, job: Any) -> None:
         """Restore the accepted native trace before one delivery attempt."""
 
         with self._job_execution_span(job, "job_delivery"):
@@ -5016,7 +5097,8 @@ class RavenJobDispatcher:
                     job_id=job.id,
                     lease_fence=job.lease_fence,
                     access=StudentAccessContext(
-                        user_id=job.owner_user_id, role="student", course_offering_ids=()
+                        user_id=job.owner_user_id, role="student", course_offering_ids=(),
+                        identity_epoch=job.owner_identity_epoch,
                     ),
                     actual_raven_reply_message_id=actual_name,
                     summary_job_id=deterministic_generation_job_id(
@@ -5147,18 +5229,12 @@ class RavenJobDispatcher:
         from this one place (``_announce_job_done``).
         """
         self._announce_job_done(job, state)
-        task = asyncio.create_task(
-            self._publish_job_preview(
-                job,
-                event_type,
-                text=text,
-                state=state,
-                answer_outcome=answer_outcome,
-                finish_reason=finish_reason,
-                fallback_status=fallback_status,
-                observation_kind=observation_kind,
+        async def publish(_job):
+            await self._publish_job_preview(
+                job, event_type, text=text, state=state, answer_outcome=answer_outcome,
+                finish_reason=finish_reason, fallback_status=fallback_status, observation_kind=observation_kind,
             )
-        )
+        task = asyncio.create_task(self._run_with_retirement_barrier(job, publish))
         self._preview_tasks.add(task)
         task.add_done_callback(self._preview_tasks.discard)
 
@@ -5167,7 +5243,9 @@ class RavenJobDispatcher:
 
         if self._job_done_publisher is None or state not in _JOB_DONE_PREVIEW_STATES:
             return
-        task = asyncio.create_task(self._job_done_publisher.publish(job.id))
+        async def publish(_job):
+            await self._job_done_publisher.publish(job.id)
+        task = asyncio.create_task(self._run_with_retirement_barrier(job, publish))
         self._preview_tasks.add(task)
         task.add_done_callback(self._preview_tasks.discard)
 
@@ -5274,6 +5352,7 @@ def create_native_raven_dispatcher(
     pending_files: PendingFileStates | None = None,
     thread_limiters: DispatcherThreadLimiters | None = None,
     job_done_publisher: JobDonePublisher | None = None,
+    retirement_worker_barrier: Any | None = None,
 ) -> RavenJobDispatcher:
     """Compose the native-only worker from explicit trusted ports.
 
@@ -5323,6 +5402,7 @@ def create_native_raven_dispatcher(
         trace_sink=trace_sink,
         model_readiness=model_readiness,
         job_done_publisher=job_done_publisher,
+        retirement_worker_barrier=retirement_worker_barrier,
     )
     handler.attach_preview_dispatcher(dispatcher)
     return dispatcher
@@ -5674,7 +5754,7 @@ async def _with_conflict_retry(method: str, invoke: Callable[[], Any]) -> Any:
         try:
             return await anyio.to_thread.run_sync(invoke)
         except Exception as error:
-            errno = _transient_db_errno(error)
+            errno = "subject_race" if isinstance(error, RetirementSubjectRace) else _transient_db_errno(error)
             if errno is None or attempt == _CONFLICT_RETRIES:
                 raise
             log_metric(
@@ -6350,6 +6430,12 @@ async def run_native_dispatcher_from_environment(
         job_done_settings = JobDoneNotifySettings.from_environment()
         if job_done_settings.enabled:
             job_done_publisher = RedisJobDonePublisher(job_done_settings, redis_client(chat_settings.redis_url))
+        barrier_root = os.getenv("RAVEN_LIBRARY_ORIGINAL_ROOT", "").strip()
+        if not barrier_root or not os.path.isabs(barrier_root) or not os.path.isdir(barrier_root):
+            raise RuntimeError("shared originals root is required for the retirement worker barrier")
+        retirement_worker_barrier = RetirementWorkerBarrier(barrier_root, session_factory)
+        if trace_exporter is not None:
+            trace_sink.set_retirement_fence(TraceWriterFence(retirement_worker_barrier))
         dispatcher = create_native_raven_dispatcher(
             session_factory=session_factory,
             chat_service=chat,
@@ -6370,6 +6456,7 @@ async def run_native_dispatcher_from_environment(
             pending_files=getattr(library_context_assembler, "course_catalog", None),
             thread_limiters=thread_limiters,
             job_done_publisher=job_done_publisher,
+            retirement_worker_barrier=retirement_worker_barrier,
         )
         scale_loop = _gpu_scale_loop(
             session_factory=session_factory, chat_settings=chat_settings, service_auth_settings=service_auth_settings,
@@ -6377,7 +6464,7 @@ async def run_native_dispatcher_from_environment(
         async with running_job_trace_sink(trace_sink), AsyncExitStack() as maintenance:
             maintenance.callback(_stop_on_signals(asyncio.get_running_loop(), dispatcher.stop))
             if feedback_maintenance is not None:
-                await maintenance.enter_async_context(feedback_maintenance(session_factory, trace_settings, trace_exporter))
+                await maintenance.enter_async_context(feedback_maintenance(session_factory, trace_settings, trace_exporter, worker_barrier=retirement_worker_barrier))
             if scale_loop is None:
                 await dispatcher.run_forever()
             else:

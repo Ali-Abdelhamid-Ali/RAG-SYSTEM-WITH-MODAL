@@ -42,6 +42,11 @@ BRANCHES = {
 NOW = datetime(2026, 10, 14, tzinfo=UTC)
 
 
+class RetirementBarrier:
+    def acquire_worker(self, **kwargs):
+        return SimpleNamespace(close=lambda: None)
+
+
 class Lease:
     async def assert_held(self):
         return None
@@ -79,7 +84,7 @@ async def _scenario(branch, *, persistence_fails):
     job = SimpleNamespace(
         id=UUID(int=91), chat_id=None, kind="answer", question=source.content,
         question_digest=source.question_digest, question_message_id=source.message_id,
-        owner_user_id=source.owner_user_id, site=source.site, channel_id="thread",
+        owner_user_id=source.owner_user_id, owner_identity_epoch="a" * 64, site=source.site, channel_id="thread",
         source_revision=1, lease_fence=10, reply_message_id=None,
     )
     if branch == "course_choice":
@@ -198,7 +203,7 @@ async def _scenario(branch, *, persistence_fails):
             session_factory=lambda: None, chat_service=SimpleNamespace(_llm=object()),
             delivery_client=SimpleNamespace(deliver=deliver), settings=jobs.RavenJobRuntimeSettings(),
             native_worker_store_factory=lambda: SimpleNamespace(), native_generation_handler=lambda job: None,
-            trace_sink=sink,
+            trace_sink=sink, retirement_worker_barrier=RetirementBarrier(),
         )
 
         async def worker_call(method, **kwargs):
@@ -268,7 +273,7 @@ def test_missing_capture_metadata_reaches_original_business_boundary(monkeypatch
         session_factory=lambda: None, chat_service=SimpleNamespace(_llm=object()),
         delivery_client=SimpleNamespace(), settings=jobs.RavenJobRuntimeSettings(),
         native_worker_store_factory=lambda: SimpleNamespace(), native_generation_handler=lambda job: None,
-        trace_sink=sink,
+        trace_sink=sink, retirement_worker_barrier=RetirementBarrier(),
     )
 
     def original_boundary(actual):

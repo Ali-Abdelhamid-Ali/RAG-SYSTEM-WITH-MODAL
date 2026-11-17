@@ -207,14 +207,14 @@ def test_the_standalone_identity_retirement_route_refuses_an_unsigned_caller() -
     assert b"retired-subject" not in payload
 
 
-def test_an_admin_signed_caller_reaches_the_standalone_identity_retirement_route(monkeypatch) -> None:
+def test_a_signed_legacy_retirement_request_is_refused_in_the_standalone_app(monkeypatch) -> None:
     from contextlib import nullcontext
 
     from scr.stores.access.identity_retirement import IDENTITY_RETIREMENT_PATH
 
     monkeypatch.setattr(
         "scr.stores.access.identity_retirement.purge_retired_identity",
-        lambda _session, _user_id: {"rag_chat_jobs.owner_user_id": 1},
+        lambda _session, _user_id: pytest.fail("legacy route must never purge"),
     )
     app = _standalone_app()
     key = _standalone_admin_posture(
@@ -249,11 +249,8 @@ def test_an_admin_signed_caller_reaches_the_standalone_identity_retirement_route
         {"content-type": "application/json", **signature},
     )
 
-    assert status == 200
-    answer = json.loads(payload)
-    assert answer["status"] == "applied"
-    assert answer["confirmation_reference"] == "ticket-2026-0049"
-    assert answer["report"] == {"rag_chat_jobs.owner_user_id": 1}
+    assert status == 410
+    assert b"retirement_endpoint_disabled" in payload
     assert b"retired-subject" not in payload
 
 
@@ -599,6 +596,17 @@ def _standalone_asgi_call(app, method: str, path: str, body: bytes, headers: dic
 # because the gate intercepts the chats family unconditionally
 # (``test_service_auth_pre_parse.py::test_the_gap_as_it_was_and_as_it_is``).
 _STANDALONE_ENFORCEMENT_DECISIONS = {
+    # Completion joins the ADMIN surface; both probes must stop before routing.
+    ("/v1/admin/retirement-completions", "POST", "nothing"): (401, False),
+    ("/v1/admin/retirement-completions", "POST", "bogus-signature"): (401, False),
+    ("/v1/admin/retirement-status", "POST", "nothing"): (401, False),
+    ("/v1/admin/retirement-status", "POST", "bogus-signature"): (401, False),
+    ("/v1/admin/raven-manifest", "POST", "nothing"): (401, False),
+    ("/v1/admin/raven-manifest", "POST", "bogus-signature"): (401, False),
+    ("/v1/admin/raven-removal-receipts", "POST", "nothing"): (401, False),
+    ("/v1/admin/raven-removal-receipts", "POST", "bogus-signature"): (401, False),
+    ("/v1/admin/oauth-revocations", "POST", "nothing"): (401, False),
+    ("/v1/admin/oauth-revocations", "POST", "bogus-signature"): (401, False),
     ("/v1/admin/identity-retirements", "POST", "nothing"): (401, False),
     ("/v1/admin/identity-retirements", "POST", "bogus-signature"): (401, False),
     ("/v1/chats/{chat_id}", "GET", "nothing"): (401, False),
@@ -673,7 +681,7 @@ def test_the_standalone_app_enforcement_is_unchanged_by_the_documented_schema() 
             observed[(path, method.upper(), label)] = (status, bool(entered))
 
     assert observed == _STANDALONE_ENFORCEMENT_DECISIONS
-    assert len(observed) == 30
+    assert len(observed) == 40  # Includes both probes for the new completion operation.
 
     # The sharpest property the map carries, stated separately so it cannot be
     # lost in a wholesale re-record: every operation the schema now documents

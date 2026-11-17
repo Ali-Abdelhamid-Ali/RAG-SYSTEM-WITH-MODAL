@@ -8,6 +8,7 @@ from tools.fastapi_modal_validation import bridge_fixture as b
 from tools.fastapi_modal_validation.fixture_scenarios import CONTROL_PATH,CONTROL_OWNER
 from tools.fastapi_modal_validation.scenario_profiles import SECOND_OWNER,SECOND_CHANNEL,profile
 from scr.shared.service_auth import ServiceKey,ServicePurpose
+from scr.shared.lms_access import LMS_ACCESS_CONTRACT
 from test.tools.fastapi_modal_validation.test_fixture_scenarios import scenario,signed
 
 
@@ -34,3 +35,38 @@ def test_real_signatures_valid_b_identity_and_native_source_cross_owner_denial(s
             assert (await call('raven_chat_bridge.native_reader.resolve_native_source',payload,SECOND_OWNER,SECOND_CHANNEL)).status_code==403
     asyncio.run(run())
 
+
+def test_callback_restart_restores_exact_question_owner_channel_for_history(scenario):
+    _,_,f,bundle=scenario
+    second=profile(f,'baseline',private=True,second=True)
+    callback={'job_id':str(uuid4()),'owner_user_id':SECOND_OWNER,'channel_id':SECOND_CHANNEL,
+        'question_message_id':second['question_message_id'],'source_revision':0,'reply_message_id':str(uuid4()),
+        'question_digest':hashlib.sha256(second['question'].encode()).hexdigest(),'reply':'SYNTHETIC PRIVATE AMBER symbol Z100.',
+        'lms_access_contract':LMS_ACCESS_CONTRACT,'lms_source_lessons':[]}
+    first=b.CallbackStore(str(bundle/'durable.sqlite'));first.accept(callback,second)
+    restarted=b.CallbackStore(str(bundle/'durable.sqlite'))
+    question=restarted.question_source_for_reply(f,callback['reply_message_id'])
+    answer=restarted.assistant_source(f,callback['reply_message_id'])
+    assert question['content']==second['question'] and question['message_id']==second['question_message_id']
+    assert answer['owner_user_id']==question['owner_user_id']==SECOND_OWNER
+    assert answer['message_channel_id']==question['message_channel_id']==SECOND_CHANNEL
+    assert answer['assigned_bot_id']==question['assigned_bot_id']=='synthetic-second-assistant-bot-20261016'
+    # Existing baseline callback records continue to resolve their original question.
+    old=dict(callback,job_id=str(uuid4()),reply_message_id=str(uuid4()))
+    first.accept(old)
+    assert restarted.question_source_for_reply(f,old['reply_message_id'])==b.source(f)
+
+
+def test_callback_metadata_scope_does_not_disclose_other_students_jobs(scenario):
+    _,_,f,bundle=scenario
+    store=b.CallbackStore(str(bundle/'scopes.sqlite'))
+    ids=[]
+    for second in (False,True):
+        owner=profile(f,'baseline',private=True,second=second)
+        payload={'job_id':str(uuid4()),'owner_user_id':owner['owner_user_id'],'channel_id':owner['channel'],
+            'question_message_id':owner['question_message_id'],'reply_message_id':str(uuid4()),
+            'question_digest':hashlib.sha256(owner['question'].encode()).hexdigest(),'reply':'SYNTHETIC only',
+            'lms_access_contract':LMS_ACCESS_CONTRACT,'lms_source_lessons':[]}
+        store.accept(payload,owner);ids.append(payload['job_id'])
+    assert [r['job_id'] for r in store.state(SECOND_OWNER,f['owner_user_id'])]==[ids[1]]
+    assert [r['job_id'] for r in store.state(f['owner_user_id'],f['owner_user_id'])]==[ids[0]]

@@ -32,7 +32,7 @@ from uuid import UUID, uuid5
 
 # This value is a durable schema identifier, not a secret.  Changing it would
 # create a different ID space and sever existing Raven-to-chat mappings.
-RAVEN_PERSISTENCE_NAMESPACE = UUID("6e0b4d40-0dfd-5a56-9760-1df29b4e380b")
+from scr.shared.raven_job_identity import RAVEN_PERSISTENCE_NAMESPACE
 
 # The post-cutover native shape.  ``chats`` and ``messages`` are absent on
 # purpose: the isolated native cutover removed both tables after every
@@ -47,6 +47,13 @@ RAVEN_PERSISTENCE_NAMESPACE = UUID("6e0b4d40-0dfd-5a56-9760-1df29b4e380b")
 # and ``retrieval_results.model_run_id`` with them; model calls, UI events and
 # library audit are traced, not stored.
 _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
+    # Admission and fencing load these mapped rows before private writes.
+    "rag_identity_retirement_subjects": {"site", "owner_user_id", "active_reference"},
+    "rag_identity_retirement_operations": {"reference", "site", "owner_user_id", "identity_epoch", "state"},
+    "rag_retirement_completions": {
+        "reference", "site", "epoch_digest", "binding_sha256", "proofs_sha256", "ready_digest", "state",
+        "college_completion_digest", "request_sha256", "trace_scope_digest", "ready_at", "completed_at",
+    },
     "rag_mobile_assistant_turns": {
         "job_id", "owner_user_id", "request_id", "site", "channel_id", "course", "lesson", "mode",
         "question_digest", "created_at", "conversation_id",
@@ -65,14 +72,14 @@ _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
         "record_type", "raven_site", "raven_channel_id", "raven_source_message_id",
         "raven_provenance_key", "display_title", "title_source", "summary",
         "summary_version", "summary_token_count", "summary_watermark_message_id", "state_updated_at",
-        "rag_library_selection_scope_digest", "rag_library_course_selection",
+        "rag_library_selection_scope_digest", "rag_library_course_selection", "owner_identity_epoch",
     },
     "rag_chat_jobs": {
         "id", "job_key", "kind", "owner_user_id", "site", "channel_id",
         "question_message_id", "state", "lease_fence", "generation_started_at",
         "summary_coalesce_version", "raven_reply_message_id", "answer_content", "answer_content_digest",
         "native_feedback_source_revision", "native_feedback_source_digest",
-        "source_revision", "request_id", "trace_id", "traceparent", "answer_decision_json",
+        "source_revision", "request_id", "trace_id", "traceparent", "answer_decision_json", "owner_identity_epoch",
     },
     "message_feedback": {
         "id", "chat_id", "message_id", "feedback", "updated_at", "raven_owner_user_id",
@@ -119,7 +126,8 @@ _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
 # Release 2026-11-08 (``20261109_*``, head ``20261109_owner_epoch``): LMS sync options,
 # search-lease holder index, private content keys, PDF component, pending file keys
 # and the owner identity epoch are all read by the ORM, so the head moves with them.
-_REQUIRED_NATIVE_SCHEMA_REVISION = "20261109_owner_epoch"
+# Retirement admission also reads completion tombstones before private writes.
+_REQUIRED_NATIVE_SCHEMA_REVISION = "20261115_retire_completion"
 _COMPATIBLE_NATIVE_SCHEMA_REVISIONS = frozenset({
     _REQUIRED_NATIVE_SCHEMA_REVISION,
 })

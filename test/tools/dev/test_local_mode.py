@@ -93,15 +93,15 @@ def validate(setup, runtime=None):
                       invocation_for(contract, university), runtime)
 
 
-def snapshot(setup, *, running=False, university=False):
+def snapshot(setup, *, running=False, university=False, service="api"):
     contract, candidate, fixture = setup
     config = candidate if university else fixture
     container = {
-        "labels": {"com.docker.compose.project": "rag-assistant", "com.docker.compose.service": "api"},
+        "labels": {"com.docker.compose.project": "rag-assistant", "com.docker.compose.service": service},
         "state": {"Running": running, "Status": "running" if running else "exited"},
         "mounts": [{"Type": "volume", "Name": config["volumes"][m["source"]]["name"],
                     "Destination": m["target"], "RW": not m.get("read_only", False)}
-                   for m in config["services"]["api"]["volumes"]],
+                   for m in config["services"][service]["volumes"]],
     }
     if university:
         container["labels"]["com.docker.compose.project.config_files"] = contract["backup_variables"]["RAG_COMPOSE_FILE"]
@@ -261,13 +261,11 @@ def test_trace_environment_is_not_allowed_on_api(setup):
 
 def test_runtime_trace_mount_metadata_is_checked_and_not_health(setup):
     trace_enabled(setup)
-    runtime = snapshot(setup, university=True)
+    runtime = snapshot(setup, university=True, service="dispatcher")
     container = runtime["containers"][0]
-    container["labels"]["com.docker.compose.service"] = "dispatcher"
-    # The dispatcher's two volumes (secrets and, since the 2026-11-09 capacity
-    # review, the mobile images) are the api's first and last.
-    container["mounts"] = [container["mounts"][0], container["mounts"][-1],
-                           {"Type": "tmpfs", "Destination": "/run/rag-trace-receipts", "RW": True, "Source": ""}]
+    # Retain all three real dispatcher volumes, including originals, plus trace tmpfs.
+    container["mounts"].append(
+        {"Type": "tmpfs", "Destination": "/run/rag-trace-receipts", "RW": True, "Source": ""})
     assert validate(setup, runtime)["runtime_ready"] is True
     assert validate(setup, runtime)["service_health_verified"] is False
     assert validate(setup, runtime)["runtime_trace_mount_verified"] is True
@@ -286,11 +284,13 @@ def test_runtime_trace_mount_metadata_is_checked_and_not_health(setup):
 
 def test_all_profiles_only_bind_config_evidence_not_backup_variables(setup):
     contract, uni, _ = setup
-    assert len(uni["services"]) == 13  # raven-inbox joined (2026-11-03, rest mode)
+    assert len(uni["services"]) == 14
+    assert uni["services"]["retirement"]["profiles"] == ["retirement"]
+    assert uni["services"]["retirement"]["read_only"] is True
     assert len(uni["volumes"]) == 11
     assert invocation_for(contract, uni)["argv"][11:14] == ["--profile", "*", "config"]
     assert not any("profile" in key.lower() for key in contract["backup_variables"])
-    for service in ("keys-init", "originals-init", "migrate"):
+    for service in ("keys-init", "originals-init", "migrate", "retirement"):
         changed = deepcopy(setup)
         del changed[1]["services"][service]
         with pytest.raises(mode.ModeError, match="service_set_changed"):
@@ -329,12 +329,11 @@ def test_env_file_normalization_rejects_unknown_keys_and_types(setup, invalid, s
 ])
 def test_observed_trace_mount_still_requires_exact_type_target_and_rw(setup, mutation):
     trace_enabled(setup)
-    runtime = snapshot(setup, university=True)
+    runtime = snapshot(setup, university=True, service="dispatcher")
     container = runtime["containers"][0]
-    container["labels"]["com.docker.compose.service"] = "dispatcher"
     mount = {"Type": "tmpfs", "Destination": mode.TRACE_DIRECTORY, "RW": True}
     mutation(mount)
-    container["mounts"] = [container["mounts"][0], container["mounts"][-1], mount]
+    container["mounts"].append(mount)
     with pytest.raises(mode.ModeError, match="runtime_(?:tmpfs|mount_count)_mismatch"):
         validate(setup, runtime)
 
@@ -473,3 +472,22 @@ def test_source_long_form_only_reviewed_tokenizer_is_allowed(tmp_path,key,value)
     root=tmp_path.resolve()
     with pytest.raises(mode.ModeError,match="source_long_mount_not_approved"):
         mode.make_contract(source,str(root/"fixture"),str(root/"university"),str(root/"university/merged.yml"),str(root/"releases"/("a"*40)/"infrastructure/production/release.env"),semantic_tokenizer=str(root/"public.json"))
+
+
+@pytest.mark.parametrize("service", ["dispatcher", "retirement"])
+@pytest.mark.parametrize("mutation", ["wrong_original_volume", "read_only_original", "writable_secrets"])
+def test_new_service_mounts_remain_exact_and_secrets_read_only(setup, service, mutation):
+    runtime = snapshot(setup, university=True, service=service)
+    mounts = runtime["containers"][0]["mounts"]
+    originals = next(row for row in mounts if row["Destination"] == "/var/lib/raven-library/originals")
+    secrets = next(row for row in mounts if row["Destination"] == "/run/rag-secrets")
+    assert originals["RW"] is True and secrets["RW"] is False
+    assert validate(setup, runtime)["runtime_ready"] is True
+    if mutation == "wrong_original_volume":
+        originals["Name"] = setup[0]["volumes"]["rag-mobile-images"]
+    elif mutation == "read_only_original":
+        originals["RW"] = False
+    else:
+        secrets["RW"] = True
+    with pytest.raises(mode.ModeError, match="runtime_mount_source_mismatch"):
+        validate(setup, runtime)

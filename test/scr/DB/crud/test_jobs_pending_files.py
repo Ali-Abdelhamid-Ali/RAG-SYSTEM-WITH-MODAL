@@ -95,8 +95,9 @@ def test_waiting_for_files_needs_exactly_one_chosen_course(migrated_native_schem
 
 def test_the_wait_survives_claims_and_the_ready_files_widen_the_selection_under_the_fence(migrated_native_schema) -> None:
     job_id = uuid4()
+    access = StudentAccessContext("files.student@example.invalid", "student", (), identity_epoch="a" * 64)
     with Session(migrated_native_schema) as session, session.begin():
-        accepted = _accept(RagChatJobRepository(session), job_id)
+        accepted = _accept(RagChatJobRepository(session), job_id, access=access)
         version = accepted.rag_library_selection_version
         accepted_digest = accepted.rag_library_selection_digest
     with Session(migrated_native_schema) as session, session.begin():
@@ -144,4 +145,4 @@ def test_the_wait_survives_claims_and_the_ready_files_widen_the_selection_under_
         # Student-modes plan 2026-11-09: the question is answered from exactly the sent files.
         assert set(widened.course_selections[0].private_resource_ids) == {*map(str, STAGED)}
         # The same question replayed after the widening is the same job, not a conflict.
-        assert _accept(RagChatJobRepository(session), job_id).id == job_id
+        assert _accept(RagChatJobRepository(session), job_id, access=access).id == job_id

@@ -66,10 +66,18 @@ def test_token_ask_poll_answered_with_citations_and_raven_untouched(db, start_ap
 
     # The three operations, in the walk-through order.
     j.mobile_ask(ctx)
+    token = ctx.ids["mobile_token"]
+    auth_counts = (frappe.introspect_calls.count(token), frappe.logged_user_calls.count(token))
+    # The account epoch is resolved between two token checks before caching.
+    assert auth_counts == (2, 1)
     j.mobile_turn(ctx)
+    assert (frappe.introspect_calls.count(token), frappe.logged_user_calls.count(token)) == auth_counts
     j.mobile_turns(ctx)
+    assert (frappe.introspect_calls.count(token), frappe.logged_user_calls.count(token)) == auth_counts
     j.mobile_courses(ctx)
+    assert (frappe.introspect_calls.count(token), frappe.logged_user_calls.count(token)) == auth_counts
     j.mobile_course_lessons(ctx)
+    assert (frappe.introspect_calls.count(token), frappe.logged_user_calls.count(token)) == auth_counts
     assert LMS_LESSON in ctx.ids["mobile_lesson_names"], "the listed name is the LMS lesson ask selects by"
 
     answered = ctx.ids["mobile_answered"]
@@ -94,9 +102,6 @@ def test_token_ask_poll_answered_with_citations_and_raven_untouched(db, start_ap
     # Raven was never written to: no placeholder, no reply.
     assert len(frappe.requests("POST", "send_message")) == sends_before
     assert not frappe.requests("PUT", "/Raven Message/")
-    # The token was introspected and named once, then served from the cache.
-    assert frappe.introspect_calls.count(ctx.ids["mobile_token"]) == 1
-    assert frappe.logged_user_calls.count(ctx.ids["mobile_token"]) == 1
     # The Raven reconciler does not see the mobile job.
     report = ctx.api.reconcile_inbox()
     assert (report.open_jobs, report.cancelled) == (0, 0)
@@ -116,6 +121,7 @@ def test_the_same_request_id_is_the_same_turn_and_never_a_second_question(db, st
     j.frappe_refused(ctx, j.mobile_call(ctx, "POST", "/v1/assistant/ask", token=ctx.ids["mobile_token"],
                                         json_body={**request, "question": "Something else?"}), 417, "ValidationError")
     # Another student's turn is not this student's.
+    ctx.api.world.frappe.add_user(h.STUDENT_B, roles=("Student", "LMS Student"), lms_courses=(LMS_COURSE,))
     other = ctx.api.world.frappe.issue_token(h.STUDENT_B)
     j.frappe_refused(ctx, j.mobile_call(ctx, "GET", f"/v1/assistant/turns/{request['request_id']}", token=other),
                      404, "DoesNotExistError")
@@ -233,6 +239,7 @@ def test_file_uploads_are_all_or_nothing_and_deletes_are_safe_to_repeat(db, star
     assert _refusal_message(reused) == "request_id was already used with different files."
     assert _my_file_ids(ctx, token) == {uploaded["file_id"]}
     ctx.api.settle()
+    ctx.api.stop_workers()
 
     # 1.2: a repeated delete is the same 202 while the file is on its way out ...
     path = f"/v1/assistant/files/{uploaded['file_id']}"
@@ -241,6 +248,7 @@ def test_file_uploads_are_all_or_nothing_and_deletes_are_safe_to_repeat(db, star
             "file_id": uploaded["file_id"], "status": "deleting"}
     # ... and another student gets 404 in every state, never a hint that it exists.
     j.frappe_refused(ctx, j.mobile_call(ctx, "DELETE", path, token=token_b), 404, "DoesNotExistError")
+    ctx.api.start_workers()
     # The library's delete job may still be running when ``settle`` returns
     # under a loaded full-suite run, so read until it has finished (bounded).
     deadline = time.monotonic() + 15
@@ -258,23 +266,19 @@ def test_file_uploads_are_all_or_nothing_and_deletes_are_safe_to_repeat(db, star
     j.frappe_refused(ctx, j.mobile_call(ctx, "DELETE", path, token=token_b), 404, "DoesNotExistError")
 
 
-class _MemoryImages:
-    """The chat Redis of the image path (api_flow has no sync Redis): one dict for API and dispatcher."""
+def _file_images(tmp_path, monkeypatch):
+    """Use the shared file store and count only persisted image files."""
+    import re
+    import scr.integrations.frappe_rest.composition as rest_composition
+    from scr.integrations.assistant_mobile.question_images import FileMobileImageStore
 
-    values: dict[str, bytes] = {}
-
-    def __init__(self, redis_url: str) -> None:
-        del redis_url
-
-    def put(self, key, content, *, ttl_seconds):
-        assert 600 <= ttl_seconds <= 86_400
-        type(self).values[key] = content
-
-    def get(self, key):
-        return type(self).values.get(key)
-
-    def delete(self, key):
-        type(self).values.pop(key, None)
+    directory = tmp_path / 'mobile-images'
+    directory.mkdir()
+    store = FileMobileImageStore(directory, min_free_bytes=0, sweep_seconds=60)
+    monkeypatch.setattr(rest_composition, 'mobile_image_store', lambda _settings, *, redis_url: store)
+    def image_files():
+        return [path for path in directory.iterdir() if path.is_file() and re.fullmatch(r'[0-9a-f]{64}', path.name)]
+    return image_files
 
 
 def _png() -> bytes:
@@ -295,10 +299,7 @@ def test_a_question_with_an_image_is_answered_from_that_image_and_the_image_is_t
 
     import httpx
 
-    import scr.integrations.frappe_rest.composition as rest_composition
-
-    _MemoryImages.values = {}
-    monkeypatch.setattr(rest_composition, "mobile_image_store", lambda _settings, *, redis_url: _MemoryImages(redis_url))
+    image_files = _file_images(tmp_path, monkeypatch)
     ctx = _mobile(start_api, api_flow_world, tmp_path)
     png = _png()
     seen: list[bytes] = []
@@ -321,7 +322,7 @@ def test_a_question_with_an_image_is_answered_from_that_image_and_the_image_is_t
     response = j.mobile_call(ctx, "POST", "/v1/assistant/ask", token=ctx.ids["mobile_token"], body=request.read(),
                              content_type=request.headers["content-type"])
     j.mobile_data(response)
-    assert len(_MemoryImages.values) == 1, "the image waits for the dispatcher"
+    assert len(image_files()) == 1, "the image waits for the dispatcher"
     ctx.api.settle()
 
     from scr.shared.image_input import prepare_question_image
@@ -332,7 +333,7 @@ def test_a_question_with_an_image_is_answered_from_that_image_and_the_image_is_t
     # answered on the image-only path: ``answered``, with no citation.
     assert turn["status"] == "answered" and "blue square" in (turn["answer"] or ""), turn
     assert turn["citations"] == [], turn
-    assert _MemoryImages.values == {}, "the image is deleted once the answer is stored"
+    assert image_files() == [], "the image is deleted once the answer is stored"
 
     # Not an image: refused before any job, nothing stored.
     bad = httpx.Request("POST", "http://multipart.invalid/", data={
@@ -341,7 +342,7 @@ def test_a_question_with_an_image_is_answered_from_that_image_and_the_image_is_t
     j.frappe_refused(ctx, j.mobile_call(ctx, "POST", "/v1/assistant/ask", token=ctx.ids["mobile_token"],
                                         body=bad.read(), content_type=bad.headers["content-type"]),
                      417, "ValidationError")
-    assert _MemoryImages.values == {}
+    assert image_files() == []
 
 
 def test_a_question_with_two_images_sends_both_in_order_and_deletes_both(
@@ -354,11 +355,9 @@ def test_a_question_with_two_images_sends_both_in_order_and_deletes_both(
     import httpx
     from PIL import Image
 
-    import scr.integrations.frappe_rest.composition as rest_composition
     from scr.shared.image_input import prepare_question_image
 
-    _MemoryImages.values = {}
-    monkeypatch.setattr(rest_composition, "mobile_image_store", lambda _settings, *, redis_url: _MemoryImages(redis_url))
+    image_files = _file_images(tmp_path, monkeypatch)
     ctx = _mobile(start_api, api_flow_world, tmp_path)
 
     def png(colour) -> bytes:
@@ -385,14 +384,14 @@ def test_a_question_with_two_images_sends_both_in_order_and_deletes_both(
     }, files=[("image", ("pa.png", first, "image/png")), ("image", ("lateral.png", second, "image/png"))])
     j.mobile_data(j.mobile_call(ctx, "POST", "/v1/assistant/ask", token=ctx.ids["mobile_token"], body=request.read(),
                                 content_type=request.headers["content-type"]))
-    assert len(_MemoryImages.values) == 2
+    assert len(image_files()) == 2
     ctx.api.settle()
 
     assert [[sha256(item).digest() for item in call] for call in seen] == [
         [sha256(prepare_question_image(first)).digest(), sha256(prepare_question_image(second)).digest()]
     ], "the model saw both prepared images, in the order they were sent"
     assert "second is blue" in (_turn(ctx, request_id)["answer"] or "")
-    assert _MemoryImages.values == {}, "both images are deleted once the answer is stored"
+    assert image_files() == [], "both images are deleted once the answer is stored"
 
     five = httpx.Request("POST", "http://multipart.invalid/", data={
         "course": LMS_COURSE, "question": "And these?", "request_id": str(uuid4()),
@@ -400,7 +399,7 @@ def test_a_question_with_two_images_sends_both_in_order_and_deletes_both(
     response = j.mobile_call(ctx, "POST", "/v1/assistant/ask", token=ctx.ids["mobile_token"], body=five.read(),
                              content_type=five.headers["content-type"])
     j.frappe_refused(ctx, response, 417, "ValidationError")
-    assert _MemoryImages.values == {}
+    assert image_files() == []
 
 
 def test_the_chats_selection_reaches_the_dispatcher_end_to_end(db, start_api, api_flow_world, tmp_path) -> None:
@@ -554,11 +553,9 @@ def test_an_image_with_no_text_is_a_question_as_the_image_like_raven(
 
     import httpx
 
-    import scr.integrations.frappe_rest.composition as rest_composition
     from scr.shared.language import LANGUAGE_RULE_HEADER, image_language_rule
 
-    _MemoryImages.values = {}
-    monkeypatch.setattr(rest_composition, "mobile_image_store", lambda _settings, *, redis_url: _MemoryImages(redis_url))
+    image_files = _file_images(tmp_path, monkeypatch)
     ctx = _mobile(start_api, api_flow_world, tmp_path)
     token = ctx.ids["mobile_token"]
     texts: list[str] = []
@@ -594,7 +591,7 @@ def test_an_image_with_no_text_is_a_question_as_the_image_like_raven(
     [job] = [row for row in _jobs(ctx) if row["kind"] == "answer"]
     assert job["state"] == "delivered"
     assert not [row for row in _jobs(ctx) if row["kind"] == "summary"], "no text, no summary (history never shows it)"
-    assert _MemoryImages.values == {}
+    assert image_files() == []
     # The same request_id replays the same turn (the digest binds the empty text).
     replay = httpx.Request("POST", "http://multipart.invalid/", data={"request_id": request_id},
                            files={"image": ("diagram.png", _png(), "image/png")})

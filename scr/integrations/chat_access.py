@@ -46,6 +46,9 @@ from uuid import UUID
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from starlette.concurrency import run_in_threadpool
+from scr.shared.account_epoch_evidence import account_evidence
+from scr.shared.retirement_http_admission import acquire_http_identity, HttpIdentityUnavailable, retirement_http_enabled
 from scr.DB.validation import validate_access_user_id, validate_raven_identifier, validate_uuid
 from scr.stores.access import StudentAccessContext
 from scr.integrations.service_auth import (
@@ -230,7 +233,19 @@ class ChatBearerGateMiddleware:
                 trusted_hops=getattr(authenticator, "client_ip_trusted_hops", 1),
             )
             try:
-                owner = await authenticator.owner_for_token(token, client_ip=address)  # type: ignore[union-attr]
+                if retirement_http_enabled(scope):
+                    principal_fn = getattr(authenticator, "principal_for_token", None)
+                    if not callable(principal_fn):
+                        raise ChatBearerUnavailable("identity epoch unavailable")
+                    principal = await principal_fn(token, client_ip=address)
+                    try:
+                        await acquire_http_identity(scope, owner=principal.sub, epoch=principal.identity_epoch)
+                    except HttpIdentityUnavailable as error:
+                        raise ChatBearerUnavailable("identity admission unavailable") from error
+                    owner = principal.sub
+                else:
+                    await authenticator.owner_for_token(token, client_ip=address)
+                    raise ChatBearerUnavailable("identity admission unavailable")
             except ChatBearerDenied:
                 refusal = (401, "unauthorized")
             except ChatBearerThrottled:
@@ -320,9 +335,18 @@ async def _resolve_raven_access(
     owner_value, channel = principal.owner_user_id, principal.channel_id
     if not isinstance(owner_value, str) or not isinstance(channel, str):
         raise HTTPException(status_code=401, detail="unauthorized")
+    admission_enabled = retirement_http_enabled(request.scope)
+    if admission_enabled:
+        try:
+            evidence = await run_in_threadpool(account_evidence, request.app, owner_value)
+            epoch = evidence.epoch
+            await acquire_http_identity(request.scope, owner=owner_value, epoch=epoch)
+        except Exception as error:
+            raise HTTPException(status_code=503, detail="identity_unavailable") from error
     try:
         owner = StudentAccessContext(
-            user_id=validate_access_user_id(owner_value), role="student", course_offering_ids=()
+            user_id=validate_access_user_id(owner_value), role="student", course_offering_ids=(),
+            identity_epoch=getattr(request.state, "retirement_identity_epoch", None),
         )
     except ValueError as exc:
         raise HTTPException(status_code=401, detail="unauthorized") from exc
@@ -339,6 +363,8 @@ async def _resolve_raven_access(
         raise HTTPException(status_code=401, detail="unauthorized") from exc
     if mapped_chat_id != chat_id:
         raise HTTPException(status_code=404, detail="not_found")
+    if not admission_enabled:
+        raise HTTPException(status_code=503, detail="identity_unavailable")
     return ResolvedChatAccess(
         chat_id=chat_id,
         owner=owner,
@@ -364,7 +390,8 @@ async def _resolve_bearer_access(request: Request, *, chat_id: UUID) -> Resolved
         raise HTTPException(status_code=503, detail="chat_not_configured")
     try:
         owner = StudentAccessContext(
-            user_id=validate_access_user_id(owner_value), role="student", course_offering_ids=()
+            user_id=validate_access_user_id(owner_value), role="student", course_offering_ids=(),
+            identity_epoch=getattr(request.state, "retirement_identity_epoch", None),
         )
     except ValueError as exc:
         raise HTTPException(status_code=401, detail="unauthorized") from exc

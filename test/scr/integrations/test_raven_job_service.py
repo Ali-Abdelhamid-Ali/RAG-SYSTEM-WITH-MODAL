@@ -30,6 +30,15 @@ from scr.shared.language import LANGUAGE_RULE_HEADER
 _GENERAL_EN = GENERAL_KNOWLEDGE_FOOTERS["general"]["en"]
 
 
+def _admitted_barrier():
+    """Unit-only admission stub; real barrier races are covered separately."""
+    def acquire_worker(*, site, owner_user_id, identity_epoch):
+        if not site or not owner_user_id or identity_epoch != "a" * 64:
+            return None
+        return SimpleNamespace(close=lambda: None)
+    return SimpleNamespace(acquire_worker=acquire_worker)
+
+
 
 def _split_cited_sources(content: str) -> tuple[str, tuple[str, ...]]:
     """M13 T20: the answer text, and the labels of the «📚 المصادر» block under it."""
@@ -195,7 +204,7 @@ def test_worker_attempt_restores_durable_traceparent_and_keeps_legacy_null_rows_
         "start_observability_span",
         lambda _name, **fields: Span(**fields),
     )
-    dispatcher = jobs.RavenJobDispatcher(
+    dispatcher = jobs.RavenJobDispatcher(retirement_worker_barrier=_admitted_barrier(),
         session_factory=lambda: None,
         chat_service=SimpleNamespace(_llm=object()),
         delivery_client=SimpleNamespace(),
@@ -420,7 +429,7 @@ def test_native_worker_sends_prior_turn_after_a_summary_watermark(monkeypatch) -
 
     handler._repo_call = repo_call
     handler._native_call = native_call
-    job = SimpleNamespace(
+    job = SimpleNamespace(owner_identity_epoch="a" * 64,
         id=uuid4(), chat_id=None, kind="answer", question=followup.content,
         question_digest=followup.question_digest, question_message_id=followup.message_id,
         owner_user_id="student-a", site="raven.localhost", channel_id="channel-a",
@@ -557,7 +566,7 @@ def test_native_library_followup_uses_production_store_epoch_with_summary(monkey
     handler._repo_call = capture
     handler._native_call = capture
     selection = NativeLibrarySelection.from_course_selections(course_selections=[NativeLibraryCourseSelection.from_values(course_ref="course/" + "a" * 64)])
-    job = SimpleNamespace(id=uuid4(), chat_id=None, kind="answer", question=followup.content,
+    job = SimpleNamespace(owner_identity_epoch=None, id=uuid4(), chat_id=None, kind="answer", question=followup.content,
         question_digest=followup.question_digest, question_message_id=followup.message_id, owner_user_id=access.user_id,
         site="raven.localhost", channel_id="thread-a", source_revision=1, lease_fence=1,
         rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest,
@@ -696,7 +705,7 @@ def test_native_worker_rebuilds_an_edited_source_without_old_derived_summary(mon
 
     handler._repo_call = repo_call
     handler._native_call = native_call
-    job = SimpleNamespace(
+    job = SimpleNamespace(owner_identity_epoch=None,
         id=uuid4(), chat_id=None, kind="answer", question=edited_question.content,
         question_digest=edited_question.question_digest, question_message_id=edited_question.message_id,
         owner_user_id="student-a", site="raven.localhost", channel_id="channel-a",
@@ -843,7 +852,7 @@ def test_native_summary_rebuilds_edited_context_without_superseded_reply(monkeyp
             assert kwargs["job_id"] == deterministic_job_id(
                 "raven.localhost", "channel-a", edited_question.message_id, 2
             )
-            return SimpleNamespace(
+            return SimpleNamespace(owner_identity_epoch="a" * 64,
                 owner_user_id="student-a", site="raven.localhost", channel_id="channel-a",
                 question_message_id=edited_question.message_id, source_revision=2,
                 question=edited_question.content, raven_reply_message_id=revised_reply.message_id,
@@ -855,7 +864,7 @@ def test_native_summary_rebuilds_edited_context_without_superseded_reply(monkeyp
 
     handler._repo_call = repo_call
     handler._native_call = native_call
-    job = SimpleNamespace(
+    job = SimpleNamespace(owner_identity_epoch="a" * 64,
         id=uuid4(), chat_id=None, kind="summary", question=edited_question.content,
         question_digest=edited_question.question_digest, question_message_id=edited_question.message_id,
         owner_user_id="student-a", site="raven.localhost", channel_id="channel-a",
@@ -908,9 +917,13 @@ def test_preview_delta_buffer_keeps_carry_order_and_drops_only_preview_overflow(
         def __init__(self) -> None:
             self.published: list[str] = []
 
-        async def _publish_job_preview(self, _job, _event_type, *, text, state):
+        async def _publish_job_preview(self, _job, event_type, *, text=None, state):
             assert state == "generating"
-            self.published.append(text)
+            if event_type == "started":
+                assert text is None
+            else:
+                assert event_type == "delta"
+                self.published.append(text)
             return True
 
     async def scenario() -> None:
@@ -1060,7 +1073,7 @@ def test_native_worker_persists_answer_when_preview_publisher_is_unavailable(mon
 
     handler._repo_call = repo_call
     handler._native_call = native_call
-    job = SimpleNamespace(
+    job = SimpleNamespace(owner_identity_epoch="a" * 64,
         id=uuid4(), chat_id=None, kind="answer", question=source.content,
         question_digest=source.question_digest, question_message_id=source.message_id,
         owner_user_id=source.owner_user_id, site=source.site, channel_id=source.conversation_channel_id,
@@ -1171,7 +1184,7 @@ def test_native_summary_accepts_confirmed_assistant_reply_with_its_own_revision(
     async def native_call(method: str, **kwargs):
         if method == "load_native_answer_context":
             assert kwargs["job_id"] == deterministic_job_id("raven.localhost", "channel-a", "question-1", 1)
-            return SimpleNamespace(
+            return SimpleNamespace(owner_identity_epoch="a" * 64,
                 owner_user_id="student-a", site="raven.localhost", channel_id="channel-a",
                 question_message_id="question-1", source_revision=1, question=question.content,
                 raven_reply_message_id="reply-1",
@@ -1183,7 +1196,7 @@ def test_native_summary_accepts_confirmed_assistant_reply_with_its_own_revision(
 
     handler._repo_call = repo_call
     handler._native_call = native_call
-    job = SimpleNamespace(
+    job = SimpleNamespace(owner_identity_epoch="a" * 64,
         id=uuid4(), chat_id=None, kind="summary", question=question.content,
         question_digest=question.question_digest, question_message_id=question.message_id,
         owner_user_id="student-a", site="raven.localhost",
@@ -1238,7 +1251,7 @@ def test_run_forever_runs_only_the_generation_and_delivery_loops_and_stops_clean
         return None
 
     async def scenario() -> None:
-        dispatcher = jobs.RavenJobDispatcher(
+        dispatcher = jobs.RavenJobDispatcher(retirement_worker_barrier=_admitted_barrier(),
             session_factory=lambda: None,
             chat_service=SimpleNamespace(_llm=SimpleNamespace()),
             delivery_client=SimpleNamespace(),
@@ -1279,12 +1292,12 @@ def test_claimed_job_exhausted_before_dispatch_publishes_failed_without_worker_c
 
     worker_calls: list[object] = []
     previews: list[tuple[str, str | None]] = []
-    job = SimpleNamespace(
+    job = SimpleNamespace(owner_identity_epoch="a" * 64,
         id=uuid4(), owner_user_id="student-a", lease_fence=7, chat_id=None,
         site="raven.localhost", channel_id="thread-a", question_message_id="question-a",
         source_revision=1, reply_message_id=None,
     )
-    dispatcher = jobs.RavenJobDispatcher(
+    dispatcher = jobs.RavenJobDispatcher(retirement_worker_barrier=_admitted_barrier(),
         session_factory=lambda: None,
         chat_service=SimpleNamespace(_llm=object()),
         delivery_client=SimpleNamespace(),
@@ -1388,7 +1401,7 @@ def test_native_dispatcher_propagates_custom_pre_dispatch_retry_policy() -> None
         max_provider_rejections=2,
         max_pre_dispatch_elapsed_seconds=120,
     )
-    dispatcher = jobs.create_native_raven_dispatcher(
+    dispatcher = jobs.create_native_raven_dispatcher(retirement_worker_barrier=_admitted_barrier(),
         session_factory=lambda: None,
         chat_service=SimpleNamespace(),
         delivery_client=SimpleNamespace(),
@@ -1483,7 +1496,7 @@ def test_native_worker_records_the_accepted_source_revision_in_model_invocation(
 
     handler._repo_call = repo_call
     handler._native_call = native_call
-    job = SimpleNamespace(
+    job = SimpleNamespace(owner_identity_epoch="a" * 64,
         id=uuid4(),
         chat_id=None,
         kind="answer",
@@ -1562,7 +1575,7 @@ def test_native_reader_outage_reschedules_before_model_dispatch(monkeypatch) -> 
 
     handler._repo_call = repo_call
     handler._native_call = native_call
-    job = SimpleNamespace(
+    job = SimpleNamespace(owner_identity_epoch="a" * 64,
         id=uuid4(), chat_id=None, kind="answer", question="synthetic question",
         question_digest="a" * 64, question_message_id="source-a", owner_user_id="student-a",
         site="raven.localhost", channel_id="thread-a", source_revision=1, lease_fence=1,
@@ -1652,7 +1665,7 @@ def test_native_reader_unavailable_after_model_call_is_ambiguous_not_requeued(mo
 
     handler._repo_call = repo_call
     handler._native_call = native_call
-    job = SimpleNamespace(
+    job = SimpleNamespace(owner_identity_epoch="a" * 64,
         id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest,
         question_message_id=source.message_id, owner_user_id="student-a", site="raven.localhost",
         channel_id="thread-a", source_revision=1, lease_fence=1,
@@ -1676,7 +1689,7 @@ def test_native_delivery_timeout_conflicting_receipt_and_duplicate_receipt_never
 
     import scr.integrations.raven_job_service as jobs
 
-    job = SimpleNamespace(
+    job = SimpleNamespace(owner_identity_epoch="a" * 64,
         id=uuid4(), chat_id=None, kind="answer", question="Explain anemia causes.", question_digest="a" * 64,
         question_message_id="source-a", owner_user_id="student-a", site="raven.localhost", channel_id="thread-a",
         source_revision=1, lease_fence=4, reply_message_id=None,
@@ -1696,7 +1709,7 @@ def test_native_delivery_timeout_conflicting_receipt_and_duplicate_receipt_never
 
     async def run(outcome, *, twice: bool = False):
         delivery = _Delivery(outcome)
-        dispatcher = RavenJobDispatcher(
+        dispatcher = RavenJobDispatcher(retirement_worker_barrier=_admitted_barrier(),
             session_factory=lambda: None,
             chat_service=SimpleNamespace(_llm=object()),
             delivery_client=delivery,
@@ -1811,6 +1824,7 @@ def test_the_legacy_projection_dispatcher_cannot_be_constructed() -> None:
     import scr.integrations.raven_job_service as jobs
 
     common = dict(
+        retirement_worker_barrier=_admitted_barrier(),
         session_factory=lambda: nullcontext(),
         chat_service=SimpleNamespace(),
         delivery_client=SimpleNamespace(),
@@ -1833,7 +1847,7 @@ def test_worker_span_observability_failures_never_change_worker_control_flow(mon
 
     import scr.integrations.raven_job_service as jobs
 
-    dispatcher = jobs.RavenJobDispatcher(
+    dispatcher = jobs.RavenJobDispatcher(retirement_worker_barrier=_admitted_barrier(),
         session_factory=lambda: nullcontext(),
         chat_service=SimpleNamespace(),
         delivery_client=SimpleNamespace(),
@@ -2156,7 +2170,7 @@ def _run_m53_library_answer(
     job = SimpleNamespace(
         id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest,
         question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site,
-        channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1,
+        channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1, owner_identity_epoch=None,
     )
     if mode != "plain":
         selection = NativeLibrarySelection.from_values(
@@ -2575,7 +2589,7 @@ def test_native_library_non_transport_failure_is_terminal_and_never_calls_model(
         assert method == "reconcile_native_persisted_answer"; return False
     handler._repo_call=repo_call; handler._native_call=native_call
     selection=NativeLibrarySelection.from_values(course_ref="course/" + "a"*64)
-    job=SimpleNamespace(id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest, question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site, channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1, rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest, rag_library_selection_version=1)
+    job=SimpleNamespace(owner_identity_epoch="a" * 64, id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest, question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site, channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1, rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest, rag_library_selection_version=1)
 
     asyncio.run(handler._generate_answer(job))
     assert calls == [("fail_pre_dispatch", {"job_id": job.id, "lease_fence": 1, "failure_kind": "library_context_unavailable"})]
@@ -2626,7 +2640,7 @@ def test_native_library_access_denial_is_terminal_without_retry_or_model(monkeyp
         assert method == "reconcile_native_persisted_answer"; return False
     handler._repo_call=repo_call; handler._native_call=native_call
     selection=NativeLibrarySelection.from_values(course_ref="course/" + "a"*64)
-    job=SimpleNamespace(id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest, question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site, channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1, rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest, rag_library_selection_version=1)
+    job=SimpleNamespace(owner_identity_epoch="a" * 64, id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest, question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site, channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1, rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest, rag_library_selection_version=1)
 
     asyncio.run(handler._generate_answer(job))
 
@@ -2715,7 +2729,7 @@ def test_native_library_transient_transport_retries_then_dispatches_once(monkeyp
             return None
         raise AssertionError(method)
     handler._repo_call=repo_call; handler._native_call=native_call
-    job=SimpleNamespace(id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest, question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site, channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1, rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest, rag_library_selection_version=1)
+    job=SimpleNamespace(owner_identity_epoch="a" * 64, id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest, question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site, channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1, rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest, rag_library_selection_version=1)
 
     asyncio.run(handler._generate_answer(job))
     # A fresh durable claim supplies the next fence; the retry revalidates the
@@ -2787,7 +2801,7 @@ def test_native_library_persistent_transport_failure_uses_bounded_pre_dispatch_e
         assert method == "reconcile_native_persisted_answer"; return False
     handler._repo_call=repo_call; handler._native_call=native_call
     selection=NativeLibrarySelection.from_values(course_ref="course/" + "a"*64)
-    job=SimpleNamespace(id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest, question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site, channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1, rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest, rag_library_selection_version=1)
+    job=SimpleNamespace(owner_identity_epoch="a" * 64, id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest, question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site, channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1, rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest, rag_library_selection_version=1)
 
     asyncio.run(handler._generate_answer(job))
 
@@ -2875,7 +2889,7 @@ def test_native_library_transient_retry_aborts_if_question_revision_changed(monk
         assert method == "reconcile_native_persisted_answer"; return False
     handler._repo_call=repo_call; handler._native_call=native_call
     selection=NativeLibrarySelection.from_values(course_ref="course/" + "a"*64)
-    job=SimpleNamespace(id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest, question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site, channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1, rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest, rag_library_selection_version=1)
+    job=SimpleNamespace(owner_identity_epoch="a" * 64, id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest, question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site, channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1, rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest, rag_library_selection_version=1)
 
     asyncio.run(handler._generate_answer(job))
     job.lease_fence = 2
@@ -2975,7 +2989,7 @@ def test_native_library_prompt_persists_only_valid_final_citations_and_records_s
     selection=NativeLibrarySelection.from_values(
         course_ref=library_source.course_ref, chapter_refs=["chapter:verified"]
     )
-    job=SimpleNamespace(id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest, question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site, channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1, rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest, rag_library_selection_version=1)
+    job=SimpleNamespace(owner_identity_epoch="a" * 64, id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest, question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site, channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1, rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest, rag_library_selection_version=1)
 
     asyncio.run(handler._generate_answer(job))
     assert [(item.role, item.content) for item in generated_messages[1:]] == list(prompt.messages[1:])
@@ -3100,7 +3114,7 @@ def _run_two_source_answer(monkeypatch, *, raw: str, structured: bool, repo_call
     handler._native_call = native_call
     handler._record_native_library_retrieval = record
     selection = NativeLibrarySelection.from_values(course_ref=library_sources[0].course_ref)
-    job = SimpleNamespace(
+    job = SimpleNamespace(owner_identity_epoch="a" * 64,
         id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest,
         question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site,
         channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1,
@@ -4017,7 +4031,7 @@ def test_selected_library_deadline_exhaustion_stops_claim_before_native_handler(
     import scr.integrations.raven_job_service as jobs
 
     accepted = datetime.now(UTC) - timedelta(seconds=601)
-    job = SimpleNamespace(
+    job = SimpleNamespace(owner_identity_epoch="a" * 64,
         id=uuid4(), owner_user_id="student-a", lease_fence=7, chat_id=None,
         site="raven.localhost", channel_id="thread-a", question_message_id="question-a",
         source_revision=1, reply_message_id=None, rag_library_selection_json="{}", accepted_at=accepted,
@@ -4025,7 +4039,7 @@ def test_selected_library_deadline_exhaustion_stops_claim_before_native_handler(
     handled: list[object] = []
     calls: list[tuple[str, dict[str, object]]] = []
     previews: list[tuple[str, str | None]] = []
-    dispatcher = jobs.RavenJobDispatcher(
+    dispatcher = jobs.RavenJobDispatcher(retirement_worker_barrier=_admitted_barrier(),
         session_factory=lambda: None,
         chat_service=SimpleNamespace(_llm=object()),
         delivery_client=SimpleNamespace(),
@@ -4261,7 +4275,7 @@ def _queue_settings(max_wait: float = 480.0) -> RavenJobRuntimeSettings:
 def _cold_dispatcher(readiness, *, budget: float = 480.0):
     from scr.DB.crud.jobs import PreDispatchRescheduleResult
 
-    dispatcher = RavenJobDispatcher(
+    dispatcher = RavenJobDispatcher(retirement_worker_barrier=_admitted_barrier(),
         session_factory=lambda: None,
         chat_service=SimpleNamespace(_llm=object()),
         delivery_client=SimpleNamespace(),
@@ -4288,7 +4302,7 @@ def _cold_job(*, kind: str = "answer", waited_seconds: float = 10.0, naive: bool
 
     first = datetime.now(UTC) - timedelta(seconds=waited_seconds)
     stored = first.replace(tzinfo=None) if naive else first
-    return SimpleNamespace(
+    return SimpleNamespace(owner_identity_epoch="a" * 64,
         id=uuid4(), kind=kind, lease_fence=3, owner_user_id="student-a",
         accepted_at=stored, first_pre_dispatch_at=stored,
     )
@@ -4719,7 +4733,7 @@ def _cold_upstream_world(
     handler._load_native_memory = lambda **_kwargs: SimpleNamespace(
         summary=None, summary_watermark_message_id=None, facts=(),
     )
-    dispatcher = RavenJobDispatcher(
+    dispatcher = RavenJobDispatcher(retirement_worker_barrier=_admitted_barrier(),
         session_factory=lambda: None,
         chat_service=SimpleNamespace(_llm=object()),
         delivery_client=SimpleNamespace(),
@@ -4758,7 +4772,7 @@ def _cold_upstream_world(
     handler._native_call = native_call
     dispatcher._repo_call = repo_call  # type: ignore[method-assign]
     dispatcher._schedule_job_preview = lambda job, event, **kwargs: previews.append((event, kwargs.get("state")))  # type: ignore[method-assign]
-    job = SimpleNamespace(
+    job = SimpleNamespace(owner_identity_epoch="a" * 64,
         id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest,
         question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site,
         channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1,
@@ -4938,7 +4952,7 @@ class _NoticeDelivery:
 
 
 def _notice_dispatcher(delivery):
-    dispatcher = RavenJobDispatcher(
+    dispatcher = RavenJobDispatcher(retirement_worker_barrier=_admitted_barrier(),
         session_factory=lambda: None,
         chat_service=SimpleNamespace(_llm=object()),
         delivery_client=delivery,
@@ -4960,7 +4974,7 @@ def _failed_job(failure_kind: str):
     from hashlib import sha256
 
     question = "سؤال الطالب عن قصور القلب"
-    return SimpleNamespace(
+    return SimpleNamespace(owner_identity_epoch="a" * 64,
         id=uuid4(), kind="answer", chat_id=None, site="raven.localhost", channel_id="thread-a",
         owner_user_id="student-a", question_message_id="question-a", source_revision=0,
         question=question, question_digest=sha256(question.encode("utf-8")).hexdigest(),
@@ -5043,7 +5057,7 @@ def test_the_delivery_loop_prefers_answers_and_repositories_without_notices_opt_
         def begin(self):
             return self
 
-    dispatcher = RavenJobDispatcher(
+    dispatcher = RavenJobDispatcher(retirement_worker_barrier=_admitted_barrier(),
         session_factory=Session,
         chat_service=SimpleNamespace(_llm=object()),
         delivery_client=SimpleNamespace(),
@@ -5216,7 +5230,7 @@ def test_the_summary_transcript_never_carries_a_reply_sources_block(monkeypatch)
     async def native_call(method: str, **kwargs):
         if method == "load_native_answer_context":
             assert kwargs["job_id"] == deterministic_job_id("raven.localhost", "channel-a", "question-1", 1)
-            return SimpleNamespace(
+            return SimpleNamespace(owner_identity_epoch="a" * 64,
                 owner_user_id="student-a", site="raven.localhost", channel_id="channel-a",
                 question_message_id="question-1", source_revision=1, question=question.content,
                 raven_reply_message_id="reply-1",
@@ -5228,7 +5242,7 @@ def test_the_summary_transcript_never_carries_a_reply_sources_block(monkeypatch)
 
     handler._repo_call = repo_call
     handler._native_call = native_call
-    job = SimpleNamespace(
+    job = SimpleNamespace(owner_identity_epoch="a" * 64,
         id=uuid4(), chat_id=None, kind="summary", question=question.content,
         question_digest=question.question_digest, question_message_id=question.message_id,
         owner_user_id="student-a", site="raven.localhost",
@@ -5901,7 +5915,7 @@ def _burst_dispatcher(repository: _BurstRepository, **settings) -> RavenJobDispa
     async def handler(_job) -> None:
         return None
 
-    dispatcher = RavenJobDispatcher(
+    dispatcher = RavenJobDispatcher(retirement_worker_barrier=_admitted_barrier(),
         session_factory=lambda: None,
         chat_service=SimpleNamespace(_llm=object()),
         delivery_client=SimpleNamespace(),

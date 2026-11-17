@@ -16,15 +16,22 @@ its retained original:
   vectors and original are cleaned up as for any replacement.
 
 Without ``--yes`` it only counts what it would stage (no write, no GPU).
-``--batch`` (``RAVEN_LIBRARY_RESTAGE_BATCH``, default 20, 1..200) bounds one
-run; run it again until it reports nothing left.  It is idempotent: a file
-already staged under this key is never staged twice.
+This dry run does not contact Frappe. ``--yes`` requires the existing REST
+admission identity settings and ``RAVEN_CHAT_SITE`` to verify each current,
+enabled owner's account. An unbound historical epoch (``NULL``) is refused;
+this tool does not backfill it.
+
+``--batch`` (``RAVEN_LIBRARY_RESTAGE_BATCH``, default 20, 1..200) bounds the
+candidates examined, including failures. A failed candidate remains pending,
+so retries may encounter the same batch until its refusal is resolved; check
+the reported ``failed`` and ``pending_before`` values. A file already staged
+under this key is never staged twice.
 
 It acts as each file's owner (a maintenance actor built here, from the
 database row, never from input), so the library's owner checks still apply.
 Run it where the worker's environment is (``dc exec library-worker python -m
 tools.library_restage_private``): it needs the database settings and
-``RAVEN_LIBRARY_ORIGINAL_ROOT``.  Exit codes: 0 done; 2 refused or
+``RAVEN_LIBRARY_ORIGINAL_ROOT``. Exit codes: 0 report produced; 2 refused or
 misconfigured; 3 the database or the store failed.
 """
 from __future__ import annotations
@@ -32,13 +39,12 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from hashlib import sha256
+from functools import partial
 import json
 import os
 from pathlib import Path
 import sys
 from typing import TextIO
-from uuid import UUID, uuid4
 
 from sqlalchemy import and_, exists, select
 from sqlalchemy.orm import Session, aliased
@@ -46,8 +52,9 @@ from sqlalchemy.orm import Session, aliased
 from scr.DB.config import DatabaseSettings
 from scr.DB.database import create_session_factory
 from scr.DB.models.rag_library import RagLibraryResource, RagLibraryVersion
-from scr.stores.library.contracts import LibraryActor, LibraryError
-from scr.stores.library.core import LibraryRepository
+from scr.integrations.frappe_rest.composition import raven_integration_from_environment
+from scr.integrations.frappe_rest.job_identity_epoch import job_identity_epoch
+from scr.stores.library.private_restage import restage_one
 from scr.stores.library.storage import LibraryOriginalStore
 
 RESTAGE_BATCH_ENV = "RAVEN_LIBRARY_RESTAGE_BATCH"
@@ -88,6 +95,7 @@ def _pending_statement(limit: int):
     restaged = aliased(RagLibraryVersion)
     return (
         select(RagLibraryResource.id, RagLibraryResource.owner_user_id, RagLibraryResource.course_ref,
+               RagLibraryResource.owner_identity_epoch,
                RagLibraryResource.active_version_id)
         .where(
             RagLibraryResource.scope == "private",
@@ -109,12 +117,15 @@ def count_pending(session_factory: Callable[[], Session]) -> int:
 
 def restage_private_files(
     session_factory: Callable[[], Session], originals: LibraryOriginalStore, *, batch: int,
+    site: str, identity_resolver: Callable[[str], str],
 ) -> RestageReport:
     """Stage up to ``batch`` private files again (see the module docstring)."""
 
     low, high = RESTAGE_BATCH_RANGE
     if isinstance(batch, bool) or not isinstance(batch, int) or not low <= batch <= high:
         raise ValueError(f"{RESTAGE_BATCH_ENV} must be an integer {low}..{high}")
+    if not isinstance(site, str) or not site.strip() or not callable(identity_resolver):
+        raise ValueError("private restage identity is unavailable")
     report = RestageReport(pending=count_pending(session_factory))
     with session_factory() as session:
         rows = list(session.execute(_pending_statement(batch)))
@@ -122,39 +133,13 @@ def restage_private_files(
         facts = {version_id: (version.original_relative_path, version.original_digest)
                  for version_id, version in sources.items() if version is not None}
     for row in rows:
-        resource_id, source_version_id = row.id, row.active_version_id
-        path, digest = facts.get(source_version_id, (None, None))
-        # The maintenance actor is the file's owner, from this row only.
-        actor = LibraryActor(row.owner_user_id, frozenset(), frozenset({row.course_ref}))
-        version_id = uuid4()
-        written: str | None = None
+        path, digest = facts.get(row.active_version_id, (None, None))
         try:
-            if path is None or digest is None:
-                raise LibraryError("the active version has no retained original")
-            written, _copied = originals.copy_private_original(
-                source_relative_path=path, expected_digest=digest, resource_id=resource_id, version_id=version_id,
-            )
-            request_digest = sha256(f"{RESTAGE_REVISION}|{source_version_id}".encode("utf-8")).hexdigest()
-            with session_factory() as session, session.begin():
-                repository = LibraryRepository(session)
-                version = repository.stage_reextract_version(
-                    actor=actor, resource_id=resource_id, source_version_id=source_version_id,
-                    version_id=version_id, original_relative_path=written,
-                    idempotency_key=RESTAGE_REVISION, request_digest=request_digest,
-                )
-                repository.accept_index_job(actor=actor, resource_id=resource_id, version_id=version.id)
-                staged_here = version.id == version_id
-            if not staged_here:
-                originals.remove_uncommitted_original(relative_path=written, resource_id=resource_id, version_id=version_id)
-            report.staged.append(str(resource_id))
-        except (LibraryError, OSError, ValueError) as error:
-            if written is not None:
-                try:
-                    originals.remove_uncommitted_original(
-                        relative_path=written, resource_id=resource_id, version_id=version_id)
-                except Exception:  # noqa: BLE001 - the original failure is what is reported
-                    pass
-            report.failed[str(resource_id)] = getattr(error, "code", type(error).__name__)
+            if restage_one(session_factory, originals, row, path=path, digest=digest,
+                           site=site, identity_resolver=identity_resolver, revision=RESTAGE_REVISION):
+                report.staged.append(str(row.id))
+        except Exception as error:  # noqa: BLE001 - no identity or content in the report
+            report.failed[str(row.id)] = getattr(error, "code", type(error).__name__)
     return report
 
 
@@ -169,8 +154,10 @@ def _parser() -> argparse.ArgumentParser:
 def main(
     argv: Sequence[str] | None = None, *, stdout: TextIO = sys.stdout,
     session_factory: Callable[[], Session] | None = None, originals: LibraryOriginalStore | None = None,
+    site: str | None = None, identity_resolver: Callable[[str], str] | None = None,
 ) -> int:
     arguments = _parser().parse_args(argv)
+    integration = None
     try:
         batch = arguments.batch if arguments.batch is not None else restage_batch_from_environment()
         if session_factory is None:
@@ -188,10 +175,19 @@ def main(
             print(json.dumps({"dry_run": True, "pending": count_pending(session_factory), "batch": batch,
                               "revision": RESTAGE_REVISION}), file=stdout)
             return EXIT_OK
-        report = restage_private_files(session_factory, originals, batch=batch)
+        if site is None:
+            site = os.getenv("RAVEN_CHAT_SITE", "").strip()
+        if identity_resolver is None:
+            integration = raven_integration_from_environment()
+            identity_resolver = partial(job_identity_epoch, integration.admission_identity_client())
+        report = restage_private_files(session_factory, originals, batch=batch, site=site,
+                                       identity_resolver=identity_resolver)
     except Exception as error:  # noqa: BLE001 - one safe line, no row content
         print(json.dumps({"failed": type(error).__name__}), file=stdout)
         return EXIT_FAILED
+    finally:
+        if integration is not None:
+            integration.close()
     print(json.dumps(report.as_dict(), ensure_ascii=False), file=stdout)
     return EXIT_OK
 

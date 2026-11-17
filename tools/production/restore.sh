@@ -90,6 +90,11 @@ QDRANT_RAW="$work/qdrant-response"
 log "checking SHA256SUMS of $backup"
 py verify-sums "$backup" >/dev/null
 py check-manifest "$manifest" "$BACKUP_FORMAT" "$COLLECTION_NAME_RE"
+if ! grep -qx -- 'mobile-images' < <(py manifest-keys "$manifest" volumes); then
+  log "WARNING: this older backup does not include mobile images; their coverage is unknown"
+elif [[ "$(py manifest-get "$manifest" volumes.mobile-images.present)" != true ]]; then
+  log "WARNING: the mobile images volume was absent when this backup was taken"
+fi
 gzip -t "$backup/mariadb.sql.gz"
 py dump-summary "$backup/mariadb.sql.gz" "$ALEMBIC_VERSION_TABLE" > "$work/summary.json"
 python3 - "$manifest" "$work/summary.json" <<'PY'
@@ -143,6 +148,7 @@ if want volumes; then
     case "$key" in
       library-originals) volume=$RAG_ORIGINALS_VOLUME ;;
       lms-sync-reports) volume=$RAG_LMS_REPORTS_VOLUME ;;
+      mobile-images) volume=$RAG_MOBILE_IMAGES_VOLUME ;;
       *) die "unknown volume key in the manifest: $key" ;;
     esac
     volume_exists "$volume" || die "volume $volume does not exist; create it with the stack first (RUNBOOK.md §5.0); nothing was written"
@@ -215,6 +221,7 @@ if want volumes; then
     case "$key" in
       library-originals) volume=$RAG_ORIGINALS_VOLUME ;;
       lms-sync-reports) volume=$RAG_LMS_REPORTS_VOLUME ;;
+      mobile-images) volume=$RAG_MOBILE_IMAGES_VOLUME ;;
     esac
     if [[ "$already_restored" == *" $key "* ]]; then
       log "volume $volume skipped: it already held exactly the backup's files"

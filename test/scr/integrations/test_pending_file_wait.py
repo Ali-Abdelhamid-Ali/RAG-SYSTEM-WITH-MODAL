@@ -8,6 +8,8 @@ over ``RavenJobDispatcher.wait_in_queue``), the library adapter
 
 from __future__ import annotations
 
+from test.scr.integrations.test_raven_job_service import _admitted_barrier
+
 import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -95,7 +97,7 @@ def _job(*, waited_seconds: float = 20.0, keys=KEYS) -> ClaimedRagChatJob:
     accepted = datetime.now(UTC) - timedelta(seconds=waited_seconds)
     selection = _selection()
     return ClaimedRagChatJob(
-        id=uuid4(), kind="answer", owner_user_id="student-a", site="raven.localhost", channel_id="dm-a",
+        id=uuid4(), kind="answer", owner_identity_epoch="a" * 64, owner_user_id="student-a", site="raven.localhost", channel_id="dm-a",
         question_message_id="q-1", source_revision=0, question=QUESTION,
         question_digest=canonical_question_digest(QUESTION), request_id=None, trace_id=None, traceparent=None,
         rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest,
@@ -126,6 +128,7 @@ def _wired(files, *, max_wait: float = 480.0):
         native_store_factory=lambda: SimpleNamespace(), pending_files=files,
     )
     dispatcher = RavenJobDispatcher(
+        retirement_worker_barrier=_admitted_barrier(),
         session_factory=lambda: None, chat_service=SimpleNamespace(_llm=object()), delivery_client=SimpleNamespace(),
         settings=RavenJobRuntimeSettings(queue_wait=AnswerQueueWaitSettings(max_wait_seconds=max_wait, poll_seconds=5.0)),
         native_worker_store_factory=lambda: SimpleNamespace(), native_generation_handler=handler,
@@ -283,13 +286,13 @@ def test_a_denied_identity_can_use_no_file() -> None:
 
 # -- acceptance --
 
-def _accept(monkeypatch, selection: NativeLibrarySelection):
+def _accept(monkeypatch, selection: NativeLibrarySelection, tmp_path, request):
     from fastapi import FastAPI
 
     import scr.integrations.raven_chat_service as service
     from scr.integrations.raven_job_contract import RavenJobRequest
     from scr.integrations.raven_native_source import VerifiedRavenSource
-    from test.scr.integrations.test_raven_chat_service import _chat_settings
+    from test.scr.integrations.test_raven_chat_service import _chat_settings, _install_test_admission
 
     now = datetime(2026, 11, 8, tzinfo=UTC)
     source = VerifiedRavenSource(
@@ -315,6 +318,7 @@ def _accept(monkeypatch, selection: NativeLibrarySelection):
     app = FastAPI()
     app.state.raven_chat_settings = _chat_settings()
     app.state.raven_native_job_lifecycle = Lifecycle()
+    _install_test_admission(app, monkeypatch, tmp_path, request)
     payload = RavenJobRequest(
         owner_user_id="student-a", channel_id="dm-a", question_message_id="q-1", question=QUESTION,
         library_selection={"course_ref": COURSE}, pending_file_keys=KEYS,
@@ -323,17 +327,17 @@ def _accept(monkeypatch, selection: NativeLibrarySelection):
     return result, accepted
 
 
-def test_acceptance_passes_the_keys_with_one_chosen_course(monkeypatch) -> None:
-    result, accepted = _accept(monkeypatch, _selection())
+def test_acceptance_passes_the_keys_with_one_chosen_course(monkeypatch, tmp_path, request) -> None:
+    result, accepted = _accept(monkeypatch, _selection(), tmp_path, request)
     assert result == "accepted"
     assert accepted == [{"library_selection": _selection(), "pending_file_keys": KEYS}]
 
 
-def test_acceptance_with_files_and_two_chosen_courses_is_refused_422(monkeypatch) -> None:
+def test_acceptance_with_files_and_two_chosen_courses_is_refused_422(monkeypatch, tmp_path, request) -> None:
     from fastapi import HTTPException
 
     two = NativeLibrarySelection.from_course_selections(course_selections=tuple(
         NativeLibraryCourseSelection.from_values(course_ref=course) for course in (COURSE, "course/" + "d" * 64)))
     with pytest.raises(HTTPException) as error:
-        _accept(monkeypatch, two)
+        _accept(monkeypatch, two, tmp_path, request)
     assert (error.value.status_code, error.value.detail) == (422, "pending_files_need_one_course")

@@ -23,6 +23,7 @@ class StudentAccessContext:
     user_id: str
     role: str
     course_offering_ids: tuple[str, ...]
+    identity_epoch: str | None = None
 
 
 @dataclass(frozen=True)

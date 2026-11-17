@@ -54,6 +54,12 @@ RETAINED_TABLES = {
     "rag_library_versions",
     "rag_library_jobs",
     "rag_library_search_leases",
+    "rag_checkpoint_ownership", "rag_identity_retirement_operations", "rag_identity_retirement_subjects",
+    "rag_retirement_semantic_receipts", "rag_private_upload_reservations", "rag_mobile_image_reservations",
+    "rag_retirement_checkpoint_receipts", "rag_retirement_cache_drains", "rag_retirement_sql_receipts",
+    "rag_retirement_raven_manifest", "rag_retirement_raven_receipts", "rag_retirement_trace_inventory",
+    "rag_retirement_trace_provider_inventory", "rag_retirement_trace_receipts", "rag_retirement_trace_scope_receipts",
+    "rag_retirement_completions",
 }
 
 
@@ -87,5 +93,5 @@ def test_current_native_head_retains_owned_tables_and_preserves_external_fixture
     # The fixture sentinel and ERP-shaped user table survive; no cutover test
     # is allowed to touch either.
     assert {"tabUser", "rag_nonrag_test_sentinel", "rag_alembic_version"} <= tables
-    assert revision == "20261109_owner_epoch"
+    assert revision == "20261115_retire_completion"
     assert "rag_memory_facts_owner_insert" in set(trigger_rows)

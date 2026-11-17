@@ -94,17 +94,19 @@ def test_a_closed_fallback_refuses_every_manual_upload_after_the_signature(db, s
     j.manual_upload_off(ctx, response)
 
 
-def test_reading_and_management_stay_open_while_manual_uploads_are_closed(db, start_api) -> None:
-    api = start_api("native+library", env=CLOSED)
-    ctx = _closed_context(api)
+def test_reading_and_management_stay_open_while_manual_uploads_are_closed(db, start_api, api_flow_world, tmp_path) -> None:
+    from .test_40_fail_closed import _rest_world
+
+    ctx = _rest_world(start_api, api_flow_world, tmp_path, env=CLOSED)
+    api = ctx.api
 
     j.library_tree(ctx)
     j.admin_tree(ctx)
     j.admin_create_chapter(ctx)
     files = j.ok(api.call("GET", "/v1/data/my-files", purpose=j.LIB, owner=h.STUDENT_A,
-                          params={"course_ref": h.COURSE_REF}))
+                          params={"course_ref": ctx.course_ref}))
     assert files["items"] == []
-    resources = j.ok(j.moderator(ctx, "GET", "/v1/admin/academic-resources", params={"course_ref": h.COURSE_REF}))
+    resources = j.ok(j.moderator(ctx, "GET", "/v1/admin/academic-resources", params={"course_ref": ctx.course_ref}))
     assert resources["items"] == []
     # A management route on a resource that does not exist is its ordinary 404, not the gate.
     j.refused(ctx, j.moderator(ctx, "DELETE", f"/v1/admin/academic-resources/{uuid4()}"), 404, 403)

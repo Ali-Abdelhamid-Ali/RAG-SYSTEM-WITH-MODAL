@@ -14,6 +14,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
+import pytest
 import yaml
 
 _ROOT = Path(__file__).resolve().parents[3]
@@ -40,8 +41,12 @@ def http(status, body):
 if args[0] != "compose":
     log.write("unexpected %r\n" % args); sys.exit(9)
 rest = args[args.index("-f") + 2:]
+profile = rest[:2] == ["--profile", "retirement"]
+if profile:
+    rest = rest[2:]
 if rest[:1] == ["ps"]:
-    sys.stdout.write(os.environ.get("STUB_RUNNING", "").replace(" ", "\n") + "\n"); sys.exit(0)
+    running = os.environ.get("STUB_RUNNING", "").split()
+    sys.stdout.write("\n".join(s for s in running if profile or s != "retirement") + "\n"); sys.exit(0)
 if rest == ["--profile", "init", "run", "--rm", "qdrant-init"]:
     log.write("qdrant-init\n")
     for name in ("university_materials_hybrid_v1", "student_materials_hybrid_v1"):
@@ -152,8 +157,9 @@ def test_a_count_that_differs_from_the_backup_deletes_nothing(tmp_path: Path) ->
     assert not any(call.startswith("qdrant DELETE") for call in _calls(env))
 
 
-def test_running_writers_are_refused_before_any_qdrant_call(tmp_path: Path) -> None:
-    env = _stack(tmp_path, running="mariadb-rag qdrant api library-worker")
+@pytest.mark.parametrize("writers", ["api library-worker", "retirement"])
+def test_running_writers_are_refused_before_any_qdrant_call(tmp_path: Path, writers: str) -> None:
+    env = _stack(tmp_path, running=f"mariadb-rag qdrant {writers}")
     result = _run([_BASH, str(_SCRIPT), "--backup", str(_backup(tmp_path)), "--yes"], env)
     assert result.returncode == 1 and "stop the writers first" in result.stderr
     assert not any(call.startswith("qdrant") for call in _calls(env))

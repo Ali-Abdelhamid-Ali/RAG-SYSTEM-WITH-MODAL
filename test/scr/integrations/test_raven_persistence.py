@@ -85,7 +85,7 @@ def test_readiness_checks_the_native_contract_whatever_the_flag_says(monkeypatch
     """``verify_schema`` no longer reads the environment at all."""
 
     monkeypatch.delenv("RAVEN_NATIVE_PERSISTENCE_ENABLED", raising=False)
-    session = _SchemaSession(columns=_native_columns(), revision="20261109_owner_epoch")
+    session = _SchemaSession(columns=_native_columns(), revision="20261115_retire_completion")
     persistence.SQLAlchemyRavenChatCrud(lambda: session).verify_schema()
     assert (session.column_queries, session.revision_queries) == (1, 1)
 
@@ -135,14 +135,14 @@ def test_native_readiness_uses_one_mariadb_metadata_query_and_current_head(monke
     assert session.revision_queries == 1
     assert "chats" not in persistence._REQUIRED_NATIVE_SCHEMA
     assert "messages" not in persistence._REQUIRED_NATIVE_SCHEMA
-    assert persistence._REQUIRED_NATIVE_SCHEMA_REVISION == "20261109_owner_epoch"
-    assert persistence._COMPATIBLE_NATIVE_SCHEMA_REVISIONS == frozenset({"20261109_owner_epoch"})
+    assert persistence._REQUIRED_NATIVE_SCHEMA_REVISION == "20261115_retire_completion"
+    assert persistence._COMPATIBLE_NATIVE_SCHEMA_REVISIONS == frozenset({"20261115_retire_completion"})
     assert "cited" in persistence._REQUIRED_NATIVE_SCHEMA["retrieval_results"]
 
 
 @pytest.mark.parametrize(
     "revision",
-    ["20261012_library_multicourse", "20261013_library_utc_default", "20261014_local_identity_boundary", "20261019_library_lms_sync_job", "unreviewed_future_head"],
+    ["20261012_library_multicourse", "20261013_library_utc_default", "20261014_local_identity_boundary", "20261019_library_lms_sync_job", "20261109_owner_epoch", "unreviewed_future_head"],
 )
 def test_native_readiness_rejects_every_head_without_the_cited_column(monkeypatch, revision) -> None:
     """Only the exact reviewed complete schema head passes, never old/future heads."""
@@ -212,5 +212,43 @@ def test_native_readiness_requires_span_columns_even_with_current_revision(monke
 @pytest.mark.parametrize('table',['rag_student_feedback_events','rag_student_feedback_gate'])
 def test_current_head_without_feedback_operational_table_is_not_ready(table):
     columns=_native_columns();columns.pop(table)
-    session=_SchemaSession(columns=columns,revision='20261109_owner_epoch')
+    session=_SchemaSession(columns=columns,revision='20261115_retire_completion')
     with pytest.raises(RuntimeError):persistence.SQLAlchemyRavenChatCrud(lambda:session).verify_schema()
+
+
+@pytest.mark.parametrize("table", [
+    "rag_identity_retirement_subjects", "rag_identity_retirement_operations", "rag_retirement_completions",
+])
+def test_current_head_without_identity_admission_table_is_not_ready(table):
+    columns = _native_columns()
+    columns.pop(table)
+    session = _SchemaSession(columns=columns, revision="20261115_retire_completion")
+    with pytest.raises(RuntimeError, match=f"required persistence table {table} is missing"):
+        persistence.SQLAlchemyRavenChatCrud(lambda: session).verify_schema()
+
+
+@pytest.mark.parametrize(("table", "column"), [
+    ("rag_identity_retirement_subjects", "active_reference"),
+    ("rag_identity_retirement_operations", "identity_epoch"),
+    ("rag_retirement_completions", "epoch_digest"),
+    ("rag_retirement_completions", "trace_scope_digest"),
+    ("rag_chat_jobs", "owner_identity_epoch"),
+    ("user_memory_facts", "owner_identity_epoch"),
+])
+def test_current_head_without_identity_admission_column_is_not_ready(table, column):
+    columns = _native_columns()
+    columns[table].remove(column)
+    session = _SchemaSession(columns=columns, revision="20261115_retire_completion")
+    with pytest.raises(RuntimeError, match=f"required persistence columns are missing from {table}"):
+        persistence.SQLAlchemyRavenChatCrud(lambda: session).verify_schema()
+
+
+def test_identity_admission_review_covers_every_mapped_column():
+    """ORM row loads select all mapped columns, including nullable evidence fields."""
+    from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
+    from scr.DB.models.retirement_completion import RetirementCompletion
+
+    for model in (IdentityRetirementSubject, IdentityRetirementOperation, RetirementCompletion):
+        assert {column.name for column in model.__table__.columns} <= persistence._REQUIRED_NATIVE_SCHEMA[model.__tablename__]
+    assert "owner_identity_epoch" in persistence._REQUIRED_NATIVE_SCHEMA["rag_chat_jobs"]
+    assert "owner_identity_epoch" in persistence._REQUIRED_NATIVE_SCHEMA["user_memory_facts"]

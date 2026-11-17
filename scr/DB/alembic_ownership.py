@@ -129,9 +129,12 @@ RAVEN_INBOX_OWNED_TABLES = frozenset({"rag_raven_inbox_cursors"})
 # asked through the mobile API (its ``request_id`` and LMS course/lesson); the
 # question and answer stay in ``rag_chat_jobs``.
 MOBILE_ASSISTANT_OWNED_TABLES = frozenset({"rag_mobile_assistant_turns"})
+CHECKPOINT_OWNED_TABLES = frozenset({"rag_checkpoint_ownership"})
+RETIREMENT_OWNED_TABLES = frozenset({"rag_retirement_trace_provider_inventory", "rag_retirement_trace_inventory", "rag_retirement_trace_receipts", "rag_retirement_trace_scope_receipts", "rag_identity_retirement_operations", "rag_identity_retirement_subjects", "rag_retirement_semantic_receipts", "rag_private_upload_reservations", "rag_mobile_image_reservations", "rag_retirement_checkpoint_receipts", "rag_retirement_cache_drains", "rag_retirement_sql_receipts", "rag_retirement_raven_manifest", "rag_retirement_raven_receipts"})
+RETIREMENT_OWNED_TABLES = RETIREMENT_OWNED_TABLES | {'rag_retirement_completions'}
 ACTIVE_OWNED_TABLES = (
     ACTIVE_OWNED_TABLES | LIBRARY_OWNED_TABLES | BROWSER_AUTH_OWNED_TABLES | RAVEN_INBOX_OWNED_TABLES
-    | MOBILE_ASSISTANT_OWNED_TABLES
+    | MOBILE_ASSISTANT_OWNED_TABLES | CHECKPOINT_OWNED_TABLES | RETIREMENT_OWNED_TABLES
 )
 # Compatibility name for historical tests and handwritten revisions.  It must
 # not be used as the active autogenerate filter.
@@ -163,6 +166,8 @@ RETAIN_ROW = "retain_row"          # was ON DELETE RESTRICT
 # ``rag_library_audit.actor_user_id``): there is nothing left in them to purge
 # or retain.  What a retirement cannot reach is the traced copy in LangSmith,
 # which is outside this database (see ``scr/stores/access/identity_retirement.py``).
+# Frozen input of applied revision 20261014. Later tables belong only in the
+# active registry below; reflecting them here breaks a fresh historical upgrade.
 IDENTITY_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("retrieval_results", "raven_owner_user_id", PURGE_ROW),
     ("message_feedback", "raven_owner_user_id", PURGE_ROW),
@@ -189,7 +194,18 @@ BROWSER_AUTH_IDENTITY_COLUMNS = (
 MOBILE_ASSISTANT_IDENTITY_COLUMNS = (
     ("rag_mobile_assistant_turns", "owner_user_id", PURGE_ROW),
 )
-ACTIVE_IDENTITY_COLUMNS = BROWSER_AUTH_IDENTITY_COLUMNS + IDENTITY_COLUMNS + MOBILE_ASSISTANT_IDENTITY_COLUMNS
+# Current retirement evidence did not exist at the 20261014 revision.
+_RETIREMENT_IDENTITY_COLUMNS = (
+    ("rag_checkpoint_ownership", "owner_user_id", RETAIN_ROW),
+    ("rag_identity_retirement_operations", "owner_user_id", RETAIN_ROW),
+    ("rag_identity_retirement_subjects", "owner_user_id", RETAIN_ROW),
+    ("rag_private_upload_reservations", "owner_user_id", RETAIN_ROW),
+    ("rag_mobile_image_reservations", "owner_user_id", RETAIN_ROW),
+)
+ACTIVE_IDENTITY_COLUMNS = (
+    BROWSER_AUTH_IDENTITY_COLUMNS + IDENTITY_COLUMNS + MOBILE_ASSISTANT_IDENTITY_COLUMNS
+    + _RETIREMENT_IDENTITY_COLUMNS
+)
 
 
 def purge_retired_identity(connection, user_id: str) -> dict[str, int]:
@@ -241,7 +257,7 @@ def owned_table_name(name: str) -> str:
 
     if name not in (
         HISTORICAL_OWNED_TABLES | LIBRARY_OWNED_TABLES | BROWSER_AUTH_OWNED_TABLES | RAVEN_INBOX_OWNED_TABLES
-        | MOBILE_ASSISTANT_OWNED_TABLES | RETIRED_TRACE_TABLES
+        | MOBILE_ASSISTANT_OWNED_TABLES | CHECKPOINT_OWNED_TABLES | RETIREMENT_OWNED_TABLES | RETIRED_TRACE_TABLES
     ):
         raise RuntimeError(f"RAG migrations do not own table {name!r}")
     return name

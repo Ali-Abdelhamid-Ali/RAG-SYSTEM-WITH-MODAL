@@ -24,8 +24,9 @@ httpx>=0.28,<1
 # websockets >= 15: stream.py passes ``proxy=None`` to
 # websockets.asyncio.client.connect, a keyword added in 15.0 (14.x forwards it
 # to create_connection and raises TypeError, which reads as stream_unavailable).
+# Include 17.x, used by the observed Python 3.12 production runtime.
 PyYAML>=6.0,<7
-websockets>=15,<17
+websockets>=15,<18
 opentelemetry-api>=1.28,<2.0
 opentelemetry-sdk>=1.28,<2.0
 structlog>=26.1,<27.0
@@ -71,6 +72,9 @@ python-multipart>=0.0.9,<1
 # Security floor (MVP-6.2a): 12.3.0 is the first release that fixes all 18
 # pip-audit advisories against 11.3.0. test/boundaries/test_dependency_security_floors.py pins it.
 pillow>=12.3.0,<13
+# DICOM question-image and synthetic-fixture tests import this directly.
+# Match the API runtime pin; CPU-only, without model or codec downloads.
+pydicom==3.0.1
 # CPU-only imports exercised by semantic chunking and monitoring tests.
 tokenizers==0.23.2
 transformers==5.17.0
@@ -100,11 +104,11 @@ lxml>=5.0,<7.0
 # Exactly pinned, like the four tools below, because this one owns schema DDL:
 # a minor version that changes emitted DDL or revision-graph handling would
 # silently alter what the migration guards assert. The pin sits inside the
-# `>=1.14,<2.0` range that requirements-chat.txt already declares for the
-# runtime, so CI cannot pass against an Alembic the chat image never ships.
+# `>=1.14,<2.0` range that requirements-chat.txt declares. Version 1.20.1
+# matches the observed production runtime; recheck the pin when it changes.
 # Nothing under alembic/ is touched by installing this, and the migration
 # tests that need a real schema still skip without a disposable MariaDB.
-alembic==1.17.1
+alembic==1.20.1
 
 # --- P1 modular-monolith enforcement (lint only; never in a runtime image) ---
 # Exact pins, not ranges. These tools decide whether a change is a boundary
