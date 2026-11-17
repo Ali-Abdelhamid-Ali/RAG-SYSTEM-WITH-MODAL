@@ -276,12 +276,19 @@ def test_an_uncertain_arabic_page_is_left_out_by_the_tolerant_pdf_loader_only(tm
 # -- PPTX -----------------------------------------------------------------------
 
 
-def test_a_tolerant_pptx_ignores_pictures_and_leaves_out_empty_slides(tmp_path) -> None:
+def test_a_tolerant_pptx_reads_pictures_and_leaves_out_empty_slides(tmp_path, monkeypatch) -> None:
     source = _write(tmp_path, "slides.pptx", pptx_bytes([GOOD, None, GOOD_2, GARBAGE], picture_on=(0, 1)))
+    monkeypatch.setenv("RAG_SLIDE_IMAGE_OCR_ENABLED", "true")
+    monkeypatch.setattr(extraction, "require_tesseract", lambda: ("tesseract", ("eng",)))
+    monkeypatch.setattr(extraction, "png_for_ocr", lambda *_args, **_kwargs: b"test image")
+    picture_results = iter(["The retina contains light sensitive cells.", ""])
+    monkeypatch.setattr(extraction, "_confident_ocr", lambda *_args, **_kwargs: next(picture_results))
 
     loaded = load_pptx_documents_tolerant(source)
 
     assert [document.metadata["slide"] for document in loaded.documents] == [0, 2]
+    assert loaded.documents[0].page_content == GOOD + "\n[Image text]\nThe retina contains light sensitive cells."
+    assert loaded.documents[0].metadata["images_with_text"] == 1
     assert [(item.page, item.reason) for item in loaded.skipped] == [(1, "no_text"), (3, "low_letter_ratio")]
 
 
