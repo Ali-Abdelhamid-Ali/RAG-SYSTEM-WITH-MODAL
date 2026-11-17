@@ -5,8 +5,6 @@ OBSERVABILITY-MARKER: serving-metrics-tests-v1-20261005.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import sys
 import types
 from pathlib import Path
@@ -17,10 +15,8 @@ from scr.gpu_modal.query_path_inference import serving_metrics as sm
 from scr.gpu_modal.query_path_inference.config import QueryPathSettings, QueryRuntimeMeasurements
 
 _REPO = Path(__file__).resolve().parents[4]
-_PINNED_CONFIG = _REPO / ".cache/medmo-provenance-review-20261004/config.json"
-_MANIFEST = _REPO / "scr/gpu_modal/query_path_inference/medmo_content_manifest.json"
-# The text_config fields of the pinned MedMO-8B-FP8 revision, mirrored so the
-# arithmetic is checked even where the untracked provenance cache is absent.
+# The text_config fields of MBZUAI/MedMO-8B-Next@44f78725 (the served base;
+# the same Qwen3-VL-8B text decoder as MedMO-8B).
 _PINNED_TEXT_CONFIG = {"num_hidden_layers": 36, "num_key_value_heads": 8, "head_dim": 128,
                        "hidden_size": 4096, "num_attention_heads": 32}
 
@@ -135,14 +131,7 @@ def test_every_wrapper_label_vocabulary_is_closed_and_small() -> None:
 
 
 def test_kv_values_per_token_from_the_pinned_architecture() -> None:
-    if _PINNED_CONFIG.is_file():
-        raw = _PINNED_CONFIG.read_bytes()
-        manifest = json.loads(_MANIFEST.read_text())
-        assert hashlib.sha256(raw).hexdigest() == manifest["expected_files"]["config.json"]["sha256"]
-        config = json.loads(raw)
-        assert {key: config["text_config"][key] for key in _PINNED_TEXT_CONFIG} == _PINNED_TEXT_CONFIG
-    else:
-        config = {"text_config": _PINNED_TEXT_CONFIG}
+    config = {"text_config": _PINNED_TEXT_CONFIG}
     architecture = sm.kv_architecture_from_model_config(config)
     assert architecture == sm.KvArchitecture(num_layers=36, num_kv_heads=8, head_dim=128)
     assert architecture.values_per_token == 73_728

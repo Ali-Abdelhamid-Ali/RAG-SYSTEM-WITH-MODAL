@@ -16,8 +16,8 @@ def test_the_language_is_the_script_of_the_message(text, language):
 
 
 def test_the_rule_names_the_language_and_keeps_terms_in_english():
-    assert language_rule("ar") == "(No image was sent with this message.) Reply in Arabic. In an Arabic reply keep every medical term and name in English."
-    assert language_rule("en") == "(No image was sent with this message.) Reply in English. In an Arabic reply keep every medical term and name in English."
+    assert language_rule("ar") == "(No image was sent with this message.) Reply only in Arabic, whatever the topic, even when the message is off-topic, unclear or a greeting. In an Arabic reply keep every medical term and name in English."
+    assert language_rule("en") == "(No image was sent with this message.) Reply only in English, whatever the topic, even when the message is off-topic, unclear or a greeting. In an Arabic reply keep every medical term and name in English."
     with pytest.raises(ValueError):
         language_rule("fr")  # type: ignore[arg-type]
 

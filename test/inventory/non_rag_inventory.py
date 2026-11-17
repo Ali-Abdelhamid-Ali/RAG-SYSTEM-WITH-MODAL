@@ -3114,6 +3114,10 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/DB/models/rag_library.py": "library",
     "scr/DB/schemas/native_library.py": "library",
     "scr/stores/documents/extraction.py": "library",
+    # 2026-11-16: legacy ``.ppt`` reader and slide-picture OCR policy, used by
+    # ``extraction.py`` only (stdlib, ``olefile`` and Pillow).
+    "scr/stores/documents/legacy_ppt.py": "library",
+    "scr/stores/documents/slide_image_ocr.py": "library",
     # M13 T9: LMS lesson body (markdown/HTML/EditorJS) -> notes.txt text.
     # Lesson-content logic for the library's LMS sync and ``library_api``,
     # beside ``extraction.py``; it imports only stdlib and ``bs4``.

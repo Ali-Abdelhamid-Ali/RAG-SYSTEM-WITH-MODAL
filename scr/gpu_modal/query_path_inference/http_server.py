@@ -73,7 +73,8 @@ LOCAL_CHAT_MODEL = "rag-query-medmo"
 _COMPATIBLE_CHAT_MODELS = frozenset({LOCAL_CHAT_MODEL, "medmo-8b-fp8"})
 
 MAX_MODEL_REQUEST_BYTES = 256 * 1024
-MAX_CHAT_REQUEST_BYTES = 14 * 1024 * 1024
+# 14 -> 32 MiB (owner, 2026-11-16): four lossless images in one question.
+MAX_CHAT_REQUEST_BYTES = 32 * 1024 * 1024
 # Images one question may carry (2026-11-03); mirrors the gateway's
 # ``MAX_CHAT_IMAGES`` and the application's ``MAX_QUESTION_IMAGES``.
 MAX_CHAT_IMAGES = 4

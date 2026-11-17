@@ -33,7 +33,7 @@ def test_query_evaluation_uses_the_same_signed_gateway_and_bounded_profile() -> 
         "RAG_QUERY_END_TO_END_TIMEOUT_SECONDS": "600",
         "RAG_QUERY_LLM_TIMEOUT_SECONDS": "600",
         "RAG_QUERY_LEASE_SECONDS": "720",
-        "RAG_QUERY_MAX_NEW_TOKENS": "2048",
+        "RAG_QUERY_MAX_NEW_TOKENS": "8000",
         "RAG_QUERY_QDRANT_TIMEOUT_SECONDS": "3",
         "RAG_QUERY_RERANK_TOP_K_IN": "50",
         "RAG_QUERY_RERANK_TOP_K_OUT": "5",
@@ -57,7 +57,7 @@ def test_query_evaluation_uses_the_same_signed_gateway_and_bounded_profile() -> 
         "RAVEN_LIBRARY_NEIGHBORS_ENABLED": "false",
         "RAVEN_LIBRARY_DIVERSITY_ENABLED": "false",
         "RAVEN_CHAT_REQUEST_TIMEOUT_SECONDS": "600",
-        "RAVEN_CHAT_MAX_NEW_TOKENS": "2048",
+        "RAVEN_CHAT_MAX_NEW_TOKENS": "8000",
         "RAVEN_CHAT_LOCK_LEASE_SECONDS": "720",
         "RAVEN_JOB_GENERATION_LEASE_SECONDS": "720",
     }

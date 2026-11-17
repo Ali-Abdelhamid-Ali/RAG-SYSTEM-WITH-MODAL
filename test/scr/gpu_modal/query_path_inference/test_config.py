@@ -58,8 +58,8 @@ def test_the_rerank_pair_limit_is_the_models_8192_ceiling() -> None:
     import pytest as _pytest
 
     assert _settings().rerank_max_length == 8_192
-    # Owner, 2026-11-02: the serving window and the answer cap.
-    assert (_settings().sglang_context_length, _settings().max_new_tokens) == (32_768, 2_048)
+    # Owner, 2026-11-02: the serving window; 2026-11-16: the answer cap 8000.
+    assert (_settings().sglang_context_length, _settings().max_new_tokens) == (32_768, 8_000)
     assert _settings().embedding_batch_size == 32
     assert _settings().rerank_batch_size == 32
     assert (_settings().gpu_semaphore, _settings().thread_pool_size) == (200, 200)

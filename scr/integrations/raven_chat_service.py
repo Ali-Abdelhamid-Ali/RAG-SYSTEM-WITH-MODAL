@@ -68,7 +68,11 @@ from scr.integrations.raven_job_service import (
     preselect_native_course,
 )
 from scr.integrations.assistant_commands import parse_assistant_command
-from scr.integrations.raven_native_source import RavenNativeSourceDenied, RavenNativeSourceUnavailable
+from scr.integrations.raven_native_source import (
+    RavenNativeImageUnsupported,
+    RavenNativeSourceDenied,
+    RavenNativeSourceUnavailable,
+)
 from scr.prompt_budget import MAX_ANSWER_TOKENS
 from scr.shared.image_type import MAX_QUESTION_IMAGES
 from scr.shared.prompts import plan as plan_prompts, render, summary as summary_prompts, turn as turn_prompts
@@ -441,17 +445,31 @@ class SamplingProfile:
 #: ``DECODING_GUARDS``, pinned by a test); the server builds the processor.
 DECODING_GUARDS = frozenset({"raven_no_repeat_ngram_v1"})
 
-#: The regeneration profile's settings; defaults are the served model card's
-#: sampling with the measured repetition penalty, until the replay measurement
-#: (tools/dev/answer_replay.py) chooses otherwise.
-RETRY_SAMPLING_DEFAULTS = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "repetition_penalty": 1.1}
-#: A question with an image (student-modes plan 2026-11-09): the model card's
-#: message shape, no text penalties and no decoding guard.  Measured in
-#: Harness² round 1 (L8): the card's 0.7 / 0.8 / 20 sampling gave one-word or
-#: garbled answers; greedy decoding with a 48-token floor named the visible
-#: parts correctly.  ``RAVEN_IMAGE_TEMPERATURE|TOP_P|TOP_K|MIN_TOKENS``.
-IMAGE_SAMPLING_DEFAULTS = {"temperature": 0.0, "top_p": None, "top_k": None}
-IMAGE_MIN_TOKENS_DEFAULT = 48
+#: The served model's own decoding: the ``generation_config.json`` of
+#: ``MBZUAI/MedMO-8B-Next@44f78725`` -- do_sample, temperature 0.7, top_p 0.8,
+#: top_k 20, no penalties.  Images keep it (owner, 2026-11-16: images stay as
+#: they are until revisited).
+MODEL_SAMPLING_DEFAULTS = {"temperature": 0.7, "top_p": 0.8, "top_k": 20}
+#: A text answer (owner, 2026-11-17: adopt Harness² ``nx-d``).  Measured on
+#: Next over 528 dev cases (``design/review/eval/HARNESS-NEXT-OPTIMIZATION-20261116.ar.md``):
+#: the card's sampling cited a source in 89.4% of sourced answers (99% greedy),
+#: echoed the question in 5.9% and needed regeneration in 16%; greedy decoding
+#: with repetition penalty 1.1 and a 48-token study floor is the measured best.
+#: top_p/top_k are sent as measured but do not act at temperature 0.
+ANSWER_SAMPLING_DEFAULTS = {**MODEL_SAMPLING_DEFAULTS, "temperature": 0.0, "repetition_penalty": 1.1}
+ANSWER_MIN_TOKENS_DEFAULT = 48
+#: The one regeneration of a degenerate answer (``RAVEN_ANSWER_RETRY_*``): the
+#: card's sampling with repetition penalty 1.1, as measured in ``nx-d``.
+RETRY_SAMPLING_DEFAULTS = {**MODEL_SAMPLING_DEFAULTS, "repetition_penalty": 1.1}
+#: A question with an image (``RAVEN_IMAGE_TEMPERATURE|TOP_P|TOP_K|MIN_TOKENS``).
+IMAGE_SAMPLING_DEFAULTS = dict(MODEL_SAMPLING_DEFAULTS)
+IMAGE_MIN_TOKENS_DEFAULT = 0
+#: The internal structured calls (turn analysis, question plan, the yes/no
+#: attachment question scored by logprobs) are classifiers, not answers: they
+#: stay deterministic so a route never changes between two runs of one message,
+#: and the attachment threshold (0.75) was calibrated on greedy logprobs.
+#: ``RAVEN_CHAT_STRUCTURED_TEMPERATURE``; ``none`` sends none.
+STRUCTURED_TEMPERATURE_DEFAULT = "0"
 #: B1 (2026-11-10): the students write Arabic; ``ar`` or ``en``.
 IMAGE_ONLY_LANGUAGE_DEFAULT = "ar"
 IMAGE_ONLY_LANGUAGES = ("ar", "en")
@@ -481,28 +499,29 @@ class RavenChatServiceSettings:
     history_limit: int = 20
     history_char_budget: int = 24_000
     max_new_tokens: int = MAX_ANSWER_TOKENS
-    #: Answer ceiling of a question with an image (2026-11-03): MedMO's own examples
-    #: use 512 and its training capped answers at 1024 (arXiv 2602.06965).
-    image_max_new_tokens: int = 1024
-    #: Sampling temperature of an answer call. 0 (greedy) by default: with the
-    #: model's own sampling defaults the served MedMO checkpoint ends answers
-    #: early, often mid-sentence (measured 2026-11-02). ``None`` sends none.
-    answer_temperature: float | None = 0.0
+    #: Answer ceiling of a question with an image: the same as every answer
+    #: (owner, 2026-11-16; was 1024).
+    image_max_new_tokens: int = MAX_ANSWER_TOKENS
+    #: Sampling temperature of a text answer call (``ANSWER_SAMPLING_DEFAULTS``,
+    #: greedy). ``None`` sends none.
+    answer_temperature: float | None = ANSWER_SAMPLING_DEFAULTS["temperature"]
+    #: Temperature of the structured classifier calls (``STRUCTURED_TEMPERATURE_DEFAULT``).
+    structured_temperature: float | None = 0.0
     #: Anti-repetition sampling of an answer call (plan W3, 2026-11-05): greedy
     #: decoding of the 8B model looped ("الجسم النقطي" twenty times) until the
     #: token limit.  Each is sent only when set (``None``: not sent, the
     #: server's default); the values are chosen by the evaluation set.
     answer_presence_penalty: float | None = None
     answer_frequency_penalty: float | None = None
-    answer_repetition_penalty: float | None = None
-    answer_top_p: float | None = None
-    answer_top_k: int | None = None
+    answer_repetition_penalty: float | None = ANSWER_SAMPLING_DEFAULTS["repetition_penalty"]
+    answer_top_p: float | None = ANSWER_SAMPLING_DEFAULTS["top_p"]
+    answer_top_k: int | None = ANSWER_SAMPLING_DEFAULTS["top_k"]
     #: The sampling of the one regeneration of a degenerate answer
     #: (``RAVEN_ANSWER_RETRY_*``, plan 2026-11-08 phase 3).
     retry_sampling: SamplingProfile = SamplingProfile(name="retry", **RETRY_SAMPLING_DEFAULTS)
     #: The sampling of every call that carries an image (model card, 2026-11-09).
     image_sampling: SamplingProfile = SamplingProfile(name="image", **IMAGE_SAMPLING_DEFAULTS)
-    #: The fewest tokens an image answer may stop at (Harness² L8, 2026-11-09).
+    #: The fewest tokens an image answer may stop at; 0 (none) as the model card (2026-11-16).
     image_min_tokens: int = IMAGE_MIN_TOKENS_DEFAULT
     #: The reply language of an image sent with no text (B1, 2026-11-10):
     #: there is no question text to read it from (``RAVEN_IMAGE_ONLY_LANGUAGE``).
@@ -520,8 +539,10 @@ class RavenChatServiceSettings:
     #: turned them into full answers and left a short sound answer unchanged
     #: (``design/review/eval/EARLY-STOP-FIX-20261108.jsonl``).  It lengthened a
     #: greeting too, so the dispatcher sends it on study routes only, never on
-    #: a structured call.  0 is off (the default; production 48).
-    answer_min_tokens: int = 0
+    #: a structured call.  Measured again on MedMO-8B-Next (``nx-d``,
+    #: 2026-11-16): without it 3.2% of answers stopped after their opening.
+    #: 0 is off.
+    answer_min_tokens: int = ANSWER_MIN_TOKENS_DEFAULT
     lock_lease_seconds: float = 460.0
     memory_token_budget: int = 6_000
     summary_source_limit: int = 12
@@ -563,20 +584,29 @@ class RavenChatServiceSettings:
             history_limit=_positive_int("RAVEN_CHAT_HISTORY_LIMIT", "20"),
             history_char_budget=_positive_int("RAVEN_CHAT_HISTORY_CHAR_BUDGET", "24000"),
             max_new_tokens=_positive_int("RAVEN_CHAT_MAX_NEW_TOKENS", str(MAX_ANSWER_TOKENS)),
-            image_max_new_tokens=_positive_int("RAVEN_CHAT_IMAGE_MAX_NEW_TOKENS", "1024"),
-            answer_temperature=_optional_temperature("RAVEN_CHAT_ANSWER_TEMPERATURE", "0"),
+            image_max_new_tokens=_positive_int("RAVEN_CHAT_IMAGE_MAX_NEW_TOKENS", str(MAX_ANSWER_TOKENS)),
+            answer_temperature=_optional_temperature(
+                "RAVEN_CHAT_ANSWER_TEMPERATURE", str(ANSWER_SAMPLING_DEFAULTS["temperature"]),
+            ),
+            structured_temperature=_optional_temperature(
+                "RAVEN_CHAT_STRUCTURED_TEMPERATURE", STRUCTURED_TEMPERATURE_DEFAULT,
+            ),
             answer_presence_penalty=_optional_number("RAVEN_CHAT_ANSWER_PRESENCE_PENALTY", -2.0, 2.0),
             answer_frequency_penalty=_optional_number("RAVEN_CHAT_ANSWER_FREQUENCY_PENALTY", -2.0, 2.0),
-            answer_repetition_penalty=_optional_number("RAVEN_CHAT_ANSWER_REPETITION_PENALTY", 0.5, 2.0),
-            answer_top_p=_optional_number("RAVEN_CHAT_ANSWER_TOP_P", 0.01, 1.0),
-            answer_top_k=_optional_integer("RAVEN_CHAT_ANSWER_TOP_K", 1, 1000),
+            answer_repetition_penalty=_number_or_default(
+                "RAVEN_CHAT_ANSWER_REPETITION_PENALTY", ANSWER_SAMPLING_DEFAULTS["repetition_penalty"], 0.5, 2.0,
+            ),
+            answer_top_p=_number_or_default("RAVEN_CHAT_ANSWER_TOP_P", ANSWER_SAMPLING_DEFAULTS["top_p"], 0.01, 1.0),
+            answer_top_k=_integer_or_default("RAVEN_CHAT_ANSWER_TOP_K", ANSWER_SAMPLING_DEFAULTS["top_k"], 1, 1000),
             answer_decoding_guard=_optional_choice("RAVEN_CHAT_ANSWER_DECODING_GUARD", DECODING_GUARDS),
-            answer_min_tokens=_optional_integer(ANSWER_MIN_TOKENS_ENV, 0, MAX_ANSWER_MIN_TOKENS) or 0,
+            answer_min_tokens=_integer_or_default(
+                ANSWER_MIN_TOKENS_ENV, ANSWER_MIN_TOKENS_DEFAULT, 0, MAX_ANSWER_MIN_TOKENS,
+            ),
             retry_sampling=SamplingProfile(
                 name="retry",
                 temperature=_number_or_default("RAVEN_ANSWER_RETRY_TEMPERATURE", RETRY_SAMPLING_DEFAULTS["temperature"], 0.0, 2.0),
                 top_p=_number_or_default("RAVEN_ANSWER_RETRY_TOP_P", RETRY_SAMPLING_DEFAULTS["top_p"], 0.01, 1.0),
-                top_k=int(_number_or_default("RAVEN_ANSWER_RETRY_TOP_K", RETRY_SAMPLING_DEFAULTS["top_k"], 1, 1000)),
+                top_k=_integer_or_default("RAVEN_ANSWER_RETRY_TOP_K", RETRY_SAMPLING_DEFAULTS["top_k"], 1, 1000),
                 repetition_penalty=_number_or_default(
                     "RAVEN_ANSWER_RETRY_REPETITION_PENALTY", RETRY_SAMPLING_DEFAULTS["repetition_penalty"], 0.5, 2.0,
                 ),
@@ -584,8 +614,8 @@ class RavenChatServiceSettings:
             image_sampling=SamplingProfile(
                 name="image",
                 temperature=_number_or_default("RAVEN_IMAGE_TEMPERATURE", IMAGE_SAMPLING_DEFAULTS["temperature"], 0.0, 2.0),
-                top_p=_optional_number("RAVEN_IMAGE_TOP_P", 0.01, 1.0),
-                top_k=_optional_integer("RAVEN_IMAGE_TOP_K", 1, 1000),
+                top_p=_number_or_default("RAVEN_IMAGE_TOP_P", IMAGE_SAMPLING_DEFAULTS["top_p"], 0.01, 1.0),
+                top_k=_integer_or_default("RAVEN_IMAGE_TOP_K", IMAGE_SAMPLING_DEFAULTS["top_k"], 1, 1000),
             ),
             image_min_tokens=_optional_integer("RAVEN_IMAGE_MIN_TOKENS", 0, MAX_ANSWER_MIN_TOKENS)
             if os.getenv("RAVEN_IMAGE_MIN_TOKENS", "").strip() else IMAGE_MIN_TOKENS_DEFAULT,
@@ -1660,8 +1690,8 @@ class MedMoHttpChatClient:
             "max_tokens": max_tokens,
             "response_format": _validated_structured_answer_response_format(response_format, image_count=0),
         }
-        if self._settings.answer_temperature is not None:
-            payload["temperature"] = self._settings.answer_temperature
+        if self._settings.structured_temperature is not None:
+            payload["temperature"] = self._settings.structured_temperature
         if invocation is not None:
             payload["request_id"] = str(invocation.run_id)
         return await self._completion(
@@ -1689,8 +1719,8 @@ class MedMoHttpChatClient:
         }
         # 2026-11-05: a classification is decoded like the answer (greedy by
         # default); unset, the server sampled and routed a lesson question as social.
-        if self._settings.answer_temperature is not None:
-            payload["temperature"] = self._settings.answer_temperature
+        if self._settings.structured_temperature is not None:
+            payload["temperature"] = self._settings.structured_temperature
         if invocation is not None:
             payload["request_id"] = str(invocation.run_id)
         return await self._completion(
@@ -1720,8 +1750,8 @@ class MedMoHttpChatClient:
             "logprobs": True,
             "top_logprobs": top_logprobs,
         }
-        if self._settings.answer_temperature is not None:
-            payload["temperature"] = self._settings.answer_temperature
+        if self._settings.structured_temperature is not None:
+            payload["temperature"] = self._settings.structured_temperature
         if invocation is not None:
             payload["request_id"] = str(invocation.run_id)
         return await self._completion(
@@ -2270,6 +2300,10 @@ def _native_source_http_error(error: Exception) -> HTTPException:
     not be cached as an absence.  Neither body echoes an identifier.
     """
 
+    if isinstance(error, RavenNativeImageUnsupported):
+        # The student's own proven image in a format the model does not read
+        # (2026-11-16): a named refusal, so the student is told PNG or JPEG.
+        return HTTPException(status_code=422, detail="native_image_unsupported")
     if isinstance(error, RavenNativeSourceUnavailable):
         return HTTPException(
             status_code=503,
@@ -3004,6 +3038,12 @@ def _optional_integer(name: str, low: int, high: int) -> int | None:
     if not raw.isdigit() or not low <= int(raw) <= high:
         raise ServiceConfigurationError(f"{name} must be an integer from {low} to {high}")
     return int(raw)
+
+
+def _integer_or_default(name: str, default: int, low: int, high: int) -> int:
+    """A bounded integer from ``name``, or ``default`` when unset."""
+    value = _optional_integer(name, low, high)
+    return int(default) if value is None else value
 
 
 def _optional_temperature(name: str, default: str) -> float | None:

@@ -1,0 +1,8 @@
+{
+  "format_version": 1,
+  "served_folder": "MedMO-8B-Next-FP8",
+  "source": "requantize",
+  "base_repository": "MBZUAI/MedMO-8B-Next",
+  "base_revision": "44f78725da4c80d4dac56aafad9d701a416aa1e5",
+  "decided": "2026-11-16, owner: serve MedMO-8B-Next, quantized here with the text-only FP8 recipe (prepare2 TEXT_ONLY_FP8_RECIPE)"
+}

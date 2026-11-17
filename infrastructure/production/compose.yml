@@ -154,7 +154,7 @@ x-app-environment: &app-environment
   RAVEN_CHAT_MAX_INFLIGHT: ${RAG_CHAT_MAX_INFLIGHT:-96}
   RAVEN_CHAT_HISTORY_LIMIT: "20"
   RAVEN_CHAT_HISTORY_CHAR_BUDGET: "24000"
-  RAVEN_CHAT_MAX_NEW_TOKENS: "2048"
+  RAVEN_CHAT_MAX_NEW_TOKENS: "8000"
   RAVEN_CHAT_LOCK_LEASE_SECONDS: "460"
   RAVEN_CHAT_MEMORY_TOKEN_BUDGET: "6000"
   RAVEN_CHAT_SUMMARY_SOURCE_LIMIT: "12"
@@ -167,8 +167,12 @@ x-app-environment: &app-environment
   # set (tools/dev/assistant_eval.py) and set in config/.env.production.
   RAVEN_CHAT_ANSWER_PRESENCE_PENALTY: ${RAG_CHAT_ANSWER_PRESENCE_PENALTY:-}
   RAVEN_CHAT_ANSWER_FREQUENCY_PENALTY: ${RAG_CHAT_ANSWER_FREQUENCY_PENALTY:-}
-  # 1.1 measured 2026-11-05 on production prompts: no loop and no early stop in
-  # 10/10 runs (1.05: 4 loops; presence_penalty cut lists short -- never use it).
+  # Owner 2026-11-17 (Harness² nx-d, measured on MedMO-8B-Next): text answers
+  # decode greedily with repetition penalty 1.1 and a 48-token study floor; the
+  # model card's sampling (0.7/0.8/20) cited less, echoed more and regenerated
+  # 16% of answers.  Images keep the card's sampling (code defaults).
+  RAVEN_CHAT_ANSWER_TEMPERATURE: ${RAG_CHAT_ANSWER_TEMPERATURE:-0}
+  RAVEN_CHAT_STRUCTURED_TEMPERATURE: ${RAG_CHAT_STRUCTURED_TEMPERATURE:-0}
   RAVEN_CHAT_ANSWER_REPETITION_PENALTY: ${RAG_CHAT_ANSWER_REPETITION_PENALTY:-1.1}
   RAVEN_CHAT_ANSWER_TOP_P: ${RAG_CHAT_ANSWER_TOP_P:-}
   RAVEN_CHAT_ANSWER_TOP_K: ${RAG_CHAT_ANSWER_TOP_K:-}
@@ -183,9 +187,10 @@ x-app-environment: &app-environment
   RAVEN_TURN_ANALYSIS_TIMEOUT_SECONDS: ${RAG_TURN_ANALYSIS_TIMEOUT_SECONDS:-20}
   RAVEN_TURN_ANALYSIS_RECENT_TURNS: ${RAG_TURN_ANALYSIS_RECENT_TURNS:-2}
   # 2026-11-10: the yes/no attachment question scored by logprobs
-  # (scr/shared/prompts/attachment.py); 0.75 is the measured threshold.
+  # (scr/shared/prompts/attachment.py); 0.5 is the threshold measured on
+  # MedMO-8B-Next (2026-11-17, nx-d; 0.75 was MedMO-8B's).
   RAVEN_ATTACHMENT_REFERENCE_ENABLED: ${RAG_ATTACHMENT_REFERENCE_ENABLED:-true}
-  RAVEN_ATTACHMENT_REFERENCE_THRESHOLD: ${RAG_ATTACHMENT_REFERENCE_THRESHOLD:-0.75}
+  RAVEN_ATTACHMENT_REFERENCE_THRESHOLD: ${RAG_ATTACHMENT_REFERENCE_THRESHOLD:-0.5}
   # The per-student question limit, both channels together (R5, 2026-11-05):
   # each student has their own window. Owner 2026-11-10: raised to 1000 in
   # .env.production while testing, then back to 10.
@@ -214,8 +219,8 @@ x-app-environment: &app-environment
   # The GPU server's no-repeat n-gram guard (off until measured; needs the
   # Modal deploy with RAG_QUERY_DECODING_GUARD_* set).
   RAVEN_CHAT_ANSWER_DECODING_GUARD: ${RAG_CHAT_ANSWER_DECODING_GUARD:-}
-  # Plan 2026-11-08 A1: a study answer may not stop before 48 tokens (it ended
-  # after its opening line at 8-19); greetings and structured calls never get it.
+  # Plan 2026-11-08 A1: a 48-token study floor; measured again on
+  # MedMO-8B-Next (nx-d, 2026-11-17).  0 is off.
   RAVEN_CHAT_ANSWER_MIN_TOKENS: ${RAG_CHAT_ANSWER_MIN_TOKENS:-48}
   # Plan 2026-11-08 track A (each off or at its measured value until phase 5):
   # A3 a study answer the model stopped under 20 tokens is "incomplete";

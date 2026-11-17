@@ -80,7 +80,7 @@ services:
       RAG_QUERY_END_TO_END_TIMEOUT_SECONDS: "600"
       RAG_QUERY_LLM_TIMEOUT_SECONDS: "600"
       RAG_QUERY_LEASE_SECONDS: "720"
-      RAG_QUERY_MAX_NEW_TOKENS: "2048"
+      RAG_QUERY_MAX_NEW_TOKENS: "8000"
       # Native synchronous API paths use the same internal signed Gateway as
       # the durable dispatcher.  Indexing remains outside this overlay.
       MODEL_GATEWAY_URL: http://raven-isolated-query-gateway:8000
@@ -103,7 +103,7 @@ services:
       RAVEN_CHAT_REQUEST_TIMEOUT_SECONDS: "600"
       RAVEN_CHAT_LOCK_LEASE_SECONDS: "720"
       RAVEN_JOB_GENERATION_LEASE_SECONDS: "720"
-      RAVEN_CHAT_MAX_NEW_TOKENS: "2048"
+      RAVEN_CHAT_MAX_NEW_TOKENS: "8000"
     depends_on:
       raven-isolated-query-gateway:
         condition: service_healthy

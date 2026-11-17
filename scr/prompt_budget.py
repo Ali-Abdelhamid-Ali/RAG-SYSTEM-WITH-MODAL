@@ -143,7 +143,7 @@ if TEMPLATE_OVERHEAD_TOKENS > MAX_TEMPLATE_OVERHEAD_TOKENS:
 
 # Processor-derived visual reserve for one verified image.
 #
-# Read-only evidence from the deployed ``medmo-model/MedMO-8B-FP8`` volume:
+# Read-only evidence from the served MedMO checkpoint (MedMO-8B-Next has the same processor):
 # Qwen3VLProcessor / Qwen2VLImageProcessorFast, max_pixels=1,638,400,
 # patch_size=16, merge_size=2.  The maximum visual token grid is therefore
 # max_pixels / (patch_size ** 2 * merge_size ** 2) = 1,600.

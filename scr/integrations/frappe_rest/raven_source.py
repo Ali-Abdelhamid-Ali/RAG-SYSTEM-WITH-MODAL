@@ -58,6 +58,7 @@ from scr.integrations.raven_native_history import (
     NativeHistoryPage,
 )
 from scr.integrations.raven_native_source import (
+    RavenNativeImageUnsupported,
     RavenNativeSourceAdapter,
     RavenNativeSourceCandidate,
     RavenNativeSourceDenied,
@@ -221,7 +222,7 @@ class FrappeRestRavenReader:
         try:
             return prepare_question_image(content, self._image_settings)
         except ImageInputRefused:
-            raise RavenNativeSourceDenied("native image is not an accepted image") from None
+            raise RavenNativeImageUnsupported("native image is not an accepted image") from None
 
     # -- shared proofs (also used by the history provider) -----------------
 

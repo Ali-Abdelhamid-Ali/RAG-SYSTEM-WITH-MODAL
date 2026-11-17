@@ -38,7 +38,7 @@ def test_no_score_when_neither_answer_has_a_probability(pairs):
 def test_settings_default_to_the_measured_threshold():
     settings = TurnAnalysisSettings.from_environment({})
     assert settings.attachment_reference_enabled is True
-    assert settings.attachment_reference_threshold == 0.75
+    assert settings.attachment_reference_threshold == 0.5
     assert settings.attachment_reference_timeout_seconds == 10.0
     assert settings.attachment_reference_top_logprobs == 10
 

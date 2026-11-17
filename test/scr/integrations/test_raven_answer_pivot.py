@@ -20,10 +20,10 @@ ARABIC = "الـ Cornea بتكسر الضوء [S1]. وبتحمي العين [S2]
 
 def test_the_settings_are_off_by_default_and_bounded():
     defaults = AnswerPivotSettings.from_environment({})
-    assert (defaults.language, defaults.enabled, defaults.timeout_seconds, defaults.max_tokens) == ("off", False, 120.0, 2048)
+    assert (defaults.language, defaults.enabled, defaults.timeout_seconds, defaults.max_tokens) == ("off", False, 120.0, 8000)
     assert AnswerPivotSettings.from_environment({"RAVEN_ANSWER_PIVOT_LANGUAGE": "en"}).enabled
     for name, value in (("RAVEN_ANSWER_PIVOT_LANGUAGE", "fr"), ("RAVEN_ANSWER_PIVOT_TIMEOUT_SECONDS", "4"),
-                        ("RAVEN_ANSWER_PIVOT_TIMEOUT_SECONDS", "421"), ("RAVEN_ANSWER_PIVOT_MAX_TOKENS", "4096")):
+                        ("RAVEN_ANSWER_PIVOT_TIMEOUT_SECONDS", "421"), ("RAVEN_ANSWER_PIVOT_MAX_TOKENS", "8001")):
         with pytest.raises(ValueError, match=name):
             AnswerPivotSettings.from_environment({name: value})
 

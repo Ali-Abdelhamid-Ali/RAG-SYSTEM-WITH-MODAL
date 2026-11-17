@@ -302,7 +302,9 @@ def test_an_image_is_read_inside_the_chosen_course_and_never_dropped_without_one
         if has_image:
             # v4 (2026-11-03): an image question answers in free text, never JSON.
             assert "response_format" not in payload
-            assert payload["max_tokens"] <= 1024, "an image answer has its own, shorter ceiling"
+            # Owner 2026-11-16: an image answer has the same 8000-token ceiling as every answer.
+            from scr.prompt_budget import MAX_ANSWER_TOKENS
+            assert payload["max_tokens"] <= MAX_ANSWER_TOKENS
             import base64
             from hashlib import sha256
             image_parts = [part for message in payload["messages"] if isinstance(message.get("content"), list)

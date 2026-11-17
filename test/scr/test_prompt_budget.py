@@ -154,17 +154,17 @@ def test_the_serving_window_matches_the_window_the_deployed_server_is_launched_w
     assert MIN_SERVING_CONTEXT_TOKENS <= SERVING_CONTEXT_TOKENS <= MAX_SERVING_CONTEXT_TOKENS
 
 
-def test_the_answer_cap_is_2048_on_both_sides() -> None:
-    """Owner, 2026-11-02: 512 -> 2048, one named setting re-exported everywhere."""
+def test_the_answer_cap_is_8000_on_both_sides() -> None:
+    """Owner, 2026-11-02: 512 -> 2048; 2026-11-16: 8000. One named setting re-exported everywhere."""
     from scr.gpu_modal.query_path_inference.config import QueryPathSettings
     from scr.helper import MEDMO_DEFAULT_MAX_NEW_TOKENS
     from scr.integrations.raven_chat_service import RavenChatServiceSettings
 
     # The code default; a local environment may still override the value.
     helper_source = (_REPOSITORY_ROOT / "scr" / "helper" / "__init__.py").read_text(encoding="utf-8")
-    assert '_integer("MEDMO_DEFAULT_MAX_NEW_TOKENS", 2_048)' in helper_source
+    assert '_integer("MEDMO_DEFAULT_MAX_NEW_TOKENS", 8_000)' in helper_source
     assert MAX_ANSWER_TOKENS == MEDMO_DEFAULT_MAX_NEW_TOKENS
-    assert QueryPathSettings.model_fields["max_new_tokens"].default == 2_048
+    assert QueryPathSettings.model_fields["max_new_tokens"].default == 8_000
     assert RavenChatServiceSettings.__dataclass_fields__["max_new_tokens"].default == MAX_ANSWER_TOKENS
 
 

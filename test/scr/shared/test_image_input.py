@@ -10,6 +10,7 @@ from PIL import Image
 
 from scr.prompt_budget import MEDMO_QWEN_MAX_PIXELS
 from scr.shared.image_input import (
+    IMAGE_SOURCE_FORMATS,
     ImageInputRefused,
     ImageInputSettings,
     detect_image_source_format,
@@ -24,6 +25,10 @@ def _encoded(image: Image.Image, fmt: str, **options) -> bytes:
     return out.getvalue()
 
 
+#: Every decoder, for the tests of formats the model setting leaves off.
+EVERY_FORMAT = ImageInputSettings(source_formats=tuple(sorted(IMAGE_SOURCE_FORMATS)))
+
+
 def _decoded(content: bytes) -> Image.Image:
     image = Image.open(BytesIO(content))
     image.load()
@@ -36,7 +41,7 @@ def _decoded(content: bytes) -> Image.Image:
 def test_every_accepted_format_becomes_a_lossless_png(fmt, name) -> None:
     source = _encoded(Image.new("RGB", (100, 60), (120, 30, 200)), fmt)
     assert detect_image_source_format(source) == name
-    prepared = _decoded(prepare_question_image(source))
+    prepared = _decoded(prepare_question_image(source, EVERY_FORMAT))
     assert prepared.format == "PNG" and prepared.mode == "RGB"
     assert prepared.width % 32 == 0 and prepared.height % 32 == 0
 
@@ -104,7 +109,7 @@ def test_the_photo_orientation_is_applied() -> None:
 
 def test_a_16_bit_tiff_is_stretched_to_its_range() -> None:
     array = numpy.array([[0, 4000], [8000, 65535]], dtype=numpy.uint16).repeat(32, 0).repeat(32, 1)
-    prepared = _decoded(prepare_question_image(_encoded(Image.fromarray(array), "TIFF")))
+    prepared = _decoded(prepare_question_image(_encoded(Image.fromarray(array), "TIFF"), EVERY_FORMAT))
     # Gray stays gray: one ``L`` PNG whose RGB form is the processor's input.
     assert prepared.mode == "L" and prepared.convert("RGB").getpixel((5, 5))[0] < 10
 
@@ -140,17 +145,17 @@ def test_a_dicom_slice_becomes_a_png_with_its_window_and_monochrome1_inverted() 
     pixels = numpy.tile(numpy.linspace(0, 4000, 64, dtype=numpy.uint16), (64, 1))
     plain = _dicom(pixels)
     assert detect_image_source_format(plain) == "dicom"
-    normal = _decoded(prepare_question_image(plain)).convert("RGB")
-    inverted = _decoded(prepare_question_image(_dicom(pixels, photometric="MONOCHROME1"))).convert("RGB")
+    normal = _decoded(prepare_question_image(plain, EVERY_FORMAT)).convert("RGB")
+    inverted = _decoded(prepare_question_image(_dicom(pixels, photometric="MONOCHROME1"), EVERY_FORMAT)).convert("RGB")
     assert normal.getpixel((2, 30))[0] < 40 and inverted.getpixel((2, 30))[0] > 215
-    windowed = _decoded(prepare_question_image(_dicom(pixels, window=(1000, 200)))).convert("RGB")
+    windowed = _decoded(prepare_question_image(_dicom(pixels, window=(1000, 200)), EVERY_FORMAT)).convert("RGB")
     assert windowed.getpixel((60, 30))[0] > 240, "values above the window are white"
 
 
 def test_a_multi_frame_dicom_sends_its_middle_frame() -> None:
     frames = numpy.stack([numpy.full((64, 64), value, dtype=numpy.uint16) for value in (0, 4000, 0)])
     frames[1, 0, 0] = 0  # a range inside the middle frame
-    prepared = _decoded(prepare_question_image(_dicom(frames, frames=3))).convert("RGB")
+    prepared = _decoded(prepare_question_image(_dicom(frames, frames=3), EVERY_FORMAT)).convert("RGB")
     assert prepared.getpixel((40, 40))[0] > 200
 
 
@@ -170,7 +175,8 @@ def test_the_settings_never_exceed_the_models_limits() -> None:
     with pytest.raises(ValueError):
         ImageInputSettings(max_pixels=MEDMO_QWEN_MAX_PIXELS + 1)
     assert ImageInputSettings.from_environment({"QUESTION_IMAGE_JPEG_QUALITY": "85"}).jpeg_quality == 85
-    assert ImageInputSettings().jpeg_quality == 95 and ImageInputSettings().max_lossless_bytes == 2_621_440
+    # Owner 2026-11-16: every image is sent lossless (the 10 MiB ceiling is above any prepared PNG).
+    assert ImageInputSettings().jpeg_quality == 95 and ImageInputSettings().max_lossless_bytes == 10 * 1024 * 1024
     assert ImageInputSettings.from_environment({"QUESTION_IMAGE_MAX_LOSSLESS_BYTES": "0"}).max_lossless_bytes == 0
     with pytest.raises(ValueError, match="QUESTION_IMAGE_MAX_LOSSLESS_BYTES"):
         ImageInputSettings(max_lossless_bytes=11 * 1024 * 1024)
@@ -186,3 +192,26 @@ def test_every_copy_of_the_image_ceiling_is_the_same_number() -> None:
 
     assert GATEWAY == GPU_SERVER == MAX_QUESTION_IMAGES == 4
     assert RavenInboxSettings().max_images == AssistantMobileSettings().max_images == MAX_QUESTION_IMAGES
+
+
+def test_only_the_models_own_formats_are_accepted_by_default() -> None:
+    """Owner 2026-11-16: PNG and JPEG, the formats MedMO was trained and shown on."""
+    assert ImageInputSettings().source_formats == ("png", "jpeg")
+    for fmt in ("PNG", "JPEG"):
+        assert _decoded(prepare_question_image(_encoded(Image.new("RGB", (64, 64), (9, 9, 9)), fmt))).format == "PNG"
+    for fmt in ("WEBP", "BMP", "TIFF", "GIF"):
+        with pytest.raises(ImageInputRefused, match="PNG or JPEG"):
+            prepare_question_image(_encoded(Image.new("RGB", (64, 64)), fmt))
+    with pytest.raises(ImageInputRefused, match="PNG or JPEG"):
+        prepare_question_image(_dicom(numpy.zeros((64, 64), dtype=numpy.uint16)))
+    assert ImageInputSettings.from_environment({"QUESTION_IMAGE_SOURCE_FORMATS": "png, dicom"}).source_formats == ("png", "dicom")
+    with pytest.raises(ValueError, match="QUESTION_IMAGE_SOURCE_FORMATS"):
+        ImageInputSettings.from_environment({"QUESTION_IMAGE_SOURCE_FORMATS": "heic"})
+
+
+def test_a_full_size_colour_photo_is_sent_lossless() -> None:
+    """The largest prepared image (1280x1280 noise, the worst case for PNG) stays a PNG."""
+    rng = numpy.random.default_rng(3)
+    photo = Image.fromarray(rng.integers(0, 256, (1280, 1280, 3), dtype=numpy.uint8))
+    prepared = prepare_question_image(_encoded(photo, "PNG"))
+    assert _decoded(prepared).format == "PNG" and len(prepared) < 10 * 1024 * 1024

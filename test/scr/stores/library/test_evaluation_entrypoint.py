@@ -73,7 +73,7 @@ def test_local_query_receipt_binds_settings_before_dispatch(monkeypatch):
     monkeypatch.setattr(job_service, "_require_local_query_hybrid_parity_receipt", lambda: None)
     monkeypatch.setenv("RAVEN_LIBRARY_LOCAL_QUERY_HYBRID_PARITY_SHA256", "a" * 64)
     policy = native_library_runtime_policy_evidence()
-    assert _normalize_runtime_policy(policy)["local_query"]["max_new_tokens"] == 2048
+    assert _normalize_runtime_policy(policy)["local_query"]["max_new_tokens"] == 8000
     policy["local_query"]["max_new_tokens"] = 2000
     with pytest.raises(EvaluationContractError, match="numeric policy"):
         _normalize_runtime_policy(policy)

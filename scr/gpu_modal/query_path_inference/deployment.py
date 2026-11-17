@@ -17,7 +17,6 @@ import modal
 from . import scale_control
 from .config import QueryPathSettings
 from .runtime import QueryModelPaths, QueryRuntime, default_query_model_paths
-from ..shared.model_files import verify_model_content
 from ..shared.server_process import stop_server_process, wait_for_server
 
 
@@ -128,9 +127,6 @@ def server_options(settings: QueryPathSettings) -> dict[str, object]:
         "volumes": {"/weights/medmo": medmo_volume, "/weights/rag": rag_models_volume},
         "env": settings_environment(settings),
         "unauthenticated": False,
-        # The opt-in verified diagnostic round preserves Modal's default request
-        # floors and bounds formerly unbounded usage. OOM fails; never auto-raise.
-        **({"cpu": (0.125, 4), "memory": (128, 32768)} if settings.verify_medmo_content else {}),
     }
 
 
@@ -144,8 +140,8 @@ image = image.add_local_file(
     "/root/scr/gpu_modal/query_path_inference/model_contract.json",
     copy=True,
 ).add_local_file(
-    Path(__file__).with_name("medmo_content_manifest.json"),
-    "/root/scr/gpu_modal/query_path_inference/medmo_content_manifest.json",
+    Path(__file__).with_name("medmo_model.json"),
+    "/root/scr/gpu_modal/query_path_inference/medmo_model.json",
     copy=True,
 ).add_local_python_source("scr")
 
@@ -183,12 +179,6 @@ class QueryPathServer:
     @modal.enter()
     def start(self) -> None:
         deadline = time.monotonic() + _settings.startup_timeout_seconds
-        if _settings.verify_medmo_content:
-            receipt = verify_model_content(
-                model_paths().medmo_model, Path(__file__).with_name("medmo_content_manifest.json"),
-                expected_sha256=_settings.medmo_content_manifest_sha256, deadline=deadline,
-            )
-            print(json.dumps({"medmo_content_receipt": receipt}, sort_keys=True), flush=True)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise RuntimeError("query startup deadline elapsed")

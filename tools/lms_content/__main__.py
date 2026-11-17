@@ -35,13 +35,13 @@ from typing import Any, TextIO
 import httpx
 
 from scr.integrations.frappe_rest.credentials import FrappeCredentialError, load_api_credential
-from scr.integrations.lms_contract import LMS_FILE_CONTENT_TYPES, MAX_LMS_FILE_BYTES
+from scr.integrations.lms_contract import MAX_LMS_FILE_BYTES
 from scr.integrations.frappe_rest import lms_text
 from scr.shared.service_auth import ServiceAuthSettings, ServicePurpose, sign_service_request
 from tools.lms_content.frappe_upload import ContentUploadError, FrappeContentClient
 from tools.lms_content.library_upload import LibraryAdminClient, idempotency_key, library_refs
 from tools.lms_content.local_library import LocalLibraryClient
-from tools.lms_content.manifest import Manifest, ManifestError, ManifestItem, check_item, load_manifest, save_manifest
+from tools.lms_content.manifest import Manifest, ManifestError, ManifestItem, check_item, load_manifest, media_type, save_manifest
 
 EXIT_OK, EXIT_REFUSED, EXIT_FAILED = 0, 2, 3
 DEFAULT_CANARY_COURSE = "assistant-canary"
@@ -77,11 +77,16 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("verify", parents=[common], help="read back what apply made")
     remove = commands.add_parser("remove", parents=[common], help="delete what the manifest recorded")
     remove.add_argument("--yes", action="store_true")
+    remove.add_argument("--only-id", action="append", default=[], metavar="ID",
+                        help="remove only these manifest item ids (repeatable); default: every recorded item")
     return parser
 
 
-def _content_type(item: ManifestItem) -> str:
-    return LMS_FILE_CONTENT_TYPES[Path(item.path).suffix.lstrip(".").lower()]
+def _content_type(item: ManifestItem, target: str) -> str:
+    value = media_type(item, target=target)
+    if value is None:  # check_item refuses such an item before any upload
+        raise ValueError(f"{item.id}: no content type for this target")
+    return value
 
 
 def _done(item: ManifestItem, target: str) -> bool:
@@ -143,7 +148,7 @@ def main(
             return _publish(manifest, client, target, out, err)
         if arguments.command == "verify":
             return _verify(manifest, client, target, out, err)
-        return _remove(manifest, client, target, out, err)
+        return _remove(manifest, client, target, out, err, only=set(arguments.only_id))
     except (ContentUploadError, httpx.HTTPError) as error:
         print(f"failed: {type(error).__name__}: {error if isinstance(error, ContentUploadError) else 'transport error'}", file=err)
         return EXIT_FAILED
@@ -210,13 +215,13 @@ def _apply(manifest, client, target, arguments, out, err) -> int:
         path = manifest.file_path(item)
         if target == "lms":
             existing = client.find_existing(item.lesson, file_name=path.name, size=path.stat().st_size)
-            row = existing or client.upload(path, lesson=item.lesson, content_type=_content_type(item))
+            row = existing or client.upload(path, lesson=item.lesson, content_type=_content_type(item, target))
             item.result = {"target": "lms", "file_doc": row.get("name"), "file_url": row.get("file_url"),
                            "reused": existing is not None}
         else:
             accepted = client.stage(
                 path, refs=library_refs(course=item.course, chapter=item.chapter or "", lesson=item.lesson),
-                title=item.title, key=idempotency_key(item.id, item.sha256), content_type=_content_type(item),
+                title=item.title, key=idempotency_key(item.id, item.sha256), content_type=_content_type(item, target),
             )
             item.result = {"target": "library", "resource_id": accepted["resource_id"], "version_id": accepted["version_id"]}
         save_manifest(manifest)   # after every item: an interruption loses nothing
@@ -288,10 +293,14 @@ def _verify(manifest, client, target, out, err) -> int:
     return EXIT_FAILED if problems else EXIT_OK
 
 
-def _remove(manifest, client, target, out, err) -> int:
+def _remove(manifest, client, target, out, err, *, only: set[str] | None = None) -> int:
+    unknown = sorted((only or set()) - {item.id for item in manifest.items})
+    if unknown:
+        print(f"refused: unknown item ids {unknown}", file=err)
+        return EXIT_REFUSED
     removed = 0
     for item in manifest.items:
-        if not _done(item, target):
+        if not _done(item, target) or (only and item.id not in only):
             continue
         if target == "lms":
             client.delete_file(item.result["file_doc"])

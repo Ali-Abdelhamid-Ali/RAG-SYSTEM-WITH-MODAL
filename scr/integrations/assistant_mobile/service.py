@@ -403,7 +403,7 @@ class AssistantMobileService:
             except ValueError:
                 await self._forget_image(channel, message, (True,))
                 raise MobileRefusal(
-                    417, "Each image must be a PNG, JPEG, WebP, BMP, TIFF, GIF or DICOM file of at most 25 MB.",
+                    417, "Each image must be a PNG or JPEG file of at most 25 MB.",
                     reason="unsupported_image",
                 ) from None
             except Exception:  # noqa: BLE001 - the image store is down: retry later

@@ -105,8 +105,9 @@ def is_question_image_message(row: Any) -> bool:
 
 
 #: The file types a student may send to their private library (W6,
-#: 2026-11-05): the same four the mobile upload takes (``/v1/assistant/files``).
-STUDENT_FILE_SUFFIXES = (".pdf", ".docx", ".pptx", ".txt")
+#: 2026-11-05): the same ones the mobile upload takes (``/v1/assistant/files``);
+#: legacy ``.ppt`` since 2026-11-16.
+STUDENT_FILE_SUFFIXES = (".pdf", ".docx", ".pptx", ".ppt", ".txt")
 
 
 def is_student_file_message(row: Any) -> bool:

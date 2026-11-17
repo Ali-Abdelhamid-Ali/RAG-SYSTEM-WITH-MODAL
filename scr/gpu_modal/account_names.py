@@ -86,7 +86,7 @@ SECRETS: tuple[str, ...] = ()
 
 #: Folders inside each Volume, relative to the Volume root, that a deployed app reads.
 VOLUME_FOLDERS = {
-    "medmo-model": ("MedMO-8B-FP8",),
+    "medmo-model": ("MedMO-8B-Next-FP8",),
     "rag-models": (
         "source/bge-m3",  # rag-query-path-inference: /v1/embeddings and /v1/hybrid/embeddings
         "source/bge-reranker-v2-m3",  # rag-query-path-inference: /v1/rerank
@@ -96,19 +96,18 @@ VOLUME_FOLDERS = {
 #: Files that must exist (exact names) inside a folder.  ``None`` = not known
 #: without contacting Hugging Face.
 VOLUME_FILES: dict[tuple[str, str], tuple[str, ...] | None] = {
-    ("medmo-model", "MedMO-8B-FP8"): (
-        "README.md",
+    # 2026-11-16: MBZUAI/MedMO-8B-Next quantized by prepare2 (medmo_model.json).
+    # The weight file names depend on the quantizer's transformers version
+    # (one ``model.safetensors`` on 2026-11-16, or shards plus an index), so
+    # only the files every requantized folder has are listed; the weights are
+    # checked by ``validate_model_artifacts``.
+    ("medmo-model", "MedMO-8B-Next-FP8"): (
         "added_tokens.json",
         "chat_template.jinja",
         "config.json",
         "generation_config.json",
         "merges.txt",
-        "model-00001-of-00003.safetensors",
-        "model-00002-of-00003.safetensors",
-        "model-00003-of-00003.safetensors",
-        "model.safetensors.index.json",
         "preprocessor_config.json",
-        "recipe.yaml",
         "special_tokens_map.json",
         "tokenizer.json",
         "tokenizer_config.json",
@@ -142,15 +141,15 @@ PREPARE2_MANIFEST_SUFFIX = ".prepare2.json"
 
 #: file:line for every name above that the code declares.
 CITATIONS = {
-    "rag-query-path-inference": "scr/gpu_modal/query_path_inference/deployment.py:23,26",
-    "rag-query-path-inference-diagnostic": "scr/gpu_modal/query_path_inference/deployment.py:27",
+    "rag-query-path-inference": "scr/gpu_modal/query_path_inference/deployment.py:22,25",
+    "rag-query-path-inference-diagnostic": "scr/gpu_modal/query_path_inference/deployment.py:26",
     "medmo-8b-fp8-inference": "tools/check_modal_runtime_cost.py:104",
-    "medmo-model": "scr/gpu_modal/query_path_inference/deployment.py:30",
-    "rag-models": "scr/gpu_modal/query_path_inference/deployment.py:30",
-    "MedMO-8B-FP8": "scr/gpu_modal/query_path_inference/runtime.py:56",
+    "medmo-model": "scr/gpu_modal/query_path_inference/deployment.py:28",
+    "rag-models": "scr/gpu_modal/query_path_inference/deployment.py:29",
+    "MedMO-8B-Next-FP8": "scr/gpu_modal/query_path_inference/medmo_model.json served_folder",
     "source/bge-m3": "scr/gpu_modal/query_path_inference/runtime.py:54,57",
     "source/bge-reranker-v2-m3": "scr/gpu_modal/query_path_inference/runtime.py:54,58",
-    "MedMO-8B-FP8 files": "scr/gpu_modal/query_path_inference/medmo_content_manifest.json expected_files",
+    "MedMO-8B-Next-FP8 files": "scr/gpu_modal/account_names.py VOLUME_FILES (files every requantized folder has)",
     "MEDMO_SERVER_URL": "scr/gpu_modal/gateway/config.py:248",
     "BGE_SERVER_URL": "scr/gpu_modal/gateway/config.py:249",
     "RERANKER_SERVER_URL": "scr/gpu_modal/gateway/config.py:250",

@@ -102,8 +102,6 @@ class QueryPathSettings(BaseModel):
     vision_wire_diagnostic_request_id: str | None = Field(
         None, description="One canonical request UUID for one metadata-only last-hop capture per container; off by default."
     )
-    verify_medmo_content: bool = False
-    medmo_content_manifest_sha256: str | None = None
     min_containers: int = Field(1, ge=0, description="Warm-container floor; fixed at one pending measurements.")
     max_containers: int = Field(1, ge=1, description="Container ceiling; at most max_containers_ceiling.")
     # Plan 2026-11-10 (owner: a cold 3500-question burst inside 8 minutes):
@@ -168,7 +166,8 @@ class QueryPathSettings(BaseModel):
     # a longer window lowers how many full-length prompts run at once, not
     # whether the model loads.
     sglang_context_length: int = Field(32_768, ge=1, description="Maximum prompt plus completion token context.")
-    max_new_tokens: int = Field(2_048, ge=1, description="Maximum generated completion tokens.")
+    # 2048 -> 8000 by the owner on 2026-11-16 (every answer, text or image).
+    max_new_tokens: int = Field(8_000, ge=1, description="Maximum generated completion tokens.")
     sglang_chunked_prefill_size: int = Field(4_096, ge=1, description="Maximum tokens per SGLang prefill chunk.")
     sglang_max_prefill_tokens: int = Field(16_384, ge=1, description="Maximum tokens in one SGLang prefill batch.")
     sglang_schedule_policy: Literal["fcfs", "lpm"] = Field("fcfs", description="SGLang request scheduling policy.")
@@ -399,8 +398,6 @@ class QueryPathSettings(BaseModel):
 
     @model_validator(mode="after")
     def _validate_relationships(self) -> "QueryPathSettings":
-        if self.verify_medmo_content and (not self.medmo_content_manifest_sha256 or not re.fullmatch(r"[0-9a-f]{64}", self.medmo_content_manifest_sha256)):
-            raise ValueError("MedMo content verification requires pinned manifest SHA-256")
         if self.sglang_tensor_parallel_size != 1:
             raise ValueError("sglang_tensor_parallel_size must be exactly one")
         if self.uvicorn_workers != 1:

@@ -21,7 +21,8 @@ GOLDEN = json.loads(Path(__file__).with_name("golden_prompts.json").read_text(en
 PROMPTS_ROOT = Path(__file__).resolve().parents[4] / "scr" / "shared" / "prompts"
 
 #: v11 (plan 2026-11-08 A5): the current-question line closes with the language rule.
-SOURCE_CONTRACT_SHA256 = "15497b864cf6bca5f50747b9398da74e3faa8c100bcd80a674688ae46c52dae9"
+#: nx-d (owner, 2026-11-17): the firmer language rule.
+SOURCE_CONTRACT_SHA256 = "3be1a61d6db1814ec3fbb724ad1d793d6c258650e2366622bafd37eb302a1d04"
 IMAGE_CONTRACT_SHA256 = "d292476bcc7a20973fb2b739c71adc0472b4f913df48bd8709ec3bbd028e865f"
 
 #: Modules whose ``__all__`` holds prompt text and version strings only.
@@ -198,8 +199,8 @@ def test_the_language_rule_closes_every_text_question_line_and_names_english_ter
     from scr.stores.library import retrieval_context as rc
 
     assert question_language("يعني ايه ؟") == "ar" and question_language("What is it?") == "en"
-    assert language_rule("ar") == "(No image was sent with this message.) Reply in Arabic. In an Arabic reply keep every medical term and name in English."
-    assert language_rule("en").startswith("(No image was sent with this message.) Reply in English.")
+    assert language_rule("ar") == "(No image was sent with this message.) Reply only in Arabic, whatever the topic, even when the message is off-topic, unclear or a greeting. In an Arabic reply keep every medical term and name in English."
+    assert language_rule("en").startswith("(No image was sent with this message.) Reply only in English,")
     for lang, question in (("ar", "ما هو الجلوكوما؟"), ("en", "What is glaucoma?")):
         for cite in (False, True):
             # Harness² L2 (2026-11-09): a labelled line just before the question.
@@ -207,5 +208,5 @@ def test_the_language_rule_closes_every_text_question_line_and_names_english_ter
             assert (LANGUAGE_RULE_HEADER + language_rule(lang) + "\n") in rc._current_question_block(question, lang, cite=cite)
         # An image question keeps the image contract's line.
         assert language_rule(lang) not in rc._current_question_block(question, lang, cite=True, language_rule=False)
-    assert with_language_rule("لول وجه مين", question="لول وجه مين").startswith(LANGUAGE_RULE_HEADER + "(No image was sent with this message.) Reply in Arabic. In an Arabic reply keep every medical term and name in English.")
+    assert with_language_rule("لول وجه مين", question="لول وجه مين").startswith(LANGUAGE_RULE_HEADER + "(No image was sent with this message.) Reply only in Arabic, whatever the topic, even when the message is off-topic, unclear or a greeting. In an Arabic reply keep every medical term and name in English.")
     assert not _ARABIC.search(style.LANGUAGE_RULE)

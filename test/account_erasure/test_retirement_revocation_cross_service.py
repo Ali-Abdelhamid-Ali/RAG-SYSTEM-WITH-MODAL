@@ -21,6 +21,7 @@ from scr.DB.models.identity_retirement_operation import IdentityRetirementOperat
 from scr.DB.models.retirement_cache_drain import RetirementCacheDrain
 from scr.stores.access.retirement_revocation_route import REVOCATION_PATH
 from test.scr.integrations import test_raven_chat_app as app_fixture
+from college_module_scope import college_module_scope
 
 
 class RevocationCrossServiceTest(unittest.TestCase):
@@ -36,11 +37,7 @@ class RevocationCrossServiceTest(unittest.TestCase):
         # their previous values if another test imported them first.
         stub = types.ModuleType('eye_college.account_deletion_revocation')
         stub.DOCTYPE = 'Account Deletion Revocation Outbox'
-        modules = patch.dict(sys.modules, {'frappe': types.ModuleType('frappe'), stub.__name__: stub})
-        modules.start(); self.addCleanup(modules.stop)
-        for name in list(sys.modules):
-            if (name == 'eye_college' or name.startswith('eye_college.')) and name != stub.__name__:
-                sys.modules.pop(name)
+        self.enterContext(college_module_scope({'frappe': types.ModuleType('frappe'), stub.__name__: stub}))
         delivery = importlib.import_module('eye_college.account_deletion_revocation_delivery')
         signer = importlib.import_module('eye_college.account_deletion_admin_signer')
         self.RevocationDelivery = delivery.RevocationDelivery

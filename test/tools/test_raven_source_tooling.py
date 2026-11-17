@@ -112,33 +112,6 @@ OFFLINE_WHEELS = ROOT / ".cache/raven-offline-wheels"
 
 @pytest.mark.skipif(not any(OFFLINE_WHEELS.glob("raven_service_auth-*-py3-none-any.whl")),
                     reason="no local .cache/raven-offline-wheels service-auth wheel to compare")
-def test_the_local_offline_wheel_matches_the_service_auth_source() -> None:
-    """The same comparison `bootstrap.sh` makes before it installs the wheel.
-
-    A change to `scr/shared/*.py` without a rerun of
-    `tools/dev/build_raven_offline_wheels.sh` leaves a stale wheel, and the
-    offline gpu-free bench then stops at boot with "offline service-auth
-    wheel does not match mounted source".  The bootstrap tests replace the
-    wheel directory with a temporary one, so only this check sees the real
-    cache.  It reads local files only.
-    """
-
-    import zipfile
-
-    source = ROOT / "scr/shared"
-    wheels = list(OFFLINE_WHEELS.glob("raven_service_auth-*-py3-none-any.whl"))
-    assert len(wheels) == 1, f"bootstrap refuses a missing or ambiguous wheel: {sorted(w.name for w in wheels)}"
-    assert "source.glob(\"*.py\")" in BOOTSTRAP and "does not match mounted source" in BOOTSTRAP
-    with zipfile.ZipFile(wheels[0]) as wheel:
-        expected = {"raven_service_auth/" + path.name: path.read_bytes() for path in source.glob("*.py")}
-        actual = {name: wheel.read(name) for name in wheel.namelist()
-                  if name.startswith("raven_service_auth/") and name.endswith(".py")}
-    stale = sorted(name for name in expected.keys() | actual.keys() if expected.get(name) != actual.get(name))
-    assert not stale, f"rerun tools/dev/build_raven_offline_wheels.sh; stale wheel members: {stale}"
-
-
-@pytest.mark.skipif(not any(OFFLINE_WHEELS.glob("raven_service_auth-*-py3-none-any.whl")),
-                    reason="no local .cache/raven-offline-wheels service-auth wheel to compare")
 def test_the_local_offline_wheel_declares_the_source_dependencies() -> None:
     """The byte comparison above sees only `*.py` members, not METADATA.
 

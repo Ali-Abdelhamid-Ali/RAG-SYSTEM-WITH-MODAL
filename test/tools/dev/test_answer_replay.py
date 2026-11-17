@@ -37,7 +37,8 @@ def test_prompts_are_the_production_builders():
     # The same builder as the dispatcher (plan 2026-11-08 A5): the turn closes with the language rule.
     # Harness² L2 (2026-11-09): the language rule is a labelled line before the question.
     assert plain[-1]["content"] == ("Answer instructions (follow them; never repeat or translate them in the answer): "
-                                    "(No image was sent with this message.) Reply in English. In an Arabic reply keep "
+                                    "(No image was sent with this message.) Reply only in English, whatever the topic, "
+                                    "even when the message is off-topic, unclear or a greeting. In an Arabic reply keep "
                                     "every medical term and name in English.\nWhat is the cornea?")
     outside = replay.build_messages(path="outside", question="ما هي القرنية؟", history=[("user", "سؤال")])
     assert outside[0]["role"] == "system" and outside[-1]["role"] == "user" and "ما هي القرنية؟" in outside[-1]["content"]

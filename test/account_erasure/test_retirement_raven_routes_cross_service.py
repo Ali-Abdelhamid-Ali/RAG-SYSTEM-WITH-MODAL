@@ -15,6 +15,7 @@ from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.retirement_raven_manifest import RetirementRavenReceipt
 from scr.stores.access.retirement_raven_routes import MANIFEST_PATH, RECEIPT_PATH
 import test_retirement_raven_export as fixture
+from college_module_scope import college_module_scope
 
 
 
@@ -39,11 +40,7 @@ class CrossServiceFactoryTest(unittest.TestCase):
         path=patch.object(sys,'path',[str(Path(source)),*sys.path])
         path.start(); self.addCleanup(path.stop)
         stub=ModuleType('eye_college.account_deletion_revocation'); stub.DOCTYPE='Account Deletion Revocation Outbox'
-        modules=patch.dict(sys.modules,{'frappe':ModuleType('frappe'),stub.__name__:stub})
-        modules.start(); self.addCleanup(modules.stop)
-        for name in list(sys.modules):
-            if (name == 'eye_college' or name.startswith('eye_college.')) and name != stub.__name__:
-                sys.modules.pop(name)
+        self.enterContext(college_module_scope({'frappe':ModuleType('frappe'),stub.__name__:stub}))
         signer=importlib.import_module('eye_college.account_deletion_admin_signer')
         self.AdminRevocationSigner, self.AdminSigningKey=signer.AdminRevocationSigner, signer.AdminSigningKey
         self.Endpoint=importlib.import_module('eye_college.account_deletion_admin_http').TrustedRevocationEndpoint

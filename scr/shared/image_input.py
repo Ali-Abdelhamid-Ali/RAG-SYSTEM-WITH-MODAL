@@ -6,10 +6,11 @@ to at most ``max_pixels`` (1,638,400) in 32x32-pixel units (patch 16, merge 2).
 DICOM and 3D volumes it does not read.  So, before an image is referenced,
 stored or sent, ``prepare_question_image``:
 
-* accepts PNG, JPEG, WebP, BMP, TIFF and GIF (first frame) by their magic
-  bytes, and DICOM (``DICM`` at byte 128): one 2D frame (the middle one of a
-  multi-frame file), the file's modality and VOI windowing (min-max without
-  one), ``MONOCHROME1`` inverted;
+* accepts only the formats the model itself was trained and shown on (owner,
+  2026-11-16): PNG and JPEG, by their magic bytes (``source_formats``,
+  ``QUESTION_IMAGE_SOURCE_FORMATS``).  The decoders for WebP, BMP, TIFF, GIF
+  and DICOM (one 2D frame, the file's windowing, ``MONOCHROME1`` inverted)
+  stay, reachable only when that setting names them;
 * applies the photo's EXIF orientation, flattens transparency onto white;
 * resizes exactly as the processor would (``smart_resize``: both sides whole
   multiples of 32, the area within ``[min_pixels, max_pixels]``, the aspect
@@ -18,11 +19,10 @@ stored or sent, ``prepare_question_image``:
   grayscale (``L``) when the image has no colour, which the processor turns
   back into the very same RGB pixels -- so the model reads exactly what its
   own processor makes of the original (the official MedMO example reads the
-  file as it is).  Only a PNG larger than ``max_lossless_bytes`` (a colour
-  photo) falls back to one baseline RGB JPEG at ``jpeg_quality``, so four
-  images still fit the GPU server's request (measured 2026-11-04 on a chest
-  X-ray: JPEG q90 differed from the processor's own resize by 2.1/255 on
-  average and 45/255 at most; the PNG differs by 0).
+  file as it is).  ``max_lossless_bytes`` defaults to its 10 MiB ceiling, above
+  any 1,638,400-pixel PNG, so the JPEG fallback is never used unless lowered
+  (owner, 2026-11-16: every image reaches the model lossless; the chat
+  envelope is 32 MiB for four of them).
 
 The same input always gives the same bytes (one Pillow build), so a stored
 reference's sha256 still proves the image the dispatcher reads again.  The
@@ -48,6 +48,7 @@ from scr.prompt_budget import (
 
 __all__ = [
     "IMAGE_SOURCE_FORMATS",
+    "MODEL_IMAGE_SOURCE_FORMATS",
     "PREPARED_IMAGE_MEDIA_TYPE",
     "ImageInputRefused",
     "ImageInputSettings",
@@ -63,9 +64,13 @@ IMAGE_SOURCE_FORMATS: frozenset[str] = frozenset({"png", "jpeg", "webp", "bmp", 
 #: ``scr.shared.image_type.sniff_image_media_type``.  (The retired bridge
 #: reader still names this constant; it is switched off and left as it is.)
 PREPARED_IMAGE_MEDIA_TYPE = "image/jpeg"
-#: Four lossless images of this size still fit the GPU server's 14 MiB chat
-#: body once base64-encoded (``MAX_CHAT_REQUEST_BYTES``).
-_DEFAULT_MAX_LOSSLESS_BYTES = 2_621_440
+#: The largest lossless PNG: its own ceiling, so every prepared image (at most
+#: 1,638,400 RGB pixels, about 4.9 MB as a PNG) is sent lossless (2026-11-16).
+_DEFAULT_MAX_LOSSLESS_BYTES = 10 * 1024 * 1024
+#: The source formats the model reads (owner, 2026-11-16): MedMO's training
+#: images and its card's example are PNG and JPEG files.
+MODEL_IMAGE_SOURCE_FORMATS: tuple[str, ...] = ("png", "jpeg")
+_FORMAT_NAMES = {"png": "PNG", "jpeg": "JPEG", "webp": "WebP", "bmp": "BMP", "tiff": "TIFF", "gif": "GIF", "dicom": "DICOM"}
 #: The processor's resize unit: one merged visual token covers 32x32 pixels.
 _RESIZE_FACTOR = MEDMO_QWEN_PATCH_SIZE * MEDMO_QWEN_MERGE_SIZE
 #: Qwen's own guard against a degenerate strip.
@@ -90,6 +95,8 @@ class ImageInputSettings:
     max_input_bytes: int = 25 * 1024 * 1024
     #: The largest lossless PNG sent; ``0`` always sends the JPEG.
     max_lossless_bytes: int = _DEFAULT_MAX_LOSSLESS_BYTES
+    #: The source formats accepted (``QUESTION_IMAGE_SOURCE_FORMATS``, comma separated).
+    source_formats: tuple[str, ...] = MODEL_IMAGE_SOURCE_FORMATS
 
     def __post_init__(self) -> None:
         if not MEDMO_QWEN_MIN_PIXELS <= self.min_pixels <= self.max_pixels <= MEDMO_QWEN_MAX_PIXELS:
@@ -100,6 +107,8 @@ class ImageInputSettings:
             raise ValueError("QUESTION_IMAGE_MAX_INPUT_BYTES must be 1 byte..100 MiB")
         if not 0 <= self.max_lossless_bytes <= 10 * 1024 * 1024:
             raise ValueError("QUESTION_IMAGE_MAX_LOSSLESS_BYTES must be 0..10 MiB")
+        if not self.source_formats or not set(self.source_formats) <= IMAGE_SOURCE_FORMATS:
+            raise ValueError("QUESTION_IMAGE_SOURCE_FORMATS must name formats from " + ", ".join(sorted(IMAGE_SOURCE_FORMATS)))
 
     @classmethod
     def from_environment(cls, environ: Mapping[str, str] | None = None) -> "ImageInputSettings":
@@ -119,6 +128,9 @@ class ImageInputSettings:
             jpeg_quality=number("QUESTION_IMAGE_JPEG_QUALITY", 95),
             max_input_bytes=number("QUESTION_IMAGE_MAX_INPUT_BYTES", 25 * 1024 * 1024),
             max_lossless_bytes=number("QUESTION_IMAGE_MAX_LOSSLESS_BYTES", _DEFAULT_MAX_LOSSLESS_BYTES),
+            source_formats=tuple(
+                part.strip().lower() for part in (env.get("QUESTION_IMAGE_SOURCE_FORMATS") or "").split(",") if part.strip()
+            ) or MODEL_IMAGE_SOURCE_FORMATS,
         )
 
 
@@ -174,8 +186,9 @@ def prepare_question_image(content: bytes, settings: ImageInputSettings | None =
     if len(content) > active.max_input_bytes:
         raise ImageInputRefused("the image file is too large")
     source = detect_image_source_format(content)
-    if source is None:
-        raise ImageInputRefused("not a supported image (PNG, JPEG, WebP, BMP, TIFF, GIF or DICOM)")
+    if source is None or source not in active.source_formats:
+        names = " or ".join(_FORMAT_NAMES[name] for name in active.source_formats)
+        raise ImageInputRefused(f"not a supported image ({names})")
     Image.MAX_IMAGE_PIXELS = _MAX_DECODED_PIXELS
     try:
         if source == "dicom":

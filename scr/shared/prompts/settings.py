@@ -185,8 +185,12 @@ class TurnAnalysisSettings:
     #: The yes/no attachment-reference question (2026-11-10). The threshold is
     #: measured: at 0.75 it caught 14/14 references on the labelled cases and
     #: 14/14 on new phrasings (``design/review/eval/ATTACHMENT-CLASSIFIER-*-20261110.*``).
+    #: Recalibrated on MedMO-8B-Next (owner, 2026-11-17, Harness² ``nx-d``): Next's
+    #: P(yes) is lower -- 0.22-0.9 on the dev references, 2 of 6 caught at 0.75 --
+    #: and 0.5 caught 5/5 with 21 false alarms of 485 (MedMO-8B at 0.75 had 39);
+    #: invented images fell from 28% to 16% (dev) and 40% to 20% (held-out).
     attachment_reference_enabled: bool = True
-    attachment_reference_threshold: float = 0.75
+    attachment_reference_threshold: float = 0.5
     attachment_reference_timeout_seconds: float = 10.0
     attachment_reference_top_logprobs: int = 10
 

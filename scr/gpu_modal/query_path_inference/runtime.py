@@ -32,6 +32,7 @@ from .serving_metrics import (
     resolve_kv_observation,
     sglang_startup_report,
 )
+from .medmo_model import load_medmo_model_contract, prepared_model_problem
 from .startup_timeline import mark
 from .vision_contract import prepare_vision_overlay
 
@@ -53,7 +54,7 @@ def default_query_model_paths() -> QueryModelPaths:
 
     root = Path("/weights/rag/source")
     return QueryModelPaths(
-        medmo_model=Path("/weights/medmo/MedMO-8B-FP8"),
+        medmo_model=load_medmo_model_contract().model_path,
         embedding_model=root / "bge-m3",
         reranker_model=root / "bge-reranker-v2-m3",
         embedding_metadata=root / "bge-m3/.cache/huggingface/download/config.json.metadata",
@@ -366,6 +367,9 @@ class QueryRuntime:
                     self._vision_overlay = None
 
     def _validate_mounted_models(self) -> None:
+        problem = prepared_model_problem(self._paths.medmo_model, load_medmo_model_contract())
+        if problem is not None:
+            raise RuntimeError(f"mounted MedMo checkpoint is not the contracted model: {problem}")
         config = _read_json(self._paths.medmo_model / "config.json")
         if config.get("quantization_config", {}).get("quant_method") != "compressed-tensors":
             raise RuntimeError("mounted MedMo checkpoint is not the expected compressed-tensors format")

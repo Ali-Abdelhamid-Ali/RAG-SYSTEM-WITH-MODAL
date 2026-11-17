@@ -193,7 +193,7 @@ def _fake_provider(request: httpx.Request, calls: list[httpx.Request]) -> httpx.
     last = payload["messages"][-1]
     # Harness² L2 (2026-11-09): the language rule line comes just before the question.
     assert last["role"] == "user" and last["content"].endswith(_QUESTION)
-    assert "Reply in English." in last["content"]
+    assert "Reply only in English," in last["content"]
     calls.append(request)
     return httpx.Response(
         200,

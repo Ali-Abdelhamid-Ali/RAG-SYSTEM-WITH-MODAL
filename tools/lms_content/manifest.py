@@ -23,6 +23,7 @@ from typing import Any
 from urllib.parse import quote
 
 from scr.integrations.frappe_rest import lms_text
+from scr.integrations.library_api import student_file_media_type
 from scr.integrations.lms_contract import LMS_FILE_CONTENT_TYPES, MAX_LMS_FILE_BYTES
 
 __all__ = ["MANIFEST_FORMAT", "Manifest", "ManifestError", "ManifestItem", "check_item", "load_manifest", "save_manifest"]
@@ -158,9 +159,9 @@ def check_item(manifest: Manifest, item: ManifestItem, *, target: str) -> list[s
     if root not in file_path.parents:
         problems.append("path leaves the manifest directory")
         return problems
-    extension = file_path.suffix.lstrip(".").lower()
-    if extension not in LMS_FILE_CONTENT_TYPES:
-        problems.append("extension is not pdf/pptx/docx")
+    if media_type(item, target=target) is None:
+        problems.append("extension is not a type this target takes"
+                        + (" (pdf/pptx/docx/txt)" if target == "lms" else " (pdf/pptx/ppt/docx/txt)"))
     try:
         if file_path.is_symlink() or not file_path.is_file():
             problems.append("file is missing or not a regular file")
@@ -178,6 +179,19 @@ def check_item(manifest: Manifest, item: ManifestItem, *, target: str) -> list[s
         return problems
     if digest.hexdigest() != item.sha256:
         problems.append("sha256 does not match the file")
-    if lms_text.attachment_fields(reader_row(item, size=size), max_bytes=MAX_LMS_FILE_BYTES) is None:
+    if target == "lms" and lms_text.attachment_fields(reader_row(item, size=size), max_bytes=MAX_LMS_FILE_BYTES) is None:
         problems.append("the LMS reader would not list this file")
     return problems
+
+
+def media_type(item: ManifestItem, *, target: str) -> str | None:
+    """The content type an item is sent with, by the target's own allow-list.
+
+    The LMS target follows the LMS read contract; the library targets follow
+    the library's upload validator (``library_api``), which also takes a
+    legacy ``.ppt`` (2026-11-16).
+    """
+
+    if target == "lms":
+        return LMS_FILE_CONTENT_TYPES.get(Path(item.path).suffix.lstrip(".").lower())
+    return student_file_media_type(Path(item.path).name)

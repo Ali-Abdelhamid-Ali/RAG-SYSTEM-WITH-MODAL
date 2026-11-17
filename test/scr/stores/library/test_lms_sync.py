@@ -1071,7 +1071,8 @@ def test_the_extraction_policy_version_is_bumped_with_its_thresholds() -> None:
         extraction.MAX_PRESENTATION_FORM_RATIO, extraction.MIN_MOJIBAKE_PAIRS, extraction.MIN_FILE_READABLE_LETTERS,
         extraction.MIN_FILE_READABLE_PAGE_FRACTION, tuple(sorted(extraction.LMS_PAGE_SKIP_REASONS)),
     )
-    assert (LMS_EXTRACTION_POLICY_VERSION, thresholds) == (2, (
+    # 3 (2026-11-16): legacy .ppt, speaker notes and slide-picture OCR; the thresholds are unchanged.
+    assert (LMS_EXTRACTION_POLICY_VERSION, thresholds) == (3, (
         15, 0.35, 0.3, 0.1, 3, 100, 0.1,
         ("low_letter_ratio", "low_word_ratio", "mojibake", "no_text", "presentation_forms", "quality_uncertain",
          "replacement_character", "too_short", "unreadable_page"),

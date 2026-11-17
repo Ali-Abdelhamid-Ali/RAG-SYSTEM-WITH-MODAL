@@ -21,9 +21,15 @@ VERSION = "raven-native-answer-v4"
 #: keeps its own contract).  Measured 2026-11-08 on 14 "the image I sent"
 #: phrasings: invented content fell from 5/14 to 1/14, ordinary questions unchanged
 #: (design/review/eval/IMAGE-FACT-RULE2-20261108.jsonl).
+#: The firmer wording (owner, 2026-11-17, Harness² ``nx-d`` on MedMO-8B-Next):
+#: "only ... whatever the topic, even when ... off-topic, unclear or a greeting"
+#: raised the right reply language from 94.7% (two runs) to 97.5% / 96.4% on
+#: 528 dev cases; Next answered short social and off-topic Arabic messages in
+#: English under the old wording.
 LANGUAGE_RULE = (
     "(No image was sent with this message.) "
-    "Reply in {language}. In an Arabic reply keep every medical term and name in English."
+    "Reply only in {language}, whatever the topic, even when the message is off-topic, "
+    "unclear or a greeting. In an Arabic reply keep every medical term and name in English."
 )
 
 #: The same rule for a message that carries images (plan 2026-11-11 wave 4.4):

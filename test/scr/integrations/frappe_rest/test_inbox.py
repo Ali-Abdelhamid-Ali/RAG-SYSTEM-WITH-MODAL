@@ -305,6 +305,32 @@ def test_an_acceptance_refusal_gets_its_fixed_notice_and_a_conflict_none() -> No
     assert report.notices == 1
 
 
+def test_an_image_the_model_does_not_read_gets_the_png_or_jpeg_notice() -> None:
+    """2026-11-16: a WebP/GIF/HEIC/DICOM image is refused by name, never in silence."""
+    from scr.integrations.frappe_rest.inbox import SKIP_NOTICES
+
+    world = _world()
+    world.acceptor.outcomes = [
+        InboxAcceptance("skipped", reason="native_image_unsupported", status=422),
+        InboxAcceptance("skipped", reason="invalid_job", status=422),
+    ]
+    _run(world.poller().poll_once)
+    replies = {row["linked_message"]: row["content"] for row in world.fake.documents["Raven Message"].values()
+               if row.get("owner") == ASSISTANT and row.get("linked_message")}
+    assert replies == {"q1": SKIP_NOTICES["image_unreadable"], "q2": SKIP_NOTICES["refused_422"]}
+    assert "PNG أو JPEG" in replies["q1"] and "DICOM" not in replies["q1"]
+
+
+def test_the_unsupported_image_refusal_is_a_named_422_and_any_other_denial_stays_404() -> None:
+    from scr.integrations.raven_chat_service import _native_source_http_error
+    from scr.integrations.raven_native_source import RavenNativeImageUnsupported, RavenNativeSourceDenied
+
+    named = _native_source_http_error(RavenNativeImageUnsupported("x"))
+    assert (named.status_code, named.detail) == (422, "native_image_unsupported")
+    hidden = _native_source_http_error(RavenNativeSourceDenied("x"))
+    assert (hidden.status_code, hidden.detail) == (404, "not_found")
+
+
 def test_a_question_over_the_limit_gets_the_acceptors_worded_notice() -> None:
     """R5: the 429 refusal is a ``SKIP_NOTICES`` key; the acceptor's text carries the configured numbers."""
     from scr.integrations.frappe_rest.inbox import SKIP_NOTICES

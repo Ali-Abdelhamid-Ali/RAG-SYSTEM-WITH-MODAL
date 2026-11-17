@@ -9,7 +9,6 @@ against the stub and records the names actually passed to ``modal.App``,
 
 from __future__ import annotations
 
-import hashlib
 import importlib
 import inspect
 import json
@@ -237,7 +236,7 @@ def test_prepare2_prepares_and_deploys_exactly_what_the_name_table_says(monkeypa
     assert {(item["volume"], item["path"]) for item in plan["artifacts"]} == {
         (volume, folder) for volume, folders in table.VOLUME_FOLDERS.items() for folder in folders
     }
-    medmo = next(item for item in plan["artifacts"] if item["kind"] == module.KIND_MEDMO_MIRROR)
+    medmo = next(item for item in plan["artifacts"] if item["kind"] == module.KIND_MEDMO_REQUANTIZE)
     assert tuple(medmo["required_files"]) == table.VOLUME_FILES[(medmo["volume"], medmo["path"])]
 
 
@@ -290,8 +289,8 @@ def test_no_account_workspace_or_environment_name_is_stored_or_required(monkeypa
 
 @pytest.mark.parametrize("attribute, value, expected", [
     ("VOLUMES", ("Medmo-model", "rag-models"), ["volume: spelling differs -- table 'Medmo-model'", "vs code 'medmo-model' (scr/gpu_modal/"]),
-    ("VOLUME_FOLDERS", {"medmo-model": ("MedMO_8B_FP8",), "rag-models": ("source/bge-m3", "source/bge-reranker-v2-m3")},
-     ["folder in medmo-model: spelling differs -- table 'MedMO_8B_FP8'", "vs code 'MedMO-8B-FP8' (scr/gpu_modal/query_path_inference/runtime.py:"]),
+    ("VOLUME_FOLDERS", {"medmo-model": ("MedMO_8B_Next_FP8",), "rag-models": ("source/bge-m3", "source/bge-reranker-v2-m3")},
+     ["folder in medmo-model: spelling differs -- table 'MedMO_8B_Next_FP8'", "vs code 'MedMO-8B-Next-FP8' (scr/gpu_modal/query_path_inference/runtime.py:"]),
     ("SERVING_APPS", ("rag-query-path-inference", "rag-extra-app"),
      ["serving app: table has 'rag-extra-app' (scr/gpu_modal/account_names.py)"]),
     ("INTENTIONALLY_NOT_RECREATED", {"rag-query-path-inference": "planted exclusion of the live app"},
@@ -352,7 +351,7 @@ def test_the_names_follow_a_rename_in_the_serving_code(monkeypatch, isolated_mod
     assert ("medmo-model-renamed", "/weights/medmo") in renamed.live_app.volumes
     problems = module.account_mismatches(renamed, module.build_artifacts(renamed))
     assert any("table has 'medmo-model'" in problem for problem in problems)
-    assert any("code declares 'medmo-model-renamed' (scr/gpu_modal/query_path_inference/deployment.py:30)" in problem for problem in problems)
+    assert any("code declares 'medmo-model-renamed' (scr/gpu_modal/query_path_inference/deployment.py:29)" in problem for problem in problems)
     assert any("'rag-query-renamed'" in problem for problem in problems)
 
 
@@ -406,10 +405,9 @@ def test_unread_repository_paths_are_never_downloaded(monkeypatch, isolated_modu
     specs = {spec.key: spec.to_dict() for spec in module.build_artifacts()}
 
     module.downloader_for(specs["bge-m3"])("BAAI/bge-m3", "r", tmp_path)
-    module.downloader_for(specs["MedMO-8B-FP8"])("p/MedMO", "r", tmp_path)
 
     assert calls[0]["ignore_patterns"] == ["onnx/*", "imgs/*"] and calls[0]["allow_patterns"] is None
-    assert set(calls[1]["allow_patterns"]) == set(_table().VOLUME_FILES[("medmo-model", "MedMO-8B-FP8")])
+    assert specs["MedMO-8B-Next-FP8"]["kind"] == module.KIND_MEDMO_REQUANTIZE
 
 
 def test_every_endpoint_variable_maps_to_a_deployed_app_that_serves_the_route(monkeypatch, isolated_modules) -> None:
@@ -580,14 +578,15 @@ def _run_prepare(module, monkeypatch, log: list, specs) -> tuple[list, list]:
     return module._real_prepare(specs, False), snapshots
 
 
-def test_the_mirror_path_runs_only_the_download_app_from_a_snapshot(monkeypatch, isolated_modules) -> None:
+def test_the_default_path_downloads_then_quantizes_from_one_snapshot(monkeypatch, isolated_modules) -> None:
     module, log = _load(monkeypatch)
 
     results, snapshots = _run_prepare(module, monkeypatch, log, module.build_artifacts())
 
     assert [result["status"] for result in results] == ["stubbed"] * 3
-    assert [label for label, _a, _k in log if label.endswith(".run")] == ["download_app.run"]
-    assert [label for label, _a, _k in log if label.startswith("remote:")] == ["remote:prepare_artifact"] * 3
+    assert [label for label, _a, _k in log if label.endswith(".run")] == ["download_app.run", "requantize_app.run"]
+    assert [label for label, _a, _k in log if label.startswith("remote:")] == (
+        ["remote:prepare_artifact"] * 2 + ["remote:requantize_artifact"])
     assert len(set(snapshots)) == 1 and "prepare2-source-" in str(snapshots[0])
     assert (snapshots[0] is not None) and not snapshots[0].exists()  # a private copy, removed after the run
     assert module.SOURCE_SNAPSHOT is None
@@ -595,7 +594,7 @@ def test_the_mirror_path_runs_only_the_download_app_from_a_snapshot(monkeypatch,
 
 def test_the_requantize_path_alone_runs_the_gpu_app(monkeypatch, isolated_modules) -> None:
     module, log = _load(monkeypatch)
-    specs = [spec for spec in module.build_artifacts(medmo_source="requantize") if spec.kind == module.KIND_MEDMO_REQUANTIZE]
+    specs = [spec for spec in module.build_artifacts() if spec.kind == module.KIND_MEDMO_REQUANTIZE]
 
     _run_prepare(module, monkeypatch, log, specs)
 
@@ -611,7 +610,7 @@ def test_the_source_snapshot_is_a_private_copy_of_the_gpu_modal_tree(monkeypatch
 
     assert digest == again
     assert (copied / "prepare2.py").read_bytes() == (GPU_MODAL / "prepare2.py").read_bytes()
-    assert (copied / "query_path_inference" / "medmo_content_manifest.json").is_file()
+    assert (copied / "query_path_inference" / "medmo_model.json").is_file()
     assert not list(copied.rglob("__pycache__"))
     (copied / "prepare2.py").write_text("changed", encoding="utf-8")  # the snapshot, never the working tree
     assert (GPU_MODAL / "prepare2.py").read_text(encoding="utf-8") != "changed"
@@ -637,7 +636,7 @@ def test_the_readiness_switch_is_checked_before_anything_else(monkeypatch, isola
     assert code == module.EXIT_REFUSED and "not released" in text and log == []
 
 
-@pytest.mark.parametrize("argv", [["plan"], ["plan", "--json"], ["plan", "--verify-load", "--medmo-source", "requantize"]])
+@pytest.mark.parametrize("argv", [["plan"], ["plan", "--json"], ["plan", "--verify-load"]])
 def test_plan_contacts_nothing(monkeypatch, isolated_modules, argv) -> None:
     module, log = _load(monkeypatch)
     out = _Out()
@@ -803,7 +802,7 @@ def test_run_has_no_gpu_cost_flag(monkeypatch, isolated_modules, tmp_path) -> No
     module, _log = _load(monkeypatch)
     with pytest.raises(SystemExit):
         module._parser().parse_args(["run", "--yes", "--max-gpu-usd", "1"])
-    assert "cost" not in module.build_plan(verify_load=True, medmo_source="requantize", environ={})
+    assert "cost" not in module.build_plan(verify_load=True, environ={})
 
 
 def test_verify_load_runs_the_existing_one_off_diagnostic_with_a_bound(monkeypatch, isolated_modules, tmp_path) -> None:
@@ -1088,90 +1087,86 @@ def test_the_live_runtime_demands_the_recipe_format(monkeypatch, isolated_module
     assert f'!= "{module.TEXT_ONLY_FP8_RECIPE["quant_method"]}"' in runtime
 
 
-def test_mirror_is_the_default_medmo_source(monkeypatch, isolated_modules) -> None:
+def test_the_served_model_comes_from_medmo_model_json_on_every_account(monkeypatch, isolated_modules) -> None:
     module, _log = _load(monkeypatch)
     run = module._parser()._subparsers._group_actions[0].choices["run"]
-    assert run.get_default("medmo_source") == "mirror"
-    (medmo,) = [spec for spec in module.build_artifacts() if spec.key == "MedMO-8B-FP8"]
-    manifest = json.loads((GPU_MODAL / "query_path_inference" / "medmo_content_manifest.json").read_text())
-    assert (medmo.kind, medmo.repository, medmo.revision) == (module.KIND_MEDMO_MIRROR, manifest["repository"], manifest["revision"])
+    assert run.get_default("medmo_source") is None
+    served = json.loads((GPU_MODAL / "query_path_inference" / "medmo_model.json").read_text())
+    (medmo,) = [spec for spec in module.build_artifacts() if spec.volume == "medmo-model"]
+    assert (medmo.kind, medmo.path, medmo.base_repository, medmo.base_revision) == (
+        module.KIND_MEDMO_REQUANTIZE, served["served_folder"], served["base_repository"], served["base_revision"])
+    assert medmo.recipe == module.TEXT_ONLY_FP8_RECIPE
 
 
-# --- the MedMO mirror against a pinned content manifest -----------------------
+def test_the_old_mirror_path_is_gone(monkeypatch, isolated_modules) -> None:
+    module, _log = _load(monkeypatch)
+    assert not hasattr(module, "KIND_MEDMO_MIRROR") and not hasattr(module, "MEDMO_SOURCES")
+    assert not (GPU_MODAL / "query_path_inference" / "medmo_content_manifest.json").exists()
+    with pytest.raises(SystemExit):
+        module._parser().parse_args(["run", "--yes", "--medmo-source", "mirror"])
 
-def _medmo_spec(module, files: dict[str, bytes]) -> dict:
-    manifest = {
-        "repository": "publisher/MedMO-FP8", "revision": "a" * 40,
-        "expected_files": {name: {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()} for name, data in files.items()},
-    }
-    text = json.dumps(manifest)
+
+# --- the quantized MedMO folder -------------------------------------------------
+
+def _medmo_spec(module) -> dict:
     return module.ArtifactSpec(
-        key="MedMO-8B-FP8", volume="medmo-model", path="MedMO-8B-FP8", repository=manifest["repository"],
-        revision=manifest["revision"], kind=module.KIND_MEDMO_MIRROR, consumers=("live:/weights/medmo/MedMO-8B-FP8",),
-        content_manifest=text, content_manifest_sha256=hashlib.sha256(text.encode()).hexdigest(),
-        recipe=module.TEXT_ONLY_FP8_RECIPE, allow_patterns=tuple(sorted(files)),
+        key="MedMO-8B-Next-FP8", volume="medmo-model", path="MedMO-8B-Next-FP8", repository="publisher/MedMO",
+        revision="a" * 40, kind=module.KIND_MEDMO_REQUANTIZE, consumers=("live:/weights/medmo/MedMO-8B-Next-FP8",),
+        recipe=module.TEXT_ONLY_FP8_RECIPE, base_repository="publisher/MedMO", base_revision="a" * 40,
     ).to_dict()
 
 
-def _medmo_files() -> dict[str, bytes]:
-    return {"config.json": json.dumps(_qwen3vl_config()).encode(), "model.safetensors": b"fp8-weights"}
+def _medmo_files(config: dict | None = None) -> dict[str, bytes]:
+    return {"config.json": json.dumps(config or _qwen3vl_config()).encode(), "model.safetensors": b"fp8-weights"}
 
 
-def _writer(files: dict[str, bytes], calls: list):
-    def download(repository: str, revision: str, local_dir: Path) -> None:
-        calls.append((repository, revision))
-        local_dir.mkdir(parents=True, exist_ok=True)
+def _quantizer(files: dict[str, bytes], calls: list):
+    def quantize(spec, volume_root: Path) -> None:
+        calls.append(spec["base_revision"])
+        target = volume_root / spec["path"]
+        target.mkdir(parents=True, exist_ok=True)
         for name, data in files.items():
-            (local_dir / name).write_bytes(data)
-    return download
+            (target / name).write_bytes(data)
+    return quantize
 
 
-def test_the_medmo_mirror_is_verified_byte_for_byte_and_then_skipped(monkeypatch, isolated_modules, tmp_path) -> None:
+def _no_download(*_args) -> None:
+    raise AssertionError("the quantized folder is never downloaded")
+
+
+def test_the_quantized_medmo_is_checked_recorded_and_then_skipped(monkeypatch, isolated_modules, tmp_path) -> None:
     module, _log = _load(monkeypatch)
-    files = _medmo_files()
-    spec = _medmo_spec(module, files)
+    spec = _medmo_spec(module)
     calls: list = []
 
-    result = module.prepare_artifact_at(spec, tmp_path, download=_writer(files, calls))
-    assert result["status"] == "prepared" and calls == [(spec["repository"], spec["revision"])]
-    checks = json.loads(module.manifest_path(tmp_path, spec["path"]).read_text())["serving_checks"]
-    assert checks["content_receipt"]["weight_content_verified"] is True
-    assert checks["quantization"]["quantized_text_linear_modules"] == 14
+    result = module.prepare_artifact_at(spec, tmp_path, download=_no_download, quantize=_quantizer(_medmo_files(), calls))
+    assert result["status"] == "prepared" and calls == ["a" * 40]
+    record = json.loads(module.manifest_path(tmp_path, spec["path"]).read_text())
+    assert record["serving_checks"]["quantization"]["quantized_text_linear_modules"] == 14
+    assert (record["identity"]["base_repository"], record["identity"]["kind"]) == ("publisher/MedMO", "medmo-requantize")
 
-    assert module.prepare_artifact_at(spec, tmp_path, download=_writer(files, calls))["status"] == "skipped"
-    assert len(calls) == 1
-
-
-def test_a_copied_identical_medmo_volume_is_adopted_without_a_download(monkeypatch, isolated_modules, tmp_path) -> None:
-    module, _log = _load(monkeypatch)
-    files = _medmo_files()
-    spec = _medmo_spec(module, files)
-    _writer(files, [])("", "", tmp_path / spec["path"])
-
-    def refuse(*_args) -> None:
-        raise AssertionError("an identical copy needs no download")
-
-    assert module.prepare_artifact_at(spec, tmp_path, download=refuse)["status"] == "adopted"
+    again = module.prepare_artifact_at(spec, tmp_path, download=_no_download, quantize=_quantizer(_medmo_files(), calls))
+    assert again["status"] == "skipped" and len(calls) == 1
 
 
 def test_a_required_file_name_must_match_exactly_including_case(monkeypatch, isolated_modules, tmp_path) -> None:
     module, _log = _load(monkeypatch)
-    files = _medmo_files()
-    spec = {**_medmo_spec(module, files), "expected_files": ("Config.json", "model.safetensors")}
+    spec = {**_medmo_spec(module), "expected_files": ("Config.json", "model.safetensors")}
 
     with pytest.raises(RuntimeError, match="exact names"):
-        module.prepare_artifact_at(spec, tmp_path, download=_writer(files, []))
+        module.prepare_artifact_at(spec, tmp_path, download=_no_download, quantize=_quantizer(_medmo_files(), []))
     assert not module.manifest_path(tmp_path, spec["path"]).exists()
 
 
-def test_a_medmo_download_with_different_bytes_is_refused(monkeypatch, isolated_modules, tmp_path) -> None:
+def test_a_quantized_folder_without_the_recipe_is_refused(monkeypatch, isolated_modules, tmp_path) -> None:
     module, _log = _load(monkeypatch)
-    spec = _medmo_spec(module, _medmo_files())
-    tampered = {**_medmo_files(), "model.safetensors": b"other-weights"}
+    config = _qwen3vl_config()
+    del config["quantization_config"]
 
-    with pytest.raises(RuntimeError, match="verification failed"):
-        module.prepare_artifact_at(spec, tmp_path, download=_writer(tampered, []))
-    assert not module.manifest_path(tmp_path, spec["path"]).exists()
+    with pytest.raises(ValueError, match="quantization_config"):
+        module.prepare_artifact_at(_medmo_spec(module), tmp_path, download=_no_download,
+                                   quantize=_quantizer(_medmo_files(config), []))
+    assert not module.manifest_path(tmp_path, "MedMO-8B-Next-FP8").exists()
 
 
 def test_a_deploy_value_that_conflicts_with_the_profile_is_refused_before_contacting_anything(
