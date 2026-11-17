@@ -3454,7 +3454,7 @@ def test_native_runtime_policy_evidence_fingerprints_the_local_query_configurati
     # M13 T18: these are the GPU query service's own rerank caps, now read from
     # its settings (they were literals); the backend's 20/3 cycle is recorded
     # in ``retrieval_cycle``.
-    assert (evidence["max_new_tokens"], evidence["rerank_candidates"], evidence["rerank_keep"]) == (2048, 50, 5)
+    assert (evidence["max_new_tokens"], evidence["rerank_candidates"], evidence["rerank_keep"]) == (8000, 50, 5)
     monkeypatch.setenv("RAG_QUERY_RERANK_TOP_K_IN", "30")
     monkeypatch.setenv("RAG_QUERY_RERANK_TOP_K_OUT", "4")
     moved = jobs.native_library_runtime_policy_evidence()["local_query"]
@@ -5561,8 +5561,8 @@ def test_the_incomplete_lookup_is_bounded_by_the_history_limit() -> None:
 
 # --- plan 2026-11-08 A5 (G3): the last user turn carries the language rule -----------
 
-_AR_RULE = "(No image was sent with this message.) Reply in Arabic. In an Arabic reply keep every medical term and name in English."
-_EN_RULE = "(No image was sent with this message.) Reply in English. In an Arabic reply keep every medical term and name in English."
+_AR_RULE = "(No image was sent with this message.) Reply only in Arabic, whatever the topic, even when the message is off-topic, unclear or a greeting. In an Arabic reply keep every medical term and name in English."
+_EN_RULE = "(No image was sent with this message.) Reply only in English, whatever the topic, even when the message is off-topic, unclear or a greeting. In an Arabic reply keep every medical term and name in English."
 
 
 @pytest.mark.parametrize(("mode", "turn_type", "raw"), [
@@ -5821,7 +5821,7 @@ def test_an_arabic_question_is_drafted_in_english_then_translated(monkeypatch) -
     assert draft_call["messages"][-1].content.count(LANGUAGE_RULE_HEADER + _EN_RULE) == 1 and draft_call["on_delta"] is None
     assert translate_call["messages"][0].content == pivot.TRANSLATE_SYSTEM
     assert "The cornea is the clear front layer" in translate_call["messages"][1].content
-    assert translate_call["invocation"].prompt_version == pivot.VERSION and translate_call["max_tokens"] == 2048
+    assert translate_call["invocation"].prompt_version == pivot.VERSION and translate_call["max_tokens"] == 8000
     [(_method, payload)] = run.persisted
     assert payload["content"].startswith(_ARABIC_ANSWER)
     assert payload["answer_decision"].pivot_status == "translated"

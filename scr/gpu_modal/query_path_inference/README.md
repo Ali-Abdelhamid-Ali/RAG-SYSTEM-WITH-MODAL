@@ -50,7 +50,7 @@ the evidence behind the cold-start range, and the retry interactions.
 | `scaledown_window_seconds` | 600 | Idle time before a container above the floor stops | The idle-cost knob once the gate is on |
 | Scheduled scaling | off | No calendar-driven scaling is active | Explicit dates and measurements |
 | `max_inputs` / target | 48 / 32 | HTTP hard-admission cap / Modal concurrency target | Queue and GPU-contention evidence |
-| SGLang context / output | 32768 / 2048 | Prompt-plus-output and reply cap (owner, 2026-11-02; was 8192 / 512) | A model-quality and memory measurement |
+| SGLang context / output | 32768 / 8000 | Prompt-plus-output and reply cap (owner, 2026-11-16; was 32768 / 2048, and 8192 / 512 before 2026-11-02) | A model-quality and memory measurement |
 | SGLang static memory fraction | 0.75 | Model/KV reservation | Actual combined L4 memory evidence |
 | BGE max length / dimension | 8192 / 1024 | Must match the active index contract | An explicit reindex/profile migration |
 | Rerank input / retained | 50 / 5 | Backend candidate handling | Retrieval-quality and latency evidence |

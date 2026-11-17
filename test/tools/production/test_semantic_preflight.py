@@ -44,9 +44,10 @@ def test_artifact_fail_closed_before_graph_import(tmp_path,monkeypatch,kind):
     monkeypatch.setattr(builtins,'__import__',guarded)
     with pytest.raises((g.Refused,FileNotFoundError)):g.check(path=str(f))
 
-def test_startup_rejects_legacy_or_unexpected_policy_before_worker(monkeypatch):
+def test_startup_rejects_legacy_or_unexpected_policy_before_worker(monkeypatch,public_tokenizer):
+    # Needs the pinned public tokenizer like its neighbours; skips without it (2026-11-16).
     monkeypatch.setenv('RAVEN_LIBRARY_CHUNKING_MODE','legacy')
-    with pytest.raises(g.Refused,match='semantic_policy'):g.check(startup=True,path=str(ART))
+    with pytest.raises(g.Refused,match='semantic_policy'):g.check(startup=True,path=str(public_tokenizer))
 
 def test_install_gate_before_database_activation_and_image_has_gate():
     source=(C/'tools/production/install_release.sh').read_text();gate=source.index('semantic_preflight --check-only')

@@ -84,7 +84,7 @@ def test_an_oversized_answer_cap_names_both_variables_and_the_maximum_but_not_th
     never echo the configured value, which comes from a private file.
     """
 
-    distinctive = "7919"
+    distinctive = "8017"
     for name, value in {
         "RAVEN_CHAT_SITE": "raven.localhost",
         "RAVEN_CHAT_SERVICE_TOKEN": "t" * 32,
@@ -716,7 +716,7 @@ def test_nonstream_generate_signs_exact_bytes_and_preserves_provider_usage_and_l
     assert len(sent) == 1
     assert sent[0].content == (
         # No fixed gateway system line any more (removed 2026-11-02).
-        b'{"model":"medmo-8b-fp8","messages":[{"role":"user","content":"\xd8\xb3\xd8\xa4\xd8\xa7\xd9\x84 \xd8\xb7\xd8\xa8\xd9\x8a \xd8\xaa\xd8\xb9\xd9\x84\xd9\x8a\xd9\x85\xd9\x8a"}],"max_tokens":' + str(MAX_ANSWER_TOKENS).encode() + b',"temperature":0.0}'
+        b'{"model":"medmo-8b-fp8","messages":[{"role":"user","content":"\xd8\xb3\xd8\xa4\xd8\xa7\xd9\x84 \xd8\xb7\xd8\xa8\xd9\x8a \xd8\xaa\xd8\xb9\xd9\x84\xd9\x8a\xd9\x85\xd9\x8a"}],"max_tokens":' + str(MAX_ANSWER_TOKENS).encode() + b',"temperature":0.0,"repetition_penalty":1.1,"top_p":0.8,"top_k":20}'
     )
     assert "signature" in {name.lower() for name in sent[0].headers}
     assert "content-digest" in {name.lower() for name in sent[0].headers}
@@ -1454,7 +1454,9 @@ def test_every_legal_answer_budget_configuration_is_accepted_by_the_medmo_client
         for value in legal:
             # Legal at the API layer, so it must be validated and dispatched
             # by the client rather than refused.
-            configured = replace(settings, max_new_tokens=value)
+            # The study floor must stay below the ceiling (0 below 49 tokens).
+            configured = replace(settings, max_new_tokens=value,
+                                 answer_min_tokens=min(settings.answer_min_tokens, value - 1))
             configured.validate()
             client = MedMoHttpChatClient(configured)
 
@@ -1597,7 +1599,7 @@ def test_the_retry_profile_and_the_guard_reach_the_answer_request() -> None:
 
     asyncio.run(scenario())
     first, second = bodies
-    assert (first["temperature"], first["repetition_penalty"]) == (0.0, 1.1) and "top_k" not in first
+    assert (first["temperature"], first["repetition_penalty"], first["top_k"]) == (0.0, 1.1, 20)
     assert {key: second[key] for key in ("temperature", "top_p", "top_k", "repetition_penalty")} == {
         "temperature": 0.7, "top_p": 0.8, "top_k": 20, "repetition_penalty": 1.05}
     assert first["decoding_guard"] == second["decoding_guard"] == "raven_no_repeat_ngram_v1"

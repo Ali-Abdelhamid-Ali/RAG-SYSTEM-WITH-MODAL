@@ -33,6 +33,14 @@ class RavenNativeSourceDenied(RavenNativeSourceError):
     """The verified owner, site, channel, or assigned bot did not match."""
 
 
+class RavenNativeImageUnsupported(RavenNativeSourceDenied):
+    """The student's own, proven image is not a format the model reads (2026-11-16).
+
+    Raised only after the image is proven to be the student's, so naming the
+    refusal reveals nothing about anyone else's messages.
+    """
+
+
 class RavenNativeSourceUnavailable(RavenNativeSourceError):
     """The bridge could not supply evidence; no inference may start yet."""
 

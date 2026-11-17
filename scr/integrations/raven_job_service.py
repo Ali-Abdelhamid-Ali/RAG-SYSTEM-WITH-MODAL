@@ -2289,8 +2289,8 @@ class NativeRavenJobGenerationHandler:
                 missing_attachment=missing_attachment,
             )
             if selected_image is not None and prompt_version == NATIVE_IMAGE_DIRECT_PROMPT_VERSION:
-                # Harness² L8 (2026-11-09): without a floor the 8B model names
-                # the image in one word; 48 tokens gave a real description.
+                # No floor by default (owner 2026-11-16: the model's own
+                # recommended decoding); ``RAVEN_IMAGE_MIN_TOKENS`` sets one.
                 image_floor = int(getattr(self._chat._settings, "image_min_tokens", 0) or 0)
                 answer_min_tokens = image_floor if image_floor > 0 else None
             if answer_min_tokens is not None:

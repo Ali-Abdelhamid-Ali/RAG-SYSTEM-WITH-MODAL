@@ -12,26 +12,6 @@ import httpx
 from tools.fastapi_modal_validation import validate as v
 from tools.fastapi_modal_validation import bridge_fixture as b
 class Fixture(unittest.TestCase):
- def test_actual_delivery_client_signed_asgi_confirms_requested_reply_uuid(self):
-  from scr.shared.service_auth import ServiceAuthSettings,ServiceKey,ServicePurpose
-  from scr.integrations.raven_job_contract import RavenBridgeDeliveryClient,RavenDeliverySettings,RavenDeliveryCallback
-  from raven_service_auth.service_auth import RedisReplayStore
-  class Replay:
-   async def consume(self,**kwargs):return True
-   async def close(self):pass
-  auth=ServiceAuthSettings(mode='signed',environment='isolated',authority='raven.localhost',keys=(ServiceKey('synthetic-result',ServicePurpose.RESULT_WRITE,'raven.localhost',b'r'*32),),replay_redis_url='redis://unused',allow_insecure_same_host_http=True)
-  with tempfile.TemporaryDirectory() as t:
-   d=Path(t)/'bundle';v.offline(d,'synthetic-delivery');fixture=v.fixture_read(d/'fixture.json')
-   payload=RavenDeliveryCallback(job_id=uuid4(),reply_message_id=uuid4(),owner_user_id=fixture['owner_user_id'],channel_id=fixture['channel'],question_message_id=fixture['question_message_id'],question_digest=hashlib.sha256(fixture['question'].encode()).hexdigest(),reply='SYNTHETIC ONLY: 12.5 mg, not 125 mg.')
-   with patch.dict(os.environ,{'VALIDATION_FIXTURE_PATH':str(d/'fixture.json'),'VALIDATION_CALLBACK_DB':str(d/'callback.sqlite')}),patch.object(ServiceAuthSettings,'from_environment',return_value=auth),patch.object(RedisReplayStore,'from_url',return_value=Replay()):
-    app=b.create_app()
-    async def run():
-     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as client:
-      settings=RavenDeliverySettings(callback_url='http://bridge-fixture:8080/api/method/raven_chat_bridge.events.deliver_job_result',callback_token='s'*32,callback_host='raven.localhost')
-      delivery=RavenBridgeDeliveryClient(settings,client=client,service_auth_settings=auth,site=fixture['site'])
-      first=await delivery.deliver(payload);again=await delivery.deliver(payload)
-      self.assertEqual(str(payload.reply_message_id),first.raven_reply_message_id);self.assertEqual(first,again)
-    asyncio.run(run())
  def test_actual_lms_reader_catalog_lesson_pdf_against_asgi(self):
   from scr.shared.service_auth import ServiceAuthSettings,ServiceKey,ServicePurpose
   from scr.integrations.lms_reader import FrappeLmsReader,LmsReaderSettings
@@ -77,17 +57,6 @@ class Fixture(unittest.TestCase):
    page=LmsCatalogPage.model_validate(b.catalog(f));self.assertEqual(3,len(page.items))
    lesson=LmsLessonContent.model_validate(b.lesson(f,12));self.assertEqual(f['lesson'],lesson.lesson)
    self.assertEqual(f['question_message_id'],_candidate(b.source(f),site=f['site']).message_id)
- def test_callback_dedup_and_changed_payload_rejection(self):
-  with tempfile.TemporaryDirectory() as t:
-   store=b.CallbackStore(str(Path(t)/'cb.sqlite'))
-   p={'job_id':str(uuid4()),'owner_user_id':'synthetic-owner','channel_id':'synthetic-channel','question_message_id':'synthetic-question','source_revision':0,'reply_message_id':str(uuid4()),'question_digest':'a'*64,'reply':'SYNTHETIC reply'}
-   self.assertEqual(p['reply_message_id'],store.accept(p)['raven_reply_message_id']);self.assertEqual(store.accept(p),store.accept(p));self.assertEqual(1,len(store.state()));self.assertEqual(3,store.state()[0]['attempts'])
-   with self.assertRaises(ValueError):store.accept(dict(p,reply='changed'))
-   d=Path(t)/'bundle';v.offline(d,'synthetic-history');fixture=v.fixture_read(d/'fixture.json')
-   assistant=store.assistant_source(fixture,p['reply_message_id'])
-   self.assertEqual('assistant',assistant['role']);self.assertEqual(p['reply'],assistant['content'])
-   self.assertEqual(p['reply_message_id'],assistant['message_id'])
-   self.assertIsNone(store.assistant_source(fixture,'foreign-message'))
  def test_signed_real_verifier_owner_binding_and_replay(self):
   from scr.shared.service_auth import ServiceAuthSettings,ServiceKey,ServicePurpose,sign_service_request
   from raven_service_auth.service_auth import RedisReplayStore

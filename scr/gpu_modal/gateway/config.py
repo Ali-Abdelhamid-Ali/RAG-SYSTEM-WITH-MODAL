@@ -59,8 +59,9 @@ import os
 from urllib.parse import urlparse
 
 
-# The model client permits one image of at most 10 MiB. Base64 plus the small
-# OpenAI-compatible JSON envelope stays below this hard 14 MiB transport cap.
+# The model client permits one image of at most 10 MiB.  Four lossless images
+# (owner, 2026-11-16: never re-encoded) in base64 plus the small
+# OpenAI-compatible JSON envelope stay below this hard 32 MiB transport cap.
 MAX_CHAT_IMAGE_BYTES = 10 * 1024 * 1024
 # This is the deployed MedMO Qwen3-VL processor maximum from its immutable
 # ``preprocessor_config.json``.  Keeping the Gateway at the same decoded-pixel
@@ -70,7 +71,7 @@ MAX_CHAT_IMAGE_PIXELS = 1_638_400
 # Mirrors Qwen's ``smart_resize`` guard. A compressed, narrow image can fit
 # the pixel cap yet still be rejected by the processor for its aspect ratio.
 MAX_CHAT_IMAGE_ASPECT_RATIO = 200
-MAX_CHAT_IMAGE_REQUEST_BYTES = 14 * 1024 * 1024
+MAX_CHAT_IMAGE_REQUEST_BYTES = 32 * 1024 * 1024
 # Images one question may carry (2026-11-03).  The application prepares each to
 # one JPEG within MAX_CHAT_IMAGE_PIXELS first, so four stay far below the
 # request cap.  Mirrors ``scr.shared.image_type.MAX_QUESTION_IMAGES`` (this

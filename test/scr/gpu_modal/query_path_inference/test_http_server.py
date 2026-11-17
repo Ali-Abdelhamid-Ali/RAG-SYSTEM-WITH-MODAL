@@ -557,7 +557,7 @@ def test_chat_proxies_stream_without_buffering_and_clamps_generation_to_the_answ
         assert len(seen) == 1
         forwarded = __import__("json").loads(seen[0]["body"])
         assert forwarded["model"] == LOCAL_CHAT_MODEL
-        assert forwarded["max_tokens"] == 2_048
+        assert forwarded["max_tokens"] == 8_000
         assert forwarded["stream"] is True
         assert forwarded["rid"] == "chatcmpl-abc_1"
         assert "request_id" not in forwarded
@@ -732,7 +732,7 @@ def test_chat_rejects_unbounded_completion_and_external_images_before_sglang() -
             app = create_app(runtime=_Runtime(), sglang_client=upstream)
             too_many = await _request(
                 app, "POST", "/v1/chat/completions",
-                json={"max_tokens": 2_049, "messages": [{"role": "user", "content": "hello"}]},
+                json={"max_tokens": 8_001, "messages": [{"role": "user", "content": "hello"}]},
             )
             external = await _request(
                 app, "POST", "/v1/chat/completions",

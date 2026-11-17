@@ -273,8 +273,8 @@ router = APIRouter(tags=[ASSISTANT_MOBILE_TAG])
                 "files": {"type": "array", "items": {"type": "string", "format": "uuid"},
                           "description": "The student's own file_id values; repeat the field (material=selection)"},
                 "image": {"type": "array", "maxItems": 4, "items": {"type": "string", "format": "binary"},
-                          "description": "Up to 4 images (repeat the field), each a PNG, JPEG, WebP, BMP, TIFF, GIF or "
-                                         "DICOM (.dcm) file of at most 25 MiB; the server resizes each to what the "
+                          "description": "Up to 4 images (repeat the field), each a PNG or JPEG file (the formats the "
+                                         "model reads) of at most 25 MiB; the server resizes each to what the "
                                          "model reads and deletes them once answered."},
             },
         }},

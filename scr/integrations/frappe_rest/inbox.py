@@ -192,7 +192,7 @@ _MAX_PAGES_PER_POLL = 20
 #: (or ``refused_<status>`` for an acceptance refusal); other skips get none.
 SKIP_NOTICES: dict[str, str] = {
     "too_many_images": "يمكن إرسال 4 صور بحد أقصى مع السؤال. أعد إرسال السؤال بعدد أقل من الصور.",
-    "image_unreadable": "تعذّرت قراءة الصورة المرفقة. أرسلها مرة أخرى بصيغة PNG أو JPEG أو DICOM.",
+    "image_unreadable": "تعذّرت قراءة الصورة المرفقة. أرسلها مرة أخرى بصيغة PNG أو JPEG.",
     # B9: more student files in one question than ``RAVEN_INBOX_MAX_BATCH_FILES``.
     "too_many_files": "يمكن إرفاق 3 ملفات بحد أقصى مع السؤال. أعد إرسال السؤال بعدد أقل من الملفات.",
     "refused_403": "لا أستطيع الإجابة على هذا الحساب الآن. تأكد أنك مسجَّل في مقرر منشور ثم أعد المحاولة.",
@@ -201,6 +201,9 @@ SKIP_NOTICES: dict[str, str] = {
     # with its configured numbers (``InboxAcceptance.notice``), this is the default's.
     "refused_429": "وصلت لحد الأسئلة: 10 أسئلة كل 5 دقايق. استنى شوية وابعت تاني.",
 }
+
+#: Acceptance refusals with a notice of their own (``SKIP_NOTICES`` key).
+_REFUSAL_NOTICES: dict[str, str] = {"native_image_unsupported": "image_unreadable"}
 
 #: W6 (2026-11-05): the fixed replies about a student's file.  ``received``
 #: is the pending text; ``refused`` takes one of ``FILE_REFUSAL_REASONS``.
@@ -873,10 +876,12 @@ class RavenInboxPoller:
         if acceptance.outcome == "skipped":
             report.skip(acceptance.reason or "refused")
             if acceptance.status is not None:
+                # A refusal named for its own notice (an image the model does
+                # not read, 2026-11-16) says that; any other says its status's.
                 await self._skip_notice(
                     f"refused_{acceptance.status}", channel_id=question.channel_id,
                     message_id=question.message_id, revision=question.source_revision, report=report,
-                    text=acceptance.notice,
+                    text=acceptance.notice or SKIP_NOTICES.get(_REFUSAL_NOTICES.get(acceptance.reason or "", "")),
                 )
             return
         report.accepted += 1

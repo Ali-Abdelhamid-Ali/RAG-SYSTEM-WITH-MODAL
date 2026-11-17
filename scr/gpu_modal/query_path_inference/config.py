@@ -166,7 +166,8 @@ class QueryPathSettings(BaseModel):
     # a longer window lowers how many full-length prompts run at once, not
     # whether the model loads.
     sglang_context_length: int = Field(32_768, ge=1, description="Maximum prompt plus completion token context.")
-    max_new_tokens: int = Field(2_048, ge=1, description="Maximum generated completion tokens.")
+    # 2048 -> 8000 by the owner on 2026-11-16 (every answer, text or image).
+    max_new_tokens: int = Field(8_000, ge=1, description="Maximum generated completion tokens.")
     sglang_chunked_prefill_size: int = Field(4_096, ge=1, description="Maximum tokens per SGLang prefill chunk.")
     sglang_max_prefill_tokens: int = Field(16_384, ge=1, description="Maximum tokens in one SGLang prefill batch.")
     sglang_schedule_policy: Literal["fcfs", "lpm"] = Field("fcfs", description="SGLang request scheduling policy.")

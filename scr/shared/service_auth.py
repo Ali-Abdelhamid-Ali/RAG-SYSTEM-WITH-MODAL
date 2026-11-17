@@ -59,7 +59,9 @@ MAX_SIGNED_BODY_BYTES = 98_304
 # image on the native chat-completions route.  The route/path check below keeps
 # every other Gateway operation at the generic cap, including embeddings and
 # reranking.  Keep this in sync with the Gateway's independent transport cap.
-MAX_GATEWAY_CHAT_IMAGE_SIGNED_BODY_BYTES = 14 * 1024 * 1024
+# 14 -> 32 MiB (owner, 2026-11-16): every image goes to the model lossless,
+# so four full-size PNGs (about 4.9 MB each before base64) must fit.
+MAX_GATEWAY_CHAT_IMAGE_SIGNED_BODY_BYTES = 32 * 1024 * 1024
 # Library uploads have their own larger signed envelope: the content ceiling
 # plus 64 KiB for multipart framing and small resource fields.  The ceiling is
 # ``MAX_UPLOAD_BYTES`` (``scr/helper``, default 50 MiB), read here by the same

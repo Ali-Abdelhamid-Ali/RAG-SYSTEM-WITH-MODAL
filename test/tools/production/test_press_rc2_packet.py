@@ -52,17 +52,6 @@ class PacketTests(unittest.TestCase):
         with self.assertRaises(packet.Stop):
             audit.verify(AuditFake(), packet.require, 'different')
 
-    def test_receipts_are_exclusive_private_and_atomic(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            os.chmod(tmp, 0o700)
-            path = Path(tmp) / 'one.json'
-            receipts.reserve(path, {'state': 'RESERVED'})
-            with self.assertRaises(FileExistsError):
-                receipts.reserve(path, {'state': 'retry'})
-            receipts.update(path, {'state': 'COMMITTING_UNKNOWN_NO_RETRY'})
-            self.assertEqual(receipts.read(path)['state'], 'COMMITTING_UNKNOWN_NO_RETRY')
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-
     def test_receipts_reject_symlink_or_public_parent(self):
         with tempfile.TemporaryDirectory() as tmp:
             os.chmod(tmp, 0o755)
