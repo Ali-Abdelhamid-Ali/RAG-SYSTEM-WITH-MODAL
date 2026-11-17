@@ -846,7 +846,7 @@ class LangSmithTraceExporter:
         except LangSmithNotFoundError:
             # The same UUID survives every retry; any outcome is read back.
             try:self._client.create_feedback(run_id=root_id,key=key,value=value,feedback_id=event_id,session_id=str(project_id),
-                stop_after_attempt=1)
+                stop_after_attempt=1,extend_trace_retention=False)
             except Exception:pass
             feedback=self._client.read_feedback(event_id)
         remote_value=get(feedback,'value')
