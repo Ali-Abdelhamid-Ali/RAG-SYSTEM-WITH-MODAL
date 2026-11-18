@@ -24,7 +24,6 @@ from scr.stores.access import StudentAccessContext
 from scr.stores.library.contracts import LibraryActor, canonical_lms_course_ref
 
 STUDENT = "student@example.invalid"
-IDENTITY_EPOCH = "a" * 64
 ANATOMY = canonical_lms_course_ref("anatomy-101")
 
 
@@ -129,7 +128,7 @@ def test_no_library_runtime_is_the_canonical_503() -> None:
 def _access(chat_id, *, channel: str | None = "dm-student") -> ResolvedChatAccess:
     return ResolvedChatAccess(
         chat_id=chat_id,
-        owner=StudentAccessContext(user_id=STUDENT, role="student", course_offering_ids=(), identity_epoch=IDENTITY_EPOCH),
+        owner=StudentAccessContext(user_id=STUDENT, role="student", course_offering_ids=()),
         owner_kind="raven",
         site="lms.example",
         channel_id=channel,
@@ -170,7 +169,6 @@ def test_the_route_stores_the_course_for_the_signed_owner_and_channel(monkeypatc
     assert receipt.model_dump() == {"status": "selected"}
     assert stored == [{
         "owner_user_id": STUDENT, "site": "lms.example", "channel_id": "dm-student", "course_key": ANATOMY,
-        "identity_epoch": IDENTITY_EPOCH,
     }]
 
 
@@ -243,8 +241,7 @@ def test_the_clear_route_forgets_the_choice_for_the_signed_owner_and_channel(mon
     cleared = _clear_route(monkeypatch)
     receipt = asyncio.run(service.clear_chat_library_selection(uuid4(), object()))
     assert receipt.model_dump() == {"status": "cleared"}
-    assert cleared == [{"owner_user_id": STUDENT, "site": "lms.example", "channel_id": "dm-student",
-                        "identity_epoch": IDENTITY_EPOCH}]
+    assert cleared == [{"owner_user_id": STUDENT, "site": "lms.example", "channel_id": "dm-student"}]
 
 
 def test_the_clear_route_without_a_channel_claim_is_not_found(monkeypatch: pytest.MonkeyPatch) -> None:

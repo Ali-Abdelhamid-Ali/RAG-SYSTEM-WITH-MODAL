@@ -52,9 +52,6 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
-from scr.integrations.frappe_rest.inbox_identity_barrier import InboxIdentityBarrier
-from scr.shared.account_epoch_evidence import message_account_epoch
-from scr.shared.retirement_http_admission import retirement_http_enabled
 from scr.DB.crud.jobs import RagChatJobRepository
 from scr.DB.crud.raven_inbox_cursor import SqlAlchemyInboxCursorStore
 from scr.integrations.frappe_rest.composition import RavenIntegration, raven_integration_for
@@ -151,9 +148,17 @@ class NativeJobInboxAcceptor:
         self._clock = clock
 
     async def accept(self, question: InboxQuestion) -> InboxAcceptance:
-        protected = retirement_http_enabled({'app': self._app})
-        if not protected or getattr(self._app.state, 'retirement_http_barrier', None) is None:
-            return InboxAcceptance('retry', reason='identity_unavailable')
+        if question.parent_channel_id is not None:
+            try:
+                await _seed_thread_courses(
+                    self._app, owner_user_id=question.owner_user_id, channel_id=question.channel_id,
+                    parent_channel_id=question.parent_channel_id,
+                )
+            except ValueError:
+                return InboxAcceptance("skipped", reason="invalid_thread")
+            except Exception as error:  # noqa: BLE001 - the store is unavailable: try this question again later
+                LOGGER.warning("raven_inbox_thread_seed_failed error_type=%s", type(error).__name__)
+                return InboxAcceptance("retry", reason="thread_seed_unavailable")
         try:
             payload = RavenJobRequest(
                 owner_user_id=question.owner_user_id,
@@ -176,8 +181,7 @@ class NativeJobInboxAcceptor:
             if over:
                 return InboxAcceptance("skipped", reason="rate_limited", status=429, notice=self._rate_limit.notice())
         try:
-            parent = {"parent_channel_id": question.parent_channel_id} if question.parent_channel_id else {}
-            accepted = await accept_native_job(payload, _application_request(self._app), **parent)
+            accepted = await accept_native_job(payload, _application_request(self._app))
         except HTTPException as error:
             reason = _refusal_code(error)
             if error.status_code in _SKIP_STATUSES:
@@ -210,15 +214,14 @@ class NativeJobInboxAcceptor:
         return recent >= limit.limit_per_window
 
 
-async def _seed_thread_courses(app: Any, *, owner_user_id: str, channel_id: str, parent_channel_id: str,
-                               identity_epoch: str | None = None) -> Any:
+async def _seed_thread_courses(app: Any, *, owner_user_id: str, channel_id: str, parent_channel_id: str) -> Any:
     """A thread's chosen courses, seeded from its parent DM (M13 T16 ``inherit_native_course_selection``)."""
 
     session_factory = app.state.raven_chat_session_factory
     site = app.state.raven_chat_settings.site
     return await anyio.to_thread.run_sync(lambda: inherit_native_course_selection(
         session_factory, owner_user_id=owner_user_id, site=site, channel_id=channel_id,
-        parent_channel_id=parent_channel_id, identity_epoch=identity_epoch,
+        parent_channel_id=parent_channel_id,
     ))
 
 
@@ -248,28 +251,22 @@ class LibraryInboxFileIntake:
     The library's refusals become reasons; an outage becomes ``retry``.
     """
 
-    requires_creation_evidence = True
-
     def __init__(self, app: Any) -> None:
         self._app = app
 
-    async def course(self, *, owner_user_id: str, channel_id: str, parent_channel_id: str | None,
-                     message_created_at: datetime | None = None) -> FileCourse:
+    async def course(self, *, owner_user_id: str, channel_id: str, parent_channel_id: str | None) -> FileCourse:
         if getattr(self._app.state, "rag_library_runtime", None) is None:
             return FileCourse("retry")
         try:
-            epoch = await anyio.to_thread.run_sync(lambda: message_account_epoch(
-                self._app, owner_user_id=owner_user_id, message_created_at=message_created_at))
             if parent_channel_id is not None:
                 state = await _seed_thread_courses(
                     self._app, owner_user_id=owner_user_id, channel_id=channel_id, parent_channel_id=parent_channel_id,
-                    identity_epoch=epoch,
                 )
             else:
                 session_factory = self._app.state.raven_chat_session_factory
                 site = self._app.state.raven_chat_settings.site
                 state = await anyio.to_thread.run_sync(lambda: load_native_course_selection(
-                    session_factory, owner_user_id=owner_user_id, site=site, channel_id=channel_id, identity_epoch=epoch,
+                    session_factory, owner_user_id=owner_user_id, site=site, channel_id=channel_id,
                 ))
         except Exception as error:  # noqa: BLE001 - the chat store is unavailable
             LOGGER.warning("raven_inbox_file_course_unreadable error_type=%s", type(error).__name__)
@@ -373,7 +370,6 @@ class NativeAnswerJobsAdapter:
                 reply_key=str(deterministic_reply_id(row.site, row.channel_id, row.question_message_id, row.source_revision)),
                 state=row.state,
                 failure_kind=row.failure_kind,
-                owner_identity_epoch=getattr(row, "owner_identity_epoch", None),
             )
             for row in rows
         ]
@@ -435,14 +431,7 @@ def build_raven_inbox(
     session_factory = getattr(app.state, "raven_chat_session_factory", None)
     if chat_settings is None or session_factory is None:
         raise RuntimeError("the Raven inbox requires the configured native chat runtime")
-    barrier = getattr(app.state, "retirement_http_barrier", None)
-    provider = getattr(app.state, 'account_epoch_evidence', None)
-    if (not retirement_http_enabled({'app': app}) or barrier is None
-            or not callable(getattr(provider, 'account_evidence', None))):
-        raise RuntimeError('inbox identity admission unavailable')
     client = integration.rest_client()
-    identity_barrier = (InboxIdentityBarrier(barrier=barrier, identity_client=integration.admission_identity_client(),
-                                             site=chat_settings.site) if barrier is not None else None)
     poller = RavenInboxPoller(
         client=client,
         reader=FrappeRestRavenReader(client),
@@ -453,7 +442,6 @@ def build_raven_inbox(
         settings=settings,
         site=chat_settings.site,
         owner=owner,
-        identity_barrier=identity_barrier,
         file_intake=LibraryInboxFileIntake(app),
         reply_threads=ReplyThreads(
             client,

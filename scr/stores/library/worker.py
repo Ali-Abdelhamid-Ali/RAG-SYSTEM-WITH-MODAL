@@ -15,9 +15,6 @@ them exactly like an upload.  A worker without the service never claims an
 """
 
 from __future__ import annotations
-from scr.stores.access.retirement_worker_barrier import RetirementWorkerBarrier
-from scr.trace_writer_fence import TraceWriterFence
-from scr.stores.library.trace_ingestion_identity import IngestionTraceIdentity
 
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -97,8 +94,6 @@ from .model_wait import LibraryModelWaitSettings, ModelReadinessProbe, ModelWait
 from .pipeline import LibraryIndexPipeline, manifest_skipped_pages
 from .qdrant import LibraryQdrantError, LibraryQdrantSettings
 from .storage import LibraryOriginalStore
-from .semantic_scope_lock import semantic_version_lock
-from .semantic_checkpoint_cleanup import remove_semantic_checkpoint_scope
 
 LOGGER = logging.getLogger("raven.library.worker")
 
@@ -503,13 +498,11 @@ class LibraryWorker:
         hybrid_qdrant: LibraryHybridQdrantStore,
         lease_seconds: int = 300,
         allowed_job_ids: frozenset[UUID] | None = None,
-        allowed_cleanup_job_ids: frozenset[UUID] | None = None,
         trace_sink=None,
         lms_sync: LmsSyncService | None = None,
         lms_sync_interval_seconds: int | None = None,
         model_gate: ModelWaitGate | None = None,
         alert_sink: LmsSyncAlertSink | None = None,
-        semantic_checkpoint_root: str | None = None,
     ) -> None:
         if not 1 <= lease_seconds <= 3_600:
             raise ValueError("RAVEN_LIBRARY_JOB_LEASE_SECONDS must be 1..3600")
@@ -517,11 +510,6 @@ class LibraryWorker:
             raise ValueError("an LMS sync interval needs an LMS sync service")
         if allowed_job_ids is not None and (not isinstance(allowed_job_ids, frozenset) or len(allowed_job_ids) > 100 or any(type(value) is not UUID for value in allowed_job_ids)):
             raise ValueError("library job allowlist is invalid")
-        if allowed_cleanup_job_ids is not None and (allowed_job_ids is not None or not isinstance(allowed_cleanup_job_ids, frozenset)
-                or len(allowed_cleanup_job_ids) > 100 or any(type(value) is not UUID for value in allowed_cleanup_job_ids)):
-            raise ValueError("library cleanup allowlist is invalid")
-        self._allowed_cleanup_job_ids = allowed_cleanup_job_ids
-        self._semantic_checkpoint_root = semantic_checkpoint_root
         self._allowed_job_ids = allowed_job_ids
         self._session_factory = session_factory
         self._pipeline = pipeline
@@ -543,9 +531,6 @@ class LibraryWorker:
         self._model_gate = model_gate if model_gate is not None else ModelWaitGate(probe=None)
         # C2: optional operator alert when an LMS sync fails (locked by default).
         self._alert_sink = alert_sink
-
-    def _has_job_allowlist(self) -> bool:
-        return self._allowed_job_ids is not None or getattr(self, "_allowed_cleanup_job_ids", None) is not None
 
     def _begin_ingestion_trace(self, job: ClaimedLibraryJob, context: object) -> None:
         self._active_trace = None
@@ -580,7 +565,7 @@ class LibraryWorker:
     def _ensure_periodic_lms_sync_due(self) -> None:
         # A restricted worker, including an empty allowlist, must never queue
         # global work. Repository interval/busy guards remain authoritative.
-        if self._has_job_allowlist() or self._lms_sync is None or self._lms_sync_interval_seconds is None:
+        if self._allowed_job_ids is not None or self._lms_sync is None or self._lms_sync_interval_seconds is None:
             return
         now = monotonic()
         if self._next_lms_sync_check is not None and now < self._next_lms_sync_check:
@@ -604,7 +589,7 @@ class LibraryWorker:
             SafeStageTimer.begin("sql_transaction").fail(error)
             return LibraryWorkerResult(job_id=None, outcome="failed")
         if claimed is None:
-            if self._has_job_allowlist():
+            if self._allowed_job_ids is not None:
                 return LibraryWorkerResult(job_id=None, outcome="idle")
             try:
                 self._transaction(
@@ -758,12 +743,7 @@ class LibraryWorker:
                 with observing as observation:
                     if observation is not None and self._active_trace is not None:
                         self._active_trace.observed(observation)
-                    if self._semantic_checkpoint_root:
-                        with semantic_version_lock(self._semantic_checkpoint_root, context.version_id, create_root=True):
-                            lease.renew_now()  # authoritative fence, checked after the filesystem lock
-                            draft, chunks = self._pipeline.prepare(context)
-                    else:
-                        draft, chunks = self._pipeline.prepare(context)
+                    draft, chunks = self._pipeline.prepare(context)
             self._trace_stage("extraction", extraction_started)
             if self._active_trace is not None:
                 try:
@@ -843,11 +823,6 @@ class LibraryWorker:
                         relative_path=context.original_relative_path,
                         retention=context.original_retention,
                     )
-                if self._semantic_checkpoint_root:
-                    with semantic_version_lock(self._semantic_checkpoint_root, context.version_id):
-                        lease.renew_now()  # verify this cleanup fence after waiting for the writer
-                        remove_semantic_checkpoint_scope(root=self._semantic_checkpoint_root,
-                            version_id=context.version_id, original_digest=context.original_digest)
                 self._transaction(
                     lambda repository: repository.complete_job(
                         job_id=context.job_id,
@@ -877,7 +852,7 @@ class LibraryWorker:
         jobs never depend on it.
         """
 
-        if self._has_job_allowlist():
+        if self._allowed_job_ids is not None:
             return True
         return self._model_gate.gpu_claim_allowed(
             lambda: bool(self._transaction(lambda repository: repository.due_gpu_job_exists(datetime.now(UTC))))
@@ -887,14 +862,9 @@ class LibraryWorker:
         ready = local_gpu_gate.local_gpu_ready() and self._gpu_claim_allowed()
         def claim(repository: LibraryRepository):
             options = {"include_lms_sync": True} if self._lms_sync is not None else {}
-            if getattr(self, "_allowed_cleanup_job_ids", None) is not None:
-                options["allowed_cleanup_job_ids"] = self._allowed_cleanup_job_ids
-                options["include_index"] = False
-                options["include_lms_sync"] = False
             if not ready:
                 options["include_index"] = False
-            job = repository.claim_next_job(lease_seconds=self._lease_seconds,
-                allowed_job_ids=self._allowed_job_ids, **options)
+            job = repository.claim_next_job(lease_seconds=self._lease_seconds, allowed_job_ids=self._allowed_job_ids, **options)
             if job is None:
                 return None
             if job.kind == LMS_SYNC_JOB_KIND and self._lms_sync is not None:
@@ -1043,10 +1013,6 @@ def run_library_worker_from_environment(
             hybrid_embedder=hybrid_embedder, embedding_timeout_seconds=runtime.embedding_timeout_seconds,
         )
         session_factory = create_session_factory(DatabaseSettings.from_environment())
-        if getattr(trace_sink, "enabled", False):
-            trace_sink.set_retirement_fence(TraceWriterFence(
-                RetirementWorkerBarrier(str(originals.root), session_factory),
-                ingestion_identity_reader=IngestionTraceIdentity(session_factory)))
         lms_sync = None if lms_sync_factory is None else lms_sync_factory(
             session_factory=session_factory, originals=originals,
         )
@@ -1067,7 +1033,6 @@ def run_library_worker_from_environment(
             lms_sync_interval_seconds=None if lms_sync is None else lms_sync[1],
             model_gate=ModelWaitGate(probe=model_probe, settings=LibraryModelWaitSettings.from_environment()),
             alert_sink=alert_sink,
-            semantic_checkpoint_root=os.getenv("RAVEN_LIBRARY_SEMANTIC_CHECKPOINT_ROOT") or None,
         )
         hybrid_qdrant.provision()
         while True:

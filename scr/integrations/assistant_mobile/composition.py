@@ -48,8 +48,6 @@ from uuid import UUID
 from fastapi import FastAPI, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
-from scr.integrations.frappe_rest.job_identity_epoch import job_identity_epoch
-from scr.integrations.assistant_mobile.question_image_reservation import GuardedQuestionImageStager
 from scr.DB.schemas.native_library import cited_source_lines, strip_cited_sources_block, NativeLibrarySelection
 from scr.integrations.assistant_mobile.auth import (
     BearerIdentityVerifier,
@@ -131,9 +129,9 @@ class BearerTokenIdentity:
     def __init__(self, verifier: BearerIdentityVerifier) -> None:
         self._verifier = verifier
 
-    def verify(self, token: str, *, client_ip: str, require_epoch: bool = False) -> StudentPrincipal:
+    def verify(self, token: str, *, client_ip: str) -> StudentPrincipal:
         try:
-            return self._verifier.verify(token, client_ip=client_ip, require_epoch=require_epoch)
+            return self._verifier.verify(token, client_ip=client_ip)
         except MobileAuthDenied as denied:
             raise MobileRefusal(401, "Not permitted", reason=denied.reason) from None
         except MobileAuthThrottled:
@@ -157,9 +155,7 @@ class DevStaticTokenIdentity:
         self._secret = secret.encode("utf-8")
         self._identities = identities
 
-    def verify(self, token: str, *, client_ip: str, require_epoch: bool = False) -> StudentPrincipal:
-        if require_epoch:
-            raise MobileUnavailable("identity epoch unavailable", reason="frappe_unavailable")
+    def verify(self, token: str, *, client_ip: str) -> StudentPrincipal:
         del client_ip  # the local backend has no failed-check budget
         secret, separator, user = token.partition(":")
         if not separator or not hmac.compare_digest(secret.encode("utf-8"), self._secret):
@@ -293,12 +289,7 @@ class RequestStudentFiles:
         self, *, owner_user_id: str, course: str, filename: str, content_type: str | None, content: bytes,
         idempotency_key: str,
     ) -> MobileFile:
-        principal = getattr(self._request.state, "mobile_upload_principal", None)
-        if not isinstance(principal, StudentPrincipal) or principal.sub != owner_user_id or principal.identity_epoch is None:
-            raise MobileUnavailable("identity epoch unavailable", reason="frappe_unavailable")
-        resolved = await self._actor(owner_user_id, fresh_identity=True)
-        if resolved.actor.owner_user_id != owner_user_id or resolved.actor.identity_epoch != principal.identity_epoch:
-            raise MobileUnavailable("identity epoch unavailable", reason="frappe_unavailable")
+        resolved = await self._actor(owner_user_id)
         accepted = await self._library(
             StudentFiles(resolved.runtime).stage, actor=resolved.actor, course_ref=canonical_lms_course_ref(course),
             filename=filename, content_type=content_type, content=content, idempotency_key=idempotency_key,
@@ -347,9 +338,9 @@ class RequestStudentFiles:
                 raise MobileRefusal(404, "File not found.", reason="foreign_file") from None
             raise
 
-    async def _actor(self, owner_user_id: str, *, fresh_identity: bool = False) -> Any:
+    async def _actor(self, owner_user_id: str) -> Any:
         try:
-            return await resolve_library_actor_for_owner(self._request, owner_user_id=owner_user_id, fresh_identity=fresh_identity)
+            return await resolve_library_actor_for_owner(self._request, owner_user_id=owner_user_id)
         except HTTPException as error:
             raise _mobile_error(error) from None
 
@@ -460,10 +451,10 @@ class NativeMaterialRelease:
     def __init__(self, session_factory: Callable[[], Any]) -> None:
         self._session_factory = session_factory
 
-    def __call__(self, *, owner_user_id: str, site: str, channel_id: str, identity_epoch: str | None = None) -> None:
+    def __call__(self, *, owner_user_id: str, site: str, channel_id: str) -> None:
         with self._session_factory() as session, session.begin():
             ChatMemoryRepository(session).release_native_library_binding(
-                access=StudentAccessContext(user_id=owner_user_id, role="student", course_offering_ids=(), identity_epoch=identity_epoch),
+                access=StudentAccessContext(user_id=owner_user_id, role="student", course_offering_ids=()),
                 state_id=deterministic_native_conversation_state_id(site, channel_id),
                 site=site, channel_id=channel_id,
             )
@@ -502,8 +493,6 @@ class MobileQuestionSources:
 def mobile_bearer_verifier(
     client: Any, settings: AssistantMobileSettings, *, redis_url: str = "",
     auth_state: SharedAuthStateSettings | None = None,
-    identity_epoch_resolver: Callable[[str], str] | None = None,
-    positive_cache_guard=None,
 ) -> BearerIdentityVerifier:
     """The mobile API's token check, its bounds from the typed settings.
 
@@ -526,8 +515,6 @@ def mobile_bearer_verifier(
         limiter=state.limiter,
         positive_cache=state.positive,
         negative_cache=state.negative,
-        identity_epoch_resolver=identity_epoch_resolver,
-        positive_cache_guard=positive_cache_guard,
     )
 
 
@@ -551,9 +538,6 @@ def build_assistant_mobile_service(
         LOGGER.error("assistant_mobile_unavailable reason=library_runtime_missing")
         return None
     adapter = RavenNativeSourceAdapter(site=chat_settings.site, resolver=None)  # type: ignore[arg-type]
-    def cache_guard_for_site():
-        barrier = getattr(app.state, "retirement_http_barrier", None)
-        return None if barrier is None else lambda owner, epoch: barrier.acquire_worker(site=chat_settings.site, owner_user_id=owner, identity_epoch=epoch)
     if integration.identity_source.source == "dev_static":
         identities = integration.library_identity_client()
         verifier: Any = DevStaticTokenIdentity(secret=chat_settings.service_token, identities=identities)
@@ -563,7 +547,6 @@ def build_assistant_mobile_service(
                 mobile_bearer_verifier(
                     FrappeRestClient.for_token_checks(settings.dev_token_site), settings,
                     redis_url=getattr(chat_settings, "redis_url", "") or "",
-                    positive_cache_guard=cache_guard_for_site(),
                 )
             )
             LOGGER.warning("assistant_mobile_dev_real_tokens site=%s", settings.dev_token_site)
@@ -572,9 +555,6 @@ def build_assistant_mobile_service(
         client = integration.rest_client()
         verifier = BearerTokenIdentity(mobile_bearer_verifier(
             client, settings, redis_url=getattr(chat_settings, "redis_url", "") or "",
-            identity_epoch_resolver=partial(job_identity_epoch, integration.admission_identity_client()
-                if getattr(app.state, "retirement_http_barrier", None) is not None else client),
-            positive_cache_guard=cache_guard_for_site(),
         ))
         enrollments = FrappeEnrollmentReader(client, cache=TtlCache(
             ttl_seconds=client.settings.identity_cache_seconds,
@@ -593,7 +573,7 @@ def build_assistant_mobile_service(
         selection_factory=RequestSelectionResolver,
         site=chat_settings.site,
         present_text=integration.bidi_settings.present,
-        image_stager=_image_stager(integration, chat_settings, settings, session_factory),
+        image_stager=_image_stager(integration, chat_settings, settings),
         course_catalog_factory=RequestCourseCatalog,
         release_material=NativeMaterialRelease(session_factory),
         job_done=job_done_listener(getattr(chat_settings, "redis_url", "") or ""),
@@ -614,7 +594,7 @@ def job_done_listener(
     return RedisJobDoneListener(settings, partial(redis_client, redis_url, pubsub=True))
 
 
-def _image_stager(integration: Any, chat_settings: Any, settings: AssistantMobileSettings, session_factory: Any) -> MobileImageStager | None:
+def _image_stager(integration: Any, chat_settings: Any, settings: AssistantMobileSettings) -> MobileImageStager | None:
     """Question images wait in the chat Redis; without one configured, an image is refused (503)."""
 
     redis_url = getattr(chat_settings, "redis_url", "")
@@ -622,18 +602,10 @@ def _image_stager(integration: Any, chat_settings: Any, settings: AssistantMobil
     if not isinstance(redis_url, str) or not redis_url or store_factory is None:
         LOGGER.warning("assistant_mobile_images_unavailable reason=no_redis")
         return None
-    if integration.mode != "rest":
-        return None
-    stager = MobileImageStager(
+    return MobileImageStager(
         store_factory(redis_url), ttl_seconds=settings.image_max_age_seconds,
         image_settings=ImageInputSettings.from_environment(),
     )
-    try:
-        return GuardedQuestionImageStager(stager=stager, session_factory=session_factory,
-            site=chat_settings.site, identity_epoch_resolver=partial(job_identity_epoch, integration.rest_client()))
-    except ValueError:
-        LOGGER.warning("assistant_mobile_images_unavailable reason=unsupported_store")
-        return None
 
 
 def install_assistant_mobile_service(app: FastAPI) -> None:

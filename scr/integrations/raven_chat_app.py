@@ -41,9 +41,6 @@ from fastapi import FastAPI, Request
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 
-from scr.integrations.retirement_http_barrier import RetirementHttpBarrierMiddleware, configure_retirement_http
-from scr.integrations.retirement_erasure_composition import create_erasure_ports
-from scr.integrations.frappe_rest.job_identity_epoch import compose_job_account_resolver
 from scr.DB.config import DatabaseSettings
 from scr.DB.crud.answer_read_model import AnswerReadModel
 from scr.DB.crud.jobs import RagChatJobNativeStore
@@ -53,7 +50,6 @@ from scr.integrations.chat_api import install_chat_api_routes
 from scr.integrations.chat_metadata_api import install_chat_metadata_routes
 from scr.integrations.frappe_native_reader import NativeRavenRuntimePorts
 from scr.integrations.frappe_rest.composition import raven_integration_for
-from scr.integrations.frappe_rest.account_epoch_composition import configure_account_epoch_evidence
 from scr.integrations.library_browser import BrowserLibraryService
 from scr.integrations.model_gateway_readiness import (
     ModelGatewayReadiness,
@@ -99,9 +95,6 @@ from scr.integrations.service_auth import (
 from scr.shared.service_auth import MAX_SIGNED_BODY_BYTES
 from scr.stores.access import StudentAccessContext
 from scr.stores.access.identity_retirement import install_admin_bearer_settings, install_identity_retirement_route
-from scr.stores.access.retirement_revocation_route import install_retirement_revocation_route
-from scr.stores.access.retirement_raven_routes import install_retirement_raven_routes
-from scr.stores.access.retirement_status import install_retirement_status_route
 
 
 def create_raven_chat_app(
@@ -168,12 +161,9 @@ def create_raven_chat_app(
         **documentation_urls(),
     )
     app.add_middleware(SignedServiceAuthMiddleware, maximum_bytes=MAX_SIGNED_BODY_BYTES)
-    app.add_middleware(RetirementHttpBarrierMiddleware)
     app.state.chat_service = service
     app.state.chat_store = service._store
     app.state.raven_chat_session_factory = session_factory
-    configure_retirement_http(app, session_factory)
-    configure_account_epoch_evidence(app, integration_for=raven_integration_for)
     app.state.lease_manager = active_leases
     app.state.raven_chat_settings = active
     job_runtime = RavenJobRuntimeSettings.from_environment()
@@ -198,12 +188,18 @@ def create_raven_chat_app(
     # alternatives fail closed while trusted Raven bridge access still works.
     install_chat_api_routes(app)
     install_chat_metadata_routes(app, delivered_answers=AnswerReadModel)
-    # Install the authenticated legacy refusal and the signed revocation receipt.
+    # The standalone app composes the same identity-retirement endpoint the
+    # shared app does.  It is installed here, while the app is being
+    # assembled, rather than from the lifespan: a route added after startup
+    # has begun is a route some requests were already refused by.  It is also
+    # installed unconditionally -- it does not use the isolated-library
+    # runtime -- and its handler answers 404 unless both
+    # ``raven_chat_settings`` and ``raven_chat_session_factory`` are present
+    # on app state, so a deployment that never initialised them gets an
+    # absent endpoint and not a 500.  ``/v1/admin/`` already maps to the
+    # ADMIN purpose in the signed-auth middleware, so no keyring or auth file
+    # changes with it.
     install_identity_retirement_route(app)
-    install_retirement_revocation_route(app)
-    install_retirement_raven_routes(app)
-    app.state.retirement_erasure_ports = create_erasure_ports()
-    install_retirement_status_route(app)
 
     # The shared router also supports a local-cookie authority when mounted by
     # `scr.main`.  This standalone process has no local session runtime, so
@@ -371,8 +367,6 @@ def initialize_raven_chat_service(app: FastAPI) -> tuple[AsyncMedMoClient, Lease
     )
     app.state.chat_store = app.state.chat_service._store
     app.state.raven_chat_session_factory = session_factory
-    configure_retirement_http(app, session_factory)
-    configure_account_epoch_evidence(app, integration_for=raven_integration_for)
     app.state.lease_manager = leases
     app.state.raven_chat_settings = active
     job_runtime = RavenJobRuntimeSettings.from_environment()
@@ -450,8 +444,6 @@ def install_native_raven_job_lifecycle(app: Any) -> NativeRavenRuntimePorts:
         service_auth_settings=getattr(app.state, "raven_service_auth_settings", None),
     )
     runtime = RavenJobRuntimeSettings.from_environment()
-    integration = raven_integration_for(app)
-    identity_epoch_resolver = compose_job_account_resolver(integration)
     job_service = RavenJobService(
         session_factory=session_factory,
         adapter=chat_service._adapter,
@@ -461,7 +453,6 @@ def install_native_raven_job_lifecycle(app: Any) -> NativeRavenRuntimePorts:
         stream_publisher=getattr(app.state, "raven_stream_publisher", None),
         # Capacity plan 2026-11-09: a burst waits for the quota locks.
         accept_lock_wait_seconds=runtime.capacity.accept_lock_wait_seconds,
-        job_identity_epoch_resolver=identity_epoch_resolver,
     )
     app.state.raven_job_service = job_service
     app.state.raven_native_job_lifecycle = RavenNativeJobLifecycle(

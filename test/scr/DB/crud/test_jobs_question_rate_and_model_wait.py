@@ -19,21 +19,17 @@ from scr.shared.mobile_channel import MOBILE_CHANNEL_PREFIX
 
 pytestmark = pytest.mark.non_rag_mariadb
 
-
-@pytest.fixture
-def clock_anchor():
-    """Take a fresh per-test clock, independent of collection time."""
-    return datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+NOW = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
 
 
-def _seed(session, *, now, owner: str, site: str, minutes_ago: int, state: str = "pending", kind: str = "answer",
+def _seed(session, *, owner: str, site: str, minutes_ago: int, state: str = "pending", kind: str = "answer",
           answer_reason: str | None = None, failure_kind: str | None = None, channel: str = "dm-rate"):
     question = f"question {uuid4().hex}"
     job = RagChatJob(
         id=uuid4(), job_key=uuid4().hex * 2, kind=kind, owner_user_id=owner, site=site,
         channel_id=channel, question_message_id=f"q-{uuid4().hex[:8]}", source_revision=0,
         question=question, question_digest=sha256(question.encode()).hexdigest(), state=state,
-        accepted_at=now - timedelta(minutes=minutes_ago), available_at=now - timedelta(minutes=minutes_ago),
+        accepted_at=NOW - timedelta(minutes=minutes_ago), available_at=NOW - timedelta(minutes=minutes_ago),
         answer_reason=answer_reason, failure_kind=failure_kind,
     )
     session.add(job)
@@ -41,21 +37,21 @@ def _seed(session, *, now, owner: str, site: str, minutes_ago: int, state: str =
     return job.id
 
 
-def test_the_question_count_is_both_channels_and_never_a_command(migrated_native_schema, clock_anchor) -> None:
+def test_the_question_count_is_both_channels_and_never_a_command(migrated_native_schema) -> None:
     owner = f"rate.{uuid4().hex[:8]}@example.invalid"
     site = "rate.test"
     with Session(migrated_native_schema) as session, session.begin():
-        raven = _seed(session, now=clock_anchor, owner=owner, site=site, minutes_ago=1)
-        _seed(session, now=clock_anchor, owner=owner, site=site, minutes_ago=2, state="delivered",
+        raven = _seed(session, owner=owner, site=site, minutes_ago=1)
+        _seed(session, owner=owner, site=site, minutes_ago=2, state="delivered",
               channel=MOBILE_CHANNEL_PREFIX + "a" * 64)
-        _seed(session, now=clock_anchor, owner=owner, site=site, minutes_ago=3, state="failed", failure_kind="cancelled")
-        _seed(session, now=clock_anchor, owner=owner, site=site, minutes_ago=4, answer_reason="assistant_command")
-        _seed(session, now=clock_anchor, owner=owner, site=site, minutes_ago=4, answer_reason="assistant_command_image")
-        _seed(session, now=clock_anchor, owner=owner, site=site, minutes_ago=4, kind="title")
-        _seed(session, now=clock_anchor, owner=owner, site=site, minutes_ago=4, state="delivered", answer_reason="model")
-        _seed(session, now=clock_anchor, owner=owner, site=site, minutes_ago=30)  # outside the window
-        _seed(session, now=clock_anchor, owner="someone.else@example.invalid", site=site, minutes_ago=1)
-    since = clock_anchor.replace(tzinfo=UTC) - timedelta(minutes=10)
+        _seed(session, owner=owner, site=site, minutes_ago=3, state="failed", failure_kind="cancelled")
+        _seed(session, owner=owner, site=site, minutes_ago=4, answer_reason="assistant_command")
+        _seed(session, owner=owner, site=site, minutes_ago=4, answer_reason="assistant_command_image")
+        _seed(session, owner=owner, site=site, minutes_ago=4, kind="title")
+        _seed(session, owner=owner, site=site, minutes_ago=4, state="delivered", answer_reason="model")
+        _seed(session, owner=owner, site=site, minutes_ago=30)  # outside the window
+        _seed(session, owner="someone.else@example.invalid", site=site, minutes_ago=1)
+    since = datetime.now(UTC) - timedelta(minutes=10)
     with Session(migrated_native_schema) as session:
         jobs = RagChatJobRepository(session)
         assert jobs.count_student_questions_since(owner_user_id=owner, since=since) == 4
@@ -66,20 +62,20 @@ def test_the_question_count_is_both_channels_and_never_a_command(migrated_native
         assert jobs.answer_job_exists(job_id=uuid4()) is False
 
 
-def test_only_raven_answers_waiting_for_a_cold_model_are_listed(migrated_native_schema, clock_anchor) -> None:
+def test_only_raven_answers_waiting_for_a_cold_model_are_listed(migrated_native_schema) -> None:
     owner = f"cold.{uuid4().hex[:8]}@example.invalid"
     site = f"cold-{uuid4().hex[:8]}.test"
     with Session(migrated_native_schema) as session, session.begin():
-        oldest = _seed(session, now=clock_anchor, owner=owner, site=site, minutes_ago=5, failure_kind=MODEL_COLD_START_FAILURE_KIND)
-        claimed = _seed(session, now=clock_anchor, owner=owner, site=site, minutes_ago=4, state="processing",
+        oldest = _seed(session, owner=owner, site=site, minutes_ago=5, failure_kind=MODEL_COLD_START_FAILURE_KIND)
+        claimed = _seed(session, owner=owner, site=site, minutes_ago=4, state="processing",
                         failure_kind=MODEL_COLD_START_FAILURE_KIND)
-        _seed(session, now=clock_anchor, owner=owner, site=site, minutes_ago=3, failure_kind="model_capacity")
-        _seed(session, now=clock_anchor, owner=owner, site=site, minutes_ago=3)  # not waiting
-        generating = _seed(session, now=clock_anchor, owner=owner, site=site, minutes_ago=3, state="generating",
+        _seed(session, owner=owner, site=site, minutes_ago=3, failure_kind="model_capacity")
+        _seed(session, owner=owner, site=site, minutes_ago=3)  # not waiting
+        generating = _seed(session, owner=owner, site=site, minutes_ago=3, state="generating",
                            failure_kind=MODEL_COLD_START_FAILURE_KIND)
-        _seed(session, now=clock_anchor, owner=owner, site=site, minutes_ago=3, failure_kind=MODEL_COLD_START_FAILURE_KIND,
+        _seed(session, owner=owner, site=site, minutes_ago=3, failure_kind=MODEL_COLD_START_FAILURE_KIND,
               channel=MOBILE_CHANNEL_PREFIX + "b" * 64)
-        _seed(session, now=clock_anchor, owner=owner, site="elsewhere.test", minutes_ago=3, failure_kind=MODEL_COLD_START_FAILURE_KIND)
+        _seed(session, owner=owner, site="elsewhere.test", minutes_ago=3, failure_kind=MODEL_COLD_START_FAILURE_KIND)
     with Session(migrated_native_schema) as session:
         jobs = RagChatJobRepository(session)
         rows = jobs.list_native_answers_waiting_for_model(site=site, limit=10)

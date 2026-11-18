@@ -184,7 +184,6 @@ class RavenIntegration:
         self._rest_settings = rest_settings if rest_settings is not None else getattr(rest_client, "settings", None)
         # An injected client (tests, or a caller that owns the pool) is used as is.
         self._client: FrappeRestClient | None = rest_client
-        self._admission_client: FrappeRestClient | None = None
         self._lock = Lock()
 
     def rest_client(self) -> FrappeRestClient:
@@ -194,22 +193,6 @@ class RavenIntegration:
             if self._client is None:
                 self._client = FrappeRestClient.from_settings(self._rest_settings)
             return self._client
-
-    def admission_identity_client(self) -> FrappeRestClient:
-        """A dedicated no-retry client for identity checks held under SQL locks.
-
-        The same service credential and verified TLS policy apply. The 3-second
-        httpx phase timeout is a configuration bound, not an end-to-end SLA.
-        """
-        if self.mode != "rest" or self._rest_settings is None:
-            raise RuntimeError("the admission identity client exists only in rest mode")
-        with self._lock:
-            if self._admission_client is None:
-                settings = replace(self._rest_settings, max_retries=0,
-                    request_timeout_seconds=min(3.0, self._rest_settings.request_timeout_seconds),
-                    connect_timeout_seconds=min(3.0, self._rest_settings.connect_timeout_seconds))
-                self._admission_client = FrappeRestClient.from_settings(settings)
-            return self._admission_client
 
     def native_ports(
         self, *, site: str, service_auth_settings: Any | None = None,
@@ -322,13 +305,8 @@ class RavenIntegration:
     def close(self) -> None:
         with self._lock:
             client, self._client = self._client, None
-            admission, self._admission_client = self._admission_client, None
-        try:
-            if client is not None:
-                client.close()
-        finally:
-            if admission is not None:
-                admission.close()
+        if client is not None:
+            client.close()
 
 
 def raven_integration_from_environment(environ: Mapping[str, str] | None = None) -> RavenIntegration:

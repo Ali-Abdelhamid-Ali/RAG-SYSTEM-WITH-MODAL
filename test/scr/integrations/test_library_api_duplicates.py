@@ -14,16 +14,14 @@ from sqlalchemy.orm import sessionmaker
 from scr.DB.models.rag_library import RagLibraryJob, RagLibraryResource, RagLibraryResourceKeyAlias
 from scr.integrations.library_access import IsolatedLibraryRuntime
 from scr.integrations.library_api import LibraryApiService, StudentFiles
-from scr.stores.library.contracts import LibraryActor, identity_epoch_digest
+from scr.stores.library.contracts import LibraryActor
 from scr.stores.library.storage import LibraryOriginalStore
 
 pytestmark = pytest.mark.non_rag_mariadb
 
 COURSE = "course/duplicates"
-CREATED = "2025-01-02 03:04:05.000000"
-EPOCHS = {owner: identity_epoch_digest(owner_user_id=owner, created=CREATED) for owner in ("student", "other")}
-STUDENT = LibraryActor("student", frozenset(), frozenset({COURSE}), identity_epoch=EPOCHS["student"])
-OTHER = LibraryActor("other", frozenset(), frozenset({COURSE}), identity_epoch=EPOCHS["other"])
+STUDENT = LibraryActor("student", frozenset(), frozenset({COURSE}))
+OTHER = LibraryActor("other", frozenset(), frozenset({COURSE}))
 
 
 @pytest.fixture
@@ -32,8 +30,7 @@ def runtime(migrated_native_schema, tmp_path: Path) -> IsolatedLibraryRuntime:
     with factory.begin() as session:
         session.execute(text("INSERT IGNORE INTO tabUser (name) VALUES ('student'), ('other')"))
     return IsolatedLibraryRuntime(session_factory=factory, identity_resolver=object(),
-                                  original_store=LibraryOriginalStore(tmp_path), site="raven.localhost",
-                                  account_epoch_resolver=EPOCHS.__getitem__)
+                                  original_store=LibraryOriginalStore(tmp_path))
 
 
 def _stage(runtime, *, key: str, content: bytes = b"the same notes", actor=STUDENT, filename="notes.txt"):
@@ -42,7 +39,7 @@ def _stage(runtime, *, key: str, content: bytes = b"the same notes", actor=STUDE
 
 
 def _files(runtime) -> int:
-    return sum(1 for path in (runtime.original_store._root / "private").rglob("*") if path.is_file())
+    return sum(1 for path in runtime.original_store._root.rglob("*") if path.is_file())
 
 
 def _count(runtime, model) -> int:

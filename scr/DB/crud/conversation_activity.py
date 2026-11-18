@@ -210,7 +210,6 @@ class NativeConversationActivityRepository:
         reference: RavenConversationRef,
         payload: NativeChatEventCreate,
         ledger: NativeConversationEventLedger,
-        identity_epoch: str | None = None,
     ) -> tuple[str, UUID]:
         """Admit one server-bucketed native event; store nothing about it.
 
@@ -224,7 +223,7 @@ class NativeConversationActivityRepository:
         bucket = now.replace(
             second=(now.second // NATIVE_EVENT_BUCKET_SECONDS) * NATIVE_EVENT_BUCKET_SECONDS, microsecond=0
         )
-        self._lock_native_conversation_bucket(reference=reference, bucket=bucket, identity_epoch=identity_epoch)
+        self._lock_native_conversation_bucket(reference=reference, bucket=bucket)
         return ledger.admit(reference=reference, payload=payload, bucket=bucket)
 
     def set_feedback(
@@ -306,7 +305,7 @@ class NativeConversationActivityRepository:
         return acknowledgement if acknowledgement is not None else existing
 
     def _lock_native_conversation_bucket(
-        self, *, reference: RavenConversationRef, bucket, identity_epoch: str | None = None
+        self, *, reference: RavenConversationRef, bucket
     ) -> None:
         """Create the conversation's typed state row if absent, then lock it.
 
@@ -318,7 +317,7 @@ class NativeConversationActivityRepository:
         access = StudentAccessContext(
             user_id=reference.owner_user_id,
             role="student",
-            course_offering_ids=(), identity_epoch=identity_epoch,
+            course_offering_ids=(),
         )
         state = ChatMemoryRepository(self._session).ensure_native_conversation_state_locked(
             access=access,

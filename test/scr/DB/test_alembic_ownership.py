@@ -14,8 +14,6 @@ from scr.DB.external_user import ERP_USER_NAME, external_user_table, is_external
 from scr.DB.alembic_ownership import (
     ACTIVE_OWNED_TABLES,
     BROWSER_AUTH_OWNED_TABLES,
-    CHECKPOINT_OWNED_TABLES,
-    RETIREMENT_OWNED_TABLES,
     CLEAR_REFERENCE,
     HISTORICAL_OWNED_TABLES,
     ACTIVE_IDENTITY_COLUMNS as IDENTITY_COLUMNS,
@@ -32,15 +30,6 @@ import scr.DB.models.browser_session  # Register new owned auth metadata explici
 import scr.DB.models.raven_inbox_cursor  # noqa: F401  WS2: the inbox cursor, registered explicitly too.
 import scr.DB.models.mobile_assistant_turn  # noqa: F401  WS3: the mobile turns, registered explicitly too.
 import scr.DB.models.student_feedback_event  # noqa: F401
-# Match Alembic's explicit registration rather than another test's import order.
-import scr.DB.models.checkpoint_ownership  # noqa: F401
-import scr.DB.models.private_upload_reservation  # noqa: F401
-import scr.DB.models.question_image_reservation  # noqa: F401
-import scr.DB.models.retirement_raven_manifest  # noqa: F401
-import scr.DB.models.retirement_semantic_receipt  # noqa: F401
-import scr.DB.models.retirement_checkpoint_receipt  # noqa: F401
-import scr.DB.models.retirement_sql_receipt  # noqa: F401
-import scr.DB.models.retirement_trace  # noqa: F401
 from scr.DB.models import Base
 from scr.DB.models.base import UTC_DATETIME
 
@@ -49,7 +38,7 @@ def test_active_database_scope_has_only_retained_native_tables() -> None:
     assert ACTIVE_OWNED_TABLES == {
         "rag_chat_jobs", "user_memory_facts", "message_feedback", "rag_student_feedback_events", "rag_student_feedback_gate",
         "retrieval_results", *LIBRARY_OWNED_TABLES, *BROWSER_AUTH_OWNED_TABLES, "rag_raven_inbox_cursors",
-        "rag_mobile_assistant_turns", *CHECKPOINT_OWNED_TABLES, *RETIREMENT_OWNED_TABLES,
+        "rag_mobile_assistant_turns",
     }
     assert LIBRARY_OWNED_TABLES == {
         "rag_library_nodes", "rag_library_resources", "rag_library_versions",
@@ -144,7 +133,7 @@ def test_every_identity_column_in_the_schema_is_registered_with_a_retention_rule
         f"{sorted(registered - discovered)}"
     )
     # WS3 adds the mobile turns' owner (PURGE_ROW, like the student's jobs).
-    assert len(IDENTITY_COLUMNS) == 17
+    assert len(IDENTITY_COLUMNS) == 12
     assert {rule for _t, _c, rule in IDENTITY_COLUMNS} == {PURGE_ROW, CLEAR_REFERENCE, RETAIN_ROW}
     # Browser auth adds two owned PURGE_ROW identities without ERP FKs.
     # The rules the dropped ERP foreign keys encoded (9 CASCADE, 2 SET NULL,
@@ -152,7 +141,7 @@ def test_every_identity_column_in_the_schema_is_registered_with_a_retention_rule
     # (3 CASCADE: training_examples, chat_events, model_runs; 1 SET NULL:
     # training_examples.reviewer_user_id; 1 RESTRICT: rag_library_audit).
     counts = {rule: sum(1 for _t, _c, r in IDENTITY_COLUMNS if r == rule) for rule in (PURGE_ROW, CLEAR_REFERENCE, RETAIN_ROW)}
-    assert counts == {PURGE_ROW: 9, CLEAR_REFERENCE: 1, RETAIN_ROW: 7}
+    assert counts == {PURGE_ROW: 9, CLEAR_REFERENCE: 1, RETAIN_ROW: 2}
     assert {table for table, _c, _r in IDENTITY_COLUMNS}.isdisjoint(RETIRED_TRACE_TABLES)
     assert {table for table, _c, _r in IDENTITY_COLUMNS} <= ACTIVE_OWNED_TABLES
 

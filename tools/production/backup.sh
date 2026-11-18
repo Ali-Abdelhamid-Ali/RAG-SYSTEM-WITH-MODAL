@@ -7,7 +7,7 @@
 # Writes /opt/rag-assistant/backups/<UTC timestamp>/ (0700) holding:
 #   mariadb.sql.gz            consistent dump (--single-transaction) of our database only
 #   qdrant/<collection>.snapshot   one Qdrant snapshot per collection
-#   volumes/<name>.tar.gz     library originals, LMS sync reports and mobile images
+#   volumes/<name>.tar.gz     the library originals and the LMS sync reports
 #   volumes/<name>.sha256     SHA-256 of every file in that archive (read from the archive)
 #   manifest.json             format, time, Alembic head, rows per table (counted from the
 #                             dump), points per collection, files per volume
@@ -21,10 +21,9 @@
 # and §4) holds a KEEP file and is never deleted by the retention.
 # Exit status: 0 done, 1 failed (its own .partial removed), 2 usage.
 #
-# Consistency: running library-worker and retirement Qdrant writers are paused
-# around the dump, snapshots and volume copies (no student-facing downtime;
-# indexing waits through the volume copies), so MariaDB and Qdrant describe the
-# same moment.  --stop-writers also
+# Consistency: library-worker, the only writer of Qdrant, is always paused
+# around the dump and the snapshots (no student-facing downtime; indexing
+# waits), so MariaDB and Qdrant describe the same moment.  --stop-writers also
 # stops api and dispatcher for the whole run, so the file volumes match too.
 #
 # Settings (environment; defaults are production): RAG_ROOT, RAG_BACKUP_DIR,
@@ -199,10 +198,10 @@ if $stop_writers; then
     stop_services "$running"
   fi
 else
-  running=$(running_writers "$INDEX_WRITER_SERVICES")
-  if [[ -n "$running" ]]; then
-    log "pausing Qdrant writers for the dump, snapshots and volumes: $running"
-    stop_services "$running"
+  running=$(running_writers)
+  if grep -qw -- "$INDEX_WRITER_SERVICE" <<<"$running"; then
+    log "pausing $INDEX_WRITER_SERVICE (the only Qdrant writer) for the dump and the snapshots"
+    stop_services "$INDEX_WRITER_SERVICE"
   fi
 fi
 
@@ -272,9 +271,12 @@ for c in $collections; do
   log "Qdrant: $c, $before points"
 done
 
+# The index writer was paused for MariaDB and Qdrant only.
+if ! $stop_writers; then start_services; fi
+
 # ---- volumes ----------------------------------------------------------------
 py manifest-put "$manifest" volumes '{}' json
-for spec in "library-originals:$RAG_ORIGINALS_VOLUME" "lms-sync-reports:$RAG_LMS_REPORTS_VOLUME" "mobile-images:$RAG_MOBILE_IMAGES_VOLUME"; do
+for spec in "library-originals:$RAG_ORIGINALS_VOLUME" "lms-sync-reports:$RAG_LMS_REPORTS_VOLUME"; do
   key=${spec%%:*} volume=${spec#*:}
   if ! volume_exists "$volume"; then
     log "WARNING: volume $volume does not exist; recorded as absent"

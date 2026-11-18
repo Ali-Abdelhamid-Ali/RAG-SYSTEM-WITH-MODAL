@@ -703,12 +703,10 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
 class _Stager:
     def __init__(self, error: Exception | None = None) -> None:
         self.error, self.staged, self.forgotten = error, [], []
-        self.identities = []
 
-    def stage(self, *, owner_user_id, identity_epoch, channel_id, message_id, content, index=0):
+    def stage(self, *, channel_id, message_id, content, index=0):
         if self.error is not None:
             raise self.error
-        self.identities.append((owner_user_id, identity_epoch))
         self.staged.append((channel_id, message_id, content))
         return f"ref:{message_id}:{index}"
 
@@ -721,11 +719,9 @@ def test_an_image_is_staged_under_the_question_and_joins_its_selection() -> None
     service.image_stager = stager = _Stager()
     selections = Selections()
     request_id = uuid4()
-    data = _data(anyio.run(lambda: service.ask(USER, _body(request_id), selections=selections,
-        images=(PNG,), identity_epoch="a" * 64)))
+    data = _data(anyio.run(lambda: service.ask(USER, _body(request_id), selections=selections, images=(PNG,))))
     message = mobile_message_id(request_id)
     assert stager.staged == [(mobile_channel_id(SITE, USER, COURSE), message, PNG)]
-    assert stager.identities == [(USER, "a" * 64)]
     assert selections.images == (f"ref:{message}:0",) and data["status"] == "answered"
     assert stager.forgotten == []
 

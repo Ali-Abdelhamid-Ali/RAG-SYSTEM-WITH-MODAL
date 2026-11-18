@@ -45,10 +45,10 @@ def _decision() -> NativeAnswerDecision:
     )
 
 
-def _accept(repository: RagChatJobRepository, *, channel: str, question: str, access=ACCESS, **extra) -> RagChatJob:
+def _accept(repository: RagChatJobRepository, *, channel: str, question: str, **extra) -> RagChatJob:
     job_id = uuid4()
     return repository.accept_native_answer_in_transaction(
-        access=access, job_id=job_id, site=SITE, channel_id=channel,
+        access=ACCESS, job_id=job_id, site=SITE, channel_id=channel,
         question_message_id=f"source-{job_id.hex}", source_revision=1, question=question,
         question_digest=sha256(question.encode()).hexdigest(), raven_reply_message_id=None,
         global_queue_limit=100, owner_queue_limit=100, **extra,
@@ -139,19 +139,18 @@ def test_an_assistant_turn_is_accepted_without_touching_the_binding(migrated_nat
 
 @pytest.mark.non_rag_mariadb
 def test_the_reply_and_the_choice_are_stored_together_and_get_no_follow_up(migrated_native_schema) -> None:
-    access = StudentAccessContext(ACCESS.user_id, ACCESS.role, ACCESS.course_offering_ids, identity_epoch="a" * 64)
     channel = f"thread-{uuid4().hex}"
     chosen = CourseSelectionState(menu=MENU, selected=(ANATOMY,))
     reply_text = "تمام، هجاوبك من:\n• علم التشريح"
     with Session(migrated_native_schema) as session, session.begin():
         jobs = RagChatJobRepository(session)
-        accepted = _accept(jobs, access=access, channel=channel, question="/مادة 1", assistant_turn=True)
+        accepted = _accept(jobs, channel=channel, question="/مادة 1", assistant_turn=True)
         job_id, question_id = accepted.id, accepted.question_message_id
         claim = jobs.claim_next_generation(lease_seconds=30, native_only=True)
         assert claim is not None and claim.id == job_id
         with pytest.raises(ValueError, match="model-free"):
             jobs.persist_native_assistant_answer_if_fenced(
-                job_id=job_id, lease_fence=claim.lease_fence, access=access, content=reply_text,
+                job_id=job_id, lease_fence=claim.lease_fence, access=ACCESS, content=reply_text,
                 answer_decision=NativeAnswerDecision(
                     outcome="model", finish_reason="stop", citation_status="not_applicable",
                     valid_citation_count=0, unknown_citation_count=0, source_count=0,
@@ -161,13 +160,13 @@ def test_the_reply_and_the_choice_are_stored_together_and_get_no_follow_up(migra
                 course_selection=chosen,
             )
         jobs.persist_native_assistant_answer_if_fenced(
-            job_id=job_id, lease_fence=claim.lease_fence, access=access, content=reply_text,
+            job_id=job_id, lease_fence=claim.lease_fence, access=ACCESS, content=reply_text,
             answer_decision=_decision(), course_selection=chosen,
         )
         # The fence moved on: a retried worker cannot apply a second reply or choice.
         with pytest.raises(JobLeaseLost):
             jobs.persist_native_assistant_answer_if_fenced(
-                job_id=job_id, lease_fence=claim.lease_fence, access=access, content="different reply",
+                job_id=job_id, lease_fence=claim.lease_fence, access=ACCESS, content="different reply",
                 answer_decision=_decision(), course_selection=chosen,
             )
     with Session(migrated_native_schema) as session, session.begin():
@@ -175,19 +174,19 @@ def test_the_reply_and_the_choice_are_stored_together_and_get_no_follow_up(migra
         assert (stored.state, stored.answer_reason, stored.answer_content, stored.generation_started_at) == (
             "answered", ASSISTANT_TURN_ANSWER_REASON, reply_text, None,
         )
-        assert ChatMemoryRepository(session).get_course_selection(access=access, site=SITE, channel_id=channel) == chosen
+        assert ChatMemoryRepository(session).get_course_selection(access=ACCESS, site=SITE, channel_id=channel) == chosen
         jobs = RagChatJobRepository(session)
         delivery = jobs.claim_next_delivery(lease_seconds=30, native_only=True)
         assert delivery is not None and delivery.id == job_id
         jobs.record_native_delivery_receipt_and_enqueue_followups(
-            job_id=job_id, lease_fence=delivery.lease_fence, access=access,
+            job_id=job_id, lease_fence=delivery.lease_fence, access=ACCESS,
             actual_raven_reply_message_id="reply-command-1", summary_job_id=uuid4(),
         )
     with Session(migrated_native_schema) as session:
         kinds = set(session.scalars(select(RagChatJob.kind).where(RagChatJob.channel_id == channel)))
         assert kinds == {"answer"}, "a command reply must not enqueue a summary or a title"
         assert RagChatJobRepository(session).assistant_turn_message_ids(
-            access=access, site=SITE, channel_id=channel,
+            access=ACCESS, site=SITE, channel_id=channel,
         ) == frozenset({question_id, "reply-command-1"})
 
 
@@ -200,26 +199,25 @@ def test_acceptance_stores_its_assistant_turn_decision_on_the_job(migrated_nativ
     fixed reply exists.  An ordinary job carries no marker.
     """
 
-    access = StudentAccessContext(ACCESS.user_id, ACCESS.role, ACCESS.course_offering_ids, identity_epoch="a" * 64)
     channel, other, third = (f"thread-{uuid4().hex}" for _ in range(3))
     with Session(migrated_native_schema) as session, session.begin():
         jobs = RagChatJobRepository(session)
         # One job per conversation: claims are serialized per conversation.
-        plain = _accept(jobs, access=access, channel=other, question="ordinary question")
+        plain = _accept(jobs, channel=other, question="ordinary question")
         assert plain.answer_reason is None
-        question = _accept(jobs, access=access, channel=third, question="question whose courses could not be scoped",
+        question = _accept(jobs, channel=third, question="question whose courses could not be scoped",
                            assistant_turn=True)
         assert question.answer_reason == ASSISTANT_TURN_ANSWER_REASON
-        image = _accept(jobs, access=access, channel=channel, question="what is in this picture?", assistant_turn=True,
+        image = _accept(jobs, channel=channel, question="what is in this picture?", assistant_turn=True,
                         image_needs_course=True)
         assert image.answer_reason == ASSISTANT_TURN_IMAGE_REASON
         with pytest.raises(ValueError, match="requires an assistant turn"):
-            _accept(jobs, access=access, channel=channel, question="image only", image_needs_course=True)
+            _accept(jobs, channel=channel, question="image only", image_needs_course=True)
         # Excluded from later prompts even before the fixed reply exists.
-        assert jobs.assistant_turn_message_ids(access=access, site=SITE, channel_id=channel) == frozenset(
+        assert jobs.assistant_turn_message_ids(access=ACCESS, site=SITE, channel_id=channel) == frozenset(
             {image.question_message_id}
         )
-        assert jobs.assistant_turn_message_ids(access=access, site=SITE, channel_id=other) == frozenset()
+        assert jobs.assistant_turn_message_ids(access=ACCESS, site=SITE, channel_id=other) == frozenset()
         claims = {}
         for _ in range(3):
             claim = jobs.claim_next_generation(lease_seconds=30, native_only=True)
@@ -236,11 +234,11 @@ def test_acceptance_stores_its_assistant_turn_decision_on_the_job(migrated_nativ
         )
         with pytest.raises(JobConflict, match="never answered by the model"):
             jobs.persist_native_no_context_answer_if_fenced(
-                job_id=image.id, lease_fence=claims[image.id].lease_fence, access=access,
+                job_id=image.id, lease_fence=claims[image.id].lease_fence, access=ACCESS,
                 content="an answer", answer_decision=no_context,
             )
         jobs.persist_native_assistant_answer_if_fenced(
-            job_id=image.id, lease_fence=claims[image.id].lease_fence, access=access,
+            job_id=image.id, lease_fence=claims[image.id].lease_fence, access=ACCESS,
             content="choose a course first", answer_decision=_decision(), course_selection=None,
         )
         assert image.answer_reason == ASSISTANT_TURN_ANSWER_REASON and image.state == "answered"

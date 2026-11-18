@@ -7,8 +7,8 @@ name: MariaDB test baseline
 # the Alembic migrations and has none of the row triggers the migrations
 # create -- so a suite run only on SQLite accepts rows production rejects.
 # This job runs the WHOLE suite (test/api_flow included) against the same
-# MariaDB release as `infrastructure/raven_isolated/compose.yml` runs locally,
-# and produces a coverage report as an artifact.
+# digest-pinned MariaDB image `infrastructure/raven_isolated/compose.yml` runs
+# locally, and produces a coverage report as an artifact.
 #
 # NOTHING HERE TOUCHES THE UNIVERSITY. The service container below is a
 # throwaway MariaDB on the runner's loopback interface, created and destroyed
@@ -61,10 +61,10 @@ jobs:
       RAVEN_REQUIRE_NODE_TESTS: "1"
     services:
       mariadb:
-        # MariaDB 11.8.9-noble index: the arm64 manifest is the local
-        # baseline pin, and Docker selects its matching amd64 manifest here.
-        # https://hub.docker.com/layers/library/mariadb/11.8.9/images/sha256-d61191467af1bb3e1bf29077c3af7bb41574da6aba245e79540a970ea2cfa767
-        image: mariadb@sha256:8b5f33ebd85d1775657e974ed10434128bb493c80e826ceaa54074fd1a92a112
+        # The same linux/amd64-and-arm64 digest-pinned 11.8 baseline as
+        # infrastructure/raven_isolated/compose.yml. Testing against another
+        # server version would reintroduce the fidelity gap this job closes.
+        image: mariadb@sha256:d61191467af1bb3e1bf29077c3af7bb41574da6aba245e79540a970ea2cfa767
         env:
           MARIADB_ROOT_PASSWORD: non-rag-ci-disposable
         ports:
@@ -136,7 +136,4 @@ jobs:
 
       - name: Drop the disposable schema and its credential
         if: always()
-        run: |
-          if [ -f tools/dev/provision_non_rag_mariadb.py ]; then
-            python tools/dev/provision_non_rag_mariadb.py down
-          fi
+        run: python tools/dev/provision_non_rag_mariadb.py down

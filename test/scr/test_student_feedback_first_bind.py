@@ -1,5 +1,4 @@
 """Before first claim, only owned delivered job metadata licenses root pseudonym."""
-from scr.integrations.feedback_job_projection import SQLFeedbackJobProjection
 from types import SimpleNamespace
 from uuid import UUID
 import pytest
@@ -34,7 +33,7 @@ def test_owner_port_selects_metadata_only_and_never_accepts_missing_job():
     assert set(statement.compile().params.values())>= {'answer','delivered'}
 
 
-def test_worker_refuses_no_longer_delivered_job_before_any_remote_call(feedback_engine,tmp_path):
+def test_worker_refuses_no_longer_delivered_job_before_any_remote_call(feedback_engine):
     job,source=seed(feedback_engine)
     with Session(feedback_engine)as session:
         with session.begin():write(session,source,'like')
@@ -44,10 +43,8 @@ def test_worker_refuses_no_longer_delivered_job_before_any_remote_call(feedback_
     class Remote:
         def student_feedback_scope(self,settings):return'a'*64
         def deliver_student_feedback(self,*args,**kwargs):called.append(args)
-    from scr.stores.access.retirement_worker_barrier import RetirementWorkerBarrier
     worker=StudentFeedbackDeliveryWorker(sessionmaker(feedback_engine),SimpleNamespace(enabled=True),Remote(),
-        owner_reader=lambda session,job_id:AnswerReadModel(session).student_feedback_trace_owner(job_id),
-        worker_barrier=RetirementWorkerBarrier(str(tmp_path),sessionmaker(feedback_engine)),job_projection=SQLFeedbackJobProjection())
+        owner_reader=lambda session,job_id:AnswerReadModel(session).student_feedback_trace_owner(job_id))
     assert worker.run_once()and called==[]
     with Session(feedback_engine)as session:
         row=session.scalar(select(Event));assert row.status=='blocked'and row.failure_code=='remote_binding_conflict'

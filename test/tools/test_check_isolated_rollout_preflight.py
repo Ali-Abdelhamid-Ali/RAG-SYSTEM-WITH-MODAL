@@ -69,16 +69,6 @@ def test_preflight_rejects_a_runtime_that_no_longer_requires_the_cited_column(tm
         validate_preflight(runtime_dir=runtime, backup=backup, root=root)
 
 
-@pytest.mark.parametrize("source", ["scr/integrations/raven_persistence.py", "scr/stores/library/evaluation_entrypoint.py"])
-def test_preflight_rejects_previous_schema_head(tmp_path, source):
-    root = _root(tmp_path / "root")
-    runtime, backup = _runtime_and_backup(tmp_path)
-    path = root / source
-    path.write_text(path.read_text().replace(EXPECTED_REVISION, "20261109_owner_epoch"))
-    with pytest.raises(ValueError, match="reviewed migration head"):
-        validate_preflight(runtime_dir=runtime, backup=backup, root=root)
-
-
 def test_preflight_rejects_backup_digest_mismatch_before_rollout(tmp_path):
     root = _root(tmp_path / "root")
     runtime, backup = _runtime_and_backup(tmp_path)

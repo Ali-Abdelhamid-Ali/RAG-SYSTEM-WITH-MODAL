@@ -194,8 +194,6 @@ class IsolatedLibraryRuntime:
     session_factory: Callable[[], Any]
     identity_resolver: "RavenLibraryIdentityResolver"
     original_store: LibraryOriginalStore
-    site: str | None = None
-    account_epoch_resolver: Callable[[str], str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1046,7 +1044,6 @@ def initialize_isolated_library_runtime(
     *,
     identity_client_factory: Callable[[], StudentIdentityPort] | None = None,
     integration_mode: LibraryIntegrationMode = "legacy_bridge",
-    account_epoch_resolver: Callable[[str], str] | None = None,
 ) -> IsolatedLibraryRuntime | None:
     """Install library ports only for an explicit isolated or signed production deployment.
 
@@ -1089,16 +1086,12 @@ def initialize_isolated_library_runtime(
             )
         )
     )
-    if integration_mode == "rest" and not callable(account_epoch_resolver):
-        raise RuntimeError("library account identity resolver unavailable")
     runtime = IsolatedLibraryRuntime(
         session_factory=session_factory,
         identity_resolver=RavenLibraryIdentityResolver(
             session_factory, identity_client=identity_client
         ),
         original_store=LibraryOriginalStore(root),
-        site=getattr(settings, "site", None),
-        account_epoch_resolver=account_epoch_resolver,
     )
     app.state.rag_library_identity_client = identity_client
     app.state.rag_library_runtime = runtime

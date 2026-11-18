@@ -54,7 +54,6 @@ def test_ambiguous_created_event_is_read_back_and_replay_never_creates_another()
     e=event();c=Client(e);c.ambiguous=True;x=exporter(c)
     x.deliver_student_feedback(e,SETTINGS,owner_user_id=OWNER);x.deliver_student_feedback(e,SETTINGS,owner_user_id=OWNER)
     assert len(c.posts)==1 and c.posts[0]['feedback_id']==UUID(e['id'])
-    assert c.posts[0]['extend_trace_retention'] is False
     assert c.posts[0]['key']=='raven_student_feedback_event'and 'score'not in c.posts[0]
     assert c.posts[0]['value']==dict(revision=1,state='set',rating='like',supersedes=None)
     assert'PRIVATE'not in json.dumps(c.posts,default=str)

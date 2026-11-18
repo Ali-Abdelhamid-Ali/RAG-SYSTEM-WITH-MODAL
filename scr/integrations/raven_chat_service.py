@@ -28,8 +28,6 @@ from uuid import UUID
 import anyio
 import httpx
 
-from scr.shared.account_epoch_evidence import account_evidence, message_account_epoch
-from scr.shared.retirement_http_admission import acquire_http_identity, HttpIdentityUnavailable, retirement_http_enabled
 from scr.shared.env_flags import strict_boolean
 from scr.observability import current_correlation_context, log_metric
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -59,8 +57,6 @@ from scr.integrations.raven_job_contract import (
 )
 from scr.integrations.raven_job_service import (
     RavenJobQueueFull,
-    RavenJobEpochReconciliation,
-    RavenJobIdentityUnavailable,
     RavenJobServiceError,
     clear_preselected_native_course,
     inherit_native_course_selection,
@@ -2274,21 +2270,13 @@ def _mounted_settings(request: Request) -> RavenChatServiceSettings:
 
 async def _require_mounted_bridge(request: Request) -> ServicePrincipal:
     settings = _mounted_settings(request)
-    principal = await require_service_request(
+    return await require_service_request(
         request,
         purpose=ServicePurpose.JOBS,
         expected_site=settings.site,
         legacy_token=settings.service_token,
         require_owner_channel=True,
     )
-    if retirement_http_enabled(request.scope):
-        try:
-            evidence = await anyio.to_thread.run_sync(account_evidence, request.app, principal.owner_user_id)
-            epoch = evidence.epoch
-            await acquire_http_identity(request.scope, owner=principal.owner_user_id, epoch=epoch)
-        except Exception as error:
-            raise HTTPException(status_code=503, detail="identity_unavailable") from error
-    return principal
 
 
 def _native_source_http_error(error: Exception) -> HTTPException:
@@ -2366,14 +2354,12 @@ async def mounted_raven_job(
     return await accept_native_job(payload, request)
 
 
-async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh_library_identity: bool = False, selection_cleared: bool = False, parent_channel_id: str | None = None) -> RavenJobAccepted:
+async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh_library_identity: bool = False, selection_cleared: bool = False) -> RavenJobAccepted:
     """Shared application acceptance after the caller authenticates its own boundary.
 
     The caller supplies server-derived identity and trusted native envelope only.
     This use case independently resolves and compares current native evidence;
     it neither authenticates browser tokens nor fabricates service principals.
-    ``parent_channel_id`` is an internal hint from the inbox's proven channel;
-    it is never read from the HTTP body or headers.
     """
     try:
         payload = RavenJobRequest.model_validate(payload)
@@ -2385,11 +2371,6 @@ async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh
             # server-side Raven resolver and native ledger.  There is no
             # projection path to fall back to.
             raise HTTPException(status_code=503, detail="native_persistence_not_configured")
-        state = request.app.state
-        if (not retirement_http_enabled({'app': request.app})
-                or not callable(getattr(getattr(state, 'retirement_http_barrier', None), 'acquire_worker', None))
-                or not callable(getattr(getattr(state, 'account_epoch_evidence', None), 'account_evidence', None))):
-            raise HTTPException(status_code=503, detail="identity_unavailable")
         access = StudentAccessContext(
             user_id=payload.owner_user_id,
             role="student",
@@ -2418,47 +2399,6 @@ async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh
             or source.question_digest != canonical_question_digest(payload.question)
         ):
             raise HTTPException(status_code=409, detail="native_source_conflict")
-        try:
-            selection_epoch = await anyio.to_thread.run_sync(partial(
-                message_account_epoch, request.app, owner_user_id=source.owner_user_id,
-                message_created_at=source.message_created_at))
-        except ValueError as error:
-            raise HTTPException(status_code=409, detail="job_epoch_reconciliation_required") from error
-        except Exception as error:
-            raise HTTPException(status_code=503, detail="job_identity_unavailable") from error
-        source_parent = source.message_channel_id if source.message_channel_id != source.conversation_channel_id else None
-        if parent_channel_id is not None and (
-            not isinstance(parent_channel_id, str) or not parent_channel_id
-            or parent_channel_id == source.conversation_channel_id
-            or (source_parent is not None and source_parent != parent_channel_id)
-        ):
-            raise HTTPException(status_code=409, detail="invalid_thread")
-        parent = parent_channel_id or source_parent
-        session_factory = getattr(request.app.state, "raven_chat_session_factory", None)
-        inherited = None
-        command = parse_assistant_command(source.content)
-        needs_inheritance = parent is not None and (parent_channel_id is not None or (
-            payload.library_selection is None and not selection_cleared
-            and not (payload.attachment_ids and command is None)))
-        if needs_inheritance and not callable(session_factory):
-            raise HTTPException(status_code=503, detail="native_persistence_not_configured")
-        if needs_inheritance:
-            try:
-                inherited = await anyio.to_thread.run_sync(partial(
-                    inherit_native_course_selection, session_factory,
-                    owner_user_id=source.owner_user_id, site=source.site,
-                    channel_id=source.conversation_channel_id, parent_channel_id=parent,
-                    clear_parent=source_parent is not None and command is not None and command.kind == "clear",
-                    identity_epoch=selection_epoch,
-                ))
-            except ValueError as error:
-                if parent_channel_id is None:
-                    raise
-                raise HTTPException(status_code=409, detail="invalid_thread") from error
-            except Exception as error:
-                if parent_channel_id is None:
-                    raise
-                raise HTTPException(status_code=503, detail="thread_seed_unavailable") from error
         library_selection = None
         selection_options = {"fresh_identity": True} if fresh_library_identity else {}
         assistant_turn = False
@@ -2509,20 +2449,27 @@ async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh
             # the fixed "choose a course first" reply instead of being dropped.
             # A text question in a conversation that chose nothing stays plain
             # chat, as before.
+            session_factory = getattr(request.app.state, "raven_chat_session_factory", None)
             saved = None
             command = parse_assistant_command(source.content)
-            if parent is not None and session_factory is not None:
+            if session_factory is not None and source.message_channel_id != source.conversation_channel_id:
                 # M13 T16: the root message of an AI thread lives in the
                 # parent DM (proven by the Raven resolver).  A course the LMS
                 # button chose for that DM seeds the thread on its first
                 # acceptance.  ``/الغاء`` typed in the DM itself also clears
                 # the DM's choice, so the next thread starts with none.
-                saved = inherited
+                saved = await anyio.to_thread.run_sync(partial(
+                    inherit_native_course_selection, session_factory,
+                    owner_user_id=source.owner_user_id, site=source.site,
+                    channel_id=source.conversation_channel_id,
+                    parent_channel_id=source.message_channel_id,
+                    clear_parent=command is not None and command.kind == "clear",
+                ))
             elif session_factory is not None:
                 saved = await anyio.to_thread.run_sync(partial(
                     load_native_course_selection, session_factory,
                     owner_user_id=source.owner_user_id, site=source.site,
-                    channel_id=source.conversation_channel_id, identity_epoch=selection_epoch,
+                    channel_id=source.conversation_channel_id,
                 ))
             if command is not None and (not command.bare or (saved is not None and saved.has_menu)):
                 assistant_turn = True
@@ -2622,10 +2569,6 @@ async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh
         # Raised by the source and image resolvers.  A denied source leaves no
         # durable job and answers like an absent one; an outage is retryable.
         raise _native_source_http_error(exc) from exc
-    except RavenJobIdentityUnavailable as exc:
-        raise HTTPException(status_code=503, detail="job_identity_unavailable", headers={"Retry-After": "1"}) from exc
-    except RavenJobEpochReconciliation as exc:
-        raise HTTPException(status_code=409, detail="job_epoch_reconciliation_required") from exc
     except RavenJobQueueFull as exc:
         raise HTTPException(status_code=503, detail="job_queue_full", headers={"Retry-After": "1"}) from exc
     except RavenJobServiceError as exc:
@@ -2936,7 +2879,7 @@ async def set_chat_library_selection(
         await anyio.to_thread.run_sync(partial(
             preselect_native_course, access.session_factory,
             owner_user_id=access.owner.user_id, site=access.site,
-            channel_id=access.channel_id, course_key=course_key, identity_epoch=access.owner.identity_epoch,
+            channel_id=access.channel_id, course_key=course_key,
         ))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="invalid_library_selection") from exc
@@ -2986,7 +2929,6 @@ async def clear_chat_library_selection(chat_id: UUID, request: Request) -> ChatL
         await anyio.to_thread.run_sync(partial(
             clear_preselected_native_course, access.session_factory,
             owner_user_id=access.owner.user_id, site=access.site, channel_id=access.channel_id,
-            identity_epoch=access.owner.identity_epoch,
         ))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="invalid_library_selection") from exc

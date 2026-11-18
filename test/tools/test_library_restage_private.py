@@ -13,16 +13,14 @@ from sqlalchemy.orm import sessionmaker
 from scr.DB.models.rag_library import RagLibraryJob, RagLibraryResource, RagLibraryVersion
 from scr.integrations.library_access import IsolatedLibraryRuntime
 from scr.integrations.library_api import StudentFiles
-from scr.stores.library.contracts import LibraryActor, VersionDraft, identity_epoch_digest
+from scr.stores.library.contracts import LibraryActor, VersionDraft
 from scr.stores.library.core import LibraryRepository
 from scr.stores.library.storage import LibraryOriginalStore
 from tools import library_restage_private as tool
 
 
 COURSE = "course/restage"
-EPOCH = identity_epoch_digest(owner_user_id="student", created="2025-01-02 03:04:05.000000")
-IDENTITY = {"student": EPOCH}.__getitem__
-STUDENT = LibraryActor("student", frozenset(), frozenset({COURSE}), identity_epoch=EPOCH)
+STUDENT = LibraryActor("student", frozenset(), frozenset({COURSE}))
 
 
 @pytest.fixture
@@ -32,8 +30,7 @@ def library(migrated_native_schema, tmp_path: Path):
         session.execute(text("INSERT IGNORE INTO tabUser (name) VALUES ('student')"))
     originals = LibraryOriginalStore(tmp_path)
     return factory, originals, IsolatedLibraryRuntime(session_factory=factory, identity_resolver=object(),
-                                                      original_store=originals, site="raven.localhost",
-                                                      account_epoch_resolver={"student": EPOCH}.__getitem__)
+                                                      original_store=originals)
 
 
 def _active_private_file(factory, runtime, *, key: str, content: bytes):
@@ -70,11 +67,9 @@ def test_yes_stages_each_file_once_from_a_verified_copy_of_its_original(library)
     first = _active_private_file(factory, runtime, key="restage-test-key-0002", content=b"first notes")
     _active_private_file(factory, runtime, key="restage-test-key-0003", content=b"second notes")
     out = io.StringIO()
-    assert tool.main(["--yes", "--batch", "1"], stdout=out, session_factory=factory, originals=originals,
-                     site="raven.localhost", identity_resolver=IDENTITY) == tool.EXIT_OK
+    assert tool.main(["--yes", "--batch", "1"], stdout=out, session_factory=factory, originals=originals) == tool.EXIT_OK
     assert json.loads(out.getvalue())["staged"] == 1
-    assert tool.main(["--yes"], stdout=io.StringIO(), session_factory=factory, originals=originals,
-                     site="raven.localhost", identity_resolver=IDENTITY) == tool.EXIT_OK
+    assert tool.main(["--yes"], stdout=io.StringIO(), session_factory=factory, originals=originals) == tool.EXIT_OK
     assert tool.count_pending(factory) == 0
     with factory() as session:
         restaged = list(session.scalars(select(RagLibraryVersion).where(
@@ -92,8 +87,7 @@ def test_yes_stages_each_file_once_from_a_verified_copy_of_its_original(library)
         assert session.get(RagLibraryResource, first.resource_id).active_version_id == first.version_id
     # A third run finds nothing to do.
     out = io.StringIO()
-    tool.main(["--yes"], stdout=out, session_factory=factory, originals=originals,
-              site="raven.localhost", identity_resolver=IDENTITY)
+    tool.main(["--yes"], stdout=out, session_factory=factory, originals=originals)
     assert json.loads(out.getvalue())["staged"] == 0
 
 
@@ -104,7 +98,7 @@ def test_a_tampered_original_is_refused_and_nothing_is_staged(library) -> None:
     with factory() as session:
         path = session.get(RagLibraryVersion, accepted.version_id).original_relative_path
     (originals._root / path).write_bytes(b"tampered")
-    report = tool.restage_private_files(factory, originals, batch=5, site="raven.localhost", identity_resolver=IDENTITY)
+    report = tool.restage_private_files(factory, originals, batch=5)
     assert report.staged == [] and report.failed == {str(accepted.resource_id): "source_digest_mismatch"}
     with factory() as session:
         assert session.scalar(select(RagLibraryVersion).where(RagLibraryVersion.idempotency_key == tool.RESTAGE_REVISION)) is None

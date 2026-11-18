@@ -69,10 +69,9 @@ def test_signed_native_event_and_feedback_use_only_resolver_proven_references(mo
     app.state.raven_chat_settings = type("Settings", (), {"site": "raven.localhost", "service_token": "x" * 32})()
     app.add_middleware(SignedServiceAuthMiddleware, maximum_bytes=MAX_SIGNED_BODY_BYTES)
     metadata_api.install_chat_metadata_routes(app, delivered_answers=AnswerReadModel)
-    epoch = "a" * 64
     access = ResolvedChatAccess(
         chat_id=chat_id,
-        owner=StudentAccessContext(user_id="student-a", role="student", course_offering_ids=(), identity_epoch=epoch),
+        owner=StudentAccessContext(user_id="student-a", role="student", course_offering_ids=()),
         owner_kind="raven", site="raven.localhost", channel_id="channel-a",
         session_factory=lambda: _Session(), cursor_secret=b"c" * 32,
     )
@@ -97,8 +96,7 @@ def test_signed_native_event_and_feedback_use_only_resolver_proven_references(mo
         def __init__(self, session):
             pass
 
-        def record_event(self, *, reference, payload, ledger, identity_epoch):
-            assert identity_epoch == epoch
+        def record_event(self, *, reference, payload, ledger):
             assert reference.owner_user_id == "student-a"
             assert isinstance(ledger, conversation_activity.NativeConversationEventLedger)
             writes.append("event")

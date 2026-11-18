@@ -34,7 +34,6 @@ from . import _harness as h
 from . import _journey as j
 from ._safe_errors import diagnostic
 from .test_10_journey import _handled_http_evidence
-from .test_80_raven_rest_inbox import LMS_COURSE, LMS_REF, _seed_lms_course
 
 
 WAIT_SECONDS = 10.0
@@ -88,14 +87,10 @@ class _ReplayClaimCoordination:
 
 
 @pytest.mark.parametrize("worker_phase", ["claim", "completion"])
-def test_existing_upload_replay_and_worker_keep_one_acceptance(
-    db, start_api, api_flow_world, tmp_path, monkeypatch, worker_phase,
-):
-    api_flow_world.frappe.add_user(h.STUDENT_A, roles=("Student", "LMS Student"), lms_courses=(LMS_COURSE,))
-    api = start_api("native+library", workers=False, env=h.rest_mode_environment(api_flow_world, tmp_path))
-    _seed_lms_course(api)
+def test_existing_upload_replay_and_worker_keep_one_acceptance(db, start_api, monkeypatch, worker_phase):
+    api = start_api("native+library", workers=False)
     runtime = api.app.state.rag_library_runtime
-    fields = {"course_ref": LMS_REF, "title": "Replay ordering fixture",
+    fields = {"course_ref": h.COURSE_REF, "title": "Replay ordering fixture",
               "idempotency_key": j.key("replay-ordering")}
     upload_args = dict(path="/v1/data/documents", purpose=ServicePurpose.LIBRARY,
                        owner=h.STUDENT_A, fields=fields, filename="replay.txt",

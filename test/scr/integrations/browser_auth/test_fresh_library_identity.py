@@ -14,7 +14,7 @@ from scr.integrations.browser_auth.context import BrowserContext
 from scr.integrations.raven_chat_service import accept_native_job
 from scr.integrations.raven_native_source import VerifiedRavenSource
 from scr.stores.library.contracts import LibraryActor
-from test.scr.integrations.test_raven_chat_service import _chat_settings, _install_test_admission
+from test.scr.integrations.test_raven_chat_service import _chat_settings
 
 
 def test_fresh_identity_never_reuses_positive_ttl():
@@ -33,7 +33,7 @@ def test_fresh_identity_never_reuses_positive_ttl():
         assert len(calls)==2
 
 
-def test_revoked_selected_course_with_other_live_course_never_creates_job_or_ack(monkeypatch,tmp_path,request):
+def test_revoked_selected_course_with_other_live_course_never_creates_job_or_ack():
     selected='course/'+'a'*64;other='course/'+'b'*64;calls=[];now=datetime(2026,10,16,tzinfo=UTC)
     class Identity:
         def resolve(self,**kwargs):pytest.fail('browser used cached actor')
@@ -45,7 +45,6 @@ def test_revoked_selected_course_with_other_live_course_never_creates_job_or_ack
         def resolve_question(self,**kwargs):return source
         async def accept_verified_source(self,*args,**kwargs):pytest.fail('revoked course created job')
     app=FastAPI();app.state.raven_chat_settings=_chat_settings();app.state.raven_native_job_lifecycle=Lifecycle()
-    _install_test_admission(app,monkeypatch,tmp_path,request)
     app.state.rag_library_runtime=IsolatedLibraryRuntime(lambda:nullcontext(object()),Identity(),None)
     class Port(NativeBrowserHandoff):
         def __init__(self):self.accept_job=partial(accept_native_job,fresh_library_identity=True)

@@ -30,7 +30,6 @@ from scr.DB.models import RagChatJob
 from scr.DB.models.base import utc_now
 from scr.integrations.raven_job_contract import FAILURE_NOTICE_GENERAL, failure_notice_text
 from scr.stores.access.backend_client import StudentAccessContext
-from scr.shared.account_identity_epoch import identity_epoch_digest
 from tools.chat_jobs.__main__ import EXIT_FAILED, EXIT_OK, EXIT_REFUSED, EXIT_UNKNOWN, main, thread_pseudonym
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -276,7 +275,7 @@ def test_the_shipped_tool_imports_nothing_first_party_the_image_lacks() -> None:
 
 @pytest.mark.non_rag_mariadb
 def test_list_and_resolve_an_uncertain_answer_end_to_end(migrated_native_schema) -> None:
-    access = StudentAccessContext("synthetic.f4.student@example.invalid", "student", (), identity_epoch=identity_epoch_digest(owner_user_id="synthetic.f4.student@example.invalid", created="2025-01-01 00:00:00"))
+    access = StudentAccessContext("synthetic.f4.student@example.invalid", "student", ())
     site, channel = "synthetic-f4.test", f"thread-f4-{uuid4().hex[:8]}"
     stuck_id, waiting_id = uuid4(), uuid4()
     questions = {}

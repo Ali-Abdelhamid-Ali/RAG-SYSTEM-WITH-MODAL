@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import CHAR, Index, Integer, String, Text, text
+from sqlalchemy import Index, Integer, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..external_user import ERP_USER_NAME
@@ -36,8 +36,6 @@ class RagChatJob(Base):
         ERP_USER_NAME,
         nullable=False,
     )
-    # Pinned when a trusted acceptance source establishes the account creation epoch.
-    owner_identity_epoch: Mapped[str | None] = mapped_column(CHAR(64), nullable=True)
     site: Mapped[str] = mapped_column(String(255), nullable=False)
     channel_id: Mapped[str] = mapped_column(String(255), nullable=False)
     question_message_id: Mapped[str] = mapped_column(String(255), nullable=False)

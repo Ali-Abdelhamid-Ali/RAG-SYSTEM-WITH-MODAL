@@ -5,7 +5,6 @@ from pathlib import Path
 import pytest
 
 from scr.DB.config import DatabaseConfigurationError, DatabaseSettings
-from scr.DB.alembic_ownership import CHECKPOINT_OWNED_TABLES, RETIREMENT_OWNED_TABLES
 from scr.DB.migration import ACTIVE_OWNED_TABLES, BROWSER_AUTH_OWNED_TABLES, HISTORICAL_OWNED_TABLES, LIBRARY_OWNED_TABLES, owned_table_name
 
 
@@ -21,7 +20,6 @@ def test_active_database_scope_has_only_retained_native_tables() -> None:
         *LIBRARY_OWNED_TABLES, *BROWSER_AUTH_OWNED_TABLES,
         "rag_student_feedback_events", "rag_student_feedback_gate",
         "rag_raven_inbox_cursors", "rag_mobile_assistant_turns",
-        *CHECKPOINT_OWNED_TABLES, *RETIREMENT_OWNED_TABLES,
     }
     assert {"chats", "messages"} <= HISTORICAL_OWNED_TABLES
     assert {"chats", "messages"}.isdisjoint(ACTIVE_OWNED_TABLES)
@@ -47,7 +45,7 @@ def test_native_readiness_contract_mentions_source_revision_correlation_and_curr
     # The worker persists terminal decision metadata for every native answer,
     # so readiness fails closed until that project-owned column is available.
     assert '"answer_decision_json"' in source
-    assert '_REQUIRED_NATIVE_SCHEMA_REVISION = "20261115_retire_completion"' in source
+    assert '_REQUIRED_NATIVE_SCHEMA_REVISION = "20261109_owner_epoch"' in source
     assert '"rag_library_pages_json", "rag_library_source_spans_json", "cited"' in source
 
 

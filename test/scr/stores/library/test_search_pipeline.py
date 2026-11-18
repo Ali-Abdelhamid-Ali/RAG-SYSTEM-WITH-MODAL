@@ -582,9 +582,8 @@ def test_a_query_over_what_the_library_wrote_returns_exactly_what_the_read_port_
 # in ``.cache/deleted-archive-20261005/libret-cycle-pass-20261006/pre-change/``)
 # and against the split tree; both produced these values (scores rounded to six
 # decimals), which are now pinned.
-# For portable exact comparison, the raw Qdrant scores are a later local Mac
-# capture that reproduces those original expected rows, not the missing old
-# archive. A separate test compares both search paths on real Qdrant reads.
+# Every input is deterministic: fixed UUIDs (so ``deterministic_point_id`` is
+# fixed), a hash-derived embedder and a local in-memory Qdrant.
 
 
 def _pinned_context(name: str, *, scope: str, profile: str) -> ClaimedIndexContext:
@@ -605,7 +604,7 @@ def _pinned_context(name: str, *, scope: str, profile: str) -> ClaimedIndexConte
 _PINNED_QUERIES = ("optic nerve vision pressure", "cornea lens light", "retina rods cones macula")
 
 
-def _pinned_rankings(*, fixed_raw: bool = False, compare_historical: bool = False, linux_pair: bool = False) -> dict[str, list[list[object]]]:
+def _pinned_rankings() -> dict[str, list[list[object]]]:
     from uuid import NAMESPACE_URL, uuid5
 
     from qdrant_client import QdrantClient
@@ -641,77 +640,17 @@ def _pinned_rankings(*, fixed_raw: bool = False, compare_historical: bool = Fals
             chapter_ref=item.chapter_ref, scope=item.scope, lease=lease, index_profile=item.index_profile,
         )
 
-    from test.scr.stores.library.fixtures.search_reference import historical_search_class
-    from uuid import UUID
-
-    class RecordingReader:
-        def __init__(self):
-            self.recorded = {}
-            self.fixed = None
-
-        def search_authorized_versions(self, **kwargs):
-            key = (kwargs["collection_name"], kwargs["vector_name"])
-            assert key not in self.recorded, key
-            hits = (self.fixed.get(key, []) if self.fixed is not None else
-                    hybrid_store.search_authorized_versions(**kwargs))
-            self.recorded[key] = (kwargs, hits)
-            return hits
-
-    class ReplayReader:
-        def __init__(self, recorded): self.recorded = recorded
-        def search_authorized_versions(self, **kwargs):
-            original, hits = self.recorded.pop((kwargs["collection_name"], kwargs["vector_name"]))
-            # The historical API predates this filter; the empty tuple is its
-            # exact no-exclusions equivalent, not a relaxed query condition.
-            assert original.get("excluded_page_kinds") == ()
-            assert set(original) == set(kwargs) | {"excluded_page_kinds"}
-            for name in ("authorized_versions", "course_ref", "owner_user_id", "dense_query", "sparse_indices", "sparse_values", "limit", "search_profile"):
-                assert kwargs.get(name) == original.get(name), name
-            return hits
-
     owner = "student@example.invalid"
-    reader = RecordingReader()
-    hybrid = HybridLibrarySearchPipeline(qdrant=reader, embedder=_TextHybridEmbedder(),
+    hybrid = HybridLibrarySearchPipeline(qdrant=hybrid_store, embedder=_TextHybridEmbedder(),
         # Pinned: these rankings were recorded with the equal-vote RRF.
         fusion=HybridFusionSettings(fusion="rrf"))
-    historical_class = historical_search_class() if compare_historical else None
-    raw_records = None
-    if fixed_raw:
-        # Captured locally 2026-11-16, Python 3.14, qdrant-client 1.14.3,
-        # NumPy 2.5.4. This is not the missing historical raw data.
-        raw = (Path(__file__).parent / "fixtures/search_raw_mac_20261116.json").read_bytes()
-        assert sha256(raw).hexdigest() == "a37b7da5d5997a5820f46721b9c9da54727249bd9a9e6ac7b38def156ff7bb59"
-        raw_records = json.loads(raw)
     rankings: dict[str, list[list[object]]] = {}
     for query in _PINNED_QUERIES:
         for profile in (SEARCH_PROFILE_LIVE, SEARCH_PROFILE_RECALL):
-            reader.recorded = {}
-            if raw_records is not None:
-                record = raw_records[len(rankings)]
-                reader.fixed = {}
-                for row in record["dense"] + record["sparse"]:
-                    if linux_pair and query == "retina rods cones macula" and row["vector_name"] == "dense":
-                        scores = {"8250f251-dda9-5092-baf2-fd9dc6173e8b": -0.12971203592746383,
-                                  "210ed6a5-7453-5bd0-85fc-fe1604a67664": -0.12971203592746372}
-                        if row["id"] in scores:
-                            row["score"] = scores[row["id"]]
-                    hit = HybridRawSearchHit(UUID(row["id"]), row["score"], row["payload"], row["collection_name"], row["vector_name"])
-                    reader.fixed.setdefault((hit.collection_name, hit.vector_name), []).append(hit)
             fused = hybrid.search_with_query_vectors(
                 query=query, candidates=[candidate(written[0]), candidate(written[1])],
                 owner_user_id=owner, limit=4, search_profile=profile,
             ).fused_hits
-            if historical_class:
-                assert len(reader.recorded) == 4
-                replay = ReplayReader(reader.recorded.copy())
-                historical = historical_class(qdrant=replay, embedder=_TextHybridEmbedder())
-                old = historical.search_with_query_vectors(
-                    query=query, candidates=[candidate(written[0]), candidate(written[1])],
-                    owner_user_id=owner, limit=4, search_profile=profile,
-                ).hits
-                assert not replay.recorded
-                project = lambda values: [(h.id, h.collection_name, h.payload, h.dense_score, h.sparse_score, h.fused_rank_score) for h in values]
-                assert project(fused) == project(old), (query, profile)
             rankings[f"hybrid|{profile}|{query}"] = [
                 [
                     str(hit.id), hit.collection_name, hit.payload["chunk_index"],
@@ -764,62 +703,26 @@ _PINNED_EXPECTED: dict[str, list[list[object]]] = {
 
 
 def test_search_returns_the_pre_split_rankings_for_fixed_queries() -> None:
-    """Replay a Mac capture against every original expected row and score.
+    """The split moved search code; it must not have moved a single result.
 
-    The name is retained for inventory references; the available historical
-    executable is post-split, and the raw fixture is a later local capture.
+    Hybrid, live and recall, three queries each: every ranked
+    id, collection, chunk index and score equals what the pre-split
+    pipeline search produced on the same index.
     """
 
-    actual = _pinned_rankings(fixed_raw=True, compare_historical=True)
+    actual = _pinned_rankings()
     assert sorted(actual) == sorted(_PINNED_EXPECTED)
     for key, expected_rows in _PINNED_EXPECTED.items():
         rows = actual[key]
         # ids, collections and chunk indexes exactly; scores to 1e-6, because
         # qdrant-client local mode scores in float32 and the last bits of the
         # same query's score can differ between calls.
-        assert [row[:3] for row in rows] == [row[:3] for row in expected_rows], (
-            f"{key}: actual ranked rows (including raw scores)={rows!r}; "
-            f"expected ranked rows={expected_rows!r}"
-        )
+        assert [row[:3] for row in rows] == [row[:3] for row in expected_rows], key
         for row, expected_row in zip(rows, expected_rows, strict=True):
             for value, expected_value in zip(row[3:], expected_row[3:], strict=True):
                 assert (value is None) == (expected_value is None), key
                 if expected_value is not None:
                     assert value == pytest.approx(expected_value, abs=1e-6), key
-
-
-def test_search_matches_first_preserved_search_on_same_real_qdrant_results() -> None:
-    _pinned_rankings(compare_historical=True)
-
-
-def test_search_matches_historical_order_with_observed_linux_scores() -> None:
-    actual = _pinned_rankings(fixed_raw=True, compare_historical=True, linux_pair=True)
-    for profile in (SEARCH_PROFILE_LIVE, SEARCH_PROFILE_RECALL):
-        rows = actual[f"hybrid|{profile}|retina rods cones macula"]
-        assert [row[0] for row in rows] == [
-            "dfdcfb2a-40e7-51ad-8011-8ec7510f4c52", "210ed6a5-7453-5bd0-85fc-fe1604a67664",
-            "8250f251-dda9-5092-baf2-fd9dc6173e8b", "4f7a221d-e72c-5c27-b188-7ea5b240a641",
-        ]
-
-
-def test_reference_source_hash_rejects_corruption(monkeypatch) -> None:
-    from test.scr.stores.library.fixtures import search_reference
-
-    monkeypatch.setitem(search_reference._HASHES, "search_3ac8ea9.py.txt", "0" * 64)
-    with pytest.raises(AssertionError, match="historical source changed"):
-        search_reference.historical_search_class()
-
-
-def test_differential_oracle_detects_historical_order_corruption(monkeypatch) -> None:
-    from test.scr.stores.library.fixtures import search_reference
-
-    cls = search_reference.historical_search_class()
-    namespace = cls.search_with_query_vectors.__globals__
-    original = namespace["fuse_global_rrf"]
-    namespace["fuse_global_rrf"] = lambda **kwargs: list(reversed(original(**kwargs)))
-    monkeypatch.setattr(search_reference, "historical_search_class", lambda: cls)
-    with pytest.raises(AssertionError):
-        _pinned_rankings(compare_historical=True)
 
 
 def test_search_many_embeds_every_text_once_and_equals_one_search_per_text():

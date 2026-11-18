@@ -444,7 +444,6 @@ class JobTraceRecord:
     site: str = field(repr=False)
     channel_id: str = field(repr=False)
     question_message_id: str = field(repr=False)
-    identity_epoch: str | None = field(default=None, repr=False)
     source_revision: int = 0
     traceparent: str | None = None
     accepted_at: datetime | None = None
@@ -1302,7 +1301,6 @@ class BoundedJobTraceSink:
         if not isinstance(capacity, int) or isinstance(capacity, bool) or capacity < 1:
             raise ValueError("trace queue capacity must be a positive integer")
         self._loader = loader
-        self._retirement_fence = None
         self._exporter = exporter
         self._redactor = redactor
         self._capacity = capacity
@@ -1315,9 +1313,6 @@ class BoundedJobTraceSink:
         self.counters = TraceSinkCounters()
         #: In-process facts the database does not hold (M8.1).
         self.facts = JobTraceFactBuffer(max_jobs=max(_MAX_FACT_JOBS, capacity * 4))
-
-    def set_retirement_fence(self, fence) -> None:
-        self._retirement_fence = fence
 
     def observe_safe_event(self, payload: Mapping[str, object]) -> None:
         """Feed one safe metric event to the fact buffer.  Never raises."""
@@ -1421,29 +1416,13 @@ class BoundedJobTraceSink:
         if record is None:
             self.counters.not_found += 1
             return
-        if self._retirement_fence is not None:
-            def emit(current):
-                if facts is not None:
-                    current = facts.apply(current)
-                redacted = self._redactor.redact_trace(build_job_trace(current))
-                if redacted is None:
-                    raise ValueError('trace redaction failed')
-                self._exporter.export_private(redacted, ledger=self._retirement_fence.ledger,
-                    site=current.site, owner=current.owner_user_id, epoch=current.identity_epoch, job_id=current.job_id, kind='answer')
-            accepted = await asyncio.wait_for(asyncio.to_thread(
-                self._retirement_fence.answer, record, self._loader.load_job_trace, emit),
-                timeout=self._export_timeout_seconds)
-            if not accepted:
-                self.counters.not_found += 1
-                return
-        else:
-            if facts is not None:
-                record = facts.apply(record)
-            redacted = self._redactor.redact_trace(build_job_trace(record))
-            if redacted is None:
-                self.counters.failed += 1
-                return
-            await asyncio.wait_for(self._exporter.export(redacted), timeout=self._export_timeout_seconds)
+        if facts is not None:
+            record = facts.apply(record)
+        redacted = self._redactor.redact_trace(build_job_trace(record))
+        if redacted is None:
+            self.counters.failed += 1
+            return
+        await asyncio.wait_for(self._exporter.export(redacted), timeout=self._export_timeout_seconds)
         self.counters.exported += 1
 
     async def run(self, stop: asyncio.Event, *, poll_seconds: float = _POLL_SECONDS) -> None:
@@ -1563,8 +1542,6 @@ class IngestionTraceRecord:
     version_id: UUID
     scope: str | None = None
     owner_user_id: str | None = field(default=None, repr=False)
-    identity_site: str | None = field(default=None, repr=False)
-    identity_epoch: str | None = field(default=None, repr=False)
     index_profile: str | None = None
     source_kind: str | None = None
     source_name: str | None = field(default=None, repr=False)
@@ -1854,7 +1831,6 @@ class BoundedIngestionTraceSink:
         if not isinstance(capacity, int) or isinstance(capacity, bool) or capacity < 1:
             raise ValueError("trace queue capacity must be a positive integer")
         self._exporter = exporter
-        self._retirement_fence = None
         self._redactor = redactor
         self._capacity = capacity
         self._poll_seconds = poll_seconds
@@ -1862,9 +1838,6 @@ class BoundedIngestionTraceSink:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.counters = TraceSinkCounters()
-
-    def set_retirement_fence(self, fence) -> None:
-        self._retirement_fence = fence
 
     @property
     def capacity(self) -> int:
@@ -1915,22 +1888,12 @@ class BoundedIngestionTraceSink:
                 break
             processed += 1
             try:
-                def emit(value):
-                    built = build_lms_sync_trace(value) if isinstance(value, LmsSyncTraceRecord) else build_ingestion_trace(value)
-                    redacted = self._redactor.redact_trace(built)
-                    if redacted is None:
-                        raise ValueError('trace redaction failed')
-                    if self._retirement_fence is not None and isinstance(value, IngestionTraceRecord) and value.scope != 'public':
-                        self._exporter.export_private(redacted, ledger=self._retirement_fence.ledger,
-                            site=value.identity_site, owner=value.owner_user_id, epoch=value.identity_epoch, job_id=value.job_id, kind='ingestion')
-                    else:
-                        self._exporter.export_sync(redacted)
-                if self._retirement_fence is not None and isinstance(record, IngestionTraceRecord) and record.scope != 'public':
-                    if not self._retirement_fence.ingestion(record, emit):
-                        self.counters.not_found += 1
-                        continue
-                else:
-                    emit(record)
+                built = build_lms_sync_trace(record) if isinstance(record, LmsSyncTraceRecord) else build_ingestion_trace(record)
+                redacted = self._redactor.redact_trace(built)
+                if redacted is None:
+                    self.counters.failed += 1
+                    continue
+                self._exporter.export_sync(redacted)
                 self.counters.exported += 1
             except Exception:
                 self.counters.failed += 1

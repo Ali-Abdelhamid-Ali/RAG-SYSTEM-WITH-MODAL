@@ -5,10 +5,10 @@ from __future__ import annotations
 import string
 from typing import Literal, get_args
 from uuid import UUID
-from scr.shared.persistence_limits import MAX_DATABASE_INTEGER as MAX_DATABASE_INTEGER
 
 
 MAX_TEXT_BYTES = 65_535
+MAX_DATABASE_INTEGER = 2_147_483_647
 MAX_MEMORY_FACT_BYTES = 2_048
 # Characters, not bytes: ``chats.title`` and ``user_memory_facts.display_title``
 # are ``VARCHAR(255)`` on ``utf8mb4``, so the column holds 255 *characters*.

@@ -44,13 +44,6 @@ SYNTHETIC_MARIADB_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "rag-nonra
 # ``rag_library_audit``, ``training_examples``, ``chat_events`` and
 # ``model_runs`` were dropped by ``20261016_drop_trace_tables`` (M8.2).
 OWNED_NATIVE_TABLES_IN_DELETE_ORDER = (
-    "rag_retirement_completions",
-    "rag_retirement_trace_scope_receipts", "rag_retirement_trace_receipts",
-    "rag_retirement_trace_provider_inventory", "rag_retirement_trace_inventory",
-    "rag_retirement_raven_receipts", "rag_retirement_raven_manifest",
-    "rag_retirement_sql_receipts", "rag_retirement_cache_drains", "rag_retirement_checkpoint_receipts",
-    "rag_retirement_semantic_receipts", "rag_mobile_image_reservations", "rag_private_upload_reservations",
-    "rag_identity_retirement_operations", "rag_identity_retirement_subjects", "rag_checkpoint_ownership",
     "rag_mobile_assistant_turns",
     "rag_raven_inbox_cursors",
     "rag_student_feedback_events",

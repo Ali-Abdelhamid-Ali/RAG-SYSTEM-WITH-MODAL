@@ -29,7 +29,7 @@ import json
 import sys
 from typing import TextIO
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from scr.DB.config import DatabaseSettings
@@ -39,7 +39,6 @@ from scr.integrations.frappe_rest.composition import raven_integration_from_envi
 from scr.integrations.frappe_rest.errors import FrappeNotFound
 from scr.integrations.frappe_rest.identity import user_account_created
 from scr.stores.library.contracts import identity_epoch_digest
-from scr.stores.library.identity_binding import bind_unbound_private_resources
 
 EXIT_OK, EXIT_REFUSED, EXIT_FAILED = 0, 2, 3
 
@@ -86,8 +85,13 @@ def backfill_identity_epochs(
             continue
         if apply:
             with session_factory() as session, session.begin():
-                report.bound_files += bind_unbound_private_resources(
-                    session, owner_user_id=owner, identity_epoch=epoch)
+                result = session.execute(
+                    update(RagLibraryResource)
+                    .where(RagLibraryResource.scope == "private", RagLibraryResource.owner_user_id == owner,
+                           RagLibraryResource.owner_identity_epoch.is_(None))
+                    .values(owner_identity_epoch=epoch)
+                )
+                report.bound_files += int(result.rowcount or 0)
         else:
             report.bound_files += count
     return report

@@ -26,7 +26,7 @@ REVISION = ROOT / "alembic" / "versions" / "20261018_conversation_course_selecti
 PREVIOUS = "20261017_library_lms_content"
 HEAD = "20261018_course_selection"
 # ``20261019_library_lms_sync_job`` (M13 T12) follows it; the migrated fixture is there.
-SCHEMA_HEAD = "20261115_retire_completion"
+SCHEMA_HEAD = "20261109_owner_epoch"
 COLUMN = "rag_library_course_selection"
 
 
@@ -123,10 +123,7 @@ def test_the_round_trip_removes_and_restores_exactly_the_column(migrated_native_
         before = _state(engine)
         assert before["version"] == PREVIOUS
         assert COLUMN not in before["columns"]
-        assert 'owner_identity_epoch' in at_head['columns']
-        assert 'owner_identity_epoch' not in before['columns']
-        assert {name: value for name, value in at_head["columns"].items()
-                if name not in {COLUMN, 'owner_identity_epoch'}} == before["columns"]
+        assert {name: value for name, value in at_head["columns"].items() if name != COLUMN} == before["columns"]
     finally:
         command.upgrade(_config(), "head")
     assert _state(engine) == at_head

@@ -103,7 +103,6 @@ class SqlAlchemyJobTraceLoader:
                 kind=job.kind,
                 state=job.state,
                 owner_user_id=job.owner_user_id,
-                identity_epoch=job.owner_identity_epoch,
                 site=job.site,
                 channel_id=job.channel_id,
                 question_message_id=job.question_message_id,

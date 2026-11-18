@@ -315,7 +315,7 @@ def test_the_whole_schema_migrates_from_base_into_a_database_with_no_erp_object(
             connection.execute(text(f"DROP DATABASE IF EXISTS `{schema}`"))
 
     # ``head`` is now the next revision; this one is its down_revision.
-    assert revision == "20261115_retire_completion"
+    assert revision == "20261109_owner_epoch"
     assert not any(name.startswith("tab") for name in tables), sorted(tables)
     assert {name for name in tables if name.startswith("tab")} == set()
     assert not any(str(name).startswith("tab") for name in keys)
@@ -333,12 +333,7 @@ def test_the_whole_schema_migrates_from_base_into_a_database_with_no_erp_object(
     "rag_browser_auth_families", "rag_browser_auth_refresh", "rag_browser_auth_access",
     "rag_browser_auth_gate", "rag_student_feedback_events", "rag_student_feedback_gate",
     "rag_raven_inbox_cursors", "rag_mobile_assistant_turns",
-    "rag_checkpoint_ownership", "rag_identity_retirement_operations", "rag_identity_retirement_subjects",
-    "rag_retirement_semantic_receipts", "rag_private_upload_reservations", "rag_mobile_image_reservations",
-    "rag_retirement_checkpoint_receipts", "rag_retirement_cache_drains", "rag_retirement_sql_receipts",
-    "rag_retirement_raven_manifest", "rag_retirement_raven_receipts", "rag_retirement_trace_inventory",
-    "rag_retirement_trace_provider_inventory", "rag_retirement_trace_receipts", "rag_retirement_trace_scope_receipts",
-    "rag_retirement_completions",
+
     } == tables
     # The provenance and owner triggers are the application-level enforcement
     # that survives; losing them here would mean the standalone path is weaker

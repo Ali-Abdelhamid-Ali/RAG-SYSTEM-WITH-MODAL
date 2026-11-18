@@ -73,20 +73,6 @@ def _chat_settings() -> RavenChatServiceSettings:
     )
 
 
-def _install_test_admission(app, monkeypatch, tmp_path, request):
-    """Synthetic Frappe creation evidence with real SQL-backed subject flock."""
-    from types import SimpleNamespace
-    from test.api_flow._retirement_admission import install_admission
-    from scr.integrations.retirement_http_barrier import RetirementHttpBarrierMiddleware
-    api = SimpleNamespace(app=app, _engines=[])
-    install_admission(api, monkeypatch=monkeypatch, tmp_path=tmp_path)
-    for engine in api._engines:
-        request.addfinalizer(engine.dispose)
-    app.state.retirement_http_configured = True
-    app.state.raven_chat_session_factory = app.state.retirement_http_barrier._factory
-    app.add_middleware(RetirementHttpBarrierMiddleware)
-
-
 def test_an_oversized_answer_cap_names_both_variables_and_the_maximum_but_not_the_value(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -347,7 +333,7 @@ def _signed_job_headers(*, body: bytes, owner: str = "student-a", channel: str =
     )
 
 
-def test_signed_status_and_cancel_routes_bind_payload_to_signed_owner_and_channel(monkeypatch, tmp_path, request) -> None:
+def test_signed_status_and_cancel_routes_bind_payload_to_signed_owner_and_channel(monkeypatch) -> None:
     """Job metadata never trusts a body owner when the S2S claims disagree."""
 
     key = ServiceKey(
@@ -394,9 +380,6 @@ def test_signed_status_and_cancel_routes_bind_payload_to_signed_owner_and_channe
             )
 
     app.state.raven_native_job_lifecycle = _Lifecycle()
-    _install_test_admission(app, monkeypatch, tmp_path, request)
-    from scr.DB.models.user_memory_fact import UserMemoryFact
-    UserMemoryFact.__table__.create(app.state.retirement_http_barrier._factory.kw["bind"])
 
     class _Metadata:
         async def job_status(self, **payload):
@@ -1198,7 +1181,7 @@ def test_model_stage_keeps_ambient_job_id_when_summary_uses_a_chunk_call_id(
     ]
 
 
-def test_native_job_freezes_only_the_server_resolved_library_selection(monkeypatch: pytest.MonkeyPatch, tmp_path, request) -> None:
+def test_native_job_freezes_only_the_server_resolved_library_selection(monkeypatch: pytest.MonkeyPatch) -> None:
     """A signed bridge payload supplies IDs; native acceptance receives the validated snapshot."""
 
     from scr.DB.schemas.native_library import NativeLibrarySelection
@@ -1233,7 +1216,6 @@ def test_native_job_freezes_only_the_server_resolved_library_selection(monkeypat
     app = FastAPI()
     app.state.raven_native_job_lifecycle = _Lifecycle()
     app.state.raven_chat_settings = _chat_settings()
-    _install_test_admission(app, monkeypatch, tmp_path, request)
     request = type("Request", (), {"app": app})()
     async def resolve_selection(*_args, **_kwargs):
         return frozen
@@ -1256,7 +1238,7 @@ def test_native_job_freezes_only_the_server_resolved_library_selection(monkeypat
     assert captured == [frozen]
 
 
-def test_native_job_resolves_one_image_reference_before_freezing_selection(monkeypatch: pytest.MonkeyPatch, tmp_path, request) -> None:
+def test_native_job_resolves_one_image_reference_before_freezing_selection(monkeypatch: pytest.MonkeyPatch) -> None:
     from scr.DB.schemas.native_library import NativeLibrarySelection
     from scr.integrations.raven_chat_service import mounted_raven_job
     from scr.integrations.raven_multimodal import NativeImageAttachmentReference
@@ -1295,7 +1277,6 @@ def test_native_job_resolves_one_image_reference_before_freezing_selection(monke
     app = FastAPI()
     app.state.raven_native_job_lifecycle = _Lifecycle()
     app.state.raven_chat_settings = _chat_settings()
-    _install_test_admission(app, monkeypatch, tmp_path, request)
     request = type("Request", (), {"app": app})()
 
     async def resolve_selection(*_args, **kwargs):
