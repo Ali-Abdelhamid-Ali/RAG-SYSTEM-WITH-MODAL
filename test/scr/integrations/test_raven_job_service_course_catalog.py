@@ -7,8 +7,6 @@ assistant turn -- with fakes, no database and no gateway.
 """
 from __future__ import annotations
 
-from test.scr.integrations.test_raven_job_service import _admitted_barrier
-
 import asyncio
 from types import SimpleNamespace
 
@@ -220,7 +218,6 @@ def test_a_marked_job_skips_the_cold_model_wait(monkeypatch, marker, waits) -> N
 
     monkeypatch.delenv("RAVEN_LIBRARY_LOCAL_QUERY_ENABLED", raising=False)
     dispatcher = jobs.RavenJobDispatcher(
-        retirement_worker_barrier=_admitted_barrier(),
         session_factory=lambda: None, chat_service=SimpleNamespace(_llm=object()),
         delivery_client=SimpleNamespace(), settings=jobs.RavenJobRuntimeSettings(),
         native_worker_store_factory=lambda: SimpleNamespace(), native_generation_handler=lambda _job: None,

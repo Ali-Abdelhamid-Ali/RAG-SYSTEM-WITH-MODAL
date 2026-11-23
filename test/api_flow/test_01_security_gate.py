@@ -21,7 +21,6 @@ import pytest
 
 from scr.shared.service_auth import ServicePurpose
 
-from ._retirement_admission import install_admission
 from . import _harness as h
 from . import _journey as j
 from . import _schema as s
@@ -214,11 +213,10 @@ def test_forged_signatures_are_refused_on_every_signed_operation(start_api, labe
     assert failures == [], "\n".join(failures)
 
 
-def test_signed_claims_must_match_the_body_on_jobs_routes(start_api, monkeypatch, tmp_path):
+def test_signed_claims_must_match_the_body_on_jobs_routes(start_api):
     """A valid signature for student B cannot speak for student A's body."""
 
     api = start_api("native+library")
-    install_admission(api, monkeypatch=monkeypatch, tmp_path=tmp_path)
     for path in ("/v1/raven/jobs", "/v1/raven/jobs/status", "/v1/raven/jobs/cancel-uncertain", "/v1/raven/jobs/citations"):
         body = {"owner_user_id": h.STUDENT_A, "channel_id": j.CHANNEL_A, "question_message_id": "m-1", "source_revision": 0}
         if path == "/v1/raven/jobs":

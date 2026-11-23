@@ -22,11 +22,6 @@ class LibraryOriginalStore:
     def __init__(self, root: Path) -> None:
         self._root = root.resolve()
 
-    @property
-    def root(self) -> Path:
-        """The configured storage root used for coordinated reservation locks."""
-        return self._root
-
     def write_private_original(self, *, resource_id: UUID, version_id: UUID, filename: str, content: bytes) -> tuple[str, str]:
         return self._write(
             retention="private", resource_id=resource_id, version_id=version_id, filename=filename, content=content

@@ -11,7 +11,6 @@ from uuid import UUID, uuid4
 from sqlalchemy import and_, case, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, aliased
-from scr.shared.retirement_contract import RetirementSubjectRace
 
 from scr.DB.models.rag_library import (
     RagLibraryJob, RagLibraryNode, RagLibraryResource, RagLibraryResourceKeyAlias,
@@ -62,8 +61,6 @@ TRANSACTION_RACE_ATTEMPTS = 3
 
 def is_transaction_race(error: BaseException) -> bool:
     """Whether ``error`` is a lost race that a fresh transaction may retry (B2)."""
-    if isinstance(error, RetirementSubjectRace):
-        return True
     original = getattr(error, "orig", None)
     code = original.args[0] if original is not None and getattr(original, "args", None) else None
     return isinstance(error, OperationalError) and code in _TRANSACTION_RACE_CODES
@@ -1070,7 +1067,7 @@ class LibraryRepository:
 
     def claim_next_job(
         self, *, lease_seconds: int, allowed_job_ids: frozenset[UUID] | None = None, include_lms_sync: bool = False,
-        include_index: bool = True, allowed_cleanup_job_ids: frozenset[UUID] | None = None,
+        include_index: bool = True,
     ) -> ClaimedLibraryJob | None:
         """Claim the next due job under a fresh fence.
 
@@ -1081,17 +1078,12 @@ class LibraryRepository:
         """
         if not 1 <= lease_seconds <= 3_600:
             raise LibraryConflict("library lease duration is invalid")
-        if allowed_job_ids is not None and allowed_cleanup_job_ids is not None:
-            raise LibraryConflict("library job allowlists conflict")
-        selected = allowed_cleanup_job_ids if allowed_cleanup_job_ids is not None else allowed_job_ids
-        if selected is not None:
-            if not isinstance(selected, frozenset) or len(selected) > 100 or any(type(value) is not UUID for value in selected):
+        if allowed_job_ids is not None:
+            if not isinstance(allowed_job_ids, frozenset) or len(allowed_job_ids) > 100 or any(type(value) is not UUID for value in allowed_job_ids):
                 raise LibraryConflict("library job allowlist is invalid")
-            if not selected:
+            if not allowed_job_ids:
                 return None
-        if allowed_cleanup_job_ids is not None:
-            scope = (RagLibraryJob.id.in_(allowed_cleanup_job_ids), RagLibraryJob.kind == "cleanup")
-        elif allowed_job_ids is not None:
+        if allowed_job_ids is not None:
             scope = (RagLibraryJob.id.in_(allowed_job_ids), RagLibraryJob.kind.in_(("index", "reindex")))
         elif not include_lms_sync:
             scope = (RagLibraryJob.kind != LMS_SYNC_JOB_KIND,)
@@ -1121,7 +1113,7 @@ class LibraryRepository:
                     expired.state, expired.available_at = "pending", now
             self._session.flush()
         candidates = scope
-        if include_lms_sync and allowed_job_ids is None and allowed_cleanup_job_ids is None and self._session.scalar(
+        if include_lms_sync and allowed_job_ids is None and self._session.scalar(
             select(RagLibraryJob.id).where(
                 RagLibraryJob.kind == LMS_SYNC_JOB_KIND, RagLibraryJob.state == "processing",
             ).limit(1)
@@ -2177,7 +2169,6 @@ class LibraryRepository:
             cleanup_path,
             version.original_retention,
             version.index_profile,
-            original_digest=version.original_digest,
         )
 
     def request_resource_deletion(self, *, actor: LibraryActor, resource_id: UUID) -> list[RagLibraryJob]:
@@ -2210,28 +2201,6 @@ class LibraryRepository:
         resource.private_content_key = None
         self._audit(actor, resource_id=resource.id, action="resource_deletion_requested")
         self._session.flush()
-        return jobs
-
-    def resume_private_resource_deletion(self, *, actor: LibraryActor, resource_id: UUID) -> list[RagLibraryJob]:
-        """Retry existing fenced cleanup jobs without reopening a withdrawn resource."""
-        resource = self._resource_locked(resource_id)
-        if (resource.scope != "private" or resource.owner_user_id != actor.owner_user_id
-                or resource.owner_identity_epoch != actor.identity_epoch
-                or actor.identity_epoch is None or not actor.permits_course(resource.course_ref)):
-            raise LibraryAccessDenied("private resource ownership does not match")
-        if resource.publication_state != "deletion_pending":
-            raise LibraryConflict("resource deletion is not pending")
-        jobs = []
-        versions = self._session.scalars(select(RagLibraryVersion).where(
-            RagLibraryVersion.resource_id == resource.id, RagLibraryVersion.state != "deleted"
-        ).with_for_update())
-        for version in versions:
-            if version.state != "deletion_pending":
-                raise LibraryConflict("pending resource has an unfenced version")
-            job = self._existing_job(kind="cleanup", version_id=version.id)
-            if job is None:
-                raise LibraryConflict("deletion-pending version has no cleanup job")
-            jobs.append(self._revive_cleanup_job(job, version))
         return jobs
 
     def finalize_resource_deletion(self, *, resource_id: UUID) -> None:

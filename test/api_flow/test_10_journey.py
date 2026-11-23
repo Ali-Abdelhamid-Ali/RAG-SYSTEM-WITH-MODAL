@@ -65,27 +65,23 @@ def _step_evidence(api, ctx: j.JourneyContext, mark: int, started: float) -> str
     """What a failed step sent and saw, plus the durable state it left."""
 
     exchanges = ", ".join(f"{hit.method} {hit.path} -> {hit.status}" for hit in h.RECORDED[mark:]) or "none"
-    deliveries = (sum(row.get("owner") == api.world.frappe.assistant and bool(row.get("linked_message"))
-                      for row in api.world.frappe.site.documents.get("Raven Message", {}).values())
-                  if ctx.rest_source else len(ctx.bridge.deliveries))
     return (
         f"\n    elapsed={time.monotonic() - started:.2f}s gateway_mode={ctx.gateway.script.mode} "
-        f"deliveries={deliveries}"
+        f"deliveries={len(ctx.bridge.deliveries)}"
         f"\n    requests: {exchanges}"
         + _handled_http_evidence(h.RECORDED[mark:])
         + "\n    durable state:\n      " + api.durable_snapshot().replace("\n", "\n      ")
     )
 
 
-def _walk(api, ctx=None) -> tuple[list[str], list[tuple[str, str]], j.JourneyContext]:
+def _walk(api) -> tuple[list[str], list[tuple[str, str]], j.JourneyContext]:
     schema = api.call("GET", "/openapi.json").json()
     steps = s.journey(schema)
     # 37 journey steps since M8.2 (43 before).
     s.assert_scan_matched_something(steps, minimum=37)
     templates = s.operations(schema)
-    if ctx is None:
-        ctx = j.JourneyContext(api=api, runtime=api.runtime)
-        j.bootstrap(ctx)
+    ctx = j.JourneyContext(api=api, runtime=api.runtime)
+    j.bootstrap(ctx)
     walk_started = len(h.RECORDED)
     failures: list[str] = []
     exercised: list[tuple[str, str]] = []
@@ -122,35 +118,9 @@ def _walk(api, ctx=None) -> tuple[list[str], list[tuple[str, str]], j.JourneyCon
 
 
 @pytest.mark.parametrize("label", h.RUNTIME_LABELS)
-def test_journey_walks_every_operation_in_schema_order(db, start_api, api_flow_world, tmp_path, label, record_property):
-    from .test_80_raven_rest_inbox import LMS_CHAPTER, LMS_CHAPTER_ALIAS, LMS_COURSE, LMS_LESSON, LMS_LESSON_ALIAS, LMS_REF, _seed_lms_course
-    from scr.stores.library.lms_import import lms_node_alias
-
-    frappe = api_flow_world.frappe
-    for owner in (h.STUDENT_A, h.STUDENT_B):
-        frappe.add_user(owner, roles=("Student", "LMS Student"), lms_courses=(LMS_COURSE,))
-    frappe.add_user(h.MODERATOR, roles=("Moderator",), student_record=None)
-    frappe.add_user(h.OUTSIDER, roles=("Student", "LMS Student"))
-    frappe.site.put("LMS Course", {"name": LMS_COURSE, "title": "Cardiology", "published": 1})
-    frappe.site.put("Course Lesson", {"name": LMS_LESSON, "course": LMS_COURSE, "chapter": LMS_CHAPTER})
-    channel_a, channel_b = frappe.dm(h.STUDENT_A), frappe.dm(h.STUDENT_B)
-    message_a = frappe.post(channel_a, h.STUDENT_A, j.QUESTION_A)
-    message_b = frappe.post(channel_b, h.STUDENT_B, j.QUESTION_B)
-    originals = tmp_path / "originals"
-    originals.mkdir()
-    # The complete walk compresses many otherwise separate student sessions into
-    # seconds; retain the real limiter with capacity for this synthetic journey.
-    env = {**h.rest_mode_environment(api_flow_world, tmp_path), "RAVEN_LIBRARY_ORIGINAL_ROOT": str(originals),
-           "LEGACY_BRIDGE_ROUTES_ENABLED": "true", "RAVEN_STUDENT_RATE_LIMIT_PER_WINDOW": "30"}
-    api = start_api(label, workers=True, seed=False, env=env)
-    if api.runtime.library:
-        _seed_lms_course(api)
-    ctx = j.JourneyContext(api=api, runtime=api.runtime, channel_a=channel_a, channel_b=channel_b,
-                           course_ref=LMS_REF, chapter_ref=LMS_CHAPTER_ALIAS,
-                           course_parent=lms_node_alias("course", LMS_COURSE), rest_source=True,
-                           lesson_ref=LMS_LESSON_ALIAS, lms_course=LMS_COURSE)
-    ctx.ids.update(q_a=message_a, q_b=message_b)
-    failures, exercised, ctx = _walk(api, ctx)
+def test_journey_walks_every_operation_in_schema_order(db, start_api, label, record_property):
+    api = start_api(label, workers=True)
+    failures, exercised, ctx = _walk(api)
     observed = sorted(set(ctx.observations))
     record_property("known_defects_observed", observed)
     record_property("operations_exercised", len(exercised))
@@ -173,9 +143,4 @@ def test_journey_walks_every_operation_in_schema_order(db, start_api, api_flow_w
     assert api.world.router.refused == []
     assert api.dns_refused == [], api.dns_refused
     assert set(api.refused_connections) <= {PUBLIC_TEST_ADDRESS}, api.refused_connections
-    assert api.world.gateway.signature_failures == 0
-    frappe = api.world.frappe
-    authorities = {request.headers.get("authorization") for request in frappe.site.requests}
-    assert frappe.assistant_key.authorization() in authorities
-    assert frappe.service_key.authorization() in authorities
-    assert authorities <= {frappe.assistant_key.authorization(), frappe.service_key.authorization()}
+    assert api.world.gateway.signature_failures == 0 and api.world.bridge.signature_failures == 0

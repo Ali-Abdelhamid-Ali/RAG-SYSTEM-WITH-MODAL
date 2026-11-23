@@ -237,6 +237,6 @@ def test_native_postflight_reads_only_the_guarded_disposable_native_head(
     # The fixture upgrades to ``head``, which is now
     # ``20261016_drop_trace_tables`` (M8.2).  The verifier accepts only
     # revisions in its compatible set, which is the required head alone.
-    assert "revision=20261115_retire_completion" in output
-    assert module.COMPATIBLE_REVISIONS == frozenset({"20261115_retire_completion"})
+    assert "revision=20261109_owner_epoch" in output
+    assert module.COMPATIBLE_REVISIONS == frozenset({"20261109_owner_epoch"})
     assert "table=rag_chat_jobs columns_ok=" in output

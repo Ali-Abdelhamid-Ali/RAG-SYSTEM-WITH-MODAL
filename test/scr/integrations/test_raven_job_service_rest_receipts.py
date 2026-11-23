@@ -39,7 +39,6 @@ def _job(**overrides):
         id=uuid4(), chat_id=None, kind="answer", question=question, question_digest=sha256(question.encode()).hexdigest(),
         question_message_id="q-1", owner_user_id="student-a", site="raven.localhost", channel_id="dm-a",
         source_revision=0, lease_fence=3, failure_kind="pre_dispatch_retry_exhausted", request_id=None, traceparent=None,
-        owner_identity_epoch="a" * 64,
     )
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -54,9 +53,6 @@ def _dispatcher(delivery):
         native_worker_store_factory=lambda: SimpleNamespace(),
         native_generation_handler=lambda _job: None,
         native_only=True,
-        # Direct delivery tests start after the independently tested admission.
-        retirement_worker_barrier=SimpleNamespace(
-            acquire_worker=lambda **_scope: SimpleNamespace(close=lambda: None)),
     )
     calls: list[tuple[str, dict]] = []
 

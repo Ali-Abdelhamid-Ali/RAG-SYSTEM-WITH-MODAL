@@ -102,7 +102,6 @@ text, channel name or student email ever reaches a log line.
 """
 
 from __future__ import annotations
-from scr.integrations.frappe_rest.inbox_identity_barrier import InboxIdentityBlocked, InboxIdentityUnavailable
 
 import logging
 import time
@@ -364,7 +363,7 @@ class FileState:
 class InboxFileIntake(Protocol):
     """The student's private library, as the inbox needs it (W6, 2026-11-05)."""
 
-    async def course(self, *, owner_user_id: str, channel_id: str, parent_channel_id: str | None, message_created_at: datetime | None = None) -> FileCourse: ...
+    async def course(self, *, owner_user_id: str, channel_id: str, parent_channel_id: str | None) -> FileCourse: ...
 
     async def stage(
         self, *, owner_user_id: str, course_ref: str, filename: str, content: bytes, idempotency_key: str,
@@ -423,7 +422,6 @@ class OpenAnswerJob:
     state: str
     #: B3: ``model_cold_start`` while the answer waits for a sleeping model.
     failure_kind: str | None = None
-    owner_identity_epoch: str | None = None
 
 
 class OpenAnswerJobs(Protocol):
@@ -552,13 +550,11 @@ class RavenInboxPoller:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         file_intake: InboxFileIntake | None = None,
         reply_threads: ReplyThreads | None = None,
-        identity_barrier: Any | None = None,
     ) -> None:
         self._client = client
         self._reader = reader
         self._acceptor = acceptor
         self._publisher = publisher
-        self._identity_barrier = identity_barrier
         self._store = cursor_store
         self._settings = settings
         self._site = required_name(site)
@@ -852,21 +848,7 @@ class RavenInboxPoller:
         row_report = PollReport()
         result = _RowResult()
         try:
-            owner = row.get("owner")
-            if self._identity_barrier is None or not isinstance(owner, str) or not owner or owner == self._assistant:
-                await self._handle_row(row, row_report, result)
-            else:
-                try:
-                    created = frappe_datetime(row.get("creation"), self._zone)
-                except (FrappeValueError, ValueError):
-                    created = None
-                try:
-                    await self._identity_barrier.message(owner=owner, created_at=created,
-                        action=lambda: self._handle_row(row, row_report, result))
-                except InboxIdentityBlocked:
-                    row_report.skip("identity_unavailable")
-                except InboxIdentityUnavailable as error:
-                    raise InboxUnavailable("identity is unavailable", reason="identity_unavailable") from error
+            await self._handle_row(row, row_report, result)
         except BaseException as error:
             report.merge(row_report)
             _log_message(row, row_report, result, started=started, error=error)
@@ -1095,8 +1077,7 @@ class RavenInboxPoller:
             report.skip("unsupported_file")
             return
         course = await self._file_intake.course(  # type: ignore[union-attr]
-            owner_user_id=owner, channel_id=channel, parent_channel_id=pending.parent_channel_id,
-            **({"message_created_at": pending.created_at} if getattr(self._file_intake, "requires_creation_evidence", False) else {}),
+            owner_user_id=owner, channel_id=channel, parent_channel_id=pending.parent_channel_id
         )
         if course.outcome == "retry" or (course.outcome == "chosen" and not course.course_ref):
             report.skip("file_retry")
@@ -1126,14 +1107,7 @@ class RavenInboxPoller:
                 continue
             pending.next_check = now + timedelta(seconds=self._settings.file_status_poll_seconds)
             try:
-                if self._identity_barrier is None:
-                    await self._follow_file(pending, report)
-                else:
-                    try:
-                        await self._identity_barrier.message(owner=pending.owner, created_at=pending.created_at,
-                            action=lambda: self._follow_file(pending, report))
-                    except InboxIdentityBlocked:
-                        continue
+                await self._follow_file(pending, report)
             except InboxUnavailable:
                 raise
             except Exception as error:  # noqa: BLE001 - one file must not stop the inbox; the next check retries
@@ -1153,7 +1127,6 @@ class RavenInboxPoller:
             course = await self._file_intake.course(  # type: ignore[union-attr]
                 owner_user_id=pending.owner, channel_id=pending.channel_id,
                 parent_channel_id=pending.parent_channel_id,
-                **({"message_created_at": pending.created_at} if getattr(self._file_intake, "requires_creation_evidence", False) else {}),
             )
             if course.outcome == "chosen" and course.course_ref:
                 await self._stage(pending, course.course_ref, report)
@@ -1392,24 +1365,21 @@ class RavenInboxReconciler:
         #: content check keeps the edit idempotent across restarts too).
         self._announced: set[str] = set()
 
-    async def _guarded_job(self, job, action):
-        barrier = self._poller._identity_barrier
-        if barrier is None:
-            return await action()
-        try:
-            return await barrier.job(owner=job.owner_user_id, epoch=job.owner_identity_epoch, action=action)
-        except InboxIdentityBlocked:
-            return None
-        except InboxIdentityUnavailable as error:
-            raise InboxUnavailable("identity is unavailable", reason="identity_unavailable") from error
-
     async def announce_model_waits(self) -> ColdStartReport:
-        """Update an existing placeholder only while its original job is waiting."""
+        """Edit the "⏳" of every answer waiting for a cold model to the cold-start text (B3).
+
+        Only a reply that still reads exactly the placeholder is edited, and
+        only while the job still waits (re-read just before the edit), so a
+        final answer or a failure notice is never overwritten; the dispatcher
+        later replaces the cold-start text with the answer the usual way.
+        """
+
         report = ColdStartReport()
         try:
             jobs = await anyio.to_thread.run_sync(
-                lambda: list(self._jobs.list_waiting_for_model(limit=self._settings.reconcile_batch_size)))
-        except Exception as error:
+                lambda: list(self._jobs.list_waiting_for_model(limit=self._settings.reconcile_batch_size))
+            )
+        except Exception as error:  # noqa: BLE001 - the job store is unavailable: the next check retries
             _log_stage_failure("readiness", "cold_start_jobs_read", error)
             report.unavailable = True
             return report
@@ -1421,33 +1391,28 @@ class RavenInboxReconciler:
         for job in jobs:
             if job.job_id in self._announced:
                 continue
-            async def publish():
-                reply = await publisher.find_reply(channel_id=job.channel_id,
-                    question_message_id=job.question_message_id, reply_key=job.reply_key)
+            try:
+                reply = await publisher.find_reply(
+                    channel_id=job.channel_id, question_message_id=job.question_message_id, reply_key=job.reply_key
+                )
                 if reply is None:
-                    return None
-                current = await anyio.to_thread.run_sync(lambda: self._client.get_message(reply.message_id))
+                    continue  # the poller has not posted the "⏳" yet: the next check edits it
+                current = await anyio.to_thread.run_sync(lambda reply=reply: self._client.get_message(reply.message_id))
                 content = current.get("content")
                 if not isinstance(content, str) or content.strip() != placeholder:
-                    return "already"
-                if not await anyio.to_thread.run_sync(lambda: self._jobs.is_waiting_for_model(job_id=job.job_id)):
-                    return None
+                    self._announced.add(job.job_id)  # already the notice, or past the "⏳"
+                    continue
+                if not await anyio.to_thread.run_sync(lambda job=job: self._jobs.is_waiting_for_model(job_id=job.job_id)):
+                    continue
                 await publisher.publish_final(reply=reply, text_html=notice_html)
-                return "published"
-            try:
-                outcome = await self._guarded_job(job, publish)
-            except InboxUnavailable:
-                report.unavailable = True
-                break
             except (RavenReplyError, FrappeRestError) as error:
                 _log_stage_failure("readiness", "cold_start_notice", error, job_id=job.job_id)
                 if isinstance(error, (RavenReplyUnavailable, FrappeUnavailable)):
                     report.unavailable = True
                     break
                 continue
-            if outcome is not None:
-                self._announced.add(job.job_id)
-                if outcome == "published": report.notices += 1
+            self._announced.add(job.job_id)
+            report.notices += 1
         return report
 
     async def reconcile_once(self) -> ReconcileReport:
@@ -1460,55 +1425,57 @@ class RavenInboxReconciler:
             return report
         accepted_before = now - timedelta(seconds=self._settings.reconcile_grace_seconds)
         jobs = await anyio.to_thread.run_sync(
-            lambda: list(self._jobs.list_open(accepted_before=accepted_before, limit=self._settings.reconcile_batch_size)))
+            lambda: list(self._jobs.list_open(accepted_before=accepted_before, limit=self._settings.reconcile_batch_size))
+        )
         report.open_jobs = len(jobs)
         for job in jobs:
-            async def reconcile():
-                try:
-                    await anyio.to_thread.run_sync(lambda: self._client.get_message(job.question_message_id))
-                except FrappeNotFound:
-                    cancelled = await anyio.to_thread.run_sync(lambda: self._jobs.cancel_for_deleted_question(job_id=job.job_id))
-                    return "cancelled" if cancelled else None
-                return "placeholder" if await self._poller.post_placeholder(channel_id=job.channel_id,
-                    question_message_id=job.question_message_id, reply_key=job.reply_key) else None
             try:
-                outcome = await self._guarded_job(job, reconcile)
-            except (InboxUnavailable, FrappeUnavailable) as error:
-                _log_stage_failure("admission", "reconcile_question_read", error, job_id=job.job_id)
+                await anyio.to_thread.run_sync(lambda job=job: self._client.get_message(job.question_message_id))
+            except FrappeNotFound:
+                if await anyio.to_thread.run_sync(lambda job=job: self._jobs.cancel_for_deleted_question(job_id=job.job_id)):
+                    report.cancelled += 1
+                continue
+            except FrappeUnavailable as error:
+                _log_stage_failure("admission", "reconcile_question_read", error, job_id=job.job_id,
+                                   http_status=error.status)
                 report.unavailable = True
                 break
             except FrappeRestError as error:
                 _log_stage_failure("admission", "reconcile_question_read", error, job_id=job.job_id,
                                    http_status=error.status)
                 continue
-            if outcome == "cancelled": report.cancelled += 1
-            elif outcome == "placeholder": report.placeholders += 1
+            if await self._poller.post_placeholder(
+                channel_id=job.channel_id, question_message_id=job.question_message_id, reply_key=job.reply_key
+            ):
+                report.placeholders += 1
         if not report.unavailable:
             await self._supersede_silent_failures(report, completed_after=now - timedelta(
                 seconds=self._settings.reconcile_lookback_seconds))
         return report
 
     async def _supersede_silent_failures(self, report: ReconcileReport, *, completed_after: datetime) -> None:
-        jobs = await anyio.to_thread.run_sync(lambda: list(self._jobs.list_silent_failures(
-            completed_after=completed_after, limit=self._settings.reconcile_batch_size)))
+        """A "⏳" left by an answer that ended without a notice gets the fixed superseded text."""
+
+        jobs = await anyio.to_thread.run_sync(
+            lambda: list(self._jobs.list_silent_failures(completed_after=completed_after,
+                                                         limit=self._settings.reconcile_batch_size))
+        )
         waiting_texts = {self._client.settings.placeholder_text.strip(), self._settings.cold_start_text.strip()}
         superseded_html = plain_text_to_raven_html(self._settings.superseded_text)
         publisher = self._poller.publisher
         for job in jobs:
-            async def publish():
-                reply = await publisher.find_reply(channel_id=job.channel_id,
-                    question_message_id=job.question_message_id, reply_key=job.reply_key)
-                if reply is None: return False
-                current = await anyio.to_thread.run_sync(lambda: self._client.get_message(reply.message_id))
-                if not isinstance(current.get("content"), str) or current["content"].strip() not in waiting_texts:
-                    return False
-                await publisher.publish_final(reply=reply, text_html=superseded_html)
-                return True
             try:
-                if await self._guarded_job(job, publish): report.superseded += 1
-            except InboxUnavailable:
-                report.unavailable = True
-                return
+                reply = await publisher.find_reply(
+                    channel_id=job.channel_id, question_message_id=job.question_message_id, reply_key=job.reply_key
+                )
+                if reply is None:
+                    continue
+                current = await anyio.to_thread.run_sync(lambda reply=reply: self._client.get_message(reply.message_id))
+                # B3: a "⏳" the cold-start check edited is still a placeholder.
+                if not isinstance(current.get("content"), str) or current["content"].strip() not in waiting_texts:
+                    continue
+                await publisher.publish_final(reply=reply, text_html=superseded_html)
+                report.superseded += 1
             except (RavenReplyError, FrappeRestError) as error:
                 _log_stage_failure("admission", "reconcile_supersede", error, job_id=job.job_id)
 

@@ -40,7 +40,6 @@ from scr.integrations.chat_bearer_composition import (
 from scr.integrations.frappe_rest.oauth import TokenIntrospection
 from scr.integrations.service_auth import CHAT_BEARER_AUTH_STATE, SignedServiceAuthMiddleware
 from scr.shared.mobile_channel import mobile_channel_id
-from scr.integrations.retirement_http_barrier import RetirementHttpAdmission, RetirementHttpBarrierMiddleware
 
 SITE = "college.test"
 USER = "student@example.invalid"
@@ -71,14 +70,6 @@ def _verifier(logged_user, *, cache_seconds: int = 0, per_minute: int = 20):
     )
 
 
-class _RecordingBarrier:
-    def __init__(self): self.calls, self.closed = [], 0
-    def acquire_worker(self, *, site, owner_user_id, identity_epoch):
-        self.calls.append((site, owner_user_id, identity_epoch))
-        return SimpleNamespace(close=self.close)
-    def close(self): self.closed += 1
-
-
 class _Authenticator:
     def __init__(self, *, owner: str | Exception = USER, channel: str | None = CHANNEL, client_ip_header: str = "") -> None:
         self.owner, self.channel, self.tokens = owner, channel, []
@@ -92,10 +83,6 @@ class _Authenticator:
             raise self.owner
         return self.owner
 
-    async def principal_for_token(self, token: str, *, client_ip: str):
-        owner = await self.owner_for_token(token, client_ip=client_ip)
-        return SimpleNamespace(sub=owner, identity_epoch='a' * 64)
-
     async def channel_for_chat(self, *, owner_user_id, site, chat_id, chat_id_for_channel):
         if self.channel is not None and chat_id_for_channel(self.channel) == chat_id:
             return self.channel
@@ -107,10 +94,7 @@ def _app_state(*, bearer: bool, authenticator=None) -> SimpleNamespace:
     return SimpleNamespace(**{
         CHAT_BEARER_AUTH_STATE: bearer,
         CHAT_BEARER_AUTHENTICATOR_STATE: authenticator,
-        "raven_chat_settings": SimpleNamespace(site=SITE, cursor_secret=SECRET, service_token=None),
-        "retirement_http_configured": True,
-        "retirement_http_barrier": _RecordingBarrier(),
-        "retirement_http_admission": RetirementHttpAdmission(),
+        "raven_chat_settings": SimpleNamespace(cursor_secret=SECRET, service_token=None),
         "chat_service": SimpleNamespace(_adapter=adapter),
         "raven_chat_session_factory": lambda: None,
     })
@@ -142,7 +126,7 @@ def _call(middleware_class, state, *, path="/v1/chats/x", headers=None, client=N
     }
     if client is not None:
         scope["client"] = client
-    anyio.run(RetirementHttpBarrierMiddleware(middleware_class(inner, **kwargs)), scope, receive, send)
+    anyio.run(middleware_class(inner, **kwargs), scope, receive, send)
     start = next(message for message in sent if message["type"] == "http.response.start")
     body = b"".join(message.get("body", b"") for message in sent if message["type"] == "http.response.body")
     return start["status"], json.loads(body), reached, reads
@@ -185,13 +169,11 @@ def test_a_refused_token_is_401_an_outage_503_and_no_authenticator_503() -> None
 
 def test_a_valid_token_reaches_the_route_with_the_owner_from_the_token_only() -> None:
     authenticator = _Authenticator()
-    state = _app_state(bearer=True, authenticator=authenticator)
     status, _, reached, _ = _call(
-        ChatBearerGateMiddleware, state, headers={"authorization": "Bearer token-1"},
+        ChatBearerGateMiddleware, _app_state(bearer=True, authenticator=authenticator),
+        headers={"authorization": "Bearer token-1"},
     )
-    assert status == 200 and reached == [{"chat_bearer_owner": USER, "retirement_identity_epoch": "a" * 64}] and authenticator.tokens == ["token-1"]
-    assert state.retirement_http_barrier.calls == [(SITE, USER, "a" * 64)]
-    assert state.retirement_http_barrier.closed == 1
+    assert status == 200 and reached == [{"chat_bearer_owner": USER}] and authenticator.tokens == ["token-1"]
     assert isinstance(authenticator, ChatBearerAuthenticator)
 
 

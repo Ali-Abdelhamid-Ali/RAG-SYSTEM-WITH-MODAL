@@ -201,7 +201,7 @@ class SelectionResolver(Protocol):
 
 @runtime_checkable
 class QuestionImageStager(Protocol):
-    def stage(self, *, owner_user_id: str, identity_epoch: str | None, channel_id: str, message_id: str, content: bytes, index: int = 0) -> Any:
+    def stage(self, *, channel_id: str, message_id: str, content: bytes, index: int = 0) -> Any:
         """Store the ``index``-th question image; its ``NativeImageAttachmentReference``, or ``ValueError``."""
         ...
 
@@ -266,9 +266,7 @@ class AssistantMobileService:
 
     # -- identity ----------------------------------------------------------
 
-    async def identify(self, token: str, *, client_ip: str, require_epoch: bool = False) -> StudentPrincipal:
-        if require_epoch:
-            return await anyio.to_thread.run_sync(lambda: self.verifier.verify(token, client_ip=client_ip, require_epoch=True))
+    async def identify(self, token: str, *, client_ip: str) -> StudentPrincipal:
         return await anyio.to_thread.run_sync(lambda: self.verifier.verify(token, client_ip=client_ip))
 
     def selections(self, request: Any) -> SelectionResolver:
@@ -279,8 +277,7 @@ class AssistantMobileService:
     # -- POST /v1/assistant/ask ------------------------------------------
 
     async def ask(
-        self, owner_user_id: str, body: bytes, *, selections: SelectionResolver, images: tuple[bytes, ...] = (),
-        identity_epoch: str | None = None
+        self, owner_user_id: str, body: bytes, *, selections: SelectionResolver, images: tuple[bytes, ...] = ()
     ) -> dict[str, Any]:
         request = self._parse(body)
         if request.image_only and not images:
@@ -293,7 +290,7 @@ class AssistantMobileService:
         digest = _turn_digest(request)
         existing = await self._call(self.store.find, owner_user_id=owner_user_id, request_id=request.request_id)
         if existing is not None:
-            return await self._replay(existing, request, digest, selections=selections, image=images, identity_epoch=identity_epoch)
+            return await self._replay(existing, request, digest, selections=selections, image=images)
         since = self.clock() - timedelta(seconds=self.settings.rate_window_seconds)
         recent = await self._call(self.store.count_since, owner_user_id=owner_user_id, since=since)
         if recent >= self.settings.rate_limit_per_window:
@@ -310,7 +307,7 @@ class AssistantMobileService:
             raise MobileRefusal(403, "You are not enrolled in this course.", reason="not_enrolled")
         channel = self._channel(owner_user_id, request.course, request.conversation)
         message = mobile_message_id(request.request_id)
-        staged = await self._stage_image(owner_user_id, channel, message, images, identity_epoch)
+        staged = await self._stage_image(channel, message, images)
         selection = await self._selection(request, owner_user_id=owner_user_id, selections=selections, images=staged)
         if selection is None and request.effective_material != "none":
             # Enrolled, but the course has no indexed source yet: nothing to
@@ -331,13 +328,13 @@ class AssistantMobileService:
             winner = await self._call(self.store.find, owner_user_id=owner_user_id, request_id=request.request_id)
             if winner is None:
                 raise MobileUnavailable("turn unavailable", reason="turn_race_lost") from None
-            return await self._replay(winner, request, digest, selections=selections, identity_epoch=identity_epoch)
-        await self._accept(record, request.question, selection, images=staged, identity_epoch=identity_epoch)
+            return await self._replay(winner, request, digest, selections=selections)
+        await self._accept(record, request.question, selection, images=staged)
         return self._envelope(await self._wait(record))
 
     async def _replay(
         self, record: TurnRecord, request: AssistantAskRequest, digest: str, *, selections: SelectionResolver,
-        image: tuple[bytes, ...] = (), identity_epoch: str | None = None,
+        image: tuple[bytes, ...] = (),
     ) -> dict[str, Any]:
         if (record.course, record.lesson, record.mode, record.question_digest, record.channel_id) != (
             request.course, request.lesson, request.mode, digest,
@@ -347,7 +344,7 @@ class AssistantMobileService:
         if await self._call(self.store.job, record) is None:
             # Recorded, but the process stopped before the job was written.
             message = mobile_message_id(record.request_id)
-            images = await self._stage_image(record.owner_user_id, record.channel_id, message, image, identity_epoch)
+            images = await self._stage_image(record.channel_id, message, image)
             # The digest binds the selection, so this request names the same one.
             selection = await self._selection(
                 request, owner_user_id=record.owner_user_id, selections=selections, images=images
@@ -357,7 +354,7 @@ class AssistantMobileService:
                 await self._call(self.store.delete_unaccepted, record)
                 return self._envelope(TurnView("no_sources", record.request_id, record.course, record.lesson, None, None,
                                                question=request.question))
-            await self._accept(record, request.question, selection, images=images, identity_epoch=identity_epoch)
+            await self._accept(record, request.question, selection, images=images)
         return self._envelope(await self._wait(record))
 
     async def _selection(
@@ -380,7 +377,7 @@ class AssistantMobileService:
             files=request.selected_files,
         )
 
-    async def _stage_image(self, owner_user_id: str, channel: str, message: str, images: tuple[bytes, ...], identity_epoch: str | None) -> tuple[Any, ...]:
+    async def _stage_image(self, channel: str, message: str, images: tuple[bytes, ...]) -> tuple[Any, ...]:
         """The question's image references, one stored reference per image in send order."""
 
         if not images:
@@ -397,7 +394,7 @@ class AssistantMobileService:
             try:
                 references.append(await anyio.to_thread.run_sync(
                     lambda content=content, index=index: stager.stage(
-                        owner_user_id=owner_user_id, identity_epoch=identity_epoch, channel_id=channel, message_id=message, content=content, index=index,
+                        channel_id=channel, message_id=message, content=content, index=index,
                     )
                 ))
             except ValueError:
@@ -419,7 +416,7 @@ class AssistantMobileService:
         except Exception:  # noqa: BLE001 - the TTL removes it anyway
             pass
 
-    async def _accept(self, record: TurnRecord, question: str, selection: Any, *, images: tuple[Any, ...] = (), identity_epoch: str | None = None) -> None:
+    async def _accept(self, record: TurnRecord, question: str, selection: Any, *, images: tuple[Any, ...] = ()) -> None:
         message = mobile_message_id(record.request_id)
         try:
             source = self.source_factory(
@@ -434,9 +431,8 @@ class AssistantMobileService:
             if selection is None and self.release_material is not None:
                 # The model alone: a conversation bound to course material
                 # refuses a selection-less question until it is released.
-                epoch_args = {"identity_epoch": identity_epoch} if identity_epoch is not None else {}
                 await self._call(self.release_material, owner_user_id=record.owner_user_id, site=record.site,
-                                 channel_id=record.channel_id, **epoch_args)
+                                 channel_id=record.channel_id)
             # Plan 2026-11-10 (phase 1): the app's own ``request_id`` rides on
             # the acceptance's ``job_transition`` line, so the app's request
             # and the job are joined in the log.  Only a validated opaque id.

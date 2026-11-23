@@ -43,15 +43,6 @@ import scr.DB.models.browser_session  # noqa: F401
 import scr.DB.models.student_feedback_event  # noqa: F401
 import scr.DB.models.raven_inbox_cursor  # noqa: F401
 import scr.DB.models.mobile_assistant_turn  # noqa: F401
-# Slice-owned retirement data is registered here, not from the platform facade.
-import scr.DB.models.checkpoint_ownership  # noqa: F401
-import scr.DB.models.private_upload_reservation  # noqa: F401
-import scr.DB.models.question_image_reservation  # noqa: F401
-import scr.DB.models.retirement_raven_manifest  # noqa: F401
-import scr.DB.models.retirement_semantic_receipt  # noqa: F401
-import scr.DB.models.retirement_checkpoint_receipt  # noqa: F401
-import scr.DB.models.retirement_sql_receipt  # noqa: F401
-import scr.DB.models.retirement_trace  # noqa: F401
 from scr.DB.migration import (
     active_metadata, include_name, include_object, suppress_external_erp_foreign_keys,
 )

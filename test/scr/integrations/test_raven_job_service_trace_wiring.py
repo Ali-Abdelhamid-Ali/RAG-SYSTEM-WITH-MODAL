@@ -7,8 +7,6 @@ fakes the delivery tests there use, without touching that file.
 
 from __future__ import annotations
 
-from test.scr.integrations.test_raven_job_service import _admitted_barrier
-
 import asyncio
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -40,7 +38,7 @@ class RecordingSink:
 
 def _job() -> SimpleNamespace:
     return SimpleNamespace(
-        id=uuid4(), owner_identity_epoch="a" * 64, chat_id=None, kind="answer", question="Explain anemia causes.", question_digest="a" * 64,
+        id=uuid4(), chat_id=None, kind="answer", question="Explain anemia causes.", question_digest="a" * 64,
         question_message_id="source-a", owner_user_id="student-a", site="raven.localhost", channel_id="thread-a",
         source_revision=1, lease_fence=4, reply_message_id=None,
     )
@@ -62,7 +60,6 @@ def _deliver(monkeypatch: pytest.MonkeyPatch, outcome_for, *, sink=None, explode
     outcome = outcome_for(job, expected)
     kwargs = {} if sink is None else {"trace_sink": sink}
     dispatcher = RavenJobDispatcher(
-        retirement_worker_barrier=_admitted_barrier(),
         session_factory=lambda: None,
         chat_service=SimpleNamespace(_llm=object()),
         delivery_client=_Delivery(outcome),
@@ -163,7 +160,6 @@ def test_the_dispatcher_defaults_to_the_null_sink(monkeypatch: pytest.MonkeyPatc
 def test_create_native_raven_dispatcher_passes_the_sink_through() -> None:
     sink = RecordingSink()
     dispatcher = jobs.create_native_raven_dispatcher(
-        retirement_worker_barrier=_admitted_barrier(),
         session_factory=lambda: None,
         chat_service=SimpleNamespace(_llm=object(), _leases=None, _memory=None, _settings=SimpleNamespace()),
         delivery_client=_Delivery(None),
@@ -290,7 +286,6 @@ def test_the_handler_hands_the_search_query_to_the_sink() -> None:
 
     sink = QuerySink()
     dispatcher = jobs.create_native_raven_dispatcher(
-        retirement_worker_barrier=_admitted_barrier(),
         session_factory=lambda: None,
         chat_service=SimpleNamespace(_llm=object(), _leases=None, _memory=None, _settings=SimpleNamespace()),
         delivery_client=_Delivery(None),
@@ -403,7 +398,6 @@ class _Repository:
 
 def _dispatcher_with_real_repo_call(sink, results: dict[str, object]) -> RavenJobDispatcher:
     return RavenJobDispatcher(
-        retirement_worker_barrier=_admitted_barrier(),
         session_factory=_Session,
         chat_service=SimpleNamespace(_llm=object()),
         delivery_client=_Delivery(None),

@@ -24,7 +24,6 @@ from scr.integrations.raven_job_service import run_dispatcher_from_environment
 from scr.integrations.raven_job_trace_loader import SqlAlchemyJobTraceLoader
 from scr.trace_langsmith import langsmith_trace_exporter_factory
 from scr.integrations.student_feedback_delivery import running_student_feedback_delivery
-from scr.integrations.feedback_job_projection import SQLFeedbackJobProjection
 
 
 def read_feedback_trace_owner(session,job_id):
@@ -43,8 +42,7 @@ if __name__ == "__main__":  # pragma: no cover - supervisor entrypoint
         run_dispatcher_from_environment(
             trace_loader_factory=SqlAlchemyJobTraceLoader,
             trace_exporter_factory=langsmith_trace_exporter_factory,
-            feedback_maintenance=partial(running_student_feedback_delivery,owner_reader=read_feedback_trace_owner,
-                                         job_projection=SQLFeedbackJobProjection()),
+            feedback_maintenance=partial(running_student_feedback_delivery,owner_reader=read_feedback_trace_owner),
             **raven_integration_ports(),
         )
     )

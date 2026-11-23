@@ -1096,14 +1096,7 @@ class FakeFrappeRest:
 
     # -- world building -------------------------------------------------------
     def add_user(self, user_id: str, *, roles=("Student",), lms_courses=(), student_record: bool | None = True) -> None:
-        with self._lock:
-            existing = self.site.documents.get("User", {}).get(user_id)
-            user = {"name": user_id, "enabled": 1, "roles": [{"role": role} for role in roles]}
-            if existing is None:
-                user["creation"] = self.stamp()
-            elif "creation" in existing:
-                user["creation"] = existing["creation"]
-            self.site.put("User", user)
+        self.site.put("User", {"name": user_id, "enabled": 1, "roles": [{"role": role} for role in roles]})
         for course in lms_courses:
             self.site.put("LMS Enrollment", {"name": f"enr-{uuid4().hex[:8]}", "member": user_id, "course": course,
                                              "progress": 0})

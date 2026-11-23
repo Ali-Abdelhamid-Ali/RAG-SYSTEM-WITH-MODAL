@@ -145,7 +145,7 @@ async def record_chat_event(
             with access.session_factory() as session:
                 with session.begin():
                     status, _ = NativeConversationActivityRepository(session).record_event(
-                        reference=reference, payload=event, ledger=ledger, identity_epoch=access.owner.identity_epoch,
+                        reference=reference, payload=event, ledger=ledger,
                     )
                     admitted = status == "recorded"
         except BaseException:

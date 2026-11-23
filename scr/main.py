@@ -26,8 +26,6 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
 
 
-from scr.integrations.retirement_http_barrier import RetirementHttpBarrierMiddleware
-from scr.integrations.retirement_erasure_composition import create_erasure_ports
 from scr.controllers.basecontroller import DomainError
 from scr.DB.crud.answer_read_model import AnswerReadModel
 from scr.integrations.browser_auth.composition import install_browser_auth, initialize_browser_auth, close_browser_auth
@@ -61,9 +59,6 @@ from scr.integrations.library_api import MANUAL_UPLOAD_STATE, ManualUploadGateMi
 from scr.integrations.lms_sync_api import install_lms_sync_routes
 from scr.integrations.lms_sync_app import install_lms_sync_requester
 from scr.stores.access.identity_retirement import install_identity_retirement_route
-from scr.stores.access.retirement_revocation_route import install_retirement_revocation_route
-from scr.stores.access.retirement_raven_routes import install_retirement_raven_routes
-from scr.stores.access.retirement_status import install_retirement_status_route
 from scr.stores.library.search_pipeline import (
     HybridLibraryPipelineReadiness,
 )
@@ -284,7 +279,7 @@ OPENAPI_TAGS = [
     {"name": "chat-activity", "description": "Bounded UI activity events for an authorized conversation."},
     {"name": ASSISTANT_MOBILE_TAG, "description": "The mobile app's course assistant (eye_college contract): ask, then read the turn by request_id. Authenticated by the student's OAuth bearer token, not a service signature."},
     {"name": "health", "description": "API process liveness, and the readiness an orchestrator probes: chat wiring, the database and, when mounted, the library. It never contacts a model."},
-    {"name": "admin-identity", "description": "Administrator revocation receipt and legacy retirement refusal."},
+    {"name": "admin-identity", "description": "Separate administrator authority that retires a departed student's identity and data. Destructive, so the walk-through runs it last."},
 ]
 
 # Documentation labels only.  Each entry names the walk-through step a tag
@@ -305,7 +300,7 @@ _TAG_TEST_STEP: dict[str, str] = {
     "chat-activity": "Step 5c · needs an owner-scoped conversation from step 4a",
     ASSISTANT_MOBILE_TAG: "Step 6 · needs a student bearer token and an LMS course with a published, index-verified source",
     "health": "Step 7 · runnable without a credential; never contacts a model",
-    "admin-identity": "Step 9 · signed ADMIN retirement receipts and completion; only after verified erasure",
+    "admin-identity": "Step 9 · destructive: retires a student's identity and data, so it runs last",
 }
 
 # Sidebar sections for the same walk-through.  The grouping is presentation
@@ -856,7 +851,6 @@ async def _lifespan(app: FastAPI):
                 app,
                 identity_client_factory=raven_integration.library_identity_client,
                 integration_mode=raven_integration.mode,
-                account_epoch_resolver=lambda owner: app.state.account_epoch_evidence.account_evidence(owner).epoch,
             )
         )
         # M13 T12: the LMS change-notice requester the notify route (T13,
@@ -983,7 +977,6 @@ def create_app() -> FastAPI:
     # proves the bearer token of a ``/v1/chats*`` request before any body
     # byte, and the signed gate (inside it) leaves those paths alone.
     app.add_middleware(ChatBearerGateMiddleware)
-    app.add_middleware(RetirementHttpBarrierMiddleware)
     app.add_middleware(RequestObservabilityMiddleware)
     chat_auth = ChatApiAuthSettings.from_environment()
     setattr(app.state, CHAT_API_AUTH_SETTINGS_STATE, chat_auth)
@@ -1061,12 +1054,21 @@ def create_app() -> FastAPI:
     # M13 T16: the LMS course button's selection.  Only this app mounts it:
     # it needs the isolated library, which the standalone chat app never has.
     install_library_selection_routes(app)
-    # The signed revocation receipt is available independently of the legacy
-    # bridge flag. The old destructive endpoint remains an authenticated refusal.
-    install_retirement_revocation_route(app)
-    install_retirement_raven_routes(app)
-    app.state.retirement_erasure_ports = create_erasure_ports()
-    install_retirement_status_route(app)
+    # The one endpoint that can act on a retired identity.  It is mounted
+    # here, in the composition root, and never from inside the lifespan:
+    # a route added once startup has begun is a route some requests have
+    # already been refused by, and the OpenAPI schema is built from the
+    # table this function leaves behind.  It is also mounted
+    # unconditionally rather than behind the isolated-library runtime,
+    # which it does not use.  Its own handler reads
+    # ``raven_chat_settings`` and ``raven_chat_session_factory`` from app
+    # state and answers 404 when either is absent, so an uninitialised
+    # deployment gets an absent endpoint rather than a 500 from a missing
+    # dependency.  The path lands under the existing
+    # ``/v1/admin/`` -> ADMIN purpose policy, so it is signed by the
+    # keyring that already exists and adds no auth configuration.
+    # WS4: a bridge-only operation, mounted only behind
+    # ``LEGACY_BRIDGE_ROUTES_ENABLED``.
     if surface.legacy_bridge_routes_enabled:
         install_identity_retirement_route(app)
     # M13 T13: the bridge's LMS change notice.  Mounted here, like every

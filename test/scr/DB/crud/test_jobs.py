@@ -14,12 +14,6 @@ from scr.integrations.raven_job_service import _accepted_to_claim_ms
 from scr.stores.access.backend_client import StudentAccessContext
 
 
-def _synthetic_access(user_id: str, role: str, course_offering_ids: tuple[str, ...]) -> StudentAccessContext:
-    """Give each synthetic principal a stable epoch for worker-claim tests."""
-    return StudentAccessContext(user_id, role, course_offering_ids,
-                                identity_epoch=sha256(('synthetic-epoch:' + user_id).encode()).hexdigest())
-
-
 def _model_decision() -> NativeAnswerDecision:
     """Explicit server-derived terminal metadata for direct ledger fixtures."""
     return NativeAnswerDecision(
@@ -41,7 +35,7 @@ def _no_context_decision() -> NativeAnswerDecision:
 
 @pytest.mark.non_rag_mariadb
 def test_accept_native_answer_commits_exact_revision_and_digest(migrated_native_schema) -> None:
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     question = "synthetic native question"
     job_id = uuid4()
     with Session(migrated_native_schema) as session:
@@ -66,7 +60,7 @@ def test_native_acceptance_durably_preserves_first_server_correlation_across_rep
 
     from scr.DB.models import RagChatJob
 
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     job_id = uuid4()
     question = "synthetic correlation question"
     common = dict(
@@ -116,7 +110,7 @@ def test_native_legacy_correlation_columns_remain_null_when_unprovided(migrated_
 
     from scr.DB.models import RagChatJob
 
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     job_id = uuid4()
     question = "synthetic nullable lineage question"
     with Session(migrated_native_schema) as session:
@@ -146,7 +140,7 @@ def test_mariadb_claim_normalizes_utc_acceptance_for_worker_queue_timing(migrate
 
     from types import SimpleNamespace
 
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     job_id = uuid4()
     question = "Synthetic queue timing question"
     with Session(migrated_native_schema) as session:
@@ -180,7 +174,7 @@ def test_mariadb_claim_normalizes_utc_acceptance_for_worker_queue_timing(migrate
 def test_native_acceptance_replay_is_idempotent_but_same_job_id_cannot_change_source(migrated_native_schema) -> None:
     from scr.DB.crud.jobs import JobConflict
 
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     job_id = uuid4()
     site = "synthetic.test"
     channel = f"thread-{job_id.hex}"
@@ -217,7 +211,7 @@ def test_native_generation_and_delivery_fences_preserve_one_durable_answer(migra
     from scr.DB.crud.jobs import JobLeaseLost
     from scr.DB.models import RagChatJob
 
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     job_id = uuid4()
     site, channel = "synthetic-fence.test", f"thread-{job_id.hex}"
     question, answer = "Synthetic fenced question", "Synthetic fenced answer"
@@ -275,7 +269,7 @@ def test_native_generation_and_delivery_fences_preserve_one_durable_answer(migra
         assert available.state == "available"
         assert available.answer_decision == _model_decision()
         assert repository.get_owned_native_answer_decision_for_reply(
-            access=_synthetic_access("other.synthetic@example.invalid", "student", ()),
+            access=StudentAccessContext("other.synthetic@example.invalid", "student", ()),
             site=site, channel_id=channel, raven_reply_message_id=f"answer-{job_id.hex}",
         ).state == "none"
         # A receipt-bound reply may still be in the delivery transaction.  It
@@ -295,7 +289,7 @@ def test_native_channel_waits_for_confirmed_receipt_but_not_other_channels_or_te
 ) -> None:
     """A native follow-up cannot omit a persisted-but-unconfirmed Raven reply."""
 
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     site = "synthetic-channel-order.test"
     first_id, second_id, other_channel_id, failed_id, after_failed_id = (uuid4() for _ in range(5))
     channel = f"thread-{first_id.hex}"
@@ -399,7 +393,7 @@ def test_native_stale_delivery_terminal_releases_a_newer_revision_of_the_same_so
 ) -> None:
     """A stale callback terminalizes its old revision without blocking the edit."""
 
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     site = "synthetic-stale-revision.test"
     channel = "thread-stale-revision"
     source = "source-stale-revision"
@@ -451,7 +445,7 @@ def test_native_receipt_coalesces_summary_for_the_matching_revision_and_creates_
     from scr.DB.models import RagChatJob
     from scr.integrations.raven_job_contract import deterministic_generation_job_id
 
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     answer_job_id, summary_job_id = uuid4(), uuid4()
     site, channel = "synthetic-followup.test", f"thread-{answer_job_id.hex}"
     question_id, question, answer = f"question-{answer_job_id.hex}", "First synthetic question", "Synthetic answer"
@@ -516,7 +510,7 @@ def test_a_title_job_is_no_longer_accepted() -> None:
     """Title jobs are not created any more (owner, 2026-11-02); stored rows stay valid."""
     with pytest.raises(ValueError, match="must be summary"):
         RagChatJobRepository(None).accept_native_generation_job(
-            access=_synthetic_access("synthetic.student@example.invalid", "student", ()),
+            access=StudentAccessContext("synthetic.student@example.invalid", "student", ()),
             job_id=uuid4(), kind="title", site="synthetic.test", channel_id="thread-a",
             question_message_id="title:thread-a", question=None,
         )
@@ -532,8 +526,8 @@ def test_native_uncertain_and_pre_dispatch_transitions_are_fenced_and_owner_scop
 
     from scr.DB.models import RagChatJob
 
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
-    other = _synthetic_access("synthetic.reviewer@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    other = StudentAccessContext("synthetic.reviewer@example.invalid", "student", ())
 
     def accept(repository, *, job_id, source):
         question = f"Synthetic {source}"
@@ -612,7 +606,7 @@ def test_native_pre_dispatch_retry_budget_is_fenced_and_does_not_use_delivery_at
     from scr.DB.crud.jobs import PreDispatchRescheduleResult
     from scr.DB.models import RagChatJob
 
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     # Derived from the stored row below, never a literal date: ``available_at``
     # is set by the server clock, so a pinned past ``now`` makes
     # ``available_at <= now`` unsatisfiable the day the real clock passes it.
@@ -708,7 +702,7 @@ def test_new_native_summary_coalesce_cycle_resets_only_its_pre_dispatch_budget(m
     from scr.DB.crud.memory import ChatMemoryRepository
     from scr.DB.models import RagChatJob
 
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     site, channel = "synthetic-summary-budget.test", f"thread-{uuid4().hex}"
     state_id, summary_id = uuid4(), uuid4()
     with Session(migrated_native_schema) as session:
@@ -760,7 +754,7 @@ def test_pre_dispatch_elapsed_budget_terminalizes_before_any_later_provider_stag
 
     from scr.DB.models import RagChatJob
 
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     # See the sibling pre-dispatch test: ``now`` is read from the accepted row.
     now: datetime
     job_id = uuid4()
@@ -827,7 +821,7 @@ def test_native_library_selection_binds_one_course_and_snapshots_each_answer(mig
     from scr.DB.schemas.native_library import NativeLibrarySelection
     from scr.DB.crud.jobs import JobConflict
 
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     course = "course/" + "a" * 64
     other_course = "course/" + "b" * 64
     chapter = "academic:chapter:one"
@@ -929,7 +923,7 @@ def test_native_no_context_answer_never_marks_provider_generation(migrated_nativ
 
     from dataclasses import replace
     decision = replace(_no_context_decision(), outcome=outcome, fallback_status=outcome)
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     job_id = uuid4()
     question = "selected source has no context"
     with Session(migrated_native_schema) as session:
@@ -980,7 +974,7 @@ def test_native_library_deadline_is_accepted_at_bound_across_reclaim_cycles(migr
     from scr.DB.models.base import normalize_utc
     from scr.DB.schemas.native_library import NativeLibrarySelection
 
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     job_id = uuid4()
     course = "course/" + "d" * 64
     question = "Synthetic fixed local-query deadline"
@@ -1047,7 +1041,7 @@ def test_native_library_deadline_is_accepted_at_bound_across_reclaim_cycles(migr
 @pytest.mark.non_rag_mariadb
 def test_native_visual_observation_decision_survives_durable_reopen(migrated_native_schema) -> None:
     """A service-owned image observation remains distinguishable after reopen."""
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     job_id = uuid4()
     question = "What is visible?"
     decision = NativeAnswerDecision(
@@ -1088,7 +1082,7 @@ def test_native_visual_observation_decision_survives_durable_reopen(migrated_nat
 @pytest.mark.parametrize("kind", ["image_interpretation", "clarification"])
 def test_v3_image_decision_survives_durable_reopen_and_owner_boundary(migrated_native_schema, kind) -> None:
     """A service-owned image observation remains distinguishable after reopen."""
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     job_id = uuid4()
     question = "What is visible?"
     decision = NativeAnswerDecision(
@@ -1126,7 +1120,7 @@ def test_v3_image_decision_survives_durable_reopen_and_owner_boundary(migrated_n
         assert stored.answer_decision.response_kind == kind
         assert stored.answer_decision.observation_kind is None
         assert RagChatJobRepository(session).get_owned_answer_job(
-            access=_synthetic_access("foreign.synthetic@example.invalid", "student", ()),
+            access=StudentAccessContext("foreign.synthetic@example.invalid", "student", ()),
             site=site, channel_id=channel, question_message_id=f"source-{job_id.hex}", source_revision=1,
         ) is None
 
@@ -1152,7 +1146,7 @@ def test_outside_sources_answer_persists_under_the_generation_fence_and_replays_
     from scr.DB.models import RagChatJob
     from scr.DB.models.base import utc_now
 
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     job_id = uuid4()
     question = "What is the first-line treatment?"
     content = (
@@ -1230,7 +1224,7 @@ def test_outside_sources_answer_persists_under_the_generation_fence_and_replays_
 def test_outside_sources_decision_cannot_be_persisted_with_a_no_context_reason() -> None:
     """Refused before any database access, so this needs no schema."""
     repository = RagChatJobRepository(None)  # type: ignore[arg-type]
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     with pytest.raises(ValueError, match="no-context native answer requires a canonical decision"):
         repository.persist_native_answer_if_fenced(
             job_id=uuid4(), lease_fence=1, access=access, content="text",
@@ -1259,7 +1253,7 @@ def test_outside_sources_decision_cannot_be_persisted_with_a_no_context_reason()
 def test_an_outside_sources_answer_without_its_declaration_is_refused(content: str) -> None:
     """M5.3: the declaration is checked at persistence too, before any database access."""
     repository = RagChatJobRepository(None)  # type: ignore[arg-type]
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     with pytest.raises(ValueError, match="must open with its declaration"):
         repository.persist_native_answer_if_fenced(
             job_id=uuid4(), lease_fence=1, access=access, content=content,
@@ -1291,7 +1285,7 @@ def test_failure_notice_claims_only_recent_noticeable_failures_and_is_fenced(mig
     from scr.DB.crud.jobs import FAILURE_NOTICE_EXCLUDED_FAILURE_KINDS, FAILURE_NOTICE_WINDOW_SECONDS, JobLeaseLost
     from scr.DB.models import RagChatJob
 
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     base = datetime.now() + timedelta(seconds=1)
     old_id, noticed_id = uuid4(), uuid4()
     excluded_ids = {kind: uuid4() for kind in sorted(FAILURE_NOTICE_EXCLUDED_FAILURE_KINDS)}
@@ -1348,7 +1342,7 @@ def test_failure_notice_claims_only_recent_noticeable_failures_and_is_fenced(mig
 def test_an_abandoned_failure_notice_is_never_claimed_again(migrated_native_schema) -> None:
     from scr.DB.crud.jobs import FAILURE_NOTICE_WINDOW_SECONDS
 
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     now = datetime.now() + timedelta(seconds=1)
     job_id = uuid4()
     with Session(migrated_native_schema) as session:
@@ -1367,7 +1361,7 @@ def test_a_summary_with_nothing_to_compact_completes_without_writing_state(migra
     from scr.DB.crud.memory import ChatMemoryRepository
     from scr.DB.models import RagChatJob
 
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     site, channel = "synthetic-skip.test", f"thread-{uuid4().hex}"
     with Session(migrated_native_schema) as session:
         repository = RagChatJobRepository(session)
@@ -1439,7 +1433,7 @@ def test_an_operator_resolves_only_a_stale_uncertain_answer_and_the_thread_moves
     from scr.DB.models.base import utc_now
     from scr.integrations.raven_job_contract import FAILURE_NOTICE_GENERAL, failure_notice_text
 
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     site, channel = "synthetic-operator.test", "thread-operator"
     stuck_id, waiting_id = uuid4(), uuid4()
     with Session(migrated_native_schema) as session:
@@ -1506,7 +1500,7 @@ def test_an_uncertain_answer_with_intact_durable_text_is_released_for_delivery(m
     from scr.DB.models import RagChatJob
     from scr.DB.models.base import utc_now
 
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     site, channel = "synthetic-operator.test", f"thread-{uuid4().hex}"
     job_id, waiting_id = uuid4(), uuid4()
     answer = "Synthetic durable answer"
@@ -1549,7 +1543,7 @@ def test_an_uncertain_answer_with_a_broken_digest_is_failed_not_delivered(migrat
     from scr.DB.models import RagChatJob
     from scr.DB.models.base import utc_now
 
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     job_id = uuid4()
     with Session(migrated_native_schema) as session:
         repository = RagChatJobRepository(session)
@@ -1582,7 +1576,7 @@ def test_an_operator_resolves_a_quarantined_expired_generation_and_the_old_fence
     from scr.DB.models import RagChatJob
     from scr.DB.models.base import utc_now
 
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     job_id = uuid4()
     with Session(migrated_native_schema) as session:
         repository = RagChatJobRepository(session)
@@ -1623,7 +1617,7 @@ def test_a_resolved_answer_with_a_bound_reply_owes_no_notice(migrated_native_sch
     from scr.DB.models import RagChatJob
     from scr.DB.models.base import utc_now
 
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     job_id = uuid4()
     with Session(migrated_native_schema) as session:
         repository = RagChatJobRepository(session)
@@ -1641,7 +1635,7 @@ def test_a_resolved_answer_with_a_bound_reply_owes_no_notice(migrated_native_sch
 
 
 def _accept_waiting_answer(session, *, label: str):
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     job_id = uuid4()
     question = f"Synthetic queue-wait question {label}"
     RagChatJobRepository(session).accept_native_answer_in_transaction(
@@ -1718,7 +1712,7 @@ def test_any_other_kind_is_still_cleared_by_the_next_claim(migrated_native_schem
 
 
 @pytest.mark.non_rag_mariadb
-def test_a_second_dispatcher_keeps_the_waited_before_guarantee_from_the_durable_row(migrated_native_schema, tmp_path) -> None:
+def test_a_second_dispatcher_keeps_the_waited_before_guarantee_from_the_durable_row(migrated_native_schema) -> None:
     """Restart/second dispatcher: the claimed row alone makes a fresh process demand a verified ready."""
     import asyncio
     from types import SimpleNamespace
@@ -1726,8 +1720,6 @@ def test_a_second_dispatcher_keeps_the_waited_before_guarantee_from_the_durable_
     from scr.DB.crud.jobs import PreDispatchRescheduleResult
     from scr.integrations.answer_queue_wait import AnswerQueueWaitSettings
     from scr.integrations.raven_job_service import RavenJobDispatcher, RavenJobRuntimeSettings
-    from scr.stores.access.retirement_worker_barrier import RetirementWorkerBarrier
-    from sqlalchemy.orm import sessionmaker
 
     t0 = datetime.now(UTC).replace(tzinfo=None) + timedelta(days=3652)
     with Session(migrated_native_schema) as session:
@@ -1761,7 +1753,6 @@ def test_a_second_dispatcher_keeps_the_waited_before_guarantee_from_the_durable_
         settings=RavenJobRuntimeSettings(queue_wait=AnswerQueueWaitSettings()),
         native_worker_store_factory=lambda: SimpleNamespace(), native_generation_handler=lambda _job: None,
         native_only=True, model_readiness=readiness,
-        retirement_worker_barrier=RetirementWorkerBarrier(str(tmp_path), sessionmaker(migrated_native_schema)),
     )
     calls: list[str] = []
 
@@ -1782,7 +1773,7 @@ def test_incomplete_answer_replies_are_found_in_the_channel_only(migrated_native
 
     import dataclasses
 
-    access = _synthetic_access("synthetic.student@example.invalid", "student", ())
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     site, channel = "synthetic-incomplete.test", f"thread-{uuid4().hex}"
     decisions = {
         "reply-incomplete": dataclasses.replace(_model_decision(), answer_incomplete=True, regeneration_reason="incomplete"),
@@ -1823,7 +1814,7 @@ def test_incomplete_answer_replies_are_found_in_the_channel_only(migrated_native
             access=access, site=site, channel_id="another-thread",
         ) == frozenset()
         assert repository.incomplete_answer_reply_message_ids(
-            access=_synthetic_access("foreign.synthetic@example.invalid", "student", ()),
+            access=StudentAccessContext("foreign.synthetic@example.invalid", "student", ()),
             site=site, channel_id=channel,
         ) == frozenset()
         # Bounded to the newest answers: the incomplete one is the oldest.
@@ -1849,27 +1840,3 @@ def test_incomplete_answer_replies_are_found_in_the_channel_only(migrated_native
         access=access, site=site, channel_id=channel, incomplete_limit=20,
     )
     assert combined == expected and "reply-incomplete" in combined
-
-
-@pytest.mark.non_rag_mariadb
-def test_null_epoch_job_is_not_claimed_and_does_not_create_subject(migrated_native_schema) -> None:
-    from sqlalchemy import select
-    from scr.DB.crud.job_claim_fence import claim_fenced_candidate
-    from scr.DB.models.identity_retirement_operation import IdentityRetirementSubject
-    from scr.DB.models.rag_chat_job import RagChatJob
-
-    owner = f'null-epoch-{uuid4().hex}@example.invalid'
-    site = 'synthetic-null-epoch.test'
-    job_id = uuid4()
-    access = StudentAccessContext(owner, 'student', (), identity_epoch=None)
-    with Session(migrated_native_schema) as session, session.begin():
-        RagChatJobRepository(session).accept_native_answer_in_transaction(
-            access=access, job_id=job_id, site=site, channel_id='null-channel',
-            question_message_id='null-question', source_revision=0, question='synthetic',
-            question_digest=sha256(b'synthetic').hexdigest(), raven_reply_message_id=None,
-            global_queue_limit=10000, owner_queue_limit=10000)
-    with Session(migrated_native_schema) as session, session.begin():
-        assert claim_fenced_candidate(session, select(RagChatJob).where(RagChatJob.id == job_id)) is None
-        assert session.get(IdentityRetirementSubject, {'site': site, 'owner_user_id': owner}) is None
-        row = session.get(RagChatJob, job_id)
-        assert row.owner_identity_epoch is None and row.state == 'pending'

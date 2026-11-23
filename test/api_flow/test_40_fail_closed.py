@@ -10,40 +10,12 @@ modes instead.
 from __future__ import annotations
 
 import anyio
-import httpx
 import pytest
 
 from scr.shared.service_auth import ServicePurpose
 
 from . import _harness as h
 from . import _journey as j
-
-
-def _rest_world(start_api, world, tmp_path, *, workers=False, env=None):
-    from scr.stores.library.lms_import import lms_node_alias
-    from .test_80_raven_rest_inbox import (
-        LMS_CHAPTER, LMS_CHAPTER_ALIAS, LMS_COURSE, LMS_LESSON, LMS_LESSON_ALIAS, LMS_REF, _seed_lms_course,
-    )
-
-    frappe = world.frappe
-    for owner in (h.STUDENT_A, h.STUDENT_B):
-        frappe.add_user(owner, roles=("Student", "LMS Student"), lms_courses=(LMS_COURSE,))
-    frappe.add_user(h.MODERATOR, roles=("Moderator",), student_record=None)
-    frappe.add_user(h.OUTSIDER, roles=("Student", "LMS Student"))
-    frappe.site.put("LMS Course", {"name": LMS_COURSE, "title": "Cardiology", "published": 1})
-    frappe.site.put("Course Lesson", {"name": LMS_LESSON, "course": LMS_COURSE, "chapter": LMS_CHAPTER})
-    channel_a, channel_b = frappe.dm(h.STUDENT_A), frappe.dm(h.STUDENT_B)
-    message_a = frappe.post(channel_a, h.STUDENT_A, j.QUESTION_A)
-    message_b = frappe.post(channel_b, h.STUDENT_B, j.QUESTION_B)
-    settings = {**h.rest_mode_environment(world, tmp_path), "LEGACY_BRIDGE_ROUTES_ENABLED": "true", **(env or {})}
-    api = start_api("native+library", workers=workers, seed=False, env=settings)
-    _seed_lms_course(api)
-    ctx = j.JourneyContext(api=api, runtime=api.runtime, channel_a=channel_a, channel_b=channel_b,
-                           course_ref=LMS_REF, chapter_ref=LMS_CHAPTER_ALIAS,
-                           course_parent=lms_node_alias("course", LMS_COURSE), rest_source=True,
-                           lesson_ref=LMS_LESSON_ALIAS, lms_course=LMS_COURSE)
-    ctx.ids.update(q_a=message_a, q_b=message_b)
-    return ctx
 
 
 def _gateway_calls(api) -> int:
@@ -57,10 +29,11 @@ def _is_readiness(call) -> bool:
     return call.method == "GET" and call.path == "/readyz"
 
 
-def test_a_question_is_answered_with_no_cost_ledger(db, start_api, api_flow_world, tmp_path):
+def test_a_question_is_answered_with_no_cost_ledger(db, start_api, tmp_path):
     """No ledger exists: ingestion and the answer both reach the model unguarded."""
-    ctx = _rest_world(start_api, api_flow_world, tmp_path, workers=True)
-    api = ctx.api
+    api = start_api("native+library", workers=True)
+    ctx = j.JourneyContext(api=api, runtime=api.runtime)
+    j.bootstrap(ctx)
     j.submit_document(ctx)
     api.settle()
     j.ask_question(ctx)  # asserts the answer was delivered to Raven
@@ -122,25 +95,16 @@ def test_chat_readiness_reports_a_missing_database_as_503(start_api):
     assert j.refused(ctx, response, 503) == j.envelope_of(response, error="service_unavailable", detail="not_ready")
 
 
-def test_outbound_signing_is_verified_by_every_fake_receiver(db, start_api, api_flow_world, tmp_path):
-    """Gateway HMAC and REST's role-specific Frappe credentials are enforced."""
+def test_outbound_signing_is_verified_by_every_fake_receiver(db, start_api):
+    """The fakes refuse unsigned traffic, so a passing flow proves real signing."""
 
-    ctx = _rest_world(start_api, api_flow_world, tmp_path, workers=True)
-    api = ctx.api
+    api = start_api("native+library", workers=True)
+    ctx = j.JourneyContext(api=api, runtime=api.runtime)
+    j.bootstrap(ctx)
     j.submit_document(ctx)
     api.settle()
     j.ask_question(ctx)
     purposes = {call.purpose for call in api.world.router.calls}
-    assert "gateway" in purposes
-    assert api.world.gateway.signature_failures == 0
+    assert {"gateway", "native-read", "result-write"} <= purposes
+    assert api.world.gateway.signature_failures == 0 and api.world.bridge.signature_failures == 0
     assert api.world.router.refused == [] and api.dns_refused == []
-    frappe = api.world.frappe
-    service_reads = frappe.requests("GET", "/api/resource/User")
-    assistant_reads = frappe.requests("GET", "/api/resource/Raven Message")
-    assert service_reads and assistant_reads
-    assert all(call.headers["authorization"] == frappe.service_key.authorization() for call in service_reads)
-    assert all(call.headers["authorization"] == frappe.assistant_key.authorization() for call in assistant_reads)
-    for path in ("/api/resource/User", "/api/resource/Raven Message"):
-        response = frappe.site(httpx.Request("GET", f"http://{frappe.host}{path}",
-                                            headers={"authorization": "token invalid:invalid"}))
-        assert response.status_code == 403

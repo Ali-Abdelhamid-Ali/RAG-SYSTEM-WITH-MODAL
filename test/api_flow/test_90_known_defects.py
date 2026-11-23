@@ -21,7 +21,6 @@ from scr.shared.service_auth import ServicePurpose
 from . import _harness as h
 from . import _journey as j
 from . import _schema as s
-from ._retirement_admission import install_admission
 
 
 def _defect(defect_id: str):
@@ -37,7 +36,7 @@ def _source_body(path: str, owner: str, channel: str, message_id: str) -> dict:
 
 
 @pytest.mark.parametrize("path", _SOURCE_ROUTES)
-def test_another_students_source_is_the_same_404_as_an_absent_one_not_500(start_api, path, monkeypatch, tmp_path):
+def test_another_students_source_is_the_same_404_as_an_absent_one_not_500(start_api, path):
     """Fixed NATIVE_DENIAL_500: ``RavenNativeSourceDenied`` from
     ``resolve_question`` escaped acceptance, /status, /citations and
     /cancel-uncertain as 500.  It is now the 404 an absent source gets, with
@@ -45,9 +44,6 @@ def test_another_students_source_is_the_same_404_as_an_absent_one_not_500(start_
     channel or message."""
 
     api = start_api("native")
-    if path == "/v1/raven/jobs":
-        install_admission(api, monkeypatch=monkeypatch, tmp_path=tmp_path)
-        api.app.state.retirement_http_configured = True
     api.world.bridge.add_channel(j.CHANNEL_A, owner=h.STUDENT_A)
     message = api.world.bridge.post(j.CHANNEL_A, j.QUESTION_A)
 
@@ -65,14 +61,11 @@ def test_another_students_source_is_the_same_404_as_an_absent_one_not_500(start_
 
 
 @pytest.mark.parametrize("path", _SOURCE_ROUTES)
-def test_a_bridge_outage_is_503_with_retry_after_not_500(start_api, path, monkeypatch, tmp_path):
+def test_a_bridge_outage_is_503_with_retry_after_not_500(start_api, path):
     """Fixed NATIVE_DENIAL_500: ``RavenNativeSourceUnavailable`` escaped the
     same four routes as 500.  An outage is retryable, never an absence."""
 
     api = start_api("native")
-    if path == "/v1/raven/jobs":
-        install_admission(api, monkeypatch=monkeypatch, tmp_path=tmp_path)
-        api.app.state.retirement_http_configured = True
     api.world.bridge.add_channel(j.CHANNEL_A, owner=h.STUDENT_A)
     message = api.world.bridge.post(j.CHANNEL_A, j.QUESTION_A)
     api.world.bridge.unavailable = True
@@ -83,27 +76,21 @@ def test_a_bridge_outage_is_503_with_retry_after_not_500(start_api, path, monkey
     assert j.QUESTION_A not in response.text and h.STUDENT_A not in response.text
 
 
-def test_a_full_student_queue_is_503_job_queue_full_not_500(db, start_api, api_flow_world, tmp_path):
-    """The opt-in compatibility jobs route reports a full native owner queue."""
-    frappe = api_flow_world.frappe
-    frappe.add_user(h.STUDENT_A)
-    channel = frappe.dm(h.STUDENT_A)
-    questions = (j.QUESTION_A, "And what about diuretic dosing?")
-    messages = [frappe.post(channel, h.STUDENT_A, question) for question in questions]
-    originals = tmp_path / "originals"
-    originals.mkdir()
-    env = {**h.rest_mode_environment(api_flow_world, tmp_path),
-           "RAVEN_LIBRARY_ORIGINAL_ROOT": str(originals),
-           "LEGACY_BRIDGE_ROUTES_ENABLED": "true", "RAVEN_JOB_OWNER_QUEUE_LIMIT": "1"}
-    api = start_api("native", workers=False, env=env)
+def test_a_full_student_queue_is_503_job_queue_full_not_500(db, start_api):
+    """Fixed NATIVE_QUEUE_ERRORS_500: ``accept_verified_raven_source`` did not
+    map ``scr.DB.crud.jobs.JobQueueFull`` to ``RavenJobQueueFull`` the way
+    the legacy ``accept_answer`` does, so the route's documented 503
+    ``job_queue_full`` never fired on the native path.  (The concurrent
+    identical-question race is ``test_30_async``.)"""
+
+    api = start_api("native", workers=False, env={"RAVEN_JOB_OWNER_QUEUE_LIMIT": "1"})
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
-    responses = []
-    for message_id, question in zip(messages, questions, strict=True):
-        payload = j.job_body(ctx, owner=h.STUDENT_A, channel=channel, message_id=message_id,
-                             question=question, selection=False)
-        responses.append(j.jobs(ctx, "/v1/raven/jobs", payload, owner=h.STUDENT_A, channel=channel))
-    assert responses[0].status_code == 202, responses[0].text
-    response = responses[1]
+    j.bootstrap(ctx)
+    second = ctx.bridge.post(j.CHANNEL_A, "And what about diuretic dosing?")
+    for message_id, question in ((ctx.ids["q_a"], j.QUESTION_A), (second.message_id, second.content)):
+        response = j.jobs(ctx, "/v1/raven/jobs", j.job_body(ctx, owner=h.STUDENT_A, channel=j.CHANNEL_A,
+                                                            message_id=message_id, question=question, selection=False),
+                          owner=h.STUDENT_A, channel=j.CHANNEL_A)
     assert response.status_code == 503
     assert response.json() == {"error": "service_unavailable", "detail": "job_queue_full",
                                "request_id": response.headers["x-request-id"]}
@@ -111,7 +98,7 @@ def test_a_full_student_queue_is_503_job_queue_full_not_500(db, start_api, api_f
     assert j.QUESTION_A not in response.text and h.STUDENT_A not in response.text
 
 
-def test_a_citation_from_an_unpaginated_source_keeps_the_key_set_the_bridge_accepts(db, start_api, api_flow_world, tmp_path):
+def test_a_citation_from_an_unpaginated_source_keeps_the_key_set_the_bridge_accepts(db, start_api):
     """Fixed CITATION_PAGE_KEY_DROPPED: ``response_model_exclude_none=True`` on
     /v1/raven/jobs/citations and /citations/reply dropped the nullable
     ``page_number_zero_based``; the bridge (events.py ``library_citations``)
@@ -119,10 +106,9 @@ def test_a_citation_from_an_unpaginated_source_keeps_the_key_set_the_bridge_acce
     citation response otherwise.  The API now always emits it (null when
     unpaginated)."""
 
-    from .test_40_fail_closed import _rest_world
-
-    ctx = _rest_world(start_api, api_flow_world, tmp_path, workers=True)
-    api = ctx.api
+    api = start_api("native+library", workers=True)
+    ctx = j.JourneyContext(api=api, runtime=api.runtime)
+    j.bootstrap(ctx)
     j.submit_document(ctx)
     api.settle()
     # Only cited sources are displayed (M5.8); cite every sent source so the
@@ -132,13 +118,13 @@ def test_a_citation_from_an_unpaginated_source_keeps_the_key_set_the_bridge_acce
         j.ask_question(ctx)
     finally:
         ctx.gateway.script.cite = "first"
-    result = j.ok(j.jobs(ctx, "/v1/raven/jobs/citations", j.status_body(h.STUDENT_A, ctx.channel_a, ctx.ids["q_a"]),
-                         owner=h.STUDENT_A, channel=ctx.channel_a))
+    result = j.ok(j.jobs(ctx, "/v1/raven/jobs/citations", j.status_body(h.STUDENT_A, j.CHANNEL_A, ctx.ids["q_a"]),
+                         owner=h.STUDENT_A, channel=j.CHANNEL_A))
     assert result["citations"] and all(set(item) in j.BRIDGE_CITATION_KEY_SETS for item in result["citations"])
     unpaginated = [item for item in result["citations"] if item["title"] == "My cardiology notes"]
     assert unpaginated and all(item["page_number_zero_based"] is None for item in unpaginated)
-    reply = j.ok(j.jobs(ctx, "/v1/raven/jobs/citations/reply", j.reply_body(h.STUDENT_A, ctx.channel_a, ctx.ids["reply_a"]),
-                        owner=h.STUDENT_A, channel=ctx.channel_a))
+    reply = j.ok(j.jobs(ctx, "/v1/raven/jobs/citations/reply", j.reply_body(h.STUDENT_A, j.CHANNEL_A, ctx.ids["reply_a"]),
+                        owner=h.STUDENT_A, channel=j.CHANNEL_A))
     assert reply["citations"] and all(set(item) in j.BRIDGE_CITATION_KEY_SETS for item in reply["citations"])
 
 
@@ -179,7 +165,7 @@ def test_the_removed_analytics_and_training_operations_answer_404_in_every_runti
     assert getattr(api.app.state, "raven_native_training_pair_provider", None) is None
 
 
-def test_no_runtime_can_reach_the_retired_projection_schema(db, start_api, api_flow_world, tmp_path):
+def test_no_runtime_can_reach_the_retired_projection_schema(db, start_api):
     """Fixed LEGACY_RETIRED_SCHEMA_500 (defect 6): the legacy (non-native)
     runtime answered 500 on the chat routes once ``chats``/``messages`` were
     retired (alembic 20261002), because it read that projection.  The legacy
@@ -191,42 +177,31 @@ def test_no_runtime_can_reach_the_retired_projection_schema(db, start_api, api_f
     is served natively and never 500, and with the native reader withdrawn it
     is the 503 that defect 6 should always have been."""
 
-    frappe = api_flow_world.frappe
-    frappe.add_user(h.STUDENT_A, roles=("Student", "LMS Student"))
-    channel = frappe.dm(h.STUDENT_A)
-    frappe.post(channel, h.STUDENT_A, j.QUESTION_A)
-    originals = tmp_path / "originals"
-    originals.mkdir()
-    env = {**h.rest_mode_environment(api_flow_world, tmp_path), "RAVEN_LIBRARY_ORIGINAL_ROOT": str(originals)}
-    api = start_api("native", workers=False, env=env)
-    path = f"/v1/chats/{api.chat_id(channel)}"
-    served = api.call("GET", path, purpose=ServicePurpose.CHAT_METADATA, owner=h.STUDENT_A, channel=channel)
+    api = start_api("native", workers=False)
+    ctx = j.JourneyContext(api=api, runtime=api.runtime)
+    j.bootstrap(ctx)
+    path = f"/v1/chats/{api.chat_id(j.CHANNEL_A)}"
+    served = api.call("GET", path, purpose=ServicePurpose.CHAT_METADATA, owner=h.STUDENT_A, channel=j.CHANNEL_A)
     assert served.status_code == 200 and served.json()["source"] == "native", served.text[:200]
     api.app.state.raven_native_read_enabled = False
-    response = api.call("GET", path, purpose=ServicePurpose.CHAT_METADATA, owner=h.STUDENT_A, channel=channel)
+    response = api.call("GET", path, purpose=ServicePurpose.CHAT_METADATA, owner=h.STUDENT_A, channel=j.CHANNEL_A)
     assert response.status_code == 503
     assert response.json() == {"error": "service_unavailable", "detail": "native_read_not_configured",
                                "request_id": response.headers["x-request-id"]}
 
 
-def test_the_private_file_list_reports_the_uploaded_size(db, start_api, api_flow_world, tmp_path):
+def test_the_private_file_list_reports_the_uploaded_size(db, start_api):
     """Fixed MY_FILES_SIZE_NULL: ``LibraryPrivateResourceItem.original_size_bytes``
     was never populated, so ``GET /v1/data/my-files`` always answered
     ``source_size_bytes: null``.  ``LibraryApiService`` now reads the size of
     the retained original the listing names (stat only, no content read)."""
 
-    from .test_80_raven_rest_inbox import LMS_COURSE, LMS_REF, _seed_lms_course
-
-    for owner in (h.STUDENT_A, h.STUDENT_B):
-        api_flow_world.frappe.add_user(owner, roles=("Student", "LMS Student"), lms_courses=(LMS_COURSE,))
-    api_flow_world.frappe.add_user(h.OUTSIDER, roles=("Student", "LMS Student"))
-    api = start_api("native+library", workers=True, env=h.rest_mode_environment(api_flow_world, tmp_path))
-    _seed_lms_course(api)
+    api = start_api("native+library", workers=True)
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
-    j.submit_document(ctx, course_ref=LMS_REF)
+    j.submit_document(ctx)
     api.settle()
     page = j.ok(api.call("GET", "/v1/data/my-files", purpose=ServicePurpose.LIBRARY, owner=h.STUDENT_A,
-                         params={"course_ref": LMS_REF}))
+                         params={"course_ref": h.COURSE_REF}))
     mine = next(item for item in page["items"] if item["file_id"] == ctx.ids["a_file"])
     assert mine["source_size_bytes"] == len(j.PRIVATE_A_TEXT.encode())
 
@@ -269,7 +244,7 @@ def test_every_rendered_operation_belongs_to_a_walk_through_group(start_api, lab
     assert s.ungrouped(schema) == []
     used = {tag for item in schema["paths"].values() for operation in item.values() for tag in operation.get("tags", [])}
     assert used <= {tag["name"] for tag in schema["tags"]}
-    assert ("POST", "/v1/admin/identity-retirements") in [step.op for step in s.journey(schema)]
+    assert s.journey(schema)[-1].op == ("POST", "/v1/admin/identity-retirements")
 
 
 @pytest.mark.parametrize("label", h.RUNTIME_LABELS)

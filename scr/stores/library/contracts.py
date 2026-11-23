@@ -23,8 +23,6 @@ from uuid import UUID
 # ``scr.prompt_budget <-> scr.stores`` package cycle.  These are re-exported
 # here, not redefined, so they remain the SAME class objects every existing
 # importer, ``except`` clause and ``isinstance`` check already resolves.
-from scr.shared.account_identity_epoch import identity_epoch_digest as identity_epoch_digest
-
 from scr.library_errors import (  # noqa: F401
     LibraryAccessDenied,
     LibraryConflict,
@@ -224,6 +222,13 @@ class ResourceDraft:
     source_modified: datetime | None = None
     #: B3: a private file's content identity (``private_content_key``).
     private_content_key: str | None = None
+
+
+def identity_epoch_digest(*, owner_user_id: str, created: str) -> str:
+    """``sha256(owner|creation)``: one account under one user name (B10)."""
+    if not all(isinstance(value, str) and value.strip() for value in (owner_user_id, created)):
+        raise LibraryConflict("identity epoch input is invalid")
+    return sha256(f"{owner_user_id}|{created.strip()}".encode("utf-8")).hexdigest()
 
 
 def private_content_key(*, owner_user_id: str, course_ref: str, original_digest: str) -> str:
@@ -546,7 +551,6 @@ class ClaimedCleanupContext:
     original_relative_path: str | None
     original_retention: OriginalRetention = "private"
     index_profile: StoredIndexProfile = INDEX_PROFILE
-    original_digest: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

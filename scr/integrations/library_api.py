@@ -22,7 +22,6 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 from sqlalchemy import func, select
 
-from scr.shared.retirement_http_admission import acquire_http_identity, HttpIdentityUnavailable, retirement_http_enabled
 from scr.controllers.basecontroller import BadRequest, DependencyUnavailable
 from scr.integrations.library_access import (
     IsolatedLibraryRuntime,
@@ -132,11 +131,6 @@ async def resolve_library_actor(
     if not isinstance(owner, str):
         raise HTTPException(status_code=401, detail="unauthorized")
     resolved = await resolve_library_actor_for_owner(request, owner_user_id=owner)
-    if purpose is ServicePurpose.LIBRARY and retirement_http_enabled(request.scope):
-        try:
-            await acquire_http_identity(request.scope, owner=owner, epoch=resolved.actor.identity_epoch)
-        except HttpIdentityUnavailable as error:
-            raise HTTPException(status_code=503, detail="identity_unavailable") from error
     if purpose is ServicePurpose.LIBRARY_ADMIN and not resolved.actor.is_moderator():
         raise HTTPException(status_code=403, detail="forbidden")
     return resolved
@@ -379,11 +373,6 @@ async def resolve_lms_course_preselection(request: Request, *, owner_user_id: st
     raise HTTPException(status_code=403, detail="course_not_allowed")
 
 
-from scr.shared.retirement_contract import RetirementOperationConflict
-from scr.stores.library.private_upload_identity import require_fresh_private_identity
-from scr.stores.library.private_upload_reservation import reserve_private_upload, private_upload_writer, recover_private_upload
-
-
 class LibraryApiService:
     """Stages file bytes only after the signed, server-derived actor is known."""
 
@@ -412,8 +401,7 @@ class LibraryApiService:
         original_owner = actor.owner_user_id
         def current_actor():
             fresh = actor if authorize_before_stage is None else authorize_before_stage()
-            if (not isinstance(fresh, LibraryActor) or fresh.owner_user_id != original_owner
-                    or not fresh.permits_course(course_ref) or (scope == "private" and fresh.identity_epoch != actor.identity_epoch)):
+            if not isinstance(fresh, LibraryActor) or fresh.owner_user_id != original_owner or not fresh.permits_course(course_ref):
                 raise LibraryAccessDenied("private source access changed")
             return fresh
         index_profile = INDEX_PROFILE  # the only writable profile (D1)
@@ -435,14 +423,14 @@ class LibraryApiService:
             media_type=media_type,
             original_digest=digest,
         )
-        # Private writes use a durable reservation and retain the subject lock
-        # through the bounded file write and staging transaction. This protects
-        # retirement at the cost of holding that lock during filesystem I/O.
+        # Three phases, so that no transaction stays open across the upload
+        # write.  The previous single transaction held ``FOR UPDATE`` locks on
+        # the resource row -- and therefore on every concurrent upload to the
+        # same resource -- for as long as it took to fsync megabytes to disk.
         #
         #   1. resolve or create the resource  (short transaction)
-        #   2. reserve a private path, then write under the subject fence
-        #   3. stage the version + queue work in the same guarded transaction
-        # Public originals retain their independent write-before-stage path.
+        #   2. write the original              (no transaction held)
+        #   3. stage the version + queue work  (short transaction)
         #
         # Writing before staging is what makes the split safe: a committed
         # version row therefore always has its original on disk.  The reverse
@@ -476,85 +464,79 @@ class LibraryApiService:
         if replay_acceptance is not None:
             if authorize_before_stage is not None:
                 current_actor()
-            if scope == "private":
-                with self._runtime.session_factory() as session:
-                    with session.begin():
-                        require_fresh_private_identity(session, site=self._runtime.site,
-                            owner_user_id=actor.owner_user_id, identity_epoch=actor.identity_epoch,
-                            resolver=self._runtime.account_epoch_resolver)
             return replay_acceptance
-        private = scope == "private"
-        reservation_needed = private and replayed_version_id is None
         try:
-            if authorize_before_stage is not None:
-                actor = current_actor()
-            if reservation_needed:
-                with self._runtime.session_factory() as session:
-                    with session.begin():
-                        reserve_private_upload(session, site=self._runtime.site, owner_user_id=actor.owner_user_id,
-                            identity_epoch=actor.identity_epoch, resource_id=resource.id,
-                            version_id=version_id, relative_path=planned_path)
-
-            if not private and replayed_version_id is None:
-                written_path, stored_digest = self._runtime.original_store.write_academic_original(
-                    resource_id=resource.id, version_id=version_id, filename=filename, content=content)
+            if replayed_version_id is None:
+                writer = (
+                    self._runtime.original_store.write_private_original
+                    if scope == "private"
+                    else self._runtime.original_store.write_academic_original
+                )
+                written_path, stored_digest = writer(
+                    resource_id=resource.id,
+                    version_id=version_id,
+                    filename=filename,
+                    content=content,
+                )
                 if written_path != planned_path or stored_digest != digest:
                     raise LibraryConflict("staged original digest does not match accepted bytes")
-
-            def stage(session, reservation=None):
-                nonlocal written_path
-                if private and replayed_version_id is None:
-                    written_path, stored_digest = self._runtime.original_store.write_private_original(
-                        resource_id=resource.id, version_id=version_id, filename=filename, content=content)
-                    if written_path != planned_path or stored_digest != digest:
-                        raise LibraryConflict("staged original digest does not match accepted bytes")
-                # Course access can change during the file write even while
-                # the retirement subject lock keeps this identity admitted.
-                stage_actor = current_actor()
-                repository = LibraryRepository(session)
-                version = repository.stage_source_version(index_profile=index_profile, actor=stage_actor,
-                    resource_id=resource.id, version_id=version_id, idempotency_key=key,
-                    request_digest=request_digest, draft=SourceVersionDraft(
-                        original_relative_path=planned_path, original_digest=digest,
-                        source_name=Path(filename).name, source_media_type=media_type))
-                job = repository.accept_index_job(actor=stage_actor, resource_id=resource.id, version_id=version.id,
-                                                  correlation=_library_correlation())
-                if reservation is not None and version.id == version_id:
-                    reservation.state = "attached"
-                return version.id == version_id, LibraryJobAcceptance(job.id, resource.id, version.id, job.state)
-
-            if reservation_needed:
-                with private_upload_writer(self._runtime.session_factory, root=str(self._runtime.original_store.root),
-                        site=self._runtime.site, owner_user_id=actor.owner_user_id,
-                        identity_epoch=actor.identity_epoch, version_id=version_id,
-                        identity_resolver=self._runtime.account_epoch_resolver) as (session, reservation):
-                    committed, acceptance = stage(session, reservation)
-            else:
-                with self._runtime.session_factory() as session:
-                    with session.begin():
-                        if private:
-                            require_fresh_private_identity(session, site=self._runtime.site,
-                                owner_user_id=actor.owner_user_id, identity_epoch=actor.identity_epoch,
-                                resolver=self._runtime.account_epoch_resolver)
-                        committed, acceptance = stage(session)
-            if reservation_needed and not committed:
-                recover_private_upload(self._runtime.session_factory, original_store=self._runtime.original_store,
-                    root=str(self._runtime.original_store.root), version_id=version_id)
-            elif not private:
-                self._discard_unreferenced_original(committed=committed, relative_path=written_path,
-                    resource_id=resource.id, version_id=version_id)
+            if authorize_before_stage is not None:
+                actor = current_actor()
+            with self._runtime.session_factory() as session:
+                with session.begin():
+                    repository = LibraryRepository(session)
+                    version = repository.stage_source_version(
+                        index_profile=index_profile,
+                        actor=actor,
+                        resource_id=resource.id,
+                        version_id=version_id,
+                        idempotency_key=key,
+                        request_digest=request_digest,
+                        draft=SourceVersionDraft(
+                            original_relative_path=planned_path,
+                            original_digest=digest,
+                            source_name=Path(filename).name,
+                            source_media_type=media_type,
+                        ),
+                    )
+                    job = repository.accept_index_job(
+                        actor=actor,
+                        resource_id=resource.id,
+                        version_id=version.id,
+                        correlation=_library_correlation(),
+                    )
+                # A retry under the same scoped idempotency key is bound to the
+                # version the first attempt staged, so the original this attempt
+                # just wrote under its own fresh version id is unreferenced and
+                # must be removed rather than left to accumulate.
+                committed = version.id == version_id
+                acceptance = LibraryJobAcceptance(
+                    job_id=job.id,
+                    resource_id=resource.id,
+                    version_id=version.id,
+                    status=job.state,
+                )
+            self._discard_unreferenced_original(
+                committed=committed,
+                relative_path=written_path,
+                resource_id=resource.id,
+                version_id=version_id,
+            )
             return acceptance
         except BaseException:
-            if reservation_needed:
-                try:
-                    recover_private_upload(self._runtime.session_factory, original_store=self._runtime.original_store,
-                        root=str(self._runtime.original_store.root), version_id=version_id)
-                except Exception:
-                    logger.warning("library_upload_recovery_pending version_id=%s", version_id)
-            elif not private:
-                self._discard_unreferenced_original(committed=committed, relative_path=written_path,
-                    resource_id=resource.id, version_id=version_id)
-            self._discard_empty_resource(actor=actor, resource_id=resource.id, created_resource=created_resource)
+            self._discard_unreferenced_original(
+                committed=committed,
+                relative_path=written_path,
+                resource_id=resource.id,
+                version_id=version_id,
+            )
+            # Phase 1 committed on its own, so a failure here must undo it.
+            # Without this the student's private listing would show an entry
+            # with no source at all -- a visible artefact of a failed upload
+            # that the previous single transaction never produced.
+            self._discard_empty_resource(
+                actor=actor, resource_id=resource.id, created_resource=created_resource
+            )
             raise
 
     def _staged_resource(
@@ -589,9 +571,6 @@ class LibraryApiService:
         # the same key runs this short transaction again; the second run
         # finds the winner's row and replays it.
         def resolve(session):
-            if scope == "private":
-                require_fresh_private_identity(session, site=self._runtime.site, owner_user_id=actor.owner_user_id,
-                                          identity_epoch=actor.identity_epoch, resolver=self._runtime.account_epoch_resolver)
             repository = LibraryRepository(session)
             existing_count = 0
             if resource_id is None:
@@ -776,9 +755,6 @@ class LibraryApiService:
         version_id = uuid4()
         with self._runtime.session_factory() as session:
             with session.begin():
-                if scope == "private":
-                    require_fresh_private_identity(session, site=self._runtime.site, owner_user_id=actor.owner_user_id,
-                                              identity_epoch=actor.identity_epoch, resolver=self._runtime.account_epoch_resolver)
                 repository = LibraryRepository(session)
                 if scope not in {"private", "public"}:
                     raise BadRequest("library scope is invalid")
@@ -935,7 +911,7 @@ def library_error_http(error: Exception) -> HTTPException:
         return HTTPException(status_code=403, detail="forbidden")
     if isinstance(error, LibraryNotFound):
         return HTTPException(status_code=404, detail="not_found")
-    if isinstance(error, (LibraryConflict, BadRequest, RetirementOperationConflict)):
+    if isinstance(error, (LibraryConflict, BadRequest)):
         return HTTPException(status_code=400 if isinstance(error, BadRequest) else 409, detail="library_conflict")
     if isinstance(error, LibraryError):
         return HTTPException(status_code=409, detail="library_conflict")

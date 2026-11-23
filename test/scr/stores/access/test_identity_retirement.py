@@ -390,7 +390,7 @@ def _app(session_factory) -> FastAPI:
     return app
 
 
-def test_the_legacy_api_refuses_confirmed_retirement_without_deletion(session_factory) -> None:
+def test_the_api_applies_a_confirmed_retirement_and_returns_the_report(session_factory) -> None:
     with TestClient(_app(session_factory)) as client:
         response = client.post(
             IDENTITY_RETIREMENT_PATH,
@@ -402,9 +402,13 @@ def test_the_legacy_api_refuses_confirmed_retirement_without_deletion(session_fa
             headers={"authorization": f"Bearer {_ADMIN_TOKEN}"},
         )
 
-    assert response.status_code == 410
-    assert response.json() == {"detail": "retirement_endpoint_disabled"}
-    assert _row(session_factory, "rag_chat_jobs", "owner_user_id", _RETIRED) == (_RETIRED,)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "applied"
+    assert body["confirmation_reference"] == _REFERENCE
+    assert body["report"]["rag_chat_jobs.owner_user_id"] == 1
+    assert body["report"]["retained.rag_library_resources.created_by_user_id"] == 1
+    assert _row(session_factory, "rag_chat_jobs", "owner_user_id", _RETIRED) is None
     assert _row(session_factory, "rag_chat_jobs", "owner_user_id", _KEPT) == (_KEPT,)
 
 
@@ -442,8 +446,8 @@ def test_the_api_refuses_an_unconfirmed_retirement_without_echoing_the_identity(
             headers={"authorization": f"Bearer {_ADMIN_TOKEN}"},
         )
 
-    assert response.status_code == 410
-    assert response.json() == {"detail": "retirement_endpoint_disabled"}
+    assert response.status_code == 400
+    assert response.json() == {"detail": "invalid_retirement_confirmation"}
     assert _RETIRED not in response.text
     assert _RETIRED not in _rendered(emitted_logs)
     assert _row(session_factory, "rag_chat_jobs", "owner_user_id", _RETIRED) == (_RETIRED,)

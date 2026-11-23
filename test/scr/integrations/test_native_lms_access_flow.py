@@ -1,8 +1,6 @@
 """Native lesson access at real HTTP, retrieval, persistence and callback seams (offline)."""
 from __future__ import annotations
 
-from test.scr.integrations.test_raven_job_service import _admitted_barrier
-
 import asyncio
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -290,7 +288,7 @@ def test_neighbor_widening_retains_original_native_lesson_provenance():
 
 def dispatcher_fixture(provenance, *, failing=False):
     from scr.integrations.raven_job_contract import RavenDeliveryReceipt
-    job = SimpleNamespace(id=uuid4(), owner_identity_epoch="a" * 64, kind="answer", chat_id=None, question="Question", question_digest="a" * 64,
+    job = SimpleNamespace(id=uuid4(), kind="answer", chat_id=None, question="Question", question_digest="a" * 64,
         site="site", channel_id="thread", owner_user_id=OWNER, question_message_id="question", source_revision=1,
         lease_fence=4, reply_message_id=None)
     callbacks, transitions = [], []
@@ -299,7 +297,7 @@ def dispatcher_fixture(provenance, *, failing=False):
         if failing and len(callbacks) == 1:
             raise RavenDeliveryError("timeout")
         return RavenDeliveryReceipt(job_id=job.id, raven_reply_message_id=str(payload.reply_message_id))
-    dispatcher = RavenJobDispatcher(retirement_worker_barrier=_admitted_barrier(), session_factory=lambda: None, chat_service=SimpleNamespace(_llm=object()),
+    dispatcher = RavenJobDispatcher(session_factory=lambda: None, chat_service=SimpleNamespace(_llm=object()),
         delivery_client=SimpleNamespace(deliver=deliver), settings=RavenJobRuntimeSettings(),
         native_worker_store_factory=lambda: None, native_generation_handler=lambda job: None, native_only=True)
     async def worker(method, **kwargs):

@@ -9,16 +9,12 @@ import json
 from pathlib import Path
 import socket
 from types import SimpleNamespace as _Namespace
-from uuid import UUID
 
 import pytest
 from pptx import Presentation
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker
 
-from scr.DB.models.identity_retirement_operation import IdentityRetirementOperation, IdentityRetirementSubject
-from scr.DB.models.private_upload_reservation import PrivateUploadReservation
-from scr.DB.models.retirement_completion import RetirementCompletion
 from scr.DB.external_user import external_user_table
 from scr.DB.models.rag_library import (
     RagLibraryJob,
@@ -43,33 +39,10 @@ from scr.integrations.library_api import (
     resolve_native_library_selection,
     student_file_media_type,
 )
-from scr.stores.library.contracts import LibraryAccessDenied, LibraryActor, LibraryConflict, identity_epoch_digest
+from scr.stores.library.contracts import LibraryAccessDenied, LibraryActor, LibraryConflict
 from scr.stores.library.core import LibraryRepository
 from scr.stores.library.storage import LibraryOriginalStore
 from scr.shared.service_auth import ServicePurpose
-
-
-def _epoch(owner):
-    return identity_epoch_digest(owner_user_id=owner, created="2025-01-01 00:00:00")
-
-
-def _actor(owner, roles, courses):
-    return LibraryActor(owner, roles, courses, identity_epoch=_epoch(owner))
-
-
-def _originals(store):
-    """Keep the exact persistent per-version lock inode, reject other artifacts."""
-    originals = []
-    for path in store._root.rglob("*"):
-        if not path.is_file():
-            continue
-        relative = path.relative_to(store._root)
-        if relative.parts[0] == ".locks":
-            assert len(relative.parts) == 2 and path.suffix == ".lock"
-            assert str(UUID(path.stem)) == path.stem
-        else:
-            originals.append(path)
-    return originals
 
 
 @pytest.fixture
@@ -82,7 +55,6 @@ def runtime(tmp_path: Path):
         RagLibraryVersion,
         RagLibraryJob,
         RagLibrarySearchLease,
-        IdentityRetirementSubject, IdentityRetirementOperation, RetirementCompletion, PrivateUploadReservation,
     ):
         model.__table__.create(engine)
     factory = sessionmaker(bind=engine, expire_on_commit=False)
@@ -92,7 +64,6 @@ def runtime(tmp_path: Path):
         session_factory=factory,
         identity_resolver=object(),
         original_store=LibraryOriginalStore(tmp_path),
-        site="college.invalid", account_epoch_resolver=_epoch,
     )
 
 
@@ -147,7 +118,7 @@ def stub_resolver(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 def _stage_web(runtime: IsolatedLibraryRuntime, url: str, *, key: str = "web-ssrf-key-000001"):
     return LibraryApiService(runtime).stage_web(
-        actor=_actor("student", frozenset(), frozenset({"course/hash"})),
+        actor=LibraryActor("student", frozenset(), frozenset({"course/hash"})),
         scope="private", course_ref="course/hash", chapter_ref=None, title="Web source",
         source_url=url, idempotency_key=key,
     )
@@ -246,7 +217,7 @@ def test_the_live_web_route_answers_a_refused_url_with_400_and_does_not_echo_it(
 
     from scr.routes import project
 
-    actor = _actor("moderator", frozenset({"moderator"}), frozenset({"course/hash"}))
+    actor = LibraryActor("moderator", frozenset({"moderator"}), frozenset({"course/hash"}))
 
     async def resolve(_request: Request, *, purpose):
         assert purpose is ServicePurpose.LIBRARY_ADMIN
@@ -271,7 +242,7 @@ def test_the_live_web_route_answers_a_refused_url_with_400_and_does_not_echo_it(
 
 def test_stage_file_writes_only_an_immutable_original_version_and_pending_job(runtime: IsolatedLibraryRuntime) -> None:
     service = LibraryApiService(runtime)
-    actor = _actor("student", frozenset(), frozenset({"course/hash"}))
+    actor = LibraryActor("student", frozenset(), frozenset({"course/hash"}))
 
     accepted = service.stage_file(
         actor=actor,
@@ -339,7 +310,7 @@ def test_stage_file_coalesces_a_lost_response_retry_only_for_the_same_scoped_req
     runtime: IsolatedLibraryRuntime,
 ) -> None:
     service = LibraryApiService(runtime)
-    actor = _actor("student", frozenset(), frozenset({"course/hash"}))
+    actor = LibraryActor("student", frozenset(), frozenset({"course/hash"}))
     kwargs = dict(
         actor=actor,
         scope="private",
@@ -360,7 +331,7 @@ def test_stage_file_coalesces_a_lost_response_retry_only_for_the_same_scoped_req
         assert session.query(RagLibraryResource).count() == 1
         assert session.query(RagLibraryVersion).count() == 1
         assert session.query(RagLibraryJob).count() == 1
-    assert _originals(runtime.original_store) == [
+    assert [path for path in runtime.original_store._root.rglob("*") if path.is_file()] == [
         runtime.original_store._root
         / "private"
         / str(first.resource_id)
@@ -376,7 +347,7 @@ def test_stage_file_compensates_only_its_just_written_original_on_transaction_fa
     runtime: IsolatedLibraryRuntime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     service = LibraryApiService(runtime)
-    actor = _actor("student", frozenset(), frozenset({"course/hash"}))
+    actor = LibraryActor("student", frozenset(), frozenset({"course/hash"}))
 
     def fail_after_stage(self, **_kwargs):
         raise LibraryConflict("synthetic durable queue failure")
@@ -394,15 +365,15 @@ def test_stage_file_compensates_only_its_just_written_original_on_transaction_fa
             content=b"safe",
             idempotency_key="library-upload-key-0002",
         )
-    assert _originals(runtime.original_store) == []
+    assert [path for path in runtime.original_store._root.rglob("*") if path.is_file()] == []
     with runtime.session_factory() as session:
         assert session.query(RagLibraryResource).count() == 0
 
 
 def test_file_stage_rejects_nul_text_and_public_upload_without_a_verified_chapter(runtime: IsolatedLibraryRuntime) -> None:
     service = LibraryApiService(runtime)
-    student = _actor("student", frozenset(), frozenset({"course/hash"}))
-    moderator = _actor("moderator", frozenset({"moderator"}), frozenset({"course/hash"}))
+    student = LibraryActor("student", frozenset(), frozenset({"course/hash"}))
+    moderator = LibraryActor("moderator", frozenset({"moderator"}), frozenset({"course/hash"}))
 
     with pytest.raises(Exception, match="NUL"):
         service.stage_file(
@@ -422,7 +393,7 @@ def test_stage_file_coalesces_a_replacement_retry_without_writing_a_second_origi
     runtime: IsolatedLibraryRuntime,
 ) -> None:
     service = LibraryApiService(runtime)
-    actor = _actor("student", frozenset(), frozenset({"course/hash"}))
+    actor = LibraryActor("student", frozenset(), frozenset({"course/hash"}))
     original = service.stage_file(
         actor=actor, scope="private", course_ref="course/hash", chapter_ref=None,
         title="Notes", filename="notes.txt", content_type="text/plain", content=b"version one",
@@ -443,7 +414,7 @@ def test_stage_file_coalesces_a_replacement_retry_without_writing_a_second_origi
         assert session.query(RagLibraryResource).count() == 1
         assert session.query(RagLibraryVersion).count() == 2
         assert session.query(RagLibraryJob).count() == 2
-    assert sorted(path.name for path in _originals(runtime.original_store)) == [
+    assert sorted(path.name for path in runtime.original_store._root.rglob("*") if path.is_file()) == [
         "notes-v2.txt", "notes.txt"
     ]
     with pytest.raises(LibraryConflict, match="idempotency"):
@@ -456,7 +427,7 @@ def test_library_admin_purpose_rejects_a_non_moderator_after_signed_owner_resolu
     runtime = IsolatedLibraryRuntime(
         session_factory=runtime.session_factory,
         identity_resolver=type("Resolver", (), {
-            "resolve": lambda _self, *, owner_user_id: _actor(
+            "resolve": lambda _self, *, owner_user_id: LibraryActor(
                 owner_user_id, frozenset(), frozenset({"course/hash"})
             )
         })(),
@@ -518,7 +489,7 @@ def test_native_raven_selection_re_resolves_the_jobs_owner_before_snapshot(runti
     class Resolver:
         def resolve(self, *, owner_user_id: str) -> LibraryActor:
             calls.append(owner_user_id)
-            return _actor(owner_user_id, frozenset(), frozenset({course_ref}))
+            return LibraryActor(owner_user_id, frozenset(), frozenset({course_ref}))
 
     configured = IsolatedLibraryRuntime(
         session_factory=runtime.session_factory, identity_resolver=Resolver(), original_store=runtime.original_store
@@ -543,7 +514,7 @@ def test_every_upload_is_staged_hybrid_and_reaches_the_index_branch(runtime, mon
     from scr.stores.library.pipeline import LibraryIndexPipeline, LibraryExtractedChunk
     # The retired setting no longer selects anything (D1): hybrid-v1 is the only profile.
     monkeypatch.setenv('RAVEN_LIBRARY_INGEST_INDEX_PROFILE', 'dense-v1')
-    actor = _actor('student', frozenset(), frozenset({'course/hash'}))
+    actor = LibraryActor('student', frozenset(), frozenset({'course/hash'}))
     accepted = LibraryApiService(runtime).stage_file(actor=actor, scope='private', course_ref='course/hash', chapter_ref=None,
         title=None, filename='profile.txt', content_type='text/plain', content=b'profile source', idempotency_key='profile-upload-0001')
     with runtime.session_factory.begin() as session:
@@ -583,7 +554,7 @@ def test_every_upload_is_staged_hybrid_and_reaches_the_index_branch(runtime, mon
 
 def test_idempotent_replay_and_a_replacement_stay_hybrid(runtime, monkeypatch):
     monkeypatch.delenv('RAVEN_LIBRARY_INGEST_INDEX_PROFILE', raising=False)
-    actor = _actor('student', frozenset(), frozenset({'course/hash'}))
+    actor = LibraryActor('student', frozenset(), frozenset({'course/hash'}))
     args = dict(actor=actor, scope='private', course_ref='course/hash', chapter_ref=None,
         title=None, filename='legacy.txt', content_type='text/plain', content=b'legacy source', idempotency_key='legacy-profile-key-0001')
     service = LibraryApiService(runtime)
@@ -599,7 +570,7 @@ def test_idempotent_replay_and_a_replacement_stay_hybrid(runtime, monkeypatch):
 
 
 def test_web_source_uses_server_owned_profile(runtime, monkeypatch, stub_resolver):
-    accepted = LibraryApiService(runtime).stage_web(actor=_actor('student', frozenset(), frozenset({'course/hash'})),
+    accepted = LibraryApiService(runtime).stage_web(actor=LibraryActor('student', frozenset(), frozenset({'course/hash'})),
         scope='private',course_ref='course/hash',chapter_ref=None,title='Web profile',source_url='https://example.org/source',idempotency_key='web-profile-key-0001')
     with runtime.session_factory() as session:
         assert session.get(RagLibraryVersion,accepted.version_id).index_profile == 'hybrid-v1'
@@ -610,28 +581,28 @@ def test_ingestion_profile_real_mariadb_stage_claim_index_and_replay(migrated_na
     factory = sessionmaker(bind=migrated_native_schema, expire_on_commit=False)
     with factory.begin() as session:
         session.execute(text("INSERT IGNORE INTO tabUser (name) VALUES ('student')"))
-    live = IsolatedLibraryRuntime(session_factory=factory, identity_resolver=object(), original_store=LibraryOriginalStore(tmp_path), site="college.invalid", account_epoch_resolver=_epoch)
+    live = IsolatedLibraryRuntime(session_factory=factory, identity_resolver=object(), original_store=LibraryOriginalStore(tmp_path))
     test_every_upload_is_staged_hybrid_and_reaches_the_index_branch(live, monkeypatch)
     test_idempotent_replay_and_a_replacement_stay_hybrid(live, monkeypatch)
 
 
-def test_private_stage_holds_the_subject_fence_across_the_original_write(
+def test_stage_file_never_holds_a_transaction_open_across_the_original_write(
     runtime: IsolatedLibraryRuntime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The private writer locks its subject while writing, serializing retirement."""
+    """The upload write must sit between transactions, not inside one.
+
+    Holding ``SELECT ... FOR UPDATE`` on the resource row for the duration of
+    an fsync of megabytes blocks every concurrent upload to that resource.  The
+    engine's own transaction events are the evidence: the recorded trace must
+    never show a write between a ``begin`` and its matching ``commit``.
+    """
+
     engine = runtime.session_factory.kw["bind"]
     trace: list[str] = []
     event.listen(engine, "begin", lambda _connection: trace.append("begin"))
     event.listen(engine, "commit", lambda _connection: trace.append("commit"))
     event.listen(engine, "rollback", lambda _connection: trace.append("rollback"))
 
-    def observe(_connection, clause, _multiparams, _params, _options):
-        if (getattr(clause, "is_select", False) and clause._for_update_arg is not None
-                and any(getattr(table, "name", None) == "rag_identity_retirement_subjects"
-                        for table in clause.get_final_froms())):
-            trace.append("subject_lock")
-
-    event.listen(engine, "before_execute", observe)
     store = runtime.original_store
     original_writer = store.write_private_original
 
@@ -640,18 +611,32 @@ def test_private_stage_holds_the_subject_fence_across_the_original_write(
         return original_writer(**kwargs)
 
     monkeypatch.setattr(store, "write_private_original", traced_write)
-    accepted = LibraryApiService(runtime).stage_file(
-        actor=_actor("student", frozenset(), frozenset({"course/hash"})),
-        scope="private", course_ref="course/hash", chapter_ref=None, title="Notes",
-        filename="notes.txt", content_type="text/plain", content=b"trusted bytes",
+
+    service = LibraryApiService(runtime)
+    accepted = service.stage_file(
+        actor=LibraryActor("student", frozenset(), frozenset({"course/hash"})),
+        scope="private",
+        course_ref="course/hash",
+        chapter_ref=None,
+        title="Notes",
+        filename="notes.txt",
+        content_type="text/plain",
+        content=b"trusted bytes",
         idempotency_key="library-upload-key-nolock-01",
     )
+
     assert accepted.status == "pending"
-    write_index = trace.index("write")
-    open_transaction = trace[:write_index]
-    assert open_transaction.count("begin") - open_transaction.count("commit") - open_transaction.count("rollback") == 1
-    last_begin = max(index for index, item in enumerate(open_transaction) if item == "begin")
-    assert "subject_lock" in open_transaction[last_begin:]
+    assert "write" in trace
+    depth = 0
+    for step in trace:
+        if step == "begin":
+            depth += 1
+        elif step in {"commit", "rollback"}:
+            depth -= 1
+        elif step == "write":
+            assert depth == 0, f"original written inside an open transaction: {trace}"
+    # Two short transactions: resource resolution, then version plus job.
+    assert trace.count("begin") == 2
 
 
 def _stage_private(service: LibraryApiService, actor: LibraryActor, content: bytes, key: str, *, resource_id=None):
@@ -669,7 +654,7 @@ def test_the_private_listing_reports_the_size_of_the_original_it_names(runtime: 
     guess when that original is gone."""
 
     service = LibraryApiService(runtime)
-    actor = _actor("student", frozenset(), frozenset({"course/hash"}))
+    actor = LibraryActor("student", frozenset(), frozenset({"course/hash"}))
     first = _stage_private(service, actor, "نص طبي محفوظ".encode(), "library-size-key-0001")
     other = _stage_private(service, actor, b"x" * 37, "library-size-key-0002")
 
@@ -700,7 +685,7 @@ def test_the_private_listing_reports_the_size_of_the_original_it_names(runtime: 
 
 def test_the_private_listing_never_reads_an_original_to_size_it(runtime: IsolatedLibraryRuntime, monkeypatch) -> None:
     service = LibraryApiService(runtime)
-    actor = _actor("student", frozenset(), frozenset({"course/hash"}))
+    actor = LibraryActor("student", frozenset(), frozenset({"course/hash"}))
     _stage_private(service, actor, b"z" * 64, "library-size-key-0004")
     monkeypatch.setattr(runtime.original_store, "read_original", lambda **_: pytest.fail("listing read file content"))
     page = service.list_private_resources_page(actor=actor, course_ref="course/hash", cursor=None, limit=10)
@@ -807,7 +792,7 @@ def test_the_gate_ignores_non_http_scopes() -> None:
 
 # Replays preserve acceptance and authorization without restaging existing work.
 def _replay_request(**updates):
-    fields = dict(actor=_actor("student", frozenset(), frozenset({"course/hash"})),
+    fields = dict(actor=LibraryActor("student", frozenset(), frozenset({"course/hash"})),
                   scope="private", course_ref="course/hash", chapter_ref=None, title="Notes",
                   filename="notes.txt", content_type="text/plain", content=b"same synthetic upload bytes",
                   idempotency_key="readonly-replay-key-001")
@@ -852,12 +837,11 @@ def test_existing_upload_replay_reads_current_acceptance_without_original_or_enq
     assert all(getattr(statement, "is_select", False) for statement in statements)
     locking_reads = [statement for statement in statements if statement._for_update_arg is not None]
     assert locking_reads, "replay must retain its resource authorization lock"
-    locked_tables = {getattr(table, "name", None) for statement in locking_reads
-                     for table in statement.get_final_froms()}
-    assert RagLibraryResource.__tablename__ in locked_tables
-    assert "rag_identity_retirement_subjects" in locked_tables
-    assert not {RagLibraryVersion.__tablename__, RagLibraryJob.__tablename__} & locked_tables, (
-        "replay must never lock the worker's version or job rows")
+    assert all(
+        {getattr(table, "name", None) for table in statement.get_final_froms()}
+        == {RagLibraryResource.__tablename__}
+        for statement in locking_reads
+    ), "replay must never lock the worker's version or job rows"
     with runtime.session_factory() as session:
         job = session.get(RagLibraryJob, first.job_id)
         assert (job.id, job.state, job.attempts, job.lease_fence) == before_job
@@ -887,11 +871,11 @@ def test_existing_upload_replay_keeps_payload_owner_and_current_grant_checks(run
     first = service.stage_file(**_replay_request())
     with pytest.raises(LibraryConflict, match="idempotency"):
         service.stage_file(**_replay_request(content=b"different content"))
-    other = _actor("moderator", frozenset(), frozenset({"course/hash"}))
+    other = LibraryActor("moderator", frozenset(), frozenset({"course/hash"}))
     with pytest.raises(LibraryAccessDenied):
         service.stage_file(**_replay_request(actor=other, resource_id=first.resource_id))
     with pytest.raises(LibraryAccessDenied):
-        service.stage_file(**_replay_request(actor=_actor("student", frozenset(), frozenset())))
+        service.stage_file(**_replay_request(actor=LibraryActor("student", frozenset(), frozenset())))
     independent = service.stage_file(**_replay_request(actor=other))
     assert independent.resource_id != first.resource_id and independent.version_id != first.version_id
     assert independent.job_id != first.job_id

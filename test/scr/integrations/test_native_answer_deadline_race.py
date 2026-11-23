@@ -32,7 +32,7 @@ def test_a_deadline_that_passes_after_the_claim_fails_the_job_quietly() -> None:
         _preview=lambda _job, event_type, *, state=None, **_kw: previews.append((event_type, state)),
     )
     job = SimpleNamespace(
-        id=uuid4(), owner_identity_epoch="a" * 64, owner_user_id="s00001@load-test.invalid", lease_fence=3, chat_id=None, kind="answer",
+        id=uuid4(), owner_user_id="s00001@load-test.invalid", lease_fence=3, chat_id=None, kind="answer",
         question="What is myopia?", question_digest="d" * 64, site="mobile", channel_id="mobile:c",
     )
 

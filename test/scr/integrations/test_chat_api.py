@@ -320,7 +320,7 @@ def _metadata_headers(*, key: ServiceKey, method: str, path: str, owner: str, no
     )
 
 
-def test_signed_native_header_history_and_title_use_actual_access_and_native_facade(monkeypatch, tmp_path, request) -> None:
+def test_signed_native_header_history_and_title_use_actual_access_and_native_facade() -> None:
     """A signed owner receives native-only identifiers and a signed cursor page."""
 
     chat_id = uuid4()
@@ -328,8 +328,6 @@ def test_signed_native_header_history_and_title_use_actual_access_and_native_fac
         key_id="metadata-native", purpose=ServicePurpose.CHAT_METADATA, site="raven.localhost", secret=b"n" * 32
     )
     app, history = _native_app(chat_id=chat_id, key=key)
-    from test.scr.integrations.test_raven_chat_service import _install_test_admission
-    _install_test_admission(app, monkeypatch, tmp_path, request)
     base = f"/v1/chats/{chat_id}"
     history_path = f"{base}/messages"
     title_body = b'{"title":"Renal revision"}'
@@ -375,7 +373,7 @@ def test_signed_native_header_history_and_title_use_actual_access_and_native_fac
     assert history.before_values[1] is not None and history.before_values[1].message_id == "assistant-2"
 
 
-def test_signed_native_facade_denies_a_different_owner_after_access_resolution(monkeypatch, tmp_path, request) -> None:
+def test_signed_native_facade_denies_a_different_owner_after_access_resolution() -> None:
     """The native reader, not a mocked route resolver, denies a mismatched owner."""
 
     chat_id = uuid4()
@@ -383,8 +381,6 @@ def test_signed_native_facade_denies_a_different_owner_after_access_resolution(m
         key_id="metadata-native", purpose=ServicePurpose.CHAT_METADATA, site="raven.localhost", secret=b"n" * 32
     )
     app, _ = _native_app(chat_id=chat_id, key=key)
-    from test.scr.integrations.test_raven_chat_service import _install_test_admission
-    _install_test_admission(app, monkeypatch, tmp_path, request)
     path = f"/v1/chats/{chat_id}"
     with TestClient(app, base_url="http://rag-chat-api:8080") as client:
         response = client.get(

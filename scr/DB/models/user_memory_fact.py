@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import CHAR, CheckConstraint, Index, Integer, String, Text
+from sqlalchemy import CheckConstraint, Index, Integer, String, Text
 from sqlalchemy.dialects import mysql
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -69,7 +69,6 @@ class UserMemoryFact(Base):
         ERP_USER_NAME,
         nullable=True,
     )
-    owner_identity_epoch: Mapped[str | None] = mapped_column(CHAR(64), nullable=True)
     approved_by_user_id: Mapped[str | None] = mapped_column(
         ERP_USER_NAME,
         nullable=True,
