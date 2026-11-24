@@ -12,6 +12,7 @@ from typing import Iterable
 from fastapi import HTTPException, Request, WebSocket
 from starlette.responses import JSONResponse
 
+from scr.observability import log_metric
 from scr.shared.service_auth import (
     CHANNEL_HEADER,
     OWNER_HEADER,
@@ -126,7 +127,10 @@ async def initialize_service_auth(app) -> None:
         stream_url = getattr(getattr(app.state, "raven_stream_settings", None), "redis_url", None)
         if stream_url == settings.replay_redis_url:
             raise ServiceAuthConfigurationError("replay Redis must not be the stream event store")
-        store = RedisReplayStore.from_url(settings.replay_redis_url)
+        store = RedisReplayStore.from_url(
+            settings.replay_redis_url, settings=settings.replay_store,
+            observer=lambda event, fields: log_metric(event, **fields),
+        )
         try:
             await store.verify_durable_configuration()
         except Exception:

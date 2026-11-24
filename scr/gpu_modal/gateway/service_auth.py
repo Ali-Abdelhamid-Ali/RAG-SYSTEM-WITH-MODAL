@@ -7,10 +7,49 @@ rate limiter keys on the verified service key ID.
 
 from __future__ import annotations
 
+import time
 from typing import Mapping
 
 from fastapi import HTTPException, Request
 from raven_service_auth import service_auth
+
+from scr.observability import log_metric
+
+
+#: Plan 2026-11-23, Part 4 (ر4): the caller's own time left, in milliseconds.
+#: Unsigned and advisory: it can only shorten the replay store's retries, never
+#: lengthen them past ``ReplayStoreSettings.budget_seconds``.
+CLIENT_DEADLINE_HEADER = "x-rag-client-deadline-ms"
+_MAX_CLIENT_DEADLINE_MS = 3_600_000
+#: Same name and value as ``app.DISPATCH_STATE_HEADER`` (this module must not import ``app``).
+_DISPATCH_STATE_HEADER = "X-RAG-Dispatch-State"
+
+
+def _observe_replay_store(event: str, fields: dict[str, object]) -> None:
+    log_metric(event, **fields)
+
+
+def client_deadline(headers: Mapping[str, str], *, now: float | None = None) -> float | None:
+    """The caller's deadline on ``time.monotonic()``, or ``None`` when absent or malformed."""
+
+    raw = headers.get(CLIENT_DEADLINE_HEADER, "").strip()
+    if not raw.isascii() or not raw.isdigit():
+        return None
+    milliseconds = int(raw)
+    if not 0 < milliseconds <= _MAX_CLIENT_DEADLINE_MS:
+        return None
+    return (time.monotonic() if now is None else now) + milliseconds / 1000
+
+
+def _not_dispatched_refusal(settings) -> HTTPException:
+    """503 the caller may retry: authentication runs before any upstream call, so nothing was dispatched."""
+
+    retry_after = getattr(getattr(settings, "replay_store", None), "retry_after_seconds", 5)
+    return HTTPException(
+        status_code=503,
+        detail={"error": {"message": "Service authentication is temporarily unavailable", "type": "api_error"}},
+        headers={"Retry-After": str(retry_after), _DISPATCH_STATE_HEADER: "not-dispatched"},
+    )
 
 
 async def verify_gateway_request(request: Request) -> str:
@@ -43,7 +82,9 @@ async def verify_gateway_request(request: Request) -> str:
             path=path, query=query, headers=headers, body=raw,
         )
         shared = getattr(request.app.state, "replay_store", None)
-        replay_store = shared or service_auth.RedisReplayStore.from_url(settings.replay_redis_url)
+        replay_store = shared or service_auth.RedisReplayStore.from_url(
+            settings.replay_redis_url, settings=settings.replay_store, observer=_observe_replay_store,
+        )
         try:
             principal = await service_auth.verify_http_request(
                 envelope,
@@ -52,12 +93,13 @@ async def verify_gateway_request(request: Request) -> str:
                 expected_site=request.app.state.service_auth_site,
                 replay_store=replay_store,
                 require_owner_channel=False,
+                replay_deadline=client_deadline(headers),
             )
         finally:
             if shared is None:
                 await replay_store.close()
     except (service_auth.ServiceAuthUnavailable, service_auth.ServiceAuthConfigurationError) as exc:
-        raise HTTPException(status_code=503, detail={"error": {"message": "Service authentication is temporarily unavailable", "type": "api_error"}}) from exc
+        raise _not_dispatched_refusal(settings) from exc
     except (service_auth.ServiceAuthError, UnicodeError, ValueError) as exc:
         raise HTTPException(status_code=401, detail={"error": {"message": "Invalid service authentication", "type": "authentication_error"}}) from exc
     return principal.key_id
@@ -65,7 +107,9 @@ async def verify_gateway_request(request: Request) -> str:
 
 async def verify_gateway_startup(settings: service_auth.ServiceAuthSettings) -> None:
     """Require the dedicated replay store's durable policy before admission."""
-    store = service_auth.RedisReplayStore.from_url(settings.replay_redis_url)
+    store = service_auth.RedisReplayStore.from_url(
+        settings.replay_redis_url, settings=settings.replay_store, observer=_observe_replay_store,
+    )
     try:
         await store.verify_durable_configuration()
     finally:
@@ -74,7 +118,9 @@ async def verify_gateway_startup(settings: service_auth.ServiceAuthSettings) -> 
 
 def open_shared_replay_store(settings: service_auth.ServiceAuthSettings) -> service_auth.RedisReplayStore:
     """The worker's one replay-store client (``GATEWAY_REPLAY_STORE_SHARED``); closed at shutdown."""
-    return service_auth.RedisReplayStore.from_url(settings.replay_redis_url)
+    return service_auth.RedisReplayStore.from_url(
+        settings.replay_redis_url, settings=settings.replay_store, observer=_observe_replay_store,
+    )
 
 
 async def _bounded_raw_body(request: Request, limit: int) -> bytes:

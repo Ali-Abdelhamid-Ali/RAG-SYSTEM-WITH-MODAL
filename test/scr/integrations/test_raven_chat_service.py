@@ -1604,3 +1604,38 @@ def test_the_retry_profile_and_the_guard_reach_the_answer_request() -> None:
         "temperature": 0.7, "top_p": 0.8, "top_k": 20, "repetition_penalty": 1.05}
     assert first["decoding_guard"] == second["decoding_guard"] == "raven_no_repeat_ngram_v1"
     assert _chat_settings().answer_decoding_guard is None
+
+
+def test_every_gateway_call_tells_the_gateway_its_own_deadline_outside_the_signature() -> None:
+    """Plan 2026-11-23, Part 4 (ر4): the gateway stops its replay-store retries before this call times out."""
+    from scr.integrations.raven_chat_service import GATEWAY_CLIENT_DEADLINE_HEADER
+
+    key = ServiceKey(
+        key_id="api-gateway-a", purpose=ServicePurpose.GATEWAY, site="raven.localhost", secret=b"g" * 32
+    )
+    auth = ServiceAuthSettings(
+        mode="signed", environment="isolated", authority="api.internal:8080", keys=(key,),
+        replay_redis_url="redis://replay:6379/0", allow_insecure_same_host_http=True,
+    )
+    sent: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json={
+            "model": "medmo-test", "choices": [{"message": {"content": "نص"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        })
+
+    settings = _chat_settings()
+    client = MedMoHttpChatClient(
+        settings, http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)), service_auth_settings=auth
+    )
+    try:
+        asyncio.run(client._generate(messages=[ChatMessage(role="user", content="سؤال")], invocation=None))
+    finally:
+        asyncio.run(client.close())
+
+    [request] = sent
+    assert request.headers[GATEWAY_CLIENT_DEADLINE_HEADER] == str(int(settings.request_timeout_seconds * 1000))
+    covered = request.headers["signature-input"].lower()
+    assert GATEWAY_CLIENT_DEADLINE_HEADER.lower() not in covered, "an advisory header, never part of the signature"

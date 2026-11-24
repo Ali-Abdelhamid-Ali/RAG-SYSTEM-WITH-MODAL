@@ -22,7 +22,7 @@ from pathlib import Path
 import stat
 from threading import Lock
 import time
-from typing import Mapping, Protocol
+from typing import Callable, Mapping, Protocol
 from urllib.parse import quote, unquote_to_bytes, urlsplit
 
 from http_message_signatures import (
@@ -87,7 +87,82 @@ def _library_upload_bytes() -> int:
 
 MAX_LIBRARY_SIGNED_BODY_BYTES = _library_upload_bytes() + LIBRARY_SIGNED_BODY_FRAMING_BYTES
 SIGNED_BODY_READ_TIMEOUT_SECONDS = 5.0
+#: Kept for the startup probes (``PING``/``CONFIG``/``INFO``); the nonce write
+#: itself is bounded by ``ReplayStoreSettings`` (plan 2026-11-23, Part 4).
 REPLAY_COMMAND_TIMEOUT_SECONDS = 2.0
+
+REPLAY_TIMEOUT_ENV = "RAVEN_SERVICE_AUTH_REPLAY_TIMEOUT_SECONDS"
+REPLAY_RETRIES_ENV = "RAVEN_SERVICE_AUTH_REPLAY_RETRIES"
+REPLAY_RETRY_BACKOFF_ENV = "RAVEN_SERVICE_AUTH_REPLAY_RETRY_BACKOFF_SECONDS"
+REPLAY_RETRY_AFTER_ENV = "RAVEN_SERVICE_AUTH_REPLAY_RETRY_AFTER_SECONDS"
+REPLAY_APPENDFSYNC_ENV = "RAVEN_SERVICE_AUTH_REPLAY_APPENDFSYNC"
+#: ``SET key value NX GET`` (one atomic idempotent write) needs Redis 7.0.
+REPLAY_MIN_REDIS_MAJOR = 7
+#: An attempt is started only if this much time is left before the caller's deadline.
+REPLAY_DEADLINE_MARGIN_SECONDS = 0.5
+REPLAY_APPENDFSYNC_POLICIES = ("always", "everysec")
+
+
+@dataclass(frozen=True, slots=True)
+class ReplayStoreSettings:
+    """How the nonce write waits for Redis (plan 2026-11-23, Part 4).
+
+    ``timeout_seconds`` per attempt, ``retries`` more attempts after a timeout
+    or a broken connection (never after Redis answered), a jittered
+    ``retry_backoff_seconds`` between them, the ``Retry-After`` a refused
+    request carries, and the AOF ``appendfsync`` policy the store must run.
+    """
+
+    timeout_seconds: float = 5.0
+    retries: int = 2
+    retry_backoff_seconds: float = 0.2
+    retry_after_seconds: int = 5
+    #: ``always`` keeps every other stack as it was; production compose sets
+    #: ``everysec`` explicitly (D-8, owner 2026-11-23), on both sides.
+    appendfsync: str = "always"
+
+    def __post_init__(self) -> None:
+        if isinstance(self.timeout_seconds, bool) or not 0.5 <= float(self.timeout_seconds) <= 10.0:
+            raise ServiceAuthConfigurationError(f"{REPLAY_TIMEOUT_ENV} must be 0.5..10")
+        if isinstance(self.retries, bool) or not isinstance(self.retries, int) or not 0 <= self.retries <= 5:
+            raise ServiceAuthConfigurationError(f"{REPLAY_RETRIES_ENV} must be an integer 0..5")
+        if isinstance(self.retry_backoff_seconds, bool) or not 0.0 <= float(self.retry_backoff_seconds) <= 2.0:
+            raise ServiceAuthConfigurationError(f"{REPLAY_RETRY_BACKOFF_ENV} must be 0..2")
+        if isinstance(self.retry_after_seconds, bool) or not isinstance(self.retry_after_seconds, int) or not 1 <= self.retry_after_seconds <= 60:
+            raise ServiceAuthConfigurationError(f"{REPLAY_RETRY_AFTER_ENV} must be an integer 1..60")
+        if self.appendfsync not in REPLAY_APPENDFSYNC_POLICIES:
+            raise ServiceAuthConfigurationError(f"{REPLAY_APPENDFSYNC_ENV} must be always or everysec")
+
+    @property
+    def attempts(self) -> int:
+        return self.retries + 1
+
+    @property
+    def budget_seconds(self) -> float:
+        """The longest one nonce write may take: every attempt plus the longest backoffs."""
+
+        return self.attempts * float(self.timeout_seconds) + self.retries * 2 * float(self.retry_backoff_seconds)
+
+    @classmethod
+    def from_environment(cls, environ: Mapping[str, str] | None = None) -> "ReplayStoreSettings":
+        env = os.environ if environ is None else environ
+
+        def read(name: str, default, kind):
+            raw = (env.get(name) or "").strip()
+            if not raw:
+                return default
+            try:
+                return kind(raw)
+            except ValueError:
+                raise ServiceAuthConfigurationError(f"{name} is not a valid number") from None
+
+        return cls(
+            timeout_seconds=read(REPLAY_TIMEOUT_ENV, 5.0, float),
+            retries=read(REPLAY_RETRIES_ENV, 2, int),
+            retry_backoff_seconds=read(REPLAY_RETRY_BACKOFF_ENV, 0.2, float),
+            retry_after_seconds=read(REPLAY_RETRY_AFTER_ENV, 5, int),
+            appendfsync=(env.get(REPLAY_APPENDFSYNC_ENV) or "always").strip().lower(),
+        )
 
 
 class ServiceAuthError(RuntimeError):
@@ -197,6 +272,8 @@ class ServiceAuthSettings:
     websocket_lease_seconds: int = 60
     keyring_file: Path | None = field(default=None, repr=False)
     keyring_refresh_seconds: int = 30
+    #: Plan 2026-11-23, Part 4: how the nonce write waits for and retries Redis.
+    replay_store: ReplayStoreSettings = field(default_factory=ReplayStoreSettings)
     _keyring_mtime_ns: int | None = field(default=None, init=False, repr=False)
     _keyring_loaded_at: float = field(default=0.0, init=False, repr=False)
     _keyring_lock: Lock = field(default_factory=Lock, init=False, repr=False)
@@ -236,6 +313,7 @@ class ServiceAuthSettings:
             replay_redis_url=replay_url,
             allow_insecure_same_host_http=allow_http,
             keyring_file=path,
+            replay_store=ReplayStoreSettings.from_environment(),
         )
         settings.validate()
         return settings
@@ -249,6 +327,7 @@ class ServiceAuthSettings:
         keyring_file: str | Path,
         replay_redis_url: str,
         allow_insecure_same_host_http: bool = False,
+        replay_store: ReplayStoreSettings | None = None,
     ) -> "ServiceAuthSettings":
         """Load a least-privilege file keyring for API, bridge, or Gateway wiring."""
 
@@ -261,6 +340,7 @@ class ServiceAuthSettings:
             replay_redis_url=replay_redis_url,
             allow_insecure_same_host_http=allow_insecure_same_host_http,
             keyring_file=path,
+            replay_store=replay_store if replay_store is not None else ReplayStoreSettings.from_environment(),
         )
         settings.validate()
         return settings
@@ -336,52 +416,171 @@ class ReplayStore(Protocol):
     async def consume(self, *, key: str, ttl_seconds: int) -> bool: ...
 
 
-class RedisReplayStore:
-    """Dedicated Redis replay namespace; startup verifies AOF and noeviction."""
+class ReplayStoreUnavailable(RuntimeError):
+    """Every attempt of a nonce write timed out or lost its connection (or the deadline left none)."""
 
-    def __init__(self, client, *, namespace: str = "raven:service-auth:nonce:v1") -> None:
+    def __init__(self, *, attempts: int, reason: str) -> None:
+        super().__init__(f"replay store unavailable after {attempts} attempt(s): {reason}")
+        self.attempts = attempts
+        self.reason = reason
+
+
+#: Receives one ``replay_store`` event: a code label, counts and an exception
+#: class -- never the nonce or the key.  This package is installed on its own
+#: (the gateway image), so the logger is injected by the caller
+#: (``log_metric``), never imported here.
+ReplayStoreObserver = Callable[[str, dict[str, object]], object]
+
+
+def _replay_store_fields(transition: str, *, attempts: int, duration_ms: int, error_class: str | None = None,
+                         failure: bool = False) -> dict[str, object]:
+    fields: dict[str, object] = {"provider": "redis", "transition": transition, "attempts": attempts,
+                                 "duration_ms": duration_ms}
+    if error_class:
+        fields["error_class"] = error_class
+    if failure:
+        fields["outcome"] = "failure"
+    return fields
+
+
+def _retryable_redis_error(error: BaseException) -> bool:
+    """A timeout or a broken connection: the write may or may not have landed, so retry with the same token."""
+
+    if isinstance(error, (TimeoutError, asyncio.TimeoutError, ConnectionError, OSError)):
+        return True
+    try:
+        from redis import exceptions as redis_errors
+    except ImportError:  # pragma: no cover - the image always ships redis
+        return False
+    return isinstance(error, (redis_errors.TimeoutError, redis_errors.ConnectionError))
+
+
+class RedisReplayStore:
+    """Dedicated Redis replay namespace; startup verifies AOF, the fsync policy and noeviction.
+
+    Plan 2026-11-23, Part 4: one nonce write is ``SET key token NX GET EX ttl``
+    (Redis >= 7.0), retried after a timeout or a broken connection.  A retry
+    that finds *its own* token proves the earlier write landed and its reply was
+    lost, so the request is accepted, not mistaken for a replay; any other
+    stored value is a real replay.
+    """
+
+    def __init__(self, client, *, namespace: str = "raven:service-auth:nonce:v1",
+                 settings: ReplayStoreSettings | None = None, sleep=asyncio.sleep, clock=time.monotonic,
+                 observer: ReplayStoreObserver | None = None) -> None:
         self._client = client
         self._namespace = namespace
+        self._settings = settings or ReplayStoreSettings()
+        self._sleep = sleep
+        self._clock = clock
+        self._observer = observer
+
+    def _observe(self, transition: str, **fields) -> None:
+        if self._observer is None:
+            return
+        try:
+            self._observer("replay_store", _replay_store_fields(transition, **fields))
+        except Exception:  # Telemetry never decides an authentication.
+            pass
+
+    @property
+    def settings(self) -> ReplayStoreSettings:
+        return self._settings
 
     @classmethod
-    def from_url(cls, url: str) -> "RedisReplayStore":
+    def from_url(cls, url: str, *, settings: ReplayStoreSettings | None = None,
+                 observer: ReplayStoreObserver | None = None) -> "RedisReplayStore":
         import redis.asyncio as redis
 
+        active = settings or ReplayStoreSettings()
         return cls(
             redis.from_url(
                 url,
                 decode_responses=True,
-                socket_connect_timeout=REPLAY_COMMAND_TIMEOUT_SECONDS,
-                socket_timeout=REPLAY_COMMAND_TIMEOUT_SECONDS,
+                socket_connect_timeout=active.timeout_seconds,
+                socket_timeout=active.timeout_seconds,
                 retry_on_timeout=False,
-            )
+            ),
+            settings=active,
+            observer=observer,
         )
 
-    async def consume(self, *, key: str, ttl_seconds: int) -> bool:
-        accepted = await asyncio.wait_for(
-            self._client.set(f"{self._namespace}:{key}", "1", nx=True, ex=ttl_seconds),
-            timeout=REPLAY_COMMAND_TIMEOUT_SECONDS,
-        )
-        return bool(accepted)
+    async def consume(self, *, key: str, ttl_seconds: int, deadline: float | None = None) -> bool:
+        """``True`` for a first use of ``key``, ``False`` for a replay; ``ReplayStoreUnavailable`` when Redis never answered.
+
+        ``deadline`` (``time.monotonic()``) is the caller's own: no attempt starts
+        with less than ``REPLAY_DEADLINE_MARGIN_SECONDS`` + 0.5 s left, so the
+        refusal reaches the caller before it gives up.
+        """
+
+        name = f"{self._namespace}:{key}"
+        token = secrets.token_hex(16)
+        started = self._clock()
+        settings = self._settings
+        last_error: str | None = None
+        for attempt in range(1, settings.attempts + 1):
+            timeout = float(settings.timeout_seconds)
+            if deadline is not None:
+                left = deadline - self._clock() - REPLAY_DEADLINE_MARGIN_SECONDS
+                if left < 0.5:
+                    elapsed = int((self._clock() - started) * 1000)
+                    self._observe("unavailable", attempts=attempt - 1, duration_ms=elapsed,
+                                       error_class=last_error or "DeadlineExhausted", failure=True)
+                    raise ReplayStoreUnavailable(attempts=attempt - 1, reason="caller deadline")
+                timeout = min(timeout, left)
+            try:
+                previous = await asyncio.wait_for(
+                    self._client.set(name, token, nx=True, get=True, ex=ttl_seconds), timeout=timeout,
+                )
+            except BaseException as exc:
+                if not _retryable_redis_error(exc):
+                    raise
+                last_error = type(exc).__name__
+                elapsed = int((self._clock() - started) * 1000)
+                if attempt == settings.attempts:
+                    self._observe("unavailable", attempts=attempt, duration_ms=elapsed,
+                                       error_class=last_error, failure=True)
+                    raise ReplayStoreUnavailable(attempts=attempt, reason=last_error) from exc
+                self._observe("retry", attempts=attempt, duration_ms=elapsed, error_class=last_error)
+                backoff = float(settings.retry_backoff_seconds)
+                if backoff:
+                    await self._sleep(backoff * (1.0 + secrets.randbelow(1000) / 1000))
+                continue
+            if previous is None:
+                return True
+            if previous == token:
+                self._observe("recovered_own_write", attempts=attempt,
+                                   duration_ms=int((self._clock() - started) * 1000))
+                return True
+            return False
+        raise ReplayStoreUnavailable(attempts=settings.attempts, reason="exhausted")  # pragma: no cover
 
     async def verify_durable_configuration(self) -> None:
+        expected_fsync = self._settings.appendfsync
         try:
             await asyncio.wait_for(self._client.ping(), timeout=REPLAY_COMMAND_TIMEOUT_SECONDS)
             appendonly = await asyncio.wait_for(self._client.config_get("appendonly"), timeout=REPLAY_COMMAND_TIMEOUT_SECONDS)
             appendfsync = await asyncio.wait_for(self._client.config_get("appendfsync"), timeout=REPLAY_COMMAND_TIMEOUT_SECONDS)
             policy = await asyncio.wait_for(self._client.config_get("maxmemory-policy"), timeout=REPLAY_COMMAND_TIMEOUT_SECONDS)
             persistence = await asyncio.wait_for(self._client.info("persistence"), timeout=REPLAY_COMMAND_TIMEOUT_SECONDS)
+            server = await asyncio.wait_for(self._client.info("server"), timeout=REPLAY_COMMAND_TIMEOUT_SECONDS)
+            version = str(server.get("redis_version", "0")).split(".")[0]
             durable = (
                 str(appendonly.get("appendonly", "")).lower() == "yes"
-                and str(appendfsync.get("appendfsync", "")).lower() == "always"
+                and str(appendfsync.get("appendfsync", "")).lower() == expected_fsync
                 and str(policy.get("maxmemory-policy", "")).lower() == "noeviction"
                 and int(persistence.get("aof_enabled", 0)) == 1
                 and str(persistence.get("aof_last_write_status", "")).lower() == "ok"
             )
+            modern = version.isdigit() and int(version) >= REPLAY_MIN_REDIS_MAJOR
         except Exception as exc:  # Redis ACL/config failure is fail-closed.
             raise ServiceAuthConfigurationError("replay store durability cannot be verified") from exc
         if not durable:
-            raise ServiceAuthConfigurationError("replay store must use durable AOF always/noeviction")
+            raise ServiceAuthConfigurationError(
+                f"replay store must use durable AOF {expected_fsync}/noeviction ({REPLAY_APPENDFSYNC_ENV})"
+            )
+        if not modern:
+            raise ServiceAuthConfigurationError(f"replay store needs Redis >= {REPLAY_MIN_REDIS_MAJOR}.0 (SET NX GET)")
 
     async def close(self) -> None:
         close = getattr(self._client, "aclose", None)
@@ -417,6 +616,7 @@ async def verify_http_request(
     require_owner: bool = False,
     allow_owner_without_channel: bool = False,
     now: datetime | None = None,
+    replay_deadline: float | None = None,
 ) -> ServicePrincipal:
     """Verify signature, covered claims, body digest, freshness, and nonce atomically."""
 
@@ -473,11 +673,16 @@ async def verify_http_request(
     if replay_store is None:
         raise ServiceAuthConfigurationError("signed auth requires a replay store")
     replay_key = hashlib.sha256(f"{key_id}\x00{purpose.value}\x00{expected_site}\x00{nonce}".encode()).hexdigest()
+    # Plan 2026-11-23, Part 4: the store retries inside its own budget, so the
+    # outer bound is that budget (it was a flat 2 s around a single attempt).
+    budget = settings.replay_store.budget_seconds + REPLAY_DEADLINE_MARGIN_SECONDS
     try:
-        accepted = await asyncio.wait_for(
-            replay_store.consume(key=replay_key, ttl_seconds=settings.replay_ttl_seconds),
-            timeout=REPLAY_COMMAND_TIMEOUT_SECONDS,
-        )
+        if replay_deadline is not None and isinstance(replay_store, RedisReplayStore):
+            consumed = replay_store.consume(key=replay_key, ttl_seconds=settings.replay_ttl_seconds,
+                                            deadline=replay_deadline)
+        else:
+            consumed = replay_store.consume(key=replay_key, ttl_seconds=settings.replay_ttl_seconds)
+        accepted = await asyncio.wait_for(consumed, timeout=budget)
     except Exception as exc:
         raise ServiceAuthUnavailable("replay store unavailable") from exc
     if not accepted:

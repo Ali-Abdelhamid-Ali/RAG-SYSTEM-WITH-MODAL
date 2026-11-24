@@ -115,6 +115,12 @@ MAX_TEXT_BYTES = 60_000
 MAX_SSE_EVENT_BYTES = 65_536
 MAX_SSE_LINE_BYTES = 65_536
 GATEWAY_DISPATCH_STATE_HEADER = "X-RAG-Dispatch-State"
+#: Plan 2026-11-23, Part 4 (ر4): this call's own timeout, in milliseconds, so the
+#: gateway stops retrying its replay store before this client gives up and
+#: answers a ``503`` marked ``not-dispatched`` instead (same name as
+#: ``scr.gpu_modal.gateway.service_auth.CLIENT_DEADLINE_HEADER``; not signed,
+#: added after signing like ``X-Request-ID``).
+GATEWAY_CLIENT_DEADLINE_HEADER = "X-RAG-Client-Deadline-Ms"
 GATEWAY_STREAM_TIMEOUT_ERROR_CODE = "stream_timeout"
 # WS4: the retired bridge's ``/v1/raven/jobs*`` operations and the chat health
 # probes are two routers, so the composition root can mount the jobs only while
@@ -1155,6 +1161,7 @@ class MedMoHttpChatClient:
             _model_stage("stage_begin", stage="generation", invocation=invocation)
             try:
                 target, headers, raw_body = self._gateway_request(payload=payload, invocation=invocation)
+                headers[GATEWAY_CLIENT_DEADLINE_HEADER] = str(max(1, int(timeout_seconds * 1000)))
             except GatewaySigningUnavailable:
                 await self._record_terminal(
                     invocation,
@@ -1364,6 +1371,7 @@ class MedMoHttpChatClient:
                 raise AnalyticsCaptureUnavailable("model analytics start is unavailable")
             try:
                 target, headers, raw_body = self._gateway_request(payload=payload, invocation=invocation)
+                headers[GATEWAY_CLIENT_DEADLINE_HEADER] = str(max(1, int(timeout_seconds * 1000)))
             except GatewaySigningUnavailable:
                 await self._record_terminal(
                     invocation,

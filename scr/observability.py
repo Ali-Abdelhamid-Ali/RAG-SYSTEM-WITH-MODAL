@@ -141,6 +141,10 @@ _FINITE_VALUES["job_phase"] = _FINITE_VALUES["job_phase"] | {
     "native_attachment_reference", "native_question_plan", "native_turn_analysis",
 }
 _EVENTS = _EVENTS | {"job_sql_summary"}
+# Plan 2026-11-23 (Part 4): the replay store's nonce write -- a retry, a retry
+# that found its own earlier write, or every attempt failed.  A code label, the
+# attempt count, the time and an exception class; never the nonce or the key.
+_EVENTS = _EVENTS | {"replay_store"}
 _CODE_LABEL_FIELDS = _CODE_LABEL_FIELDS | {"sql_name"}
 _SAFE_FIELDS = _SAFE_FIELDS | {"sql_name"}
 _MAX_ERROR_FRAMES = 64

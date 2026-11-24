@@ -294,13 +294,16 @@ class FakeRedis:
         with self._server.lock:
             return self._server._get(key)
 
-    async def set(self, key: str, value: Any, *, nx: bool = False, px: int | None = None, ex: int | None = None) -> bool | None:
+    async def set(self, key: str, value: Any, *, nx: bool = False, px: int | None = None, ex: int | None = None,
+                  get: bool = False) -> Any:
+        """Redis 7 semantics, including ``NX GET`` (the replay store's one atomic write, plan 2026-11-23)."""
         with self._server.lock:
-            if nx and self._server._get(key) is not None:
-                return None
+            previous = self._server._get(key)
+            if nx and previous is not None:
+                return previous if get else None
             ttl = (px / 1000.0) if px else (float(ex) if ex else None)
             self._server._set(key, value, ttl_seconds=ttl)
-            return True
+            return previous if get else True
 
     async def delete(self, *keys: str) -> int:
         with self._server.lock:
@@ -315,6 +318,8 @@ class FakeRedis:
         return {name: durable.get(name, "")}
 
     async def info(self, section: str | None = None) -> dict[str, Any]:
+        if section == "server":
+            return {"redis_version": "7.4.0"}
         return {"aof_enabled": 1, "aof_last_write_status": "ok"}
 
     async def xrange(self, key: str, min: str = "-", max: str = "+", count: int | None = None):  # noqa: A002

@@ -136,6 +136,10 @@ x-app-environment: &app-environment
   RAVEN_SERVICE_AUTH_AUTHORITY: ${RAG_API_AUTHORITY:?set host:port exactly as the bench addresses the API}
   RAVEN_SERVICE_AUTH_KEYRING_FILE: /run/rag-secrets/api-runtime.json
   RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL: redis://auth-replay:6379/0
+  # Plan 2026-11-23, Part 4: 5 s per nonce write, 2 retries, then 503 not-dispatched.
+  RAVEN_SERVICE_AUTH_REPLAY_TIMEOUT_SECONDS: ${RAG_AUTH_REPLAY_TIMEOUT_SECONDS:-5}
+  RAVEN_SERVICE_AUTH_REPLAY_RETRIES: ${RAG_AUTH_REPLAY_RETRIES:-2}
+  RAVEN_SERVICE_AUTH_REPLAY_APPENDFSYNC: ${RAG_AUTH_REPLAY_APPENDFSYNC:-everysec}
   RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP: "false"
   RAVEN_NATIVE_FEEDBACK_KEY_ID: ${RAG_NATIVE_FEEDBACK_KEY_ID:?set the dedicated native-feedback active key id}
   RAVEN_CHAT_GATEWAY_KEY_ID: ${RAG_GATEWAY_KEY_ID:?set the gateway-purpose key id of the production keyring}
@@ -639,6 +643,10 @@ services:
       RAVEN_SERVICE_AUTH_AUTHORITY: gateway:8443
       RAVEN_SERVICE_AUTH_KEYRING_FILE: /run/gateway-secrets/gateway-inbound.json
       RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL: redis://auth-replay:6379/0
+      # Plan 2026-11-23, Part 4 (same values as the app anchor above).
+      RAVEN_SERVICE_AUTH_REPLAY_TIMEOUT_SECONDS: ${RAG_AUTH_REPLAY_TIMEOUT_SECONDS:-5}
+      RAVEN_SERVICE_AUTH_REPLAY_RETRIES: ${RAG_AUTH_REPLAY_RETRIES:-2}
+      RAVEN_SERVICE_AUTH_REPLAY_APPENDFSYNC: ${RAG_AUTH_REPLAY_APPENDFSYNC:-everysec}
       RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP: "false"
       # One replica: the divisor of every global admission budget.
       # Plan 2026-11-11 wave 3.4: the budgets below are divided by this, so a
@@ -674,8 +682,9 @@ services:
       GATEWAY_RATE_LIMIT_REQUESTS_PER_MINUTE: ${RAG_GATEWAY_RATE_LIMIT_PER_MINUTE:-6000}
       GATEWAY_RATE_LIMIT_INTERACTIVE_RESERVE_PER_MINUTE: ${RAG_GATEWAY_RATE_LIMIT_RESERVE_PER_MINUTE:-1500}
       GATEWAY_UPSTREAM_MAX_CONNECTIONS: ${RAG_GATEWAY_UPSTREAM_MAX_CONNECTIONS:-400}
-      # Plan 2026-11-11 wave 2.1: one replay-store Redis client per worker.
-      GATEWAY_REPLAY_STORE_SHARED: ${RAG_GATEWAY_REPLAY_STORE_SHARED:-false}
+      # Plan 2026-11-11 wave 2.1: one replay-store Redis client per worker
+      # (default on since plan 2026-11-23, Part 4: no connection per request).
+      GATEWAY_REPLAY_STORE_SHARED: ${RAG_GATEWAY_REPLAY_STORE_SHARED:-true}
     volumes:
       - rag-gateway-secrets:/run/gateway-secrets:ro
     read_only: true
@@ -799,7 +808,9 @@ services:
     image: ${RAG_REDIS_IMAGE:-redis:7-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499}
     pull_policy: never
     user: redis
-    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always", "--save", "", "--maxmemory", "200mb", "--maxmemory-policy", "noeviction"]
+    # Plan 2026-11-23, Part 4 (D-8, owner): everysec; a Redis crash may lose up to 1 s of nonces.
+    # Must equal RAVEN_SERVICE_AUTH_REPLAY_APPENDFSYNC, or the gateway and API refuse to start.
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "${RAG_AUTH_REPLAY_APPENDFSYNC:-everysec}", "--save", "", "--maxmemory", "200mb", "--maxmemory-policy", "noeviction"]
     read_only: true
     volumes:
       - rag-auth-replay-data:/data

@@ -729,7 +729,7 @@ def test_signed_gateway_accepts_one_rfc9421_request_and_rejects_its_replay(
 
     class ReplayStore:
         @classmethod
-        def from_url(cls, _url: str):
+        def from_url(cls, _url: str, **_settings):
             lifecycle["opened"] += 1
             return cls()
 

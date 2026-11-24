@@ -287,7 +287,7 @@ def test_lifespan_fails_closed_and_closes_the_replay_client_when_durability_chec
     monkeypatch.setattr(
         service_auth_adapter.RedisReplayStore,
         "from_url",
-        classmethod(lambda cls, url: _UndurableReplay()),
+        classmethod(lambda cls, url, **_settings: _UndurableReplay()),
     )
 
     @asynccontextmanager
