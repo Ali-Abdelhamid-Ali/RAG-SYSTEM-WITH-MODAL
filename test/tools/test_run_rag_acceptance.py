@@ -37,26 +37,6 @@ def test_reviewed_local_manifest_is_gpu_free_and_uses_the_fixed_runner_stages() 
     quality = next(stage for stage in manifest["stages"] if stage["name"] == "quality")
     assert quality["run"] is False
     assert "user-requested OCR quality validation" in quality["skip_reason"]
-    workflow = (ROOT / ".github/workflows/rag-local-acceptance.yml").read_text()
-    assert "docker image inspect" in workflow
-    assert 'python-version: "3.12"' in workflow
-    assert "build-input-sha256.txt" in workflow
-
-
-def _workflow_jobs() -> dict:
-    import yaml  # a missing parser must fail this guard, never skip it
-
-    return yaml.safe_load((ROOT / ".github/workflows/rag-local-acceptance.yml").read_text())["jobs"]
-
-
-def _job(jobs: dict, name: str) -> dict:
-    matches = [job for job_id, job in jobs.items() if job.get("name", job_id) == name]
-    assert len(matches) == 1, f"exactly one job must be named {name!r}"
-    return matches[0]
-
-
-def _run_lines(job: dict) -> list[str]:
-    return [step["run"].strip() for step in job["steps"] if isinstance(step.get("run"), str)]
 
 
 def _make_dry_run(target: str, variables: dict[str, str]) -> list[str]:
@@ -75,13 +55,9 @@ def _make_dry_run(target: str, variables: dict[str, str]) -> list[str]:
     return shlex.split(result.stdout.replace("\\\n", " "))
 
 
-def test_the_acceptance_job_runs_the_fixed_runner_through_make_acceptance() -> None:
-    job = _job(_workflow_jobs(), "acceptance")
-    env = {key: str(value) for key, value in job["env"].items()}
-    # The workflow calls exactly `make acceptance`, with no override that could
-    # swap the runner, the manifest or the interpreter on the command line.
-    assert "make acceptance" in _run_lines(job)
-    command = _make_dry_run("acceptance", {"PY": env["PY"], "ACCEPTANCE_OUT": env["ACCEPTANCE_OUT"]})
+def test_make_acceptance_runs_the_fixed_runner() -> None:
+    # 2026-11-24: the acceptance workflow is gone (clean CI/CD); the make target stays.
+    command = _make_dry_run("acceptance", {"PY": "python", "ACCEPTANCE_OUT": ".cache/ci-rag-acceptance"})
     assert command == [
         "python", "tools/run_rag_acceptance.py", "--execute",
         "--manifest", "tools/run_rag_acceptance.manifest.json",
@@ -89,14 +65,7 @@ def test_the_acceptance_job_runs_the_fixed_runner_through_make_acceptance() -> N
     ]
 
 
-def test_the_api_image_job_builds_and_smokes_offline_through_make() -> None:
-    job = _job(_workflow_jobs(), "api-image")
-    runs = _run_lines(job)
-    assert "make image" in runs and "make image-smoke" in runs
-    assert runs.index("make image") < runs.index("make image-smoke")
-    # The job names its own image (so the Makefile default is not what CI
-    # builds); a fixed tag stands in for `${{ github.sha }}` in the dry run.
-    assert str(job["env"]["IMAGE"]).startswith("rag-local-acceptance:")
+def test_make_image_builds_and_smokes_offline() -> None:
     image = "rag-local-acceptance:dry-run"
     build = _make_dry_run("image", {"IMAGE": image})
     assert build[:5] == ["docker", "build", "--file", "infrastructure/raven_isolated/api.Dockerfile", "--tag"]

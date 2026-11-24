@@ -1,0 +1,29 @@
+# The one quality gate, shared by ci.yml and deploy.yml (owner, 2026-11-24).
+# Runs on our own runner: lint ratchet, the workflow policy, the secret scan and
+# the whole suite on a disposable MariaDB, inside the CI test image
+# (infrastructure/ci/run_checks.sh). The runner's pre-job guard
+# (infrastructure/ci/runner_guard.sh, root-owned on the server) decides who may
+# run anything at all.
+name: checks
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: checks
+    runs-on: [self-hosted, linux, rag-prod]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Lint, workflow policy, secret scan, whole suite on MariaDB
+        run: bash infrastructure/ci/run_checks.sh "$GITHUB_WORKSPACE"

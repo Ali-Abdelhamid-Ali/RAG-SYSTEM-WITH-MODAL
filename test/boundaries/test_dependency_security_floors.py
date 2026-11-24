@@ -167,6 +167,7 @@ MANIFESTS = frozenset(
         "requirements-test.txt",
         "scr/requirements.txt",
         "scr/gpu_modal/gateway/requirements.txt",
+        "infrastructure/ci/test.Dockerfile",
         "infrastructure/mvp_validation/Dockerfile",
         "infrastructure/mvp_validation/Dockerfile.ops",
         "infrastructure/raven_isolated/api.Dockerfile",

@@ -1,0 +1,7 @@
+# e2e checks whose failure does not block a deploy, one exact check name per line,
+# each with a dated reason above it. Installed root-owned at
+# /opt/rag-assistant/ci/e2e-known-failures; remove a line when its cause is fixed.
+#
+# 2026-11-24: MedMO-8B-Next cannot read images (review 2026-11-16 §7-§11); four images
+# run to the 8000-token ceiling (finish_reason=length -> provider_invalid).
+ask with four images -> answered

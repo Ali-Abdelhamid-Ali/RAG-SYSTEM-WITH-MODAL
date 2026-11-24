@@ -17,7 +17,7 @@ name = "medmo-rag"
 version = "0.1.0"
 description = "MedMo RAG study-assistant application tree (scr/); metadata-only, not an installable distribution"
 # Single target interpreter for every environment that runs this tree:
-# CI (`.github/workflows/rag-local-acceptance.yml`: python-version "3.12"),
+# CI (`infrastructure/ci/test.Dockerfile`: FROM python:3.12-slim),
 # the API image (`api.Dockerfile`: FROM python:3.12-slim), the Gateway image
 # (`scr/gpu_modal/gateway/Dockerfile`: FROM python:3.12-slim), and the local
 # `.venv`.

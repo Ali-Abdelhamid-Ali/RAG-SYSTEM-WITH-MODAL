@@ -1,7 +1,7 @@
 # The single entry point for every check, local and CI.
 #
 # A developer runs `make <target>`. CI runs the SAME targets (see
-# .github/workflows/*.yml and .github/branch-protection.md). There is
+# infrastructure/ci/run_checks.sh and .github/PIPELINE.md). There is
 # deliberately no second invocation path, because a check that CI runs
 # differently from the developer is a check nobody trusts.
 #
@@ -51,7 +51,7 @@ help:
 	@echo "make image           - build the API image (infrastructure/raven_isolated/api.Dockerfile)"
 	@echo "make image-smoke     - import scr.main inside the image with no network"
 	@echo "make secret-scan     - gitleaks over git history with the repository config"
-	@echo "make check-workflows - workflows parse; no registry login/push/deploy; SHA pins; paths exist"
+	@echo "make check-workflows - workflows parse; our runner only; deploy only from deploy.yml on main; SHA pins; paths exist"
 	@echo "make untracked-deps  - list files the workflows need that git does not track yet"
 	@echo "make ci              - lint + check-workflows + test: the minimum before review"
 
@@ -93,7 +93,7 @@ test:
 # The caller supplies NON_RAG_MARIADB_CONFIG and NON_RAG_MARIADB_CONFIRM
 # (`eval "$$(python tools/dev/provision_non_rag_mariadb.py env)"`).
 # Coverage is REPORT ONLY: no --cov-fail-under until a floor is agreed
-# (.github/branch-protection.md, "Coverage gate").
+# (.github/PIPELINE.md).
 test-mariadb:
 	@mkdir -p $(COV_DIR)
 	@NON_RAG_MARIADB_REQUIRED=1 COVERAGE_FILE=$(COV_DIR)/.coverage $(PY) -m pytest -q \
@@ -131,15 +131,15 @@ image-smoke:
 		--entrypoint python $(IMAGE) -c \
 		"import sys; sys.flags.optimize and sys.exit('image-smoke: python strips asserts here'); import importlib.util as u; import jinja2, lxml, prometheus_client, tokenizers, transformers; import scr.main; bad = [m for m in ('torch', 'modal', 'sentence_transformers', 'FlagEmbedding') if u.find_spec(m)]; assert not bad, bad; import PIL, PIL.Image, pptx; assert tuple(int(p) for p in PIL.__version__.split('.')[:3]) >= (12, 3, 0), PIL.__version__; print('offline_import_smoke_ok')"
 
-# Same scanner, version and config as .github/workflows/secret-scan.yml.
+# Same scanner, version and config as the CI test image (infrastructure/ci/test.Dockerfile).
 # Redacted output; it reads committed history only, never the working tree.
 secret-scan:
 	$(GITLEAKS) git --no-banner --redact --config .github/gitleaks.toml \
 		--gitleaks-ignore-path .github/.gitleaksignore .
 
-# Static check of .github/workflows (decision ق-س: build and test only, never
-# push or deploy). --selftest first plants every violation in a synthetic
-# workflow and proves it is reported, so the real check cannot pass vacuously.
+# Static policy check of .github/workflows (owner, 2026-11-24: our own runner,
+# deploy only from deploy.yml on main). --selftest first plants every violation
+# in a synthetic workflow and proves it is reported, so the check cannot pass vacuously.
 check-workflows:
 	@$(PY) .github/scripts/check_workflows.py --selftest
 	@$(PY) .github/scripts/check_workflows.py
@@ -149,8 +149,6 @@ check-workflows:
 untracked-deps:
 	@$(PY) .github/scripts/check_workflows.py --list-untracked
 
-# What every PR must pass locally before review. The `mariadb`, `api-image`,
-# `secret-scan` and `pr-title` CI checks need a database, Docker, gitleaks or
-# a PR title, so they run separately: `make test-mariadb`, `make image
-# image-smoke`, `make secret-scan` (CONTRIBUTING.md).
+# What every change must pass locally before review. CI (checks.yml) runs this
+# plus `make secret-scan` and the whole suite on MariaDB (infrastructure/ci/run_checks.sh).
 ci: lint check-workflows test

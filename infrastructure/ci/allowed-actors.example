@@ -1,0 +1,4 @@
+# GitHub logins allowed to run jobs on the production runner (one per line).
+# Installed to /opt/rag-assistant/ci/allowed-actors (root-owned). Edit it there;
+# a commit cannot change the copy on the server.
+Ali-Abdelhamid-Ali
