@@ -32,6 +32,15 @@ SENTENCE_TERMINATORS = ".?!\u061f\u061b"
 SENTENCE_SPLIT_VERSION = "latin-arabic-v2"
 _TERMINATOR_CLASS = "[" + re.escape(SENTENCE_TERMINATORS) + "]"
 _SENTENCE_SPLIT_REGEX = r"(?<=" + _TERMINATOR_CLASS + r")\s+"
+#: Plan 2026-11-19 (4.3): a list marker is not a sentence end.  A line that is
+#: only "1." / "12." / "a." -- or "1." right after "are:" -- opens a list item,
+#: so the split never cuts there and a list stays with its lead-in.  A shape,
+#: not words: one or two digits or one Latin letter after a line break or a
+#: colon.  Recorded as its own ``sentence_split`` version.
+SENTENCE_SPLIT_VERSION_LISTS = "latin-arabic-lists-v3"
+_LIST_MARKER_GUARD = r"(?<!\n\d\.)(?<!\n\d\d\.)(?<!\n[A-Za-z]\.)(?<!:\s\d\.)(?<!:\s\d\d\.)"
+_SENTENCE_SPLIT_REGEX_LISTS = _LIST_MARKER_GUARD + _SENTENCE_SPLIT_REGEX
+_LIST_MARKER_END = re.compile(r"(?:\n(?:\d{1,2}|[A-Za-z])|:\s\d{1,2})\.$")
 _VALID_BREAKPOINT_TYPES = frozenset({"percentile", "standard_deviation", "interquartile", "gradient"})
 
 #: How ``SemanticChunkPolicy.min_tokens`` is applied (F9, 2026-11-05).
@@ -118,6 +127,7 @@ class SemanticDocumentChunker:
         embedding_revision: str,
         tokenizer_revision: str,
         policy: SemanticChunkPolicy | None = None,
+        keep_list_markers: bool = False,
     ) -> None:
         if not embedding_revision or not tokenizer_revision:
             raise ValueError("pinned embedding and tokenizer revisions are required")
@@ -126,6 +136,10 @@ class SemanticDocumentChunker:
         self.policy = policy or SemanticChunkPolicy()
         self.embedding_revision = embedding_revision
         self.tokenizer_revision = tokenizer_revision
+        if not isinstance(keep_list_markers, bool):
+            raise ValueError("keep_list_markers must be a boolean")
+        self.keep_list_markers = keep_list_markers
+        self._split_regex = _SENTENCE_SPLIT_REGEX_LISTS if keep_list_markers else _SENTENCE_SPLIT_REGEX
         try:
             self.langchain_experimental_version = package_version("langchain-experimental")
         except Exception:
@@ -137,7 +151,7 @@ class SemanticDocumentChunker:
             "policy": asdict(self.policy),
             "post_semantic_hard_cap": "exact-token-v1",
             "pre_semantic_window_cap": "word-boundary-window-v1",
-            "sentence_split": SENTENCE_SPLIT_VERSION,
+            "sentence_split": SENTENCE_SPLIT_VERSION_LISTS if keep_list_markers else SENTENCE_SPLIT_VERSION,
             "langchain_experimental_version": self.langchain_experimental_version,
             "embedding_revision": embedding_revision,
             "tokenizer_revision": tokenizer_revision,
@@ -161,16 +175,18 @@ class SemanticDocumentChunker:
             # A short document (a lesson note) is one chunk: no semantic
             # proposal, so no embedding call and no heading-only chunk.
             return self._documents(documents, text, page_boundaries, [(0, len(text), "whole_document", False)], deadline)
-        if len(re.split(_SENTENCE_SPLIT_REGEX, text)) > self.policy.max_units:
+        if len(re.split(self._split_regex, text)) > self.policy.max_units:
             raise ValueError("semantic unit budget exceeded")
-        sentences = _bounded_semantic_sentences(text, self.token_count, self.policy, deadline)
+        sentences = _bounded_semantic_sentences(
+            text, self.token_count, self.policy, deadline, split_regex=self._split_regex,
+        )
         base = _native_semantic_chunker_class()
 
         class BoundedSentenceChunker(base):
             def _get_single_sentences_list(self, _text):
                 return sentences
 
-        native_class = base if sentences == re.split(_SENTENCE_SPLIT_REGEX, text) else BoundedSentenceChunker
+        native_class = base if sentences == re.split(self._split_regex, text) else BoundedSentenceChunker
         native = native_class(  # upstream distance and breakpoint algorithm
             embeddings=_BoundedEmbeddings(
                 self.embed, self.token_count, self.policy.batch_size, self.policy.embedding_max_tokens, deadline
@@ -179,7 +195,7 @@ class SemanticDocumentChunker:
             add_start_index=False,
             breakpoint_threshold_type=self.policy.breakpoint_threshold_type,
             breakpoint_threshold_amount=self.policy.breakpoint_threshold_amount,
-            sentence_split_regex=_SENTENCE_SPLIT_REGEX,
+            sentence_split_regex=self._split_regex,
             # Character minima are not equivalent to token minima. Avoid
             # pretending this establishes the policy's advisory min_tokens.
             min_chunk_size=None,
@@ -188,7 +204,10 @@ class SemanticDocumentChunker:
         if _normalize_whitespace(" ".join(proposed)) != _normalize_whitespace(text):
             raise ValueError("langchain semantic chunks cannot preserve retained text")
         intervals = _align_native_chunks(text, proposed)
-        capped = _apply_exact_token_cap(text, intervals, self.token_count, self.policy.max_tokens, deadline)
+        capped = _apply_exact_token_cap(
+            text, intervals, self.token_count, self.policy.max_tokens, deadline,
+            keep_list_markers=self.keep_list_markers,
+        )
         pieces = [
             (start, end, "token_cap" if token_capped else "langchain_semantic", forced)
             for start, end, token_capped, forced in capped
@@ -252,9 +271,9 @@ class SemanticDocumentChunker:
             raise TimeoutError("semantic chunking deadline exceeded")
 
 
-def _bounded_semantic_sentences(text, token_count, policy, deadline):
+def _bounded_semantic_sentences(text, token_count, policy, deadline, *, split_regex=_SENTENCE_SPLIT_REGEX):
     """Split oversized windows at existing whitespace without discarding text."""
-    sentences = re.split(_SENTENCE_SPLIT_REGEX, text)
+    sentences = re.split(split_regex, text)
     index = 0
     while index < len(sentences):
         SemanticDocumentChunker._check_deadline(deadline)
@@ -395,6 +414,8 @@ def _apply_exact_token_cap(
     token_count: Callable[[str], int],
     maximum: int,
     deadline: float,
+    *,
+    keep_list_markers: bool = False,
 ) -> list[tuple[int, int, bool, bool]]:
     """Cap LangChain groups without discarding text or needlessly cutting sentences."""
     result: list[tuple[int, int, bool, bool]] = []
@@ -420,7 +441,7 @@ def _apply_exact_token_cap(
             # SemanticChunker made the group. The cap only selects the last
             # complete sentence it can retain; word/character fallback is an
             # explicitly marked within-sentence split.
-            sentence_end = _last_sentence_boundary(text, current, best)
+            sentence_end = _last_sentence_boundary(text, current, best, keep_list_markers=keep_list_markers)
             if sentence_end is not None and _checked_token_count(token_count, text[current:sentence_end]) <= maximum:
                 result.append((current, sentence_end, True, False))
                 current = sentence_end
@@ -480,11 +501,26 @@ def _checked_token_count(token_count: Callable[[str], int], text: str) -> int:
     return value
 
 
-def _last_sentence_boundary(text: str, start: int, end: int) -> int | None:
-    """Return a natural sentence end in the original text, never decimal punctuation."""
+def _last_sentence_boundary(text: str, start: int, end: int, *, keep_list_markers: bool = False) -> int | None:
+    """Return a natural sentence end in the original text, never decimal punctuation.
+
+    With ``keep_list_markers`` (plan 2026-11-19, 4.3) a list marker ("\\n1.")
+    is not a sentence end either, so the token cap never ends a chunk on one.
+    """
     candidate = None
     for match in re.finditer(_TERMINATOR_CLASS + r"(?:[\"'”)]*)", text[start:end]):
         boundary = start + match.end()
+        if keep_list_markers:
+            window_start = max(0, start + match.start() - 4)
+            marker = _LIST_MARKER_END.search(text[window_start:start + match.start() + 1])
+            if marker is not None:
+                # Not a sentence end; the start of the item's own line is a
+                # clean place for the token cap to cut a list longer than one
+                # chunk (review 2026-11-19), never inside a word.
+                line_start = window_start + marker.start() + 1
+                if text[line_start - 1] == "\n" and line_start > start:
+                    candidate = line_start
+                continue
         # Do not treat `3.5` (or any punctuation followed by a non-space)
         # as a sentence end. Check the full source, not a truncated prefix.
         if boundary < len(text) and not text[boundary].isspace():

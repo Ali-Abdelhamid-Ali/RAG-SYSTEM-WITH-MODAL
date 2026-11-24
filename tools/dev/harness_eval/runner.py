@@ -43,6 +43,7 @@ import contextvars
 import dataclasses
 import hashlib
 import importlib
+import inspect
 import json
 import os
 import re
@@ -439,7 +440,26 @@ def norm(value: str | None) -> str:
     return " ".join((value or "").lower().split())
 
 
-def retrieval_facts(prepared, gold: list[str]) -> dict:
+def _ref_found(ref: dict | None, sources: list[dict]) -> bool | None:
+    """The gold file is among the sources the model saw (and its pages overlap, when named)."""
+    if not ref or not ref.get("resource_id"):
+        return None
+    wanted = {p - 1 for p in ref.get("pages") or ()}  # gold pages are 1-based, the library's 0-based
+    accepted = {ref["resource_id"], *(ref.get("also") or ())}
+    for source in sources:
+        if source["resource_id"] not in accepted:
+            continue
+        have = set(source.get("pages") or ([] if source.get("page") is None else [source["page"]]))
+        if not wanted or wanted & have:
+            return True
+    return False
+
+
+class CaseImageRefused(Exception):
+    """A case image production refuses (a DICOM since 2026-11-16): the case is ``refused``."""
+
+
+def retrieval_facts(prepared, gold: list[str], gold_refs: list | None = None) -> dict:
     if prepared is None:
         return {}
     decision = getattr(prepared, "decision", None)
@@ -450,8 +470,13 @@ def retrieval_facts(prepared, gold: list[str]) -> dict:
     kept = [r.point_id for r in rerank if r.decision == "kept"]
     prompt = getattr(prepared, "prompt", None)
     sources = [{"label": s.label, "text": (s.text or "")[:2000], "page": getattr(s, "page", None),
-                "resource_id": str(getattr(s, "resource_id", "") or "")}
+                "pages": list(getattr(s, "pages", None) or ()),
+                "resource_id": str(getattr(s, "resource_id", "") or ""),
+                # Phase 2's gate reads these: what the source is (an LMS note, slides) and its titles.
+                "component": getattr(s, "component", None), "resource_title": getattr(s, "resource_title", None),
+                "lesson_title": getattr(s, "lesson_title", None), "course_title": getattr(s, "course_title", None)}
                for s in (getattr(prompt, "sources", ()) or ())]
+    refs = list(gold_refs or []) + [None] * (len(gold) - len(gold_refs or []))
     joined = " ".join(norm(s["text"]) for s in sources)
 
     def found(quote, ids):
@@ -462,13 +487,16 @@ def retrieval_facts(prepared, gold: list[str]) -> dict:
         "search_candidates": getattr(facts, "search_candidate_count", None),
         "gold_in_top20": [found(g, list(texts)) for g in gold],
         "gold_in_kept": [found(g, kept) or (bool(norm(g)) and norm(g)[:120] in joined) for g in gold],
+        # Phase 1.1 (2026-11-19 evening): the gold *file* kept, which survives a re-chunk.
+        "gold_file_in_kept": [_ref_found(ref, sources) for ref in refs[:len(gold)]],
         "max_relevance": round(max((r.reranker_relevance or 0) for r in rerank), 4) if rerank else None,
         "kept_relevance": [round(r.reranker_relevance or 0, 4) for r in rerank if r.decision == "kept"],
         # The retrieval oracle (plan 2026-11-11, wave 0.2): the exact kept ids and
         # every candidate's relevance, so two runs can be compared item by item.
         "kept_ids": [str(r.point_id) for r in rerank if r.decision == "kept"],
         "rerank": [{"id": str(r.point_id), "relevance": round(r.reranker_relevance or 0, 6), "decision": r.decision,
-                    "drop_reason": getattr(r, "drop_reason", None)} for r in rerank],
+                    "drop_reason": getattr(r, "drop_reason", None),
+                    "decided_by": getattr(r, "decided_by", None)} for r in rerank],
         "no_context": getattr(decision, "no_context", None),
         "prompt_version": getattr(prompt, "prompt_version", None),
         "general_prompt": getattr(prepared, "general_prompt", None) is not None,
@@ -543,7 +571,7 @@ def outcome_row(case: dict, record: dict, *, error: BaseException | None) -> dic
     row["regenerated"] = len([g for g in generations if not g.get("response_format")]) > 1
     row["calls"] = record.get("calls") or []
     row.update(turn_facts(record.get("calls") or []))
-    row["retrieval"] = retrieval_facts(record.get("_prepared"), case.get("gold") or [])
+    row["retrieval"] = retrieval_facts(record.get("_prepared"), case.get("gold") or [], case.get("gold_refs"))
     row["prepare_kwargs"] = plain(record.get("_prepare_kwargs"))
     return row
 
@@ -581,6 +609,10 @@ class EvaluationRuntime:
             answer_quality=getattr(runtime_settings, "answer_quality", None),
             turn_analysis=getattr(runtime_settings, "turn_analysis", None),
             citation_support=getattr(runtime_settings, "citation_support", None),
+            # Plan 2026-11-19 (4.5): only a release that has the setting takes it.
+            **({"citation_attribution": getattr(runtime_settings, "citation_attribution", None)}
+               if "citation_attribution" in inspect.signature(jobs.NativeRavenJobGenerationHandler).parameters
+               else {}),
             turn_search=getattr(runtime_settings, "turn_search", None),
             answer_pivot=getattr(runtime_settings, "answer_pivot", None),
             pending_files=_PendingFiles(self.file_map),
@@ -627,11 +659,14 @@ class EvaluationRuntime:
         return SimpleNamespace(summary=summary, summary_watermark_message_id=watermark, facts=(), summary_version=1)
 
     def prepare_images(self, case: dict) -> list[bytes]:
-        from scr.shared.image_input import prepare_question_image
+        from scr.shared.image_input import ImageInputRefused, prepare_question_image
 
         prepared = []
         for path in case.get("images") or []:
-            content = prepare_question_image(base64.b64decode(self.bundle["images"][path]))
+            try:
+                content = prepare_question_image(base64.b64decode(self.bundle["images"][path]))
+            except ImageInputRefused as refused:
+                raise CaseImageRefused(str(refused)) from None
             self.images.content[hashlib.sha256(content).hexdigest()] = content
             prepared.append(content)
         return prepared
@@ -652,7 +687,13 @@ class EvaluationRuntime:
             try:
                 sources = build_sources(case, owner=self.bundle["owner"], site=self.bundle["site"], channel=channel,
                                         now=datetime.now(UTC))
-                refs = image_references(self.prepare_images(case), message_id=sources[-1].message_id)
+                try:
+                    prepared_images = self.prepare_images(case)
+                except CaseImageRefused as refused:
+                    # Production refuses such an image with the PNG-or-JPEG notice (DICOM since
+                    # 2026-11-16); that is the expected outcome, not a runner error.
+                    return {**base, "status": "refused", "reason": str(refused)[:200], "seconds": 0.0}
+                refs = image_references(prepared_images, message_id=sources[-1].message_id)
                 self.images.references.update({(channel, ref.attachment_id): ref for ref in refs})
                 selection, sent_keys = selection_for(case, images=refs, chapters_of=self.chapters_of,
                                                      file_map=self.file_map)
@@ -729,6 +770,9 @@ def runtime_from_environment(bundle: dict) -> EvaluationRuntime:
     import scr.integrations.raven_job_service as jobs
     from scr.DB.config import DatabaseSettings
     from scr.DB.database import create_session_factory
+
+    # Proof the variant's settings reached retrieval (the 11-19 attribution run did not).
+    bundle["retrieval_policy"] = jobs._library_post_processing_policy().evidence()
     from scr.integrations.frappe_rest.composition import raven_integration_from_environment
     from scr.integrations.model_gateway_readiness import ModelGatewayReadiness
     from scr.integrations.raven_chat_service import RavenChatServiceSettings
@@ -806,6 +850,7 @@ async def main(bundle: dict) -> None:
     emit({"event": "start", "ready": ready, "variant": bundle["variant"]["name"], "run_id": bundle.get("run_id"),
           "harness_commit": bundle.get("harness_commit"), "server_release": bundle.get("server_release"),
           "env": bundle["variant"].get("env") or {}, "prompt_overrides": sorted(bundle["variant"].get("prompt_overrides") or {}),
+          "retrieval_policy": bundle.get("retrieval_policy"),
           "started_at": datetime.now(UTC).isoformat(timespec="seconds")})
     if not ready:
         emit({"event": "end", "invalid": True, "reason": "model_not_ready"})

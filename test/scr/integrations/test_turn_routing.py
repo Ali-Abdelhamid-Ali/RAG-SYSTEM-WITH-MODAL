@@ -43,6 +43,19 @@ def test_the_one_routing_table(analysis, facts, route):
     assert _turn_route(analysis, facts) == route
 
 
+def test_a_follow_up_with_nothing_before_it_is_clarified_when_the_setting_is_on():
+    """2026-11-19 judge round: "كمل" opening a conversation got an invented topic."""
+    follow = turn.TurnAnalysis(turn_type="follow_up", refers_to_attachment=False, refers_to_selected_material=False)
+    assert _turn_route(follow, _facts(), earlier_turns=0) == "clarify"  # on by measurement
+    assert _turn_route(follow, _facts(), earlier_turns=0, follow_up_needs_history=False) == "answer"
+    assert _turn_route(follow, _facts()) == "answer"  # history unknown: never guessed
+    assert _turn_route(follow, _facts(), earlier_turns=2, follow_up_needs_history=True) == "answer"
+    study = turn.TurnAnalysis(turn_type="study_question", refers_to_attachment=False, refers_to_selected_material=False)
+    assert _turn_route(study, _facts(), earlier_turns=0, follow_up_needs_history=True) == "answer"
+    image = turn.TurnAnalysis(turn_type="follow_up", refers_to_attachment=False, refers_to_selected_material=False)
+    assert _turn_route(image, _facts(images=1), earlier_turns=0, follow_up_needs_history=True) == "answer"
+
+
 def test_facts_come_from_the_durable_selection_never_from_words():
     assert _turn_facts(None) == _facts(material="none")
     selection = NativeLibrarySelection.from_values(course_ref="course/" + "a" * 64)
@@ -105,13 +118,18 @@ def test_a_question_the_chosen_material_does_not_answer_is_answered_by_the_model
     run = _run_m53_library_answer(monkeypatch, question="Summarize the course lesson", raw=raw, mode="general",
                                   turn=_analysis(material=True))
     [(_method, payload)] = run.persisted
-    assert payload["content"] != MATERIAL_NOT_FOUND["en"] and payload["content"].startswith("The selected material")
+    # Owner decision 2026-11-19: the service's fixed line opens it, then the model's answer.
+    from scr.DB.schemas.native_library import MATERIAL_NO_MATCH_LEADS
+    assert payload["content"] != MATERIAL_NOT_FOUND["en"]
+    assert payload["content"].startswith(MATERIAL_NO_MATCH_LEADS["en"] + "\n\nThe selected material")
     assert payload["answer_decision"].outcome == "outside_sources"
     assert len(run.generated) == 1
 
 
 def test_a_follow_up_searches_with_the_previous_topic_and_a_study_question_does_not(monkeypatch):
-    follow = _run_m53_library_answer(monkeypatch, raw="Answer [S1].", turn=_analysis("follow_up"))
+    # A follow-up needs an earlier turn (2026-11-19: with none it is clarified).
+    follow = _run_m53_library_answer(monkeypatch, raw="Answer [S1].", turn=_analysis("follow_up"),
+                                     earlier_answer="The retina is the light-sensitive layer.")
     assert follow.context_calls[0]["follow_up"] is True
     plain = _run_m53_library_answer(monkeypatch, raw="Answer [S1].", turn=_analysis())
     assert plain.context_calls[0]["follow_up"] is False
@@ -184,3 +202,22 @@ def test_the_turn_metric_has_no_flags_without_an_analysis(monkeypatch, caplog):
     _run_m53_library_answer(monkeypatch, raw="Answer [S1].", turn="not json")
     [line] = [record.getMessage() for record in caplog.records if '"stage":"turn_analysis"' in record.getMessage()]
     assert "refers_to_attachment" not in line
+
+
+def test_a_fact_lands_right_before_the_encoded_question_never_inside_it() -> None:
+    """Plan 2026-11-19 (4.2): the library prompt carries the question JSON-encoded."""
+    from scr.integrations.raven_chat_service import ChatMessage
+    from scr.integrations.raven_job_service import _with_fact_before_question
+    from scr.stores.library.retrieval_context import encode_untrusted_text
+
+    fact = "FACT: the chosen material has no excerpt for this."
+    for question in ("ما هو قانون سنل؟", 'what is "Snell" [law]?\nexplain', "x"):
+        encoded = encode_untrusted_text(question)
+        content = f"<history>[]</history>\nCURRENT QUESTION (answer):\nLanguage rule: reply in Arabic.\n{encoded}"
+        [message] = _with_fact_before_question([ChatMessage(role="user", content=content)], fact=fact, question=question)
+        # The fact is its own line, after the language rule, and the encoded question is untouched.
+        assert message.content.endswith(fact + "\n" + encoded)
+        assert message.content.index("Language rule") < message.content.index(fact)
+    # A plain chat turn (no encoding) still finds the raw question.
+    [plain] = _with_fact_before_question([ChatMessage(role="user", content="hi\nwhat now?")], fact=fact, question="what now?")
+    assert plain.content == "hi\n" + fact + "\nwhat now?"

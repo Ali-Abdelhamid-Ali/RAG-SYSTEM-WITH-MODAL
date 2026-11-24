@@ -235,6 +235,8 @@ _REQUEST_CHANNELS = frozenset({"raven", "mobile"})
 _UPLOAD_CHANNELS = frozenset({"admin_upload", "student_upload", "lms_sync"})
 _RERANK_DECISIONS = frozenset({"kept", "dropped"})
 _RERANK_DROP_REASONS = frozenset({"keep_limit", "threshold", "duplicate", "other"})
+#: The search that decided a kept candidate (plan 2026-11-19, 4.1).
+_RERANK_DECIDED_BY = frozenset({"main", *(f"extra_{index}" for index in range(1, 17))})
 #: At most this many records in one structured list attribute.
 MAX_TRACE_RECORDS = 50
 _TRACE_FAILURE_KINDS = frozenset({
@@ -244,7 +246,7 @@ _TRACE_FAILURE_KINDS = frozenset({
     # ... plus the literal durable job/run failure kinds written under ``scr/``
     # (2026-10-06, ``grep -rn 'failure_kind="' scr``).  A computed kind (for
     # example an exception class name) is not listed and is therefore dropped.
-    "analytics_unavailable", "channel_busy", "delivery_source_gone", "gateway_admission_rejected",
+    "analytics_unavailable", "channel_busy", "channel_lease_unavailable", "delivery_source_gone", "gateway_admission_rejected",
     "gateway_http_rejection", "gateway_signing_unavailable", "generation_lease_expired", "invalid_delivery",
     "invalid_delivery_receipt", "invalid_library_citation_output", "invalid_model_answer",
     "invalid_structured_answer_output", "library_context_failure", "library_context_invalid",
@@ -483,7 +485,7 @@ _ENUMS: Mapping[str, frozenset[str]] = MappingProxyType({
     "citation_status": _CITATION_STATUSES,
     "image_grounding_outcome": frozenset({"material_rejected"}),
     # Mirrors ``native_library.REGENERATION_REASONS`` (2026-11-08), pinned by a test.
-    "regeneration_reason": frozenset({"empty", "repetitive", "echo", "incomplete", "foreign_script"}),
+    "regeneration_reason": frozenset({"empty", "repetitive", "echo", "incomplete", "foreign_script", "template_echo"}),
     # Mirrors ``native_library.PIVOT_STATUSES`` (plan 2026-11-08 A8), pinned by a test.
     "pivot_status": frozenset({"translated", "rejected", "failed"}),
     "image_response_kind": frozenset({"image_interpretation", "answer", "clarification"}),
@@ -503,6 +505,7 @@ _ENUMS: Mapping[str, frozenset[str]] = MappingProxyType({
     "upload_channel": _UPLOAD_CHANNELS,
     "rerank_decision": _RERANK_DECISIONS,
     "rerank_drop_reason": _RERANK_DROP_REASONS,
+    "rerank_decided_by": _RERANK_DECIDED_BY,
 })
 #: The sub-fields one structured record may carry, each with its narrowest
 #: kind.  ``text`` sub-fields leave only in ``full`` mode; unknown sub-fields
@@ -518,6 +521,7 @@ _RECORD_SCHEMAS: Mapping[str, Mapping[str, _FieldKind]] = MappingProxyType({
         "rank": "int", "rerank_rank": "int", "point_id": "uuid", "resource_id": "uuid", "version_id": "uuid",
         "chunk_index": "int", "page": "int", "reranker_score": "float", "reranker_relevance": "float",
         "decision": "enum:rerank_decision", "drop_reason": "enum:rerank_drop_reason", "selected_rank": "int",
+        "decided_by": "enum:rerank_decided_by",
     }),
     "neighbor_merge": MappingProxyType({
         "selected_rank": "int", "point_id": "uuid", "resource_id": "uuid", "version_id": "uuid",

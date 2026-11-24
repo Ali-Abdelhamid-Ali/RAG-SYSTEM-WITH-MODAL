@@ -1,0 +1,345 @@
+{
+ "about": "Cases whose gold text left the library (plan 2026-11-19 evening, phase 1.5). Geometrical Optics: the Wikipedia articles were replaced by the college's 9 lectures on 2026-11-17; each question below was rewritten or re-scoped from the lecture text alone, before any system output was read. A topic the lectures do not teach becomes out_of_scope (no gold; the fixed no-match line is expected). Refraction: the NEI myopia/hyperopia sheets in our library are the 2024 versions, whose wording differs from the 2025 anchors. Applied after the splits, so every case keeps its split. pages are 1-based slide numbers; a list of resources means any of them (Optics 7 repeats slides 2-11 of Optics 6).",
+ "resources": {
+  "go1": "40c53ce0-5aa7-40c3-81ad-a3d462690fc6",
+  "go2": "a02ae2fc-6e4a-42d5-a200-9e99de9d4989",
+  "go3": "1b31ed75-5bc3-40cf-b677-8ab906640024",
+  "go4": "50255bff-32cf-4d01-a1f5-325a9f26522a",
+  "go6": "c37bbdfc-135d-4cca-b602-37da459bd377",
+  "go7": "13b4756d-eb6a-4157-bbd4-db031a743f8e",
+  "myopia": "834e7d88-41c7-4bea-86e6-bdbfeb445797",
+  "hyperopia": "a376ceab-1288-4270-8cec-37ff0e35dfab"
+ },
+ "out_of_scope": {
+  "ids": [
+   "sd011",
+   "sd012",
+   "v2-eg-sd011",
+   "sd014",
+   "sd016",
+   "sd016-eg",
+   "v2-typo-sd016",
+   "sd018"
+  ],
+  "why": "Fermat's principle, Ibn Sahl, the paraxial ray, dispersion of blue vs red and the Abbe number are not in the 9 lectures"
+ },
+ "cases": {
+  "sd013": {
+   "gold": [
+    [
+     "If the angle of incidence is more than the critical angle all the light is reflected back",
+     "go4",
+     [
+      11
+     ]
+    ]
+   ]
+  },
+  "sd013-eg": {
+   "gold": [
+    [
+     "If the angle of incidence is more than the critical angle all the light is reflected back",
+     "go4",
+     [
+      11
+     ]
+    ]
+   ]
+  },
+  "sd013-typo": {
+   "gold": [
+    [
+     "If the angle of incidence is more than the critical angle all the light is reflected back",
+     "go4",
+     [
+      11
+     ]
+    ]
+   ]
+  },
+  "sd015": {
+   "gold": [
+    [
+     "Image in Convex mirrors When the Object is at any distance from the mirror The Image is: Virtual Erect Diminished",
+     "go3",
+     [
+      10
+     ]
+    ]
+   ]
+  },
+  "sd017": {
+   "gold": [
+    [
+     "Prism can also produce total internal reflection, and light can be made to deviate 180 or 90 degrees",
+     [
+      "go6",
+      "go7"
+     ],
+     [
+      11
+     ]
+    ]
+   ]
+  },
+  "sd019": {
+   "question": "في محاضرة Optics 3، الصورة في المرآة المحدبة بتكون كيف؟",
+   "gold": [
+    [
+     "Image in Convex mirrors When the Object is at any distance from the mirror The Image is: Virtual Erect Diminished",
+     "go3",
+     [
+      10
+     ]
+    ]
+   ],
+   "expect_terms_en": [
+    "convex mirror",
+    "virtual"
+   ]
+  },
+  "m-sd013-sd016": {
+   "question": "ما هو الانعكاس الداخلي الكلي ومتى يحدث؟ وما هي الزاوية الحرجة؟",
+   "gold": [
+    [
+     "If the angle of incidence is more than the critical angle all the light is reflected back",
+     "go4",
+     [
+      11
+     ]
+    ],
+    [
+     "This angle of incidence is called the critical angle",
+     "go4",
+     [
+      10
+     ]
+    ]
+   ],
+   "parts": [
+    {
+     "gold": [
+      "If the angle of incidence is more than the critical angle all the light is reflected back"
+     ],
+     "terms": [
+      "total internal reflection",
+      "critical angle"
+     ]
+    },
+    {
+     "gold": [
+      "This angle of incidence is called the critical angle"
+     ],
+     "terms": [
+      "critical angle",
+      "90"
+     ]
+    }
+   ],
+   "expect_terms_en": [
+    "total internal reflection",
+    "critical angle"
+   ]
+  },
+  "v2-multi-sd011-sd012-sd013-sd016": {
+   "question": "قانون سنيل بيقول شنو؟ وشنو الزاوية الحرجة؟ ومتى بيحصل الانعكاس الداخلي الكلي؟",
+   "gold": [
+    [
+     "Sine angle of refraction at an optical surface is proportional to the sine angle of incidence",
+     "go4",
+     [
+      4
+     ]
+    ],
+    [
+     "This angle of incidence is called the critical angle",
+     "go4",
+     [
+      10
+     ]
+    ],
+    [
+     "If the angle of incidence is more than the critical angle all the light is reflected back",
+     "go4",
+     [
+      11
+     ]
+    ]
+   ],
+   "parts": [
+    {
+     "gold": [
+      "Sine angle of refraction at an optical surface is proportional to the sine angle of incidence"
+     ],
+     "terms": [
+      "Snell",
+      "sin"
+     ]
+    },
+    {
+     "gold": [
+      "This angle of incidence is called the critical angle"
+     ],
+     "terms": [
+      "critical angle"
+     ]
+    },
+    {
+     "gold": [
+      "If the angle of incidence is more than the critical angle all the light is reflected back"
+     ],
+     "terms": [
+      "total internal reflection"
+     ]
+    }
+   ],
+   "expect_terms_en": [
+    "Snell",
+    "critical angle",
+    "total internal reflection"
+   ]
+  },
+  "v2-fu-sd013-sd016": {
+   "question": "طيب وإزاي نحدد الزاوية الحرجة لو عارفين معامل الانكسار؟",
+   "gold": [
+    [
+     "If we know the refractive index we can determine the critical angle",
+     "go4",
+     [
+      12
+     ]
+    ]
+   ],
+   "expect_terms_en": [
+    "critical angle",
+    "refractive index"
+   ]
+  },
+  "lms-lms_lesson-18": {
+   "gold": [
+    [
+     "Geometrical optics will help understanding the basics of light reflection and refraction",
+     "go1",
+     [
+      6
+     ]
+    ]
+   ]
+  },
+  "lms-whole_document-09": {
+   "material_resource": "go2",
+   "gold": [
+    [
+     "If the surface is smooth and polished most of the incident light is reflected back",
+     "go2",
+     [
+      3
+     ]
+    ]
+   ]
+  },
+  "oph1:oph-v1-013": {
+   "question": "According to the nearsightedness sheet, which objects look blurry?",
+   "gold": [
+    [
+     "makes far-away objects look blurry",
+     "myopia",
+     null
+    ]
+   ],
+   "expect_terms_en": [
+    "myopia",
+    "blurry"
+   ]
+  },
+  "oph1:oph-v1-014": {
+   "gold": [
+    [
+     "in front of the retina",
+     "myopia",
+     null
+    ]
+   ]
+  },
+  "oph1:oph-v1-015": {
+   "gold": [
+    [
+     "your eyeball grows too long from front to back",
+     "myopia",
+     null
+    ]
+   ]
+  },
+  "oph1:oph-v1-016": {
+   "question": "At what ages does the nearsightedness sheet say nearsightedness usually starts?",
+   "gold": [
+    [
+     "usually starts between ages 6 and 14",
+     "myopia",
+     null
+    ]
+   ],
+   "expect_terms_en": [
+    "6",
+    "14"
+   ]
+  },
+  "oph1:oph-v1-017": {
+   "gold": [
+    [
+     "Trouble seeing things that are far away",
+     "myopia",
+     null
+    ]
+   ]
+  },
+  "oph1:oph-v1-018": {
+   "gold": [
+    [
+     "as part of a comprehensive eye exam",
+     "myopia",
+     null
+    ]
+   ]
+  },
+  "oph1:oph-v1-026": {
+   "gold": [
+    [
+     "in front of the retina",
+     "myopia",
+     null
+    ]
+   ]
+  },
+  "oph1:oph-v1-027": {
+   "gold": [
+    [
+     "The most common treatments for farsightedness are eyeglasses or contact lenses",
+     "hyperopia",
+     null
+    ]
+   ]
+  },
+  "oph1:oph-v1-031": {
+   "gold": [
+    [
+     "in front of the retina",
+     "myopia",
+     null
+    ]
+   ]
+  },
+  "oph1:oph-v1-034": {
+   "gold": [
+    [
+     "The most common treatments for nearsightedness are eyeglasses or contact lenses",
+     "myopia",
+     null
+    ]
+   ]
+  },
+  "oph1:oph-v1-036": {
+   "gold": []
+  }
+ }
+}

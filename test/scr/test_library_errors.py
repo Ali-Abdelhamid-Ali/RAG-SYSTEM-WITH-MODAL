@@ -17,9 +17,16 @@ from scr.stores.library import contracts
 _LEAVES = ("LibraryAccessDenied", "LibraryConflict", "LibraryNotFound")
 
 
-def test_the_public_names_are_exactly_the_base_and_its_three_leaves() -> None:
-    assert errors.__all__ == ["LibraryError", "LibraryAccessDenied", "LibraryConflict", "LibraryNotFound"]
+def test_the_public_names_are_exactly_the_base_its_three_leaves_and_the_search_deadline() -> None:
+    assert errors.__all__ == [
+        "LibraryError", "LibraryAccessDenied", "LibraryConflict", "LibraryNotFound", "LibrarySearchDeadlineExceeded",
+    ]
     assert {name for name in vars(errors) if name.startswith("Library")} == set(errors.__all__)
+
+
+def test_a_search_deadline_is_a_conflict_to_every_existing_caller() -> None:
+    """Plan 2026-11-23, E16: only the dispatcher treats it apart (a retry, not a failure)."""
+    assert errors.LibrarySearchDeadlineExceeded.__mro__[1] is errors.LibraryConflict
 
 
 def test_every_leaf_is_a_library_error_and_a_runtime_error_but_not_another_leaf() -> None:

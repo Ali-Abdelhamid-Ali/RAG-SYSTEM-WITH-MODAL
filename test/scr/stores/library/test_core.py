@@ -1055,6 +1055,33 @@ def test_a_public_activation_cleans_up_the_version_it_supersedes(cleanup_env) ->
         assert (resource.active_version_id, resource.publication_state) == (new_id, "published")
 
 
+def test_the_same_bytes_restaged_become_a_new_version_that_waits_for_approval(cleanup_env) -> None:
+    """Plan 2026-11-19 (4.3): ``lms_content restage`` uploads identical bytes to re-chunk them.
+
+    The same digest is not deduplicated into the old version: a new version is
+    staged and indexed, the old one keeps answering, and only approval swaps them.
+    """
+    env = cleanup_env
+    with env.factory.begin() as session:
+        resource_id = LibraryRepository(session).create_resource(
+            actor=env.moderator, draft=ResourceDraft("public", "course/a", None, "Lecture", _digest("lecture"), "academic_ephemeral"),
+        ).id
+    content = "the retina has ten layers and three important ones"
+    old_id, _ = _upload_version(env, actor=env.moderator, resource_id=resource_id, scope="public", content=content)
+    with env.factory.begin() as session:
+        LibraryRepository(session).activate_version(actor=env.moderator, resource_id=resource_id, version_id=old_id)
+    new_id, _ = _upload_version(env, actor=env.moderator, resource_id=resource_id, scope="public", content=content)
+    assert new_id != old_id
+    with env.factory.begin() as session:
+        resource = session.get(RagLibraryResource, resource_id)
+        assert resource.active_version_id == old_id
+        assert (session.get(RagLibraryVersion, new_id).state, session.get(RagLibraryVersion, old_id).state) == ("ready", "active")
+        LibraryRepository(session).activate_version(actor=env.moderator, resource_id=resource_id, version_id=new_id)
+    with env.factory.begin() as session:
+        assert session.get(RagLibraryResource, resource_id).active_version_id == new_id
+        assert session.get(RagLibraryVersion, old_id).state in {"superseded", "deletion_pending"}
+
+
 def test_a_live_search_lease_defers_the_superseded_version_cleanup(cleanup_env) -> None:
     env = cleanup_env
     resource_id = _private_resource(env)

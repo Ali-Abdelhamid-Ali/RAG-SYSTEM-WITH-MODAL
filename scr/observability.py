@@ -145,6 +145,8 @@ _EVENTS = _EVENTS | {"job_sql_summary"}
 # that found its own earlier write, or every attempt failed.  A code label, the
 # attempt count, the time and an exception class; never the nonce or the key.
 _EVENTS = _EVENTS | {"replay_store"}
+# Plan 2026-11-23, Part 3 (أ): one pinned connection for a database-only stretch.
+_STAGES = _STAGES | {"db_connection_pin"}
 _CODE_LABEL_FIELDS = _CODE_LABEL_FIELDS | {"sql_name"}
 _SAFE_FIELDS = _SAFE_FIELDS | {"sql_name"}
 _MAX_ERROR_FRAMES = 64

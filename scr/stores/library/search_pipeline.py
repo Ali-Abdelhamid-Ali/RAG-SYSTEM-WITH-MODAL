@@ -29,7 +29,7 @@ from qdrant_client.http.exceptions import ApiException, ResponseHandlingExceptio
 
 from scr.observability import log_metric
 
-from .contracts import LibraryConflict
+from .contracts import LibraryConflict, LibrarySearchDeadlineExceeded
 from .hybrid_qdrant import (
     HYBRID_INDEX_PROFILE,
     HYBRID_STUDENT_COLLECTION,
@@ -243,7 +243,7 @@ def _safe_qdrant_read(
     for attempt in range(safe_retry_count + 1):
         remaining = deadline_seconds - (monotonic() - started)
         if remaining <= 0:
-            raise LibraryConflict("library search deadline exceeded")
+            raise LibrarySearchDeadlineExceeded("library search deadline exceeded")
         timeout_seconds = max(1, min(int(timeout_cap_seconds), ceil(remaining)))
         try:
             return operation(timeout_seconds)
@@ -253,7 +253,7 @@ def _safe_qdrant_read(
             remaining = deadline_seconds - (monotonic() - started)
             delay = min(retry_backoff_seconds * (2**attempt), remaining)
             if delay <= 0:
-                raise LibraryConflict("library search deadline exceeded") from error
+                raise LibrarySearchDeadlineExceeded("library search deadline exceeded") from error
             sleep(delay)
     raise AssertionError("unreachable safe Qdrant retry loop")
 
@@ -433,7 +433,7 @@ class HybridLibrarySearchPipeline:
         started = monotonic()
         remaining = deadline_seconds - (monotonic() - started)
         if remaining <= 0:
-            raise LibraryConflict("library search deadline exceeded")
+            raise LibrarySearchDeadlineExceeded("library search deadline exceeded")
         embedding_started = perf_counter()
         log_metric("stage_begin", stage="query_embedding", provider="gateway", model=HYBRID_EMBEDDING_MODEL)
         try:
@@ -452,7 +452,7 @@ class HybridLibrarySearchPipeline:
             raise
         log_metric("stage_end", stage="query_embedding", outcome="success", provider="gateway", model=HYBRID_EMBEDDING_MODEL, duration_ms=max(0, int((perf_counter() - embedding_started) * 1000)), count=len(texts))
         if len(embedded) != len(texts) or monotonic() - started > deadline_seconds:
-            raise LibraryConflict("library search deadline exceeded")
+            raise LibrarySearchDeadlineExceeded("library search deadline exceeded")
         revision = embedding_revision if isinstance(embedding_revision, str) else None
         if (
             self._qdrant_batched
@@ -524,7 +524,7 @@ class HybridLibrarySearchPipeline:
             log_metric("stage_failure", stage="qdrant_query", outcome="failure", provider="qdrant", duration_ms=max(0, int((perf_counter() - qdrant_started) * 1000)), input_candidates=len(candidates), error_class=type(error).__name__)
             raise
         if monotonic() - started > deadline_seconds:
-            raise LibraryConflict("library search deadline exceeded")
+            raise LibrarySearchDeadlineExceeded("library search deadline exceeded")
         dense: list[list[object]] = [[] for _ in embedded]
         sparse: list[list[object]] = [[] for _ in embedded]
         for (position, kind), hits in zip(owners, results, strict=True):
@@ -562,7 +562,7 @@ class HybridLibrarySearchPipeline:
             for (scope, course_ref), versions in sorted(grouped.items()):
                 remaining = deadline_seconds - (monotonic() - started)
                 if remaining <= 0:
-                    raise LibraryConflict("library search deadline exceeded")
+                    raise LibrarySearchDeadlineExceeded("library search deadline exceeded")
                 collection = HYBRID_STUDENT_COLLECTION if scope == "private" else HYBRID_UNIVERSITY_COLLECTION
                 owner = owner_user_id if scope == "private" else None
                 dense_hits.extend(_safe_qdrant_read(
@@ -589,7 +589,7 @@ class HybridLibrarySearchPipeline:
                 if embedding.sparse_indices:
                     remaining = deadline_seconds - (monotonic() - started)
                     if remaining <= 0:
-                        raise LibraryConflict("library search deadline exceeded")
+                        raise LibrarySearchDeadlineExceeded("library search deadline exceeded")
                     sparse_hits.extend(_safe_qdrant_read(
                         lambda timeout_seconds: self._qdrant.search_authorized_versions(
                             collection_name=collection, vector_name="sparse", authorized_versions=versions,
@@ -607,7 +607,7 @@ class HybridLibrarySearchPipeline:
             log_metric("stage_failure", stage="qdrant_query", outcome="failure", provider="qdrant", duration_ms=max(0, int((perf_counter() - qdrant_started) * 1000)), input_candidates=len(candidates), error_class=type(error).__name__)
             raise
         if monotonic() - started > deadline_seconds:
-            raise LibraryConflict("library search deadline exceeded")
+            raise LibrarySearchDeadlineExceeded("library search deadline exceeded")
         hits = tuple(self._fuse(dense_hits=dense_hits, sparse_hits=sparse_hits, limit=limit))
         log_metric("stage_end", stage="qdrant_query", outcome="success", provider="qdrant", duration_ms=max(0, int((perf_counter() - qdrant_started) * 1000)), input_candidates=len(candidates), retrieved_candidates=len(hits), fallback=("dense_only" if not embedding.sparse_indices else "none"))
         return HybridLibrarySearchExecution(

@@ -8,7 +8,7 @@
   },
   "contract.source": {
     "prompt_version": "raven-native-library-answer-v12",
-    "prompt_contract_sha256": "3be1a61d6db1814ec3fbb724ad1d793d6c258650e2366622bafd37eb302a1d04"
+    "prompt_contract_sha256": "957e26f880bf0f83cee5d34ada518c3f77c9fc4d672b38d908735bcfd8d699a4"
   },
   "current_question.ar.cite=False": "CURRENT QUESTION (answer every question in this message, in Arabic):\nAnswer instructions (follow them; never repeat or translate them in the answer): (No image was sent with this message.) Reply only in Arabic, whatever the topic, even when the message is off-topic, unclear or a greeting. In an Arabic reply keep every medical term and name in English.\n\"\u0645\u0627 \u0647\u0648 \u0627\u0644\u062c\u0644\u0648\u0643\u0648\u0645\u0627\u061f\"",
   "current_question.ar.cite=True": "CURRENT QUESTION (answer every question in this message, in Arabic; end each sentence taken from a source with its label, e.g. [S1]):\nAnswer instructions (follow them; never repeat or translate them in the answer): (No image was sent with this message.) Reply only in Arabic, whatever the topic, even when the message is off-topic, unclear or a greeting. In an Arabic reply keep every medical term and name in English.\n\"\u0645\u0627 \u0647\u0648 \u0627\u0644\u062c\u0644\u0648\u0643\u0648\u0645\u0627\u061f\"",

@@ -46,7 +46,7 @@ _QUERY_STATUSES = frozenset({"deterministic_baseline", "rewrite_used", "rewrite_
 _FALLBACK_STATUSES = VALID_ANSWER_FALLBACK_STATUSES
 #: Why an answer was regenerated once; mirrors ``scr.shared.answer_quality.DegenerateReason``
 #: (platform), pinned by a test.
-REGENERATION_REASONS = frozenset({"empty", "repetitive", "echo", "incomplete", "foreign_script"})
+REGENERATION_REASONS = frozenset({"empty", "repetitive", "echo", "incomplete", "foreign_script", "template_echo"})
 #: Whether the cited sentences were scored against their sources (plan
 #: 2026-11-08 A6, record only): ``off`` (enabled, nothing cited), ``scored``,
 #: ``unavailable`` (the scorer failed or timed out).  Absent when disabled.
@@ -56,7 +56,7 @@ CITATION_SUPPORT_STATUSES = frozenset({"off", "scored", "unavailable"})
 PIVOT_STATUSES = frozenset({"translated", "rejected", "failed"})
 #: The optional decision fields that may accompany any decision shape.
 _OPTIONAL_DECISION_FIELDS = frozenset({
-    "regeneration_reason", "answer_incomplete",
+    "regeneration_reason", "answer_incomplete", "summary_due",
     "citation_support_status", "citation_supported_count", "citation_low_support_count", "pivot_status",
 })
 _IMAGE_V3_PROMPT_VERSIONS = frozenset({"raven-native-image-interpretation-v3", "raven-native-image-interpretation-mixed-v3"})
@@ -162,6 +162,14 @@ GENERAL_KNOWLEDGE_FOOTERS: Mapping[str, Mapping[str, str]] = MappingProxyType({
         "en": "This answer comes from the lesson list of the selected course.",
     }),
 })
+#: Owner decision 2026-11-19: when the student chose a material and no excerpt
+#: matched, this fixed line opens the model's own answer (the model alone wrote
+#: it in 3 of 27 measured cases, and the fact line turned two answers into
+#: refusals).  An exception to "no fixed replies", decided by the owner.
+MATERIAL_NO_MATCH_LEADS: Mapping[str, str] = MappingProxyType({
+    "ar": "المادة اللي اخترتها مابتغطيش السؤال ده، فدي إجابة من المعرفة الطبية العامة.",
+    "en": "The material you chose does not cover this question, so this answer comes from general medical knowledge.",
+})
 #: Every footer an uncited answer may close with, old and current.
 ALL_OUTSIDE_SOURCES_FOOTERS: tuple[str, ...] = (
     *OUTSIDE_SOURCES_FOOTERS.values(),
@@ -200,7 +208,10 @@ def strip_outside_sources_declarations(text: str) -> str:
             remainder = remainder.rstrip()[:-len("\n\n" + footer)]
     while True:
         candidate = _lstrip_blank(remainder)
-        for declaration in (*OUTSIDE_SOURCES_DECLARATIONS.values(), *IMAGE_EDUCATIONAL_DECLARATIONS.values()):
+        for declaration in (
+            *OUTSIDE_SOURCES_DECLARATIONS.values(), *IMAGE_EDUCATIONAL_DECLARATIONS.values(),
+            *MATERIAL_NO_MATCH_LEADS.values(),
+        ):
             if candidate.startswith(declaration):
                 remainder = _lstrip_blank(candidate[len(declaration):])
                 break
@@ -796,6 +807,10 @@ class NativeAnswerDecision:
     citation_low_support_count: int | None = None
     #: "English then Arabic" (plan 2026-11-08 A8); ``None`` when it did not run.
     pivot_status: str | None = None
+    #: Plan 2026-11-23, E25: whether this answer's conversation may need a
+    #: summary.  ``False`` (proved by an over-estimate) means delivery queues
+    #: none; ``None`` (the check off, or an older row) queues one as before.
+    summary_due: bool | None = None
 
     def __post_init__(self) -> None:
         if self.pivot_status is not None and self.pivot_status not in PIVOT_STATUSES:
@@ -804,6 +819,8 @@ class NativeAnswerDecision:
             raise ValueError("native answer decision regeneration reason is invalid")
         if self.answer_incomplete is not None and not isinstance(self.answer_incomplete, bool):
             raise ValueError("native answer decision incomplete flag is invalid")
+        if self.summary_due is not None and not isinstance(self.summary_due, bool):
+            raise ValueError("native answer decision summary flag is invalid")
         if self.citation_support_status is not None and self.citation_support_status not in CITATION_SUPPORT_STATUSES:
             raise ValueError("native answer citation support status is invalid")
         support_counts = (self.citation_supported_count, self.citation_low_support_count)
@@ -983,7 +1000,7 @@ class NativeAnswerDecision:
             value["regeneration_reason"] = self.regeneration_reason
         for name in (
             "answer_incomplete", "citation_support_status", "citation_supported_count", "citation_low_support_count",
-            "pivot_status",
+            "pivot_status", "summary_due",
         ):
             if getattr(self, name) is not None:
                 value[name] = getattr(self, name)

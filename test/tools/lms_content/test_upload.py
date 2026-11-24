@@ -234,3 +234,41 @@ def test_remove_can_be_limited_to_named_items(setup) -> None:
     assert deleted == ["R1"]
     remaining = json.loads(manifest.read_text())["items"]
     assert [item["id"] for item in remaining if item.get("result")] == ["c1"]
+
+
+def test_restage_stages_a_new_version_of_each_published_item_once_per_revision(setup, monkeypatch) -> None:
+    """Plan 2026-11-19 (4.3): our originals are not retained, so a re-chunk restages the local file."""
+    import tools.lms_content.__main__ as cli
+
+    _, manifest, _ = setup
+    staged: list[dict] = []
+
+    class LocalClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def stage(self, path, *, refs, title, key, content_type, resource_id=None):
+            staged.append({"key": key, "resource_id": resource_id})
+            return {"resource_id": resource_id, "version_id": f"V{len(staged)}", "job_id": "J"}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(cli, "LocalLibraryClient", LocalClient)
+    document = json.loads(manifest.read_text())
+    document["items"][0]["result"] = {"target": "library", "resource_id": "R0", "version_id": "OLD", "published": True}
+    document["items"][1]["result"] = {"target": "library", "resource_id": "R1", "version_id": "D1", "published": False}
+    manifest.write_text(json.dumps(document))
+    base = ["restage", "--manifest", str(manifest), "--target", "library-local", "--revision", "lists-1"]
+
+    assert run(base)[0] == 2  # needs --yes
+    assert run(["restage", "--manifest", str(manifest), "--target", "lms", "--revision", "x", "--yes"])[0] == 2
+    code, out, _ = run([*base, "--yes"])
+    assert code == 0 and "restaged=1" in out
+    # Only the published item, as a new version of the same resource; the old one is remembered.
+    assert [item["resource_id"] for item in staged] == ["R0"]
+    first = json.loads(manifest.read_text())["items"][0]["result"]
+    assert (first["version_id"], first["previous_version_id"], first["published"]) == ("V1", "OLD", False)
+    # The same revision again stages nothing; a new key per revision.
+    assert run([*base, "--yes"])[1].startswith("restaged=0")
+    assert staged[0]["key"] != cli.idempotency_key("c1", document["items"][0]["sha256"])

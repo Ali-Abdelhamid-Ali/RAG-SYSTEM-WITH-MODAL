@@ -36,5 +36,7 @@ def test_native_general_answer_and_citations(monkeypatch):
     from test.scr.integrations.test_raven_job_service import _run_m53_library_answer
     run = _run_m53_library_answer(monkeypatch, raw='General answer 👋 [S99]', mode='no_context')
     # Student-modes plan 2026-11-09 (owner): no fixed footer.
-    assert run.persisted[0][1]['content'] == 'General answer'
+    from scr.DB.schemas.native_library import MATERIAL_NO_MATCH_LEADS
+    # Owner decision 2026-11-19: a chosen material with no match opens with the fixed line.
+    assert run.persisted[0][1]['content'] == MATERIAL_NO_MATCH_LEADS["en"] + "\n\nGeneral answer"
     assert not outside_sources_declared(run.persisted[0][1]['content'])

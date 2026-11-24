@@ -37,7 +37,10 @@ _TRACE_ID = re.compile(r"^[0-9a-f]{32}$")
 _TRACEPARENT = re.compile(r"^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$")
 _EXCEPTION_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 _EVENTS = frozenset({"gpu_request"})
-_INTEGER_FIELDS = frozenset({"http_status", "duration_ms", "queue_wait_ms", "batch_size", "count"})
+_INTEGER_FIELDS = frozenset({
+    "http_status", "duration_ms", "queue_wait_ms", "batch_size", "count",
+    "prompt_tokens", "completion_tokens", "cached_tokens",
+})
 _LABEL_FIELDS = frozenset({"route_label", "refusal_reason"})
 _OUTCOMES = frozenset({"success", "failure", "cancelled"})
 _ENVIRONMENTS = frozenset({"production", "isolated", "development"})

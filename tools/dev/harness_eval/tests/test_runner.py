@@ -8,11 +8,14 @@ import asyncio
 import base64
 import importlib.util
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+
+from scr.integrations import raven_job_service as jobs
 
 HERE = Path(__file__).resolve().parents[1]
 ROOT = HERE.parents[2]
@@ -316,5 +319,28 @@ def test_every_corpus_case_runs_on_the_production_path_with_fakes() -> None:
     assert summary["rows"] == len(cases) and not summary["invalid"]
     bad = [(r["id"], r.get("error"), r.get("failure")) for r in rows if r["status"] == "error"]
     assert not bad, bad[:5]
+    # A DICOM question image is refused with the PNG-or-JPEG notice (2026-11-16), exactly those.
+    refused = {r["id"] for r in rows if r["status"] == "refused"}
+    assert refused == {c["id"] for c in cases if any(p.endswith(".dcm") for p in c["images"])}, refused
     skipped = {r["id"] for r in rows if r["status"] == "skipped"}
     assert skipped == {c["id"] for c in cases if c["material"]["type"] == "files"}
+
+
+def test_every_phase_2_variant_reaches_the_retrieval_policy() -> None:
+    """The variant's env is what retrieval reads (free; no model): no silently ignored setting."""
+    variants = {v["name"]: v for v in json.loads((HERE / "variants_v2.json").read_text(encoding="utf-8"))}
+    expected = {"p2-base": {}, "p2-cap3": {"max_per_resource": 3},
+                "p2-shape": {"chunk_classifier": "shape-v1"},
+                "p2-cap3-shape": {"max_per_resource": 3, "chunk_classifier": "shape-v1"}}
+    for name, want in expected.items():
+        previous = runner.apply_env_overrides(variants[name]["env"])
+        try:
+            evidence = jobs._library_post_processing_policy().evidence()
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        got = {k: evidence[k] for k in ("max_per_resource", "chunk_classifier") if k in evidence}
+        assert got == want, (name, evidence)

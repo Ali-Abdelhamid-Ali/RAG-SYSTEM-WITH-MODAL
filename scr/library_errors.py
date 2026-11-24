@@ -50,6 +50,7 @@ __all__ = [
     "LibraryAccessDenied",
     "LibraryConflict",
     "LibraryNotFound",
+    "LibrarySearchDeadlineExceeded",
 ]
 
 
@@ -81,6 +82,15 @@ class LibraryConflict(LibraryError):
         ):
             raise ValueError("library conflict code is invalid")
         self.code = code
+
+
+class LibrarySearchDeadlineExceeded(LibraryConflict):
+    """The library search ran out of its own time budget (plan 2026-11-23, E16).
+
+    A slow Qdrant or embedding call, not a broken invariant: the dispatcher
+    retries it within the question's deadline instead of failing the question.
+    Still a ``LibraryConflict`` for every other caller.
+    """
 
 
 class LibraryNotFound(LibraryError):

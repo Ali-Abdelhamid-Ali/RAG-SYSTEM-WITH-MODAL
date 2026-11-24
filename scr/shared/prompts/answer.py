@@ -13,6 +13,8 @@ from __future__ import annotations
 from scr.shared.prompts._render import join_sections
 
 __all__ = [
+    "FORMAT_EXAMPLE_AR",
+    "FORMAT_EXAMPLE_EN",
     "CHAT_V10",
     "CHAT_V10_VERSION",
     "CITE_REMINDER",
@@ -49,6 +51,12 @@ __all__ = [
 #: "briefly"; a part the excerpts do not cover is answered from the model's own
 #: knowledge; every question in the message is answered.
 VERSION = "raven-native-library-answer-v12"
+#: The format examples of the sourced contracts, named once: the answer check
+#: (``answer_quality``, ``template_echo``) recognises an answer that copied one.
+FORMAT_EXAMPLE_AR = "يُعرَّف X بأنه Y [S1]."
+FORMAT_EXAMPLE_EN = "X is defined as Y [S1]."
+FORMAT_EXAMPLES = (FORMAT_EXAMPLE_AR, FORMAT_EXAMPLE_EN)
+
 #: Arabic sourced-answer system contract; fill ``unsupported`` with an UNSUPPORTED_* text.
 SOURCED_AR = (
     "عقد الإجابة بالمصادر v9.\n"
@@ -56,7 +64,7 @@ SOURCED_AR = (
     "المصادر، ولا تُغفل أي جزء تذكره المصادر. يبدأ كل مصدر بسطر علامته مثل [S1].\n"
     "قاعدة الاستشهاد: اختم كل جملة تعتمد على مصدر بعلامته مثل [S1] أو [S1][S2]. لا "
     "تستخدم إلا العلامات المعروضة في المصادر، ولا تكتب أرقام صفحات أو شرائح.\n"
-    "مثال للشكل فقط: «يُعرَّف X بأنه Y [S1].»\n"
+    "مثال للشكل فقط: «" + FORMAT_EXAMPLE_AR + "»\n"
     "انقل أي رمز أو رقم أو معرّف من المستند كما هو في المصدر حرفيًا؛ السطر الذي يذكر أسماء المقرر أو الفصل أو الدرس فقط "
     "عنوان وليس إجابة.\n"
     "{unsupported}\n"
@@ -76,7 +84,7 @@ SOURCED_EN = (
     "Citation rule: end every sentence that uses a source with its label in square "
     "brackets, such as [S1] or [S1][S2]. Use only labels shown in the sources; never "
     "write page or slide numbers.\n"
-    "Format example only: \"X is defined as Y [S1].\"\n"
+    "Format example only: \"" + FORMAT_EXAMPLE_EN + "\"\n"
     "{unsupported}\n"
     "Gently correct a student's misconception. Never substitute clinical advice for the "
     "student's study goal; keep the academic intent of study questions unless clinical "

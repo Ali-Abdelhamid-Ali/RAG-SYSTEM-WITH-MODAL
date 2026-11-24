@@ -708,7 +708,9 @@ def test_no_warm_floor_is_deployed_whatever_the_local_environment_says(monkeypat
     from scr.gpu_modal.query_path_inference.config import QueryPathSettings
 
     warm = {"RAG_QUERY_MIN_CONTAINERS": "1", "RAG_QUERY_ALLOW_SCALE_TO_ZERO": "false", "RAG_QUERY_BUFFER_CONTAINERS": "1",
-            "RAG_QUERY_SCALEDOWN_WINDOW_SECONDS": "1200", "UNRELATED": "kept"}
+            "RAG_QUERY_SCALEDOWN_WINDOW_SECONDS": "1200", "UNRELATED": "kept",
+            # Plan 2026-11-24: a capacity-experiment name left in the shell never reaches production.
+            "RAG_QUERY_MODAL_APP_NAME": "rag-query-path-inference-exp"}
     ops = FakeOps()
     code, text = _run(module, monkeypatch, tmp_path, ["run", "--yes"], ops.operations(module), environ=warm)
 
@@ -718,6 +720,7 @@ def test_no_warm_floor_is_deployed_whatever_the_local_environment_says(monkeypat
     assert (live.min_containers, live.buffer_containers, live.allow_scale_to_zero) == (0, 0, True)
     assert live.scaledown_window_seconds == module.LIVE_SCALEDOWN_WINDOW_SECONDS == 300
     assert ops.deployed_env["rag-query-path-inference"]["UNRELATED"] == "kept"
+    assert live.modal_app_name == "rag-query-path-inference"
 
 
 def _with_a_planted_standalone_app(module, env_prefix: str = "PLANTED_SERVER_",

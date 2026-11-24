@@ -54,12 +54,17 @@ class LocalLibraryClient:
     def close(self) -> None:
         return None
 
-    def stage(self, path: Path, *, refs: Mapping[str, str], title: str | None, key: str, content_type: str) -> dict[str, Any]:
+    def stage(
+        self, path: Path, *, refs: Mapping[str, str], title: str | None, key: str, content_type: str,
+        resource_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Stage a file; with ``resource_id`` a new version of that resource (``restage``)."""
         try:
             accepted = self._service.stage_file(
                 actor=self._actor, scope="public", course_ref=refs["course_ref"], chapter_ref=refs["chapter_ref"],
                 lesson_ref=refs["lesson_ref"], title=title, filename=path.name, content_type=content_type,
                 content=path.read_bytes(), idempotency_key=key,
+                **({"resource_id": UUID(resource_id)} if resource_id is not None else {}),
             )
         except Exception as error:  # the library's own refusal, without its detail
             raise ContentUploadError(f"stage file refused: {type(error).__name__}") from error

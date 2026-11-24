@@ -6,11 +6,11 @@
  },
  "by_kind": {
   "fact": {
-   "dev": 134,
+   "dev": 129,
    "heldout": 59
   },
   "concept": {
-   "dev": 30,
+   "dev": 29,
    "heldout": 13
   },
   "detail": {
@@ -18,11 +18,11 @@
    "heldout": 13
   },
   "multipart": {
-   "dev": 25,
+   "dev": 24,
    "heldout": 13
   },
   "typo": {
-   "dev": 17,
+   "dev": 16,
    "heldout": 10
   },
   "follow_up": {
@@ -42,7 +42,7 @@
    "heldout": 9
   },
   "out_of_scope": {
-   "dev": 26,
+   "dev": 34,
    "heldout": 14
   },
   "nomat": {
@@ -134,9 +134,11 @@
   "v2": 184,
   "who_probe": 30
  },
- "with_gold": 325,
- "with_reference_answer": 342,
+ "with_gold": 316,
+ "with_gold_file": 285,
+ "with_reference_answer": 315,
  "private_real": 46,
  "raw": 845,
- "merged_duplicates": 78
+ "merged_duplicates": 78,
+ "rebound": 30
 }

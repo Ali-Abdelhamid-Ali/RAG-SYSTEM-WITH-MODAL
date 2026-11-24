@@ -385,6 +385,17 @@ def _require_native_only(native_only: object) -> None:
     if native_only is not True:
         raise ValueError("the legacy projection claim was retired; only native_only=True is supported")
 
+def _summary_proved_unneeded(answer_decision_json: str | None) -> bool:
+    """``True`` only for a stored decision whose ``summary_due`` is exactly ``False``."""
+
+    if not answer_decision_json:
+        return False
+    try:
+        return json.loads(answer_decision_json).get("summary_due") is False
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+
 class RagChatJobRepository:
     """Durably accept and fence work without holding a DB session for I/O.
 
@@ -1066,6 +1077,10 @@ class RagChatJobRepository:
         if job.question == "":
             # B1 (2026-11-10): an image sent with no text has no words to
             # summarize (and the summary's own text check refuses "").
+            return job
+        if _summary_proved_unneeded(job.answer_decision_json):
+            # Plan 2026-11-23, E25: the answer job proved, by an over-estimate
+            # of what the summary would read, that no compaction is due yet.
             return job
         self.accept_or_coalesce_native_summary(
             access=access, job_id=summary_job_id, site=job.site, channel_id=job.channel_id,

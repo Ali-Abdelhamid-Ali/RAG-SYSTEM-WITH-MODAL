@@ -118,6 +118,9 @@ class LibrarySemanticIngestionSettings:
     #: 2026-11-05: a short document is one chunk and a group under
     #: ``min_tokens`` joins its neighbour) or ``advisory`` (the old split).
     min_tokens_mode: str = DEFAULT_MIN_TOKENS_MODE
+    #: ``RAVEN_LIBRARY_CHUNK_KEEP_LIST_INTRO`` (plan 2026-11-19, 4.3): a list
+    #: marker ("\\n1.") never ends a sentence or a chunk (default true).
+    keep_list_markers: bool = True
 
     def __post_init__(self) -> None:
         for item in fields(self):
@@ -158,6 +161,12 @@ class LibrarySemanticIngestionSettings:
             if not math.isfinite(amount):
                 raise ValueError(f"{_FLOAT_FIELDS[name]} must be a number")
             return amount
+        if name == "keep_list_markers":
+            if isinstance(value, str) and value.strip().lower() in {"true", "false"}:
+                return value.strip().lower() == "true"
+            if not isinstance(value, bool):
+                raise ValueError("RAVEN_LIBRARY_CHUNK_KEEP_LIST_INTRO must be true or false")
+            return value
         if name == "legacy_distance_configured":
             if not isinstance(value, bool):
                 raise ValueError("semantic legacy-distance flag must be a boolean")
@@ -188,6 +197,7 @@ class LibrarySemanticIngestionSettings:
             max_characters=os.getenv("RAVEN_LIBRARY_SEMANTIC_MAX_CHARACTERS", "4000000"),  # type: ignore[arg-type]
             checkpoint_root=os.getenv("RAVEN_LIBRARY_SEMANTIC_CHECKPOINT_ROOT"),
             min_tokens_mode=os.getenv("RAVEN_LIBRARY_SEMANTIC_MIN_TOKENS_MODE", DEFAULT_MIN_TOKENS_MODE).strip().lower(),
+            keep_list_markers=os.getenv("RAVEN_LIBRARY_CHUNK_KEEP_LIST_INTRO", "true"),  # type: ignore[arg-type]
         )
 
 
@@ -256,6 +266,7 @@ def build_library_ingestion_graph(*, hybrid_embedder, embedding_timeout_seconds=
                 token_count=lambda text: len(tokenizer.encode(text, add_special_tokens=False).ids), checkpoint=checkpoint),
             token_count=lambda text: len(tokenizer.encode(text, add_special_tokens=False).ids),
             embedding_revision=MODEL_REVISION, tokenizer_revision=revision, policy=policy,
+            keep_list_markers=settings.keep_list_markers,
         ),
         # A semantic document's graph deadline must match its validated split
         # deadline. The legacy graph default remains unchanged for nonsemantic

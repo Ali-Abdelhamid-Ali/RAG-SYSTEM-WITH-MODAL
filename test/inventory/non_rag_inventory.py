@@ -27,6 +27,8 @@ CLASSIFICATION_BY_PREFIX = {
     # 2026-11-10: the transient MariaDB errors (1020/1205/1213) both the
     # acceptance and the dispatcher retry.
     "scr/DB/transient_errors.py": "database_session",
+    # Plan 2026-11-23, Part 3 (أ): one pinned connection for a database-only stretch.
+    "scr/DB/connection_pin.py": "database_session",
     "scr/DB/external_user.py": "external_erp_contract",
     "scr/DB/alembic_ownership.py": "migration_ownership",
     # Still a real file: a re-export shim for 21 applied Alembic revisions.
@@ -52,6 +54,8 @@ CLASSIFICATION_BY_PREFIX = {
     # Capacity plan 2026-11-09: the dispatcher's concurrency, threads, gate
     # cache and acceptance wait.
     "scr/integrations/raven_job_capacity.py": "raven_native_chat",
+    # Plan 2026-11-23, Part 3 (أ)3/(ب)2: reads one job attempt may share.
+    "scr/shared/job_attempt_memo.py": "raven_native_chat",
     "scr/integrations/pending_file_wait.py": "raven_native_chat",
     "scr/integrations/service_auth.py": "service_auth_adapter",
     # M13: the pure LMS read contract between the bridge and the API (no I/O).
@@ -239,6 +243,7 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/stores/library/reranker_calibration.py": "retrieval_calibration",
     "scr/stores/library/retrieval_context.py": "library_retrieval",
     "scr/stores/library/near_duplicates.py": "library_retrieval",
+    "scr/stores/library/source_filters.py": "library_retrieval",
     "scr/stores/library/search_pipeline.py": "library_retrieval",
     "scr/stores/library/semantic_checkpoint.py": "library_ingestion",
     # Release 2026-11-08 (track B): B6 the embedded text, B14 the page kind.
@@ -2853,6 +2858,7 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/DB/config.py": PLATFORM_MODULE,
     "scr/DB/database.py": PLATFORM_MODULE,
     "scr/DB/transient_errors.py": PLATFORM_MODULE,
+    "scr/DB/connection_pin.py": PLATFORM_MODULE,
     "scr/DB/external_user.py": PLATFORM_MODULE,
     "scr/DB/alembic_ownership.py": PLATFORM_MODULE,
     "scr/DB/migration.py": PLATFORM_MODULE,
@@ -3000,6 +3006,7 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/stores/library/reranker_calibration.py": "retrieval",
     "scr/stores/library/retrieval_context.py": "retrieval",
     "scr/stores/library/near_duplicates.py": "retrieval",
+    "scr/stores/library/source_filters.py": "retrieval",
     # Query-time search, split out of ``pipeline.py`` (ق-ك). It imports the
     # library's read ports and point-format facts; the library never imports it.
     "scr/stores/library/search_pipeline.py": "retrieval",

@@ -28,6 +28,7 @@ from scr.library_errors import (  # noqa: F401
     LibraryConflict,
     LibraryError,
     LibraryNotFound,
+    LibrarySearchDeadlineExceeded,
 )
 
 

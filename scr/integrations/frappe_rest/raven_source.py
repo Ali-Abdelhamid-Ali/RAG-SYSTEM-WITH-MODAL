@@ -41,6 +41,7 @@ from typing import Any, Literal
 from scr.integrations.frappe_native_reader import NativeVerifiedHistoryWindow
 from scr.integrations.frappe_rest.client import FrappeRestClient
 from scr.integrations.frappe_rest.errors import FrappeRestError, FrappeUnavailable
+from scr.integrations.frappe_rest.identity import TtlCache
 from scr.integrations.frappe_rest.parsing import (
     FrappeValueError,
     frappe_bool,
@@ -138,6 +139,12 @@ class FrappeRestRavenReader:
         self._zone = client.settings.zone
         #: How a downloaded image becomes the image MedMO reads (``scr.shared.image_input``).
         self._image_settings = image_settings or ImageInputSettings()
+        # Plan 2026-11-23, Part 3 (ب)1: proven channels, positive only, per student.
+        settings = client.settings
+        self._proven: TtlCache[tuple[str, str], _ProvenChannel] = TtlCache(
+            ttl_seconds=getattr(settings, "channel_proof_seconds", 0.0),
+            max_entries=getattr(settings, "identity_cache_entries", 512),
+        )
 
     @property
     def assistant_user(self) -> str:
@@ -236,12 +243,22 @@ class FrappeRestRavenReader:
         student = required_name(access.user_id)
         if student == self._assistant:
             raise RavenNativeSourceDenied("the assistant cannot be the conversation owner")
+        # A proof younger than ``FRAPPE_REST_CHANNEL_PROOF_SECONDS`` is reused
+        # (ب1); a refusal is never kept.  Its ``last_activity_at`` is then that
+        # old, which only the retired chat-API headers read.
+        key = (student, channel_id)
+        proven = self._proven.get(key)
+        if proven is not None:
+            return proven
         channel = self._client.get_channel(channel_id)
         if required_name(channel.get("name")) != channel_id:
             raise RavenNativeSourceDenied("native channel is not the requested one")
         if frappe_bool(channel.get("is_thread", 0)):
-            return self._prove_thread(channel, student=student)
-        return self._prove_dm(channel, student=student)
+            proven = self._prove_thread(channel, student=student)
+        else:
+            proven = self._prove_dm(channel, student=student)
+        self._proven.put(key, proven)
+        return proven
 
     def _prove_dm(self, channel: dict[str, Any], *, student: str) -> _ProvenChannel:
         """A DM between exactly the student and the assistant.

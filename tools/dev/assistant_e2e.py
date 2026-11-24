@@ -465,7 +465,6 @@ def run_mobile(report: Report, mobile: Mobile, *, course: str, gpu: bool, images
     if images:
         for label, payload in (("one PNG image", [("xray.png", _png(120))]),
                                ("four images", [(f"{i}.png", _png(60 + 30 * i)) for i in range(4)]),
-                               ("a DICOM image", [("slice.dcm", _dicom())]),
                                ("one PNG image and no material", [("plain.png", _png(150))])):
             name = f"ask with {label} -> answered"
             pacer.wait()
@@ -474,6 +473,12 @@ def run_mobile(report: Report, mobile: Mobile, *, course: str, gpu: bool, images
                 data = mobile.final(rid, first)
                 report.check(name, first.status_code == 200 and data.get("status") == "answered",
                              f"HTTP {first.status_code} {data.get('status')} {rid}")
+        # 2026-11-16 (owner): question images are PNG or JPEG only, the formats the model reads.
+        name = "ask with a DICOM image -> refused 417 (PNG or JPEG only)"
+        pacer.wait()
+        first, rid = mobile.ask({"course": course, "question": "Describe this image."},
+                                images=[("slice.dcm", _dicom())])
+        report.check(name, first.status_code == 417, f"HTTP {first.status_code} {rid}")
 
 
 # -- Raven, as the student -----------------------------------------------------------
@@ -580,7 +585,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--question", default="What is the code written in the Assistant Canary lesson?",
                         help="a question the course's material answers (the default fits assistant-canary)")
     parser.add_argument("--no-gpu", action="store_true", help="only checks that never reach the model")
-    parser.add_argument("--images", action="store_true", help="also ask with one PNG, four images and a DICOM")
+    parser.add_argument("--images", action="store_true", help="also ask with one PNG and four images, and check a DICOM is refused")
     parser.add_argument("--raven", action="store_true", help="also DM the bot in Raven as the student")
     parser.add_argument("--bot", help="the bot's user e-mail (with --raven)")
     parser.add_argument("--rate-limit", type=int, default=DEFAULT_RATE_LIMIT,

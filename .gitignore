@@ -258,3 +258,4 @@ for test.txt
 # (/opt/rag-assistant/secrets on the server), outside any checkout.
 /infrastructure/production/.env.production
 /infrastructure/production/secrets/
+design/review

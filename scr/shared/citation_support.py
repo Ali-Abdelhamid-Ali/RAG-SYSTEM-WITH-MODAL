@@ -19,6 +19,8 @@ from typing import Callable, Literal, Mapping, Sequence
 
 __all__ = [
     "ANSWER_SENTENCE_BOUNDARY",
+    "CitationAttributionSettings",
+    "attribute_uncited_sentences",
     "CitationPair",
     "CitationSupportRecord",
     "CitationSupportSettings",
@@ -201,3 +203,128 @@ def score_citation_pairs(
         else:
             low += 1
     return CitationSupportRecord(status="scored", supported_count=min(supported, 20), low_support_count=min(low, 20))
+
+
+# --- plan 2026-11-19 (4.5): give an uncited sentence the source that supports it ---
+
+ATTRIBUTION_ENABLED_ENV = "RAVEN_CITATION_ATTRIBUTION_ENABLED"
+ATTRIBUTION_MIN_SCORE_ENV = "RAVEN_CITATION_ATTRIBUTION_MIN_SCORE"
+ATTRIBUTION_MAX_SENTENCES_ENV = "RAVEN_CITATION_ATTRIBUTION_MAX_SENTENCES"
+ATTRIBUTION_TIMEOUT_ENV = "RAVEN_CITATION_ATTRIBUTION_TIMEOUT_SECONDS"
+#: A sentence shorter than this many words is a heading or a connective, never attributed.
+ATTRIBUTION_MIN_WORDS = 4
+_ATTRIBUTION_WORD = re.compile(r"\w+", re.UNICODE)
+
+
+@dataclass(frozen=True, slots=True)
+class CitationAttributionSettings:
+    """``RAVEN_CITATION_ATTRIBUTION_*``: off until measured (plan 2026-11-19, 4.5).
+
+    ``min_score`` is the reranker relevance (0..1) a source must reach for a
+    sentence the model left uncited; it is calibrated per language on the
+    labelled Harness cases before the default is switched on.  Each checked
+    sentence costs one reranker call against every prompt source, so
+    ``max_sentences`` bounds the extra GPU work of one answer.
+    """
+
+    enabled: bool = False
+    min_score: float = 0.5
+    max_sentences: int = 6
+    timeout_seconds: float = 5.0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.enabled, bool):
+            raise ValueError(f"{ATTRIBUTION_ENABLED_ENV} must be true or false")
+        score = self.min_score
+        if isinstance(score, bool) or not isinstance(score, (int, float)) or not 0 < float(score) <= 1:
+            raise ValueError(f"{ATTRIBUTION_MIN_SCORE_ENV} must be a number above 0 and at most 1")
+        if type(self.max_sentences) is not int or not 1 <= self.max_sentences <= 20:
+            raise ValueError(f"{ATTRIBUTION_MAX_SENTENCES_ENV} must be an integer from 1 to 20")
+        timeout = self.timeout_seconds
+        if (
+            isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+            or not math.isfinite(float(timeout)) or not 1 <= float(timeout) <= 30
+        ):
+            raise ValueError(f"{ATTRIBUTION_TIMEOUT_ENV} must be from 1 to 30 seconds")
+
+    @classmethod
+    def from_environment(cls, environ: Mapping[str, str] | None = None) -> "CitationAttributionSettings":
+        env = os.environ if environ is None else environ
+        defaults = cls()
+        raw_enabled = (env.get(ATTRIBUTION_ENABLED_ENV) or "").strip().lower()
+        if raw_enabled not in {"", "true", "false"}:
+            raise ValueError(f"{ATTRIBUTION_ENABLED_ENV} must be true or false")
+        try:
+            min_score = float(raw) if (raw := (env.get(ATTRIBUTION_MIN_SCORE_ENV) or "").strip()) else defaults.min_score
+            max_sentences = (
+                int(raw) if (raw := (env.get(ATTRIBUTION_MAX_SENTENCES_ENV) or "").strip()) else defaults.max_sentences
+            )
+            timeout = float(raw) if (raw := (env.get(ATTRIBUTION_TIMEOUT_ENV) or "").strip()) else defaults.timeout_seconds
+        except ValueError as error:
+            raise ValueError(
+                f"{ATTRIBUTION_MIN_SCORE_ENV}/{ATTRIBUTION_MAX_SENTENCES_ENV}/{ATTRIBUTION_TIMEOUT_ENV} must be numbers"
+            ) from error
+        return cls(
+            enabled=raw_enabled == "true" if raw_enabled else defaults.enabled,
+            min_score=min_score, max_sentences=max_sentences, timeout_seconds=timeout,
+        )
+
+
+def attribute_uncited_sentences(
+    answer: str,
+    source_texts: Mapping[str, str],
+    *,
+    score: Callable[[str, list[str]], list[float]],
+    relevance: Callable[[float], float],
+    min_score: float,
+    max_sentences: int,
+) -> tuple[str, int]:
+    """``answer`` with a ``[S#]`` added to each uncited sentence a source supports, and how many.
+
+    A sentence counts as cited when it carries a label or one follows its
+    terminator.  For the first ``max_sentences`` uncited sentences (of at
+    least ``ATTRIBUTION_MIN_WORDS`` words, not ending in ":"), the reranker
+    scores the sentence against every source in one call; the best source is
+    added only when its relevance reaches ``min_score``.  The label goes
+    before the sentence's own terminator.  Text is otherwise unchanged.
+    """
+
+    labels = [label for label, text in source_texts.items() if isinstance(text, str) and text.strip()]
+    if not isinstance(answer, str) or not answer.strip() or not labels:
+        return answer, 0
+    texts = [source_texts[label] for label in labels]
+    pieces: list[str] = []
+    cursor = checked = added = 0
+    boundaries = list(ANSWER_SENTENCE_BOUNDARY.finditer(answer)) + [None]
+    for boundary in boundaries:
+        end = boundary.start() if boundary is not None else len(answer)
+        segment = answer[cursor:end]
+        following = answer[end:end + 12] if boundary is not None else ""
+        # Labels written after the previous sentence's terminator belong to it.
+        lead = re.match(r"(?:\s*\[S[1-9][0-9]*\])+\s*", segment)
+        prefix = lead.group(0) if lead else ""
+        segment = segment[len(prefix):]
+        body = segment.rstrip()
+        cited = bool(_LABEL.search(segment)) or bool(re.match(r"\s*\[S[1-9]", following))
+        words = _ATTRIBUTION_WORD.findall(body)
+        if (
+            not cited and checked < max_sentences and len(words) >= ATTRIBUTION_MIN_WORDS
+            and not body.endswith(":")
+        ):
+            checked += 1
+            plain = _SPACE_BEFORE_END.sub(r"\1", body).strip()
+            scores = score(plain, list(texts))
+            if isinstance(scores, (list, tuple)) and len(scores) == len(texts):
+                values = [relevance(value) for value in scores]
+                best = max(range(len(values)), key=lambda index: values[index])
+                if isinstance(values[best], (int, float)) and math.isfinite(float(values[best])) \
+                        and float(values[best]) >= min_score:
+                    terminal = body[-1] if body and body[-1] in ".!?؟" else ""
+                    stem = body[:-1].rstrip() if terminal else body
+                    segment = stem + f" [{labels[best]}]" + terminal + segment[len(body):]
+                    added += 1
+        pieces.append(prefix + segment)
+        if boundary is not None:
+            pieces.append(answer[boundary.start():boundary.end()])
+            cursor = boundary.end()
+    return "".join(pieces), added

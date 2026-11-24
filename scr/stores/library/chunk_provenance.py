@@ -116,7 +116,8 @@ def _validate_legacy(chunking: Mapping[str, object], fingerprint: str, token_cou
 
 
 #: B5: the recorded sentence-split versions (``semantic_chunker.SENTENCE_SPLIT_VERSION``).
-_SENTENCE_SPLIT_VERSIONS = frozenset({"latin-arabic-v2"})
+#: Plan 2026-11-19 (4.3): ``latin-arabic-lists-v3`` never ends a sentence on a list marker.
+_SENTENCE_SPLIT_VERSIONS = frozenset({"latin-arabic-v2", "latin-arabic-lists-v3"})
 
 
 def _validate_langchain(chunking: Mapping[str, object], fingerprint: str, token_count: object, reason: object) -> dict[str, object]:

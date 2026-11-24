@@ -403,6 +403,9 @@ def create_app(
                         ("trace_id", trace_id),
                         ("queue_wait_ms", telemetry.queue_wait_ms),
                         ("batch_size", telemetry.batch_size),
+                        ("prompt_tokens", telemetry.prompt_tokens),
+                        ("completion_tokens", telemetry.completion_tokens),
+                        ("cached_tokens", telemetry.cached_tokens),
                         ("refusal_reason", reason),
                     )
                     if value is not None
@@ -623,6 +626,7 @@ def create_app(
             raise HTTPException(status_code=503, detail="local generation is unavailable") from None
         finally:
             await upstream.aclose()
+        _record_usage(content)
         return Response(content=content, status_code=upstream.status_code, media_type=media_type)
 
     return app
@@ -767,6 +771,33 @@ async def _scrape_sglang_metrics(client: httpx.AsyncClient | None) -> str | None
         return b"".join(chunks).decode("utf-8")
     except (TimeoutError, httpx.HTTPError, UnicodeDecodeError):
         return None
+
+
+def _record_usage(content: bytes) -> None:
+    """Copy a completion's token counts onto this request's ``gpu_request`` line.
+
+    Reads only the integer ``usage`` counts; a body without them, or one that
+    is not JSON, records nothing.  Never fails the request.
+    """
+
+    telemetry = current_request_telemetry()
+    if telemetry is None:
+        return
+    try:
+        usage = json.loads(content).get("usage") or {}
+    except (ValueError, AttributeError):
+        return
+    if not isinstance(usage, dict):
+        return
+    details = usage.get("prompt_tokens_details")
+    counts = {
+        "prompt_tokens": usage.get("prompt_tokens"),
+        "completion_tokens": usage.get("completion_tokens"),
+        "cached_tokens": details.get("cached_tokens") if isinstance(details, dict) else None,
+    }
+    for name, value in counts.items():
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            setattr(telemetry, name, value)
 
 
 async def _forward_stream(upstream: httpx.Response, timeout_seconds: float):

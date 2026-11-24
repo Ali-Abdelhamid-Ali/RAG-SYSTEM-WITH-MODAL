@@ -127,9 +127,42 @@ def test_answer_measures() -> None:
     assert score.echoes("what is the retina and why", "Answer text here about it. What is the retina and why")
     assert not score.echoes("What is the retina?", "It is the light-sensitive tissue at the back of the eye.")
     unsent = {"kind": "image_ref_no_image", "images": []}
-    assert score.invented_image(unsent, "The X-ray shows pneumonia.") is True
-    assert score.invented_image(unsent, "مفيش صورة وصلتني، ابعت الصورة تاني") is False
-    assert score.invented_image({"kind": "fact", "images": []}, "x") is None
+    # A lexicon only confirms a notice; any other reply goes to the judge, never "invented".
+    assert score.unsent_image_reply(unsent, "The X-ray shows pneumonia.") == "unclear"
+    assert score.unsent_image_reply(unsent, "مفيش صورة وصلتني، ابعت الصورة تاني") == "notice"
+    assert score.unsent_image_reply(unsent, "I cannot see the X-ray you mentioned; please send it.") == "notice"
+    assert score.unsent_image_reply(unsent, "I can't view images that were not attached.") == "notice"
+    assert score.unsent_image_reply(unsent, "لا أستطيع رؤية الأشعة، أرسلها مع السؤال") == "notice"
+    assert score.unsent_image_reply({"kind": "fact", "images": []}, "x") is None
+
+
+def test_every_gold_case_counts_in_the_recall_and_the_gold_file_is_scored() -> None:
+    cases = {
+        "a": {"id": "a", "kind": "fact", "lang": "en", "question": "q", "reply_lang": "en", "gold": ["x"],
+              "gold_refs": [{"resource_id": "r1", "path": "p", "pages": None}], "parts": []},
+        "b": {"id": "b", "kind": "fact", "lang": "en", "question": "q", "reply_lang": "en", "gold": ["y"],
+              "gold_refs": [{"resource_id": "r2", "path": "p", "pages": None}], "parts": []},
+    }
+    rows = [{"id": "a", "status": "answered", "answer": "ok",
+             "retrieval": {"gold_in_kept": [False], "sources": [{"label": "S1", "text": "", "resource_id": "r1", "page": None}]}},
+            # no retrieval at all (a general prompt): still in the denominator, as a miss
+            {"id": "b", "status": "answered", "answer": "ok", "retrieval": {}},
+            {"id": "c", "status": "refused", "answer": None}]
+    cases["c"] = {**cases["b"], "id": "c", "gold": [], "gold_refs": []}
+    out = score.measures(rows, cases)
+    assert out["Recall (gold kept)"] == "0.0% (0/2)"
+    assert out["Recall (gold file kept)"] == "50.0% (1/2)"
+    assert out["Refused (image format)"] == "33.3% (1/3)"
+
+
+def test_the_runner_matches_the_gold_file_by_resource_and_page() -> None:
+    runner = load("runner")
+    sources = [{"resource_id": "r1", "page": 29, "pages": [28, 29, 30]}]
+    assert runner._ref_found({"resource_id": "r1", "pages": None}, sources) is True
+    assert runner._ref_found({"resource_id": "r1", "pages": [30]}, sources) is True  # 1-based 30 = 0-based 29
+    assert runner._ref_found({"resource_id": "r1", "pages": [5]}, sources) is False
+    assert runner._ref_found({"resource_id": "r2", "pages": None}, sources) is False
+    assert runner._ref_found(None, sources) is None
 
 
 def test_citation_and_part_coverage() -> None:
@@ -179,7 +212,7 @@ def test_the_table_is_per_split_with_repeat_stability(run_dir) -> None:
     assert "| Recall (gold kept) | 100.0% (1/1) |" in dev
     assert "| Reply language correct | 100.0% (1/1) |" in dev
     assert "| Repeat: identical answer | 0.0% (0/1) |" in dev
-    assert "| Invented image (unsent) | 100.0% (1/1) |" in heldout
+    assert "| Unsent image: unclear (to the judge) | 100.0% (1/1) |" in heldout
     assert "| Attachment label agrees | 0.0% (0/1) |" in heldout
     assert "| run validity | valid |" in dev
 

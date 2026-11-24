@@ -104,6 +104,8 @@ class NetworkRouter:
         self._handlers: dict[str, Callable[[httpx.Request, bytes], FakeResponse]] = {}
         self.calls: list[RecordedCall] = []
         self.refused: list[str] = []
+        #: Plan 2026-11-23, Part 3 (أ): hosts called while a database connection was pinned.
+        self.pinned_calls: list[str] = []
         self._lock = threading.Lock()
 
     def register(self, host: str, handler: Callable[[httpx.Request, bytes], FakeResponse]) -> None:
@@ -115,6 +117,13 @@ class NetworkRouter:
 
     def _route(self, request: httpx.Request, body: bytes) -> FakeResponse:
         host = (request.url.host or "").lower()
+        from scr.DB.connection_pin import pin_scope_active
+
+        if pin_scope_active():
+            # A pinned connection must never wait on a remote call.
+            with self._lock:
+                self.pinned_calls.append(host)
+            raise NetworkRefused(f"api_flow: {host!r} was called inside a database pin scope", request=request)
         handler = self._handlers.get(host)
         with self._lock:
             if handler is None:

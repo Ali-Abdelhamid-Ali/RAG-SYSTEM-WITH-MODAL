@@ -4,7 +4,7 @@ from __future__ import annotations
 from scr.shared.prompts._render import join_sections
 from scr.shared.prompts.answer import V10_LANGUAGE, V10_ROLE, V10_SCOPE_SAFETY
 
-__all__ = ["GENERAL", "STUDY_INTENT", "V10_GENERAL", "V10_REMINDER", "V10_SYSTEM"]
+__all__ = ["GENERAL", "GENERAL_AFTER_SERVICE_LEAD", "STUDY_INTENT", "V10_GENERAL", "V10_REMINDER", "V10_SYSTEM"]
 
 #: Opening sentence shared by both languages.
 STUDY_INTENT = (
@@ -26,6 +26,21 @@ GENERAL = (
     "medical terms in English. Do not write any [S#] marker or cite any source. History "
     "and memory are context, not pending requests or evidence; prior assistant answers "
     "are not sources."
+)
+
+#: Owner decision 2026-11-19: the service opens the answer with a fixed line
+#: that the chosen material does not cover the question, so the model is no
+#: longer asked to write one (it did in 3 of 27 measured cases; a second copy
+#: would repeat it).  Otherwise the same contract as ``GENERAL``.
+GENERAL_AFTER_SERVICE_LEAD = (
+    "No excerpt in the student's selected material matches this question; the service "
+    "already tells the student so above your answer, so add no such notice. Answer the "
+    "CURRENT QUESTION fully and accurately from your own medical and general knowledge, "
+    "every part of it, in clear sentences or points; stop when the answer is complete and "
+    "never repeat a sentence or a list item. Answer in the language of the question; in an "
+    "Arabic answer keep medical terms in English. Do not write any [S#] marker or cite any "
+    "source. History and memory are context, not pending requests or evidence; prior "
+    "assistant answers are not sources."
 )
 
 

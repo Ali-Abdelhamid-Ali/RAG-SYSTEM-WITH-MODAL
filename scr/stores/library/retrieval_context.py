@@ -25,6 +25,8 @@ from scr.trace_export import (
     SearchCandidateFact,
 )
 from scr.shared.lms_access import lms_groups_from_sources
+from scr.shared import job_attempt_memo
+from scr.shared.job_attempt_memo import JobAttemptMemoSettings
 from scr.shared.prompts import answer as answer_prompts, outside as outside_prompts, plan as plan_prompts, render
 from scr.shared.prompts.settings import PromptSystem, PromptSystemSettings
 from scr.prompt_budget import (
@@ -57,8 +59,9 @@ from scr.DB.schemas.native_library import (
 )
 from .management import LibrarySearchCandidate
 from scr.shared.answer_quality import remove_presentation_marks
-from scr.shared.citation_support import CitationSupportRecord, citation_pairs, score_citation_pairs
+from scr.shared.citation_support import attribute_uncited_sentences, CitationSupportRecord, citation_pairs, score_citation_pairs
 from scr.stores.library.near_duplicates import distinct, split_distinct
+from scr.stores.library.source_filters import SourceFilterSettings, cap_per_resource, classify_chunk_text
 from scr.shared.language import LANGUAGE_RULE_HEADER, language_rule as render_language_rule, latin_search_text, question_language
 from .hybrid_qdrant import (
     HYBRID_INDEX_PROFILE,
@@ -326,6 +329,10 @@ class RetrievalPostProcessingPolicy:
     #: Harness² L9: a kept hit nearly identical to a better one is skipped and
     #: its slot goes to the next distinct hit; ``None`` turns this off.
     near_duplicate_threshold: float | None = DEFAULT_NEAR_DUPLICATE_THRESHOLD
+    #: Plan 2026-11-19 evening, phase 2: a per-file cap and the chunk-shape filter
+    #: (``RAVEN_LIBRARY_MAX_SOURCES_PER_RESOURCE``, ``RAVEN_LIBRARY_CHUNK_KIND_CLASSIFIER``),
+    #: both off by default until measured.
+    source_filters: SourceFilterSettings = SourceFilterSettings()
 
     def __post_init__(self) -> None:
         if self.near_duplicate_threshold is not None and (
@@ -387,6 +394,7 @@ class RetrievalPostProcessingPolicy:
             rerank_candidates=candidates, rerank_keep=keep, neighbor_seeds=seeds,
             min_relevance=_read_relevance_floor(values.get(MIN_RERANK_RELEVANCE_ENV)),
             near_duplicate_threshold=_read_near_duplicate_threshold(values.get(NEAR_DUPLICATE_THRESHOLD_ENV)),
+            source_filters=SourceFilterSettings.from_environment(values),
         )
 
     def evidence(self) -> dict[str, int | float | None]:
@@ -399,6 +407,7 @@ class RetrievalPostProcessingPolicy:
             "neighbors_per_seed": self.neighbors_per_seed,
             "min_relevance": self.min_relevance,
             "near_duplicate_threshold": self.near_duplicate_threshold,
+            **self.source_filters.evidence(),
         }
 
 
@@ -461,7 +470,8 @@ def _source_rank_score(source: "LibrarySource") -> float:
 
 def union_ranked_sources(
     main: Sequence["LibrarySource"], extras: Sequence[Sequence["LibrarySource"]], *, cap: int | None,
-    near_duplicate_threshold: float | None = None,
+    near_duplicate_threshold: float | None = None, max_per_resource: int | None = None,
+    min_relevance: float | None = None,
 ) -> tuple["LibrarySource", ...]:
     """The main sources and each extra search's, one per point (the higher score kept), best first.
 
@@ -481,10 +491,52 @@ def union_ranked_sources(
             order += 1
     ranked = sorted(best.values(), key=lambda item: (-item[0], item[1]))
     limit = cap if cap is not None else max((len(group) for group in (main, *extras)), default=0)
+    # Plan 2026-11-19 phase 2.1: the per-file cap holds across searches too.
+    capped = cap_per_resource(
+        (source for _score, _order, source in ranked), resource_of=lambda source: source.resource_id,
+        relevance_of=lambda source: source.reranker_relevance,
+        max_per_resource=max_per_resource, min_relevance=min_relevance,
+    )
     # Harness² L9: two searches (or two parts) that found the same text keep it once.
-    return distinct(
-        (source for _score, _order, source in ranked), text_of=lambda source: source.text,
-        threshold=near_duplicate_threshold, limit=limit,
+    return distinct(capped, text_of=lambda source: source.text, threshold=near_duplicate_threshold, limit=limit)
+
+
+def source_origins(
+    main: Sequence["LibrarySource"], extras: Sequence[Sequence["LibrarySource"]],
+) -> dict[UUID, str]:
+    """Which search decided each point: ``main`` or ``extra_<n>`` (plan 2026-11-19, 4.1).
+
+    The same rule as :func:`union_ranked_sources`: the higher score wins, and
+    an equal score keeps the earlier search.
+    """
+
+    best: dict[UUID, tuple[float, str]] = {}
+    groups = (("main", main), *((f"extra_{index}", group) for index, group in enumerate(extras, start=1)))
+    for name, group in groups:
+        for source in group:
+            score = _source_rank_score(source)
+            current = best.get(source.point_id)
+            if current is None or score > current[0]:
+                best[source.point_id] = (score, name)
+    return {point_id: name for point_id, (_score, name) in best.items()}
+
+
+def sources_above_floor(
+    sources: Sequence["LibrarySource"], *, min_relevance: float | None,
+) -> tuple["LibrarySource", ...]:
+    """Every source whose own reranker relevance reaches the floor (plan 2026-11-19, 4.1).
+
+    Each search already applies the floor in ``_authorized_sources``; this is
+    the invariant at the point where the searches meet, so a later change
+    can never let a weaker excerpt reach the prompt unseen.  A source without
+    a reranker score passes: no floor applies without a reranker.
+    """
+
+    if min_relevance is None:
+        return tuple(sources)
+    return tuple(
+        source for source in sources
+        if source.reranker_score is None or reranker_relevance_from_raw_score(source.reranker_score) >= min_relevance
     )
 
 
@@ -558,7 +610,7 @@ class BoundedRetrievalPostProcessor:
         authorized sources instead of the raw kept order.
         """
 
-        ordered = tuple(hits)
+        ordered = self._without_unhelpful_shapes(tuple(hits))
         reranker_scores: dict[UUID, float] = {}
         rerank_window: tuple[LibraryRetrievalHit, ...] = ()
         status = "vector_baseline"
@@ -603,6 +655,14 @@ class BoundedRetrievalPostProcessor:
                 reranked = tuple(
                     item for _index, item in sorted(indexed, key=lambda item: (-reranker_scores[item[1].id], item[0]))
                 )
+                # Plan 2026-11-19 phase 2.1: one file takes at most its cap of the
+                # slots while other hits above the floor are left (off by default).
+                reranked = cap_per_resource(
+                    reranked, resource_of=lambda hit: hit.payload.get("resource_id"),
+                    relevance_of=lambda hit: reranker_relevance_from_raw_score(reranker_scores[hit.id]),
+                    max_per_resource=self._policy.source_filters.max_per_resource,
+                    min_relevance=self._policy.min_relevance,
+                )
                 # Harness² L9: a near duplicate of a better hit gives its slot
                 # to the next distinct one.
                 ordered, near_duplicates = split_distinct(
@@ -632,6 +692,27 @@ class BoundedRetrievalPostProcessor:
         return self.widen(
             processed, seeds=ordered, candidates=candidates, owner_user_id=owner_user_id,
         )
+
+    def _without_unhelpful_shapes(self, hits: tuple[LibraryRetrievalHit, ...]) -> tuple[LibraryRetrievalHit, ...]:
+        """Phase 2.2/2.4: drop reference lists and title-only LMS notes before the rerank window.
+
+        Off unless ``RAVEN_LIBRARY_CHUNK_KIND_CLASSIFIER=on``; the count goes to the log.
+        """
+
+        settings = self._policy.source_filters
+        if not settings.classify_chunks:
+            return hits
+        kept = tuple(
+            hit for hit in hits
+            if classify_chunk_text(
+                str(hit.payload.get("text") or ""), source_component=hit.payload.get("component"), settings=settings,
+                titles=(hit.payload.get("lesson_title"), hit.payload.get("course_title"),
+                        hit.payload.get("resource_title")),
+            ) is None
+        )
+        if len(kept) != len(hits):
+            log_metric("retrieval_counts", stage="rerank", candidates_in=len(hits), kept=len(kept))
+        return kept
 
     def prescore(self, requests: Sequence[tuple[str, Sequence[LibraryRetrievalHit]]]) -> list[object | None] | None:
         """Score every request's rerank window in one grouped call (wave 2.2c).
@@ -833,6 +914,23 @@ class NativeLibraryContextAssembler:
             score=self._citation_scorer.score, relevance=reranker_relevance_from_raw_score, min_score=min_score,
         )
 
+    def attribute_citations(
+        self, *, answer: str, sources: Sequence[LibrarySource], min_score: float, max_sentences: int,
+    ) -> tuple[str, int]:
+        """A reference for each uncited sentence a source supports (plan 2026-11-19, 4.5).
+
+        A blocking reranker call per checked sentence, so the dispatcher runs it
+        in a worker thread under its own timeout.  No scorer, no change.
+        """
+
+        if self._citation_scorer is None:
+            return answer, 0
+        return attribute_uncited_sentences(
+            answer, {source.label: source.text for source in sources},
+            score=self._citation_scorer.score, relevance=reranker_relevance_from_raw_score,
+            min_score=min_score, max_sentences=max_sentences,
+        )
+
     @property
     def prompt_settings(self) -> PromptSystemSettings:
         """The prompt system this assembler builds with (``RAVEN_PROMPT_SYSTEM``)."""
@@ -906,6 +1004,7 @@ class NativeLibraryContextAssembler:
         decomposed_keep_max: int = 8,
         answer_language: str | None = None,
         include_page_kinds: tuple[str, ...] = (),
+        document_overview_sources: int = 0,
     ) -> PreparedNativeLibraryContext:
         """Assemble one native context; ``search_profile`` widens the sweep.
 
@@ -982,6 +1081,7 @@ class NativeLibraryContextAssembler:
                     token_counter=self._token_counter,
                     additional_system_instruction=additional_system_instruction,
                     prompt_system=self._prompt_settings.system,
+                    service_lead=self._prompt_settings.no_match_lead_line,
                     **({"answer_language": answer_language} if answer_language is not None else {}),
                 ) if not selection.images else None),
             )
@@ -1015,6 +1115,9 @@ class NativeLibraryContextAssembler:
         if include_page_kinds:
             # L7 (2026-11-10): a whole-document question reads its table of contents.
             effective_policy = replace(effective_policy, include_page_kinds=tuple(include_page_kinds))
+        if document_overview_sources:
+            # L7 root fix (2026-11-19): see ``RetrievalPolicy.document_overview_sources``.
+            effective_policy = replace(effective_policy, document_overview_sources=int(document_overview_sources))
         decision = self._retrieval.retrieve(
             actor=actor,
             selection=LibrarySelection(
@@ -1049,6 +1152,7 @@ class NativeLibraryContextAssembler:
                 token_counter=self._token_counter,
                 additional_system_instruction=additional_system_instruction,
                 prompt_system=self._prompt_settings.system,
+                service_lead=self._prompt_settings.no_match_lead_line,
                 **({"answer_language": answer_language} if answer_language is not None else {}),
             )
             return PreparedNativeLibraryContext(
@@ -1209,8 +1313,19 @@ class RetrievalPolicy:
     #: search leaves them out -- the table of contents of a whole-document
     #: question.  Empty for every ordinary search.
     include_page_kinds: tuple[str, ...] = ()
+    #: L7 root fix (2026-11-19): a whole-document question about ONE file fills the
+    #: remaining slots with that file's own search hits, spread over the file in
+    #: reading order and taken through the same provenance checks, without the
+    #: relevance floor (it judges a passage; an overview needs coverage).  ``0``
+    #: (every ordinary search) changes nothing; a selection of several files is untouched.
+    document_overview_sources: int = 0
 
     def __post_init__(self) -> None:
+        if (
+            isinstance(self.document_overview_sources, bool) or not isinstance(self.document_overview_sources, int)
+            or not 0 <= self.document_overview_sources <= 20
+        ):
+            raise LibraryConflict("library document overview size is invalid")
         # A page-kind name (the library's own ``page_kind`` vocabulary is read
         # by the search, which a slice boundary keeps out of this module).
         if not isinstance(self.include_page_kinds, tuple) or any(
@@ -1448,11 +1563,26 @@ class CitationValidation:
 class AuthorizedLibraryRetrievalService:
     """Search only through actor-authorized, short-lived version leases."""
 
+    def _memo_settings(self) -> JobAttemptMemoSettings:
+        return getattr(self, "_attempt_memo", None) or JobAttemptMemoSettings()
+
     def has_search_candidates(self, *, actor, entry) -> bool:
-        return self._management.has_search_candidates(actor=actor, course_ref=entry.course_ref,
+        # Plan 2026-11-23, Part 3 (أ)3: the preflight and the preparation of one
+        # attempt ask the same question; the second reuses the first answer
+        # (``RAVEN_JOB_ATTEMPT_MEMO_SECONDS``).  The search itself re-reads its
+        # leases, so a source withdrawn in between is still left out.
+        key = (getattr(actor, "owner_user_id", None), getattr(actor, "identity_epoch", None),
+               entry.course_ref, tuple(sorted(entry.chapter_refs)), tuple(sorted(entry.lesson_refs)),
+               tuple(sorted(entry.private_resource_ids)), tuple(sorted(entry.public_resource_ids)))
+        known, found = job_attempt_memo.recall("library_has_candidates", key, self._memo_settings())
+        if known:
+            return found
+        found = self._management.has_search_candidates(actor=actor, course_ref=entry.course_ref,
             chapter_refs=frozenset(entry.chapter_refs), lesson_refs=frozenset(entry.lesson_refs),
             private_resource_ids=frozenset(UUID(value) for value in entry.private_resource_ids),
             public_resource_ids=frozenset(UUID(value) for value in entry.public_resource_ids))
+        job_attempt_memo.remember("library_has_candidates", key, found, self._memo_settings())
+        return found
 
     def __init__(
         self,
@@ -1461,6 +1591,7 @@ class AuthorizedLibraryRetrievalService:
         search: LibrarySearchPort,
         post_processor: BoundedRetrievalPostProcessor | None = None,
         batched: bool = False,
+        attempt_memo: JobAttemptMemoSettings | None = None,
     ) -> None:
         """``batched`` (``RAVEN_LIBRARY_BATCHED_RETRIEVAL``, plan 2026-11-11
         wave 2.2a/c): a question with extra queries (rewrite, sub-questions)
@@ -1470,6 +1601,7 @@ class AuthorizedLibraryRetrievalService:
         self._search = search
         self._post_processor = post_processor
         self._batched = bool(batched)
+        self._attempt_memo = attempt_memo if attempt_memo is not None else JobAttemptMemoSettings()
 
     def retrieve(
         self,
@@ -1664,6 +1796,8 @@ class AuthorizedLibraryRetrievalService:
                 reranker_scores=processed.reranker_scores,
             )
             primary_sources = len(sources)
+            extra_reranker_scores: list[Mapping[UUID, float]] = []
+            decided_by: dict[UUID, str] = {source.point_id: "main" for source in sources}
             if extra_queries:
                 extra_kwargs = {key: value for key, value in search_kwargs.items() if key != "capture_provenance"}
                 extra_sources: list[tuple[LibrarySource, ...]] = []
@@ -1692,11 +1826,26 @@ class AuthorizedLibraryRetrievalService:
                         owner_user_id=owner, reranker_scores=extra_processed.reranker_scores,
                     )
                     extra_sources.append(tuple(kept if extra.keep is None else kept[:extra.keep]))
+                    extra_reranker_scores.append(extra_processed.reranker_scores)
+                decided_by = source_origins(sources, extra_sources)
+                post_policy = getattr(self._post_processor, "_policy", None)
                 sources = union_ranked_sources(
                     sources, extra_sources, cap=union_cap,
-                    near_duplicate_threshold=getattr(
-                        getattr(self._post_processor, "_policy", None), "near_duplicate_threshold", None,
-                    ),
+                    near_duplicate_threshold=getattr(post_policy, "near_duplicate_threshold", None),
+                    max_per_resource=getattr(getattr(post_policy, "source_filters", None), "max_per_resource", None),
+                    min_relevance=getattr(post_policy, "min_relevance", None),
+                )
+            guarded = sources_above_floor(sources, min_relevance=policy.min_reranker_relevance)
+            if len(guarded) != len(sources):
+                log_metric(
+                    "stage_failure", stage="library_retrieval", outcome="failure", provider="qdrant",
+                    error_class="RelevanceFloorViolation",
+                )
+                sources = guarded
+            if policy.document_overview_sources:
+                sources = _with_document_overview(
+                    sources, hits=hits, candidates=candidates, selection=selection, policy=policy,
+                    owner_user_id=owner, reranker_scores=processed.reranker_scores,
                 )
             if callable(widen):
                 hit_by_id = {hit.id: hit for hit in processed.hits}
@@ -1850,6 +1999,7 @@ class AuthorizedLibraryRetrievalService:
         trace_facts = retrieval_trace_facts(
             hits=hits, processed=processed, sources=sources, policy=policy,
             candidate_limit=getattr(self._post_processor, "rerank_candidate_limit", DEFAULT_RERANK_CANDIDATES),
+            extra_reranker_scores=extra_reranker_scores, decided_by=decided_by,
         )
         decision = RetrievalDecision(
             selection, sources, threshold_status, not sources, processed.status,
@@ -2229,12 +2379,19 @@ def citation_marker(number: int) -> str:
     return CITATION_MARKER_TEMPLATE.format(number=number)
 
 
-def numbered_source_line(source: LibrarySource) -> str:
-    """``<book> — ص 252``: the book and its page only, read from the stored metadata."""
+def numbered_source_line(source: LibrarySource, *, pages: Sequence[int] | None = None) -> str:
+    """``<book> — ص 252``: the book and its page only, read from the stored metadata.
+
+    ``pages`` (plan 2026-11-19, 4.6) names the cited page(s) instead of every
+    page the source covers; it must be among the source's own pages.
+    """
 
     unit = source_page_unit(source_name=source.source_name, component=source.component)
     parts = [_header_title(source.resource_title or source.source_name or "مصدر")]
-    pages = source.pages if source.pages else ((source.page,) if source.page is not None else ())
+    own = source.pages if source.pages else ((source.page,) if source.page is not None else ())
+    if pages is not None and pages and all(page in own for page in pages):
+        own = tuple(pages)
+    pages = own
     if unit is not None and pages:
         numbers, several = _display_page_ranges(pages)
         one, many = _SOURCE_LINE_UNIT_NAMES[unit]
@@ -2242,8 +2399,119 @@ def numbered_source_line(source: LibrarySource) -> str:
     return _SOURCE_LINE_DASH.join(parts)
 
 
+# Plan 2026-11-19 (4.6): the page a cited sentence came from.  Words are
+# compared case-folded without combining marks; a number weighs more than a
+# word, and a word every page of the source shares weighs nothing (data, not
+# a word list).
+_PAGE_WORD = re.compile(r"\w+", re.UNICODE)
+_PAGE_MARKS = re.compile(r"[\u064B-\u065F\u0670\u0610-\u061A\u06D6-\u06ED]")
+_PAGE_NUMBER_WEIGHT = 3.0
+_SENTENCE_END = re.compile(r"[.!?؟\n]")
+#: The largest shift tried when aligning a chunk's spans to its stripped text.
+_MAX_SPAN_SHIFT = 4
+#: The best page must beat the next by this much, else the seed page stands.
+DEFAULT_CITATION_PAGE_MIN_MARGIN = 1.0
+#: And it must share at least this much with the sentence.
+DEFAULT_CITATION_PAGE_MIN_OVERLAP = 2.0
+
+
+def _page_words(text: str) -> set[str]:
+    words = (_PAGE_MARKS.sub("", word.casefold()) for word in _PAGE_WORD.findall(text))
+    return {word for word in words if word.isdigit() or len(word) >= 3}
+
+
+def _span_alignment(text: str, spans: Sequence[SourceSpan]) -> int:
+    """How far the chunk's first span sits from the start of its stored text.
+
+    The stored text is stripped, so it can start a character or two off the
+    first span; pages are joined by a line break, so the shift that puts a
+    line break right before most later spans is the right one.  ``0`` for a
+    single span.
+    """
+
+    if len(spans) < 2:
+        return 0
+    base = spans[0].start
+
+    def fits(shift: int) -> int:
+        return sum(
+            1 for span in spans[1:]
+            if 0 < span.start - base + shift <= len(text) and text[span.start - base + shift - 1] == "\n"
+        )
+
+    return max(range(-_MAX_SPAN_SHIFT, _MAX_SPAN_SHIFT + 1), key=lambda shift: (fits(shift), -abs(shift)))
+
+
+def source_page_texts(source: LibrarySource) -> tuple[tuple[int, str], ...]:
+    """Each page's own text inside ``source.text`` (0-based pages), from its spans.
+
+    A source is a contiguous, stripped slice of the version's extracted text;
+    its first span starts at its first character.  A merged source keeps the
+    offsets of each chunk inside ``source.text`` (``merged_parts``).
+    """
+
+    parts = source.merged_parts or (MergedChunkPart(
+        chunk_index=source.chunk_index, start=0, end=len(source.text), page=source.page,
+        pages=tuple(source.pages), source_spans=tuple(source.source_spans),
+    ),)
+    found: list[tuple[int, str]] = []
+    for part in parts:
+        text = source.text[part.start:part.end]
+        spans = [span for span in part.source_spans if span.page is not None]
+        if not spans:
+            continue
+        base = spans[0].start - _span_alignment(text, spans)
+        for span in spans:
+            segment = text[max(0, span.start - base):max(0, span.end - base)]
+            if segment.strip():
+                found.append((int(span.page), segment))
+    return tuple(found)
+
+
+def cited_page_for(
+    sentence: str, source: LibrarySource, *,
+    min_margin: float = DEFAULT_CITATION_PAGE_MIN_MARGIN, min_overlap: float = DEFAULT_CITATION_PAGE_MIN_OVERLAP,
+) -> int | None:
+    """The 0-based page of ``source`` the cited ``sentence`` matches best, or ``None``.
+
+    ``None`` when the source has one page or none, when no page shares enough
+    with the sentence, or when two pages tie within ``min_margin``.
+    """
+
+    pages: dict[int, set[str]] = {}
+    for page, text in source_page_texts(source):
+        pages.setdefault(page, set()).update(_page_words(text))
+    if len(pages) < 2:
+        return None
+    shared = set.intersection(*pages.values())
+    wanted = _page_words(sentence) - shared
+    if not wanted:
+        return None
+    scored = sorted(
+        ((sum(_PAGE_NUMBER_WEIGHT if word.isdigit() else 1.0 for word in wanted & words), page)
+         for page, words in pages.items()),
+        key=lambda item: (-item[0], item[1]),
+    )
+    best, page = scored[0]
+    runner_up = scored[1][0] if len(scored) > 1 else 0.0
+    if best < min_overlap or best - runner_up < min_margin:
+        return None
+    return page
+
+
+def _sentence_before(body: str, position: int) -> str:
+    """The sentence a citation marker at ``position`` closes."""
+
+    text = _GROUPED_CITATION.sub(" ", body[:position]).rstrip()
+    if text and _SENTENCE_END.match(text[-1]):
+        text = text[:-1]
+    ends = [match.end() for match in _SENTENCE_END.finditer(text)]
+    return text[ends[-1]:] if ends else text
+
+
 def apply_cited_sources_block(
     answer: str, *, sources: Sequence[LibrarySource], cited_labels: Iterable[str],
+    exact_pages: bool = False,
 ) -> str:
     """Append the «📚 المصادر» block for exactly the displayed cited labels.
 
@@ -2252,6 +2520,11 @@ def apply_cited_sources_block(
     ``S2``, ...).  No cited label, no block: an answer outside the sources
     never has one.  A block already closing ``answer`` is removed first, so
     the result carries exactly one, built here.
+
+    ``exact_pages`` (plan 2026-11-19, 4.6): each marker names the page its
+    sentence came from (:func:`cited_page_for`), so one book cited on two
+    slides gets two numbers; a sentence no page clearly matches keeps the
+    source's whole range, as before.
     """
 
     if not isinstance(answer, str):
@@ -2266,8 +2539,19 @@ def apply_cited_sources_block(
     # labels that name the same book and page share one number.
     numbers: dict[str, int] = {}
 
-    def number_for(label: str) -> int:
-        line = numbered_source_line(by_label[label])
+    def page_of(label: str, sentence: str | None) -> int | None:
+        if not exact_pages or sentence is None:
+            return None
+        # No clear match keeps the whole range: a merged source's seed page
+        # may not be where the sentence came from (review 2026-11-19).
+        return cited_page_for(sentence, by_label[label])
+
+    numbered_labels: set[str] = set()
+
+    def number_for(label: str, sentence: str | None = None) -> int:
+        numbered_labels.add(label)
+        page = page_of(label, sentence)
+        line = numbered_source_line(by_label[label], pages=(page,) if page is not None else None)
         return numbers.setdefault(line, len(numbers) + 1)
 
     def plain_marker(match):
@@ -2277,14 +2561,18 @@ def apply_cited_sources_block(
         # and free-text medical ranges are outside this display grammar.
         if any(digit.startswith("0") for digit in digits) or any(label not in by_label for label in labels):
             return ""
-        return "".join(citation_marker(number) for number in dict.fromkeys(number_for(label) for label in labels))
+        sentence = _sentence_before(match.string, match.start()) if exact_pages else None
+        return "".join(
+            citation_marker(number)
+            for number in dict.fromkeys(number_for(label, sentence) for label in labels)
+        )
 
     body = _GROUPED_CITATION.sub(plain_marker, body)
     # Every cited source keeps its line, as before: one without a marker in
     # the text (an answer rendered again) is numbered after the rest, in
     # prompt order.
     for source in sources:
-        if source.label in cited:
+        if source.label in cited and source.label not in numbered_labels:
             number_for(source.label)
     lines = tuple(f"• {citation_marker(number)}{line}" for line, number in numbers.items())
     return append_cited_sources_block(body, lines)
@@ -2308,6 +2596,7 @@ def build_outside_sources_prompt(
     additional_system_instruction: str | None = None,
     prompt_system: PromptSystem = "v9",
     answer_language: str | None = None,
+    service_lead: bool = False,
 ) -> SourceGroundedPrompt:
     """Build the general-knowledge prompt (v5 on, M5.3) for a library question no excerpt matched.
 
@@ -2331,7 +2620,7 @@ def build_outside_sources_prompt(
     _validate_prompt_system(prompt_system)
     language = question_language(question)
     v10 = prompt_system == "v10"
-    instructions = outside_prompts.V10_SYSTEM if v10 else _outside_sources_instructions(language)
+    instructions = outside_prompts.V10_SYSTEM if v10 else _outside_sources_instructions(language, service_lead=service_lead)
     if additional_system_instruction is not None:
         instructions += "\n\n" + additional_system_instruction.strip()
     question_part = (
@@ -2745,6 +3034,49 @@ def reranker_relevance_from_raw_score(raw_score: object) -> float:
     return numerator / (1.0 + numerator)
 
 
+def _with_document_overview(
+    sources: tuple["LibrarySource", ...],
+    *,
+    hits: Sequence[LibraryRetrievalHit],
+    candidates: Sequence[LibrarySearchCandidate],
+    selection: LibrarySelection,
+    policy: RetrievalPolicy,
+    owner_user_id: str,
+    reranker_scores: Mapping[UUID, float],
+) -> tuple["LibrarySource", ...]:
+    """``sources`` plus the one chosen file's own hits, spread over it, up to the overview size.
+
+    Only when every authorized candidate is one resource (one chosen file); the
+    added hits are this search's own, so nothing outside the selection or the
+    leases is read, and ``_authorized_sources`` re-checks every provenance field.
+    The result is in reading order (chunk index), the order an overview needs.
+    """
+
+    if len({candidate.resource_id for candidate in candidates}) != 1:
+        return sources
+    target = policy.document_overview_sources
+    have = {source.point_id for source in sources}
+    pool: dict[int, LibraryRetrievalHit] = {}
+    for hit in hits:
+        index = hit.payload.get("chunk_index")
+        if hit.id not in have and isinstance(index, int) and not isinstance(index, bool):
+            pool.setdefault(index, hit)
+    need = target - len(sources)
+    if need <= 0 or not pool:
+        return sources
+    ordered = [pool[index] for index in sorted(pool)]
+    if len(ordered) > need:
+        step = (len(ordered) - 1) / max(1, need - 1)
+        ordered = [ordered[round(i * step)] for i in range(need)] if need > 1 else [ordered[0]]
+    added = _authorized_sources(
+        hits=ordered, candidates=candidates, selection=selection,
+        policy=replace(policy, min_reranker_relevance=None, reranker_calibration_version=None), owner_user_id=owner_user_id,
+        reranker_scores=reranker_scores,
+    )
+    log_metric("retrieval_counts", stage="library_retrieval", candidates_in=len(pool), kept=len(added))
+    return tuple(sorted((*sources, *added), key=lambda source: (source.chunk_index, source.point_id)))
+
+
 def _authorized_sources(
     *,
     hits: Sequence[LibraryRetrievalHit],
@@ -2946,12 +3278,20 @@ def retrieval_trace_facts(
     sources: Sequence[LibrarySource],
     policy: RetrievalPolicy,
     candidate_limit: int = DEFAULT_RERANK_CANDIDATES,
+    extra_reranker_scores: Sequence[Mapping[UUID, float]] = (),
+    decided_by: Mapping[UUID, str] | None = None,
 ) -> RetrievalTraceFacts | None:
     """Project one finished retrieval for the trace; ``None`` on any surprise.
 
     Pure and read-only: it reads the search hits, the reranker's scores and
     kept order, and the final sources, and decides nothing.  Ranking and
     source selection have already happened when it runs.
+
+    Plan 2026-11-19 (4.1): with extra searches (the rewrite, sub-questions) a
+    kept candidate carries the score of the search that decided it, read from
+    its final source, and ``decided_by`` names that search; a candidate is a
+    ``threshold`` drop only when every search scored it below the floor; and a
+    source only an extra search found is recorded too.
     """
 
     try:
@@ -2972,6 +3312,14 @@ def retrieval_trace_facts(
         selected = {source.point_id: index for index, source in enumerate(sources, start=1)}
         window = tuple(processed.rerank_window)
         scores = processed.reranker_scores
+        final = {source.point_id: source for source in sources}
+        origins = decided_by or {}
+        # The best score any search gave a point decides whether the floor dropped it.
+        best_scores: dict[object, float] = dict(scores)
+        for extra in extra_reranker_scores:
+            for point_id, value in extra.items():
+                if point_id not in best_scores or value > best_scores[point_id]:
+                    best_scores[point_id] = value
         rerank: list[RerankCandidateFact] = []
         if window and scores:
             rank_of = {getattr(hit, "id", None): rank for rank, hit in enumerate(ordered, start=1)}
@@ -2982,15 +3330,15 @@ def retrieval_trace_facts(
             for index in by_score:
                 hit = window[index]
                 identity = _trace_hit_identity(hit)
-                score = scores.get(hit.id)
                 kept = hit.id in selected
+                score = final[hit.id].reranker_score if kept else scores.get(hit.id)
                 rerank.append(RerankCandidateFact(
                     rank=rank_of.get(hit.id, index + 1),
                     rerank_rank=rerank_rank.get(hit.id),
                     decision="kept" if kept else "dropped",
                     drop_reason=None if kept else _drop_reason(
                         hit, kept_after_rerank=kept_after_rerank, reranked=True, policy=policy,
-                        reranker_scores=scores, seen_chunks=seen_chunks,
+                        reranker_scores=best_scores, seen_chunks=seen_chunks,
                         near_duplicate_ids=getattr(processed, "near_duplicate_ids", frozenset()),
                     ),
                     selected_rank=selected.get(hit.id),
@@ -2998,10 +3346,24 @@ def retrieval_trace_facts(
                     reranker_relevance=reranker_relevance_from_raw_score(score) if _trace_score(score) is not None else None,
                     point_id=identity["point_id"], resource_id=identity["resource_id"],
                     version_id=identity["version_id"], chunk_index=identity["chunk_index"], page=identity["page"],
+                    decided_by=origins.get(hit.id) if kept else None,
                 ))
                 if kept:
                     # ``_authorized_sources`` remembers only a chunk it selected.
                     seen_chunks.add((identity["version_id"], identity["chunk_index"]))
+            in_window = {hit.id for hit in window}
+            for offset, source in enumerate((s for s in sources if s.point_id not in in_window), start=1):
+                rerank.append(RerankCandidateFact(
+                    rank=len(ordered) + offset, rerank_rank=None, decision="kept",
+                    selected_rank=selected.get(source.point_id),
+                    reranker_score=_trace_score(source.reranker_score),
+                    reranker_relevance=(
+                        reranker_relevance_from_raw_score(source.reranker_score)
+                        if _trace_score(source.reranker_score) is not None else None
+                    ),
+                    point_id=source.point_id, resource_id=source.resource_id, version_id=source.version_id,
+                    chunk_index=source.chunk_index, page=source.page, decided_by=origins.get(source.point_id),
+                ))
             rerank.sort(key=lambda item: item.rank)
         neighbors = tuple(
             NeighborMergeFact(
@@ -3358,6 +3720,12 @@ def _merge_neighbor_context(
     return tuple(merged_sources)
 
 
+def encode_untrusted_text(text: str) -> str:
+    """The exact form a question takes inside a prompt's question block (public, plan 2026-11-19, 4.2)."""
+
+    return _encode_untrusted(text)
+
+
 def _encode_untrusted(text: str) -> str:
     """Encode user/source data so it cannot close a prompt delimiter or label."""
     encoded = json.dumps(text, ensure_ascii=False, separators=(",", ":"))
@@ -3386,11 +3754,17 @@ def _instructions(language: str, *, has_image: bool = False) -> str:
     return render(template, unsupported=unsupported)
 
 
-def _outside_sources_instructions(language: str) -> str:
-    """The general-knowledge contract (``scr/shared/prompts/outside.py``)."""
+def _outside_sources_instructions(language: str, *, service_lead: bool = False) -> str:
+    """The general-knowledge contract (``scr/shared/prompts/outside.py``).
+
+    ``service_lead`` (owner, 2026-11-19): the service writes the "not in the
+    chosen material" line, so the model is not asked for its own.
+    """
     if language not in {"ar", "en"}:
         raise LibraryConflict("outside-sources language is invalid")
-    return outside_prompts.STUDY_INTENT + outside_prompts.GENERAL
+    return outside_prompts.STUDY_INTENT + (
+        outside_prompts.GENERAL_AFTER_SERVICE_LEAD if service_lead else outside_prompts.GENERAL
+    )
 
 
 def _shared_prompt_contract_members() -> dict[str, object]:
@@ -3489,6 +3863,7 @@ def source_grounded_prompt_contract_evidence() -> Mapping[str, str]:
             "current_question_language_rule": {"ar": render_language_rule("ar"), "en": render_language_rule("en")},
             "outside_sources": {
                 "instructions": {"ar": _outside_sources_instructions("ar"), "en": _outside_sources_instructions("en")},
+                "instructions_after_service_lead": _outside_sources_instructions("en", service_lead=True),
                 "declarations": dict(OUTSIDE_SOURCES_DECLARATIONS),
                 "rule": OUTSIDE_SOURCES_RULE,
                 "separator": OUTSIDE_SOURCES_SEPARATOR,

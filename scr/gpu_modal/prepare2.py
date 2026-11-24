@@ -767,6 +767,7 @@ def scale_to_zero_overrides(app: ServingApp) -> dict[str, str]:
 
     if app.live:
         return {
+            f"{QUERY_ENV_PREFIX}MODAL_APP_NAME": app.app_name,
             f"{QUERY_ENV_PREFIX}ALLOW_SCALE_TO_ZERO": "true",
             f"{QUERY_ENV_PREFIX}MIN_CONTAINERS": "0",
             f"{QUERY_ENV_PREFIX}BUFFER_CONTAINERS": "0",

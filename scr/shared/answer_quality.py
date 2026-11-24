@@ -25,6 +25,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
+from scr.shared.prompts.answer import FORMAT_EXAMPLES
+
 __all__ = [
     "AnswerQualitySettings",
     "DEFAULT_LOOP_MIN_REPEATS",
@@ -107,6 +109,9 @@ HISTORY_LAST_ANSWER_MAX_WORDS_ENV = "RAVEN_HISTORY_LAST_ANSWER_MAX_WORDS"
 #: Plan 2026-11-11 wave 4.2 (default off until Harness² measures them).
 ANSWER_TRIM_TRAILING_ECHO_ENV = "RAVEN_ANSWER_TRIM_TRAILING_ECHO"
 ANSWER_MERGE_CITATION_RUNS_ENV = "RAVEN_ANSWER_MERGE_CITATION_RUNS"
+#: Plan 2026-11-19 (4.6): each citation names the page its sentence came from.
+CITATION_EXACT_PAGE_ENABLED_ENV = "RAVEN_CITATION_EXACT_PAGE_ENABLED"
+ANSWER_TEMPLATE_ECHO_ENV = "RAVEN_ANSWER_TEMPLATE_ECHO_ENABLED"
 DEFAULT_HISTORY_LAST_ANSWER_MAX_WORDS = 300
 DEFAULT_ANSWER_MAX_FOREIGN_LETTERS = 0
 MAX_ANSWER_MIN_COMPLETE_TOKENS = 256
@@ -140,8 +145,19 @@ class AnswerQualitySettings:
     trim_trailing_echo: bool = False
     #: Wave 4.2b: a run of adjacent markers keeps each label once ("[S1][S1]" -> "[S1]").
     merge_citation_runs: bool = False
+    #: Plan 2026-11-19 (4.6): the sources block names the cited page of each
+    #: sentence (``retrieval_context.cited_page_for``), not the excerpt's range.
+    citation_exact_page: bool = True
+    #: 2026-11-19 judge round: an answer that copied the prompt's own format example
+    #: ("X is defined as Y") is degenerate (``template_echo``) and regenerated once.
+    #: Read against our prompt constant, never the student's words.
+    template_echo_check: bool = True
 
     def __post_init__(self) -> None:
+        if not isinstance(self.template_echo_check, bool):
+            raise ValueError(f"{ANSWER_TEMPLATE_ECHO_ENV} must be true or false")
+        if not isinstance(self.citation_exact_page, bool):
+            raise ValueError(f"{CITATION_EXACT_PAGE_ENABLED_ENV} must be true or false")
         if type(self.history_last_answer_max_words) is not int or not 0 <= self.history_last_answer_max_words <= 2000:
             raise ValueError(f"{HISTORY_LAST_ANSWER_MAX_WORDS_ENV} must be an integer from 0 through 2000")
         if type(self.answer_max_foreign_letters) is not int or not -1 <= self.answer_max_foreign_letters <= 100:
@@ -222,6 +238,8 @@ class AnswerQualitySettings:
             ),
             trim_trailing_echo=flag(ANSWER_TRIM_TRAILING_ECHO_ENV, False),
             merge_citation_runs=flag(ANSWER_MERGE_CITATION_RUNS_ENV, False),
+            citation_exact_page=flag(CITATION_EXACT_PAGE_ENABLED_ENV, True),
+            template_echo_check=flag(ANSWER_TEMPLATE_ECHO_ENV, True),
         )
 
 
@@ -344,7 +362,25 @@ def new_word_count(answer: str, question: str) -> int:
     return len(set(_words(answer)) - set(_words(question)))
 
 
-DegenerateReason = Literal["empty", "repetitive", "echo", "incomplete", "foreign_script"]
+DegenerateReason = Literal["empty", "repetitive", "echo", "incomplete", "foreign_script", "template_echo"]
+
+_LABELS = re.compile(r"\[S\d{1,3}\]|\{\{\d{1,3}\}\}")
+
+
+def _without_marks(text: str) -> str:
+    """``text`` without combining marks (Arabic diacritics), so "يُعرَّف" reads as "يعرف"."""
+    return "".join(char for char in unicodedata.normalize("NFD", text) if not unicodedata.category(char).startswith("M"))
+
+
+def _template_core(example: str) -> str:
+    """``"X is defined as Y [S1]."`` -> ``"x is defined as y"``: the part a copied answer keeps."""
+    return " ".join(_LABELS.sub(" ", _without_marks(example)).strip().rstrip(".").lower().split())
+
+
+def copies_format_example(answer: str, examples: tuple[str, ...]) -> bool:
+    """The answer holds one of the prompt's own format examples, placeholders and all."""
+    text = " ".join(_LABELS.sub(" ", _without_marks(answer or "")).lower().split())
+    return any(core and core in text for core in (_template_core(example) for example in examples))
 
 #: Harness² L10 (2026-11-09): Arabic answers held words of a third script
 #: ("полупроводниковая", "苍蝇", "вековых"; 4 of 200).  A letter is foreign when
@@ -419,6 +455,10 @@ def degenerate_answer(
     ) or incomplete_answer(finish_reason, output_tokens, settings) or (
         "foreign_script"
         if settings.answer_max_foreign_letters >= 0 and foreign_script_letters(answer) > settings.answer_max_foreign_letters
+        else None
+    ) or (
+        "template_echo"
+        if settings.template_echo_check and copies_format_example(answer, FORMAT_EXAMPLES)
         else None
     )
 

@@ -244,3 +244,21 @@ def test_the_image_language_line_goes_before_the_students_words_only_when_on() -
     with_line = _image_question_text(question, SimpleNamespace(image_language_line=True))
     assert with_line.startswith(LANGUAGE_RULE_HEADER) and with_line.endswith(question)
     assert "No image" not in with_line
+
+
+def test_an_answer_that_copied_the_prompt_format_example_is_regenerated_once() -> None:
+    """2026-11-19 judge round: "يُعرَّف X بأنه Y" came back as a whole answer (2-3 in 520)."""
+    from scr.shared.answer_quality import AnswerQualitySettings, copies_format_example, degenerate_answer
+    from scr.shared.prompts.answer import FORMAT_EXAMPLES
+
+    copied = "يُعرَّف X بأنه Y {{1}}. يُستخدم هذا المصطلح في مجالات مختلفة مثل الطب والهندسة والرياضيات."
+    assert copies_format_example(copied, FORMAT_EXAMPLES)
+    assert copies_format_example("X is defined as Y [S2]. It is used widely.", FORMAT_EXAMPLES)
+    # The shape of the example with real content is an ordinary answer.
+    real = "يُعرَّف قصر النظر بأنه خطأ انكساري يجعل الأشياء البعيدة غير واضحة [S1]."
+    assert not copies_format_example(real, FORMAT_EXAMPLES)
+    settings = AnswerQualitySettings()
+    assert degenerate_answer(copied, question="لخّصلي الملف ده", settings=settings) == "template_echo"
+    assert degenerate_answer(real, question="ما هو قصر النظر؟", settings=settings) is None
+    off = AnswerQualitySettings.from_environment({"RAVEN_ANSWER_TEMPLATE_ECHO_ENABLED": "false"})
+    assert degenerate_answer(copied, question="لخّصلي الملف ده", settings=off) is None

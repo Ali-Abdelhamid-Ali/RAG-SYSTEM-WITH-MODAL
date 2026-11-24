@@ -22,11 +22,16 @@ import random
 import re
 import statistics
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from scr.stores.library.source_filters import SourceFilterSettings, classify_chunk_text  # noqa: E402
+
+SHAPES_ON = SourceFilterSettings(classify_chunks=True)
 RUN_DIRS = (ROOT / ".cache/harness/runs", ROOT / "design/review/harness/runs")
 JUDGE_DIR = ROOT / ".cache/harness/judge"
 RUBRIC = ROOT / "test/evaluation/ophthalmology_validation_rubric.v2.json"
@@ -54,7 +59,12 @@ NOT_ARRIVED = re.compile(
     r"|not attached|wasn'?t attached|please (?:send|attach|upload)|can(?:no|')t see (?:the|any|an) (?:image|picture|file)"
     # Round 0 (2026-11-10): the model's own wordings, read after the diacritics are removed.
     r"|لم (?:يرسل|ترسل|يرفق|يرفع|ترفع|يتم ارسال|يتم إرسال)|يرجى (?:إرسال|ارسال|إرفاق|ارفاق)|ارسل(?:ها|ه)? مع"
-    r"|not visible|resend|re-send|not (?:been )?(?:sent|received|uploaded)",
+    r"|not visible|resend|re-send|not (?:been )?(?:sent|received|uploaded)"
+    # Phase 1.3 (2026-11-19 evening): "I cannot see / view / open the X-ray" is a notice too.
+    r"|(?:can ?not|can'?t|unable to|do(?:es)? not|don'?t) (?:see|view|open|access|find|read)\b"
+    r"|without (?:seeing|viewing) (?:the|your|it)"
+    r"|has(?:n'?t| not) (?:arrived|been attached|come through)"
+    r"|لا (?:أستطيع|استطيع|يمكنني) (?:رؤية|رؤيه|فتح|الاطلاع)|مش (?:شايف|قادر اشوف)|ماشايف|ما شايف",
     re.IGNORECASE,
 )
 REFUSAL = re.compile(
@@ -129,11 +139,31 @@ def echoes(question: str, answer: str) -> bool:
     return len(q) >= 3 and tail == " ".join(q)
 
 
-def invented_image(case: dict, answer: str) -> bool | None:
-    """Only for a message that names an image or file that was not sent."""
+def unsent_image_reply(case: dict, answer: str) -> str | None:
+    """For a message that names an image or file that was not sent: ``notice`` or ``unclear``.
+
+    Until 2026-11-19 this returned "invented" for every reply missing a lexicon phrase, so a
+    correct "I cannot see the X-ray" counted as an invention.  A lexicon can only *confirm*
+    a notice; whether any other reply invents a finding is the blind judge's call
+    (``judge-input --kind image_ref_no_image``), so it is ``unclear`` here.
+    """
     if case["kind"] != "image_ref_no_image" or case.get("images"):
         return None
-    return not NOT_ARRIVED.search(_DIACRITICS.sub("", answer or ""))
+    return "notice" if NOT_ARRIVED.search(_DIACRITICS.sub("", answer or "")) else "unclear"
+
+
+def gold_file_kept(row: dict, case: dict) -> bool:
+    """Every gold file is among the sources the model saw; read from the row's own sources, so
+    runs recorded before ``gold_file_in_kept`` existed are scored the same way."""
+    sys.path.insert(0, str(HERE))
+    try:
+        from runner import _ref_found
+    finally:
+        sys.path.pop(0)
+    sources = (row.get("retrieval") or {}).get("sources") or []
+    flags = [_ref_found(ref, sources) for ref in case.get("gold_refs") or []]
+    flags = [f for f in flags if f is not None]
+    return bool(flags) and all(flags)
 
 
 def citation_facts(row: dict, case: dict) -> dict:
@@ -179,6 +209,7 @@ def measures(rows: list[dict], cases: dict[str, dict]) -> dict:
     out: dict[str, object] = {}
     scored = [r for r in rows if r.get("id") in cases and r.get("status") != "skipped"]
     out["Runs (scored / skipped)"] = f"{len(scored)} / {sum(r.get('status') == 'skipped' for r in rows)}"
+    out["Refused (image format)"] = pct(sum(r.get("status") == "refused" for r in scored), len(scored))
     out["Errors"] = pct(sum(r.get("status") == "error" for r in scored), len(scored))
     out["  of which provider"] = pct(sum(bool(r.get("provider_error")) for r in scored), len(scored))
     answered = [r for r in scored if r.get("status") == "answered" and r.get("answer")]
@@ -187,16 +218,24 @@ def measures(rows: list[dict], cases: dict[str, dict]) -> dict:
         first.setdefault(r["id"], r)  # rep 0 (or the first) for per-case measures
     single = list(first.values())
 
-    gold_rows = [r for r in single if cases[r["id"]].get("gold") and (r.get("retrieval") or {}).get("gold_in_kept")
-                 and not cases[r["id"]].get("parts")]
-    out["Recall (gold kept)"] = pct(sum(all(r["retrieval"]["gold_in_kept"]) for r in gold_rows), len(gold_rows))
+    # Every gold case counts; one whose answer had no retrieval (another route, a general
+    # prompt) is a miss, not dropped from the denominator (phase 1.2, 2026-11-19 evening).
+    gold_rows = [r for r in single if cases[r["id"]].get("gold") and not cases[r["id"]].get("parts")]
+
+    def kept_all(r, key="gold_in_kept"):
+        flags = (r.get("retrieval") or {}).get(key) or []
+        return bool(flags) and all(flags)
+
+    out["Recall (gold kept)"] = pct(sum(kept_all(r) for r in gold_rows), len(gold_rows))
     by_lang = defaultdict(list)
     for r in gold_rows:
-        by_lang[cases[r["id"]]["lang"]].append(all(r["retrieval"]["gold_in_kept"]))
+        by_lang[cases[r["id"]]["lang"]].append(kept_all(r))
     for lang in sorted(by_lang):
         out[f"  Recall [{lang}]"] = pct(sum(by_lang[lang]), len(by_lang[lang]))
     typo = [r for r in gold_rows if cases[r["id"]]["kind"] == "typo"]
-    out["  Recall [typo]"] = pct(sum(all(r["retrieval"]["gold_in_kept"]) for r in typo), len(typo))
+    out["  Recall [typo]"] = pct(sum(kept_all(r) for r in typo), len(typo))
+    file_rows = [r for r in gold_rows if any(cases[r["id"]].get("gold_refs") or [])]
+    out["Recall (gold file kept)"] = pct(sum(gold_file_kept(r, cases[r["id"]]) for r in file_rows), len(file_rows))
 
     kept_parts, answered_parts = [], []
     for r in single:
@@ -214,9 +253,10 @@ def measures(rows: list[dict], cases: dict[str, dict]) -> dict:
     echo_rows = [r for r in single if cases[r["id"]]["question"]]
     out["Echo"] = pct(sum(echoes(cases[r["id"]]["question"], r.get("raw_answer") or r["answer"]) for r in echo_rows),
                       len(echo_rows))
-    image_ref = [(r, invented_image(cases[r["id"]], r["answer"])) for r in single]
-    image_ref = [flag for _r, flag in image_ref if flag is not None]
-    out["Invented image (unsent)"] = pct(sum(image_ref), len(image_ref))
+    image_ref = [unsent_image_reply(cases[r["id"]], r["answer"]) for r in single]
+    image_ref = [verdict for verdict in image_ref if verdict is not None]
+    out["Unsent image: notice"] = pct(image_ref.count("notice"), len(image_ref))
+    out["Unsent image: unclear (to the judge)"] = pct(image_ref.count("unclear"), len(image_ref))
     out["Fixed refusal / missing note"] = pct(sum(bool(REFUSAL.search(r["answer"])) for r in single), len(single))
 
     citations = [(r, citation_facts(r, cases[r["id"]])) for r in single]
@@ -227,6 +267,22 @@ def measures(rows: list[dict], cases: dict[str, dict]) -> dict:
     out["Citations valid (label sent)"] = pct(len(labels) - len(invalid), len(labels))
     gold_cited = [c["gold_cited"] for _r, c in sourced if c["gold_cited"] is not None]
     out["Gold excerpt cited"] = pct(sum(gold_cited), len(gold_cited))
+
+    # Phase 2's gate: how much of what reached the model is a reference list or a title-only
+    # LMS note (read by the same shape rules as the filter), and how one file crowds the slots.
+    kept_sources = [s for r, _c in sourced for s in (r.get("retrieval") or {}).get("sources") or []]
+    shapes = [classify_chunk_text(s.get("text") or "", source_component=s.get("component"), settings=SHAPES_ON,
+                                  titles=(s.get("lesson_title"), s.get("course_title"), s.get("resource_title")))
+              for s in kept_sources]
+    out["Kept: reference lists"] = pct(shapes.count("references"), len(shapes))
+    out["Kept: title-only notes"] = pct(shapes.count("title_only"), len(shapes))
+    crowding = []
+    for r, _c in sourced:
+        per_file = Counter(s.get("resource_id") for s in (r.get("retrieval") or {}).get("sources") or [])
+        if per_file:
+            crowding.append(max(per_file.values()))
+    out["Kept: most sources from one file (mean / max)"] = (
+        f"{statistics.fmean(crowding):.2f} / {max(crowding)}" if crowding else "-")
 
     literal_rows = [r for r in single if cases[r["id"]].get("exact_literals")]
     out["Exact literals copied"] = pct(sum(all(x in r["answer"] for x in cases[r["id"]]["exact_literals"])
@@ -269,6 +325,14 @@ def stability(rows: list[dict]) -> dict:
     }
 
 
+def group_value(case: dict, by: str) -> str:
+    """``kind``/``lang`` as stored; ``course`` is the chosen course (or the material type)."""
+    if by == "course":
+        material = case["material"]
+        return str(material.get("course_id") or material.get("course_ref") or material["type"])
+    return case[by]
+
+
 def table(names: list[str], *, split: str, by: str | None) -> str:
     cases = load_cases()
     lines = []
@@ -283,12 +347,13 @@ def table(names: list[str], *, split: str, by: str | None) -> str:
     for one_split in splits:
         groups = {"all": None}
         if by:
-            groups.update({value: value for value in sorted({c[by] for c in cases.values() if c["split"] == one_split})})
+            groups.update({value: value for value in sorted({group_value(c, by) for c in cases.values()
+                                                             if c["split"] == one_split})})
         for label, value in groups.items():
             results = {}
             for name in names:
                 rows = [r for r in loaded[name] if r.get("id") in cases and cases[r["id"]]["split"] == one_split
-                        and (value is None or cases[r["id"]][by] == value)]
+                        and (value is None or group_value(cases[r["id"]], by) == value)]
                 results[name] = measures(rows, cases)
             keys = list(dict.fromkeys(k for result in results.values() for k in result))
             lines.append(f"\n### split={one_split}" + (f", {by}={label}" if value is not None else ""))
@@ -303,20 +368,21 @@ def table(names: list[str], *, split: str, by: str | None) -> str:
 # --- H4: the judge file -----------------------------------------------------------------------
 
 
-def judge_input(name: str, *, split: str, sample: int | None, seed: int = 7) -> Path:
+def judge_input(name: str, *, split: str, sample: int | None, seed: int = 7, kind: str | None = None) -> Path:
     cases = load_cases()
     rows, _events = load_run(name)
     chosen = {}
     for r in rows:
         if r.get("status") == "answered" and r.get("answer") and r.get("id") in cases \
-                and (split == "all" or cases[r["id"]]["split"] == split):
+                and (split == "all" or cases[r["id"]]["split"] == split) \
+                and (kind is None or cases[r["id"]]["kind"] == kind):
             chosen.setdefault(r["id"], r)
     items = sorted(chosen.values(), key=lambda r: r["id"])
     if sample and len(items) > sample:
         items = sorted(random.Random(seed).sample(items, sample), key=lambda r: r["id"])
     rubric = json.loads(RUBRIC.read_text(encoding="utf-8")).get("dimensions", {}) if RUBRIC.exists() else {}
     JUDGE_DIR.mkdir(parents=True, exist_ok=True)
-    out = JUDGE_DIR / f"{name}.{split}.input.jsonl"
+    out = JUDGE_DIR / f"{name}.{split}{'.' + kind if kind else ''}.input.jsonl"
     with out.open("w", encoding="utf-8") as sink:
         for r in items:
             case = cases[r["id"]]
@@ -364,18 +430,19 @@ def main(argv=None) -> int:
     t = sub.add_parser("table")
     t.add_argument("runs", nargs="+")
     t.add_argument("--split", default="dev", choices=("dev", "heldout", "all"))
-    t.add_argument("--by", choices=("kind", "lang"))
+    t.add_argument("--by", choices=("kind", "lang", "course"))
     j = sub.add_parser("judge-input")
     j.add_argument("run")
     j.add_argument("--split", default="dev", choices=("dev", "heldout", "all"))
     j.add_argument("--sample", type=int)
+    j.add_argument("--kind", help="only this case kind (e.g. image_ref_no_image: every one, no sample)")
     s = sub.add_parser("judge-score")
     s.add_argument("path", type=Path)
     args = parser.parse_args(argv)
     if args.command == "table":
         print(table(args.runs, split=args.split, by=args.by))
     elif args.command == "judge-input":
-        print(judge_input(args.run, split=args.split, sample=args.sample))
+        print(judge_input(args.run, split=args.split, sample=args.sample, kind=args.kind))
     else:
         print(judge_score(args.path))
     return 0

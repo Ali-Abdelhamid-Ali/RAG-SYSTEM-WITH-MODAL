@@ -73,6 +73,7 @@ _BOUNDS: dict[str, tuple[str, float, float, float, bool]] = {
     "gpu_gate_retry_seconds": ("RAVEN_JOB_GPU_GATE_RETRY_SECONDS", 2.0, 0.1, 60.0, False),
     "accept_lock_wait_seconds": ("RAVEN_JOB_ACCEPT_LOCK_WAIT_SECONDS", 30.0, 0.0, 120.0, False),
     "cold_start_pause_margin_seconds": ("RAVEN_JOB_COLD_START_PAUSE_MARGIN_SECONDS", 0.0, 0.0, 120.0, False),
+    "quarantine_interval_seconds": ("RAVEN_JOB_QUARANTINE_INTERVAL_SECONDS", 0.0, 0.0, 60.0, False),
 }
 
 
@@ -101,6 +102,11 @@ class DispatcherCapacitySettings:
     accept_lock_wait_seconds: float = 30.0
     #: ``0``: never pause claims while the model starts (see the docstring).
     cold_start_pause_margin_seconds: float = 0.0
+    #: Plan 2026-11-23, Part 3: the expired-generation sweep runs at most this
+    #: often per process (``0``: before every claim, as before).  A generation
+    #: lease lasts minutes, so a few seconds only delay making a crashed
+    #: generation visible; idle, the sweep was a quarter of all polling SQL.
+    quarantine_interval_seconds: float = 0.0
 
     def __post_init__(self) -> None:
         for field_name, (env_name, _default, minimum, maximum, integer) in _BOUNDS.items():

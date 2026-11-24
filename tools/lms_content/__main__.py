@@ -10,6 +10,10 @@ Commands (the manifest is ``lms-content-manifest-v1``, see ``manifest.py``)::
   verify                             read back what ``apply`` made (and, for lms, that the
           reader accepts the lesson's files and the count per lesson matches).
   remove  --yes                      delete only what the manifest recorded.
+  restage --revision R --yes         [--target library-local] a new version of every published
+          item, extracted and chunked again from the same local file (plan 2026-11-19, 4.3:
+          our originals are not retained after indexing).  The old version answers until
+          ``publish`` approves the new one once it is indexed.  Idempotent per revision.
 
 Targets:
 
@@ -79,6 +83,9 @@ def build_parser() -> argparse.ArgumentParser:
     remove.add_argument("--yes", action="store_true")
     remove.add_argument("--only-id", action="append", default=[], metavar="ID",
                         help="remove only these manifest item ids (repeatable); default: every recorded item")
+    restage = commands.add_parser("restage", parents=[common], help="library-local: re-extract published items")
+    restage.add_argument("--revision", required=True, help="a new name per pass, e.g. chunk-lists-20261119")
+    restage.add_argument("--yes", action="store_true")
     return parser
 
 
@@ -126,7 +133,10 @@ def main(
 
     if arguments.command == "plan":
         return _plan(manifest, target, arguments, out)
-    needs_yes = arguments.command in {"apply", "publish", "remove"}
+    needs_yes = arguments.command in {"apply", "publish", "remove", "restage"}
+    if arguments.command == "restage" and not arguments.local:
+        print("refused: restage is for --target library-local", file=err)
+        return EXIT_REFUSED
     if needs_yes and not arguments.yes:
         print(f"refused: {arguments.command} needs an explicit --yes (it writes).", file=err)
         return EXIT_REFUSED
@@ -148,6 +158,8 @@ def main(
             return _publish(manifest, client, target, out, err)
         if arguments.command == "verify":
             return _verify(manifest, client, target, out, err)
+        if arguments.command == "restage":
+            return _restage(manifest, client, arguments.revision, out, err)
         return _remove(manifest, client, target, out, err, only=set(arguments.only_id))
     except (ContentUploadError, httpx.HTTPError) as error:
         print(f"failed: {type(error).__name__}: {error if isinstance(error, ContentUploadError) else 'transport error'}", file=err)
@@ -291,6 +303,31 @@ def _verify(manifest, client, target, out, err) -> int:
             print(f"- {item.id}: {'ok' if ok else 'BAD'} state={state} indexed={None if version is None else version.get('indexed')}", file=out)
     save_manifest(manifest)
     return EXIT_FAILED if problems else EXIT_OK
+
+
+def _restage(manifest, client, revision: str, out, err) -> int:
+    revision = revision.strip()
+    if not revision or len(revision) > 64:
+        print("refused: --revision must be 1..64 characters", file=err)
+        return EXIT_REFUSED
+    staged = skipped = 0
+    for item in manifest.items:
+        result = item.result or {}
+        if not _done(item, "library") or not result.get("published") or result.get("restage_revision") == revision:
+            skipped += 1
+            continue
+        path = manifest.file_path(item)
+        accepted = client.stage(
+            path, refs=library_refs(course=item.course, chapter=item.chapter or "", lesson=item.lesson),
+            title=item.title, key=idempotency_key(f"{item.id}:{revision}", item.sha256),
+            content_type=_content_type(item, "library"), resource_id=result["resource_id"],
+        )
+        item.result = {**result, "previous_version_id": result["version_id"], "version_id": accepted["version_id"],
+                       "published": False, "verified": False, "restage_revision": revision}
+        save_manifest(manifest)
+        staged += 1
+    print(f"restaged={staged} skipped={skipped} next=publish --yes once indexed", file=out)
+    return EXIT_OK
 
 
 def _remove(manifest, client, target, out, err, *, only: set[str] | None = None) -> int:

@@ -22,7 +22,7 @@ PROMPTS_ROOT = Path(__file__).resolve().parents[4] / "scr" / "shared" / "prompts
 
 #: v11 (plan 2026-11-08 A5): the current-question line closes with the language rule.
 #: nx-d (owner, 2026-11-17): the firmer language rule.
-SOURCE_CONTRACT_SHA256 = "3be1a61d6db1814ec3fbb724ad1d793d6c258650e2366622bafd37eb302a1d04"
+SOURCE_CONTRACT_SHA256 = "957e26f880bf0f83cee5d34ada518c3f77c9fc4d672b38d908735bcfd8d699a4"  # 2026-11-19: + instructions_after_service_lead
 IMAGE_CONTRACT_SHA256 = "d292476bcc7a20973fb2b739c71adc0472b4f913df48bd8709ec3bbd028e865f"
 
 #: Modules whose ``__all__`` holds prompt text and version strings only.

@@ -2274,7 +2274,7 @@ def test_native_library_no_context_answers_once_from_general_knowledge_under_the
     [(method, payload)] = run.persisted
     assert method == "persist_native_answer_if_fenced"
     assert payload["answer_reason"] == "model"
-    assert payload["content"] == _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + model_text)
+    assert payload["content"] == _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + model_text, no_match_lead=True)
     decision = payload["answer_decision"]
     assert (
         decision.outcome, decision.citation_status, decision.fallback_status, decision.source_count,
@@ -2292,7 +2292,7 @@ def test_general_knowledge_answer_never_shows_a_marker_with_no_source(monkeypatc
     run = _run_m53_library_answer(monkeypatch, raw="General answer [S1].", mode="general")
 
     [(_method, payload)] = run.persisted
-    assert payload["content"] == _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\nGeneral answer .")
+    assert payload["content"] == _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\nGeneral answer .", no_match_lead=True)
     assert payload["answer_decision"].unknown_citation_count == 0
 
 
@@ -2422,7 +2422,9 @@ def test_a_copied_declaration_behind_an_unknown_marker_and_an_answer_is_declared
         )
 
         [(_method, payload)] = run.persisted
-        assert payload["content"] == _expected_no_source(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + model_text)
+        assert payload["content"] == _expected_no_source(
+            OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + model_text, no_match_lead=mode == "general",
+        )
         assert payload["answer_decision"].outcome == "outside_sources"
 
 
@@ -5278,13 +5280,15 @@ def test_educational_versions_and_historical_observation_survive_trace_redaction
 
 
 
-def _expected_no_source(legacy):
-    from scr.DB.schemas.native_library import GENERAL_KNOWLEDGE_FOOTERS, OUTSIDE_SOURCES_DECLARATIONS
+def _expected_no_source(legacy, *, no_match_lead: bool = False):
+    from scr.DB.schemas.native_library import MATERIAL_NO_MATCH_LEADS, OUTSIDE_SOURCES_DECLARATIONS
     for language, notice in OUTSIDE_SOURCES_DECLARATIONS.items():
         if legacy.startswith(notice + "\n\n"):
-            # Student-modes plan 2026-11-09 (owner): no fixed footer; the
-            # stored text is the model's answer itself.
-            return legacy[len(notice)+2:].rstrip()
+            # Student-modes plan 2026-11-09 (owner): no fixed footer.  Owner
+            # decision 2026-11-19: a chosen material with no match opens with
+            # one fixed line, in the question's language (English here).
+            answer = legacy[len(notice)+2:].rstrip()
+            return (MATERIAL_NO_MATCH_LEADS["en"] + "\n\n" + answer) if no_match_lead else answer
     return legacy
 
 
@@ -5435,7 +5439,9 @@ def _turn_json(turn_type="study_question", *, attachment=False, material=False) 
 
 @pytest.mark.parametrize("turn_type", ["study_question", "follow_up"])
 def test_a_study_answer_carries_min_tokens(monkeypatch, turn_type) -> None:
-    run = _run_m53_library_answer(monkeypatch, raw="Answer [S1].", turn=_turn_json(turn_type), answer_min_tokens=48)
+    # A follow-up needs an earlier turn (2026-11-19: with none it is clarified).
+    run = _run_m53_library_answer(monkeypatch, raw="Answer [S1].", turn=_turn_json(turn_type), answer_min_tokens=48,
+                                  earlier_answer="The retina is the light-sensitive layer.")
     assert run.generated[0]["min_tokens"] == 48
 
 
@@ -6155,3 +6161,98 @@ def test_the_pause_ends_at_the_margin_before_the_earliest_deadline() -> None:
     off = ColdStartClaimPause(margin_seconds=0, clock=lambda: now[0])
     off.note_wait(seconds_to_deadline=300)
     assert not off.enabled and not off.active()
+
+
+def test_attribution_is_off_by_default_and_never_loses_the_answer() -> None:
+    """Plan 2026-11-19 (4.5): the dispatcher's wrapper around ``attribute_citations``."""
+    from types import SimpleNamespace
+
+    import anyio
+
+    from scr.integrations.raven_job_service import NativeRavenJobGenerationHandler
+    from scr.shared.citation_support import CitationAttributionSettings
+
+    calls: list[dict] = []
+
+    class Assembler:
+        def __init__(self, result):
+            self.result = result
+
+        def attribute_citations(self, **kwargs):
+            calls.append(kwargs)
+            if isinstance(self.result, Exception):
+                raise self.result
+            return self.result
+
+    def handler(settings, result):
+        item = object.__new__(NativeRavenJobGenerationHandler)
+        item._citation_attribution = settings
+        item._library_context_assembler = Assembler(result)
+        item._thread_limiters = None
+        return item
+
+    job = SimpleNamespace(id=uuid4(), accepted_at=None)
+    context = SimpleNamespace(prompt=SimpleNamespace(sources=(SimpleNamespace(label="S1", text="x"),)))
+    answer = "A sentence without a label."
+
+    async def run(item):
+        return await item._attributed_answer(job=job, answer=answer, library_context=context)
+
+    assert anyio.run(run, handler(CitationAttributionSettings(), (answer + "!", 1))) == answer
+    assert calls == []
+    on = CitationAttributionSettings(enabled=True, min_score=0.5, max_sentences=3)
+    assert anyio.run(run, handler(on, ("A sentence without a label [S1].", 1))) == "A sentence without a label [S1]."
+    assert calls[-1]["min_score"] == 0.5 and calls[-1]["max_sentences"] == 3
+    assert anyio.run(run, handler(on, RuntimeError("reranker down"))) == answer
+
+
+
+def test_a_chosen_material_with_no_match_opens_with_the_fixed_line_in_the_question_language(monkeypatch) -> None:
+    """Owner decision 2026-11-19: a fixed line, the model's answer after it, and it is off by a setting."""
+    from scr.DB.schemas.native_library import MATERIAL_NO_MATCH_LEADS, strip_outside_sources_declarations
+    from scr.shared.prompts.settings import PromptSystemSettings
+
+    for lead in MATERIAL_NO_MATCH_LEADS.values():
+        # The line never re-enters a prompt as history.
+        assert strip_outside_sources_declarations(lead + "\n\nAnswer.") == "Answer."
+    assert PromptSystemSettings().no_match_lead_line is True
+    assert PromptSystemSettings.from_environment({"RAVEN_ANSWER_NO_MATCH_LEAD_LINE_ENABLED": "false"}).no_match_lead_line is False
+    from scr.stores.library.retrieval_context import _outside_sources_instructions
+    # With the service's line, the model is no longer asked for its own notice.
+    assert "Open with one" in _outside_sources_instructions("en")
+    assert "Open with one" not in _outside_sources_instructions("en", service_lead=True)
+
+
+def test_a_search_that_ran_out_of_time_retries_instead_of_failing(monkeypatch) -> None:
+    """Plan 2026-11-23, E16: a slow Qdrant or embedding is transient, not a broken invariant."""
+    from scr.stores.library.contracts import LibrarySearchDeadlineExceeded
+
+    world = _cold_upstream_world(
+        monkeypatch, failures=1, readiness=_Readiness(),
+        error=lambda: LibrarySearchDeadlineExceeded("library search deadline exceeded"),
+    )
+    _claims(world, 2)
+
+    reschedules = [kwargs for method, kwargs in world.calls if method == "reschedule_pre_dispatch"]
+    assert [(kwargs["failure_kind"], kwargs["counts_as_provider_rejection"]) for kwargs in reschedules] == [
+        ("library_context_transient", True),
+    ]
+    assert not any(method == "fail_pre_dispatch" for method, _ in world.calls)
+    assert len(world.generated) == 1, "the second attempt answered"
+
+
+def test_a_lease_store_outage_requeues_the_job_and_never_ends_the_dispatcher(monkeypatch) -> None:
+    """Plan 2026-11-23, E14: a Redis error at the channel lease used to escape to the claim loop."""
+    world = _cold_upstream_world(monkeypatch, failures=0, readiness=_Readiness())
+    handler = world.dispatcher._native_generation_handler
+    handler = getattr(handler, "__self__", handler)
+
+    async def down(**_kwargs):
+        raise ConnectionError("redis down")
+
+    handler._chat._leases.acquire = down
+    asyncio.run(world.dispatcher._run_claimed_generation_in_span(world.job))
+
+    reschedules = [kwargs for method, kwargs in world.calls if method == "reschedule_pre_dispatch"]
+    assert [kwargs["failure_kind"] for kwargs in reschedules] == ["channel_lease_unavailable"]
+    assert world.generated == [] and not any(method == "fail_pre_dispatch" for method, _ in world.calls)

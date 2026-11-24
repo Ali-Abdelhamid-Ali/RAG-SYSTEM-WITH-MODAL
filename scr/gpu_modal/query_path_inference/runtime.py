@@ -216,6 +216,9 @@ class QueryRuntime:
             command += ["--cuda-graph-bs-decode", *(str(size) for size in self._settings.sglang_cuda_graph_batch_sizes)]
         if self._settings.sglang_enable_metrics:
             command.append("--enable-metrics")
+        if self._settings.sglang_enable_cache_report:
+            # Adds ``usage.prompt_tokens_details.cached_tokens`` only (plan 2026-11-24, Part 6).
+            command.append("--enable-cache-report")
         if self._settings.sglang_enable_custom_logit_processor:
             # Only the server-injected decoding guard uses it (http_server.py).
             command.append("--enable-custom-logit-processor")

@@ -376,3 +376,70 @@ def test_the_chunker_records_its_sentence_split_version():
     chunker = SemanticDocumentChunker(embed=lambda texts: [], token_count=len,
                                       embedding_revision="e", tokenizer_revision="t")
     assert chunker.provenance["sentence_split"] == module.SENTENCE_SPLIT_VERSION == "latin-arabic-v2"
+
+
+def test_a_list_marker_is_not_a_sentence_end_when_lists_are_kept() -> None:
+    """Plan 2026-11-19 (4.3): production cut «… three layers are: 1.» from its list."""
+    import re
+
+    from scr.stores.documents.semantic_chunker import (
+        _SENTENCE_SPLIT_REGEX, _SENTENCE_SPLIT_REGEX_LISTS, _last_sentence_boundary,
+    )
+
+    text = (
+        "Histologically the retina consists of 10 layers.\n"
+        "The most important three layers are:\n1. Inner receptor cell layer (rods & cones)\n"
+        "2. Intermediate layer of bipolar neurons\n3. Ganglion cells. The macula has cones."
+    )
+    old = re.split(_SENTENCE_SPLIT_REGEX, text)
+    assert any(part.endswith("are:\n1.") for part in old)
+    kept = re.split(_SENTENCE_SPLIT_REGEX_LISTS, text)
+    assert kept == [
+        "Histologically the retina consists of 10 layers.",
+        "The most important three layers are:\n1. Inner receptor cell layer (rods & cones)\n"
+        "2. Intermediate layer of bipolar neurons\n3. Ganglion cells.",
+        "The macula has cones.",
+    ]
+    # The token cap never picks a list marker as the last boundary either.
+    end = text.index("Inner")
+    assert text[_last_sentence_boundary(text, 0, end) - 3:].startswith("1. ")
+    assert _last_sentence_boundary(text, 0, end, keep_list_markers=True) == text.index("The most")
+    # An ordinary number closing a sentence still ends it; a colon list on one line is kept whole.
+    assert re.split(_SENTENCE_SPLIT_REGEX_LISTS, "The total is 15. Next one.") == ["The total is 15.", "Next one."]
+    assert re.split(_SENTENCE_SPLIT_REGEX_LISTS, "Layers are: 1. rods and cones.") == ["Layers are: 1. rods and cones."]
+    # Inside a line, "2." after a word reads like a sentence ending in a number: still a split.
+    assert len(re.split(_SENTENCE_SPLIT_REGEX_LISTS, "Layers are: 1. rods 2. cones.")) == 2
+    assert re.split(_SENTENCE_SPLIT_REGEX_LISTS, "Tunics:\na. pigmented layer\nb. nervous layer.") == [
+        "Tunics:\na. pigmented layer\nb. nervous layer.",
+    ]
+
+
+def test_keeping_lists_is_recorded_in_the_chunking_provenance() -> None:
+    from scr.stores.documents.semantic_chunker import (
+        SENTENCE_SPLIT_VERSION, SENTENCE_SPLIT_VERSION_LISTS, SemanticDocumentChunker,
+    )
+
+    def chunker(keep):
+        return SemanticDocumentChunker(
+            embed=lambda texts: [[1.0] for _ in texts], token_count=lambda text: len(text.split()),
+            embedding_revision="e", tokenizer_revision="t", keep_list_markers=keep,
+        )
+
+    assert chunker(False).provenance["sentence_split"] == SENTENCE_SPLIT_VERSION
+    assert chunker(True).provenance["sentence_split"] == SENTENCE_SPLIT_VERSION_LISTS
+    assert chunker(False).fingerprint != chunker(True).fingerprint
+
+
+def test_a_list_longer_than_one_chunk_is_cut_at_the_start_of_an_item_line() -> None:
+    """Review 2026-11-19: with list markers kept, a long list still gets a clean cut."""
+    from scr.stores.documents.semantic_chunker import _apply_exact_token_cap
+
+    lines = [f"{index}. item number {index} has several words in it" for index in range(1, 41)]
+    text = "The causes are:\n" + "\n".join(lines)
+    pieces = _apply_exact_token_cap(
+        text, [(0, len(text))], lambda value: len(value.split()), 60, float("inf"), keep_list_markers=True,
+    )
+    assert len(pieces) > 1
+    for _start, end, _capped, _forced in pieces[:-1]:
+        # Each cut lands right before an item number, never inside a word.
+        assert text[end - 1] == "\n" and text[end].isdigit()

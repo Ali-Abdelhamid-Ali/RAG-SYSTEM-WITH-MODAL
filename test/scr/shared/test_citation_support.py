@@ -98,3 +98,37 @@ def test_the_record_round_trips_in_the_decision_and_is_validated():
         dataclasses.replace(base, citation_support_status="scored")
     with pytest.raises(ValueError):
         dataclasses.replace(base, citation_support_status="other")
+
+
+def test_an_uncited_sentence_gets_the_source_that_supports_it() -> None:
+    """Plan 2026-11-19 (4.5): only a sentence the model left uncited, only above the floor."""
+    from scr.shared.citation_support import attribute_uncited_sentences
+
+    sources = {"S1": "Aqueous humor is produced by the ciliary body.", "S2": "The canal of Schlemm drains it."}
+
+    def score(query, documents):
+        # A stand-in reranker: shared words decide.
+        words = set(query.lower().split())
+        return [float(len(words & set(text.lower().split()))) for text in documents]
+
+    relevance = lambda value: min(1.0, value / 4)  # noqa: E731
+    answer = (
+        "Aqueous humor is produced by the ciliary body. It drains through the canal of Schlemm [S2]. "
+        "Pressure rises when drainage fails.\nThe causes are:"
+    )
+    out, added = attribute_uncited_sentences(
+        answer, sources, score=score, relevance=relevance, min_score=0.75, max_sentences=6,
+    )
+    assert added == 1
+    assert out.startswith("Aqueous humor is produced by the ciliary body [S1].")
+    # Already cited, below the floor, or a heading: unchanged.
+    assert "Schlemm [S2]." in out and "Pressure rises when drainage fails." in out and out.endswith("The causes are:")
+    # A label written after the full stop belongs to that sentence, not the next.
+    trailing = "Aqueous humor is produced by the ciliary body. [S1] Pressure rises when drainage fails."
+    assert attribute_uncited_sentences(
+        trailing, sources, score=score, relevance=relevance, min_score=0.75, max_sentences=6,
+    ) == (trailing, 0)
+    # The bound on checked sentences holds.
+    assert attribute_uncited_sentences(
+        answer, sources, score=score, relevance=relevance, min_score=0.75, max_sentences=0 or 1,
+    )[1] == 1

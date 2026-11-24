@@ -33,6 +33,8 @@ from typing import Any, Literal
 
 from sqlalchemy import select
 
+from scr.shared import job_attempt_memo
+from scr.shared.job_attempt_memo import JobAttemptMemoSettings
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.integrations.assistant_mobile.delivery import MobileStoredDelivery
 from scr.integrations.raven_job_contract import DeliveryPort, RavenDeliveryCallback, RavenDeliveryReceipt
@@ -88,9 +90,16 @@ def mobile_question_source(
 class MobileTurnHistory:
     """``NativeRavenHistoryProvider`` of mobile conversations, read from ``rag_chat_jobs``."""
 
-    def __init__(self, session_factory: Callable[[], Any], *, site: str) -> None:
+    def __init__(
+        self, session_factory: Callable[[], Any], *, site: str, attempt_memo: JobAttemptMemoSettings | None = None,
+    ) -> None:
         self._session_factory = session_factory
         self._adapter = RavenNativeSourceAdapter(site=site, resolver=self)
+        # Plan 2026-11-23, Part 3 (أ)3: one answer attempt verifies its source and
+        # then reads its history from the same rows; the second read reuses the
+        # first (``RAVEN_JOB_ATTEMPT_MEMO_SECONDS``).  Both happen before the
+        # attempt writes its answer; a summary or a delivery is another attempt.
+        self._attempt_memo = attempt_memo if attempt_memo is not None else JobAttemptMemoSettings()
 
     # The adapter's resolver port: one message by id.
     def resolve(self, *, access: StudentAccessContext, site: str, channel_id: str, message_id: str) -> RavenNativeSourceCandidate:
@@ -102,6 +111,16 @@ class MobileTurnHistory:
     def _candidates(self, *, owner_user_id: str, site: str, channel_id: str) -> list[RavenNativeSourceCandidate]:
         if not is_mobile_channel(channel_id):
             raise RavenNativeSourceDenied("not a mobile channel")
+        settings = getattr(self, "_attempt_memo", None) or JobAttemptMemoSettings()
+        key = (owner_user_id, site, channel_id)
+        known, candidates = job_attempt_memo.recall("mobile_turns", key, settings)
+        if known:
+            return list(candidates)
+        candidates = self._read_candidates(owner_user_id=owner_user_id, site=site, channel_id=channel_id)
+        job_attempt_memo.remember("mobile_turns", key, tuple(candidates), settings)
+        return candidates
+
+    def _read_candidates(self, *, owner_user_id: str, site: str, channel_id: str) -> list[RavenNativeSourceCandidate]:
         with self._session_factory() as session:
             rows = session.scalars(
                 select(RagChatJob).where(

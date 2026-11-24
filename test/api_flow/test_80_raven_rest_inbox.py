@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from sqlalchemy import text
 
 from scr.shared.bidi import LRI, PDI, RLM
@@ -268,3 +270,21 @@ def test_a_manual_upload_into_an_lms_course_must_name_one_of_its_chapters_lesson
     assert upload().status_code == 400, "an LMS course upload without a lesson"
     assert upload(lesson_ref=lms_node_alias("lesson", "no-such-lesson")).status_code == 409
     assert upload(lesson_ref=LMS_LESSON_ALIAS).status_code == 202
+
+
+def _summary_jobs(ctx: j.JourneyContext) -> int:
+    with ctx.api.app.state.raven_chat_session_factory() as session:
+        return session.execute(text("SELECT COUNT(*) FROM rag_chat_jobs WHERE kind = 'summary'")).scalar_one()
+
+
+@pytest.mark.parametrize(("precheck", "summaries"), [("true", 0), ("false", 1)])
+def test_a_short_conversation_queues_no_summary_when_the_answer_proves_none_is_due(
+    db, start_api, api_flow_world, tmp_path, precheck, summaries,
+) -> None:
+    """Plan 2026-11-23, E25: the answer's over-estimate decides; off keeps the summary job."""
+    ctx = _world(start_api, api_flow_world, tmp_path, RAVEN_SUMMARY_PRECHECK_ENABLED=precheck)
+    _ask(ctx, "/مادة 1")
+    before = _summary_jobs(ctx)
+    question, job = _ask(ctx, QUESTION)
+    assert job["state"] == "delivered"
+    assert _summary_jobs(ctx) - before == summaries

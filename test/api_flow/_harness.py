@@ -188,6 +188,10 @@ def apply_runtime_environment(monkeypatch, runtime: Runtime, *, tmp_path: Path, 
         "RAVEN_JOB_GENERATION_LEASE_SECONDS": "60",
         "RAVEN_JOB_POLLING_SECONDS": "0.05",
         "RAVEN_JOB_DISPATCH_CONCURRENCY": "1",
+        # Plan 2026-11-23, Part 3 (أ): the journeys run with database pin scopes
+        # on (off is the production default until measured), so the network
+        # guard proves no remote call runs inside one.
+        "RAVEN_DB_CONNECTION_PIN_ENABLED": "true",
         "RAVEN_JOB_DELIVERY_RETRY_DELAY_SECONDS": "0.2",
         "RAVEN_JOB_KNOWN_REJECTION_DELAY_SECONDS": "0.2",
         "RAVEN_NATIVE_PERSISTENCE_ENABLED": "true",

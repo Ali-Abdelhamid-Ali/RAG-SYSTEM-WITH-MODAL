@@ -92,9 +92,28 @@ def test_the_setting_and_the_turn_scope_decide():
     settings = TurnSearchSettings()
     assert settings.whole_document_page_kinds == ("toc",)
     whole = _turn_search_arguments(analysis("whole_document"), settings, TurnAnalysisSettings())
-    assert whole == {"include_page_kinds": ("toc",)}
+    assert whole == {"include_page_kinds": ("toc",), "document_overview_sources": 6}
     assert "include_page_kinds" not in _turn_search_arguments(analysis("passage"), settings, TurnAnalysisSettings())
-    off = TurnSearchSettings.from_environment({"RAVEN_LIBRARY_WHOLE_DOCUMENT_PAGE_KINDS": "off"})
+    off = TurnSearchSettings.from_environment({"RAVEN_LIBRARY_WHOLE_DOCUMENT_PAGE_KINDS": "off",
+                                               "RAVEN_LIBRARY_DOCUMENT_OVERVIEW_SOURCES": "0"})
     assert _turn_search_arguments(analysis("whole_document"), off, TurnAnalysisSettings()) == {}
     with pytest.raises(ValueError, match="RAVEN_LIBRARY_WHOLE_DOCUMENT_PAGE_KINDS"):
         TurnSearchSettings(whole_document_page_kinds=("toc!",))
+
+
+def test_the_document_overview_is_asked_only_for_a_whole_document_question():
+    """L7 root fix (2026-11-19): ``RAVEN_LIBRARY_DOCUMENT_OVERVIEW_SOURCES``, off by default."""
+    from scr.integrations.raven_job_service import _turn_search_arguments
+    from scr.shared.prompts import turn
+
+    def analysis(scope):
+        return turn.TurnAnalysis(turn_type="study_question", refers_to_attachment=False,
+                                 refers_to_selected_material=True, question_scope=scope)
+
+    assert TurnSearchSettings().document_overview_sources == 6
+    on = TurnSearchSettings.from_environment({"RAVEN_LIBRARY_DOCUMENT_OVERVIEW_SOURCES": "6"})
+    assert _turn_search_arguments(analysis("whole_document"), on, TurnAnalysisSettings())["document_overview_sources"] == 6
+    assert "document_overview_sources" not in _turn_search_arguments(analysis("passage"), on, TurnAnalysisSettings())
+    for bad in ("21", "x"):
+        with pytest.raises(ValueError, match="RAVEN_LIBRARY_DOCUMENT_OVERVIEW_SOURCES"):
+            TurnSearchSettings.from_environment({"RAVEN_LIBRARY_DOCUMENT_OVERVIEW_SOURCES": bad})

@@ -102,6 +102,11 @@ class GpuRequestTelemetry:
     queue_wait_ms: int | None = None
     batch_size: int | None = None
     refusal_reason: str | None = None
+    # Plan 2026-11-24 (Part 6): a non-streamed chat's token counts from the
+    # model's own ``usage``, so GPU work per route can be measured.  Counts only.
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    cached_tokens: int | None = None
 
 
 _REQUEST_TELEMETRY: ContextVar[GpuRequestTelemetry | None] = ContextVar("rag_gpu_request_telemetry", default=None)

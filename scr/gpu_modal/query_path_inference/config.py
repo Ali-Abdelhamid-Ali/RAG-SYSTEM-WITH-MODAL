@@ -18,6 +18,9 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 _ENV_PREFIX = "RAG_QUERY_"
+LIVE_MODAL_APP_NAME = "rag-query-path-inference"
+EXPERIMENT_MODAL_APP_NAME = "rag-query-path-inference-exp"
+ModalAppName = Literal["rag-query-path-inference", "rag-query-path-inference-exp"]
 
 # The accepted input set for this module's one strict boolean gate,
 # ``allow_scale_to_zero``.  It mirrors ``scr/shared/env_flags.py``'s
@@ -99,6 +102,10 @@ class QueryPathSettings(BaseModel):
     # development default; L40S (48 GB) is the production size and the owner's
     # choice when L4 capacity runs out (2026-11-01).  Set RAG_QUERY_MODAL_GPU.
     modal_gpu: Literal["L4", "L40S"] = Field("L4", description="One GPU type per Modal container.")
+    # Plan 2026-11-24 (Part 6): capacity experiments run on their own app so a
+    # trial profile never replaces the app students use.  prepare2 always
+    # forces the live name; the experiment app is held to one container.
+    modal_app_name: ModalAppName = Field(LIVE_MODAL_APP_NAME, description="Modal app this deployment registers as.")
     vision_wire_diagnostic_request_id: str | None = Field(
         None, description="One canonical request UUID for one metadata-only last-hop capture per container; off by default."
     )
@@ -183,6 +190,9 @@ class QueryPathSettings(BaseModel):
         (), description="Explicit decode CUDA-graph batch sizes, comma-separated; empty keeps SGLang's list.",
     )
     sglang_enable_metrics: bool = Field(True, description="Require SGLang queue/token metrics.")
+    sglang_enable_cache_report: bool = Field(
+        False, description="Ask SGLang to report prefix-cache hits in each completion's usage (capacity measurement)."
+    )
     # The decoding guard (plan 2026-11-08, phase 4): SGLang's built-in
     # ``DeepseekOCRNoRepeatNGramLogitProcessor`` bans any token that would
     # repeat an n-gram of the last ``window`` tokens of prompt + answer, so a
@@ -408,6 +418,8 @@ class QueryPathSettings(BaseModel):
             raise ValueError("decoding_guard_window_size must be at least decoding_guard_ngram_size")
         if self.max_containers > self.max_containers_ceiling:
             raise ValueError("max_containers cannot exceed max_containers_ceiling")
+        if self.modal_app_name == EXPERIMENT_MODAL_APP_NAME and self.max_containers != 1:
+            raise ValueError("the experiment app is limited to one container")
         if self.min_containers > self.max_containers:
             raise ValueError("min_containers cannot exceed max_containers")
         if self.buffer_containers > self.max_containers:
@@ -567,6 +579,7 @@ class QueryPathSettings(BaseModel):
 # Table data for deployment documentation.  It remains close to the validated
 # field definitions so an operator cannot accidentally document a different knob.
 QUERY_PARAMETER_DOCS: tuple[ParameterDoc, ...] = (
+    ParameterDoc("modal_app_name", "Modal app name the deployment registers as.", "Set to the -exp name only for a capacity experiment.", "prepare2 always deploys the live name.", "The experiment app runs at most one container and never replaces production."),
     ParameterDoc("modal_gpu", "GPU type per container.", "Never without a measured deployment change.", "Never without a measured deployment change.", "One GPU is required because tensor parallel size is one."),
     ParameterDoc("min_containers / max_containers / buffer_containers", "Warm-pool floor, ceiling, and active-load spare containers.", "Increase to reduce cold starts after cost/latency measurement.", "Decrease to reduce reserved GPU cost.", "The approved start is one fixed L4 container; schedules are disabled."),
     ParameterDoc("allow_scale_to_zero", "Explicit gate permitting a scale-to-zero (min=0) serving deployment for a non-serving phase.", "Enable only while nobody is being served, to stop a warm L4 billing continuously.", "Keep disabled for any student-facing serving deployment.", "Deployment requires min_containers=0 exactly when this is enabled; max=1/buffer=0 stay mandatory either way. Scaling to zero trades continuous idle cost for an unmeasured cold model load on the first request."),

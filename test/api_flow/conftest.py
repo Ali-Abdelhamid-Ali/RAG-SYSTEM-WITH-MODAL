@@ -178,3 +178,5 @@ def start_api(monkeypatch, tmp_path, api_flow_world, request):
         yield start
     finally:
         stack.close()
+    # Plan 2026-11-23, Part 3 (أ): no remote call may run while a connection is pinned.
+    assert api_flow_world.router.pinned_calls == [], api_flow_world.router.pinned_calls

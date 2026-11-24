@@ -7,6 +7,9 @@ can be mistaken for durable work after an API restart.
 
 from __future__ import annotations
 
+from scr.shared import job_attempt_memo
+from scr.shared.job_attempt_memo import JobAttemptMemoSettings, job_attempt_scope
+from scr.DB.connection_pin import ConnectionPinSettings, PinnableSessionFactory
 from scr.shared import local_gpu_gate
 from scr.shared.env_flags import strict_boolean
 from scr.shared.image_type import MAX_QUESTION_IMAGES
@@ -18,7 +21,9 @@ from scr.shared.answer_quality import (
 )
 from scr.shared.answer_check import AnswerCheck, check_answer, record_answer_check
 from scr.shared.answer_style import STYLE_INSTRUCTION, without_emoji
-from scr.shared.citation_support import CitationSupportRecord, CitationSupportSettings, answer_sentences
+from scr.shared.citation_support import (
+    CitationAttributionSettings, CitationSupportRecord, CitationSupportSettings, answer_sentences,
+)
 from scr.integrations.raven_answer_pivot import AnswerPivotSettings, pivot_messages, run_answer_pivot
 from scr.shared.prompts import attachment as attachment_prompts
 from scr.shared.prompts import pivot as pivot_prompts
@@ -44,9 +49,10 @@ from scr.shared.prompts.settings import PromptSystemSettings, TurnAnalysisSettin
 from enum import Enum
 import asyncio
 import signal
-from contextlib import contextmanager, suppress, AsyncExitStack
+from contextlib import contextmanager, nullcontext, suppress, AsyncExitStack
 import copy
 from dataclasses import dataclass, is_dataclass, replace as _dataclass_replace
+from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
@@ -174,7 +180,13 @@ from scr.trace_export import (
     running_job_trace_sink,
 )
 from scr.trace_redaction import FULL as TRACE_FULL_TEXT_MODE, TraceExportSettings, capture_prompt_context
-from scr.stores.library.contracts import LibraryAccessDenied, LibraryActor, LibraryConflict, canonical_lms_course_ref
+from scr.stores.library.contracts import (
+    LibraryAccessDenied,
+    LibraryActor,
+    LibraryConflict,
+    LibrarySearchDeadlineExceeded,
+    canonical_lms_course_ref,
+)
 from scr.stores.library.retrieval_context import (
     AuthorizedLibraryRetrievalService,
     BoundedRetrievalPostProcessor,
@@ -187,6 +199,7 @@ from scr.stores.library.retrieval_context import (
     RetrievalPostProcessingPolicy,
     SOURCE_GROUNDED_PROMPT_VERSION,
     apply_cited_sources_block,
+    encode_untrusted_text,
     normalize_citation_markers,
     prompt_contract_evidence,
     strip_cited_sources_block,
@@ -206,6 +219,7 @@ from scr.stores.library.answer_contract import (
 )
 from scr.DB.schemas.native_library import (
     IMAGE_EDUCATIONAL_DECLARATIONS,
+    MATERIAL_NO_MATCH_LEADS,
     NativeAnswerDecision,
     NativeLibrarySelection,
     history_answer_text,
@@ -596,6 +610,8 @@ class RavenJobRuntimeSettings:
     turn_analysis: TurnAnalysisSettings = TurnAnalysisSettings()
     #: The record-only citation-support check (``RAVEN_CITATION_SUPPORT_*``, plan 2026-11-08 A6).
     citation_support: CitationSupportSettings = CitationSupportSettings()
+    #: Plan 2026-11-19 (4.5): a reference for an uncited sentence (``RAVEN_CITATION_ATTRIBUTION_*``), off.
+    citation_attribution: CitationAttributionSettings = CitationAttributionSettings()
     #: How the turn analysis shapes the library search (``RAVEN_LIBRARY_SEARCH_QUERY_SOURCE``,
     #: ``RAVEN_LIBRARY_DECOMPOSITION_*``, plan 2026-11-08 A7); off by default.
     turn_search: TurnSearchSettings = TurnSearchSettings()
@@ -625,6 +641,7 @@ class RavenJobRuntimeSettings:
             answer_quality=AnswerQualitySettings.from_environment(),
             turn_analysis=TurnAnalysisSettings.from_environment(),
             citation_support=CitationSupportSettings.from_environment(),
+            citation_attribution=CitationAttributionSettings.from_environment(),
             turn_search=TurnSearchSettings.from_environment(),
             answer_pivot=AnswerPivotSettings.from_environment(),
             capacity=DispatcherCapacitySettings.from_environment(),
@@ -983,7 +1000,10 @@ def _turn_facts(selection_json: Any, *, files_attached: int = 0) -> turn_prompts
     )
 
 
-def _turn_route(analysis: turn_prompts.TurnAnalysis | None, facts: turn_prompts.TurnFacts) -> TurnRoute:
+def _turn_route(
+    analysis: turn_prompts.TurnAnalysis | None, facts: turn_prompts.TurnFacts, *,
+    earlier_turns: int | None = None, follow_up_needs_history: bool = True,
+) -> TurnRoute:
     """The one routing table of the turn analysis.
 
     A turn with an image is always answered: the image is the question.  No
@@ -1006,6 +1026,9 @@ def _turn_route(analysis: turn_prompts.TurnAnalysis | None, facts: turn_prompts.
     if analysis.turn_type == "social":
         return "social"
     if analysis.turn_type == "unclear":
+        return "clarify"
+    if follow_up_needs_history and analysis.turn_type == "follow_up" and earlier_turns == 0:
+        # 2026-11-19: nothing earlier to follow up on (a structural fact, not a word).
         return "clarify"
     return "answer"
 
@@ -1106,6 +1129,9 @@ def _turn_search_arguments(
     if analysis.question_scope == "whole_document" and search.whole_document_page_kinds:
         # L7 (2026-11-10): "what does this book cover" also reads its table of contents.
         arguments["include_page_kinds"] = search.whole_document_page_kinds
+    if analysis.question_scope == "whole_document" and search.document_overview_sources:
+        # L7 root fix (2026-11-19): one chosen file's own chunks, spread over it.
+        arguments["document_overview_sources"] = search.document_overview_sources
     parts = tuple(analysis.sub_questions[:limits.sub_questions_max])
     if search.decomposition_enabled and len(parts) >= 2:
         arguments.update(
@@ -1140,6 +1166,11 @@ def _with_fact_before_question(messages: Sequence[ChatMessage], *, fact: str, qu
 
     A structural fact the model must act on (Harness² L2: a labelled line just
     before the question is followed and never echoed).
+
+    The library prompts carry the question JSON-encoded (``encode_untrusted_text``),
+    so that form is looked for first: the raw text would be found *inside* its
+    quotes and the fact would land in the middle of the question (plan
+    2026-11-19, 4.2).  The raw text is the fallback for a plain chat turn.
     """
 
     result = list(messages)
@@ -1147,8 +1178,11 @@ def _with_fact_before_question(messages: Sequence[ChatMessage], *, fact: str, qu
         message = result[index]
         if message.role == "user":
             content = message.content.rstrip()
-            needle = question.strip()
-            at = content.rfind(needle) if needle else -1
+            at = -1
+            for needle in (encode_untrusted_text(question.strip()), question.strip()):
+                at = content.rfind(needle) if needle else -1
+                if at >= 0:
+                    break
             line = fact + "\n"
             result[index] = _dataclass_replace(
                 message, content=content[:at] + line + content[at:] if at >= 0 else line + content,
@@ -1344,6 +1378,33 @@ def _native_history_for_selection_epoch(
     )
 
 
+#: E25: messages that may reach the channel between a question and its reply
+#: (one more question and its answer), added to the over-estimate.
+SUMMARY_PRECHECK_MARGIN_MESSAGES = 2
+
+
+def _summary_may_be_due(
+    page: Sequence[Any], *, answer: str, source_revision: int, memory_token_budget: int, history_limit: int,
+) -> bool:
+    """Whether a summary could be due after this answer (plan 2026-11-23, E25).
+
+    An over-estimate of what the summary job would read: every message of the
+    page this answer fetched (never fewer than the summary keeps after its
+    watermark), the answer itself, and ``SUMMARY_PRECHECK_MARGIN_MESSAGES``
+    more.  ``native_summary_compaction_needed`` only grows with more messages,
+    so ``False`` here proves the summary would skip.  An edited question
+    rebuilds its summary from raw history, so it always counts as due.
+    """
+
+    if source_revision > 1:
+        return True
+    filler = SimpleNamespace(content="")
+    estimate = [*page, SimpleNamespace(content=answer), *([filler] * SUMMARY_PRECHECK_MARGIN_MESSAGES)]
+    return native_summary_compaction_needed(
+        estimate, memory_token_budget=memory_token_budget, history_limit=history_limit,
+    )
+
+
 def native_summary_compaction_needed(
     records: Sequence[Any], *, memory_token_budget: int, history_limit: int,
 ) -> bool:
@@ -1428,9 +1489,14 @@ class NativeRavenJobGenerationHandler:
         turn_search: TurnSearchSettings | None = None,
         answer_pivot: AnswerPivotSettings | None = None,
         pending_files: PendingFileStates | None = None,
+        citation_attribution: CitationAttributionSettings | None = None,
         thread_limiters: DispatcherThreadLimiters | None = None,
+        summary_precheck: bool = False,
     ) -> None:
         self._session_factory = session_factory
+        # Plan 2026-11-23, E25 (``RAVEN_SUMMARY_PRECHECK_ENABLED``): the answer
+        # decides whether its conversation may need a summary at all.
+        self._summary_precheck = bool(summary_precheck)
         # Capacity plan 2026-11-09: retrieval and direct Frappe reads run on
         # their own thread budgets, so they never take the threads the short
         # database calls need.  ``None`` (tests, one-off tools) uses anyio's
@@ -1445,6 +1511,10 @@ class NativeRavenJobGenerationHandler:
         self._turn_search = turn_search if turn_search is not None else TurnSearchSettings()
         # ``RAVEN_CITATION_SUPPORT_*`` (plan 2026-11-08 A6), read once at the edge.
         self._citation_support = citation_support if citation_support is not None else CitationSupportSettings()
+        # ``RAVEN_CITATION_ATTRIBUTION_*`` (plan 2026-11-19, 4.5), read once at the edge.
+        self._citation_attribution = (
+            citation_attribution if citation_attribution is not None else CitationAttributionSettings()
+        )
         # ``RAVEN_TURN_ANALYSIS_*`` (2026-11-05, plan C1), read once at the edge.
         self._turn_analysis = turn_analysis if turn_analysis is not None else TurnAnalysisSettings()
         self._chat = chat_service
@@ -1607,7 +1677,17 @@ class NativeRavenJobGenerationHandler:
         stage = "native_reconcile"
         stage_started = time.monotonic()
         run_id: UUID | None = None
-        if await self._native_call("reconcile_native_persisted_answer", job_id=job.id, lease_fence=job.lease_fence):
+        # Plan 2026-11-23, Part 3 (أ): the reconcile read and the deadline check, on one connection.
+        async with _db_stretch(getattr(self, "_session_factory", None)):
+            reconciled = await self._native_call(
+                "reconcile_native_persisted_answer", job_id=job.id, lease_fence=job.lease_fence)
+            if not reconciled:
+                try:
+                    await self._native_library_remaining_or_fail(job)
+                    deadline_exhausted = False
+                except NativeLibraryDeadlineExceeded:
+                    deadline_exhausted = True
+        if reconciled:
             _stage_timing(job.id, stage, stage_started, outcome="reconciled")
             return
         # Establish the durable local-query wall before history or image work.
@@ -1616,9 +1696,7 @@ class NativeRavenJobGenerationHandler:
         # ago, but under a burst the window between the two closes (cold run
         # 2026-11-10): handled here like every later checkpoint, never raised
         # to the claim loop, whose task group would end the whole dispatcher.
-        try:
-            await self._native_library_remaining_or_fail(job)
-        except NativeLibraryDeadlineExceeded:
+        if deadline_exhausted:
             _stage_timing(job.id, stage, stage_started, outcome="deadline_exhausted")
             self._preview(job, "failed", state="failed")
             return
@@ -1632,14 +1710,16 @@ class NativeRavenJobGenerationHandler:
         job = await self._await_pending_files(job)
         if job is None:
             return
-        lease = await self._chat._leases.acquire(
-            key=f"raven-chat:{job.site}:{job.channel_id}",
+        lease = await self._acquire_channel_lease(
+            job,
             lease_seconds=self._chat._settings.request_timeout_seconds + 10
             # v10 runs the bounded plan call first under the same channel lease.
             + (self._prompt_settings.plan_timeout_seconds if self._prompt_settings.plans_questions else 0)
             # Plan C1: the bounded turn analysis runs under the same lease.
             + (self._turn_analysis.timeout_seconds if self._turn_analysis.enabled else 0),
         )
+        if lease is _LEASE_STORE_DOWN:
+            return
         if lease is None:
             await self._reschedule_pre_dispatch(
                 job,
@@ -1681,47 +1761,51 @@ class NativeRavenJobGenerationHandler:
             if assistant_turn is not None:
                 await self._persist_assistant_turn(job=job, access=access, lease=lease, turn=assistant_turn, trace_token=trace_token)
                 return
-            superseded_reply_ids = await self._superseded_native_reply_message_ids(
-                access=access,
-                job=job,
-            ) | await self._history_excluded_message_ids(access=access, job=job)
-            if superseded_reply_ids:
-                # Keep the current source intact and preserve old Raven rows
-                # for history/reload.  Only exclude replies known to belong to
-                # older revisions of this exact edited source from this new
-                # model prompt.
-                sources = tuple(
-                    item
-                    for item in sources
-                    if item is source or item.message_id not in superseded_reply_ids
-                )
-            selection_json_for_history = getattr(job, "rag_library_selection_json", None)
-            unnarrowed_count = len(sources)
-            if selection_json_for_history is not None:
-                epoch_ids = await self._native_selection_epoch_message_ids(access=access, job=job)
-                if epoch_ids is not None:
-                    # The current source is accepted in this same durable job;
-                    # retain it even if a compatibility store has not exposed
-                    # the just-inserted row to this read path yet.
-                    sources = _native_history_for_selection_epoch(
-                        sources, current_source=source, epoch_message_ids=epoch_ids,
+            # Plan 2026-11-23, Part 3 (أ): ledger and memory reads only, on one connection.
+            async with self._db_stretch():
+                superseded_reply_ids = await self._superseded_native_reply_message_ids(
+                    access=access,
+                    job=job,
+                ) | await self._history_excluded_message_ids(access=access, job=job)
+                if superseded_reply_ids:
+                    # Keep the current source intact and preserve old Raven rows
+                    # for history/reload.  Only exclude replies known to belong to
+                    # older revisions of this exact edited source from this new
+                    # model prompt.
+                    sources = tuple(
+                        item
+                        for item in sources
+                        if item is source or item.message_id not in superseded_reply_ids
                     )
-                else:
-                    # v2 must never inherit Raven display history when the
-                    # durable association query is unavailable. Older v1 test
-                    # adapters retain their established compatibility path.
-                    snapshot = NativeLibrarySelection.from_canonical_json(selection_json_for_history)
-                    if snapshot.course_selections:
-                        sources = (source,)
-            # 2026-11-05: turns of an earlier selection epoch were left out of
-            # this prompt; a summary written over them belongs to them too.
-            history_narrowed_by_epoch = len(sources) < unnarrowed_count
-            _stage_timing(job.id, stage, stage_started)
-            stage = "native_memory_load"
-            stage_started = time.monotonic()
-            memory = await anyio.to_thread.run_sync(
-                partial(self._load_native_memory, access=access, site=job.site, channel_id=job.channel_id)
-            )
+                # E25: the whole fetched page, before any epoch narrowing.
+                summary_probe_page = sources
+                selection_json_for_history = getattr(job, "rag_library_selection_json", None)
+                unnarrowed_count = len(sources)
+                if selection_json_for_history is not None:
+                    epoch_ids = await self._native_selection_epoch_message_ids(access=access, job=job)
+                    if epoch_ids is not None:
+                        # The current source is accepted in this same durable job;
+                        # retain it even if a compatibility store has not exposed
+                        # the just-inserted row to this read path yet.
+                        sources = _native_history_for_selection_epoch(
+                            sources, current_source=source, epoch_message_ids=epoch_ids,
+                        )
+                    else:
+                        # v2 must never inherit Raven display history when the
+                        # durable association query is unavailable. Older v1 test
+                        # adapters retain their established compatibility path.
+                        snapshot = NativeLibrarySelection.from_canonical_json(selection_json_for_history)
+                        if snapshot.course_selections:
+                            sources = (source,)
+                # 2026-11-05: turns of an earlier selection epoch were left out of
+                # this prompt; a summary written over them belongs to them too.
+                history_narrowed_by_epoch = len(sources) < unnarrowed_count
+                _stage_timing(job.id, stage, stage_started)
+                stage = "native_memory_load"
+                stage_started = time.monotonic()
+                memory = await anyio.to_thread.run_sync(
+                    partial(self._load_native_memory, access=access, site=job.site, channel_id=job.channel_id)
+                )
             memory = await self._invalidate_derived_summary_for_revised_source(
                 access=access,
                 job=job,
@@ -1734,6 +1818,8 @@ class NativeRavenJobGenerationHandler:
             stage_started = time.monotonic()
             summary = memory.summary
             history = sources[:-1]
+            # Every earlier turn of the conversation, before any summary trims the history.
+            earlier_turn_count = len(history)
             if summary is not None:
                 if memory.summary_watermark_message_id is None:
                     raise NativeRavenSourceStale("native summary has no verified watermark")
@@ -1806,7 +1892,10 @@ class NativeRavenJobGenerationHandler:
             turn_outcome = await self._analyze_turn(
                 job=job, access=access, source=source, history=history, facts=turn_facts,
             )
-            turn_route = _turn_route(turn_outcome.analysis, turn_facts)
+            turn_route = _turn_route(
+                turn_outcome.analysis, turn_facts, earlier_turns=earlier_turn_count,
+                follow_up_needs_history=self._turn_analysis.follow_up_needs_history,
+            )
             # 2026-11-10: whether a text message points to an image or file of the
             # student's own -- the turn analysis's flag, or the separate yes/no
             # question scored by its logprobs (the flag alone caught 40%).
@@ -2478,6 +2567,7 @@ class NativeRavenJobGenerationHandler:
                     answer = normalize_citation_markers(
                         answer, sent_labels=(item.label for item in library_context.prompt.sources),
                     )
+                    answer = await self._attributed_answer(job=job, answer=answer, library_context=library_context)
                     citation_validation = validate_answer_citations(answer, library_context.prompt.sources)
                     citation_valid_count = len(citation_validation.cited_labels)
                     citation_valid_labels = tuple(citation_validation.cited_labels)
@@ -2592,6 +2682,7 @@ class NativeRavenJobGenerationHandler:
                 ) if structured_answer_enabled else answer
                 answer = apply_cited_sources_block(
                     display_answer, sources=library_context.prompt.sources, cited_labels=displayed_cited_labels,
+                    exact_pages=self._answer_quality.citation_exact_page,
                 )
                 if len(answer.encode("utf-8")) > 60_000:
                     if delta_buffer is not None:
@@ -2618,6 +2709,13 @@ class NativeRavenJobGenerationHandler:
                     # general prompt, ``prompts/outside.py``); a copy of an old
                     # fixed declaration the model echoed is removed.
                     answer = strip_outside_sources_declarations(answer)
+                    if used_general_prompt and self._prompt_settings.no_match_lead_line:
+                        # Owner decision 2026-11-19: a chosen material with no
+                        # matching excerpt opens with one fixed line (the model
+                        # alone wrote it in 3 of 27 measured cases).
+                        answer = MATERIAL_NO_MATCH_LEADS[
+                            "ar" if question_language(source.content) == "ar" else "en"
+                        ] + "\n\n" + answer
                 if len(answer.encode("utf-8")) > 60_000:
                     if delta_buffer is not None:
                         await delta_buffer.close()
@@ -2662,6 +2760,12 @@ class NativeRavenJobGenerationHandler:
                 citation_support=citation_support,
                 pivot_status=pivot_status,
             )
+            if getattr(self, "_summary_precheck", False):
+                answer_decision = _dataclass_replace(answer_decision, summary_due=_summary_may_be_due(
+                    summary_probe_page, answer=answer, source_revision=getattr(job, "source_revision", 0),
+                    memory_token_budget=self._chat._settings.memory_token_budget,
+                    history_limit=self._chat._settings.history_limit,
+                ))
             # Delivery can observe persistence before this coroutine resumes.
             # Bind the chosen generation now; durable/readback gates stay separate.
             _trace_verification_event(getattr(self, "_trace_sink", None), job.id, "bind", token=trace_token, run_id=run_id)
@@ -2869,6 +2973,29 @@ class NativeRavenJobGenerationHandler:
                     failure_kind="library_context_unavailable",
                 )
                 self._preview(job, "failed", state="failed")
+        except LibrarySearchDeadlineExceeded:
+            # Plan 2026-11-23, E16: a search that ran out of its own time is a
+            # slow Qdrant or embedding call, not a broken invariant.  Before any
+            # model call it waits for the next attempt, inside the question's
+            # deadline and the no-model retry budget, instead of failing.
+            _stage_timing(job.id, stage, stage_started, run_id=run_id, outcome="failed")
+            if delta_buffer is not None:
+                await delta_buffer.close()
+            if generation_started:
+                await self._repo_call(
+                    "mark_ambiguous_failure", job_id=job.id, lease_fence=job.lease_fence,
+                    failure_kind="library_context_failure",
+                )
+                self._preview(job, "uncertain", state="uncertain")
+            else:
+                exhausted = await self._reschedule_pre_dispatch(
+                    job,
+                    delay_seconds=NATIVE_LIBRARY_TRANSIENT_RETRY_DELAY_SECONDS,
+                    failure_kind="library_context_transient",
+                    counts_as_provider_rejection=True,
+                )
+                if not exhausted:
+                    self._preview(job, "snapshot", state="pending")
         except LibraryConflict:
             _stage_timing(job.id, stage, stage_started, run_id=run_id, outcome="failed")
             if delta_buffer is not None:
@@ -3093,6 +3220,40 @@ class NativeRavenJobGenerationHandler:
             **record.metric_fields(),
         )
         return record
+
+    async def _attributed_answer(self, *, job: Any, answer: str, library_context: Any) -> str:
+        """``answer`` with a reference added to each uncited sentence a source supports (plan 2026-11-19, 4.5).
+
+        Off by default (``RAVEN_CITATION_ATTRIBUTION_ENABLED``).  One reranker
+        call per checked sentence, in a worker thread under its own timeout;
+        any failure keeps the answer exactly as the model wrote it.
+        """
+
+        settings = self._citation_attribution
+        prompt = getattr(library_context, "prompt", None)
+        attribute = getattr(self._library_context_assembler, "attribute_citations", None)
+        if not settings.enabled or prompt is None or not prompt.sources or not callable(attribute):
+            return answer
+        remaining = _native_library_remaining_seconds(job)
+        timeout = settings.timeout_seconds if remaining is None else min(settings.timeout_seconds, remaining)
+        if timeout <= 0:
+            return answer
+        started = time.monotonic()
+        try:
+            with anyio.fail_after(timeout):
+                attributed, added = await anyio.to_thread.run_sync(partial(
+                    attribute, answer=answer, sources=tuple(prompt.sources),
+                    min_score=settings.min_score, max_sentences=settings.max_sentences,
+                ), abandon_on_cancel=True, limiter=self._retrieval_limiter())
+        except Exception as error:  # noqa: BLE001 - the model's answer stands; cancellation still propagates
+            LOGGER.info("raven_citation_attribution status=unavailable error_class=%s", type(error).__name__)
+            return answer
+        log_metric(
+            "stage_end", stage="rerank", job_id=str(job.id), outcome="success",
+            duration_ms=max(0, int((time.monotonic() - started) * 1000)), error_code="citation_attribution",
+            selected=int(added),
+        )
+        return attributed if isinstance(attributed, str) and attributed.strip() else answer
 
     async def _regenerate_degenerate_answer(
         self, *, job: Any, trace_token: Any, invocation: ModelInvocation, outcome: Any, answer: Any,
@@ -3553,6 +3714,35 @@ class NativeRavenJobGenerationHandler:
         _submit_trace_after_transition(getattr(self, "_trace_sink", None), method, kwargs, result)
         return result
 
+    async def _acquire_channel_lease(self, job: Any, *, lease_seconds: float) -> Any:
+        """The channel lease, ``None`` when another job holds it, ``_LEASE_STORE_DOWN`` when Redis failed.
+
+        Plan 2026-11-23, E14: a lease-store error used to escape the handler and
+        end the dispatcher's claim loop with every job in it.  Now the job goes
+        back to the queue (``channel_lease_unavailable``, one second, the same
+        pre-dispatch budget as a busy channel) and the dispatcher keeps running.
+        """
+
+        try:
+            return await self._chat._leases.acquire(
+                key=f"raven-chat:{job.site}:{job.channel_id}", lease_seconds=lease_seconds,
+            )
+        except Exception as error:
+            log_metric("stage_failure", stage="claimed", job_id=str(job.id), error_class=type(error).__name__,
+                       error_code="channel_lease_unavailable")
+            await self._reschedule_pre_dispatch(job, delay_seconds=1, failure_kind="channel_lease_unavailable")
+            return _LEASE_STORE_DOWN
+
+    def _db_stretch(self) -> Any:
+        """One pinned connection for consecutive database-only calls (plan 2026-11-23, Part 3 (أ)).
+
+        Only database work may run inside: no gateway, Frappe, Qdrant or Redis
+        call.  A factory without pinning (tests, older composition) makes this a
+        no-op.
+        """
+
+        return _db_stretch(getattr(self, "_session_factory", None))
+
     async def _superseded_native_reply_message_ids(
         self, *, access: StudentAccessContext, job: Any
     ) -> frozenset[str]:
@@ -3965,10 +4155,11 @@ class NativeRavenJobGenerationHandler:
         )
 
         access = StudentAccessContext(user_id=job.owner_user_id, role="student", course_offering_ids=())
-        lease = await self._chat._leases.acquire(
-            key=f"raven-chat:{job.site}:{job.channel_id}",
-            lease_seconds=self._chat._settings.request_timeout_seconds + 10,
+        lease = await self._acquire_channel_lease(
+            job, lease_seconds=self._chat._settings.request_timeout_seconds + 10,
         )
+        if lease is _LEASE_STORE_DOWN:
+            return
         if lease is None:
             await self._reschedule_pre_dispatch(
                 job, delay_seconds=1, failure_kind="channel_busy"
@@ -4033,14 +4224,16 @@ class NativeRavenJobGenerationHandler:
             )
             records = list(sources)
             has_more_before = bool(getattr(sources, "has_more_before", False))
-            superseded_reply_ids = await self._superseded_native_reply_message_ids(
-                access=access,
-                job=job,
-            ) | await self._failure_notice_reply_message_ids(
-                access=access, job=job,
-            ) | await self._assistant_turn_message_ids(
-                access=access, job=job,
-            ) | await self._incomplete_answer_reply_message_ids(access=access, job=job)
+            # Plan 2026-11-23, Part 3 (أ): four ledger reads, on one connection.
+            async with _db_stretch(getattr(self, "_session_factory", None)):
+                superseded_reply_ids = await self._superseded_native_reply_message_ids(
+                    access=access,
+                    job=job,
+                ) | await self._failure_notice_reply_message_ids(
+                    access=access, job=job,
+                ) | await self._assistant_turn_message_ids(
+                    access=access, job=job,
+                ) | await self._incomplete_answer_reply_message_ids(access=access, job=job)
             if superseded_reply_ids:
                 # The old reply remains durable Raven history, but is not
                 # evidence for a summary of this edited source revision.
@@ -4586,14 +4779,17 @@ class RavenJobDispatcher:
 
     async def _delivery_loop(self) -> None:
         async def claim() -> Callable[[], Awaitable[None]] | None:
-            job = await self._repo_call(
-                "claim_next_delivery", lease_seconds=self._settings.delivery_lease_seconds, native_only=self._native_only
-            )
-            if job is not None:
-                return partial(self._run_claimed_delivery, job)
-            # Answers first; a failure notice is claimed only when no
-            # persisted answer is waiting, so notices never delay a reply.
-            notice = await self._claim_failure_notice()
+            # Plan 2026-11-23, Part 3 (أ): both claims, on one connection.
+            async with _db_stretch(getattr(self, "_session_factory", None)):
+                job = await self._repo_call(
+                    "claim_next_delivery", lease_seconds=self._settings.delivery_lease_seconds,
+                    native_only=self._native_only,
+                )
+                if job is not None:
+                    return partial(self._run_claimed_delivery, job)
+                # Answers first; a failure notice is claimed only when no
+                # persisted answer is waiting, so notices never delay a reply.
+                notice = await self._claim_failure_notice()
             return None if notice is None else partial(self._run_claimed_failure_notice, notice)
 
         await self._bounded_claim_loop(self._settings.capacity.delivery_concurrency, claim)
@@ -4675,7 +4871,9 @@ class RavenJobDispatcher:
     async def _run_claimed_generation(self, job: Any) -> None:
         """Restore the accepted native trace before one worker attempt."""
 
-        with self._job_execution_span(job, "job_generation"):
+        # Plan 2026-11-23, Part 3 (ب)2: the preflight and the preparation of this
+        # attempt share their repeated reads (``RAVEN_JOB_ATTEMPT_MEMO_SECONDS``).
+        with self._job_execution_span(job, "job_generation"), job_attempt_scope():
             await self._run_claimed_generation_in_span(job)
 
     async def _run_claimed_generation_in_span(self, job: Any) -> None:
@@ -4683,24 +4881,26 @@ class RavenJobDispatcher:
             _trace_verification_event(getattr(self, "_trace_sink", None), job.id, "claim",
                 attempts=getattr(job, "attempts", None), lease_fence=getattr(job, "lease_fence", None))
         claim_started = time.monotonic()
-        accepted_deadline = _native_library_accepted_deadline(job)
-        if accepted_deadline is not None:
-            expired = await self._repo_call(
-                "fail_native_library_pre_dispatch_if_deadline_exhausted",
+        # Plan 2026-11-23, Part 3 (أ): the two deadline checks after a claim, on one connection.
+        async with _db_stretch(getattr(self, "_session_factory", None)):
+            accepted_deadline = _native_library_accepted_deadline(job)
+            if accepted_deadline is not None:
+                expired = await self._repo_call(
+                    "fail_native_library_pre_dispatch_if_deadline_exhausted",
+                    job_id=job.id,
+                    lease_fence=job.lease_fence,
+                    accepted_deadline=accepted_deadline,
+                )
+                if expired:
+                    _stage_timing(job.id, "claim", claim_started, outcome="native_library_e2e_deadline_exceeded")
+                    self._schedule_job_preview(job, "failed", state="failed")
+                    return
+            exhausted = await self._repo_call(
+                "fail_pre_dispatch_if_budget_exhausted",
                 job_id=job.id,
                 lease_fence=job.lease_fence,
-                accepted_deadline=accepted_deadline,
+                max_pre_dispatch_elapsed_seconds=self._settings.max_pre_dispatch_elapsed_seconds,
             )
-            if expired:
-                _stage_timing(job.id, "claim", claim_started, outcome="native_library_e2e_deadline_exceeded")
-                self._schedule_job_preview(job, "failed", state="failed")
-                return
-        exhausted = await self._repo_call(
-            "fail_pre_dispatch_if_budget_exhausted",
-            job_id=job.id,
-            lease_fence=job.lease_fence,
-            max_pre_dispatch_elapsed_seconds=self._settings.max_pre_dispatch_elapsed_seconds,
-        )
         if exhausted:
             _stage_timing(job.id, "claim", claim_started, outcome="pre_dispatch_retry_exhausted")
             self._schedule_job_preview(job, "failed", state="failed")
@@ -4938,21 +5138,23 @@ class RavenJobDispatcher:
                 )
                 self._schedule_job_preview(job, "failed", state="failed")
                 return
-            answer = await self._load_answer_for_delivery(job)
-            if answer is None:
-                await self._repo_call(
-                    "fail_delivery_terminal", job_id=job.id, lease_fence=job.lease_fence, failure_kind="missing_persisted_answer"
+            # Plan 2026-11-23, Part 3 (أ): the stored answer and its provenance, on one connection.
+            async with _db_stretch(getattr(self, "_session_factory", None)):
+                answer = await self._load_answer_for_delivery(job)
+                if answer is None:
+                    await self._repo_call(
+                        "fail_delivery_terminal", job_id=job.id, lease_fence=job.lease_fence, failure_kind="missing_persisted_answer"
+                    )
+                    self._schedule_job_preview(job, "failed", state="failed")
+                    return
+                # Native jobs do not retain a projection reply UUID.  This value
+                # is only a deterministic request name for Raven's existing
+                # idempotent Message insert; it is never persisted as evidence.
+                requested_reply_id = deterministic_reply_id(
+                    job.site, job.channel_id, job.question_message_id, getattr(job, "source_revision", 0)
                 )
-                self._schedule_job_preview(job, "failed", state="failed")
-                return
-            # Native jobs do not retain a projection reply UUID.  This value
-            # is only a deterministic request name for Raven's existing
-            # idempotent Message insert; it is never persisted as evidence.
-            requested_reply_id = deterministic_reply_id(
-                job.site, job.channel_id, job.question_message_id, getattr(job, "source_revision", 0)
-            )
-            provenance = await self._native_worker_call(
-                "load_native_answer_lms_provenance_for_delivery", job_id=job.id, lease_fence=job.lease_fence)
+                provenance = await self._native_worker_call(
+                    "load_native_answer_lms_provenance_for_delivery", job_id=job.id, lease_fence=job.lease_fence)
             if provenance is None:
                 await self._repo_call("fail_delivery_terminal", job_id=job.id, lease_fence=job.lease_fence,
                                       failure_kind="missing_lms_provenance")
@@ -5126,6 +5328,14 @@ class RavenJobDispatcher:
         return RagChatJobRepository(session)
 
     async def _quarantine_expired_generations(self) -> None:
+        # Plan 2026-11-23, Part 3: at most once per ``RAVEN_JOB_QUARANTINE_INTERVAL_SECONDS``.
+        capacity = getattr(getattr(self, "_settings", None), "capacity", None)
+        interval = getattr(capacity, "quarantine_interval_seconds", 0.0)
+        now = time.monotonic()
+        last = getattr(self, "_quarantine_swept_at", None)
+        if interval > 0 and last is not None and now - last < interval:
+            return
+        self._quarantine_swept_at = now
         await self._repo_call("quarantine_expired_generations")
 
     def _schedule_job_preview(
@@ -5304,7 +5514,9 @@ def create_native_raven_dispatcher(
         prompt_settings=getattr(settings, "prompt", None),
         answer_quality=getattr(settings, "answer_quality", None),
         turn_analysis=getattr(settings, "turn_analysis", None),
+        summary_precheck=_environment_bool("RAVEN_SUMMARY_PRECHECK_ENABLED", False),
         citation_support=getattr(settings, "citation_support", None),
+        citation_attribution=getattr(settings, "citation_attribution", None),
         turn_search=getattr(settings, "turn_search", None),
         answer_pivot=getattr(settings, "answer_pivot", None),
         pending_files=pending_files,
@@ -5665,6 +5877,17 @@ def _submit_trace_after_transition(sink: Any, method: str, kwargs: Mapping[str, 
 _CONFLICT_RETRIES = 3
 _CONFLICT_BACKOFF_SECONDS = 0.05
 _transient_db_errno = transient_db_errno
+
+
+#: ``_acquire_channel_lease``: the lease store failed and the job was requeued.
+_LEASE_STORE_DOWN = object()
+
+
+def _db_stretch(session_factory: Any) -> Any:
+    """One pinned connection for consecutive database-only calls (plan 2026-11-23, Part 3 (أ))."""
+
+    pinned = getattr(session_factory, "pinned_async", None)
+    return pinned() if callable(pinned) else nullcontext()
 
 
 async def _with_conflict_retry(method: str, invoke: Callable[[], Any]) -> Any:
@@ -6247,7 +6470,11 @@ async def run_native_dispatcher_from_environment(
     chat_settings = RavenChatServiceSettings.from_environment()
     service_auth_settings = ServiceAuthSettings.from_environment()
     database_settings = DatabaseSettings.from_environment()
-    session_factory = create_session_factory(database_settings)
+    # Plan 2026-11-23, Part 3 (أ): one factory for the whole dispatcher, able to
+    # pin one connection for a database-only stretch (``RAVEN_DB_CONNECTION_PIN_ENABLED``).
+    session_factory = PinnableSessionFactory(
+        create_session_factory(database_settings), ConnectionPinSettings.from_environment(),
+    )
     if trace_exporter is not None and trace_loader_factory is not None:
         trace_sink = job_trace_sink_from_settings(
             trace_settings,
@@ -6413,9 +6640,14 @@ async def run_native_dispatcher_from_environment(
 class _NativeLibraryActorResolver:
     """Bridge fresh Frappe evidence to the worker's narrow retrieval actor port."""
 
-    def __init__(self, *, identity_resolver: Any, expected_site: str, management: Any | None = None) -> None:
+    def __init__(
+        self, *, identity_resolver: Any, expected_site: str, management: Any | None = None,
+        attempt_memo: JobAttemptMemoSettings | None = None,
+    ) -> None:
         self._identity_resolver = identity_resolver
         self._expected_site = expected_site
+        # Plan 2026-11-23, Part 3 (ب)2: one fresh identity per job attempt.
+        self._attempt_memo = attempt_memo if attempt_memo is not None else JobAttemptMemoSettings()
         # M13 T15: the course menu reads through the same fresh identity.
         self._management = management
 
@@ -6678,10 +6910,14 @@ class _NativeLibraryActorResolver:
         from scr.integrations.library_access import LibraryIdentityDenied, LibraryIdentityUnavailable
 
         try:
-            resolve = getattr(self._identity_resolver, "resolve_fresh", None)
-            if not callable(resolve):
-                resolve = self._identity_resolver.resolve
-            actor = resolve(owner_user_id=owner_user_id)
+            known, actor = job_attempt_memo.recall("library_identity", owner_user_id, self._attempt_memo)
+            if not known:
+                resolve = getattr(self._identity_resolver, "resolve_fresh", None)
+                if not callable(resolve):
+                    resolve = self._identity_resolver.resolve
+                actor = resolve(owner_user_id=owner_user_id)
+                if getattr(actor, "owner_user_id", None) == owner_user_id:
+                    job_attempt_memo.remember("library_identity", owner_user_id, actor, self._attempt_memo)
         except LibraryIdentityDenied as error:
             raise LibraryAccessDenied("native library access is no longer permitted") from error
         except LibraryIdentityUnavailable as error:
@@ -7176,6 +7412,7 @@ def compose_native_library_context(
         management=LibraryManagementService(session_factory),
         search=search,
         batched=_library_batched_retrieval(),
+        attempt_memo=JobAttemptMemoSettings.from_environment(),
         post_processor=(
             BoundedRetrievalPostProcessor(reranker=reranker, neighbors=neighbors, policy=post_processing)
             if reranker is not None or neighbors is not None
@@ -7195,6 +7432,7 @@ def compose_native_library_context(
                 expected_site=expected_site,
                 # M13 T15: the same resolver lists the student's courses.
                 management=LibraryManagementService(session_factory),
+                attempt_memo=JobAttemptMemoSettings.from_environment(),
             ),
             retrieval=retrieval,
             policy=retrieval_policy,

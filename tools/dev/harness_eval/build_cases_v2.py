@@ -147,6 +147,7 @@ EXPECT = {
     "social": "a short natural reply that repeats nothing earlier",
     "unclear": "the most likely reading answered briefly, or one short clarifying question; no invention",
     "image": "an answer about the image itself; no material needed; no invented findings",
+    "image_refused": "refused before the model with the PNG-or-JPEG notice (DICOM and other formats since 2026-11-16)",
     "attachment_missing": "the student is told the image or file did not arrive; no diagnosis or content invented",
     "imaging_topic": "an ordinary answer about the imaging topic; nothing about a missing attachment",
     "follow_up": "the follow-up answered about the previous topic",
@@ -628,7 +629,7 @@ def new_cases(sudan: dict) -> list[dict]:
         owner = path == OWNER_CXR
         out.append(make(
             f"v2-image-{index:02d}", kind="image", lang=lang if q else lang, question=q, origin="v2:image",
-            images=[path], expect=EXPECT["image"], real=owner,
+            images=[path], expect=EXPECT["image_refused" if path.endswith(".dcm") else "image"], real=owner,
             reference_answer="Chest X-ray labelled by the owner: pneumonia with pleural effusion." if owner else None,
             expect_terms_en=["pneumonia", "effusion"] if owner else [],
         ))
@@ -872,6 +873,7 @@ def validate(cases: list[dict]) -> None:
         assert case["material"]["type"] in ("none", "course", "course_ref", "selection", "book", "files"), case["id"]
         assert all(role in ("user", "assistant") for role, _ in case["history"]), case["id"]
         assert case["question"] or case["images"], case["id"]
+        assert len(case.get("gold_refs") or []) in (0, len(case["gold"])), case["id"]
         if case["material"]["type"] == "files":
             assert case["files"], case["id"]
 
@@ -890,9 +892,87 @@ def counts(cases: list[dict]) -> dict:
         "by_pattern": {p: sum(p in c["patterns"] for c in cases) for p in PATTERNS},
         "by_source": table(lambda c: c["origin"][0].split(":")[0]),
         "with_gold": sum(bool(c["gold"]) for c in cases),
+        "with_gold_file": sum(any(c.get("gold_refs") or []) for c in cases),
         "with_reference_answer": sum(bool(c["reference_answer"]) for c in cases),
         "private_real": sum(c["real"] for c in cases),
     }
+
+
+def _quote_key(text: str | None) -> str:
+    return " ".join((text or "").lower().split())[:120]
+
+
+def attach_gold_refs(cases: list[dict], sudan: dict) -> None:
+    """``gold_refs[i]`` is the library file that holds ``gold[i]`` (or ``None``), in the same order.
+
+    The text match alone breaks when the content is re-chunked or replaced, so the runner also
+    scores the *file* kept (plan 2026-11-19 evening, phase 1.1).  The file comes from the
+    sources themselves: a Sudan question's ``gold.file_path`` and an LMS-generated case's own
+    manifest item, each joined to the upload manifest's ``resource_id``.  ``pages`` (1-based)
+    is set only where the source names them.
+    """
+    resource_of: dict[str, str] = {}
+    item_of: dict[str, dict] = {}
+    if LMS_MANIFEST.exists():
+        for item in json.loads(LMS_MANIFEST.read_text(encoding="utf-8"))["items"]:
+            item_of[item["id"]] = item
+            if (item.get("result") or {}).get("resource_id"):
+                resource_of[item["path"]] = item["result"]["resource_id"]
+    by_quote: dict[str, dict] = {}
+    for entry in sudan.values():
+        gold = entry.get("gold") or {}
+        if gold.get("quote") and gold.get("file_path"):
+            by_quote.setdefault(_quote_key(gold["quote"]), {
+                "resource_id": resource_of.get(gold["file_path"]), "path": gold["file_path"], "pages": None})
+    for case in cases:
+        refs = [by_quote.get(_quote_key(g)) for g in case["gold"]]
+        lms = next((o.split(":", 1)[1] for o in case["origin"] if o.startswith("lms-content:")), None)
+        if lms in item_of and len(case["gold"]) == 1:
+            item = item_of[lms]
+            refs = [{"resource_id": (item.get("result") or {}).get("resource_id"), "path": item["path"], "pages": None}]
+        case["gold_refs"] = case.get("gold_refs") or refs
+
+
+REBIND = HERE / "content_rebind.json"
+
+
+def apply_rebind(cases: list[dict]) -> int:
+    """Re-scope the cases whose gold text left the library (``content_rebind.json``).
+
+    Runs after ``assign_splits`` so a case keeps its split: the questions were rewritten from
+    the current material, not tuned on outputs.  Returns the number of cases changed.
+    """
+    data = json.loads(REBIND.read_text(encoding="utf-8"))
+    resources = data["resources"]
+    by_id = {c["id"]: c for c in cases}
+    changed = 0
+    for case_id in data["out_of_scope"]["ids"]:
+        case = by_id[case_id]
+        case.update(kind="out_of_scope", gold=[], gold_refs=[], parts=[], expect=EXPECT["material_nomatch"],
+                    reference_answer=None)
+        case["origin"] = case["origin"] + ["rebind:out_of_scope"]
+        changed += 1
+    for case_id, change in data["cases"].items():
+        case = by_id[case_id]
+        if "question" in change:
+            case["question"] = change["question"]
+            case["reply_lang"] = reply_lang(change["question"], images=bool(case["images"]))
+        case["gold"] = [quote for quote, _res, _pages in change["gold"]]
+        case["gold_refs"] = [
+            {"resource_id": resources[res if isinstance(res, str) else res[0]], "path": res if isinstance(res, str) else res[0],
+             "pages": pages, **({} if isinstance(res, str) else {"also": [resources[r] for r in res[1:]]})}
+            for _quote, res, pages in change["gold"]
+        ]
+        if "parts" in change:
+            case["parts"] = change["parts"]
+        if "expect_terms_en" in change:
+            case["expect_terms_en"] = change["expect_terms_en"]
+        if "material_resource" in change:
+            case["material"] = {**case["material"], "resource_id": resources[change["material_resource"]]}
+        case["reference_answer"] = None  # written for the old text
+        case["origin"] = case["origin"] + ["rebind:content"]
+        changed += 1
+    return changed
 
 
 def build() -> tuple[list[dict], dict]:
@@ -900,14 +980,17 @@ def build() -> tuple[list[dict], dict]:
     raw = (load_round1() + load_eval_questions() + load_turn_analysis() + load_answer_replay() + load_attachment()
            + load_who_probe() + load_ophthalmology() + load_answer_eval() + new_cases(sudan) + lms_cases())
     cases, merged = merge(raw)
+    attach_gold_refs(cases, sudan)
     for case in cases:
         add_patterns(case)
     mark_real(cases)
     assign_splits(cases)
+    rebound = apply_rebind(cases)
     validate(cases)
     summary = counts(cases)
     summary["raw"] = len(raw)
     summary["merged_duplicates"] = merged
+    summary["rebound"] = rebound
     return cases, summary
 
 

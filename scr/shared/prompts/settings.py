@@ -41,6 +41,8 @@ PLAN_TIMEOUT_ENV = "RAVEN_PROMPT_PLAN_TIMEOUT_SECONDS"
 #: ("normal heart size and clear lungs") was copied word for word.
 IMAGE_HISTORY_ENV = "RAVEN_IMAGE_QUESTION_HISTORY_ENABLED"
 NO_MATCH_FACT_ENV = "RAVEN_NO_MATCH_FACT_ENABLED"
+#: Owner decision 2026-11-19: a fixed line opens an answer whose chosen material had no match.
+NO_MATCH_LEAD_LINE_ENV = "RAVEN_ANSWER_NO_MATCH_LEAD_LINE_ENABLED"
 MISSING_ATTACHMENT_MINIMAL_ENV = "RAVEN_MISSING_ATTACHMENT_MINIMAL_PROMPT"
 
 PromptSystem = Literal["v9", "v10"]
@@ -66,8 +68,14 @@ class PromptSystemSettings:
     #: the fact, the language rule and the question only (no system prompt,
     #: no history): the 8B model follows the user line (Harness² L2).
     missing_attachment_minimal: bool = False
+    #: Owner decision 2026-11-19: the service opens such an answer with
+    #: ``native_library.MATERIAL_NO_MATCH_LEADS`` and the general prompt no
+    #: longer asks the model for its own notice (``outside.GENERAL_AFTER_SERVICE_LEAD``).
+    no_match_lead_line: bool = True
 
     def __post_init__(self) -> None:
+        if not isinstance(self.no_match_lead_line, bool):
+            raise ValueError(f"{NO_MATCH_LEAD_LINE_ENV} must be true or false")
         if not isinstance(self.image_history, bool):
             raise ValueError(f"{IMAGE_HISTORY_ENV} must be true or false")
         if self.system not in _PROMPT_SYSTEMS:
@@ -117,6 +125,9 @@ class PromptSystemSettings:
         raw_minimal = env.get(MISSING_ATTACHMENT_MINIMAL_ENV, "").strip().lower()
         if raw_minimal not in {"", "true", "false"}:
             raise ValueError(f"{MISSING_ATTACHMENT_MINIMAL_ENV} must be true or false")
+        raw_lead = env.get(NO_MATCH_LEAD_LINE_ENV, "").strip().lower()
+        if raw_lead not in {"", "true", "false"}:
+            raise ValueError(f"{NO_MATCH_LEAD_LINE_ENV} must be true or false")
         raw_history = env.get(IMAGE_HISTORY_ENV, "").strip().lower()
         if raw_history not in {"", "true", "false"}:
             raise ValueError(f"{IMAGE_HISTORY_ENV} must be true or false")
@@ -125,6 +136,7 @@ class PromptSystemSettings:
             image_history=raw_history == "true" if raw_history else defaults.image_history,
             no_match_fact=raw_no_match == "true" if raw_no_match else defaults.no_match_fact,
             missing_attachment_minimal=raw_minimal == "true" if raw_minimal else defaults.missing_attachment_minimal,
+            no_match_lead_line=raw_lead == "true" if raw_lead else defaults.no_match_lead_line,
         )
 
 
@@ -159,6 +171,7 @@ TURN_SEARCH_QUERY_MAX_CHARS_ENV = "RAVEN_TURN_SEARCH_QUERY_MAX_CHARS"
 TURN_SUB_QUESTIONS_MAX_ENV = "RAVEN_TURN_SUB_QUESTIONS_MAX"
 SOCIAL_HISTORY_ENV = "RAVEN_SOCIAL_HISTORY"
 CLARIFY_HISTORY_ENV = "RAVEN_CLARIFY_HISTORY"
+FOLLOW_UP_NEEDS_HISTORY_ENV = "RAVEN_TURN_FOLLOW_UP_NEEDS_HISTORY"
 ShortRouteHistory = Literal["none", "last_student"]
 _SHORT_ROUTE_HISTORIES: tuple[str, ...] = get_args(ShortRouteHistory)
 
@@ -193,8 +206,16 @@ class TurnAnalysisSettings:
     attachment_reference_threshold: float = 0.5
     attachment_reference_timeout_seconds: float = 10.0
     attachment_reference_top_logprobs: int = 10
+    #: 2026-11-19 judge round: a "follow-up" with no earlier turn in the conversation
+    #: is structurally impossible, so it takes the clarify route ("كمل" alone was
+    #: answered with an invented topic).  ``RAVEN_TURN_FOLLOW_UP_NEEDS_HISTORY``.
+    #: On by measurement (Harness² ``j-fu``, 83 dev cases): 3 invented answers became a
+    #: clarifying question, the 11 follow-ups with history were untouched, 0 errors.
+    follow_up_needs_history: bool = True
 
     def __post_init__(self) -> None:
+        if not isinstance(self.follow_up_needs_history, bool):
+            raise ValueError(f"{FOLLOW_UP_NEEDS_HISTORY_ENV} must be true or false")
         if type(self.search_query_max_chars) is not int or not 1 <= self.search_query_max_chars <= 300:
             raise ValueError(f"{TURN_SEARCH_QUERY_MAX_CHARS_ENV} must be an integer from 1 to 300")
         if type(self.sub_questions_max) is not int or not 0 <= self.sub_questions_max <= 4:
@@ -247,6 +268,9 @@ class TurnAnalysisSettings:
         raw_threshold = (env.get(ATTACHMENT_REFERENCE_THRESHOLD_ENV) or "").strip()
         raw_attachment_timeout = (env.get(ATTACHMENT_REFERENCE_TIMEOUT_ENV) or "").strip()
         raw_top_logprobs = (env.get(ATTACHMENT_REFERENCE_TOP_LOGPROBS_ENV) or "").strip()
+        raw_follow_up = (env.get(FOLLOW_UP_NEEDS_HISTORY_ENV) or "").strip().lower()
+        if raw_follow_up not in {"", "true", "false"}:
+            raise ValueError(f"{FOLLOW_UP_NEEDS_HISTORY_ENV} must be true or false")
         try:
             threshold = float(raw_threshold) if raw_threshold else defaults.attachment_reference_threshold
             attachment_timeout = (
@@ -275,6 +299,7 @@ class TurnAnalysisSettings:
             search_query_max_chars=query_chars, sub_questions_max=sub_questions,
             attachment_reference_enabled=raw_attachment_enabled != "false",
             attachment_reference_threshold=threshold,
+            follow_up_needs_history=raw_follow_up == "true" if raw_follow_up else defaults.follow_up_needs_history,
             attachment_reference_timeout_seconds=attachment_timeout,
             attachment_reference_top_logprobs=top_logprobs,
         )
@@ -287,6 +312,7 @@ DECOMPOSITION_ENABLED_ENV = "RAVEN_LIBRARY_DECOMPOSITION_ENABLED"
 SUB_QUESTION_KEEP_ENV = "RAVEN_LIBRARY_SUB_QUESTION_KEEP"
 DECOMPOSED_KEEP_MAX_ENV = "RAVEN_LIBRARY_DECOMPOSED_KEEP_MAX"
 WHOLE_DOCUMENT_PAGE_KINDS_ENV = "RAVEN_LIBRARY_WHOLE_DOCUMENT_PAGE_KINDS"
+DOCUMENT_OVERVIEW_SOURCES_ENV = "RAVEN_LIBRARY_DOCUMENT_OVERVIEW_SOURCES"
 #: ``question``: the student's words (the behaviour before A7; owner D1);
 #: ``rewrite``: the English query searches and reranks; ``both``: each
 #: searches and reranks, and every passage keeps its higher score.
@@ -310,8 +336,18 @@ class TurnSearchSettings:
     #: this book cover" is answered from the book, not invented
     #: (``RAVEN_LIBRARY_WHOLE_DOCUMENT_PAGE_KINDS``, comma list; ``off`` = none).
     whole_document_page_kinds: tuple[str, ...] = ("toc",)
+    #: L7 root fix (2026-11-19 judge round): a whole-document question about ONE chosen
+    #: file is answered from that file's own chunks spread over it, up to this many,
+    #: even when none passes the relevance floor (the floor judges a passage, not an
+    #: overview).  ``0`` is off (``RAVEN_LIBRARY_DOCUMENT_OVERVIEW_SOURCES``, 0..20).
+    #: 6 by measurement (Harness² ``j-ov6``, 196 dev cases): the 8 whole-file questions
+    #: the analysis recognised went from an invented file to an answer from the file;
+    #: the other 169 cases differed no more than two identical base runs (8 vs 9).
+    document_overview_sources: int = 6
 
     def __post_init__(self) -> None:
+        if type(self.document_overview_sources) is not int or not 0 <= self.document_overview_sources <= 20:
+            raise ValueError(f"{DOCUMENT_OVERVIEW_SOURCES_ENV} must be an integer from 0 to 20")
         if not isinstance(self.whole_document_page_kinds, tuple) or any(
             not isinstance(kind, str) or not kind.isascii() or not kind.isalpha()
             for kind in self.whole_document_page_kinds
@@ -338,8 +374,14 @@ class TurnSearchSettings:
             keep_max = (
                 int(raw) if (raw := (env.get(DECOMPOSED_KEEP_MAX_ENV) or "").strip()) else defaults.decomposed_keep_max
             )
+            overview = (
+                int(raw) if (raw := (env.get(DOCUMENT_OVERVIEW_SOURCES_ENV) or "").strip())
+                else defaults.document_overview_sources
+            )
         except ValueError as error:
-            raise ValueError(f"{SUB_QUESTION_KEEP_ENV}/{DECOMPOSED_KEEP_MAX_ENV} must be integers") from error
+            raise ValueError(
+                f"{SUB_QUESTION_KEEP_ENV}/{DECOMPOSED_KEEP_MAX_ENV}/{DOCUMENT_OVERVIEW_SOURCES_ENV} must be integers"
+            ) from error
         raw_kinds = (env.get(WHOLE_DOCUMENT_PAGE_KINDS_ENV) or "").strip().lower()
         kinds = (
             defaults.whole_document_page_kinds if not raw_kinds
@@ -350,4 +392,5 @@ class TurnSearchSettings:
             search_query_source=(env.get(SEARCH_QUERY_SOURCE_ENV) or "").strip().lower() or defaults.search_query_source,  # type: ignore[arg-type]
             decomposition_enabled=raw_enabled == "true" if raw_enabled else defaults.decomposition_enabled,
             sub_question_keep=keep, decomposed_keep_max=keep_max, whole_document_page_kinds=kinds,
+            document_overview_sources=overview,
         )

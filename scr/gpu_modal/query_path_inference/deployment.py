@@ -28,6 +28,11 @@ diagnostic_app = modal.App(f"{APP_NAME}-diagnostic")
 image = modal.Image.from_dockerfile(Path(__file__).with_name("Dockerfile"))
 medmo_volume = modal.Volume.from_name("medmo-model")
 rag_models_volume = modal.Volume.from_name("rag-models")
+_settings = QueryPathSettings.from_env()
+# prepare2 reads the literal APP_NAME.  A capacity experiment (plan 2026-11-24,
+# Part 6) deploys this module with ``modal deploy --name`` and sets
+# RAG_QUERY_MODAL_APP_NAME to match, so the lookups below find its own server.
+DEPLOYED_APP_NAME = _settings.modal_app_name
 
 
 def settings_environment(settings: QueryPathSettings) -> dict[str, str]:
@@ -134,7 +139,6 @@ def model_paths() -> QueryModelPaths:
     return default_query_model_paths()
 
 
-_settings = QueryPathSettings.from_env()
 image = image.add_local_file(
     Path(__file__).with_name("model_contract.json"),
     "/root/scr/gpu_modal/query_path_inference/model_contract.json",
@@ -214,7 +218,8 @@ SCALE_STORE = "rag-gpu-scale"
 # function adds no dependency manifest of its own (dependency floors stay in
 # one place); it runs on CPU, never on a GPU.
 _scale_image = image
-_scale_env = {"RAG_QUERY_MAX_CONTAINERS_CEILING": str(_settings.max_containers_ceiling)}
+_scale_env = {"RAG_QUERY_MAX_CONTAINERS_CEILING": str(_settings.max_containers_ceiling),
+              "RAG_QUERY_MODAL_APP_NAME": DEPLOYED_APP_NAME}
 
 
 @app.function(image=_scale_image, cpu=0.25, memory=256, timeout=30, max_containers=2, env=_scale_env)
@@ -232,7 +237,7 @@ def gpu_scale(body: dict) -> dict:
         )
     except scale_control.ScaleRequestError as error:
         raise HTTPException(status_code=422, detail=str(error)) from None
-    server = modal.Server.from_name(APP_NAME, "QueryPathServer")
+    server = modal.Server.from_name(DEPLOYED_APP_NAME, "QueryPathServer")
     store = modal.Dict.from_name(SCALE_STORE, create_if_missing=True)
     decision = scale_control.apply_scale(wanted, ttl, server=server, store=store)
     guard = decision.min_containers > 0 and scale_control.claim_guard(store=store)
@@ -249,7 +254,7 @@ def gpu_scale_guard() -> None:
 
     import time
 
-    server = modal.Server.from_name(APP_NAME, "QueryPathServer")
+    server = modal.Server.from_name(DEPLOYED_APP_NAME, "QueryPathServer")
     store = modal.Dict.from_name(SCALE_STORE, create_if_missing=True)
     outcome = scale_control.run_expiry_guard(server=server, store=store, sleep=time.sleep)
     if outcome == "budget" and scale_control.claim_guard(store=store):

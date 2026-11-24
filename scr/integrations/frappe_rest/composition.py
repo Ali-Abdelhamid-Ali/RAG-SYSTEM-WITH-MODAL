@@ -43,6 +43,7 @@ from threading import Lock
 from typing import Any
 from urllib.parse import urlsplit
 
+from scr.shared.job_attempt_memo import JobAttemptMemoSettings
 from scr.integrations.load_test_identity import LoadTestIdentity, LoadTestIdentitySettings
 from scr.helper import MAX_UPLOAD_BYTES
 from scr.shared.bidi import BidiSettings
@@ -212,7 +213,7 @@ class RavenIntegration:
         if session_factory is None:
             return ports
         ports = replace(ports, history_provider=MobileChannelHistoryRouter(
-            raven=ports.history_provider, mobile=MobileTurnHistory(session_factory, site=site),
+            raven=ports.history_provider, mobile=MobileTurnHistory(session_factory, site=site, attempt_memo=JobAttemptMemoSettings.from_environment()),
         ))
         if mobile_images is None:
             return ports

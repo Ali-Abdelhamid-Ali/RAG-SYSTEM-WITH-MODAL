@@ -366,6 +366,10 @@ class RerankCandidateFact:
     reranker_relevance: float | None = None
     drop_reason: str | None = None
     selected_rank: int | None = None
+    #: Which search decided a kept candidate (plan 2026-11-19, 4.1): ``main``
+    #: (the question) or ``extra_<n>`` (the rewrite or a sub-question, in
+    #: order).  The score fields above are that search's.
+    decided_by: str | None = None
 
 
 @dataclass(frozen=True)
@@ -845,6 +849,7 @@ def _candidate_attributes(facts: RetrievalTraceFacts | None) -> dict[str, object
             "resource_id": item.resource_id, "version_id": item.version_id, "chunk_index": item.chunk_index,
             "page": item.page, "reranker_score": item.reranker_score, "reranker_relevance": item.reranker_relevance,
             "decision": item.decision, "drop_reason": item.drop_reason, "selected_rank": item.selected_rank,
+            "decided_by": item.decided_by,
         } for item in facts.rerank)
     if facts.neighbors:
         result["neighbor_merges"] = tuple({

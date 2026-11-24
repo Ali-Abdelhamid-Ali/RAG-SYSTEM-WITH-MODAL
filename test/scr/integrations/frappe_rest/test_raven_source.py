@@ -330,3 +330,48 @@ def test_a_thread_that_is_not_exactly_the_students_dm_thread_is_denied(change: s
               if change == "other_student" else _ACCESS)
     with pytest.raises(RavenNativeSourceDenied):
         _ports(fake).client.prove_channel(access=access, channel_id=thread)
+
+
+# -- Plan 2026-11-23, Part 3 (ب)1: a proven channel is reused for FRAPPE_REST_CHANNEL_PROOF_SECONDS ----
+
+
+def _channel_reads(fake: FakeFrappe) -> int:
+    return sum(1 for request in fake.requests if request.method == "GET" and "/Raven Channel/" in request.url.path)
+
+
+def test_a_proven_channel_is_read_once_within_the_window(fake: FakeFrappe) -> None:
+    ports = _ports(fake, channel_proof_seconds=30.0)
+    for _ in range(3):
+        ports.source_adapter.resolve(access=_ACCESS, channel_id=CHANNEL, message_id="q2", expected_role="user")
+    assert _channel_reads(fake) == 1
+    # Every message is still read live: an edit or a deletion is still seen.
+    assert sum(1 for r in fake.requests if r.method == "GET" and r.url.path.endswith("/Raven Message/q2")) == 3
+
+
+def test_off_by_default_every_resolution_reads_the_channel(fake: FakeFrappe) -> None:
+    ports = _ports(fake)
+    for _ in range(2):
+        ports.source_adapter.resolve(access=_ACCESS, channel_id=CHANNEL, message_id="q2", expected_role="user")
+    assert _channel_reads(fake) == 2
+
+
+def test_a_refused_channel_is_never_remembered_and_never_shared_with_another_student(fake: FakeFrappe) -> None:
+    ports = _ports(fake, channel_proof_seconds=30.0)
+    other = StudentAccessContext(user_id=OTHER, role="student", course_offering_ids=())
+    for _ in range(2):
+        with pytest.raises(RavenNativeSourceDenied):
+            ports.source_adapter.resolve(access=other, channel_id=CHANNEL, message_id="q2")
+    assert _channel_reads(fake) == 2
+    ports.source_adapter.resolve(access=_ACCESS, channel_id=CHANNEL, message_id="q2", expected_role="user")
+    with pytest.raises(RavenNativeSourceDenied):
+        ports.source_adapter.resolve(access=other, channel_id=CHANNEL, message_id="q2")
+    assert _channel_reads(fake) == 4
+
+
+def test_the_channel_proof_setting_is_bounded(monkeypatch) -> None:
+    from scr.integrations.frappe_rest.settings import FrappeRestSettings, FrappeRestSettingsError
+
+    assert FrappeRestSettings.__dataclass_fields__["channel_proof_seconds"].default == 0.0
+    fake = FakeFrappe()
+    with pytest.raises(FrappeRestSettingsError, match="FRAPPE_REST_CHANNEL_PROOF_SECONDS"):
+        fake.client(channel_proof_seconds=61.0)

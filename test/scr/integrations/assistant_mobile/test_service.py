@@ -259,6 +259,29 @@ def test_citations_follow_the_numbers_the_answer_text_carries() -> None:
     ]
 
 
+def test_one_book_cited_on_two_slides_gives_two_citations_with_their_own_slide() -> None:
+    """Plan 2026-11-19 (4.6): exact pages can give one source two numbers; each keeps its page."""
+    answer = ("Ethylene oxide runs 3-4 hr {{1}}; glutaraldehyde kills in 10 min {{2}}.\n\nالمصادر:\n"
+              "• {{1}}(8) Sterilization and disinfection — شريحة 30\n"
+              "• {{2}}(8) Sterilization and disinfection — شريحة 27")
+    service, store, _ = _service()
+    original = service.acceptor.accept
+
+    async def accept(source, *, library_selection):
+        job_id = await original(source, library_selection=library_selection)
+        store.jobs[job_id] = replace(store.jobs[job_id], answer_content=answer)
+        store.cited[UUID(source.message_id.split(":", 1)[1])] = [
+            TurnCitationRow(rank=1, title="(8) Sterilization and disinfection", course=COURSE, lesson="steril"),
+        ]
+        return job_id
+
+    service.acceptor.accept = accept
+    citations = _data(_ask(service, _body()))["citations"]
+    assert [(c["number"], c["page"], c["lesson"]) for c in citations] == [
+        (1, "شريحة 30", "steril"), (2, "شريحة 27", "steril"),
+    ]
+
+
 def test_the_answer_and_titles_leave_through_the_presentation_step_and_the_store_stays_unmarked() -> None:
     """Plan P3: bidi isolation runs on the way out, never on the stored answer."""
     from scr.shared.bidi import LRI, RLM, isolate_ltr_runs

@@ -260,6 +260,46 @@ def test_reranker_scores_the_bounded_candidate_window_and_retains_only_its_top_r
     assert [hit.id for hit in processed.rerank_window] == [hit.id for hit in hits]
 
 
+def test_the_per_file_cap_spreads_the_kept_slots_before_the_keep_cut() -> None:
+    """Plan 2026-11-19 phase 2.1: a long file no longer takes every kept slot."""
+    from scr.stores.library.source_filters import SourceFilterSettings
+
+    big, small = _candidate(), _candidate()
+    hits = [_hit(big, text=f"big {index}") for index in range(3)] + [_hit(small, text="small 0")]
+
+    class Reranker:
+        def score(self, _query, documents):
+            return [4.0, 3.0, 2.0, 1.0]  # every relevance above the floor
+
+    def kept(cap):
+        return BoundedRetrievalPostProcessor(reranker=Reranker(), policy=RetrievalPostProcessingPolicy(
+            rerank_candidates=4, rerank_keep=3, neighbor_seeds=0,
+            source_filters=SourceFilterSettings(max_per_resource=cap),
+        )).process(query="q", hits=hits, candidates=[big, small], owner_user_id="student").hits
+
+    assert [hit.id for hit in kept(None)] == [hits[0].id, hits[1].id, hits[2].id]
+    assert [hit.id for hit in kept(2)] == [hits[0].id, hits[1].id, hits[3].id]
+
+
+def test_the_shape_filter_drops_a_reference_list_before_the_rerank_window() -> None:
+    from scr.stores.library.source_filters import SourceFilterSettings
+
+    candidate = _candidate()
+    refs = "[1] Smith J. Myopia. Ophthalmology. 2019;126:1-9.\n[2] Lee K. (2018) Axial length.\n[3] Brown T. 2017; 4: 22."
+    hits = [_hit(candidate, text=refs), _hit(candidate, text="Myopia focuses light in front of the retina.")]
+
+    class Reranker:
+        def score(self, _query, documents):
+            assert documents == ["Myopia focuses light in front of the retina."]
+            return [2.0]
+
+    processed = BoundedRetrievalPostProcessor(reranker=Reranker(), policy=RetrievalPostProcessingPolicy(
+        rerank_candidates=2, rerank_keep=2, neighbor_seeds=0,
+        source_filters=SourceFilterSettings(classify_chunks=True),
+    )).process(query="q", hits=hits, candidates=[candidate], owner_user_id="student")
+    assert [hit.id for hit in processed.hits] == [hits[1].id]
+
+
 def test_capture_window_preserves_exact_reranker_input_text() -> None:
     candidate = _candidate()
     source = _hit(candidate, text="  padded evidence  ")
@@ -1890,7 +1930,7 @@ def test_prompt_contract_digest_covers_the_declarations_and_the_general_instruct
     assert changed_declaration["prompt_contract_sha256"] != before["prompt_contract_sha256"]
     monkeypatch.undo()
     original = module._outside_sources_instructions
-    monkeypatch.setattr(module, "_outside_sources_instructions", lambda language: original(language) + " extra")
+    monkeypatch.setattr(module, "_outside_sources_instructions", lambda language, **kwargs: original(language, **kwargs) + " extra")
     changed_instruction = module.source_grounded_prompt_contract_evidence()
     assert changed_instruction["prompt_contract_sha256"] != before["prompt_contract_sha256"]
 
@@ -2998,6 +3038,107 @@ def test_the_source_line_numbers_pptx_slides_and_gives_notes_no_page() -> None:
     assert _source_line(page=_ABSENT) == "[S1] مصدر"
 
 
+def _slides_source(pages_text, *, label="S1", lead_shift=0, chunk_index=4, start=3000):
+    """A slide source made the way ingestion makes it: pages joined by a blank line, spans source-global."""
+    from scr.stores.library.source_spans import SourceSpan
+
+    spans, parts, cursor = [], [], start
+    for page, text in pages_text:
+        spans.append(SourceSpan(page=page, start=cursor, end=cursor + len(text)))
+        parts.append(text)
+        cursor += len(text) + 2
+    joined = "\n\n".join(parts)
+    return LibrarySource(
+        label=label, resource_id=uuid4(), version_id=uuid4(), course_ref="course/a", chapter_ref=None, scope="public",
+        owner_user_id=None, point_id=uuid4(), collection_name=HYBRID_UNIVERSITY_COLLECTION, chunk_index=chunk_index,
+        page=pages_text[0][0] if len(pages_text) == 1 else None,
+        pages=tuple(page for page, _ in pages_text), source_spans=tuple(spans), score=0.5,
+        text=joined[lead_shift:], resource_title="(8) Sterilization and disinfection",
+        source_name="(8) Sterilization and disinfection.ppt", component="slides",
+    )
+
+
+_STERILIZATION_SLIDES = (
+    (25, "Formaldehyde\nHCHO\nToxic\nIrritant"),
+    (26, "Glutaraldehyde\n2% glutaraldehyde pH 8\n10 min kills Mycobacterium"),
+    (29, "Ethylene Oxide\nGas sterilizing autoclave\n3-4 hr, 60 oC, high pressure\nuse with CO2 or freon"),
+    (30, "Hydrogen Peroxide\nOxidizing agent\nDisinfectant 6%"),
+)
+
+
+def test_a_cited_sentence_names_the_slide_it_came_from() -> None:
+    """Plan 2026-11-19 (4.6): production showed «شرائح 26–31» for a fact on slide 30."""
+    from scr.stores.library.retrieval_context import cited_page_for, source_page_texts
+
+    source = _slides_source(_STERILIZATION_SLIDES)
+    assert [page for page, _ in source_page_texts(source)] == [25, 26, 29, 30]
+    assert source_page_texts(source)[2][1].startswith("Ethylene Oxide")
+    assert cited_page_for("The autoclave runs 3-4 hours at 60°C with CO2 or freon.", source) == 29
+    assert cited_page_for("Glutaraldehyde 2% kills Mycobacterium in 10 min.", source) == 26
+    # Nothing distinctive in common (another language, or a general sentence): no page is claimed.
+    assert cited_page_for("التعقيم هو تدمير كامل لجميع الميكروبات.", source) is None
+    # A stripped excerpt starting a character off its first span still aligns.
+    shifted = _slides_source(_STERILIZATION_SLIDES, lead_shift=1)
+    assert source_page_texts(shifted)[2][1].startswith("Ethylene Oxide")
+    assert cited_page_for("Gas sterilizing autoclave: 3-4 hr at 60 oC.", shifted) == 29
+
+
+def test_a_merged_source_reads_each_part_s_pages_from_its_own_spans() -> None:
+    """Review 2026-11-19: production sources are merged with their neighbours."""
+    from dataclasses import replace
+
+    from scr.stores.library.retrieval_context import MergedChunkPart, cited_page_for, source_page_texts
+
+    before = _slides_source(
+        ((18, "Phenols\nRupture the cell membrane"), (19, "Halogens\nIodine and chlorine")), lead_shift=1, start=1000,
+    )
+    seed = _slides_source(_STERILIZATION_SLIDES[2:], start=3000)
+    after = _slides_source(((31, "Physical agents\nDry heat oven 160 oC two hours"),), start=6000)
+    texts = [before.text, seed.text, after.text]
+    joined, parts, cursor = "", [], 0
+    for index, (part, text) in enumerate(zip((before, seed, after), texts)):
+        if joined:
+            joined += "\n\n"
+            cursor += 2
+        parts.append(MergedChunkPart(
+            chunk_index=3 + index, start=cursor, end=cursor + len(text), page=None,
+            pages=tuple(part.pages), source_spans=tuple(part.source_spans),
+        ))
+        joined += text
+        cursor += len(text)
+    merged = replace(
+        seed, text=joined, pages=(18, 19, 29, 30, 31), merged_parts=tuple(parts),
+        source_spans=tuple(span for part in parts for span in part.source_spans),
+    )
+    pages = dict(source_page_texts(merged))
+    assert sorted(pages) == [18, 19, 29, 30, 31]
+    assert pages[19].startswith("Halogens") and pages[29].startswith("Ethylene") and pages[31].startswith("Physical")
+    assert cited_page_for("A dry heat oven needs 160 oC for two hours.", merged) == 31
+    assert cited_page_for("Iodine and chlorine are halogens.", merged) == 19
+    assert cited_page_for("التعقيم بالحرارة الجافة", merged) is None
+
+
+def test_the_source_block_names_each_cited_slide_and_keeps_the_range_otherwise() -> None:
+    from scr.DB.schemas.native_library import CITED_SOURCES_HEADER
+    from scr.stores.library.retrieval_context import apply_cited_sources_block
+
+    source = _slides_source(_STERILIZATION_SLIDES)
+    answer = "Ethylene oxide uses 3-4 hr at 60 oC [S1]. Glutaraldehyde 2% kills Mycobacterium [S1]."
+    exact = apply_cited_sources_block(answer, sources=(source,), cited_labels=("S1",), exact_pages=True)
+    assert exact == (
+        "Ethylene oxide uses 3-4 hr at 60 oC {{1}}. Glutaraldehyde 2% kills Mycobacterium {{2}}.\n\n"
+        + CITED_SOURCES_HEADER
+        + "\n• {{1}}(8) Sterilization and disinfection — شريحة 30"
+        + "\n• {{2}}(8) Sterilization and disinfection — شريحة 27"
+    )
+    # Off (and a sentence no slide clearly matches): the excerpt's whole range, as before.
+    assert apply_cited_sources_block(answer, sources=(source,), cited_labels=("S1",)).endswith(
+        "• {{1}}(8) Sterilization and disinfection — شرائح 26–27، 30–31"
+    )
+    arabic = apply_cited_sources_block("التعقيم تدمير كامل [S1].", sources=(source,), cited_labels=("S1",), exact_pages=True)
+    assert arabic.endswith("• {{1}}(8) Sterilization and disinfection — شرائح 26–27، 30–31")
+
+
 def test_the_source_block_numbers_only_the_cited_sources_in_order_of_citation() -> None:
     from dataclasses import replace
 
@@ -3418,6 +3559,11 @@ def test_the_union_keeps_one_source_per_point_with_the_higher_score_and_caps() -
     assert union_ranked_sources((a, b), [(b_better, c)], cap=None) == (b_better, a)
     assert union_ranked_sources((a, b), [(b_better, c)], cap=3) == (b_better, a, c)
     assert union_ranked_sources((), [(c,)], cap=8) == (c,)
+    # Phase 2.1: the per-file cap holds across searches; another file above the floor goes first.
+    other = replace(base, point_id=uuid4(), resource_id=uuid4(), reranker_score=0.3, reranker_relevance=0.5)
+    ranked = [replace(x, reranker_relevance=0.9) for x in (a, b_better, c)]
+    assert union_ranked_sources(ranked, [(other,)], cap=3, max_per_resource=2, min_relevance=0.1) == (
+        ranked[1], ranked[0], other)
 
 
 def test_extra_searches_run_under_one_lease_and_join_the_main_sources() -> None:
@@ -3438,6 +3584,77 @@ def test_extra_searches_run_under_one_lease_and_join_the_main_sources() -> None:
     assert {source.text for source in decision.sources} == {main_hit.payload["text"], extra_hit.payload["text"]}
     # One acquisition and one release for both searches.
     assert management.released == [(candidate.lease.id, management.acquire["holder"])]
+
+
+def test_trace_records_the_score_of_the_search_that_kept_each_excerpt() -> None:
+    """Plan 2026-11-19 (4.1): production showed kept excerpts at relevance 0.0047.
+
+    The floor held -- the English rewrite kept them -- but the trace showed the
+    Arabic question's score.  A kept candidate now carries the deciding
+    search's score and name, a threshold drop means every search was below the
+    floor, and an excerpt only the rewrite found is in the trace too.
+    """
+    from scr.stores.library.retrieval_context import ExtraRetrievalQuery
+
+    candidate = _candidate()
+    both = _chunk_hit(candidate, chunk_index=0, page=1, score=0.9, text="Sterilization destroys all microbes.")
+    weak = _chunk_hit(candidate, chunk_index=1, page=2, score=0.8, text="Unrelated slide.")
+    only_extra = _chunk_hit(candidate, chunk_index=2, page=3, score=0.7, text="Disinfection kills pathogens.")
+    texts = {hit.payload["text"]: hit.id for hit in (both, weak, only_extra)}
+    raw = {
+        "arabic": {both.id: -5.4, weak.id: -6.0},
+        "english": {both.id: 3.0, weak.id: -4.0, only_extra.id: 2.0},
+    }
+
+    class Reranker:
+        def score(self, query, documents):
+            table = raw["english" if "sterilization" in query else "arabic"]
+            return [table[texts[next(text for text in texts if text in str(document))]] for document in documents]
+
+    search = _QuerySearch({"التعقيم": [both, weak], "sterilization": [both, weak, only_extra]})
+    decision = AuthorizedLibraryRetrievalService(
+        management=_Management([candidate], []), search=search,
+        post_processor=BoundedRetrievalPostProcessor(reranker=Reranker(), policy=RetrievalPostProcessingPolicy(
+            rerank_candidates=4, rerank_keep=3, neighbor_seeds=0,
+        )),
+    ).retrieve(
+        actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
+        selection=LibrarySelection("course/a", frozenset({"chapter/a"})), query="user: التعقيم والتطهير",
+        extra_queries=(ExtraRetrievalQuery("user: sterilization vs disinfection", "sterilization vs disinfection"),),
+        union_cap=8,
+        policy=RetrievalPolicy(min_reranker_relevance=0.1, reranker_calibration_version="synthetic-dev-v1"),
+    )
+    assert {source.point_id for source in decision.sources} == {both.id, only_extra.id}
+    facts = decision.trace_facts
+    assert facts is not None
+    rows = {item.point_id: item for item in facts.rerank}
+    assert (rows[both.id].decision, rows[both.id].decided_by, rows[both.id].reranker_score) == ("kept", "extra_1", 3.0)
+    assert rows[both.id].reranker_relevance >= 0.1
+    assert (rows[weak.id].decision, rows[weak.id].drop_reason, rows[weak.id].decided_by) == ("dropped", "threshold", None)
+    assert (rows[only_extra.id].decision, rows[only_extra.id].decided_by) == ("kept", "extra_1")
+    assert rows[only_extra.id].rerank_rank is None
+    assert all(item.reranker_relevance >= 0.1 for item in facts.rerank if item.decision == "kept")
+
+
+def test_sources_above_floor_and_origins_follow_the_union_rule() -> None:
+    from dataclasses import replace
+
+    from scr.stores.library.retrieval_context import source_origins, sources_above_floor
+
+    base = LibrarySource(
+        label="S1", resource_id=uuid4(), version_id=uuid4(), course_ref="course/a", chapter_ref=None, scope="public",
+        owner_user_id=None, point_id=uuid4(), collection_name=HYBRID_UNIVERSITY_COLLECTION, chunk_index=0, page=1,
+        score=0.5, text="x",
+    )
+    a, b = replace(base, point_id=uuid4()), replace(base, point_id=uuid4(), label="S2")
+    a_main, a_extra = replace(a, reranker_score=-5.0), replace(a, reranker_score=3.0)
+    b_main = replace(b, reranker_score=1.0)
+    assert source_origins((a_main, b_main), [(a_extra,)]) == {a.point_id: "extra_1", b.point_id: "main"}
+    # An equal score keeps the earlier search.
+    assert source_origins((b_main,), [(b_main,)]) == {b.point_id: "main"}
+    assert sources_above_floor((a_main, b_main), min_relevance=0.1) == (b_main,)
+    assert sources_above_floor((a_main, b_main), min_relevance=None) == (a_main, b_main)
+    assert sources_above_floor((replace(a, reranker_score=None),), min_relevance=0.1) == (replace(a, reranker_score=None),)
 
 
 def test_without_extra_queries_retrieve_searches_once() -> None:
@@ -3542,3 +3759,40 @@ def test_a_refused_grouped_rerank_falls_back_to_one_call_per_window() -> None:
     new, _search, reranker = _batched_retrieve(batched=True, grouped_fails=True)
     assert [s.text for s in new.sources] == [s.text for s in old.sources]
     assert reranker.grouped == 1 and reranker.single == 3
+
+
+def _overview_decision(candidates, hits, *, overview: int):
+    class Reranker:
+        def score(self, _query, documents):
+            return [-5.0] * len(documents)  # every hit under the floor: an "about this file" question
+
+    return AuthorizedLibraryRetrievalService(
+        management=_Management(list(candidates), []), search=_Search(list(hits)),
+        post_processor=BoundedRetrievalPostProcessor(reranker=Reranker(), policy=RetrievalPostProcessingPolicy(
+            rerank_candidates=len(hits), rerank_keep=len(hits), neighbor_seeds=0,
+        )),
+    ).retrieve(
+        actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
+        selection=LibrarySelection("course/a", frozenset({"chapter/a"})), query="what does this file cover",
+        policy=RetrievalPolicy(min_reranker_relevance=0.1, reranker_calibration_version="synthetic-dev-v1",
+                               document_overview_sources=overview),
+    )
+
+
+def test_a_whole_document_question_about_one_file_reads_the_file_spread_in_reading_order() -> None:
+    """L7 root fix (2026-11-19): no passage passes the floor, yet the overview answers from the file."""
+    candidate = _candidate()
+    hits = [_chunk_hit(candidate, chunk_index=index, page=index, score=0.9 - index / 100, text=f"chunk {index}")
+            for index in (7, 0, 3, 9, 1, 5)]
+    assert _overview_decision([candidate], hits, overview=0).sources == ()
+    decision = _overview_decision([candidate], hits, overview=3)
+    # Spread over the file (first, middle, last of the hits found), in reading order.
+    assert [source.chunk_index for source in decision.sources] == [0, 3, 9]
+    assert all(source.resource_id == candidate.resource_id for source in decision.sources)
+
+
+def test_the_overview_never_mixes_files_of_a_wider_selection() -> None:
+    first, second = _candidate(), _candidate()
+    hits = [_chunk_hit(first, chunk_index=0, page=0, score=0.9, text="a 0"),
+            _chunk_hit(second, chunk_index=0, page=0, score=0.8, text="b 0")]
+    assert _overview_decision([first, second], hits, overview=3).sources == ()

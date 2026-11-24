@@ -104,6 +104,10 @@ _NUMBERS: dict[str, _Bound] = {
     # plus three lesson reads: 7-9 Frappe calls per question.  15 s keeps a
     # revocation effective within one question's time; 0 restores every read live.
     "fresh_identity_seconds": _Bound("FRAPPE_REST_FRESH_IDENTITY_SECONDS", 15.0, 0.0, 60.0),
+    # Plan 2026-11-23, Part 3 (ب)1: a channel proven to be the student's DM with
+    # the assistant (or a thread of it) is reused for this long.  One Raven
+    # question read the same channel 7 times.  0 (the default) reads it every time.
+    "channel_proof_seconds": _Bound("FRAPPE_REST_CHANNEL_PROOF_SECONDS", 0.0, 0.0, 60.0),
     # A chat attachment: the raw question image Raven stores, up to the 25 MiB
     # ``QUESTION_IMAGE_MAX_INPUT_BYTES`` (a DICOM file is far larger than its JPEG).
     "max_file_bytes": _Bound("FRAPPE_REST_MAX_FILE_BYTES", 25 * 1024 * 1024, 1, 50 * 1024 * 1024, integer=True),
@@ -132,6 +136,7 @@ class FrappeRestSettings:
     identity_cache_seconds: float = 60.0
     identity_cache_entries: int = 512
     fresh_identity_seconds: float = 15.0
+    channel_proof_seconds: float = 0.0
     max_file_bytes: int = 25 * 1024 * 1024
     max_response_bytes: int = 8 * 1024 * 1024
 
