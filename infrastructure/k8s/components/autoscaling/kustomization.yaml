@@ -1,0 +1,121 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+- scalers.yaml
+- database-budgets.yaml
+replacements:
+- source:
+    kind: ConfigMap
+    name: gateway-scale
+    fieldPath: data.replicas
+  targets:
+  - select:
+      kind: Deployment
+      name: gateway
+    fieldPaths:
+    - spec.replicas
+    - spec.template.spec.containers.[name=gateway].env.[name=GATEWAY_REPLICAS].value
+  - select:
+      kind: ConfigMap
+      name: gateway-config
+    fieldPaths:
+    - data.GATEWAY_REPLICAS
+  - select:
+      kind: GatewayCapacity
+      name: gateway
+    fieldPaths:
+    - spec.replicas
+- source:
+    kind: ConfigMap
+    name: dispatcher-scale
+    fieldPath: data.replicas
+  targets:
+  - select:
+      kind: Deployment
+      name: dispatcher
+    fieldPaths:
+    - spec.replicas
+  - select:
+      kind: ScaledObject
+      name: dispatcher
+    fieldPaths:
+    - spec.minReplicaCount
+- source:
+    kind: ConfigMap
+    name: dispatcher-scale
+    fieldPath: data.max-replicas
+  targets:
+  - select:
+      kind: ScaledObject
+      name: dispatcher
+    fieldPaths:
+    - spec.maxReplicaCount
+- source:
+    kind: ConfigMap
+    name: gateway-scale
+    fieldPath: data.min-replicas
+  targets:
+  - select:
+      kind: HorizontalPodAutoscaler
+      name: gateway
+    fieldPaths:
+    - spec.minReplicas
+- source:
+    kind: ConfigMap
+    name: gateway-scale
+    fieldPath: data.max-replicas
+  targets:
+  - select:
+      kind: HorizontalPodAutoscaler
+      name: gateway
+    fieldPaths:
+    - spec.maxReplicas
+  - select:
+      kind: Deployment
+      name: gateway-capacity
+    fieldPaths:
+    - spec.template.spec.containers.[name=gateway-capacity].env.[name=GATEWAY_MAX_REPLICAS].value
+- source:
+    kind: ConfigMap
+    name: database-capacity
+    fieldPath: data.api-per-pod-pool
+  targets:
+  - select:
+      kind: ConfigMap
+      name: api-config
+    fieldPaths:
+    - data.DB_POOL_SIZE
+    - data.RAG_API_THREADS
+- source:
+    kind: ConfigMap
+    name: database-capacity
+    fieldPath: data.dispatcher-per-pod-pool
+  targets:
+  - select:
+      kind: ConfigMap
+      name: dispatcher-config
+    fieldPaths:
+    - data.DB_POOL_SIZE
+- source:
+    kind: ConfigMap
+    name: database-capacity
+    fieldPath: data.overflow
+  targets:
+  - select:
+      kind: ConfigMap
+      name: api-config
+    fieldPaths:
+    - data.DB_MAX_OVERFLOW
+  - select:
+      kind: ConfigMap
+      name: dispatcher-config
+    fieldPaths:
+    - data.DB_MAX_OVERFLOW
+configMapGenerator:
+- name: lms-schedule-code
+  namespace: rag-assistant
+  files:
+  - enqueue_lms.py
+  options:
+    annotations:
+      argocd.argoproj.io/sync-wave: '-4'

@@ -1,0 +1,356 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: medmo
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: medmo-config
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+data:
+  RAG_QUERY_MODAL_GPU: L40S
+  RAG_QUERY_MIN_CONTAINERS: '0'
+  RAG_QUERY_ALLOW_SCALE_TO_ZERO: 'true'
+  RAG_QUERY_MAX_CONTAINERS: '4'
+  RAG_QUERY_MAX_INPUTS: '320'
+  RAG_QUERY_TARGET_INPUTS: '86'
+  RAG_QUERY_SGLANG_MAX_RUNNING_REQUESTS: '128'
+  RAG_QUERY_SGLANG_CUDA_GRAPH_MAX_BATCH_SIZE: '128'
+  RAG_QUERY_SGLANG_CUDA_GRAPH_BATCH_SIZES: 1,2,4,8,16,24,32,48,64,96,128
+  RAG_QUERY_RERANK_SCORER: direct
+  RAG_QUERY_QUERY_MODELS_PRELOAD: parallel_cpu
+  RAG_QUERY_SGLANG_SCHEDULE_POLICY: lpm
+  RAG_QUERY_MAX_QUEUE_DEPTH: '400'
+  RAG_QUERY_SGLANG_TENSOR_PARALLEL_SIZE: '1'
+  RAG_QUERY_SGLANG_MEM_FRACTION_STATIC: '0.75'
+  RAG_QUERY_SGLANG_CONTEXT_LENGTH: '32768'
+  RAG_QUERY_SGLANG_KV_CACHE_DTYPE: auto
+  RAG_QUERY_EMBEDDING_MAX_LENGTH: '8192'
+  RAG_QUERY_EMBEDDING_BATCH_SIZE: '32'
+  RAG_QUERY_RERANK_MAX_LENGTH: '8192'
+  RAG_QUERY_RERANK_BATCH_SIZE: '32'
+  RAG_QUERY_SGLANG_ENABLE_METRICS: 'true'
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTHONUNBUFFERED: '1'
+  HF_HUB_OFFLINE: '1'
+  TRANSFORMERS_OFFLINE: '1'
+  HF_HOME: /tmp/huggingface
+  HOME: /tmp
+  TRITON_CACHE_DIR: /tmp/triton
+  CUDA_CACHE_PATH: /tmp/cuda
+  TORCHINDUCTOR_CACHE_DIR: /tmp/torchinductor
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: medmo
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+    app.kubernetes.io/name: medmo
+  namespace: rag-assistant
+spec:
+  replicas: 0
+  revisionHistoryLimit: 3
+  progressDeadlineSeconds: 1200
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: medmo
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: medmo
+        app.kubernetes.io/part-of: rag-assistant
+        rag.bdc/network: backend
+        llm-d.ai/engine-type: sglang
+        llm-d.ai/accelerator-vendor: nvidia
+    spec:
+      serviceAccountName: medmo
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 720
+      containers:
+      - name: modelserver
+        image: registry.invalid/rag-query-models:release-20261125
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 10001
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: '8'
+            memory: 32Gi
+            nvidia.com/gpu: 1
+          limits:
+            cpu: '8'
+            memory: 32Gi
+            nvidia.com/gpu: 1
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: weights
+          mountPath: /weights
+          readOnly: true
+        - name: dshm
+          mountPath: /dev/shm
+        command:
+        - python
+        - -m
+        - scr.gpu_modal.query_path_inference.http_server
+        envFrom:
+        - configMapRef:
+            name: medmo-config
+        ports:
+        - name: modelserver
+          containerPort: 8080
+        startupProbe:
+          httpGet:
+            path: /readyz
+            port: modelserver
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 150
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: modelserver
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 6
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: modelserver
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 6
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 15
+      volumes:
+      - name: tmp
+        emptyDir:
+          sizeLimit: 4Gi
+      - name: weights
+        persistentVolumeClaim:
+          claimName: rag-model-weights
+      - name: dshm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 8Gi
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: medmo
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: medmo
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: medmo
+      nodeSelector:
+        nvidia.com/gpu.product: NVIDIA-L40S
+      priorityClassName: rag-batch
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: medmo
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: medmo
+  unhealthyPodEvictionPolicy: AlwaysAllow
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: medmo-epp
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+  annotations:
+    ignore-check.kube-linter.io/pdb-min-available: 'Intentional singleton: block voluntary eviction until an operator
+      plans its outage; durable stores and the cursor/EPP owner cannot provide a second ready replica. See README
+      disruption policy.'
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: medmo-epp
+  unhealthyPodEvictionPolicy: AlwaysAllow
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: rag-model-weights
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+spec:
+  storageClassName: rag-rwx
+  accessModes:
+  - ReadWriteMany
+  resources:
+    requests:
+      storage: 100Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: medmo
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+    app.kubernetes.io/name: medmo
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: medmo
+  ports:
+  - name: modelserver
+    port: 8080
+    targetPort: modelserver
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: medmo
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  scaleTargetRef:
+    name: medmo
+  pollingInterval: 15
+  cooldownPeriod: 900
+  minReplicaCount: 0
+  maxReplicaCount: 4
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 180
+          policies:
+          - type: Pods
+            value: 1
+            periodSeconds: 180
+        scaleDown:
+          stabilizationWindowSeconds: 660
+  triggers:
+  - type: prometheus
+    metadata:
+      serverAddress: http://prometheus-operated.monitoring.svc.cluster.local:9090
+      query: sum(llm_d_epp_inflight_requests{namespace="rag-assistant"}) or vector(0)
+      threshold: '48'
+      activationThreshold: '0'
+      ignoreNullValues: 'false'
+  - type: mysql
+    metadata:
+      query: SELECT (SELECT COUNT(*) FROM rag_chat_jobs WHERE state IN ('pending','processing','generating')) +
+        (SELECT COUNT(*) FROM rag_library_jobs WHERE state IN ('pending','processing'))
+      queryValue: '48'
+      activationQueryValue: '0'
+    authenticationRef:
+      name: rag-mysql-scaler
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: rag-llmd-client
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-5'
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: rag-secrets
+    kind: ClusterSecretStore
+  target:
+    name: rag-llmd-client
+    creationPolicy: Owner
+  data:
+  - secretKey: MODAL_PROXY_TOKEN
+    remoteRef:
+      key: rag/llmd-client
+      property: MODAL_PROXY_TOKEN
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: rag-router-tls
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-5'
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: rag-secrets
+    kind: ClusterSecretStore
+  target:
+    name: rag-router-tls
+    creationPolicy: Owner
+  data:
+  - secretKey: tls.crt
+    remoteRef:
+      key: rag/router-tls
+      property: tls.crt
+  - secretKey: tls.key
+    remoteRef:
+      key: rag/router-tls
+      property: tls.key

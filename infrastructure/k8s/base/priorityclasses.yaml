@@ -1,0 +1,25 @@
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: rag-critical
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+value: 100000
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+description: Student serving and durable dispatcher.
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: rag-batch
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+value: 1000
+globalDefault: false
+preemptionPolicy: Never
+description: Interruptible ingestion and scheduled reconciliation.

@@ -1,0 +1,59 @@
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata:
+  name: api
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  targetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: api
+  updatePolicy:
+    updateMode: 'Off'
+---
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata:
+  name: gateway
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  targetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: gateway
+  updatePolicy:
+    updateMode: 'Off'
+---
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata:
+  name: dispatcher
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  targetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: dispatcher
+  updatePolicy:
+    updateMode: 'Off'
+---
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata:
+  name: library-worker
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  targetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: library-worker
+  updatePolicy:
+    updateMode: 'Off'

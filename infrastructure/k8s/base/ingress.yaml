@@ -1,0 +1,36 @@
+# Internal ingress controller must have a private load balancer and preserve/validate the source address.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: api-internal
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+  annotations:
+    nginx.ingress.kubernetes.io/backend-protocol: HTTPS
+    nginx.ingress.kubernetes.io/ssl-redirect: 'true'
+    nginx.ingress.kubernetes.io/whitelist-source-range: 192.0.2.20/32
+    nginx.ingress.kubernetes.io/proxy-body-size: 260m
+    nginx.ingress.kubernetes.io/proxy-read-timeout: '660'
+    nginx.ingress.kubernetes.io/proxy-send-timeout: '660'
+    nginx.ingress.kubernetes.io/proxy-ssl-verify: 'on'
+    nginx.ingress.kubernetes.io/proxy-ssl-secret: rag-assistant/rag-ingress-ca
+    nginx.ingress.kubernetes.io/proxy-ssl-name: api
+    nginx.ingress.kubernetes.io/proxy-ssl-server-name: 'on'
+spec:
+  ingressClassName: nginx-internal
+  tls:
+  - hosts:
+    - rag-api.internal.invalid
+    secretName: rag-api-tls
+  rules:
+  - host: rag-api.internal.invalid
+    http:
+      paths:
+      - path: /v1/
+        pathType: Prefix
+        backend:
+          service:
+            name: api
+            port:
+              number: 8443

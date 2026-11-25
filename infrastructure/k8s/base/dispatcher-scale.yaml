@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dispatcher-scale
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+data:
+  replicas: '1'
+  max-replicas: '4'

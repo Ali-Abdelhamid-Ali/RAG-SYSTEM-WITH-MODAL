@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+- monitoring.yaml
+configMapGenerator:
+- name: queue-metrics-code
+  namespace: rag-assistant
+  files:
+  - queue_metrics.py
+  options:
+    annotations:
+      argocd.argoproj.io/sync-wave: '-4'
