@@ -16,6 +16,8 @@ the chain:
 """
 from __future__ import annotations
 
+from scr.schema_revision import CURRENT_SCHEMA_REVISION
+
 import ast
 import importlib.util
 from pathlib import Path
@@ -31,7 +33,7 @@ PREVIOUS = "20261016_drop_trace_tables"
 HEAD = "20261017_library_lms_content"
 # ``20261018_course_selection`` (M13 T15) and ``20261019_library_lms_sync_job``
 # (M13 T12) follow it; the migrated fixture is there.
-SCHEMA_HEAD = "20261109_owner_epoch"
+SCHEMA_HEAD = CURRENT_SCHEMA_REVISION
 
 NODE_COLUMNS = {
     "sort_order": "INTEGER",
@@ -40,7 +42,7 @@ NODE_COLUMNS = {
     "lms_course_ref": "VARCHAR(255)",
 }
 # Added to rag_library_resources by later revisions (release 2026-11-08: B3, B10).
-LATER_RESOURCE_COLUMNS = {"private_content_key", "owner_identity_epoch"}
+LATER_RESOURCE_COLUMNS = {"private_content_key", "owner_identity_epoch", "retitle_token"}
 RESOURCE_COLUMNS = {
     "component": "VARCHAR(24)",
     "lesson_ref": "VARCHAR(255)",

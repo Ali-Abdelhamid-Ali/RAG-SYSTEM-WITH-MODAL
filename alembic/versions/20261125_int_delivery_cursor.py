@@ -1,4 +1,8 @@
-"""Durable channel scans and shared reply reservations in the inbox ledger."""
+"""Durable channel scans and shared reply reservations in the inbox ledger.
+
+The validated, unindexed scan payload uses TEXT to keep it off the inline
+utf8mb4 row-size budget; the reply key remains a bounded indexed identifier.
+"""
 from alembic import op
 import sqlalchemy as sa
 from scr.DB.migration import owned_table_name
@@ -12,7 +16,7 @@ depends_on = None
 def upgrade() -> None:
     table = owned_table_name("rag_raven_inbox_cursors")
     for column in (
-        sa.Column("scan_json", sa.String(2048), nullable=True),
+        sa.Column("scan_json", sa.Text(), nullable=True),
         sa.Column("reply_key", sa.String(255), nullable=True),
         sa.Column("reply_channel_id", sa.String(255), nullable=True),
         sa.Column("delivery_state", sa.String(16), nullable=True),

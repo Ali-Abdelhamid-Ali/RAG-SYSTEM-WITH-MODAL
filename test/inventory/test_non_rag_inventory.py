@@ -299,3 +299,12 @@ def test_the_inventory_publishes_the_boundary_ledger_without_claiming_it_is_fixe
     assert set(ledger["contracts"]) == set(BOUNDARY_RULES)
     assert ledger["enforced_rule"] == "per_contract_count_may_never_increase"
     assert ledger["total"] == sum(c["count"] for c in ledger["contracts"].values())
+
+
+def test_quota_inventory_tracks_the_atomic_acceptance_boundary() -> None:
+    mappings = build_inventory()["authored_behavior_tests"]
+    key = "scr/integrations/frappe_rest/inbox_runtime.py:NativeJobInboxAcceptor.accept"
+    mapped = mappings[key]
+    assert "test/scr/integrations/frappe_rest/test_inbox_runtime.py::test_quota_crosses_acceptance_boundary_without_a_separate_count" in mapped
+    assert "test/scr/integrations/frappe_rest/test_inbox_runtime.py::test_atomic_quota_refusal_is_the_existing_fixed_notice" in mapped
+    assert "scr/integrations/frappe_rest/inbox_runtime.py:NativeJobInboxAcceptor._over_limit" not in mappings

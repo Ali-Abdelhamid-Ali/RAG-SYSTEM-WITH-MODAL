@@ -1,6 +1,8 @@
 """Mirrors migration ordering and destructive-cutover guards in ``alembic``."""
 from __future__ import annotations
 
+from scr.schema_revision import CURRENT_SCHEMA_REVISION
+
 import ast
 from pathlib import Path
 
@@ -49,7 +51,11 @@ def test_migration_chain_has_one_contiguous_native_head() -> None:
     assert revisions["20261109_pdf_component"] == "20261109_private_content_key"
     assert revisions["20261109_pending_file_keys"] == "20261109_pdf_component"
     assert revisions["20261109_owner_epoch"] == "20261109_pending_file_keys"
-    assert heads == {"20261109_owner_epoch"}
+    assert revisions["20261125_reply_lookup"] == "20261109_owner_epoch"
+    assert revisions["20261125_summary_frontier"] == "20261125_reply_lookup"
+    assert revisions["20261125_l4_library_lineage"] == "20261125_summary_frontier"
+    assert revisions[CURRENT_SCHEMA_REVISION] == "20261125_l4_library_lineage"
+    assert heads == {CURRENT_SCHEMA_REVISION}
     assert revisions["20261003_pre_dispatch_retry"] == "20261002_retire_legacy_chat"
     assert revisions["20261002_retire_legacy_chat"] == "20261001_raven_source_revision"
     assert revisions["20261001_raven_source_revision"] == "20260930_raven_native_refs"

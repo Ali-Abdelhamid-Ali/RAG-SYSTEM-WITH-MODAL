@@ -15,6 +15,8 @@ the chain:
 """
 from __future__ import annotations
 
+from scr.schema_revision import CURRENT_SCHEMA_REVISION
+
 import ast
 import importlib.util
 from pathlib import Path
@@ -33,7 +35,7 @@ HEAD = "20261015_retrieval_cited"
 # four trace tables and their six triggers, which its downgrade restores.
 # ``20261017_library_lms_content`` (M13) and ``20261018_course_selection``
 # (M13 T15) follow it and touch no trigger.
-SCHEMA_HEAD = "20261109_owner_epoch"
+SCHEMA_HEAD = CURRENT_SCHEMA_REVISION
 SCHEMA_TRIGGER_COUNT = 12
 SCHEMA_HEAD_TRIGGER_COUNT = 6
 

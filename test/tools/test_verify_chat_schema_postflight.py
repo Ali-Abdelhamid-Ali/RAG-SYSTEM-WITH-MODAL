@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from scr.schema_revision import CURRENT_SCHEMA_REVISION
+
 from contextlib import AbstractContextManager
 import importlib.util
 from pathlib import Path
@@ -234,9 +236,7 @@ def test_native_postflight_reads_only_the_guarded_disposable_native_head(
     module.main()
 
     output = capsys.readouterr().out
-    # The fixture upgrades to ``head``, which is now
-    # ``20261016_drop_trace_tables`` (M8.2).  The verifier accepts only
-    # revisions in its compatible set, which is the required head alone.
-    assert "revision=20261109_owner_epoch" in output
-    assert module.COMPATIBLE_REVISIONS == frozenset({"20261109_owner_epoch"})
+    # The fixture upgrades to head; readiness accepts that exact reviewed revision.
+    assert f"revision={CURRENT_SCHEMA_REVISION}" in output
+    assert module.COMPATIBLE_REVISIONS == frozenset({CURRENT_SCHEMA_REVISION})
     assert "table=rag_chat_jobs columns_ok=" in output

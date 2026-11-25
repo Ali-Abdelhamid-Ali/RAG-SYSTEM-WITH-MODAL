@@ -20,11 +20,15 @@ def _root(tmp_path):
     span_columns = '"rag_library_pages_json", "rag_library_source_spans_json"'
     scope_column = '"rag_library_selection_scope_digest"'
     cited_column = '"cited"'
+    (tmp_path / "scr/schema_revision.py").write_text(
+        f'CURRENT_SCHEMA_REVISION: str = "{EXPECTED_REVISION}"\n'
+    )
+    revision_import = "from scr.schema_revision import CURRENT_SCHEMA_REVISION\n"
     (tmp_path / "scr/integrations/raven_persistence.py").write_text(
-        f"head = \"{EXPECTED_REVISION}\"\n{span_columns}\n{scope_column}\n{cited_column}"
+        revision_import + f"_REQUIRED_NATIVE_SCHEMA_REVISION = CURRENT_SCHEMA_REVISION\n{span_columns}\n{scope_column}\n{cited_column}"
     )
     (tmp_path / "scr/stores/library/evaluation_entrypoint.py").write_text(
-        f"head = \"{EXPECTED_REVISION}\"\n{span_columns}\n{scope_column}\n{cited_column}"
+        revision_import + f"_EVALUATION_SCHEMA_HEAD = CURRENT_SCHEMA_REVISION\n{span_columns}\n{scope_column}\n{cited_column}"
     )
     (tmp_path / "infrastructure/raven_isolated/api.compose.yml").write_text('command: ["alembic", "upgrade", "head"]')
     (tmp_path / "tools/verify_chat_schema_postflight.py").write_text("EXPECTED_REVISION = _REQUIRED_NATIVE_SCHEMA_REVISION")
@@ -129,3 +133,17 @@ def test_preflight_source_contracts_pass_on_the_repository_itself(tmp_path):
 
     assert result["status"] == "preflight_passed"
     assert result["expected_revision"] == EXPECTED_REVISION
+
+
+def test_preflight_direct_invocation_does_not_depend_on_pythonpath(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", str(_REPO_ROOT / "tools/check_isolated_rollout_preflight.py"), "--help"],
+        cwd=tmp_path, env={key: value for key, value in os.environ.items() if key != "PYTHONPATH"},
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--backup" in result.stdout

@@ -23,6 +23,8 @@ What is left here after the legacy (non-native) persistence mode was retired:
 
 from __future__ import annotations
 
+from scr.schema_revision import CURRENT_SCHEMA_REVISION
+
 from dataclasses import dataclass
 import json
 import os
@@ -121,7 +123,7 @@ _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
 # Release 2026-11-08 (``20261109_*``, head ``20261109_owner_epoch``): LMS sync options,
 # search-lease holder index, private content keys, PDF component, pending file keys
 # and the owner identity epoch are all read by the ORM, so the head moves with them.
-_REQUIRED_NATIVE_SCHEMA_REVISION = "20261125_int_delivery_cursor"
+_REQUIRED_NATIVE_SCHEMA_REVISION = CURRENT_SCHEMA_REVISION
 _COMPATIBLE_NATIVE_SCHEMA_REVISIONS = frozenset({
     _REQUIRED_NATIVE_SCHEMA_REVISION,
 })

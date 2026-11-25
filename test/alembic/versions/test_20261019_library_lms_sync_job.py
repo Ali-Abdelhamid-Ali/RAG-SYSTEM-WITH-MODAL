@@ -16,6 +16,8 @@ scope column.  Proved here, on a MariaDB that really ran the chain:
 """
 from __future__ import annotations
 
+from scr.schema_revision import CURRENT_SCHEMA_REVISION
+
 import ast
 import contextlib
 import importlib.util
@@ -31,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[3]
 REVISION = ROOT / "alembic" / "versions" / "20261019_library_lms_sync_job.py"
 PREVIOUS = "20261018_course_selection"
 HEAD = "20261019_library_lms_sync_job"
-SCHEMA_HEAD = "20261109_owner_epoch"
+SCHEMA_HEAD = CURRENT_SCHEMA_REVISION
 
 
 def _module():

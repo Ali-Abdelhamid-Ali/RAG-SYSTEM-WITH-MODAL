@@ -20,6 +20,8 @@ SQLite:
 """
 from __future__ import annotations
 
+from scr.schema_revision import CURRENT_SCHEMA_REVISION
+
 import ast
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -315,7 +317,7 @@ def test_the_whole_schema_migrates_from_base_into_a_database_with_no_erp_object(
             connection.execute(text(f"DROP DATABASE IF EXISTS `{schema}`"))
 
     # ``head`` is now the next revision; this one is its down_revision.
-    assert revision == "20261109_owner_epoch"
+    assert revision == CURRENT_SCHEMA_REVISION
     assert not any(name.startswith("tab") for name in tables), sorted(tables)
     assert {name for name in tables if name.startswith("tab")} == set()
     assert not any(str(name).startswith("tab") for name in keys)

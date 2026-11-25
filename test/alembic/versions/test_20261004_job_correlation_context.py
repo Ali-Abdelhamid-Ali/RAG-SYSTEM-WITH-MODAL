@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from scr.schema_revision import CURRENT_SCHEMA_REVISION
+
 import importlib.util
 from pathlib import Path
 
@@ -30,7 +32,7 @@ def test_job_correlation_columns_are_nullable_at_native_head(migrated_native_sch
     with migrated_native_schema.connect() as connection:
         columns = {column["name"]: column for column in inspect(connection).get_columns("rag_chat_jobs")}
         revision = connection.execute(text("SELECT version_num FROM rag_alembic_version")).scalar_one()
-    assert revision == "20261109_owner_epoch"
+    assert revision == CURRENT_SCHEMA_REVISION
     assert {name: columns[name]["nullable"] for name in ("request_id", "trace_id", "traceparent")} == {
         "request_id": True,
         "trace_id": True,

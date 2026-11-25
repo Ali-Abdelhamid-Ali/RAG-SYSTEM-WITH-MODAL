@@ -152,19 +152,26 @@ def test_retry_index_keeps_the_active_hybrid_profile(session_factory, actors):
         assert session.get(RagLibraryVersion, version_id).state == "active"
 
 
-def test_retry_index_without_an_active_version_keeps_the_source_profile(session_factory, actors):
+def test_retry_index_without_an_active_version_is_refused_without_staging(session_factory, actors):
     resource_id, version_id = _active_private_hybrid(session_factory, actors["student"])
     with session_factory.begin() as session:
         resource = session.get(RagLibraryResource, resource_id)
         session.get(RagLibraryVersion, version_id).state = "ready"
         resource.active_version_id = None
 
-    retry = _service(session_factory).retry_index(
-        actor=actors["student"], resource_id=resource_id, version_id=version_id,
-    )
+    # B1 requires an active source; a ready version cannot regain visibility
+    # through retry_index after its resource has been deactivated.
+    with pytest.raises(LibraryConflict, match="reindex source is no longer active"):
+        _service(session_factory).retry_index(
+            actor=actors["student"], resource_id=resource_id, version_id=version_id,
+        )
 
     with session_factory.begin() as session:
-        assert session.get(RagLibraryVersion, retry.version_id).index_profile == "hybrid-v1"
+        versions = session.query(RagLibraryVersion).filter_by(resource_id=resource_id).all()
+        assert [(version.id, version.state, version.index_profile) for version in versions] == [
+            (version_id, "ready", "hybrid-v1"),
+        ]
+        assert session.get(RagLibraryResource, resource_id).active_version_id is None
 
 
 def test_local_chapter_tree_rename_and_empty_delete_use_short_transactions(session_factory, actors):
@@ -268,13 +275,15 @@ def test_management_lists_previews_unpublishes_retries_and_scopes_search_leases(
     ]
     service.release_search_candidate(lease_id=candidates[0].lease.id, holder="request-1")
 
-    unpublished = service.unpublish_public_resource(actor=actors["moderator"], resource_id=resource_id)
-    assert unpublished.publication_state == "draft"
     retry = service.retry_index(
         actor=actors["moderator"], resource_id=resource_id, version_id=version_id
     )
     assert retry.status == "pending"
     assert retry.version_id != version_id
+    unpublished = service.unpublish_public_resource(actor=actors["moderator"], resource_id=resource_id)
+    assert unpublished.publication_state == "draft"
+    with pytest.raises(LibraryConflict, match="reindex source is no longer active"):
+        service.retry_index(actor=actors["moderator"], resource_id=resource_id, version_id=version_id)
     with pytest.raises(LibraryAccessDenied):
         service.version_preview(actor=actors["other"], resource_id=resource_id, version_id=version_id)
 

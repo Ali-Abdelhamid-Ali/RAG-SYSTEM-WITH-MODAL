@@ -13,6 +13,8 @@ to ``user_memory_facts``.  Proved here, on a MariaDB that really ran the chain:
 """
 from __future__ import annotations
 
+from scr.schema_revision import CURRENT_SCHEMA_REVISION
+
 import ast
 import importlib.util
 from pathlib import Path
@@ -26,7 +28,7 @@ REVISION = ROOT / "alembic" / "versions" / "20261018_conversation_course_selecti
 PREVIOUS = "20261017_library_lms_content"
 HEAD = "20261018_course_selection"
 # ``20261019_library_lms_sync_job`` (M13 T12) follows it; the migrated fixture is there.
-SCHEMA_HEAD = "20261109_owner_epoch"
+SCHEMA_HEAD = CURRENT_SCHEMA_REVISION
 COLUMN = "rag_library_course_selection"
 
 

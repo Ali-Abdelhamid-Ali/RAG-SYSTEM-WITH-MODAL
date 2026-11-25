@@ -17,6 +17,8 @@ the chain:
 """
 from __future__ import annotations
 
+from scr.schema_revision import CURRENT_SCHEMA_REVISION
+
 import ast
 import contextlib
 import importlib.util
@@ -35,7 +37,7 @@ PREVIOUS = "20261015_retrieval_cited"
 HEAD = "20261016_drop_trace_tables"
 # ``20261017_library_lms_content`` and ``20261018_course_selection`` (M13)
 # follow it; the migrated fixture is at the latter.
-SCHEMA_HEAD = "20261109_owner_epoch"
+SCHEMA_HEAD = CURRENT_SCHEMA_REVISION
 TRACE_TABLES = {"model_runs", "chat_events", "training_examples", "rag_library_audit"}
 
 

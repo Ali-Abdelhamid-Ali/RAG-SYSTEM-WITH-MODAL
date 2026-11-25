@@ -91,7 +91,7 @@ class RagChatJob(Base):
     summary_coalesce_version: Mapped[int] = mapped_column(
         Integer(), nullable=False, default=0, server_default=text("0")
     )
-    summary_frontier_question_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    summary_frontier_question_id: Mapped[str | None] = mapped_column(Text(), nullable=True)
     summary_frontier_revision: Mapped[int | None] = mapped_column(Integer(), nullable=True)
     summary_frontier_question: Mapped[str | None] = mapped_column(Text(), nullable=True)
     state: Mapped[str] = mapped_column(

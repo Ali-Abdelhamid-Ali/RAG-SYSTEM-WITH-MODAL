@@ -28,7 +28,10 @@ def test_the_revision_follows_the_feedback_cursor_and_creates_exactly_the_model_
     module.upgrade()
     [(name, columns, options)] = created
     assert name == RavenInboxCursor.__tablename__
-    assert [column.name for column in columns] == [column.name for column in RavenInboxCursor.__table__.columns]
+    historical = {"consumer", "site", "cursor_modified", "cursor_message_id", "lease_owner",
+                  "lease_expires_at", "updated_at"}
+    assert {column.name for column in columns} == historical
+    assert historical <= set(RavenInboxCursor.__table__.columns.keys())
     assert {column.name for column in columns if column.primary_key} == {"consumer"}
     assert not any(column.foreign_keys for column in columns), "no foreign key, into ERP tables or ours"
     assert options["mysql_collate"] == "utf8mb4_unicode_ci"

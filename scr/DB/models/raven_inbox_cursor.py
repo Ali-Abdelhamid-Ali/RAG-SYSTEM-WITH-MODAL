@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, String, UniqueConstraint
+from sqlalchemy import Boolean, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import UTC_DATETIME, Base, utc_now
@@ -35,7 +35,7 @@ class RavenInboxCursor(Base):
     updated_at: Mapped[datetime] = mapped_column(UTC_DATETIME, nullable=False, default=utc_now)
     # Namespaced consumers also hold channel continuation and reply reservations.
     # A delivery consumer uses cursor_message_id for the committed Raven name.
-    scan_json: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    scan_json: Mapped[str | None] = mapped_column(Text(), nullable=True)
     reply_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
     reply_channel_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     delivery_state: Mapped[str | None] = mapped_column(String(16), nullable=True)

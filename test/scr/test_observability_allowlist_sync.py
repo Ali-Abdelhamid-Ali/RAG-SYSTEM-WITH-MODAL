@@ -46,3 +46,9 @@ def test_every_dispatcher_job_phase_is_registered() -> None:
     from scr.integrations import raven_job_service
 
     assert raven_job_service._SAFE_JOB_PHASES <= observability._FINITE_VALUES["job_phase"]
+
+
+def test_worker_failure_stages_survive_safe_payload_filtering() -> None:
+    for stage in ("lease_release", "claimed_worker"):
+        payload = observability._safe_payload("stage_failure", {"stage": stage, "error_class": "RuntimeError"})
+        assert payload == {"event": "stage_failure", "stage": stage, "error_class": "RuntimeError"}

@@ -7,14 +7,15 @@ def test_public_import_is_lightweight_in_fresh_process():
  code="import sys;sys.path.insert(0,sys.argv[1]);from scr.stores.library import ingestion_construction;assert 'scr.stores.library.semantic_ingestion' not in sys.modules;assert 'scr.stores.documents.ingestion_graph' not in sys.modules;print('LIGHTWEIGHT')"
  result=subprocess.run([sys.executable,'-I','-B','-c',code,str(ROOT)],check=True,capture_output=True,text=True)
  assert result.stdout.strip()=='LIGHTWEIGHT'
-def test_same_settings_single_read_and_original_builder(monkeypatch):
+@pytest.mark.parametrize("checkpoint_settings", [None, object()])
+def test_same_settings_single_read_and_original_builder(monkeypatch, checkpoint_settings):
  from scr.stores.library import ingestion_construction as port,semantic_ingestion as implementation
  calls=[];settings=object();graph=object()
  monkeypatch.setattr(implementation.LibrarySemanticIngestionSettings,'from_environment',classmethod(lambda cls:calls.append('environment')or settings))
  def build(**kw):calls.append(kw);return graph
  monkeypatch.setattr(implementation,'build_library_ingestion_graph',build)
- provider=object();assert port.build_configured_library_ingestion_graph(hybrid_embedder=provider,embedding_timeout_seconds=660)is graph
- assert calls==['environment',dict(hybrid_embedder=provider,embedding_timeout_seconds=660,settings=settings)]
+ provider=object();assert port.build_configured_library_ingestion_graph(hybrid_embedder=provider,embedding_timeout_seconds=660,checkpoint_settings=checkpoint_settings)is graph
+ assert calls==['environment',dict(hybrid_embedder=provider,embedding_timeout_seconds=660,settings=settings,checkpoint_settings=checkpoint_settings)]
 def test_explicit_policy_denial_before_builder(monkeypatch):
  from scr.stores.library import ingestion_construction as port,semantic_ingestion as implementation
  monkeypatch.setattr(implementation,'build_library_ingestion_graph',lambda **kw:pytest.fail('policy must fail before graph'))

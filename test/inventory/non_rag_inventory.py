@@ -22,6 +22,7 @@ ARTIFACT_ROOT = PROJECT_ROOT / "infrastructure"
 
 CLASSIFICATION_BY_PREFIX = {
     "scr/DB/config.py": "database_configuration",
+    "scr/schema_revision.py": "migration_ownership",
     "scr/DB/__init__.py": "package_marker",
     "scr/DB/database.py": "database_session",
     # 2026-11-10: the transient MariaDB errors (1020/1205/1213) both the
@@ -1979,9 +1980,9 @@ AUTHORED_BEHAVIOR_TESTS.update({
     "scr/integrations/frappe_rest/inbox_runtime.py:NativeAnsweredQuestions.answered_in": (
         _INBOX_RUNTIME + "test_a_question_is_answered_in_the_dm_when_its_job_already_exists_there",
     ),
-    "scr/integrations/frappe_rest/inbox_runtime.py:NativeJobInboxAcceptor._over_limit": (
-        _INBOX_RUNTIME + "test_a_question_at_the_limit_is_skipped_with_the_limit_notice_and_never_accepted",
-        _INBOX_RUNTIME + "test_a_re_read_question_whose_job_exists_is_never_refused",
+    "scr/integrations/frappe_rest/inbox_runtime.py:NativeJobInboxAcceptor.accept": (
+        _INBOX_RUNTIME + "test_quota_crosses_acceptance_boundary_without_a_separate_count",
+        _INBOX_RUNTIME + "test_atomic_quota_refusal_is_the_existing_fixed_notice",
     ),
     "scr/integrations/frappe_rest/inbox_runtime.py:NativeAnswerJobsAdapter.list_waiting_for_model": (
         _INBOX_RUNTIME + "test_the_jobs_adapter_lists_answers_waiting_for_a_cold_model",
@@ -2017,6 +2018,9 @@ AUTHORED_BEHAVIOR_TESTS.update({
 # declaring an AST class/function. Keep that evidence separate from symbol
 # mappings instead of inventing a fake callable name.
 AUTHORED_MODULE_TESTS = {
+    "scr/schema_revision.py": (
+        "test/alembic/test_current_schema_head.py::test_every_current_schema_consumer_matches_the_actual_single_revision_graph",
+    ),
     # M13 T14: the operator tool is tested end to end through its command
     # line in one file (the plan's ``test/tools/test_lms_sync.py``), not per module.
     "tools/lms_sync/__main__.py": (
@@ -2856,6 +2860,7 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # infrastructure, not a business slice. The per-slice tables below are.
     "scr/DB/__init__.py": PLATFORM_MODULE,
     "scr/DB/config.py": PLATFORM_MODULE,
+    "scr/schema_revision.py": PLATFORM_MODULE,
     "scr/DB/database.py": PLATFORM_MODULE,
     "scr/DB/transient_errors.py": PLATFORM_MODULE,
     "scr/DB/connection_pin.py": PLATFORM_MODULE,

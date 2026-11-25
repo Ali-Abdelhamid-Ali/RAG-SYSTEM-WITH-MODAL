@@ -170,20 +170,26 @@ def test_the_candidate_check_is_asked_once_per_attempt_and_per_selection() -> No
     assert management.calls == 3, "outside an attempt every check reads"
 
 
-def test_a_mobile_attempt_reads_its_conversation_rows_once() -> None:
+def test_mobile_history_reads_are_bounded_by_source_and_requested_window() -> None:
+    """L2 replaces whole-conversation memo reads with bounded source queries."""
+    from datetime import UTC, datetime
     from scr.integrations.assistant_mobile.channel import MobileTurnHistory
+    from scr.stores.access import StudentAccessContext
 
-    reads: list[str] = []
+    reads = []
 
     class _History(MobileTurnHistory):
-        def _read_candidates(self, *, owner_user_id, site, channel_id):
-            reads.append(channel_id)
-            return ["row"]
+        def _read_candidates(self, *, owner_user_id, site, channel_id, message_id, limit):
+            reads.append((owner_user_id, channel_id, message_id, limit))
+            return [self._candidate(owner_user_id, channel_id, datetime(2026, 1, 1, tzinfo=UTC),
+                                   message_id, "question", datetime(2026, 1, 1, tzinfo=UTC), "user", 0)]
 
     history = _History(lambda: None, site="site.test", attempt_memo=JobAttemptMemoSettings(max_age_seconds=60))
     channel = "mobile:" + "a" * 64
+    access = StudentAccessContext(user_id=OWNER, role="student", course_offering_ids=())
     with job_attempt_scope():
-        history._candidates(owner_user_id=OWNER, site="site.test", channel_id=channel)
-        history._candidates(owner_user_id=OWNER, site="site.test", channel_id=channel)
-        history._candidates(owner_user_id="other@example.invalid", site="site.test", channel_id=channel)
-    assert reads == [channel, channel]
+        source = history.resolve_verified_message(access=access, channel_id=channel, message_id="q1", expected_role="user")
+        window = history.history_through_source(access=access, channel_id=channel, message_id="q1", limit=20)
+        history.history_through_source(access=access, channel_id=channel, message_id="q2", limit=3)
+    assert source.message_id == window[-1].message_id == "q1"
+    assert reads == [(OWNER, channel, "q1", 1), (OWNER, channel, "q1", 20), (OWNER, channel, "q2", 3)]

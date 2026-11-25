@@ -45,7 +45,7 @@ def test_native_readiness_contract_mentions_source_revision_correlation_and_curr
     # The worker persists terminal decision metadata for every native answer,
     # so readiness fails closed until that project-owned column is available.
     assert '"answer_decision_json"' in source
-    assert '_REQUIRED_NATIVE_SCHEMA_REVISION = "20261109_owner_epoch"' in source
+    assert '_REQUIRED_NATIVE_SCHEMA_REVISION = CURRENT_SCHEMA_REVISION' in source
     assert '"rag_library_pages_json", "rag_library_source_spans_json", "cited"' in source
 
 
@@ -121,7 +121,41 @@ def test_summary_frontier_upgrade_and_downgrade_on_mariadb(migrated_native_schem
     with migrated_native_schema.connect() as connection:
         monkeypatch.setattr(revision, 'op', Operations(MigrationContext.configure(connection)))
         assert columns <= {item['name'] for item in inspect(connection).get_columns('rag_chat_jobs')}
+        monkeypatch.setattr('alembic.op.drop_column', revision.op.drop_column)
         revision.downgrade()
         assert columns.isdisjoint({item['name'] for item in inspect(connection).get_columns('rag_chat_jobs')})
         revision.upgrade()
         assert columns <= {item['name'] for item in inspect(connection).get_columns('rag_chat_jobs')}
+
+
+def test_delivery_scan_and_summary_frontier_use_off_page_text():
+    from sqlalchemy import Text
+    from scr.DB.models.raven_inbox_cursor import RavenInboxCursor
+    from scr.DB.models.rag_chat_job import RagChatJob
+
+    assert isinstance(RavenInboxCursor.__table__.c.scan_json.type, Text)
+    assert isinstance(RagChatJob.__table__.c.summary_frontier_question_id.type, Text)
+
+
+@pytest.mark.non_rag_mariadb
+def test_summary_frontier_downgrade_reclaims_exhausted_instant_slots(migrated_native_schema, monkeypatch):
+    from importlib.util import spec_from_file_location, module_from_spec
+    from types import SimpleNamespace
+    from sqlalchemy.exc import OperationalError
+
+    spec = spec_from_file_location('summary_frontier_revision', ROOT / 'alembic/versions/20261125_summary_frontier.py')
+    revision = module_from_spec(spec)
+    spec.loader.exec_module(revision)
+    engine = migrated_native_schema
+    calls = []
+    with engine.connect() as connection:
+        def drop(table, column):
+            calls.append(column)
+            if len(calls) == 1:
+                raise OperationalError('synthetic instant drop', {}, Exception(1118, 'Row size too large'))
+        # Exercise real MariaDB FORCE while keeping the fixture schema intact.
+        monkeypatch.setattr(revision, 'op', SimpleNamespace(get_bind=lambda: connection, drop_column=drop))
+        monkeypatch.setattr('alembic.op.drop_column', drop)
+        revision.downgrade()
+    assert calls == ['summary_frontier_question', 'summary_frontier_question',
+                     'summary_frontier_revision', 'summary_frontier_question_id']

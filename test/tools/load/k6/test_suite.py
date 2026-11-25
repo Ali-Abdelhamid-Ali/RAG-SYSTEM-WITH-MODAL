@@ -27,9 +27,26 @@ def test_k6_archive(scenario, tmp_path):
         pytest.skip('pinned k6 image unavailable; pull it first')
     token = tmp_path / 'tokens'
     token.write_text('test-token\n')
-    proc = subprocess.run(['docker','run','--rm','-v',f'{SUITE}:/suite:ro','-v',f'{token}:/tokens:ro', '-e','TOKENS_FILE=/tokens', 'grafana/k6:0.54.0','inspect',f'/suite/scenarios/{scenario}.js'], capture_output=True, text=True)
+    proc = subprocess.run(['docker','run','--rm','--network','none','-v',f'{SUITE}:/suite:ro','-v',f'{token}:/tokens:ro', '-e','TOKENS_FILE=/tokens', 'grafana/k6:0.54.0','inspect',f'/suite/scenarios/{scenario}.js'], capture_output=True, text=True, cwd=tmp_path)
     assert proc.returncode == 0, proc.stderr
 
 def test_runner_shell_syntax():
     result = subprocess.run(['bash', '-n', str(SUITE / 'run.sh')], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_scenario_local_modules_are_present_and_not_gitignored():
+    import re
+
+    pending = list((SUITE / 'scenarios').glob('*.js'))
+    seen = set()
+    while pending:
+        source = pending.pop().resolve()
+        if source in seen:
+            continue
+        seen.add(source)
+        assert source.is_file(), f'missing local k6 module: {source.relative_to(ROOT)}'
+        ignored = subprocess.run(['git', 'check-ignore', str(source)], cwd=ROOT, capture_output=True)
+        assert ignored.returncode == 1, f'k6 module excluded from fresh worktrees: {source.relative_to(ROOT)}'
+        for relative in re.findall(r"from ['\"](\.[^'\"]+)['\"]", source.read_text()):
+            pending.append(source.parent / relative)

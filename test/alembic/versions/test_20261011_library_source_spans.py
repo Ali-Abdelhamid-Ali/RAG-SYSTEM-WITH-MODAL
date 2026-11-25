@@ -1,6 +1,8 @@
 """Migration contract for durable cross-page library provenance."""
 from __future__ import annotations
 
+from scr.schema_revision import CURRENT_SCHEMA_REVISION
+
 import importlib.util
 from pathlib import Path
 from uuid import uuid4
@@ -46,7 +48,7 @@ def test_library_source_span_columns_exist_as_nullable_text_at_current_head(migr
     for name in ("rag_library_pages_json", "rag_library_source_spans_json"):
         assert columns[name]["nullable"] is True
         assert str(columns[name]["type"]).upper().startswith("TEXT")
-    assert revision == "20261109_owner_epoch"
+    assert revision == CURRENT_SCHEMA_REVISION
 
 
 @pytest.mark.non_rag_mariadb
@@ -223,6 +225,6 @@ def test_library_source_spans_repeated_round_trips_no_longer_exhaust_the_row_siz
     with engine.connect() as connection:
         assert connection.execute(
             text("SELECT version_num FROM rag_alembic_version")
-        ).scalar_one() == "20261109_owner_epoch"
+        ).scalar_one() == CURRENT_SCHEMA_REVISION
     assert scratch not in columns()
     assert {name for name, _datatype in module._COLUMNS} <= columns()

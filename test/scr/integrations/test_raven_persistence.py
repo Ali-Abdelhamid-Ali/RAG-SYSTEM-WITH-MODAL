@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from scr.schema_revision import CURRENT_SCHEMA_REVISION
+
 from contextlib import AbstractContextManager
 from types import SimpleNamespace
 from uuid import UUID
@@ -59,7 +61,7 @@ def _native_columns() -> dict[str, set[str]]:
 
 
 def test_native_readiness_accepts_merged_library_lineage_head() -> None:
-    session = _SchemaSession(columns=_native_columns(), revision="20261125_int_delivery_cursor")
+    session = _SchemaSession(columns=_native_columns(), revision=CURRENT_SCHEMA_REVISION)
     persistence.SQLAlchemyRavenChatCrud(lambda: session).verify_schema()
 
 
@@ -90,7 +92,7 @@ def test_readiness_checks_the_native_contract_whatever_the_flag_says(monkeypatch
     """``verify_schema`` no longer reads the environment at all."""
 
     monkeypatch.delenv("RAVEN_NATIVE_PERSISTENCE_ENABLED", raising=False)
-    session = _SchemaSession(columns=_native_columns(), revision="20261125_int_delivery_cursor")
+    session = _SchemaSession(columns=_native_columns(), revision=CURRENT_SCHEMA_REVISION)
     persistence.SQLAlchemyRavenChatCrud(lambda: session).verify_schema()
     assert (session.column_queries, session.revision_queries) == (1, 1)
 
@@ -140,8 +142,8 @@ def test_native_readiness_uses_one_mariadb_metadata_query_and_current_head(monke
     assert session.revision_queries == 1
     assert "chats" not in persistence._REQUIRED_NATIVE_SCHEMA
     assert "messages" not in persistence._REQUIRED_NATIVE_SCHEMA
-    assert persistence._REQUIRED_NATIVE_SCHEMA_REVISION == "20261125_int_delivery_cursor"
-    assert persistence._COMPATIBLE_NATIVE_SCHEMA_REVISIONS == frozenset({"20261125_int_delivery_cursor"})
+    assert persistence._REQUIRED_NATIVE_SCHEMA_REVISION == CURRENT_SCHEMA_REVISION
+    assert persistence._COMPATIBLE_NATIVE_SCHEMA_REVISIONS == frozenset({CURRENT_SCHEMA_REVISION})
     assert "cited" in persistence._REQUIRED_NATIVE_SCHEMA["retrieval_results"]
 
 
@@ -217,5 +219,5 @@ def test_native_readiness_requires_span_columns_even_with_current_revision(monke
 @pytest.mark.parametrize('table',['rag_student_feedback_events','rag_student_feedback_gate'])
 def test_current_head_without_feedback_operational_table_is_not_ready(table):
     columns=_native_columns();columns.pop(table)
-    session=_SchemaSession(columns=columns,revision='20261109_owner_epoch')
+    session=_SchemaSession(columns=columns,revision=CURRENT_SCHEMA_REVISION)
     with pytest.raises(RuntimeError):persistence.SQLAlchemyRavenChatCrud(lambda:session).verify_schema()
