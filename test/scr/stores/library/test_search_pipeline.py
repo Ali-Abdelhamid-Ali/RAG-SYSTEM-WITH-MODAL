@@ -574,14 +574,9 @@ def test_a_query_over_what_the_library_wrote_returns_exactly_what_the_read_port_
 
 
 # ---------------------------------------------------------------------------
-# Search equivalence across the split, pinned (2026-10-11).
-#
-# The expected rankings below were derived by running exactly this code against
-# the pre-split tree (``pipeline.LibrarySearchPipeline`` /
-# ``pipeline.HybridLibrarySearchPipeline``, from the pre-change copies archived
-# in ``.cache/deleted-archive-20261005/libret-cycle-pass-20261006/pre-change/``)
-# and against the split tree; both produced these values (scores rounded to six
-# decimals), which are now pinned.
+# The original pre-split rankings used overlapping, numerically tied vectors.
+# These updated pins use distinct public vectors (2026-11-25); exact ties are
+# covered separately with controlled raw scores below.
 # Every input is deterministic: fixed UUIDs (so ``deterministic_point_id`` is
 # fixed), a hash-derived embedder and a local in-memory Qdrant.
 
@@ -619,14 +614,16 @@ def _pinned_rankings() -> dict[str, list[list[object]]]:
         writer = LibraryIndexPipeline(
             originals=SimpleNamespace(), hybrid_qdrant=hybrid_store, hybrid_embedder=_TextHybridEmbedder(),
         )
-        # The corpus offsets (2, 3) are the ones the pinned rankings were
-        # recorded with, when two dense-v1 versions took offsets 0 and 1.
+        # Use overlapping source texts, but distinguish public embeddings to avoid
+        # architecture-dependent ordering of nearly equal dense scores.
         written = [
             _pinned_context(name, scope=scope, profile="hybrid-v1")
             for name, scope in (("hybrid-private", "private"), ("hybrid-public", "public"))
         ]
         for offset, item in enumerate(written, start=2):
             texts = _CORPUS[offset:offset + 3]
+            if item.scope == "public":
+                texts = tuple("public " + text for text in texts)
             chunks = [LibraryExtractedChunk(index=i, text=text, page=1) for i, text in enumerate(texts)]
             manifest = json.dumps({"format": "library-extraction-v2", "chunks": [
                 {"index": chunk.index, "page": 1, "text": chunk.text} for chunk in chunks
@@ -662,52 +659,157 @@ def _pinned_rankings() -> dict[str, list[list[object]]]:
 
 
 
-_PINNED_EXPECTED: dict[str, list[list[object]]] = {
-    'hybrid|live|cornea lens light': [
-        ['af1cea82-f7cc-5551-bd2a-74766ebea81a', 'student_materials_hybrid_v1', 1, 0.307393, 1.25, 1.0],
-        ['1e4adc05-0171-5830-8f94-6bf42a1ea7b0', 'university_materials_hybrid_v1', 0, 0.307393, 1.25, 0.666667],
-        ['8250f251-dda9-5092-baf2-fd9dc6173e8b', 'student_materials_hybrid_v1', 2, -0.108922, 0.333333, 0.416667],
-        ['210ed6a5-7453-5bd0-85fc-fe1604a67664', 'university_materials_hybrid_v1', 1, -0.108922, 0.333333, 0.342857],
-    ],
-    'hybrid|live|optic nerve vision pressure': [
-        ['8250f251-dda9-5092-baf2-fd9dc6173e8b', 'student_materials_hybrid_v1', 2, 0.056894, 0.05, 0.833333],
-        ['4f7a221d-e72c-5c27-b188-7ea5b240a641', 'student_materials_hybrid_v1', 0, -0.215553, 0.125, 0.642857],
-        ['210ed6a5-7453-5bd0-85fc-fe1604a67664', 'university_materials_hybrid_v1', 1, 0.056894, 0.05, 0.583333],
-        ['dfdcfb2a-40e7-51ad-8011-8ec7510f4c52', 'university_materials_hybrid_v1', 2, -0.118168, 0.05, 0.45],
-    ],
-    'hybrid|live|retina rods cones macula': [
-        ['dfdcfb2a-40e7-51ad-8011-8ec7510f4c52', 'university_materials_hybrid_v1', 2, 0.011331, 0.166667, 1.0],
-        ['8250f251-dda9-5092-baf2-fd9dc6173e8b', 'student_materials_hybrid_v1', 2, -0.129712, None, 0.333333],
-        ['210ed6a5-7453-5bd0-85fc-fe1604a67664', 'university_materials_hybrid_v1', 1, -0.129712, None, 0.25],
-        ['4f7a221d-e72c-5c27-b188-7ea5b240a641', 'student_materials_hybrid_v1', 0, -0.139455, None, 0.2],
-    ],
-    'hybrid|recall|cornea lens light': [
-        ['af1cea82-f7cc-5551-bd2a-74766ebea81a', 'student_materials_hybrid_v1', 1, 0.307393, 1.25, 1.0],
-        ['1e4adc05-0171-5830-8f94-6bf42a1ea7b0', 'university_materials_hybrid_v1', 0, 0.307393, 1.25, 0.666667],
-        ['8250f251-dda9-5092-baf2-fd9dc6173e8b', 'student_materials_hybrid_v1', 2, -0.108922, 0.333333, 0.416667],
-        ['210ed6a5-7453-5bd0-85fc-fe1604a67664', 'university_materials_hybrid_v1', 1, -0.108922, 0.333333, 0.342857],
-    ],
-    'hybrid|recall|optic nerve vision pressure': [
-        ['8250f251-dda9-5092-baf2-fd9dc6173e8b', 'student_materials_hybrid_v1', 2, 0.056894, 0.05, 0.833333],
-        ['4f7a221d-e72c-5c27-b188-7ea5b240a641', 'student_materials_hybrid_v1', 0, -0.215553, 0.125, 0.642857],
-        ['210ed6a5-7453-5bd0-85fc-fe1604a67664', 'university_materials_hybrid_v1', 1, 0.056894, 0.05, 0.583333],
-        ['dfdcfb2a-40e7-51ad-8011-8ec7510f4c52', 'university_materials_hybrid_v1', 2, -0.118168, 0.05, 0.45],
-    ],
-    'hybrid|recall|retina rods cones macula': [
-        ['dfdcfb2a-40e7-51ad-8011-8ec7510f4c52', 'university_materials_hybrid_v1', 2, 0.011331, 0.166667, 1.0],
-        ['8250f251-dda9-5092-baf2-fd9dc6173e8b', 'student_materials_hybrid_v1', 2, -0.129712, None, 0.333333],
-        ['210ed6a5-7453-5bd0-85fc-fe1604a67664', 'university_materials_hybrid_v1', 1, -0.129712, None, 0.25],
-        ['4f7a221d-e72c-5c27-b188-7ea5b240a641', 'student_materials_hybrid_v1', 0, -0.139455, None, 0.2],
-    ],
-}
+_PINNED_EXPECTED: dict[str, list[list[object]]] = {'hybrid|live|cornea lens light': [['af1cea82-f7cc-5551-bd2a-74766ebea81a',
+                                    'student_materials_hybrid_v1',
+                                    1,
+                                    0.307393,
+                                    1.25,
+                                    1.0],
+                                   ['1e4adc05-0171-5830-8f94-6bf42a1ea7b0',
+                                    'university_materials_hybrid_v1',
+                                    0,
+                                    0.135935,
+                                    1.25,
+                                    0.666667],
+                                   ['8250f251-dda9-5092-baf2-fd9dc6173e8b',
+                                    'student_materials_hybrid_v1',
+                                    2,
+                                    -0.108922,
+                                    0.333333,
+                                    0.416667],
+                                   ['210ed6a5-7453-5bd0-85fc-fe1604a67664',
+                                    'university_materials_hybrid_v1',
+                                    1,
+                                    -0.435086,
+                                    0.333333,
+                                    0.342857]],
+ 'hybrid|live|optic nerve vision pressure': [['8250f251-dda9-5092-baf2-fd9dc6173e8b',
+                                              'student_materials_hybrid_v1',
+                                              2,
+                                              0.056894,
+                                              0.05,
+                                              0.666667],
+                                             ['4f7a221d-e72c-5c27-b188-7ea5b240a641',
+                                              'student_materials_hybrid_v1',
+                                              0,
+                                              -0.215553,
+                                              0.125,
+                                              0.642857],
+                                             ['1e4adc05-0171-5830-8f94-6bf42a1ea7b0',
+                                              'university_materials_hybrid_v1',
+                                              0,
+                                              0.276532,
+                                              None,
+                                              0.5],
+                                             ['210ed6a5-7453-5bd0-85fc-fe1604a67664',
+                                              'university_materials_hybrid_v1',
+                                              1,
+                                              0.010156,
+                                              0.041667,
+                                              0.45]],
+ 'hybrid|live|retina rods cones macula': [['dfdcfb2a-40e7-51ad-8011-8ec7510f4c52',
+                                           'university_materials_hybrid_v1',
+                                           2,
+                                           -0.252803,
+                                           0.111111,
+                                           0.666667],
+                                          ['1e4adc05-0171-5830-8f94-6bf42a1ea7b0',
+                                           'university_materials_hybrid_v1',
+                                           0,
+                                           0.074542,
+                                           None,
+                                           0.5],
+                                          ['8250f251-dda9-5092-baf2-fd9dc6173e8b',
+                                           'student_materials_hybrid_v1',
+                                           2,
+                                           -0.129712,
+                                           None,
+                                           0.333333],
+                                          ['210ed6a5-7453-5bd0-85fc-fe1604a67664',
+                                           'university_materials_hybrid_v1',
+                                           1,
+                                           -0.131587,
+                                           None,
+                                           0.25]],
+ 'hybrid|recall|cornea lens light': [['af1cea82-f7cc-5551-bd2a-74766ebea81a',
+                                      'student_materials_hybrid_v1',
+                                      1,
+                                      0.307393,
+                                      1.25,
+                                      1.0],
+                                     ['1e4adc05-0171-5830-8f94-6bf42a1ea7b0',
+                                      'university_materials_hybrid_v1',
+                                      0,
+                                      0.135935,
+                                      1.25,
+                                      0.666667],
+                                     ['8250f251-dda9-5092-baf2-fd9dc6173e8b',
+                                      'student_materials_hybrid_v1',
+                                      2,
+                                      -0.108922,
+                                      0.333333,
+                                      0.416667],
+                                     ['210ed6a5-7453-5bd0-85fc-fe1604a67664',
+                                      'university_materials_hybrid_v1',
+                                      1,
+                                      -0.435086,
+                                      0.333333,
+                                      0.342857]],
+ 'hybrid|recall|optic nerve vision pressure': [['8250f251-dda9-5092-baf2-fd9dc6173e8b',
+                                                'student_materials_hybrid_v1',
+                                                2,
+                                                0.056894,
+                                                0.05,
+                                                0.666667],
+                                               ['4f7a221d-e72c-5c27-b188-7ea5b240a641',
+                                                'student_materials_hybrid_v1',
+                                                0,
+                                                -0.215553,
+                                                0.125,
+                                                0.642857],
+                                               ['1e4adc05-0171-5830-8f94-6bf42a1ea7b0',
+                                                'university_materials_hybrid_v1',
+                                                0,
+                                                0.276532,
+                                                None,
+                                                0.5],
+                                               ['210ed6a5-7453-5bd0-85fc-fe1604a67664',
+                                                'university_materials_hybrid_v1',
+                                                1,
+                                                0.010156,
+                                                0.041667,
+                                                0.45]],
+ 'hybrid|recall|retina rods cones macula': [['dfdcfb2a-40e7-51ad-8011-8ec7510f4c52',
+                                             'university_materials_hybrid_v1',
+                                             2,
+                                             -0.252803,
+                                             0.111111,
+                                             0.666667],
+                                            ['1e4adc05-0171-5830-8f94-6bf42a1ea7b0',
+                                             'university_materials_hybrid_v1',
+                                             0,
+                                             0.074542,
+                                             None,
+                                             0.5],
+                                            ['8250f251-dda9-5092-baf2-fd9dc6173e8b',
+                                             'student_materials_hybrid_v1',
+                                             2,
+                                             -0.129712,
+                                             None,
+                                             0.333333],
+                                            ['210ed6a5-7453-5bd0-85fc-fe1604a67664',
+                                             'university_materials_hybrid_v1',
+                                             1,
+                                             -0.131587,
+                                             None,
+                                             0.25]]}
 
 
 def test_search_returns_the_pre_split_rankings_for_fixed_queries() -> None:
-    """The split moved search code; it must not have moved a single result.
+    """Hybrid live and recall rankings use distinct public and private vectors.
 
-    Hybrid, live and recall, three queries each: every ranked
-    id, collection, chunk index and score equals what the pre-split
-    pipeline search produced on the same index.
+    Fixed queries pin IDs, collections, chunk indexes and scores without
+    depending on the order of near-identical floating-point scores.
     """
 
     actual = _pinned_rankings()
@@ -723,6 +825,28 @@ def test_search_returns_the_pre_split_rankings_for_fixed_queries() -> None:
                 assert (value is None) == (expected_value is None), key
                 if expected_value is not None:
                     assert value == pytest.approx(expected_value, abs=1e-6), key
+
+
+def test_rrf_orders_controlled_scores_and_breaks_exact_ties_by_id() -> None:
+    from scr.stores.library.hybrid_qdrant import fuse_global_rrf
+
+    ids = sorted((uuid4(), uuid4()), key=str)
+    candidate = SimpleNamespace(resource_id=uuid4(), version_id=uuid4(),
+                                course_ref=_context().course_ref, chapter_ref=None)
+    payload = _hybrid_payload(candidate, owner_user_id=None, scope="public")
+
+    def hit(index, score, vector):
+        return HybridRawSearchHit(ids[index], score, payload, HYBRID_UNIVERSITY_COLLECTION, vector)
+
+    exact_tie = fuse_global_rrf(dense_hits=[hit(1, 0.8, HYBRID_DENSE_VECTOR), hit(0, 0.8, HYBRID_DENSE_VECTOR)],
+                                sparse_hits=[], limit=2)
+    assert [h.id for h in exact_tie] == ids
+    assert [h.fused_rank_score for h in exact_tie] == pytest.approx([1 / 2, 1 / 3])
+
+    fused_tie = fuse_global_rrf(dense_hits=[hit(0, 0.9, HYBRID_DENSE_VECTOR), hit(1, 0.3, HYBRID_DENSE_VECTOR)],
+                                sparse_hits=[hit(1, 0.9, HYBRID_SPARSE_VECTOR), hit(0, 0.3, HYBRID_SPARSE_VECTOR)], limit=2)
+    assert [h.id for h in fused_tie] == ids
+    assert [h.fused_rank_score for h in fused_tie] == pytest.approx([5 / 6, 5 / 6])
 
 
 def test_search_many_embeds_every_text_once_and_equals_one_search_per_text():

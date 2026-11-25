@@ -639,6 +639,69 @@ def test_keyring_reload_revokes_existing_key_without_restart(tmp_path) -> None:
         settings.signing_key(purpose=ServicePurpose.JOBS, site="raven.localhost")
 
 
+def test_keyring_reload_revokes_when_mtime_is_unchanged(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+    import scr.shared.service_auth as service_auth
+
+    monkeypatch.setattr(service_auth, "time", SimpleNamespace(monotonic=lambda: 100.0))
+    keyring = _keyring_file(tmp_path)
+    settings = ServiceAuthSettings.from_keyring_file(
+        environment="isolated", authority="rag-chat-api:8080", keyring_file=keyring,
+        replay_redis_url="redis://replay-auth:6379/0", allow_insecure_same_host_http=True,
+    )
+    original = keyring.stat()
+    assert settings.key("bridge-a", purpose=ServicePurpose.JOBS, site="raven.localhost").status == "active"
+    _write_keyring(keyring, status="revoked", not_after=None)
+    os.utime(keyring, ns=(original.st_atime_ns, original.st_mtime_ns))
+    assert keyring.stat().st_mtime_ns == original.st_mtime_ns
+    assert keyring.stat().st_size != original.st_size
+    with pytest.raises(ServiceAuthError):
+        settings.key("bridge-a", purpose=ServicePurpose.JOBS, site="raven.localhost")
+
+
+def test_keyring_reload_detects_atomic_replacement_with_same_size_and_times(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+    import scr.shared.service_auth as service_auth
+
+    monkeypatch.setattr(service_auth, "time", SimpleNamespace(monotonic=lambda: 100.0))
+    keyring = _keyring_file(tmp_path)
+    settings = ServiceAuthSettings.from_keyring_file(
+        environment="isolated", authority="rag-chat-api:8080", keyring_file=keyring,
+        replay_redis_url="redis://replay-auth:6379/0", allow_insecure_same_host_http=True,
+    )
+    original = keyring.stat()
+    replacement = tmp_path / "replacement.json"
+    replacement.write_text(keyring.read_text().replace('"active"', '"revoked"').replace(', ', ',', 1))
+    replacement.chmod(0o600)
+    os.utime(replacement, ns=(original.st_atime_ns, original.st_mtime_ns))
+    assert replacement.stat().st_size == original.st_size
+    assert replacement.stat().st_ino != original.st_ino
+
+    # Make ctime equal too: only the inode can expose this replacement.
+    original_stat = type(keyring).stat
+
+    class SameCtime:
+        def __init__(self, metadata):
+            self.metadata = metadata
+            self.st_ctime_ns = original.st_ctime_ns
+
+        def __getattr__(self, name):
+            return getattr(self.metadata, name)
+
+    def stat_with_same_ctime(path, *args, **kwargs):
+        result = original_stat(path, *args, **kwargs)
+        return SameCtime(result) if path == keyring else result
+
+    monkeypatch.setattr(type(keyring), "stat", stat_with_same_ctime)
+    os.replace(replacement, keyring)
+    current = keyring.stat()
+    assert (current.st_mtime_ns, current.st_ctime_ns, current.st_size, current.st_dev) == (
+        original.st_mtime_ns, original.st_ctime_ns, original.st_size, original.st_dev
+    )
+    with pytest.raises(ServiceAuthError):
+        settings.key("bridge-a", purpose=ServicePurpose.JOBS, site="raven.localhost")
+
+
 def test_incoming_active_signature_survives_retirement_until_deadline_but_never_consumes_denied_nonces(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:

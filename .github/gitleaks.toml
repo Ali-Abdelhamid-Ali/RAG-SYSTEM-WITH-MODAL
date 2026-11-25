@@ -13,6 +13,11 @@
 #   - Docker Compose container names such as
 #     `API_CONTAINER = "raven-isolated-api-raven-isolated-api-1"` in the
 #     student-simulation test fixtures (measured 2026-10-12, M3.4).
+#   - answer decoding comment containing finish_reason (2026-11-25);
+#   - public migration revision identifiers (2026-11-25);
+#   - synthetic mobile authentication token (2026-11-25);
+#   - synthetic file intake idempotency keys (2026-11-25);
+#   - synthetic Frappe fixture API secret (2026-11-25).
 #
 # Each entry matches the WHOLE finding text, not a file, so a real key placed
 # in the same file is still reported. Add an entry only with a reviewed
@@ -35,4 +40,9 @@ regexes = [
   '''^RAVEN_LIBRARY_SEMANTIC_TOKENIZER_REVISION:[ \t]*5617a9f61b028005a4858fdac845db406aefb181$''',
   '''^RAVEN_LIBRARY_SEMANTIC_TOKENIZER_SHA256:[ \t]*21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08$''',
   '''^[A-Z_]*_CONTAINER\s*=\s*"raven-isolated-api-[a-z0-9-]+"?$''',
+  '''^tokens, ``finish_reason=stop`$''',
+  '''^20261109_private_content_key": "20261109_lease_holder"$''',
+  '''^TOKEN = "tok_0123456789abcdef_SECRET"$''',
+  '''^idempotency_key="raven-0123456789"$''',
+  '''^api_secret="assistantsecret-0123456789"$''',
 ]

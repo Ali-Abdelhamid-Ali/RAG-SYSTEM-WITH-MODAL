@@ -1147,14 +1147,44 @@ class ConcurrentAcceptor(RecordingAcceptor):
 
 
 def test_a_burst_of_students_is_accepted_in_one_poll_at_most_the_inbox_concurrency_at_once() -> None:
-    world = _world(concurrency=8)
-    world.acceptor = ConcurrentAcceptor()
-    students = _many_students(world.fake, 60)
-    report = _run(world.poller().poll_once)
-    accepted = {question.owner_user_id for question in world.acceptor.received}
-    assert set(students) <= accepted and report.accepted == 62
-    assert world.acceptor.most == 8, "bounded, and really concurrent"
-    assert len(_placeholders(world.fake)) == 62
+    async def run_burst() -> None:
+        full, release = anyio.Event(), anyio.Event()
+
+        class BarrierAcceptor(ConcurrentAcceptor):
+            async def accept(self, question: InboxQuestion) -> InboxAcceptance:
+                self.running += 1
+                self.most = max(self.most, self.running)
+                if self.running == 8:
+                    full.set()
+                try:
+                    await release.wait()
+                    return await RecordingAcceptor.accept(self, question)
+                finally:
+                    self.running -= 1
+
+        world = _world(concurrency=8)
+        world.acceptor = BarrierAcceptor()
+        students = _many_students(world.fake, 60)
+        reports = []
+
+        async def poll() -> None:
+            reports.append(await world.poller().poll_once())
+
+        with anyio.fail_after(10):
+            async with anyio.create_task_group() as group:
+                group.start_soon(poll)
+                await full.wait()
+                await anyio.sleep(0)  # let other ready tasks try to enter
+                assert world.acceptor.running == 8
+                assert world.acceptor.most == 8
+                assert not world.acceptor.received
+                release.set()
+        accepted = {question.owner_user_id for question in world.acceptor.received}
+        assert set(students) <= accepted and reports[0].accepted == 62
+        assert world.acceptor.most == 8
+        assert len(_placeholders(world.fake)) == 62
+
+    anyio.run(run_burst)
 
 
 def test_one_students_messages_stay_in_their_order_while_students_run_at_once() -> None:

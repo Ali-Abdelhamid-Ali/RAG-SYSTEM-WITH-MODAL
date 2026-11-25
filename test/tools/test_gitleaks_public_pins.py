@@ -24,3 +24,19 @@ def test_measured_public_pin_allowed(key,value):
 def test_changed_value_or_identifier_or_extra_text_still_scanned(key,value):
  for text in (key+': '+'0'*len(value),'PRIVATE_API_KEY: '+value,'PREFIX_'+key+': '+value,key+': '+value+'extra',key+': '+value+'; private_key=x',key+': '+value+'\nPRIVATE_API_KEY: fake'):
   assert not allowed(text)
+
+@pytest.mark.parametrize(('match', 'changed'), [
+ ('tokens, ``finish_reason=stop`', 'tokens, ``' + 'finish_reason=other`'),
+ ('20261109_private_content_key": "20261109_lease_holder"', '20261109_private_content_key": "' + '20261109_other"'),
+ ('TOKEN = "tok_0123456789abcdef_SECRET"', 'TOKEN = "' + 'tok_changed"'),
+ ('idempotency_key="raven-0123456789"', 'idempotency_key="' + 'raven-changed"'),
+ ('idempotency_key="raven-0123456789"', 'idempotency_key="' + 'raven-changed"'),
+ ('idempotency_key="raven-0123456789"', 'idempotency_key="' + 'raven-changed"'),
+ ('idempotency_key="raven-0123456789"', 'idempotency_key="' + 'raven-changed"'),
+ ('api_secret="assistantsecret-0123456789"', 'api_secret="' + 'changed"'),
+])
+def test_reviewed_findings_match_exactly(match, changed):
+ patterns = ALLOW['regexes']
+ assert any(re.fullmatch(pattern, match) for pattern in patterns)
+ assert not any(re.fullmatch(pattern, changed) for pattern in patterns)
+ assert not any(re.fullmatch(pattern, match + 'extra') for pattern in patterns)

@@ -166,6 +166,13 @@ build_command=("$DOCKER" build)
 if [ -n "$builder" ]; then
   build_command=("$DOCKER" buildx build --builder "$builder" --load)
 fi
+# CI on the production host (2026-11-24): its firewall gives containers no
+# internet, so the build steps (apt, pip) use the host network. Default: unset.
+case "${RAG_BUILD_NETWORK:-}" in
+  "") ;;
+  host) build_command+=(--network host) ;;
+  *) die "RAG_BUILD_NETWORK must be empty or host" ;;
+esac
 created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 # --- 2. our two images ------------------------------------------------------

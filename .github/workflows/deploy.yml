@@ -50,7 +50,7 @@ jobs:
           persist-credentials: false
       - name: Build the release bundle
         run: |
-          tools/production/build_release.sh "$GITHUB_SHA" --platform linux/amd64 2>&1 | tee "$RUNNER_TEMP/build.log"
+          RAG_BUILD_NETWORK=host tools/production/build_release.sh "$GITHUB_SHA" --platform linux/amd64 2>&1 | tee "$RUNNER_TEMP/build.log"
           sums=$(grep -oE 'sha256\(SHA256SUMS\) = [0-9a-f]{64}' "$RUNNER_TEMP/build.log" | tail -1 | awk '{print $3}')
           echo "SUMS=$sums" >> "$GITHUB_ENV"
       - name: Deploy (backup, migrate if needed, activate, services, dispatcher alone)

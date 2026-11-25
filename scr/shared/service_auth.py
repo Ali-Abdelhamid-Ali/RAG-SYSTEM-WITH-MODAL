@@ -274,7 +274,7 @@ class ServiceAuthSettings:
     keyring_refresh_seconds: int = 30
     #: Plan 2026-11-23, Part 4: how the nonce write waits for and retries Redis.
     replay_store: ReplayStoreSettings = field(default_factory=ReplayStoreSettings)
-    _keyring_mtime_ns: int | None = field(default=None, init=False, repr=False)
+    _keyring_stat: tuple[int, int, int, int, int] | None = field(default=None, init=False, repr=False)
     _keyring_loaded_at: float = field(default=0.0, init=False, repr=False)
     _keyring_lock: Lock = field(default_factory=Lock, init=False, repr=False)
 
@@ -401,11 +401,12 @@ class ServiceAuthSettings:
                 metadata = self.keyring_file.stat()
             except OSError as exc:
                 raise ServiceAuthConfigurationError("service keyring file is unavailable") from exc
-            changed = self._keyring_mtime_ns != metadata.st_mtime_ns
+            fingerprint = (metadata.st_mtime_ns, metadata.st_ctime_ns, metadata.st_size, metadata.st_ino, metadata.st_dev)
+            changed = self._keyring_stat != fingerprint
             if changed or now - self._keyring_loaded_at >= self.keyring_refresh_seconds:
                 keys = _read_keyring_file(self.keyring_file, metadata=metadata)
                 self.keys = keys
-                self._keyring_mtime_ns = metadata.st_mtime_ns
+                self._keyring_stat = fingerprint
                 self._keyring_loaded_at = now
             return self.keys
 
