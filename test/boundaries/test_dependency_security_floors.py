@@ -168,6 +168,7 @@ MANIFESTS = frozenset(
         "scr/requirements.txt",
         "scr/gpu_modal/gateway/requirements.txt",
         "infrastructure/ci/test.Dockerfile",
+        "infrastructure/k8s/components/llm-d/Dockerfile",
         "infrastructure/mvp_validation/Dockerfile",
         "infrastructure/mvp_validation/Dockerfile.ops",
         "infrastructure/raven_isolated/api.Dockerfile",
@@ -179,6 +180,13 @@ MANIFESTS = frozenset(
         "scr/gpu_modal/prepare2_modal.py",
     }
 )
+
+
+def test_llmd_image_is_scanned_and_meets_the_pillow_floor() -> None:
+    path = "infrastructure/k8s/components/llm-d/Dockerfile"
+    assert path in MANIFESTS
+    assert any(d.package == "pillow" for d in _manifest_declarations(ROOT, path))
+    assert not violations(ROOT, frozenset({path}))
 
 # Reviewed and temporary.  Each entry must still be below the floor.
 DEFERRED_BELOW_FLOOR: dict[tuple[str, str], str] = {

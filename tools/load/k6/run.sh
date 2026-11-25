@@ -24,7 +24,7 @@ results="${RESULTS_DIR:-$root/tools/load/k6/results/$(date +%F)/$scenario}"
 mkdir -p "$results"
 results="$(cd "$results" && pwd)"
 env_args=()
-for key in RATE DURATION VUS COURSE CONTRACT_FILES_WRITE POLL_TIMEOUT_SECONDS HTTP_TIMEOUT; do
+for key in RATE DURATION VUS COURSE CONTRACT_FILES_WRITE POLL_TIMEOUT_SECONDS HTTP_TIMEOUT K6_INSECURE_SKIP_TLS_VERIFY; do
   if [[ -n "${!key:-}" ]]; then env_args+=(-e "$key=${!key}"); fi
 done
 exec docker run --rm --network host --user "$(id -u):$(id -g)" -v "$root/tools/load/k6:/suite:ro" -v "$tokens:/tokens:ro" -v "$results:/results" -w /results -e "BASE_URL=$base" -e TOKENS_FILE=/tokens "${env_args[@]}" grafana/k6:0.54.0 run "/suite/scenarios/$scenario.js"

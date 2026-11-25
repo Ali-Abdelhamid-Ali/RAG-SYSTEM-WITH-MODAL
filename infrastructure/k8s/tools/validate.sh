@@ -14,14 +14,18 @@ for file in "$ROOT"/overlays/*/kustomization.yaml; do
     overlay="$(basename "$(dirname "$file")")"
     kubectl kustomize "$(dirname "$file")" > "$OUT/$overlay.yaml"
     printf 'KUSTOMIZE %s: PASS\n' "$overlay" | tee -a "$OUT/gates.log"
-    docker run --rm -v "$ROOT:/work:ro" -v "$OUT/schema-cache:/cache" \
+    docker run --rm -i -v "$ROOT:/work:ro" -v "$OUT/schema-cache:/cache" \
         "$KUBECONFORM_IMAGE" -strict -summary -kubernetes-version 1.33.0 -cache /cache \
         -schema-location default \
         -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
         -schema-location '/work/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
-        "/work/.validation/$overlay.yaml" > "$OUT/kubeconform-$overlay.log" 2>&1
+        < "$OUT/$overlay.yaml" > "$OUT/kubeconform-$overlay.log" 2>&1
     printf 'KUBECONFORM %s: ' "$overlay" | tee -a "$OUT/gates.log"
     tail -1 "$OUT/kubeconform-$overlay.log" | tee -a "$OUT/gates.log"
+    if ! grep -Eq 'Summary: [1-9][0-9]* resources? found' "$OUT/kubeconform-$overlay.log"; then
+        printf 'KUBECONFORM %s: FAIL (0 resources or missing summary)\n' "$overlay" | tee -a "$OUT/gates.log" >&2
+        exit 1
+    fi
     docker run --rm -v "$ROOT:/work:ro" "$KUBE_LINTER_IMAGE" lint \
         --config /work/kube-linter.yaml "/work/.validation/$overlay.yaml" \
         > "$OUT/kube-linter-$overlay.log" 2>&1

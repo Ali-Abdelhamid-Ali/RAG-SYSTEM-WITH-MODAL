@@ -2801,7 +2801,8 @@ class RagChatJobAcceptanceCoordinator:
                             if (question_quota is not None and not assistant_turn
                                     and not repository.answer_job_exists(job_id=job_id)
                                     and repository.count_student_questions_since(
-                                        owner_user_id=access.user_id, since=question_quota.since
+                                        owner_user_id=access.user_id,
+                                        since=question_quota.since,
                                     ) >= question_quota.limit):
                                 raise StudentQuestionQuotaExceeded("student question limit reached")
                             return repository.accept_native_answer_in_transaction(

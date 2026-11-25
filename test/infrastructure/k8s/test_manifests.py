@@ -177,6 +177,38 @@ def test_every_compose_environment_key_and_resolved_default_is_preserved(overlay
     assert "stream-relay" not in by_kind(docs, "Deployment")
 
 
+def test_gateway_expected_workers_matches_one_process_per_pod():
+    for overlay in OVERLAYS:
+        docs = render(overlay)
+        assert by_kind(docs, "ConfigMap")["gateway-config"]["data"]["GATEWAY_EXPECTED_WORKERS"] == "1"
+
+
+def test_validation_rejects_empty_kubeconform_summary(tmp_path):
+    import os
+
+    script = (K8S / "tools/validate.sh").read_text()
+    root = tmp_path / "infrastructure/k8s"
+    (root / "tools").mkdir(parents=True)
+    (root / "overlays/staging").mkdir(parents=True)
+    (root / "overlays/staging/kustomization.yaml").write_text("")
+    (root / "tools/validate.sh").write_text(script)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for name, body in {
+        "kubectl": "printf 'apiVersion: v1\\nkind: ConfigMap\\n'",
+        "docker": "printf 'Summary: 0 resource found in 1 file - Valid: 0, Invalid: 0, Errors: 0, Skipped: 0\\n'",
+        "fake-python": "printf 'tests passed\\n'",
+    }.items():
+        executable = bindir / name
+        executable.write_text("#!/bin/sh\n" + body + "\n")
+        executable.chmod(0o755)
+    result = subprocess.run(["bash", str(root / "tools/validate.sh")], text=True, capture_output=True,
+                            env={**os.environ, "PATH": str(bindir) + os.pathsep + os.environ["PATH"],
+                                 "PYTEST_PYTHON": str(bindir / "fake-python")})
+    assert result.returncode != 0
+    assert "0 resource" in result.stdout + result.stderr
+
+
 @pytest.mark.parametrize("overlay", OVERLAYS)
 def test_gateway_divisor_and_hpa_have_one_source_and_no_surge(overlay):
     docs = render(overlay)
