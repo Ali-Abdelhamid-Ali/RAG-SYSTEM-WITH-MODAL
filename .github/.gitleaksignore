@@ -1,15 +1,14 @@
 # Reviewed gitleaks findings to ignore, one fingerprint per line
 # (`<commit>:<path>:<rule>:<line>`, as gitleaks prints it). Used by
-# .github/workflows/secret-scan.yml and `make secret-scan`.
+# `make secret-scan` (infrastructure/ci/run_checks.sh in checks.yml).
 #
-# Empty on purpose. On 2026-10-11 the whole history (5 commits) and every
-# untracked or modified file that a commit series would add (697 candidates)
-# scanned clean with .github/gitleaks.toml, so no fingerprint is needed.
+# On 2026-10-11 the whole history scanned clean. By 2026-11-25 the history
+# held 79 findings (77 fingerprints) that are all synthetic; they are pinned below.
 # Prefer a narrow regex in gitleaks.toml (it survives line moves) over a
 # fingerprint here, and never ignore a finding that is a real credential:
 # rotate it and rewrite history instead.
 
-# 2026-11-25: history findings reviewed one by one, all synthetic: test vectors (HMAC, idempotency keys),
+# 2026-11-25: every finding classified with its value masked (key name, length, charset); all synthetic: test vectors (HMAC, idempotency keys),
 # tokenizer/model SHA digests, a test token constant, one prose line, and a keyword argument
 # (scr/DB/crud/jobs.py, rewritten in the working tree). Exact fingerprints only.
 0852283ba05cdd0f570aa9d5b8d5c129cfd8c8a0:contracts/assistant_v2/vectors/hmac.json:generic-api-key:18
