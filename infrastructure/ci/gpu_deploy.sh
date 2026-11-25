@@ -10,14 +10,19 @@
 # profile named in /opt/rag-assistant/ci/modal-profile (a name, not a secret).
 set -euo pipefail
 CHECKOUT=$(cd "${1:?checkout dir}" && pwd)
-LIVE=${2:?live commit}
+LIVE=${2:?live GPU commit}
+OUTPUT=${GPU_REVISION_FILE:?GPU revision output file}
+[[ "$LIVE" =~ ^[0-9a-f]{40}$ ]] || { echo "gpu_deploy: invalid previous GPU commit" >&2; exit 2; }
 PROFILE_FILE=${RAG_CI_MODAL_PROFILE_FILE:-/opt/rag-assistant/ci/modal-profile}
 DEPLOY_PROFILE=${RAG_CI_GPU_DEPLOY_PROFILE:-burst-3500}
 GPU_PATHS=(scr/gpu_modal/query_path_inference scr/gpu_modal/shared scr/gpu_modal/prepare2.py scr/gpu_modal/account_names.py)
 
 cd "$CHECKOUT"
-git fetch --quiet --depth=200 origin "$LIVE" 2>/dev/null || true
+commit=$(git rev-parse HEAD)
+[[ "$commit" =~ ^[0-9a-f]{40}$ && "$commit" == "${GITHUB_SHA:-$commit}" ]] || { echo "gpu_deploy: checkout revision mismatch" >&2; exit 2; }
+git cat-file -e "$LIVE^{commit}" 2>/dev/null || { echo "gpu_deploy: previous GPU commit absent from checkout" >&2; exit 2; }
 if git cat-file -e "$LIVE^{commit}" 2>/dev/null && git diff --quiet "$LIVE" HEAD -- "${GPU_PATHS[@]}"; then
+  printf '%s\n' "$LIVE" > "$OUTPUT"
   echo "gpu_deploy: GPU code unchanged since ${LIVE:0:7}; no Modal deploy"
   exit 0
 fi
@@ -33,3 +38,5 @@ docker run --rm --volume "$CHECKOUT:/work" --workdir /work \
     python -m scr.gpu_modal.prepare2 run --yes --profile $DEPLOY_PROFILE
     python tools/check_modal_runtime_cost.py
   "
+
+printf '%s\n' "$commit" > "$OUTPUT"

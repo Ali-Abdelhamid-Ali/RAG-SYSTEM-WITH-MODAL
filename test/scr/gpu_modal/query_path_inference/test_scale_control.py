@@ -50,7 +50,9 @@ def test_a_raise_expires_and_expire_scale_puts_the_floor_back() -> None:
 def test_a_release_needs_no_expiry() -> None:
     server, store = FakeServer(), {}
     apply_scale(0, 600, server=server, store=store, clock=lambda: 5.0)
-    assert store["query_server_floor"] == {"min_containers": 0, "expires_at": 0.0}
+    assert store["query_server_floor"]["min_containers"] == 0
+    assert store["query_server_floor"]["expires_at"] == 0.0
+    assert store["query_server_floor"]["version"]
     assert expire_scale(server=server, store=store, clock=lambda: 10_000.0) is False
 
 
@@ -125,3 +127,57 @@ def test_no_raise_means_no_guard_work() -> None:
     server, store, clock = FakeServer(), {}, FakeClock()
     assert run_expiry_guard(server=server, store=store, sleep=clock.sleep, clock=clock) == "released"
     assert server.calls == [] and clock.sleeps == []
+
+
+def test_expiry_interleaved_with_renewal_keeps_renewed_floor_and_lease():
+    store = {}
+    class RacingServer:
+        floor = 0
+        raced = False
+        def update_autoscaler(self, *, min_containers=None, **_kwargs):
+            self.floor = min_containers
+            if min_containers == 0 and not self.raced:
+                self.raced = True
+                apply_scale(4, 600, server=self, store=store, clock=lambda: 1001.0)
+    server = RacingServer()
+    apply_scale(2, 30, server=server, store=store, clock=lambda: 1.0)
+    expire_scale(server=server, store=store, clock=lambda: 1000.0)
+    assert server.floor == 4
+    assert store['query_server_floor']['min_containers'] == 4
+
+
+def test_reconcile_retries_desired_floor_after_partial_failure():
+    from scr.gpu_modal.query_path_inference.scale_control import reconcile_scale
+    class FlakyServer(FakeServer):
+        def update_autoscaler(self, *, min_containers=None, **kwargs):
+            super().update_autoscaler(min_containers=min_containers, **kwargs)
+            if len(self.calls) == 1:
+                raise RuntimeError('temporary failure')
+    server, store = FlakyServer(), {}
+    with pytest.raises(RuntimeError):
+        apply_scale(4, 600, server=server, store=store, clock=lambda: 1.0)
+    reconcile_scale(server=server, store=store, clock=lambda: 2.0)
+    assert server.calls == [4, 4]
+    assert store['query_server_floor']['min_containers'] == 4
+
+
+def test_stale_expiry_version_cannot_reset_a_renewal():
+    server, store = FakeServer(), {}
+    apply_scale(2, 30, server=server, store=store, clock=lambda: 0.0)
+    old_version = store['query_server_floor']['version']
+    apply_scale(4, 600, server=server, store=store, clock=lambda: 100.0)
+    assert store['query_server_floor']['version'] != old_version
+    assert not expire_scale(server=server, store=store, clock=lambda: 1000.0, expected_version=old_version)
+    assert store['query_server_floor']['min_containers'] == 4
+    assert server.calls == [2, 4]
+
+
+def test_modal_controller_serializes_updates_and_schedules_reconciliation():
+    import ast
+    from pathlib import Path
+    source = Path(__file__).resolve().parents[4] / 'scr/gpu_modal/query_path_inference/deployment.py'
+    tree = ast.parse(source.read_text())
+    actor = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'ScaleController')
+    decorators = ast.unparse(ast.Module(body=actor.decorator_list, type_ignores=[]))
+    assert 'max_containers=1' in decorators and 'max_inputs=1' in decorators
+    assert 'schedule=modal.Period(seconds=_settings.scale_reconcile_seconds)' in source.read_text()

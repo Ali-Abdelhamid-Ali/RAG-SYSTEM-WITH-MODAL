@@ -15,6 +15,8 @@ set -euo pipefail
 REPOSITORY=${RAG_CI_REPOSITORY:-bdcbiz/RAG-SYSTEM-MVP-UNI}
 ALLOWLIST=${RAG_CI_ALLOWLIST:-/opt/rag-assistant/ci/allowed-actors}
 DEPLOY_WORKFLOW=.github/workflows/deploy.yml
+ROLE=${1:-${RAG_CI_RUNNER_ROLE:-prod}}
+case "$ROLE" in ci|prod) ;; *) echo "runner_guard: invalid runner role" >&2; exit 1;; esac
 
 refuse() { echo "runner_guard: refused: $*" >&2; exit 1; }
 
@@ -26,16 +28,17 @@ allowed() {
   [ -n "$who" ] && grep -vE '^\s*(#|$)' "$ALLOWLIST" | tr -d ' \t\r' | grep -qxF "$who"
 }
 allowed "${GITHUB_ACTOR:-}" || refuse "actor ${GITHUB_ACTOR:-<unset>} is not on the allowlist"
-allowed "${GITHUB_TRIGGERING_ACTOR:-${GITHUB_ACTOR:-}}" || refuse "triggering actor is not on the allowlist"
+allowed "${GITHUB_TRIGGERING_ACTOR:-}" || refuse "triggering actor is not on the allowlist"
 
 case "${GITHUB_EVENT_NAME:-}" in
   push|workflow_dispatch|pull_request) ;;
   *) refuse "event ${GITHUB_EVENT_NAME:-<unset>}" ;;
 esac
-if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && [ -n "${GITHUB_HEAD_REPOSITORY:-}" ] \
-   && [ "${GITHUB_HEAD_REPOSITORY}" != "$REPOSITORY" ]; then
-  refuse "pull request from a fork"
+if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+  head_repo=$(python3 -c 'import json,sys; value=json.load(open(sys.argv[1]))["pull_request"]["head"]["repo"]["full_name"]; assert isinstance(value,str) and value; print(value)' "${GITHUB_EVENT_PATH:-}" 2>/dev/null) || refuse "missing pull request identity"
+  [ "$head_repo" = "$REPOSITORY" ] || refuse "pull request from a fork"
 fi
+[ -n "${GITHUB_REF:-}" ] || refuse "missing ref"
 
 # GITHUB_WORKFLOW_REF = <owner>/<repo>/<path>@<ref> of the top-level workflow.
 workflow_ref=${GITHUB_WORKFLOW_REF:-}
@@ -44,7 +47,7 @@ case "$workflow_ref" in
     [ "$workflow_ref" = "$REPOSITORY/$DEPLOY_WORKFLOW@refs/heads/main" ] || refuse "deploy outside main ($workflow_ref)"
     [ "${GITHUB_REF:-}" = "refs/heads/main" ] || refuse "deploy on ${GITHUB_REF:-<unset>}"
     ;;
-  "$REPOSITORY/.github/workflows/"*) ;;
+  "$REPOSITORY/.github/workflows/"*.yml@?*) [ "$ROLE" = ci ] || refuse "non-deploy workflow on production runner" ;;
   *) refuse "workflow ${workflow_ref:-<unset>}" ;;
 esac
 echo "runner_guard: accepted ${GITHUB_EVENT_NAME} by ${GITHUB_ACTOR} on ${GITHUB_REF:-?} (${workflow_ref##*/})"

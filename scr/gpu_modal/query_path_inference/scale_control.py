@@ -25,12 +25,13 @@ GPU image.  The Modal objects are passed in (``server``, ``store``).
 from __future__ import annotations
 
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Protocol
 
 __all__ = [
     "GUARD_BUDGET_SECONDS", "ScaleDecision", "ScaleRequestError", "apply_scale", "claim_guard", "expire_scale",
-    "parse_scale_request", "run_expiry_guard",
+    "parse_scale_request", "run_expiry_guard", "reconcile_scale",
 ]
 
 #: The longest a raise may stand before the cron puts it back.
@@ -90,22 +91,45 @@ def apply_scale(
     """Set the runtime floor and record when it expires (0 needs no expiry)."""
 
     decision = ScaleDecision(min_containers=min_containers, expires_at=clock() + ttl_seconds if min_containers else 0.0)
+    record = {**decision.as_dict(), "version": uuid.uuid4().hex}
+    store[_STORE_KEY] = record
     server.update_autoscaler(min_containers=min_containers)
-    store[_STORE_KEY] = decision.as_dict()
     return decision
 
 
-def expire_scale(*, server: AutoscalerServer, store: FloorStore, clock: Callable[[], float] = time.time) -> bool:
-    """Put an expired floor back to 0.  ``True`` when it reset one."""
-
+def expire_scale(*, server: AutoscalerServer, store: FloorStore, clock: Callable[[], float] = time.time,
+                 expected_version: str | None = None) -> bool:
+    """Expire only the observed lease; a renewal is never overwritten."""
     current = store.get(_STORE_KEY) or {}
     floor = current.get("min_containers", 0) if isinstance(current, Mapping) else 0
     expires = current.get("expires_at", 0.0) if isinstance(current, Mapping) else 0.0
+    version = current.get("version") if isinstance(current, Mapping) else None
+    if expected_version is not None and version != expected_version:
+        return False
     if not floor or (isinstance(expires, (int, float)) and expires > clock()):
         return False
     server.update_autoscaler(min_containers=0)
-    store[_STORE_KEY] = {"min_containers": 0, "expires_at": 0.0}
+    latest = store.get(_STORE_KEY) or {}
+    if latest.get("version") != version:
+        # The actual production caller serializes these operations. Reconcile
+        # defensively if a different caller nevertheless raced a renewal.
+        server.update_autoscaler(min_containers=latest.get("min_containers", 0))
+        return False
+    store[_STORE_KEY] = {"min_containers": 0, "expires_at": 0.0, "version": uuid.uuid4().hex}
     return True
+
+
+def reconcile_scale(*, server: AutoscalerServer, store: FloorStore, clock: Callable[[], float] = time.time) -> None:
+    """Retry the durable desired floor, or expire its observed version."""
+    current = store.get(_STORE_KEY)
+    if not isinstance(current, Mapping):
+        return
+    floor = current.get("min_containers", 0)
+    expires = current.get("expires_at", 0.0)
+    if floor and isinstance(expires, (int, float)) and expires <= clock():
+        expire_scale(server=server, store=store, clock=clock, expected_version=current.get("version"))
+    else:
+        server.update_autoscaler(min_containers=floor)
 
 
 def _floor(store: FloorStore) -> tuple[int, float]:
@@ -150,8 +174,9 @@ def run_expiry_guard(
         floor, expires = _floor(store)
         now = clock()
         if floor and expires <= now:
-            expire_scale(server=server, store=store, clock=clock)
-            floor, outcome = 0, "reset"
+            reset = expire_scale(server=server, store=store, clock=clock)
+            floor, _ = _floor(store)
+            outcome = "reset" if reset else "released"
         elif not floor:
             outcome = "released"
         if not floor:

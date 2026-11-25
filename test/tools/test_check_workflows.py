@@ -27,6 +27,6 @@ def test_only_three_workflows_and_deploy_only_from_main() -> None:
     deploy = yaml.safe_load((ROOT / ".github/workflows/deploy.yml").read_text())
     triggers = deploy.get("on", deploy.get(True))
     assert triggers["push"]["branches"] == ["main"] and set(triggers) == {"push", "workflow_dispatch"}
-    assert list(deploy["jobs"]) == ["checks", "gpu", "release", "e2e"]
+    assert list(deploy["jobs"]) == ["checks", "release", "e2e"]
     rollback = deploy["jobs"]["e2e"]["steps"][-1]
     assert rollback["if"] == "failure()" and "rollback.sh" in rollback["run"]

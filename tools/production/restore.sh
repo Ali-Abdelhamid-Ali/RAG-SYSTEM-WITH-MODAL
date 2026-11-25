@@ -103,6 +103,12 @@ for key in $(py manifest-keys "$manifest" volumes); do
   [[ "$(py manifest-get "$manifest" "volumes.$key.present")" == true ]] || continue
   py tar-listing "$backup/$(py manifest-get "$manifest" "volumes.$key.file")" "$work/$key.sha256" >/dev/null
   py compare-listings "$backup/$(py manifest-get "$manifest" "volumes.$key.listing")" "$work/$key.sha256" >/dev/null
+  if [[ "$key" == mobile-images ]]; then
+    timestamps=$(py manifest-get "$manifest" "volumes.$key.timestamps" 2>/dev/null || true)
+    if [[ -n "$timestamps" ]]; then
+      py check-mobile-timestamps "$backup/$timestamps" "$work/$key.sha256"
+    fi
+  fi
 done
 for c in $(py manifest-keys "$manifest" qdrant.collections); do
   [[ "$c" =~ $COLLECTION_NAME_RE ]] || die "unexpected collection name in the manifest: $c"
@@ -143,12 +149,20 @@ if want volumes; then
     case "$key" in
       library-originals) volume=$RAG_ORIGINALS_VOLUME ;;
       lms-sync-reports) volume=$RAG_LMS_REPORTS_VOLUME ;;
+      mobile-images) volume=$RAG_MOBILE_IMAGES_VOLUME ;;
       *) die "unknown volume key in the manifest: $key" ;;
     esac
+    if [[ "$key" == mobile-images ]]; then
+      timestamps=$(py manifest-get "$manifest" "volumes.$key.timestamps" 2>/dev/null) || die "mobile image nanosecond expiry metadata missing; cannot restore safely"
+    fi
     volume_exists "$volume" || die "volume $volume does not exist; create it with the stack first (RUNBOOK.md §5.0); nothing was written"
     if volume_has_regular_files "$volume"; then
       volume_listing "$volume" > "$work/$key.present"
       if (py compare-listings "$backup/$(py manifest-get "$manifest" "volumes.$key.listing")" "$work/$key.present") >/dev/null 2>&1; then
+        if [[ "$key" == mobile-images ]]; then
+          mobile_timestamps read "$volume" > "$work/mobile-existing.json"
+          python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])) != json.load(open(sys.argv[2])))' "$backup/$timestamps" "$work/mobile-existing.json" || die "mobile image expiry differs; nothing was written"
+        fi
         log "volume $volume already holds exactly the backup's files; it will be skipped"
         already_restored+="$key "
       else
@@ -215,6 +229,7 @@ if want volumes; then
     case "$key" in
       library-originals) volume=$RAG_ORIGINALS_VOLUME ;;
       lms-sync-reports) volume=$RAG_LMS_REPORTS_VOLUME ;;
+      mobile-images) volume=$RAG_MOBILE_IMAGES_VOLUME ;;
     esac
     if [[ "$already_restored" == *" $key "* ]]; then
       log "volume $volume skipped: it already held exactly the backup's files"
@@ -223,6 +238,12 @@ if want volumes; then
     volume_untar_from_stdin "$volume" < "$backup/$(py manifest-get "$manifest" "volumes.$key.file")"
     volume_listing "$volume" > "$work/$key.actual"
     n=$(py compare-listings "$backup/$(py manifest-get "$manifest" "volumes.$key.listing")" "$work/$key.actual")
+    if [[ "$key" == mobile-images ]]; then
+      timestamps=$(py manifest-get "$manifest" "volumes.$key.timestamps")
+      mobile_timestamps write "$volume" < "$backup/$timestamps"
+      mobile_timestamps read "$volume" > "$work/mobile-restored.json"
+      python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])) != json.load(open(sys.argv[2])))' "$backup/$timestamps" "$work/mobile-restored.json" || die "mobile image expiry verification failed"
+    fi
     log "volume $volume verified: $n files, every SHA-256 equal"
   done
   restored+="${restored:+,}volumes"

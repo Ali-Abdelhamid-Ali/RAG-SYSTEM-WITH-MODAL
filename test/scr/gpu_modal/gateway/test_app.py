@@ -1005,3 +1005,35 @@ def test_the_upstream_client_keeps_httpx_limits_unless_the_connection_ceiling_is
         assert isinstance(timeout, httpx.Timeout)
         assert (timeout.read, timeout.connect) == (660.0, 10.0)
         assert options["follow_redirects"] is False
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_cancel_while_waiting_for_global_capacity_releases_breaker_probe(stream: bool) -> None:
+    async def scenario() -> None:
+        settings = replace(_gateway_settings(), breaker_open_seconds=0.001, breaker_failure_threshold=1)
+        app = create_app(settings)
+        async with app.router.lifespan_context(app):
+            breaker = app.state.breakers[app.state.route_pools["chat"].label]
+            breaker.record_failure()
+            await asyncio.sleep(0.002)
+            await app.state.global_limit.acquire()
+            # Exhaust all available slots regardless of the configured default.
+            while app.state.global_limit._value:
+                await app.state.global_limit.acquire()
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                task = asyncio.create_task(client.post(
+                    "/v1/chat/completions", headers=_auth_headers(),
+                    json={"messages": [{"role": "user", "content": "question"}], "stream": stream},
+                ))
+                for _ in range(100):
+                    if breaker._half_open_inflight:
+                        break
+                    await asyncio.sleep(0.0001)
+                assert breaker._half_open_inflight == 1
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                probe = breaker.admit()
+                assert probe is not None
+                probe.cancel()
+
+    asyncio.run(scenario())

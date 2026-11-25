@@ -115,6 +115,7 @@ class QueryPathSettings(BaseModel):
     # several containers, each one GPU with its own SGLang + BGE + reranker,
     # serve one app.  The ceiling bounds cost; Modal Starter allows 10 GPUs.
     max_containers_ceiling: int = Field(4, ge=1, le=10, description="Hard ceiling on max_containers and on a runtime scale-out.")
+    scale_reconcile_seconds: int = Field(60, ge=30, le=300, description="Interval for reconciling the durable GPU floor lease.")
     buffer_containers: int = Field(0, ge=0, description="Extra warm containers while active; disabled initially.")
     # A warm floor is a *serving* choice with a continuous price: while the app
     # is deployed, min_containers=1 holds a warm L4 and bills even with zero

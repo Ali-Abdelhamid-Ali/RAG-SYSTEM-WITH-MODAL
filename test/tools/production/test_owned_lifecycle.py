@@ -244,9 +244,9 @@ def test_stop_writers_first_replay_last_and_verify_each_group(monkeypatch):
     monkeypatch.setattr(stack,'command',command)
     stack.stop_owned({'projects':projects})
     stopcalls=[c for c in calls if c[1]=='stop']
-    assert [c[-1] for c in stopcalls[:3]]==['id-api','id-dispatcher','id-library-worker']
+    assert [c[-1] for c in stopcalls[:4]]==['id-api','id-dispatcher','id-raven-inbox','id-library-worker']
     assert stopcalls[-1][-1]=='id-replay'
-    assert len(stopped)==9
+    assert len(stopped)==10
 
 
 def test_stop_failure_does_not_abandon_remaining_owned_ids(monkeypatch):
@@ -260,7 +260,7 @@ def test_stop_failure_does_not_abandon_remaining_owned_ids(monkeypatch):
         return subprocess.CompletedProcess(argv,0,json.dumps([cid,'image',cid not in stopped,0,None,'rag-assistant',service,'no',{},'none',False,{},[]]),'')
     monkeypatch.setattr(stack,'command',command)
     with pytest.raises(ValueError) as error: stack.stop_owned({'projects':[project]})
-    assert len([c for c in calls if c[1]=='stop'])==8
+    assert len([c for c in calls if c[1]=='stop'])==9
     assert 'SECRET' not in str(error.value)
 
 
@@ -498,3 +498,17 @@ def test_first_env_private_but_nonsecret_release_440_accepted(final_input_layout
     stack.verify_inputs(project)
     files[production][2]=0o640
     with pytest.raises(ValueError): stack.verify_inputs(project)
+
+
+def test_owned_inventory_and_runtime_order_include_raven_and_mobile_volume():
+    renderer = load('render_owned_stack_plan')
+    assert 'raven-inbox' in stack.STACK_SERVICES
+    assert 'raven-inbox' in stack.RUNNING_STACK
+    assert 'raven-inbox' in renderer.SERVICES
+    assert 'rag-assistant-mobile-images' in stack.VOLUMES
+
+
+def test_restart_override_disables_raven_inbox_restart():
+    import yaml
+    path = ROOT / 'infrastructure/production/owned-lifecycle/restart-no.override.yml'
+    assert yaml.safe_load(path.read_text())['services']['raven-inbox']['restart'] == 'no'

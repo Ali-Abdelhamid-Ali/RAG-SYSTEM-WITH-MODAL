@@ -26,6 +26,9 @@ RAG_RELEASE_ENV=${RAG_RELEASE_ENV-$(dirname "$RAG_COMPOSE_FILE")/release.env}
 RAG_COMPOSE_PROJECT=${RAG_COMPOSE_PROJECT:-rag-assistant}
 RAG_ORIGINALS_VOLUME=${RAG_ORIGINALS_VOLUME:-rag-assistant-library-originals}
 RAG_LMS_REPORTS_VOLUME=${RAG_LMS_REPORTS_VOLUME:-rag-assistant-lms-sync-reports}
+RAG_MOBILE_IMAGES_VOLUME=${RAG_MOBILE_IMAGES_VOLUME:-rag-assistant-mobile-images}
+RAG_QDRANT_TIMEOUT_SECONDS=${RAG_QDRANT_TIMEOUT_SECONDS:-120}
+[[ "$RAG_QDRANT_TIMEOUT_SECONDS" =~ ^[1-9][0-9]{0,3}$ ]] && (( RAG_QDRANT_TIMEOUT_SECONDS <= 3600 )) || { echo "invalid RAG_QDRANT_TIMEOUT_SECONDS" >&2; exit 2; }
 # The same alpine the production compose file uses for its one-shots.  On the
 # server that is the release's local alias (RAG_ALPINE_IMAGE in release.env):
 # `docker load` cannot restore the digest reference and the server never pulls.
@@ -67,6 +70,18 @@ dc() {
   if [[ -n "$RAG_ENV_FILE" ]]; then args+=(--env-file "$RAG_ENV_FILE"); fi
   if [[ -n "$RAG_RELEASE_ENV" && -f "$RAG_RELEASE_ENV" ]]; then args+=(--env-file "$RAG_RELEASE_ENV"); fi
   docker compose "${args[@]}" -f "$RAG_COMPOSE_FILE" "$@"
+}
+
+dc_timed() {
+  local args=(-p "$RAG_COMPOSE_PROJECT" --project-directory "$(dirname "$RAG_COMPOSE_FILE")")
+  if [[ -n "$RAG_ENV_FILE" ]]; then args+=(--env-file "$RAG_ENV_FILE"); fi
+  if [[ -n "$RAG_RELEASE_ENV" && -f "$RAG_RELEASE_ENV" ]]; then args+=(--env-file "$RAG_RELEASE_ENV"); fi
+  python3 -c 'import subprocess, sys
+try:
+    result = subprocess.run(sys.argv[2:], timeout=int(sys.argv[1]))
+except subprocess.TimeoutExpired:
+    sys.exit(124)
+sys.exit(result.returncode)' "$RAG_QDRANT_TIMEOUT_SECONDS" docker compose "${args[@]}" -f "$RAG_COMPOSE_FILE" "$@"
 }
 
 running_services() { dc ps --status running --services; }
@@ -150,14 +165,31 @@ mariadb_query() { mariadb_run "$MARIADB_QUERY_SCRIPT"; }
 read -r -d '' QDRANT_HTTP_SCRIPT <<'SH' || true
 set -euo pipefail
 export LC_ALL=C
-method=$1 path=$2 body=${3-}
+method=$1 path=$2 body=${3-} deadline=$4
+parent=$$
+(
+  sleep "$deadline" & timer=$!
+  trap 'kill "$timer" 2>/dev/null || true; wait "$timer" 2>/dev/null || true; exit' TERM INT
+  wait "$timer" || exit 0
+  kill -TERM "$parent" 2>/dev/null || true
+) >/dev/null 2>&1 & watchdog=$!
+reader=""
+cleanup_http() {
+  [ -z "$reader" ] || { kill "$reader" 2>/dev/null || true; wait "$reader" 2>/dev/null || true; }
+  kill "$watchdog" 2>/dev/null || true
+  wait "$watchdog" 2>/dev/null || true
+}
+trap cleanup_http EXIT
+trap 'exit 124' TERM INT HUP
 exec 3<>/dev/tcp/127.0.0.1/6333
 {
   printf '%s %s HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n' "$method" "$path"
   if [ -n "${QDRANT__SERVICE__API_KEY-}" ]; then printf 'api-key: %s\r\n' "$QDRANT__SERVICE__API_KEY"; fi
   printf 'Content-Type: application/json\r\nContent-Length: %s\r\n\r\n%s' "${#body}" "$body"
 } >&3
-cat <&3
+cat <&3 & reader=$!
+wait "$reader"
+reader=""
 SH
 
 read -r -d '' QDRANT_SNAPSHOT_DIR_SCRIPT <<'SH' || true
@@ -191,7 +223,7 @@ rmdir -- "\$d/rag-restore" 2>/dev/null || true
 SH
 
 qdrant_raw() { # METHOD PATH [BODY] -> raw HTTP response into the file named by $QDRANT_RAW
-  dc exec -T "$QDRANT_SERVICE" bash -c "$QDRANT_HTTP_SCRIPT" qdrant-http "$@" > "$QDRANT_RAW"
+  dc_timed exec -T "$QDRANT_SERVICE" bash -c "$QDRANT_HTTP_SCRIPT" qdrant-http "$1" "$2" "${3-}" "$RAG_QDRANT_TIMEOUT_SECONDS" > "$QDRANT_RAW"
 }
 
 qdrant_api() { # METHOD PATH [BODY] -> JSON body of a 2xx response, or die
@@ -212,6 +244,44 @@ qdrant_count() { # COLLECTION -> exact point count
 # Volumes: a helper container with no network and the one named volume.
 # ---------------------------------------------------------------------------
 volume_exists() { docker volume inspect "$1" >/dev/null 2>&1; }
+
+# Python is supplied by the already-installed application image, never pulled.
+RAG_BACKUP_PYTHON_IMAGE=${RAG_BACKUP_PYTHON_IMAGE:-${RAG_APP_IMAGE:-}}
+if [[ -z "$RAG_BACKUP_PYTHON_IMAGE" && -f "$RAG_RELEASE_ENV" ]]; then
+  RAG_BACKUP_PYTHON_IMAGE=$(grep -m1 '^RAG_APP_IMAGE=' "$RAG_RELEASE_ENV" | cut -d= -f2- || true)
+fi
+read -r -d '' MOBILE_TIMESTAMPS_SCRIPT <<'PYCODE' || true
+import json, os, stat, sys
+operation, root = sys.argv[1:]
+files = {}
+for base, dirs, names in os.walk(root, followlinks=False):
+    for name in dirs + names:
+        path = os.path.join(base, name)
+        info = os.lstat(path)
+        if stat.S_ISLNK(info.st_mode) or not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+            raise ValueError("unsupported mobile image entry")
+        if stat.S_ISREG(info.st_mode):
+            files[os.path.relpath(path, root)] = info.st_mtime_ns
+if operation == "read":
+    json.dump(files, sys.stdout, sort_keys=True)
+elif operation == "write":
+    expected = json.load(sys.stdin)
+    if not isinstance(expected, dict) or set(expected) != set(files) or any(type(v) is not int or v < 0 for v in expected.values()):
+        raise ValueError("mobile image timestamps do not match files")
+    for name, ns in expected.items():
+        path = os.path.join(root, name)
+        current = os.stat(path, follow_symlinks=False)
+        os.utime(path, ns=(current.st_atime_ns, ns), follow_symlinks=False)
+else:
+    raise ValueError("invalid operation")
+PYCODE
+mobile_timestamps() {
+  local mode=$1 volume=$2 access=ro
+  [[ "$mode" != write ]] || access=rw
+  [[ -n "$RAG_BACKUP_PYTHON_IMAGE" ]] || die "RAG_BACKUP_PYTHON_IMAGE or release RAG_APP_IMAGE required for mobile images"
+  docker run --rm -i --network none --pull never --entrypoint python -v "$volume":/src:"$access" \
+    "$RAG_BACKUP_PYTHON_IMAGE" -c "$MOBILE_TIMESTAMPS_SCRIPT" "$mode" /src
+}
 
 volume_tar_to_stdout() {
   docker run --rm --network none -v "$1":/src:ro "$RAG_HELPER_IMAGE" tar -C /src -czf - .
@@ -379,6 +449,16 @@ def tar_listing(path, out):
             f.write("%s  %s\n" % (digest, name))
     print(len(rows))
 
+def compare_tar_mtimes(expected, actual):
+    def times(path):
+        with tarfile.open(path, "r:gz") as tar:
+            entries = [(norm(m.name), int(m.mtime)) for m in tar if m.isfile()]
+        if len(entries) != len(dict(entries)):
+            fail("duplicate image archive entry")
+        return dict(entries)
+    if times(expected) != times(actual):
+        fail("mobile image expiration timestamps differ")
+
 def read_listing(path):
     rows = {}
     with open(path, encoding="utf-8") as f:
@@ -391,6 +471,17 @@ def read_listing(path):
                 fail("malformed listing line in %s" % path)
             rows[norm(name)] = digest
     return rows
+
+def check_mobile_timestamps(path, listing):
+    try:
+        with open(path, encoding="utf-8") as f:
+            timestamps = json.load(f)
+        if not isinstance(timestamps, dict) or set(timestamps) != set(read_listing(listing)):
+            fail("mobile timestamp files do not match archive")
+        if any(type(value) is not int or value < 0 for value in timestamps.values()):
+            fail("invalid mobile image timestamp")
+    except (OSError, ValueError):
+        fail("invalid mobile timestamp metadata")
 
 def compare_listings(expected, actual):
     e, a = read_listing(expected), read_listing(actual)
@@ -459,7 +550,7 @@ def manifest_keys(path, dotted):
     for key in sorted(dig(json.load(open(path, encoding="utf-8")), dotted)):
         print(key)
 
-VOLUME_KEYS = ("library-originals", "lms-sync-reports")
+VOLUME_KEYS = ("library-originals", "lms-sync-reports", "mobile-images")
 
 def check_manifest(path, fmt, collection_re):
     """The format is known, and every file the manifest names is the one fixed
@@ -480,6 +571,8 @@ def check_manifest(path, fmt, collection_re):
     for key, entry in sorted(data["volumes"].items()):
         if key not in VOLUME_KEYS:
             fail("unknown volume key in the manifest: %r" % key)
+        if key == "mobile-images" and "timestamps" in entry and entry["timestamps"] != "volumes/mobile-images.mtime-ns.json":
+            fail("unexpected mobile timestamp path")
         if entry.get("present") is True and (
                 entry.get("file") != "volumes/%s.tar.gz" % key
                 or entry.get("listing") != "volumes/%s.sha256" % key):
@@ -519,6 +612,8 @@ def main():
         "http-status": http_status, "http-body": http_body, "json-get": json_get,
         "collection-names": collection_names, "dump-summary": dump_summary,
         "tar-listing": tar_listing, "compare-listings": compare_listings,
+        "check-mobile-timestamps": check_mobile_timestamps,
+        "compare-tar-mtimes": compare_tar_mtimes,
         "write-sums": write_sums, "verify-sums": verify_sums,
         "sha256": lambda p: print(sha256_file(p)),
         "manifest-put": manifest_put, "manifest-get": manifest_get,

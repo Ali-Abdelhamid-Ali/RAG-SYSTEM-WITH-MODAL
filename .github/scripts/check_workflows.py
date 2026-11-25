@@ -40,7 +40,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ".github/workflows"
 DEPLOY_WORKFLOW = "deploy.yml"
-RUNNER_LABELS = {"self-hosted", "rag-prod"}
+RUNNER_LABELS = {"self-hosted", "rag-ci"}
 SHA = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 DEPLOY_COMMANDS = re.compile(
     r"(deploy\.sh|rollback\.sh|e2e\.sh|gpu_deploy\.sh|build_release\.sh|prepare2|modal\s+deploy|docker\s+push"
@@ -113,8 +113,10 @@ def check(root: Path = ROOT) -> list[str]:
                 continue
             labels = job.get("runs-on")
             labels = {labels} if isinstance(labels, str) else set(labels or [])
-            if not RUNNER_LABELS <= labels:
-                problems.append(f"{where}: runs-on must include {sorted(RUNNER_LABELS)}")
+            required = {"self-hosted", "rag-prod" if name == DEPLOY_WORKFLOW else "rag-ci"}
+            forbidden = "rag-ci" if name == DEPLOY_WORKFLOW else "rag-prod"
+            if not required <= labels or forbidden in labels:
+                problems.append(f"{where}: runs-on must include {sorted(required)} and exclude {forbidden}")
             for step in job.get("steps") or []:
                 uses = step.get("uses")
                 if uses:
@@ -162,7 +164,7 @@ concurrency:
   group: x
 jobs:
   checks:
-    runs-on: [self-hosted, linux, rag-prod]
+    runs-on: [self-hosted, linux, rag-ci]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -177,7 +179,7 @@ _VIOLATIONS = {
     "secrets": ("make lint-ratchet", "echo ${{ secrets.X }}"),
     "pinned": ("checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "checkout@v4"),
     "persist-credentials": ("persist-credentials: false", "persist-credentials: true"),
-    "runs-on": ("[self-hosted, linux, rag-prod]", "ubuntu-latest"),
+    "runs-on": ("[self-hosted, linux, rag-ci]", "ubuntu-latest"),
     "deploy command": ("make lint-ratchet", "sudo /opt/rag-assistant/ci/deploy.sh x y"),
     "push to main": ("branches-ignore: [main]", "branches: [main]"),
     "missing path": ("make lint-ratchet", "bash infrastructure/ci/no_such_file.sh"),
