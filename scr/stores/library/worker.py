@@ -80,7 +80,8 @@ from .contracts import (
     LibraryNotFound,
     library_failure_code,
 )
-from .core import LibraryRepository
+from .core import LibraryRepository, TRANSACTION_RACE_ATTEMPTS, is_transaction_race
+from .semantic_checkpoint import CheckpointSettings, SemanticCheckpoint
 from .hybrid_qdrant import (
     HYBRID_INDEX_PROFILE,
     HYBRID_STUDENT_COLLECTION,
@@ -503,6 +504,7 @@ class LibraryWorker:
         lms_sync_interval_seconds: int | None = None,
         model_gate: ModelWaitGate | None = None,
         alert_sink: LmsSyncAlertSink | None = None,
+        checkpoint: SemanticCheckpoint | None = None,
     ) -> None:
         if not 1 <= lease_seconds <= 3_600:
             raise ValueError("RAVEN_LIBRARY_JOB_LEASE_SECONDS must be 1..3600")
@@ -513,6 +515,7 @@ class LibraryWorker:
         self._allowed_job_ids = allowed_job_ids
         self._session_factory = session_factory
         self._pipeline = pipeline
+        self._checkpoint = checkpoint
         self._originals = originals
         self._hybrid_qdrant = hybrid_qdrant
         self._lease_seconds = lease_seconds
@@ -576,15 +579,19 @@ class LibraryWorker:
         ))
 
     def run_once(self) -> LibraryWorkerResult:
+        if self._checkpoint is not None and callable(getattr(self._checkpoint, "maintain", None)):
+            try:
+                self._checkpoint.maintain()
+            except OSError as error:
+                SafeStageTimer.begin("checkpoint_maintenance").fail(error)
         try:
-            if not self._model_gate.may_claim():
-                return LibraryWorkerResult(job_id=None, outcome="waiting_for_model")
+            model_ready = self._model_gate.may_claim()
         except Exception as error:  # noqa: BLE001 - a failed probe never stops the worker
             SafeStageTimer.begin("model_readiness").fail(error)
-            return LibraryWorkerResult(job_id=None, outcome="waiting_for_model")
+            model_ready = False
         try:
             self._ensure_periodic_lms_sync_due()
-            claimed = self._claim()
+            claimed = self._claim(include_index=model_ready)
         except Exception as error:
             SafeStageTimer.begin("sql_transaction").fail(error)
             return LibraryWorkerResult(job_id=None, outcome="failed")
@@ -598,7 +605,7 @@ class LibraryWorker:
             except Exception as error:
                 SafeStageTimer.begin("sql_transaction").fail(error)
                 return LibraryWorkerResult(job_id=None, outcome="failed")
-            return LibraryWorkerResult(job_id=None, outcome="idle")
+            return LibraryWorkerResult(job_id=None, outcome="idle" if model_ready else "waiting_for_model")
         job, context = claimed
         self._begin_ingestion_trace(job, context)
         with start_observability_span(
@@ -673,7 +680,9 @@ class LibraryWorker:
                 )
             except (BGEProviderResponseError, HybridEmbeddingResponseError):
                 return self._failure_result(job, failure_code="embedding_unavailable", retryable=True)
-            except Exception:
+            except Exception as error:
+                if is_transaction_race(error):
+                    return self._failure_result(job, failure_code="worker_failure", retryable=True)
                 # A programming or third-party client exception must not kill the
                 # supervisor and strand this fenced job in processing forever.
                 return self._failure_result(job, failure_code="worker_failure", retryable=False)
@@ -761,6 +770,8 @@ class LibraryWorker:
                         draft=draft,
                     )
                 )
+            if self._checkpoint is not None:
+                self._checkpoint.remove_version(context.version_id, context.original_digest)
             with SafeStageTimer.begin(
                 "indexing", trace_id=trace_id, job_id=str(context.job_id), provider="qdrant", chunk_count=len(chunks)
             ):
@@ -823,6 +834,8 @@ class LibraryWorker:
                         relative_path=context.original_relative_path,
                         retention=context.original_retention,
                     )
+                if self._checkpoint is not None:
+                    self._checkpoint.remove_version(context.version_id, context.original_digest)
                 self._transaction(
                     lambda repository: repository.complete_job(
                         job_id=context.job_id,
@@ -858,8 +871,8 @@ class LibraryWorker:
             lambda: bool(self._transaction(lambda repository: repository.due_gpu_job_exists(datetime.now(UTC))))
         )
 
-    def _claim(self) -> tuple[ClaimedLibraryJob, ClaimedIndexContext | ClaimedCleanupContext | None] | None:
-        ready = local_gpu_gate.local_gpu_ready() and self._gpu_claim_allowed()
+    def _claim(self, *, include_index: bool = True) -> tuple[ClaimedLibraryJob, ClaimedIndexContext | ClaimedCleanupContext | None] | None:
+        ready = include_index and local_gpu_gate.local_gpu_ready() and self._gpu_claim_allowed()
         def claim(repository: LibraryRepository):
             options = {"include_lms_sync": True} if self._lms_sync is not None else {}
             if not ready:
@@ -921,16 +934,19 @@ class LibraryWorker:
         return True
 
     def _transaction(self, operation: Callable[[LibraryRepository], object]):
-        session = self._session_factory()
-        try:
-            result = operation(LibraryRepository(session))
-            session.commit()
-            return result
-        except BaseException:
-            session.rollback()
-            raise
-        finally:
-            session.close()
+        for attempt in range(TRANSACTION_RACE_ATTEMPTS):
+            session = self._session_factory()
+            try:
+                result = operation(LibraryRepository(session))
+                session.commit()
+                return result
+            except BaseException as error:
+                session.rollback()
+                if attempt + 1 == TRANSACTION_RACE_ATTEMPTS or not is_transaction_race(error):
+                    raise
+            finally:
+                session.close()
+        raise AssertionError("unreachable")
 
 
 def _report_lms_sync_failed(
@@ -1009,8 +1025,10 @@ def run_library_worker_from_environment(
         # This process reads the chunking environment exactly once, here at its
         # entry point, and hands the frozen object down.  The ingestion module
         # below no longer reaches for os.getenv while building a graph.
+        checkpoint_settings = CheckpointSettings.from_environment()
         ingestion_graph = build_configured_library_ingestion_graph(
             hybrid_embedder=hybrid_embedder, embedding_timeout_seconds=runtime.embedding_timeout_seconds,
+            checkpoint_settings=checkpoint_settings,
         )
         session_factory = create_session_factory(DatabaseSettings.from_environment())
         lms_sync = None if lms_sync_factory is None else lms_sync_factory(
@@ -1033,6 +1051,8 @@ def run_library_worker_from_environment(
             lms_sync_interval_seconds=None if lms_sync is None else lms_sync[1],
             model_gate=ModelWaitGate(probe=model_probe, settings=LibraryModelWaitSettings.from_environment()),
             alert_sink=alert_sink,
+            checkpoint=SemanticCheckpoint(os.environ.get("RAVEN_LIBRARY_SEMANTIC_CHECKPOINT_ROOT"), "",
+                                          settings=checkpoint_settings),
         )
         hybrid_qdrant.provision()
         while True:

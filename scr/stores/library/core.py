@@ -8,7 +8,7 @@ from hashlib import sha256
 import json
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, case, delete, func, or_, select
+from sqlalchemy import String, Uuid, and_, case, column, delete, func, or_, select, table
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, aliased
 
@@ -32,6 +32,12 @@ from .contracts import (
 from .source_spans import read_manifest_chunk_page_metadata, validate_spans_against_documents
 from .chunk_provenance import read_chunk_semantic_metadata
 
+
+_reindex_sources = table(
+    "rag_library_versions", column("id", Uuid()), column("reindex_source_id", Uuid()),
+)
+
+_retitle_outbox = table("rag_library_resources", column("id", Uuid()), column("retitle_token", String(32)))
 
 _VALID_SCOPE = frozenset({"private", "public"})
 _VALID_RETENTION = frozenset({"private", "academic_ephemeral"})
@@ -130,44 +136,6 @@ def _merged_lms_sync_options(first: str | None, second: str | None) -> str | Non
     else:
         merged = left.merged(right)
     return None if merged is None or not merged.any() else merged.to_json()
-
-
-def _original_streak(
-    versions: list[RagLibraryVersion], extraction_refused: frozenset[UUID] = frozenset(),
-) -> int:
-    """Consecutive versions, newest first, that share the newest version's original digest.
-
-    The count stops before an older version refused by extraction
-    (``extraction_refused``, the ids whose index job failed with an
-    ``LMS_EXTRACTION_FAILURE_CODES`` code): an extraction retry after a
-    policy change or an operator request starts a new run of transient
-    retries, so an extraction history never uses up the restage bound
-    (M13 F3 review).
-    """
-    ordered = sorted(versions, key=lambda version: version.version_number, reverse=True)
-    if not ordered or ordered[0].original_digest is None:
-        return 0
-    streak = 0
-    for position, version in enumerate(ordered):
-        if version.original_digest != ordered[0].original_digest:
-            break
-        if position and version.id in extraction_refused:
-            break
-        streak += 1
-    return streak
-
-
-def _extraction_refusal_streak(versions: list[RagLibraryVersion], extraction_refused: frozenset[UUID]) -> int:
-    """Consecutive versions, newest first, with the newest's original digest, each refused by extraction."""
-    ordered = sorted(versions, key=lambda version: version.version_number, reverse=True)
-    if not ordered or ordered[0].original_digest is None:
-        return 0
-    streak = 0
-    for version in ordered:
-        if version.original_digest != ordered[0].original_digest or version.id not in extraction_refused:
-            break
-        streak += 1
-    return streak
 
 
 def _lms_extraction_refusal(manifest_text: str | None) -> tuple[int | None, bool, int | None] | None:
@@ -725,6 +693,33 @@ class LibraryRepository:
         self._session.flush()
         return resource
 
+    def queue_lms_retitles(self, *, lesson_aliases: set[str], course_refs: set[str]) -> None:
+        if not lesson_aliases and not course_refs:
+            return
+        ids = self._session.scalars(select(RagLibraryResource.id).where(
+            RagLibraryResource.lms_source_key.is_not(None),
+            RagLibraryResource.publication_state != "deleted",
+            or_(RagLibraryResource.lesson_ref.in_(lesson_aliases), RagLibraryResource.course_ref.in_(course_refs)),
+        )).all()
+        for resource_id in ids:
+            self._session.execute(_retitle_outbox.update().where(_retitle_outbox.c.id == resource_id).values(retitle_token=uuid4().hex))
+
+    def pending_lms_retitles(self) -> dict[UUID, str]:
+        rows = self._session.execute(select(_retitle_outbox.c.id, _retitle_outbox.c.retitle_token).where(
+            _retitle_outbox.c.retitle_token.is_not(None),
+        ))
+        return {row.id: row.retitle_token for row in rows}
+
+    def consume_lms_retitle(self, *, resource_id: UUID, token: str) -> bool:
+        self._resource_locked(resource_id)
+        current = self._session.scalar(select(_retitle_outbox.c.retitle_token).where(_retitle_outbox.c.id == resource_id))
+        return current == token
+
+    def finish_lms_retitle(self, *, resource_id: UUID, token: str) -> None:
+        self._session.execute(_retitle_outbox.update().where(
+            _retitle_outbox.c.id == resource_id, _retitle_outbox.c.retitle_token == token,
+        ).values(retitle_token=None))
+
     def list_lms_resources(self, *, actor: LibraryActor) -> tuple[LmsResourceState, ...]:
         """Every LMS-mirrored resource that is not a tombstone, with its latest version and job."""
         self._require_moderator(actor)
@@ -736,39 +731,53 @@ class LibraryRepository:
         ))
         if not resources:
             return ()
-        ids = [resource.id for resource in resources]
-        latest: dict[UUID, RagLibraryVersion] = {}
-        by_resource: dict[UUID, list[RagLibraryVersion]] = {}
-        for start in range(0, len(ids), 500):
-            for version in self._session.scalars(select(RagLibraryVersion).where(
-                RagLibraryVersion.resource_id.in_(ids[start:start + 500]),
-            )):
-                by_resource.setdefault(version.resource_id, []).append(version)
-                current = latest.get(version.resource_id)
-                if current is None or version.version_number > current.version_number:
-                    latest[version.resource_id] = version
-        # Every version's newest index job: the streaks need each one's
-        # outcome, not only the latest's.
-        version_ids = [version.id for versions in by_resource.values() for version in versions]
-        jobs: dict[UUID, RagLibraryJob] = {}
-        for start in range(0, len(version_ids), 500):
-            for job in self._session.scalars(select(RagLibraryJob).where(
-                RagLibraryJob.version_id.in_(version_ids[start:start + 500]),
-                RagLibraryJob.kind.in_(("index", "reindex")),
-            ).order_by(RagLibraryJob.created_at, RagLibraryJob.id)):
-                jobs[job.version_id] = job  # the newest wins
-        extraction_refused = frozenset(
-            version_id for version_id, job in jobs.items()
-            if job.state == "failed" and job.failure_code in LMS_EXTRACTION_FAILURE_CODES
-        )
         states = []
         for resource in resources:
-            version = latest.get(resource.id)
-            job = jobs.get(version.id) if version is not None else None
+            version = self._session.execute(select(
+                RagLibraryVersion.id, RagLibraryVersion.state, RagLibraryVersion.version_number,
+                RagLibraryVersion.original_digest,
+            ).where(RagLibraryVersion.resource_id == resource.id).order_by(
+                RagLibraryVersion.version_number.desc(),
+            ).limit(1)).one_or_none()
+            job = None if version is None else self._session.execute(select(
+                RagLibraryJob.state, RagLibraryJob.failure_code,
+            ).where(RagLibraryJob.version_id == version.id, RagLibraryJob.kind.in_(("index", "reindex"))).order_by(
+                RagLibraryJob.created_at.desc(), RagLibraryJob.id.desc(),
+            ).limit(1)).one_or_none()
+            refused = job is not None and job.state == "failed" and job.failure_code in LMS_EXTRACTION_FAILURE_CODES
             refusal = (
-                _lms_extraction_refusal(version.extraction_manifest)
-                if version is not None and version.id in extraction_refused else None
+                _lms_extraction_refusal(self._session.scalar(select(RagLibraryVersion.extraction_manifest).where(
+                    RagLibraryVersion.id == version.id,
+                ))) if version is not None and refused else None
             )
+            original_streak = refusal_streak = 0
+            if version is not None and version.original_digest is not None:
+                # Compute the boundary in SQL; only two scalar counts cross the
+                # database boundary, however long the version history grows.
+                candidate = aliased(RagLibraryVersion)
+                last_job = aliased(RagLibraryJob)
+                newest_job_id = select(last_job.id).where(
+                    last_job.version_id == candidate.id, last_job.kind.in_(("index", "reindex")),
+                ).order_by(last_job.created_at.desc(), last_job.id.desc()).limit(1).correlate(candidate).scalar_subquery()
+                failed = select(RagLibraryJob.id).where(
+                    RagLibraryJob.id == newest_job_id, RagLibraryJob.state == "failed",
+                    RagLibraryJob.failure_code.in_(LMS_EXTRACTION_FAILURE_CODES),
+                ).exists()
+                different = or_(candidate.original_digest.is_(None), candidate.original_digest != version.original_digest)
+                def streak(*, refused_only: bool) -> int:
+                    stop = or_(different, ~failed) if refused_only else or_(different, failed)
+                    boundary = select(func.max(candidate.version_number)).where(
+                        candidate.resource_id == resource.id,
+                        candidate.version_number < version.version_number if not refused_only else candidate.version_number <= version.version_number,
+                        stop,
+                    ).scalar_subquery()
+                    return self._session.scalar(select(func.count()).select_from(RagLibraryVersion).where(
+                        RagLibraryVersion.resource_id == resource.id,
+                        RagLibraryVersion.version_number > func.coalesce(boundary, 0),
+                        RagLibraryVersion.version_number <= version.version_number,
+                    )) or 0
+                original_streak = streak(refused_only=False)
+                refusal_streak = streak(refused_only=True)
             states.append(LmsResourceState(
                 resource_id=resource.id, lms_source_key=resource.lms_source_key or "",
                 course_ref=resource.course_ref, chapter_ref=resource.chapter_ref, lesson_ref=resource.lesson_ref,
@@ -778,15 +787,11 @@ class LibraryRepository:
                 latest_version_state=None if version is None else version.state,
                 latest_job_state=None if job is None else job.state,
                 latest_job_failure_code=None if job is None else job.failure_code,
-                latest_original_streak=_original_streak(by_resource.get(resource.id, []), extraction_refused),
+                latest_original_streak=original_streak,
                 latest_extraction_policy_version=None if refusal is None else refusal[0],
                 latest_extraction_retry_requested=refusal is not None and refusal[1],
-                latest_extraction_retry_spent=(
-                    refusal is not None and refusal[2] is not None and refusal[2] >= LMS_EXTRACTION_POLICY_VERSION
-                ),
-                latest_extraction_refusal_streak=_extraction_refusal_streak(
-                    by_resource.get(resource.id, []), extraction_refused,
-                ),
+                latest_extraction_retry_spent=refusal is not None and refusal[2] is not None and refusal[2] >= LMS_EXTRACTION_POLICY_VERSION,
+                latest_extraction_refusal_streak=refusal_streak,
             ))
         return tuple(states)
 
@@ -916,6 +921,8 @@ class LibraryRepository:
         self._require_resource_writer(actor, resource)
         self._require_index_profile(index_profile)
         source = self._version_for_resource(source_version_id, resource.id, lock=True)
+        if resource.active_version_id != source.id or source.state != "active":
+            raise LibraryConflict("reindex source is no longer active")
         if source.extracted_text is None or source.text_digest is None:
             raise LibraryConflict("reindex source lacks a retained text snapshot")
         previous = self._session.scalar(select(RagLibraryVersion.version_number).where(RagLibraryVersion.resource_id == resource.id).order_by(RagLibraryVersion.version_number.desc()).limit(1).with_for_update())
@@ -934,6 +941,7 @@ class LibraryRepository:
         )
         self._session.add(version)
         self._session.flush()
+        self._session.execute(_reindex_sources.update().where(_reindex_sources.c.id == version.id).values(reindex_source_id=source.id))
         self._audit(actor, resource_id=resource.id, version_id=version.id, action="version_reindex_staged")
         return version
 
@@ -1003,6 +1011,9 @@ class LibraryRepository:
             raise LibraryConflict("only a verified ready version of this resource can be activated")
         if resource.scope == "public":
             self._require_moderator(actor)
+        source_id = self._session.scalar(select(_reindex_sources.c.reindex_source_id).where(_reindex_sources.c.id == version.id))
+        if source_id is not None and resource.active_version_id != source_id:
+            raise LibraryConflict("reindex source is no longer active")
         if resource.active_version_id is not None:
             prior = self._session.scalar(select(RagLibraryVersion).where(RagLibraryVersion.id == resource.active_version_id).with_for_update())
             if prior is None or prior.resource_id != resource.id or prior.state != "active":
@@ -1092,12 +1103,9 @@ class LibraryRepository:
         if not include_index:
             scope = (*scope, RagLibraryJob.kind.not_in(("index", "reindex")))
         now = utc_now()
-        expired = self._session.scalar(
-            select(RagLibraryJob).where(
-                RagLibraryJob.state == "processing", RagLibraryJob.lease_expires_at.is_not(None),
-                RagLibraryJob.lease_expires_at <= now, *scope,
-            ).order_by(RagLibraryJob.lease_expires_at, RagLibraryJob.id).with_for_update(skip_locked=True).limit(1)
-        )
+        expired_conditions = (RagLibraryJob.state == "processing", RagLibraryJob.lease_expires_at.is_not(None),
+                              RagLibraryJob.lease_expires_at <= now, *scope)
+        expired = self._claimable_job(expired_conditions, (RagLibraryJob.lease_expires_at, RagLibraryJob.id))
         if expired is not None:
             if expired.kind == LMS_SYNC_JOB_KIND:
                 exhausted = expired.attempts >= expired.max_attempts
@@ -1120,10 +1128,9 @@ class LibraryRepository:
         ) is not None:
             # One sync at a time: a pending sync waits for the running one.
             candidates = (*scope, RagLibraryJob.kind != LMS_SYNC_JOB_KIND)
-        job = self._session.scalar(
-            select(RagLibraryJob).where(
-                RagLibraryJob.state == "pending", RagLibraryJob.available_at <= now, *candidates,
-            ).order_by(RagLibraryJob.available_at, RagLibraryJob.created_at, RagLibraryJob.id).with_for_update(skip_locked=True).limit(1)
+        job = self._claimable_job(
+            (RagLibraryJob.state == "pending", RagLibraryJob.available_at <= now, *candidates),
+            (RagLibraryJob.available_at, RagLibraryJob.created_at, RagLibraryJob.id),
         )
         if job is None:
             return None
@@ -1158,6 +1165,31 @@ class LibraryRepository:
             created_at=_aware_utc(job.created_at), available_at=_aware_utc(job.available_at),
             claimed_at=_aware_utc(now),
         )
+
+    def _claimable_job(self, conditions: tuple, ordering: tuple) -> RagLibraryJob | None:
+        # Discover without a lock, then lock in the same order as completion.
+        # Recheck eligibility under the job lock: another worker may have won.
+        targets = self._session.execute(select(
+            RagLibraryJob.id, RagLibraryJob.resource_id, RagLibraryJob.version_id,
+        ).where(*conditions).order_by(*ordering).limit(_LEASE_LOCK_BATCH)).all()
+        for target in targets:
+            if target.resource_id is not None and target.version_id is not None:
+                resource = self._session.scalar(select(RagLibraryResource.id).where(
+                    RagLibraryResource.id == target.resource_id,
+                ).with_for_update(skip_locked=True))
+                if resource is None:
+                    continue
+                version = self._session.scalar(select(RagLibraryVersion.id).where(
+                    RagLibraryVersion.id == target.version_id, RagLibraryVersion.resource_id == target.resource_id,
+                ).with_for_update(skip_locked=True))
+                if version is None:
+                    continue
+            job = self._session.scalar(select(RagLibraryJob).where(
+                RagLibraryJob.id == target.id, *conditions,
+            ).with_for_update(skip_locked=True).execution_options(populate_existing=True))
+            if job is not None:
+                return job
+        return None
 
     def due_gpu_job_exists(self, now: datetime) -> bool:
         """Is an ``index``/``reindex`` job due (pending, or its lease expired)?  One cheap row (C1)."""
@@ -1315,7 +1347,8 @@ class LibraryRepository:
             )
             if resource.scope == "private" or lms_owned:
                 superseded = None
-                newer_active = False
+                source_id = self._session.scalar(select(_reindex_sources.c.reindex_source_id).where(_reindex_sources.c.id == version.id))
+                newer_active = source_id is not None and resource.active_version_id != source_id
                 if resource.active_version_id is not None and resource.active_version_id != version.id:
                     prior = self._version_for_resource(resource.active_version_id, resource.id, lock=True)
                     if prior.state == "active" and prior.version_number > version.version_number:
@@ -1325,7 +1358,7 @@ class LibraryRepository:
                         # never queue the newer version's destructive
                         # cleanup.  The stale version is cleaned up instead.
                         newer_active = True
-                    elif prior.state == "active":
+                    elif prior.state == "active" and not newer_active:
                         prior.state = "superseded"
                         superseded = prior
                 if newer_active:
@@ -1849,6 +1882,14 @@ class LibraryRepository:
         return version
 
     def _job_fenced(self, job_id: UUID, lease_fence: int) -> RagLibraryJob:
+        # The target columns are immutable. Read them first without a lock,
+        # then take the same resource -> version -> job order as cleanup.
+        target = self._session.execute(select(RagLibraryJob.resource_id, RagLibraryJob.version_id).where(
+            RagLibraryJob.id == job_id,
+        )).one_or_none()
+        if target is not None and target.resource_id is not None and target.version_id is not None:
+            self._resource_locked(target.resource_id)
+            self._version_for_resource(target.version_id, target.resource_id, lock=True)
         job = self._session.scalar(select(RagLibraryJob).where(RagLibraryJob.id == job_id).with_for_update())
         if job is None or job.state != "processing" or job.lease_fence != lease_fence or job.lease_expires_at is None or job.lease_expires_at < utc_now():
             raise LibraryConflict("library job lease is stale", code="job_lease_stale")
@@ -2169,6 +2210,7 @@ class LibraryRepository:
             cleanup_path,
             version.original_retention,
             version.index_profile,
+            version.original_digest,
         )
 
     def request_resource_deletion(self, *, actor: LibraryActor, resource_id: UUID) -> list[RagLibraryJob]:

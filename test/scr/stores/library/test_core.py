@@ -1453,3 +1453,100 @@ def test_two_simultaneous_first_uploads_return_the_same_resource(migrated_native
         for thread in threads:
             thread.join(timeout=30)
         assert errors == [] and len(results) == 2 and results[0] == results[1]
+
+
+def test_reindex_refuses_source_superseded_before_staging(cleanup_env):
+    env = cleanup_env
+    resource_id = _private_resource(env)
+    old_id, _ = _upload_version(env, actor=env.student, resource_id=resource_id, scope="private", content="old content")
+    _upload_version(env, actor=env.student, resource_id=resource_id, scope="private", content="new content")
+    with env.factory.begin() as session:
+        with pytest.raises(LibraryConflict):
+            LibraryRepository(session).stage_reindex_version(
+                actor=env.student, resource_id=resource_id, source_version_id=old_id,
+            )
+
+
+def test_reindex_cannot_replace_upload_staged_before_it(cleanup_env):
+    env = cleanup_env
+    resource_id = _private_resource(env)
+    source_id, _ = _upload_version(env, actor=env.student, resource_id=resource_id, scope="private", content="old content")
+    with env.factory.begin() as session:
+        repository = LibraryRepository(session)
+        newer = repository.stage_source_version(actor=env.student, resource_id=resource_id,
+            draft=SourceVersionDraft("private/newer.txt", _digest("new content"), "newer.txt", "text/plain"))
+        newer_id = newer.id
+        newer_job = repository.accept_index_job(actor=env.student, resource_id=resource_id, version_id=newer_id).id
+        reindexed = repository.stage_reindex_version(actor=env.student, resource_id=resource_id, source_version_id=source_id)
+        reindex_id = reindexed.id
+        reindex_job = repository.accept_index_job(actor=env.student, resource_id=resource_id, version_id=reindex_id).id
+    _run_claimed_index(env, job_id=newer_job, content="new content")
+    _run_claimed_index(env, job_id=reindex_job, content="old content")
+    with env.factory.begin() as session:
+        assert session.get(RagLibraryResource, resource_id).active_version_id == newer_id
+        assert session.get(RagLibraryVersion, reindex_id).state == "deletion_pending"
+
+
+def test_cleanup_original_path_has_an_index(library_session):
+    rows = library_session.execute(text("SHOW INDEX FROM rag_library_versions"))
+    assert any(row.Column_name == "original_relative_path" and row.Seq_in_index == 1 for row in rows)
+
+
+def test_fenced_job_locks_resource_and_version_before_job(library_session):
+    from sqlalchemy import event
+
+    repository = LibraryRepository(library_session)
+    actor = LibraryActor("student", frozenset(), frozenset({"course/a"}))
+    resource = repository.create_resource(actor=actor,
+        draft=ResourceDraft("private", "course/a", None, "Lock order", _digest("x"), "private"))
+    version = repository.stage_source_version(actor=actor, resource_id=resource.id,
+        draft=SourceVersionDraft("private/test/lock.txt", _digest("x"), "x.txt", "text/plain"))
+    job = repository.accept_index_job(actor=actor, resource_id=resource.id, version_id=version.id)
+    claim = repository.claim_next_job(lease_seconds=30)
+    assert claim.id == job.id
+    library_session.commit()
+    locked = []
+    def capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+        if "FOR UPDATE" in statement.upper():
+            locked.append(statement.lower())
+    event.listen(library_session.bind, "before_cursor_execute", capture)
+    try:
+        repository.get_claimed_index_context(job_id=job.id, lease_fence=claim.lease_fence)
+    finally:
+        event.remove(library_session.bind, "before_cursor_execute", capture)
+    assert "rag_library_resources" in locked[0]
+    assert "rag_library_versions" in locked[1]
+    assert "rag_library_jobs" in locked[2]
+
+
+def test_claim_skips_locked_resource_and_locks_target_before_job(migrated_native_schema):
+    from sqlalchemy import event
+
+    engine = migrated_native_schema
+    actor = LibraryActor("student", frozenset(), frozenset({"course/a"}))
+    with Session(engine) as setup, setup.begin():
+        setup.execute(text("INSERT IGNORE INTO tabUser (name) VALUES ('student')"))
+        repo = LibraryRepository(setup)
+        ids = []
+        for name in ("one", "two"):
+            resource = repo.create_resource(actor=actor, draft=ResourceDraft("private", "course/a", None, name, _digest(name), "private"))
+            version = repo.stage_source_version(actor=actor, resource_id=resource.id,
+                draft=SourceVersionDraft(f"private/{name}.txt", _digest(name), name + ".txt", "text/plain"))
+            job = repo.accept_index_job(actor=actor, resource_id=resource.id, version_id=version.id)
+            ids.append((resource.id, job.id))
+    locked_sql = []
+    def capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+        if "FOR UPDATE" in statement.upper():
+            locked_sql.append(statement.lower())
+    with Session(engine) as blocker, blocker.begin():
+        blocker.execute(select(RagLibraryResource.id).where(RagLibraryResource.id == ids[0][0]).with_for_update()).one()
+        event.listen(engine, "before_cursor_execute", capture)
+        try:
+            with Session(engine) as worker, worker.begin():
+                claim = LibraryRepository(worker).claim_next_job(lease_seconds=30)
+                assert claim is not None and claim.id == ids[1][1]
+        finally:
+            event.remove(engine, "before_cursor_execute", capture)
+    assert "rag_library_resources" in locked_sql[-3]
+    assert "rag_library_versions" in locked_sql[-2]
+    assert "rag_library_jobs" in locked_sql[-1]

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import http.client
 import ipaddress
+import math
+import os
+import threading
 import socket
 import ssl
 from dataclasses import dataclass
@@ -18,10 +21,62 @@ from scr.helper import MAX_WEB_RESPONSE_BYTES, WEB_FETCH_TIMEOUT_SECONDS
 
 MAX_WEB_PINNED_ADDRESSES = 4
 _WEB_READ_CHUNK_BYTES = 64 * 1024
+_WEB_MAX_BLOCKING_OPERATIONS = 8
+_dns_slots = threading.BoundedSemaphore(_WEB_MAX_BLOCKING_OPERATIONS)
+_header_slots = threading.BoundedSemaphore(_WEB_MAX_BLOCKING_OPERATIONS)
+_body_slots = threading.BoundedSemaphore(_WEB_MAX_BLOCKING_OPERATIONS)
 
 
 class SafeWebFetchError(ValueError):
     """A safe client-facing error; never include a fetched document body."""
+
+
+@dataclass(frozen=True, slots=True)
+class SafeWebSettings:
+    total_timeout_seconds: float = WEB_FETCH_TIMEOUT_SECONDS
+    dns_timeout_seconds: float = WEB_FETCH_TIMEOUT_SECONDS
+    header_timeout_seconds: float = WEB_FETCH_TIMEOUT_SECONDS
+
+    def __post_init__(self):
+        for value in (self.total_timeout_seconds, self.dns_timeout_seconds, self.header_timeout_seconds):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 < value <= WEB_FETCH_TIMEOUT_SECONDS:
+                raise ValueError("invalid web fetch timeout")
+
+    @classmethod
+    def from_environment(cls):
+        default = str(WEB_FETCH_TIMEOUT_SECONDS)
+        return cls(total_timeout_seconds=float(os.getenv("RAG_WEB_TOTAL_TIMEOUT_SECONDS", default)),
+                   dns_timeout_seconds=float(os.getenv("RAG_WEB_DNS_TIMEOUT_SECONDS", default)),
+                   header_timeout_seconds=float(os.getenv("RAG_WEB_HEADER_TIMEOUT_SECONDS", default)))
+
+
+def _bounded_blocking(operation, *, timeout: float, slots, stage: str):
+    # DNS and HTTP header parsers can block despite a socket idle timeout.
+    # Bound orphaned OS calls as well as elapsed time: a stuck call retains a
+    # slot until it really exits, and later calls fail closed when saturated.
+    if not slots.acquire(blocking=False):
+        raise SafeWebFetchError(f"Web {stage} capacity exhausted")
+    completed = threading.Event()
+    result = []
+    def invoke():
+        try:
+            result.append((True, operation()))
+        except BaseException as error:
+            result.append((False, error))
+        finally:
+            slots.release()
+            completed.set()
+    try:
+        threading.Thread(target=invoke, daemon=True).start()
+    except BaseException:
+        slots.release()
+        raise
+    if not completed.wait(timeout):
+        raise SafeWebFetchError(f"Web {stage} timeout")
+    ok, value = result[0]
+    if not ok:
+        raise value
+    return value
 
 
 @dataclass(frozen=True)
@@ -81,9 +136,7 @@ def validate_public_url(url: str) -> PublicUrl:
     if (parsed.scheme == "http" and port != 80) or (parsed.scheme == "https" and port != 443):
         host_header = f"{host_header}:{port}"
     # A DNS answer can legitimately contain several public records, but trying
-    # an unbounded list multiplies the network budget.  DNS resolution itself
-    # is still delegated to the OS resolver and has no portable hard deadline;
-    # only post-resolution connection and body work is bounded here.
+    # an unbounded list multiplies the network budget.
     return PublicUrl(
         scheme=parsed.scheme,
         hostname=hostname,
@@ -140,7 +193,8 @@ def _read_bounded_body(*, response: object, connection: object, deadline: float)
     while remaining_bytes:
         timeout = _remaining_fetch_seconds(deadline=deadline)
         _set_connection_timeout(connection, timeout=timeout)
-        chunk = response.read(min(_WEB_READ_CHUNK_BYTES, remaining_bytes))
+        read_available = getattr(response, "read1", None) or response.read
+        chunk = read_available(min(_WEB_READ_CHUNK_BYTES, remaining_bytes))
         if not isinstance(chunk, bytes):
             raise SafeWebFetchError("Web response body is invalid")
         if not chunk:
@@ -153,11 +207,13 @@ def _read_bounded_body(*, response: object, connection: object, deadline: float)
     return body
 
 
-def load_public_webpage(url: str) -> list[Document]:
+def load_public_webpage(url: str, *, settings: SafeWebSettings | None = None) -> list[Document]:
     """Fetch one public page without redirects and with a pinned DNS result."""
-    target = validate_public_url(url)
+    policy = settings or SafeWebSettings.from_environment()
+    deadline = monotonic() + policy.total_timeout_seconds
+    target = _bounded_blocking(lambda: validate_public_url(url), timeout=min(policy.dns_timeout_seconds,
+        _remaining_fetch_seconds(deadline=deadline)), slots=_dns_slots, stage="DNS")
     last_error: Exception | None = None
-    deadline = monotonic() + WEB_FETCH_TIMEOUT_SECONDS
     for address in target.addresses:
         timeout = _remaining_fetch_seconds(deadline=deadline)
         connection: http.client.HTTPConnection
@@ -185,7 +241,8 @@ def load_public_webpage(url: str) -> list[Document]:
                     "User-Agent": "RAG-System-Web-Importer/1.0",
                 },
             )
-            response = connection.getresponse()
+            response = _bounded_blocking(connection.getresponse, timeout=min(policy.header_timeout_seconds,
+                _remaining_fetch_seconds(deadline=deadline)), slots=_header_slots, stage="headers")
             if 300 <= response.status < 400:
                 # Redirects are rejected rather than followed; this prevents a
                 # public URL from redirecting the importer to a private service.
@@ -206,7 +263,10 @@ def load_public_webpage(url: str) -> list[Document]:
             content_type = (response.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
             if content_type not in {"text/html", "text/plain"}:
                 raise SafeWebFetchError("Web response is not a text or HTML document")
-            body = _read_bounded_body(response=response, connection=connection, deadline=deadline)
+            body = _bounded_blocking(
+                lambda: _read_bounded_body(response=response, connection=connection, deadline=deadline),
+                timeout=_remaining_fetch_seconds(deadline=deadline), slots=_body_slots, stage="body",
+            )
             encoding = response.headers.get_content_charset() or "utf-8"
             try:
                 html = body.decode(encoding, errors="replace")

@@ -1650,3 +1650,21 @@ def test_a_pdf_attachment_is_a_document_component() -> None:
     assert lms_sync._COMPONENT_BY_TYPE["application/pdf"] == ("document", ".pdf")
     assert lms_sync._COMPONENT_BY_TYPE[
         "application/vnd.openxmlformats-officedocument.presentationml.presentation"][0] == "slides"
+
+
+def test_retitled_work_survives_interruption_after_catalogue_commit(env, monkeypatch):
+    _queue(env)
+    _drain(env)
+    env.lms.lessons["l1"].title = "Cranial nerve II"
+    original = env.service._reindex_retitled
+    def interrupted(*args, **kwargs):
+        raise RuntimeError("synthetic interruption")
+    monkeypatch.setattr(env.service, "_reindex_retitled", interrupted)
+    with pytest.raises(RuntimeError, match="synthetic interruption"):
+        env.service.sync_lessons(["l2"])
+    monkeypatch.setattr(env.service, "_reindex_retitled", original)
+    env.service.sync_lessons(["l2"])
+    _drain(env)
+    resource = _resources(env)["Course Lesson:l1:body"]
+    assert resource.title == "Cranial nerve II"
+    assert len(_versions(env, resource.id)) == 2

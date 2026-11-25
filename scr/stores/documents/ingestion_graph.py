@@ -105,7 +105,9 @@ def build_document_ingestion_graph(
         kind = InputKind(state["input_kind"])
         policy = state.get("extraction_policy", "strict")
         if policy == "lms_tolerant":
-            loaded = router.load_tolerant(kind=kind, source=state["source"])
+            remaining = timeout_seconds - (monotonic() - state["started_at"])
+            options = {"timeout_seconds": remaining} if type(router) is DocumentLoaderRouter and kind is InputKind.PDF else {}
+            loaded = router.load_tolerant(kind=kind, source=state["source"], **options)
             enforce_timeout(state)
             # A paginated file comes back as the router's ``TolerantExtraction``
             # (documents + skipped pages); any other kind as a plain list.
@@ -118,7 +120,9 @@ def build_document_ingestion_graph(
             return {"documents": loaded, "skipped_pages": []}
         if policy != "strict":
             raise ValueError("document extraction policy is invalid")
-        documents = router.load(kind=kind, source=state["source"])
+        remaining = timeout_seconds - (monotonic() - state["started_at"])
+        options = {"timeout_seconds": remaining} if type(router) is DocumentLoaderRouter and kind is InputKind.PDF else {}
+        documents = router.load(kind=kind, source=state["source"], **options)
         if kind is InputKind.PDF and len(documents) > MAX_PDF_PAGES:
             raise ValueError("PDF exceeds MAX_PDF_PAGES")
         enforce_timeout(state)

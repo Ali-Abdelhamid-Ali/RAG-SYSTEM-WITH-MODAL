@@ -48,7 +48,11 @@ class _Repo:
         self.finalize_error: Exception | None = None
         self.due = True
 
-    def claim_next_job(self, **_): self.calls.append("claim"); return self.job
+    def claim_next_job(self, **kwargs):
+        self.calls.append("claim")
+        if not kwargs.get("include_index", True) and self.job and self.job.kind in {"index", "reindex"}:
+            return None
+        return self.job
     def due_gpu_job_exists(self, now): self.calls.append("due"); return self.due
     def get_claimed_index_context(self, **_): self.calls.append("context"); return self.context
     def get_claimed_cleanup_context(self, **_): self.calls.append("cleanup_context"); return self.context
@@ -1067,7 +1071,7 @@ def test_a_cold_model_refunds_the_attempt_and_the_worker_waits_until_it_is_ready
     assert repo.failure_calls == [{"job_id": job.id, "lease_fence": 1, "failure_code": "embedding_unavailable",
                                    "retryable": True, "refund_attempt": True}]
     claims = repo.calls.count("claim")
-    assert worker.run_once().outcome == "waiting_for_model" and repo.calls.count("claim") == claims
+    assert worker.run_once().outcome == "waiting_for_model" and repo.calls.count("claim") == claims + 1
     now[0] = 10.0
     assert worker.run_once().outcome != "waiting_for_model", "a ready model opens the gate"
 
@@ -1137,3 +1141,64 @@ def test_worker_stores_the_conflict_code_a_refusal_names(monkeypatch):
 
     assert worker.run_once().outcome == "failed"
     assert repo.failure_calls == [{"job_id": job.id, "lease_fence": 1, "failure_code": "no_indexable_text", "retryable": False}]
+
+
+def test_model_wait_still_claims_non_index_work_and_reconciles(monkeypatch):
+    worker, repo, _, _, _ = _worker(monkeypatch, job=None, context=None)
+    worker._model_gate.may_claim = lambda: False
+    seen = []
+    repo.claim_next_job = lambda **kwargs: seen.append(kwargs) or None
+    assert worker.run_once().outcome == "waiting_for_model"
+    assert seen[0]["include_index"] is False
+    assert "reconcile" in repo.calls
+
+
+def test_worker_retries_deadlock_transaction_with_a_fresh_session(monkeypatch):
+    worker, _, _, _, sessions = _worker(monkeypatch, job=None, context=None)
+    attempts = []
+    def operation(_repository):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise OperationalError("update", {}, RuntimeError(1213, "deadlock"))
+        return "ok"
+    assert worker._transaction(operation) == "ok"
+    assert len(attempts) == 2
+    assert sessions[-2].rollbacks == 1 and sessions[-1].commits == 1
+
+
+def test_exhausted_transaction_deadlock_requeues_job(monkeypatch):
+    context = _index_context()
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "index", 1, 1)
+    worker, repo, _, _, _ = _worker(monkeypatch, job=job, context=context)
+    def deadlock(*_args, **_kwargs):
+        raise OperationalError("update", {}, RuntimeError(1213, "deadlock"))
+    monkeypatch.setattr(worker, "_run_index", deadlock)
+    worker.run_once()
+    assert repo.failure_calls[-1]["retryable"] is True
+
+
+def test_checkpoint_removed_after_manifest_commit_and_version_cleanup(monkeypatch):
+    context = _index_context()
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "index", 1, 1)
+    worker, repo, _, _, sessions = _worker(monkeypatch, job=job, context=context)
+    removed = []
+    def remove(version_id, digest):
+        assert "record" in repo.calls and any(session.commits for session in sessions)
+        removed.append((version_id, digest))
+    worker._checkpoint = SimpleNamespace(remove_version=remove)
+    assert worker.run_once().outcome == "completed"
+    assert removed == [(context.version_id, context.original_digest)]
+
+
+def test_cleanup_removes_version_checkpoint_before_completion(monkeypatch):
+    context = ClaimedCleanupContext(uuid4(), 1, uuid4(), uuid4(), "private", "course/hash", 1, "d" * 64, None,
+                                    index_profile="hybrid-v1", original_digest="a" * 64)
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "cleanup", 1, 1)
+    worker, repo, _, _, _ = _worker(monkeypatch, job=job, context=context)
+    removed = []
+    def remove(version_id, digest):
+        assert "complete" not in repo.calls
+        removed.append((version_id, digest))
+    worker._checkpoint = SimpleNamespace(remove_version=remove)
+    assert worker.run_once().outcome == "completed"
+    assert removed == [(context.version_id, context.original_digest)]

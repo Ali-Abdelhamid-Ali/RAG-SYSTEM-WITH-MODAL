@@ -287,7 +287,7 @@ def test_text_web_and_docx_loaders_stop_at_the_extraction_bound(
     monkeypatch.setattr(
         loader_router,
         "load_public_webpage",
-        lambda _url: [Document(page_content="nine chars", metadata={"source": "fixture"})],
+        lambda _url, **_kwargs: [Document(page_content="nine chars", metadata={"source": "fixture"})],
     )
     with pytest.raises(ValueError, match="MAX_EXTRACTED_CHARACTERS"):
         router.load(kind=InputKind.WEB, source="https://example.test/notes")
@@ -914,3 +914,35 @@ def _tsv(text: str) -> str:
         for word_number, word in enumerate(line.split(), start=1):
             rows.append(f"5\t1\t1\t1\t{line_number}\t{word_number}\t0\t0\t1\t1\t95\t{word}")
     return "\n".join(rows) + "\n"
+
+
+
+@pytest.mark.parametrize("name", ["fpdf-ascii.pdf", "fpdf-arabic.pdf", "quartz-arabic.pdf"])
+def test_isolated_pdf_matches_existing_fixture(name):
+    settings = loader_router.PdfIsolationSettings(enabled=True, timeout_seconds=30)
+    isolated = DocumentLoaderRouter(pdf_isolation=settings)
+    source = Path(__file__).parents[3] / "fixtures" / "arabic_pdf_quality" / name
+    try:
+        expected = DocumentLoaderRouter().load(kind=InputKind.PDF, source=str(source))
+    except DocumentExtractionRejected as error:
+        with pytest.raises(DocumentExtractionRejected) as caught:
+            isolated.load(kind=InputKind.PDF, source=str(source))
+        assert caught.value.code == error.code
+    else:
+        assert isolated.load(kind=InputKind.PDF, source=str(source)) == expected
+
+
+def test_isolated_pdf_timeout_terminates_child():
+    settings = loader_router.PdfIsolationSettings(enabled=True, timeout_seconds=0.001)
+    source = Path(__file__).parents[3] / "fixtures" / "arabic_pdf_quality" / "fpdf-ascii.pdf"
+    with pytest.raises(DocumentExtractionRejected) as caught:
+        DocumentLoaderRouter(pdf_isolation=settings).load(kind=InputKind.PDF, source=str(source))
+    assert caught.value.code == "extraction_timeout"
+
+
+def test_pdf_subprocess_obeys_shorter_caller_deadline():
+    settings = loader_router.PdfIsolationSettings(enabled=True, timeout_seconds=30)
+    source = Path(__file__).parents[3] / "fixtures" / "arabic_pdf_quality" / "fpdf-ascii.pdf"
+    with pytest.raises(DocumentExtractionRejected) as caught:
+        DocumentLoaderRouter(pdf_isolation=settings).load(kind=InputKind.PDF, source=str(source), timeout_seconds=0.001)
+    assert caught.value.code == "extraction_timeout"

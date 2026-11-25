@@ -8,7 +8,7 @@ class SemanticConfigurationMismatch(ValueError):
 
 
 def build_configured_library_ingestion_graph(*, hybrid_embedder, embedding_timeout_seconds=60,
-                                             settings_values=None, expected_settings=None):
+                                             settings_values=None, expected_settings=None, checkpoint_settings=None):
     from .semantic_ingestion import LibrarySemanticIngestionSettings, build_library_ingestion_graph
     settings = (LibrarySemanticIngestionSettings.from_environment() if settings_values is None
                 else LibrarySemanticIngestionSettings(**settings_values))
@@ -20,5 +20,5 @@ def build_configured_library_ingestion_graph(*, hybrid_embedder, embedding_timeo
         raise SemanticConfigurationMismatch("semantic_policy")
     return build_library_ingestion_graph(
         hybrid_embedder=hybrid_embedder, embedding_timeout_seconds=embedding_timeout_seconds,
-        settings=settings,
+        settings=settings, checkpoint_settings=checkpoint_settings,
     )

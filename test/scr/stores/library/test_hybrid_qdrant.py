@@ -903,3 +903,44 @@ def test_a_batched_search_revalidates_every_point_like_a_single_search():
             authorized_versions={version: UUID(chunks[0].payload["resource_id"])},
             course_ref=chunks[0].payload["course_ref"], limit=5, dense_query=(0.1,) * VECTOR_SIZE,
         )])
+
+
+def test_search_stops_when_deadline_expires_between_version_batches(monkeypatch):
+    import scr.stores.library.hybrid_qdrant as module
+
+    times = iter((0.0, 0.0, 2.0))
+    monkeypatch.setattr(module, "monotonic", lambda: next(times), raising=False)
+    client = _Qdrant()
+    store = LibraryHybridQdrantStore(client=client, version_batch_size=50)
+    store.provision()
+    with pytest.raises(TimeoutError):
+        store.search_authorized_versions(
+            collection_name=HYBRID_UNIVERSITY_COLLECTION, vector_name=HYBRID_DENSE_VECTOR,
+            authorized_versions={uuid4(): uuid4() for _ in range(51)},
+            course_ref="course/" + "e" * 64, dense_query=(0.1,) * VECTOR_SIZE,
+            limit=5, timeout_seconds=1,
+        )
+    assert len(client.calls) == 1
+
+
+def test_many_search_stops_when_deadline_expires_between_collections(monkeypatch):
+    import scr.stores.library.hybrid_qdrant as module
+
+    times = iter((0.0, 0.0, 2.0))
+    monkeypatch.setattr(module, "monotonic", lambda: next(times), raising=False)
+
+    class Client(_Qdrant):
+        def query_batch_points(self, **kwargs):
+            self.calls.append(kwargs)
+            return [SimpleNamespace(points=[]) for _ in kwargs["requests"]]
+
+    client = Client()
+    store = LibraryHybridQdrantStore(client=client)
+    common = dict(vector_name=HYBRID_DENSE_VECTOR, authorized_versions={uuid4(): uuid4()},
+                  course_ref="course/" + "e" * 64, dense_query=(0.1,) * VECTOR_SIZE, limit=5)
+    with pytest.raises(TimeoutError):
+        store.search_authorized_versions_many(searches=[
+            dict(common, collection_name=HYBRID_UNIVERSITY_COLLECTION),
+            dict(common, collection_name=HYBRID_STUDENT_COLLECTION, owner_user_id="student"),
+        ], timeout_seconds=1)
+    assert len(client.calls) == 1
