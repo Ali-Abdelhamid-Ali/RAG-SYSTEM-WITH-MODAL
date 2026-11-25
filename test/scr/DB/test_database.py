@@ -147,3 +147,12 @@ def test_sql_statement_name_names_only_our_own_tables() -> None:
     assert sql_statement_name("insert", "INSERT INTO `rag_mobile_assistant_turns` (a) VALUES (%s)") == "insert_rag_mobile_assistant_turns"
     assert sql_statement_name("select", "SELECT * FROM missing_observability_table") == "select"
     assert sql_statement_name(None, None) == "other"
+
+
+def test_database_engine_sets_bounded_socket_timeouts(monkeypatch):
+    import scr.DB.database as database
+
+    captured = {}
+    monkeypatch.setattr(database, 'create_engine', lambda *args, **kwargs: captured.update(kwargs))
+    database.create_database_engine(DatabaseSettings('mysql+pymysql://user:password@localhost/db'))
+    assert captured['connect_args'] == {'connect_timeout': 10, 'read_timeout': 30, 'write_timeout': 30}

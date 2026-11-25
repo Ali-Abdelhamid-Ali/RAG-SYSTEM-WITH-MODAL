@@ -35,6 +35,7 @@ class MemoryFactNotFound(PermissionError):
 
 
 MAX_ACTIVE_MEMORY_FACTS = 24
+_SELECTION_UNSET = object()
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,7 @@ class NativeConversationMemory:
     summary_watermark_message_id: str | None
     summary_version: int
     facts: tuple[UserMemoryFact, ...]
+    rag_library_selection_version: int | None = None
 
 
 @dataclass(frozen=True)
@@ -303,12 +305,12 @@ class ChatMemoryRepository:
                 # Binding again opens a *new* epoch: reusing the old number
                 # would pull the earlier material's turns back into history.
                 state.rag_library_selection_version = version + 1
-                state.summary = None
-                state.summary_version = 0
-                state.summary_token_count = None
-                state.summary_watermark_message_id = None
             else:
                 state.rag_library_selection_version = 1
+            state.summary = None
+            state.summary_version = (state.summary_version or 0) + 1
+            state.summary_token_count = None
+            state.summary_watermark_message_id = None
             state.state_updated_at = utc_now()
             return NativeLibraryCourseBinding(state.rag_library_course_ref, state.rag_library_selection_version)
         # Legacy rows only name their course.  Preserve their established
@@ -331,7 +333,7 @@ class ChatMemoryRepository:
         state.rag_library_selection_scope_digest = selection.scope_digest
         state.rag_library_selection_version = next_version
         state.summary = None
-        state.summary_version = 0
+        state.summary_version = (state.summary_version or 0) + 1
         state.summary_token_count = None
         state.summary_watermark_message_id = None
         state.state_updated_at = utc_now()
@@ -479,6 +481,7 @@ class ChatMemoryRepository:
             summary_watermark_message_id=state.summary_watermark_message_id if state is not None else None,
             summary_version=state.summary_version if state is not None and state.summary_version is not None else 0,
             facts=self.list_active_native_facts(access=access, site=site, channel_id=channel_id, limit=fact_limit),
+            rag_library_selection_version=state.rag_library_selection_version if state is not None else None,
         )
 
     def upsert_native_conversation_state(
@@ -638,6 +641,7 @@ class ChatMemoryRepository:
         summary: str,
         summary_token_count: int | None,
         watermark_message_id: str,
+        expected_selection_version: int | None | object = _SELECTION_UNSET,
     ) -> bool:
         """Atomically advance native summary version and watermark."""
         validate_non_negative_int(expected_version, "expected_version")
@@ -656,6 +660,13 @@ class ChatMemoryRepository:
             if expected_watermark_message_id is None
             else UserMemoryFact.summary_watermark_message_id == expected_watermark_message_id
         )
+        if expected_selection_version is _SELECTION_UNSET:
+            selection_guard = True
+        elif expected_selection_version is None:
+            selection_guard = UserMemoryFact.rag_library_selection_version.is_(None)
+        else:
+            validate_non_negative_int(expected_selection_version, "expected_selection_version")
+            selection_guard = UserMemoryFact.rag_library_selection_version == expected_selection_version
         result = self._session.execute(
             update(UserMemoryFact)
             .where(
@@ -663,6 +674,7 @@ class ChatMemoryRepository:
                 UserMemoryFact.raven_provenance_key == key,
                 UserMemoryFact.summary_version == expected_version,
                 watermark_guard,
+                selection_guard,
             )
             .values(
                 summary=summary,
@@ -757,7 +769,7 @@ def _release_library_binding(state: UserMemoryFact) -> bool:
     state.rag_library_course_ref = None
     state.rag_library_selection_scope_digest = None
     state.summary = None
-    state.summary_version = 0
+    state.summary_version = (state.summary_version or 0) + 1
     state.summary_token_count = None
     state.summary_watermark_message_id = None
     return True

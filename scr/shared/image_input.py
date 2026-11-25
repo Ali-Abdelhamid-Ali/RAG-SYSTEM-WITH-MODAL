@@ -35,6 +35,8 @@ from __future__ import annotations
 import math
 import os
 from collections.abc import Mapping
+from contextlib import contextmanager
+from threading import Condition
 from dataclasses import dataclass
 from io import BytesIO
 from typing import Literal
@@ -76,7 +78,29 @@ _RESIZE_FACTOR = MEDMO_QWEN_PATCH_SIZE * MEDMO_QWEN_MERGE_SIZE
 #: Qwen's own guard against a degenerate strip.
 _MAX_ASPECT_RATIO = 200
 #: Pillow's decompression-bomb ceiling for a decoded source image.
-_MAX_DECODED_PIXELS = 100_000_000
+_MAX_DECODED_PIXELS = 25_000_000
+_MAX_DECODE_BUDGET_PIXELS = 50_000_000
+_DECODE_CONDITION = Condition()
+_decode_active = 0
+_decode_reserved = 0
+
+
+@contextmanager
+def _decode_slot(settings):
+    global _decode_active, _decode_reserved
+    with _DECODE_CONDITION:
+        while (_decode_active >= settings.max_decode_concurrency
+               or _decode_reserved + settings.max_decoded_pixels > settings.decode_budget_pixels):
+            _DECODE_CONDITION.wait()
+        _decode_active += 1
+        _decode_reserved += settings.max_decoded_pixels
+    try:
+        yield
+    finally:
+        with _DECODE_CONDITION:
+            _decode_active -= 1
+            _decode_reserved -= settings.max_decoded_pixels
+            _DECODE_CONDITION.notify_all()
 
 
 class ImageInputRefused(ValueError):
@@ -97,6 +121,9 @@ class ImageInputSettings:
     max_lossless_bytes: int = _DEFAULT_MAX_LOSSLESS_BYTES
     #: The source formats accepted (``QUESTION_IMAGE_SOURCE_FORMATS``, comma separated).
     source_formats: tuple[str, ...] = MODEL_IMAGE_SOURCE_FORMATS
+    max_decoded_pixels: int = _MAX_DECODED_PIXELS
+    decode_budget_pixels: int = _MAX_DECODE_BUDGET_PIXELS
+    max_decode_concurrency: int = 2
 
     def __post_init__(self) -> None:
         if not MEDMO_QWEN_MIN_PIXELS <= self.min_pixels <= self.max_pixels <= MEDMO_QWEN_MAX_PIXELS:
@@ -107,6 +134,10 @@ class ImageInputSettings:
             raise ValueError("QUESTION_IMAGE_MAX_INPUT_BYTES must be 1 byte..100 MiB")
         if not 0 <= self.max_lossless_bytes <= 10 * 1024 * 1024:
             raise ValueError("QUESTION_IMAGE_MAX_LOSSLESS_BYTES must be 0..10 MiB")
+        if not 1 <= self.max_decoded_pixels <= self.decode_budget_pixels <= _MAX_DECODE_BUDGET_PIXELS:
+            raise ValueError("QUESTION_IMAGE decoded pixel budget is invalid")
+        if not 1 <= self.max_decode_concurrency <= 4:
+            raise ValueError("QUESTION_IMAGE_MAX_DECODE_CONCURRENCY must be 1..4")
         if not self.source_formats or not set(self.source_formats) <= IMAGE_SOURCE_FORMATS:
             raise ValueError("QUESTION_IMAGE_SOURCE_FORMATS must name formats from " + ", ".join(sorted(IMAGE_SOURCE_FORMATS)))
 
@@ -128,6 +159,9 @@ class ImageInputSettings:
             jpeg_quality=number("QUESTION_IMAGE_JPEG_QUALITY", 95),
             max_input_bytes=number("QUESTION_IMAGE_MAX_INPUT_BYTES", 25 * 1024 * 1024),
             max_lossless_bytes=number("QUESTION_IMAGE_MAX_LOSSLESS_BYTES", _DEFAULT_MAX_LOSSLESS_BYTES),
+            max_decoded_pixels=number("QUESTION_IMAGE_MAX_DECODED_PIXELS", _MAX_DECODED_PIXELS),
+            decode_budget_pixels=number("QUESTION_IMAGE_DECODE_BUDGET_PIXELS", _MAX_DECODE_BUDGET_PIXELS),
+            max_decode_concurrency=number("QUESTION_IMAGE_MAX_DECODE_CONCURRENCY", 2),
             source_formats=tuple(
                 part.strip().lower() for part in (env.get("QUESTION_IMAGE_SOURCE_FORMATS") or "").split(",") if part.strip()
             ) or MODEL_IMAGE_SOURCE_FORMATS,
@@ -189,13 +223,21 @@ def prepare_question_image(content: bytes, settings: ImageInputSettings | None =
     if source is None or source not in active.source_formats:
         names = " or ".join(_FORMAT_NAMES[name] for name in active.source_formats)
         raise ImageInputRefused(f"not a supported image ({names})")
-    Image.MAX_IMAGE_PIXELS = _MAX_DECODED_PIXELS
+    with _decode_slot(active):
+        return _prepare_decoded_image(content, active, source)
+
+
+def _prepare_decoded_image(content: bytes, active: ImageInputSettings, source: str) -> bytes:
+    from PIL import Image, ImageOps
+
     try:
         if source == "dicom":
-            image = _dicom_image(content)
+            image = _dicom_image(content, max_decoded_pixels=active.max_decoded_pixels)
         else:
             image = Image.open(BytesIO(content))
             image.seek(0)  # GIF / multi-page TIFF: the first frame
+            if image.width * image.height > active.max_decoded_pixels:
+                raise ImageInputRefused("the decoded image is too large")
             image.load()
             image = ImageOps.exif_transpose(image)
     except ImageInputRefused:
@@ -257,7 +299,7 @@ def _to_uint8(array, numpy):
     return numpy.clip((array - low) * (255.0 / (high - low)), 0, 255).astype(numpy.uint8)
 
 
-def _dicom_image(content: bytes):
+def _dicom_image(content: bytes, *, max_decoded_pixels: int):
     """One displayable 2D frame of a DICOM file (uncompressed or RLE; compressed needs a codec)."""
 
     import numpy
@@ -268,6 +310,10 @@ def _dicom_image(content: bytes):
     dataset = pydicom.dcmread(BytesIO(content), force=False)
     if "PixelData" not in dataset:
         raise ImageInputRefused("the DICOM file holds no image")
+    samples = int(getattr(dataset, "SamplesPerPixel", 1) or 1)
+    frames = int(getattr(dataset, "NumberOfFrames", 1) or 1)
+    if int(dataset.Rows) * int(dataset.Columns) * samples * frames > max_decoded_pixels:
+        raise ImageInputRefused("the decoded image is too large")
     try:
         array = dataset.pixel_array
     except Exception:  # noqa: BLE001 - e.g. a JPEG 2000 transfer syntax with no codec installed

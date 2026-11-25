@@ -181,6 +181,7 @@ def create_database_engine(settings: DatabaseSettings) -> Engine:
     settings.validate()
     engine = create_engine(
         settings.database_url,
+        connect_args={"connect_timeout": settings.connect_timeout, "read_timeout": settings.read_timeout, "write_timeout": settings.write_timeout},
         pool_size=settings.pool_size,
         max_overflow=settings.max_overflow,
         pool_timeout=settings.pool_timeout,

@@ -9,6 +9,8 @@ from .jobs import (
     JobConflict,
     JobLeaseLost,
     JobQueueFull,
+    StudentQuestionQuota,
+    StudentQuestionQuotaExceeded,
     RagChatJobAcceptanceCoordinator,
     RagChatJobNativeStore,
     NativeAcceptedJob,
@@ -17,4 +19,4 @@ from .jobs import (
 )
 from .raven_provenance import RavenProvenanceError, canonical_raven_provenance_key
 
-__all__ = ["ChatMemoryRepository", "ChatNotFound", "ClaimedRagChatJob", "DevSessionOwner", "JobConflict", "JobLeaseLost", "JobQueueFull", "MemoryFactNotFound", "NativeReplyAnswerDecisionStatus", "OwnedAnswerJobStatus", "RagChatJobAcceptanceCoordinator", "RagChatJobNativeStore", "NativeAcceptedJob", "RagChatJobRepository", "RagChatJobWorkerStore", "RavenProvenanceError", "canonical_raven_provenance_key"]
+__all__ = ["ChatMemoryRepository", "ChatNotFound", "ClaimedRagChatJob", "DevSessionOwner", "JobConflict", "JobLeaseLost", "JobQueueFull", "StudentQuestionQuota", "StudentQuestionQuotaExceeded", "MemoryFactNotFound", "NativeReplyAnswerDecisionStatus", "OwnedAnswerJobStatus", "RagChatJobAcceptanceCoordinator", "RagChatJobNativeStore", "NativeAcceptedJob", "RagChatJobRepository", "RagChatJobWorkerStore", "RavenProvenanceError", "canonical_raven_provenance_key"]

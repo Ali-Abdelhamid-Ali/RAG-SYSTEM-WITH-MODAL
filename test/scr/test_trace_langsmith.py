@@ -414,3 +414,17 @@ def test_a_trace_without_a_conversation_gets_no_thread_id() -> None:
     trace = TraceRedactor(mode=FULL, pseudonym_key=KEY).redact_trace(build_ingestion_trace(ingestion_record()))
     assert trace is not None
     assert all("thread_id" not in run["extra"]["metadata"] for run in build_langsmith_runs(trace, project_name="p"))
+
+
+def test_all_langsmith_loggers_discard_transport_text_and_exceptions(caplog):
+    import logging
+    exporter()
+    for name in ('langsmith.client', 'langsmith._internal.future_worker'):
+        logger = logging.getLogger(name)
+        try:
+            raise ValueError('private student exception')
+        except ValueError:
+            logger.error('provider echoed %s', 'private student content', exc_info=True)
+    assert 'private student' not in caplog.text
+    assert 'provider echoed' not in caplog.text
+    assert sum(record.name.startswith('langsmith.') for record in caplog.records) == 2

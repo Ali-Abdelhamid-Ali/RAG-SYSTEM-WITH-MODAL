@@ -1840,3 +1840,82 @@ def test_incomplete_answer_replies_are_found_in_the_channel_only(migrated_native
         access=access, site=site, channel_id=channel, incomplete_limit=20,
     )
     assert combined == expected and "reply-incomplete" in combined
+
+
+def test_summary_completion_locks_conversation_before_job(monkeypatch):
+    from types import SimpleNamespace
+    from scr.DB.crud import jobs
+    calls = []
+    access = StudentAccessContext('synthetic.student@example.invalid', 'student', ())
+    job = SimpleNamespace(kind='summary', chat_id=None, owner_user_id=access.user_id,
+                          site='synthetic.test', channel_id='thread', summary_coalesce_version=0)
+    class Session:
+        def execute(self, statement):
+            calls.append('job_lookup')
+            return SimpleNamespace(one_or_none=lambda: job)
+        def scalar(self, statement):
+            calls.append('state_lock' if statement._for_update_arg is not None else 'job_lookup')
+            return object()
+    repo = jobs.RagChatJobRepository(Session())
+    def locked(**kwargs):
+        calls.append('job_lock')
+        return job
+    monkeypatch.setattr(repo, '_active_lease', locked)
+    monkeypatch.setattr(jobs.ChatMemoryRepository, 'compare_and_set_native_summary', lambda *args, **kwargs: True)
+    monkeypatch.setattr(repo, '_complete_auxiliary', lambda *args: None)
+    assert repo.complete_native_summary_if_fenced(
+        job_id=uuid4(), lease_fence=1, access=access, expected_coalesce_version=0,
+        expected_version=0, expected_watermark_message_id=None, summary='summary',
+        summary_token_count=1, watermark_message_id='reply',
+    )
+    assert calls == ['job_lookup', 'state_lock', 'job_lock']
+
+
+@pytest.mark.non_rag_mariadb
+def test_summary_coalescing_claims_latest_frontier_without_changing_job_identity(migrated_native_schema):
+    from scr.DB.crud.memory import ChatMemoryRepository
+    access = StudentAccessContext('synthetic.student@example.invalid', 'student', ())
+    site, channel = 'synthetic-frontier.test', f'thread-{uuid4().hex}'
+    with Session(migrated_native_schema) as session:
+        repo = RagChatJobRepository(session)
+        ChatMemoryRepository(session).ensure_native_conversation_state(
+            access=access, state_id=uuid4(), site=site, channel_id=channel, enable_default_title=True,
+        )
+        original = repo.accept_or_coalesce_native_summary(
+            access=access, job_id=uuid4(), site=site, channel_id=channel,
+            question_message_id='old', source_revision=1, question='old question',
+        )
+        repo.accept_or_coalesce_native_summary(
+            access=access, job_id=uuid4(), site=site, channel_id=channel,
+            question_message_id='new', source_revision=2, question='new question',
+        )
+        session.flush()
+        claimed = repo.claim_next_generation(lease_seconds=30, native_only=True)
+        assert claimed.id == original.id
+        assert (claimed.question_message_id, claimed.source_revision, claimed.question) == ('new', 2, 'new question')
+        assert (original.question_message_id, original.source_revision) == ('old', 1)
+        session.rollback()
+
+
+def test_summary_save_retries_only_its_transaction_on_deadlock(monkeypatch):
+    from contextlib import nullcontext
+    from scr.DB.crud import jobs
+    calls = []
+    class Session:
+        def __enter__(self):
+            calls.append('session')
+            return self
+        def __exit__(self, *args):
+            return False
+        def begin(self):
+            return nullcontext()
+    def complete(self, **kwargs):
+        calls.append('save')
+        if calls.count('save') == 1:
+            raise RuntimeError(1213, 'synthetic deadlock')
+        return True
+    monkeypatch.setattr(jobs.RagChatJobRepository, 'complete_native_summary_if_fenced', complete)
+    monkeypatch.setattr(jobs.time, 'sleep', lambda _seconds: None)
+    monkeypatch.setattr(jobs, 'RagChatJobAcceptanceCoordinator', lambda _factory: None)
+    assert jobs.RagChatJobNativeStore(lambda: Session()).complete_native_summary_if_fenced()
+    assert calls == ['session', 'save', 'session', 'save']

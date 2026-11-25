@@ -215,3 +215,13 @@ def test_a_full_size_colour_photo_is_sent_lossless() -> None:
     photo = Image.fromarray(rng.integers(0, 256, (1280, 1280, 3), dtype=numpy.uint8))
     prepared = prepare_question_image(_encoded(photo, "PNG"))
     assert _decoded(prepared).format == "PNG" and len(prepared) < 10 * 1024 * 1024
+
+
+def test_oversized_decoded_image_is_refused_before_loading(monkeypatch):
+    from PIL import PngImagePlugin
+    data = _encoded(Image.new('RGB', (101, 100)), 'PNG')
+    def forbidden_load(*args, **kwargs):
+        pytest.fail('decoder must not load oversized pixels')
+    monkeypatch.setattr(PngImagePlugin.PngImageFile, 'load', forbidden_load)
+    with pytest.raises(ImageInputRefused):
+        prepare_question_image(data, ImageInputSettings(max_decoded_pixels=10_000))

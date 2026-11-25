@@ -384,6 +384,7 @@ def _seed_cited_answer(session, *, owner: str, sources_count: int, lease_fence: 
     from scr.DB.models.rag_chat_job import RagChatJob
     from scr.DB.models.rag_library import RagLibraryResource
     from scr.DB.schemas.native_library import NativeLibrarySelection
+    from scr.DB.crud.jobs import RagChatJobRepository
 
     channel = f"thread-{uuid4().hex}"
     question = verified_source(
@@ -393,7 +394,10 @@ def _seed_cited_answer(session, *, owner: str, sources_count: int, lease_fence: 
     selection = NativeLibrarySelection.from_values(course_ref="course/" + "c" * 64, chapter_refs=("chapter:cited",))
     job_id, run_id = uuid4(), uuid4()
     session.add(RagChatJob(
-        id=job_id, job_key=uuid4().hex * 2, kind="answer", owner_user_id=owner,
+        id=job_id, job_key=RagChatJobRepository.job_key_for(
+            kind="answer", site="synthetic.test", channel_id=channel,
+            question_message_id=question.message_id, source_revision=question.source_revision,
+        ), kind="answer", owner_user_id=owner,
         site="synthetic.test", channel_id=channel, question_message_id=question.message_id,
         source_revision=question.source_revision, question=question.content,
         question_digest=sha256(question.content.encode()).hexdigest(), state="generating", lease_fence=lease_fence,
@@ -541,3 +545,46 @@ def test_invalid_cited_labels_write_no_row(migrated_native_schema) -> None:
             session.commit()
     with Session(migrated_native_schema) as session:
         assert session.query(RetrievalResult).filter(RetrievalResult.raven_query_message_id == seeded.question.message_id).count() == 0
+
+
+@pytest.mark.non_rag_mariadb
+def test_retrieval_replay_reads_all_existing_rows_in_one_query(migrated_native_schema):
+    from sqlalchemy import event
+
+    owner = 'synthetic.student@example.invalid'
+    with Session(migrated_native_schema) as session:
+        seeded = _seed_cited_answer(session, owner=owner, sources_count=3)
+        NativeAnswerEvidenceRepository(session).record_native_library_retrieval_results(
+            job_id=seeded.job_id, lease_fence=seeded.lease_fence, question=seeded.question,
+            generation_run_id=seeded.run_id, sources=seeded.sources, cited_labels=('S2',),
+        )
+        session.commit()
+    reads = []
+    def track(_conn, _cursor, statement, _params, _context, _many):
+        if statement.lstrip().upper().startswith('SELECT') and 'retrieval_results' in statement:
+            reads.append(statement)
+    event.listen(migrated_native_schema, 'before_cursor_execute', track)
+    try:
+        with Session(migrated_native_schema) as session:
+            rows = NativeAnswerEvidenceRepository(session).record_native_library_retrieval_results(
+                job_id=seeded.job_id, lease_fence=seeded.lease_fence, question=seeded.question,
+                generation_run_id=seeded.run_id, sources=seeded.sources, cited_labels=('S2',),
+            )
+            assert len(rows) == 3
+        assert len(reads) == 1
+    finally:
+        event.remove(migrated_native_schema, 'before_cursor_execute', track)
+
+
+def test_citation_lookup_uses_unique_question_job_key():
+    from scr.DB.crud.native_answer_evidence import NativeAnswerEvidenceNotFound
+    captured = []
+    class Session:
+        def scalar(self, statement):
+            captured.append(str(statement))
+            return None
+    question = verified_source(owner='synthetic.student@example.invalid', channel='thread',
+                               message_id='question', content='question', role='user')
+    with pytest.raises(NativeAnswerEvidenceNotFound):
+        NativeAnswerEvidenceRepository(Session()).list_delivered_native_library_citations(question=question)
+    assert 'rag_chat_jobs.job_key =' in captured[0]
