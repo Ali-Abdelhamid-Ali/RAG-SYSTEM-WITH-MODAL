@@ -110,6 +110,7 @@ _NUMBERS: dict[str, _Bound] = {
     "channel_proof_seconds": _Bound("FRAPPE_REST_CHANNEL_PROOF_SECONDS", 0.0, 0.0, 60.0),
     # A chat attachment: the raw question image Raven stores, up to the 25 MiB
     # ``QUESTION_IMAGE_MAX_INPUT_BYTES`` (a DICOM file is far larger than its JPEG).
+    "reply_scan_max_pages": _Bound("FRAPPE_REST_REPLY_SCAN_MAX_PAGES", 100, 1, 10000, integer=True),
     "max_file_bytes": _Bound("FRAPPE_REST_MAX_FILE_BYTES", 25 * 1024 * 1024, 1, 50 * 1024 * 1024, integer=True),
     "max_response_bytes": _Bound("FRAPPE_REST_MAX_RESPONSE_BYTES", 8 * 1024 * 1024, 64 * 1024, 32 * 1024 * 1024, integer=True),
 }
@@ -137,6 +138,7 @@ class FrappeRestSettings:
     identity_cache_entries: int = 512
     fresh_identity_seconds: float = 15.0
     channel_proof_seconds: float = 0.0
+    reply_scan_max_pages: int = 100
     max_file_bytes: int = 25 * 1024 * 1024
     max_response_bytes: int = 8 * 1024 * 1024
 

@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import logging
 from functools import partial
-from typing import Any, Callable
+from typing import Any, Callable, Protocol
 
 import anyio
 
@@ -59,10 +59,18 @@ from scr.integrations.raven_native_source import (
     RavenNativeSourceUnavailable,
 )
 from scr.stores.access import StudentAccessContext
+from scr.shared.lms_access import parse_lms_groups
+from scr.integrations.frappe_rest.identity import StudentDirectoryDenied, StudentDirectoryUnavailable
 
 __all__ = ["RestRavenDeliveryClient"]
 
 LOGGER = logging.getLogger("rag.raven.delivery")
+
+
+class LessonAuthorizer(Protocol):
+    def authorize_lms_lessons_fresh(
+        self, *, owner_user_id: str, course: str, lessons: tuple[str, ...]
+    ) -> frozenset[str]: ...
 
 
 class RestRavenDeliveryClient:
@@ -78,10 +86,12 @@ class RestRavenDeliveryClient:
         publisher: RavenReplyPublisher,
         superseded_text: str,
         present_text: Callable[[str], str] | None = None,
+        lesson_authorizer: LessonAuthorizer | None = None,
     ) -> None:
         # Only ``revalidate_delivery_source`` is used; acceptance is the API's.
         self._lifecycle = RavenNativeJobLifecycle(source_adapter=source_adapter, job_service=None)
         self._publisher = publisher
+        self._lesson_authorizer = lesson_authorizer
         #: The presentation edge's last text step (bidi isolation); identity when unset.
         self._present = present_text if present_text is not None else (lambda text: text)
         self._superseded_html = plain_text_to_raven_html(self._present(superseded_text))
@@ -89,6 +99,7 @@ class RestRavenDeliveryClient:
     async def deliver(self, payload: RavenDeliveryCallback) -> RavenDeliveryReceipt:
         reply_key = str(payload.reply_message_id)
         await self._revalidate(payload, reply_key=reply_key)
+        await self._revalidate_lessons(payload)
         try:
             reply = await self._publisher.post_placeholder(
                 channel_id=payload.channel_id, question_message_id=payload.question_message_id, reply_key=reply_key
@@ -101,6 +112,22 @@ class RestRavenDeliveryClient:
         return RavenDeliveryReceipt(
             job_id=payload.job_id, raven_reply_message_id=reply.message_id, requested_reply_message_id=reply_key
         )
+
+    async def _revalidate_lessons(self, payload: RavenDeliveryCallback) -> None:
+        for group in parse_lms_groups(payload.lms_source_lessons):
+            if self._lesson_authorizer is None:
+                raise RavenDeliveryError("LMS lesson authorization is unavailable")
+            try:
+                allowed = await anyio.to_thread.run_sync(partial(
+                    self._lesson_authorizer.authorize_lms_lessons_fresh,
+                    owner_user_id=payload.owner_user_id, course=group.course, lessons=group.lessons,
+                ))
+            except StudentDirectoryDenied:
+                raise RavenDeliveryTerminal("LMS lesson access was denied") from None
+            except StudentDirectoryUnavailable:
+                raise RavenDeliveryError("LMS lesson authorization is unavailable") from None
+            if not set(group.lessons).issubset(allowed):
+                raise RavenDeliveryTerminal("LMS lesson access was denied")
 
     async def close(self) -> None:
         # The shared Frappe client is closed with the integration's ports.

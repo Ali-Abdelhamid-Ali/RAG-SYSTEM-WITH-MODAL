@@ -235,6 +235,10 @@ class FrappeRestStudentDirectory:
             self._fresh_lessons.put(key, found)
         return found
 
+    def authorize_lms_lessons_fresh(self, *, owner_user_id: str, course: str, lessons: tuple[str, ...]) -> frozenset[str]:
+        """Read current lesson access without the short-lived authorization cache."""
+        return self._authorize_lessons_live(owner_user_id=owner_user_id, course=course, lessons=lessons)
+
     def _authorize_lessons_live(self, *, owner_user_id: str, course: str, lessons: tuple[str, ...]) -> frozenset[str]:
         if (
             not isinstance(lessons, tuple)

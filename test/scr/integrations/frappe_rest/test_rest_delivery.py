@@ -161,3 +161,20 @@ def test_close_leaves_the_shared_client_to_its_owner(fake: FakeFrappe) -> None:
     client = _client(fake)
     anyio.run(client.close)
     assert _deliver(client, _payload()).raven_reply_message_id
+
+
+def test_delivery_denies_revoked_lms_lesson_before_publishing(fake: FakeFrappe) -> None:
+    class DeniedLessons:
+        def authorize_lms_lessons_fresh(self, *, owner_user_id, course, lessons):
+            return frozenset()
+
+    client = fake.client()
+    ports = build_rest_native_raven_ports(site="raven.localhost", client=client)
+    delivery = RestRavenDeliveryClient(
+        source_adapter=ports.source_adapter, publisher=FrappeRestReplyPublisher(client),
+        superseded_text=DEFAULT_SUPERSEDED_TEXT, lesson_authorizer=DeniedLessons(),
+    )
+    payload = _payload().model_copy(update={"lms_source_lessons": [{"course": "course", "lessons": ["lesson"]}]})
+    with pytest.raises(RavenDeliveryTerminal):
+        _deliver(delivery, payload)
+    assert fake.sent == 0

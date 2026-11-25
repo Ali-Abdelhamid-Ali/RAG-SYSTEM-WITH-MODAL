@@ -200,3 +200,14 @@ def test_a_denial_is_not_kept_in_the_fresh_window() -> None:
         with pytest.raises(StudentDirectoryDenied):
             directory.fetch_fresh(STUDENT)
     assert len(fake.requests) == 2
+
+
+def test_fresh_lesson_authorization_bypasses_cached_enrollment() -> None:
+    fake = FakeFrappe()
+    _seed(fake)
+    directory = _directory(fake)
+    args = {"owner_user_id": STUDENT, "course": "anatomy", "lessons": ("l1",)}
+    assert directory.authorize_lms_lessons(**args) == {"l1"}
+    fake.delete("LMS Enrollment", "e1")
+    assert directory.authorize_lms_lessons(**args) == {"l1"}
+    assert directory.authorize_lms_lessons_fresh(**args) == frozenset()

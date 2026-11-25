@@ -97,3 +97,11 @@ def test_the_reply_to_a_threads_root_question_goes_in_the_thread_unlinked(fake: 
                                "creation": "2026-10-29 09:07:00.000000"})
     linked = _run(publisher.post_placeholder, channel_id="q2", question_message_id="t1", reply_key=_KEY + "-t1")
     assert fake.documents["Raven Message"][linked.message_id]["linked_message"] == "t1"
+
+
+def test_find_reply_scans_beyond_first_page(fake: FakeFrappe) -> None:
+    publisher = FrappeRestReplyPublisher(fake.client())
+    for index in range(21):
+        _run(publisher.post_placeholder, channel_id=CHANNEL, question_message_id="q2", reply_key=f"key-{index:02}")
+    found = _run(publisher.find_reply, channel_id=CHANNEL, question_message_id="q2", reply_key="key-20")
+    assert found == PublishedReply(message_id="reply-21", channel_id=CHANNEL)
