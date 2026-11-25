@@ -179,20 +179,27 @@ class FrappeRestReplyPublisher:
 
     def _existing_reply(self, *, channel: str, question: str, key: str) -> PublishedReply | None:
         link = _reply_link(channel=channel, question=question)
-        rows = self._client.list_messages(
-            filters=(
-                ("channel_id", "=", channel),
-                ("linked_message", "=", link) if link is not None else ("linked_message", "is", "not set"),
-                ("owner", "=", self._assistant),
-            ),
-            fields=("name", "json"),
-            order_by="creation asc",
-            limit=_MAX_EXISTING_REPLIES,
-        )
-        for row in rows:
-            if _reply_key(row.get("json")) == key:
-                return PublishedReply(message_id=required_name(row.get("name")), channel_id=channel)
-        return None
+        filters = [
+            ("channel_id", "=", channel),
+            ("linked_message", "=", link) if link is not None else ("linked_message", "is", "not set"),
+            ("owner", "=", self._assistant),
+        ]
+        last_name: str | None = None
+        for _ in range(self._client.settings.reply_scan_max_pages):
+            page_filters = filters + ([("name", ">", last_name)] if last_name else [])
+            rows = self._client.list_messages(
+                filters=page_filters, fields=("name", "json"), order_by="name asc", limit=_MAX_EXISTING_REPLIES,
+            )
+            for row in rows:
+                if _reply_key(row.get("json")) == key:
+                    return PublishedReply(message_id=required_name(row.get("name")), channel_id=channel)
+            if len(rows) < _MAX_EXISTING_REPLIES:
+                return None
+            next_name = required_name(rows[-1].get("name"))
+            if last_name is not None and next_name <= last_name:
+                raise RavenReplyUnavailable("Frappe reply scan did not advance")
+            last_name = next_name
+        raise RavenReplyUnavailable("Frappe reply scan limit reached")
 
 
 def _reply_link(*, channel: str, question: str) -> str | None:

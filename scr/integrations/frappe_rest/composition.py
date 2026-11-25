@@ -298,6 +298,7 @@ class RavenIntegration:
         forget = partial(forget_question_image, mobile_images) if mobile_images is not None else None
         return MobileChannelDeliveryRouter(RestRavenDeliveryClient(
             source_adapter=ports.source_adapter,
+            lesson_authorizer=FrappeRestStudentDirectory(self.rest_client()),
             publisher=self.reply_publisher(),
             superseded_text=self.inbox_settings.superseded_text,
             present_text=self.bidi_settings.present,
