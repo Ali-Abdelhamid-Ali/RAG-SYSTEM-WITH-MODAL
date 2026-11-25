@@ -128,6 +128,7 @@ def test_existing_upload_replay_and_worker_keep_one_acceptance(db, start_api, mo
     session_marker = object()
     coordination = _ReplayClaimCoordination(WAIT_SECONDS)
     guard = threading.Lock()
+    worker_deferred = []
     result = {"replay_status": None, "same_ids": False, "worker_valid": False,
               "error_count": 0, "error_phases": []}
     safe_graphs = []
@@ -185,6 +186,14 @@ def test_existing_upload_replay_and_worker_keep_one_acceptance(db, start_api, mo
             current, lambda: original_resource(repository, selected_resource_id)
         )
 
+    original_claimable = LibraryRepository._claimable_job
+
+    def claimable(repository, conditions, ordering):
+        if repository._session.info.get(session_marker) == "worker":
+            coordination.release()
+        return original_claimable(repository, conditions, ordering)
+
+    monkeypatch.setattr(LibraryRepository, "_claimable_job", claimable)
     monkeypatch.setattr(LibraryApiService, "stage_file", stage_file)
     monkeypatch.setattr(LibraryRepository, "_resource_locked", resource_locked)
 
@@ -223,8 +232,12 @@ def test_existing_upload_replay_and_worker_keep_one_acceptance(db, start_api, mo
                 # Real production _claim + _transaction, exactly once. run_once
                 # catches claim errors, so it is intentionally not used here.
                 claimed = worker._claim()
-                valid = claimed is not None
-                if valid:
+                # SKIP LOCKED deliberately defers a resource held by replay.
+                # A claim need not succeed on this one pass; it must not mutate
+                # or duplicate the still-pending job. Verify after both threads.
+                worker_deferred.append(claimed is None)
+                valid = True
+                if claimed is not None:
                     job, context = claimed
                     valid = (job.id == job_id and job.resource_id == resource_id
                              and job.version_id == version_id and job.kind == "index"
@@ -271,6 +284,10 @@ def test_existing_upload_replay_and_worker_keep_one_acceptance(db, start_api, mo
 
     try:
         with runtime.session_factory() as session:
+            if worker_deferred == [True]:
+                pending = session.get(RagLibraryJob, job_id)
+                assert pending.state == "pending" and pending.attempts == 0 and pending.lease_fence == 0
+                assert pending.lease_expires_at is None
             counts = tuple(session.scalar(select(func.count()).select_from(model))
                            for model in (RagLibraryResource, RagLibraryVersion, RagLibraryJob))
     except BaseException as error:

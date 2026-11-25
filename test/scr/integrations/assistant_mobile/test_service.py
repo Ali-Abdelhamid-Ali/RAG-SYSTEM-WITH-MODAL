@@ -119,9 +119,17 @@ class Acceptor:
     error: Exception | None = None
     accepted: list[Any] = field(default_factory=list)
 
-    async def accept(self, source, *, library_selection):
+    async def accept(self, source, *, library_selection, question_quota=None):
         if self.error is not None:
             raise self.error
+        if question_quota is not None:
+            from scr.DB.crud import StudentQuestionQuotaExceeded
+            recent = sum(1 for turn in self.store.turns.values()
+                         if turn.owner_user_id == source.owner_user_id and turn.job_id in self.store.jobs
+                         and turn.created_at >= question_quota.since)
+            recent += sum(1 for asked in self.store.raven_questions if asked >= question_quota.since)
+            if recent >= question_quota.limit:
+                raise StudentQuestionQuotaExceeded("student question limit reached")
         self.accepted.append((source, library_selection))
         job_id = deterministic_job_id(source.site, source.conversation_channel_id, source.message_id, 0)
         delivered = self.finish == "delivered"
@@ -258,7 +266,7 @@ def test_citations_follow_the_numbers_the_answer_text_carries() -> None:
     service, store, _ = _service()
     original = service.acceptor.accept
 
-    async def accept(source, *, library_selection):
+    async def accept(source, *, library_selection, question_quota=None):
         job_id = await original(source, library_selection=library_selection)
         store.jobs[job_id] = replace(store.jobs[job_id], answer_content=answer)
         # The reader returns label order (S1 = the WHO report), not the text's numbers.
@@ -284,7 +292,7 @@ def test_one_book_cited_on_two_slides_gives_two_citations_with_their_own_slide()
     service, store, _ = _service()
     original = service.acceptor.accept
 
-    async def accept(source, *, library_selection):
+    async def accept(source, *, library_selection, question_quota=None):
         job_id = await original(source, library_selection=library_selection)
         store.jobs[job_id] = replace(store.jobs[job_id], answer_content=answer)
         store.cited[UUID(source.message_id.split(":", 1)[1])] = [
@@ -309,7 +317,7 @@ def test_the_answer_and_titles_leave_through_the_presentation_step_and_the_store
     acceptor = service.acceptor
     original = acceptor.accept
 
-    async def accept(source, *, library_selection):
+    async def accept(source, *, library_selection, question_quota=None):
         job_id = await original(source, library_selection=library_selection)
         store.jobs[job_id] = replace(store.jobs[job_id], answer_content=arabic)
         store.cited[UUID(source.message_id.split(":", 1)[1])] = [
@@ -1422,9 +1430,9 @@ def test_the_apps_request_id_rides_on_the_acceptance_line() -> None:
     seen: list[dict] = []
 
     class Recording(Acceptor):
-        async def accept(self, source, *, library_selection):
+        async def accept(self, source, *, library_selection, question_quota=None):
             seen.append(dict(current_correlation_context()))
-            return await super().accept(source, library_selection=library_selection)
+            return await super().accept(source, library_selection=library_selection, question_quota=question_quota)
 
     service, _, _ = _service(store, Recording(store))
     request_id = uuid4()
@@ -1483,3 +1491,18 @@ def test_losing_an_image_insert_race_replays_with_the_same_images() -> None:
     selections = Selections()
     anyio.run(lambda: service.ask(USER, _body(request_id), selections=selections, images=(PNG,)))
     assert selections.images == (f"ref:{mobile_message_id(request_id)}:0",)
+
+
+def test_atomic_quota_is_passed_to_acceptance_without_a_separate_count(monkeypatch) -> None:
+    from scr.DB.crud import StudentQuestionQuota
+    service, store, clock = _service(rate_limit_per_window=2)
+    seen = []
+    original = service.acceptor.accept
+    async def accept(source, *, library_selection, question_quota):
+        seen.append(question_quota)
+        return await original(source, library_selection=library_selection, question_quota=question_quota)
+    service.acceptor.accept = accept
+    monkeypatch.setattr(store, "count_since", lambda **kwargs: pytest.fail("non-atomic count"))
+    _ask(service, _body())
+    assert seen == [StudentQuestionQuota(
+        since=clock.now - timedelta(seconds=service.settings.rate_window_seconds), limit=2)]

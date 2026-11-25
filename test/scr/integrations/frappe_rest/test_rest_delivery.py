@@ -138,6 +138,20 @@ def test_frappe_down_is_a_retryable_delivery_error(fake: FakeFrappe) -> None:
     assert fake.sent == 0
 
 
+def test_reply_unavailable_preserves_retry_after(fake: FakeFrappe) -> None:
+    from scr.integrations.frappe_rest.delivery import RavenReplyUnavailable
+
+    client = _client(fake)
+
+    async def unavailable(**_kwargs):
+        raise RavenReplyUnavailable("rate limited", retry_after_seconds=60)
+
+    client._publisher.post_placeholder = unavailable
+    with pytest.raises(RavenDeliveryError) as raised:
+        _deliver(client, _payload())
+    assert raised.value.retry_after_seconds == 60
+
+
 def test_a_reply_the_assistant_may_not_edit_is_terminal(fake: FakeFrappe) -> None:
     client = _client(fake)
     original = fake.__call__

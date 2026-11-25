@@ -350,6 +350,7 @@ class RavenNativeJobLifecycle:
         self, source: VerifiedRavenSource, *, library_selection: object | None = None,
         assistant_turn: bool = False, image_needs_course: bool = False,
         pending_file_keys: tuple[str, ...] = (),
+        question_quota: object | None = None,
     ) -> object:
         """Persist only a source the caller has already compared to its request.
 
@@ -363,22 +364,23 @@ class RavenNativeJobLifecycle:
         accept = getattr(self._job_service, "accept_verified_raven_source", None)
         if not callable(accept):
             raise RavenNativeSourceError("native durable acceptance is not configured")
+        quota_arguments = {"question_quota": question_quota} if question_quota is not None else {}
         if image_needs_course and not assistant_turn:
             raise RavenNativeSourceError("an image without a course is an assistant turn")
         if assistant_turn:
             if library_selection is not None:
                 raise RavenNativeSourceError("an assistant turn carries no library selection")
             if image_needs_course:
-                return await accept(source, assistant_turn=True, image_needs_course=True)
-            return await accept(source, assistant_turn=True)
+                return await accept(source, **quota_arguments, assistant_turn=True, image_needs_course=True)
+            return await accept(source, **quota_arguments, assistant_turn=True)
         if library_selection is None:
             if pending_file_keys:
                 raise RavenNativeSourceError("a question waiting for files needs a chosen course")
-            return await accept(source)
+            return await accept(source, **quota_arguments)
         if pending_file_keys:
             # B9: passed only when set, like ``assistant_turn``.
-            return await accept(source, library_selection=library_selection, pending_file_keys=pending_file_keys)
-        return await accept(source, library_selection=library_selection)
+            return await accept(source, **quota_arguments, library_selection=library_selection, pending_file_keys=pending_file_keys)
+        return await accept(source, **quota_arguments, library_selection=library_selection)
 
     def revalidate_delivery_source(
         self,

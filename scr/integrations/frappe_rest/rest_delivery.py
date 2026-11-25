@@ -105,8 +105,8 @@ class RestRavenDeliveryClient:
                 channel_id=payload.channel_id, question_message_id=payload.question_message_id, reply_key=reply_key
             )
             await self._publisher.publish_final(reply=reply, text_html=plain_text_to_raven_html(self._present(payload.reply)))
-        except RavenReplyUnavailable:
-            raise RavenDeliveryError("Raven REST reply is unavailable") from None
+        except RavenReplyUnavailable as error:
+            raise RavenDeliveryError("Raven REST reply is unavailable", retry_after_seconds=error.retry_after_seconds) from None
         except RavenReplyTerminal:
             raise RavenDeliveryTerminal("Raven REST reply target is gone") from None
         return RavenDeliveryReceipt(
@@ -144,8 +144,8 @@ class RestRavenDeliveryClient:
         )
         try:
             await anyio.to_thread.run_sync(call)
-        except RavenNativeSourceUnavailable:
-            raise RavenDeliveryError("Raven REST source is unavailable") from None
+        except RavenNativeSourceUnavailable as error:
+            raise RavenDeliveryError("Raven REST source is unavailable", retry_after_seconds=error.retry_after_seconds) from None
         except RavenNativeSourceConflict:
             await self._supersede(payload, reply_key=reply_key)
             raise RavenDeliveryStaleSource("Raven source changed after acceptance") from None

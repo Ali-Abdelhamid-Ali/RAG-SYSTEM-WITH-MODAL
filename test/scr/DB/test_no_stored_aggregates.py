@@ -92,7 +92,9 @@ _REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
     # ``cursor_modified``/``cursor_message_id`` point at ONE Raven message (the
     # last one handled); nothing here counts or summarises messages.
     "rag_raven_inbox_cursors": {
-        "key": ("consumer",), "locator": ("site", "cursor_message_id"),
+        "key": ("consumer", "reply_key"), "locator": ("site", "cursor_message_id", "reply_channel_id"),
+        "state": ("delivery_state", "delivery_final_started"),
+        "content": ("scan_json",),
         "time": ("cursor_modified", "updated_at"),
         "operational_control": ("lease_owner", "lease_expires_at"),
     },
@@ -112,16 +114,16 @@ _REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
     "rag_chat_jobs": {
         "key": ("id", "job_key"),
         "locator": ("owner_user_id", "site", "channel_id", "question_message_id", "chat_id", "reply_message_id",
-                    "answer_message_id", "raven_reply_message_id"),
+                    "answer_message_id", "raven_reply_message_id", "summary_frontier_question_id"),
         "correlation": ("request_id", "trace_id", "traceparent"),
         "time": ("first_pre_dispatch_at", "generation_started_at", "available_at", "accepted_at", "updated_at",
                  "completed_at"),
-        "measurement": ("source_revision",),
+        "measurement": ("source_revision", "summary_frontier_revision"),
         "state": ("kind", "state", "answer_reason", "failure_kind"),
         "configuration": ("rag_library_selection_version",),
         # ``pending_file_keys_json`` (B9): the staging keys of THIS question's files.
         "content": ("question", "rag_library_selection_json", "answer_content", "answer_decision_json",
-                    "pending_file_keys_json"),
+                    "pending_file_keys_json", "summary_frontier_question"),
         "digest": ("question_digest", "rag_library_selection_digest", "answer_content_digest", "native_feedback_source_digest"),
         "operational_control": ("summary_coalesce_version", "attempts", "pre_dispatch_retry_count", "lease_fence",
                                 "lease_expires_at", "native_feedback_source_revision"),
@@ -187,6 +189,7 @@ _REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
         # ``component``: closed vocabulary (notes|slides|document|video_transcript).
         "state": ("scope", "publication_state", "component"),
         "content": ("title",),
+        "operational_control": ("retitle_token",),
         # ``private_content_key`` (B3): sha256 of THIS file's owner/course/bytes.
         # ``owner_identity_epoch`` (B10): sha256 of THIS file's owner account.
         "digest": ("request_digest", "source_digest", "private_content_key", "owner_identity_epoch"),
@@ -200,7 +203,7 @@ _REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
     "rag_library_versions": {
         "key": ("id", "idempotency_key"),
         "locator": ("resource_id", "original_relative_path", "source_url", "created_by_user_id",
-                    "approved_by_user_id"),
+                    "approved_by_user_id", "reindex_source_id"),
         "time": ("index_verified_at", "original_deleted_at", "approved_at", "created_at"),
         "measurement": ("version_number",),
         "state": ("state", "source_kind", "source_media_type", "original_retention"),

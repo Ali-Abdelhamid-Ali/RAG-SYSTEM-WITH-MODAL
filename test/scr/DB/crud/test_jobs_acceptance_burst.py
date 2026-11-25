@@ -87,3 +87,40 @@ def test_question_quota_is_atomic_across_same_student_acceptances(migrated_nativ
     with Session(migrated_native_schema) as session:
         count = session.scalar(select(func.count()).select_from(RagChatJob).where(RagChatJob.owner_user_id == access.user_id))
         assert count == 1
+
+
+def test_tenth_question_is_shared_by_raven_and_mobile_and_replay_is_free(migrated_native_schema):
+    from datetime import UTC, datetime, timedelta
+    from threading import Barrier
+    from scr.DB.crud import StudentQuestionQuota, StudentQuestionQuotaExceeded
+    coordinator = RagChatJobAcceptanceCoordinator(sessionmaker(bind=migrated_native_schema, expire_on_commit=False))
+    access = StudentAccessContext(f"shared-{uuid4().hex}@test.invalid", "student", ())
+    quota = StudentQuestionQuota(since=datetime.now(UTC) - timedelta(minutes=5), limit=10)
+    def accept(index, channel):
+        question = f"Synthetic shared question {index}"
+        return coordinator.accept_native_answer(
+            access=access, job_id=ids[index], site=_SITE, channel_id=channel,
+            question_message_id=f"shared-question-{index}", question=question,
+            question_digest=sha256(question.encode()).hexdigest(), raven_reply_message_id=None,
+            global_queue_limit=100, owner_queue_limit=100, lock_wait_seconds=10, question_quota=quota,
+        )
+    ids = [uuid4() for _ in range(11)]
+    for index in range(9):
+        accept(index, "raven-shared")
+    gate = Barrier(2)
+    def submit(pair):
+        index, channel = pair
+        gate.wait()
+        try:
+            accept(index, channel)
+            return index, channel
+        except StudentQuestionQuotaExceeded:
+            return None
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(submit, [(9, "raven-shared"), (10, "mobile:" + "a" * 64)]))
+    [winner] = [result for result in results if result is not None]
+    assert results.count(None) == 1
+    assert accept(*winner).id == ids[winner[0]], "replaying at the full quota costs nothing"
+    with Session(migrated_native_schema) as session:
+        assert session.scalar(select(func.count()).select_from(RagChatJob).where(
+            RagChatJob.owner_user_id == access.user_id)) == 10

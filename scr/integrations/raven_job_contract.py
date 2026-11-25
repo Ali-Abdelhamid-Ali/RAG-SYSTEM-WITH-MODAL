@@ -238,6 +238,10 @@ class DeliveryPort(Protocol):
 class RavenDeliveryError(RuntimeError):
     """A delivery-only error; callers must not regenerate an answer because of it."""
 
+    def __init__(self, message: str, *, retry_after_seconds: float = 0) -> None:
+        super().__init__(message)
+        self.retry_after_seconds = max(float(retry_after_seconds), 0)
+
 
 class RavenDeliveryTerminal(RavenDeliveryError):
     """A verified Raven-side condition makes this delivery permanently invalid."""

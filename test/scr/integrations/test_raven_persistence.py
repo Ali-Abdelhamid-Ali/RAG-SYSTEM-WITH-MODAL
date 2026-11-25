@@ -58,6 +58,11 @@ def _native_columns() -> dict[str, set[str]]:
     }
 
 
+def test_native_readiness_accepts_merged_library_lineage_head() -> None:
+    session = _SchemaSession(columns=_native_columns(), revision="20261125_int_delivery_cursor")
+    persistence.SQLAlchemyRavenChatCrud(lambda: session).verify_schema()
+
+
 def test_the_mode_check_accepts_native_spellings_and_refuses_the_retired_mode(monkeypatch) -> None:
     """The variable can only confirm native mode now.
 
@@ -85,7 +90,7 @@ def test_readiness_checks_the_native_contract_whatever_the_flag_says(monkeypatch
     """``verify_schema`` no longer reads the environment at all."""
 
     monkeypatch.delenv("RAVEN_NATIVE_PERSISTENCE_ENABLED", raising=False)
-    session = _SchemaSession(columns=_native_columns(), revision="20261109_owner_epoch")
+    session = _SchemaSession(columns=_native_columns(), revision="20261125_int_delivery_cursor")
     persistence.SQLAlchemyRavenChatCrud(lambda: session).verify_schema()
     assert (session.column_queries, session.revision_queries) == (1, 1)
 
@@ -135,14 +140,14 @@ def test_native_readiness_uses_one_mariadb_metadata_query_and_current_head(monke
     assert session.revision_queries == 1
     assert "chats" not in persistence._REQUIRED_NATIVE_SCHEMA
     assert "messages" not in persistence._REQUIRED_NATIVE_SCHEMA
-    assert persistence._REQUIRED_NATIVE_SCHEMA_REVISION == "20261109_owner_epoch"
-    assert persistence._COMPATIBLE_NATIVE_SCHEMA_REVISIONS == frozenset({"20261109_owner_epoch"})
+    assert persistence._REQUIRED_NATIVE_SCHEMA_REVISION == "20261125_int_delivery_cursor"
+    assert persistence._COMPATIBLE_NATIVE_SCHEMA_REVISIONS == frozenset({"20261125_int_delivery_cursor"})
     assert "cited" in persistence._REQUIRED_NATIVE_SCHEMA["retrieval_results"]
 
 
 @pytest.mark.parametrize(
     "revision",
-    ["20261012_library_multicourse", "20261013_library_utc_default", "20261014_local_identity_boundary", "20261019_library_lms_sync_job", "unreviewed_future_head"],
+    ["20261012_library_multicourse", "20261013_library_utc_default", "20261014_local_identity_boundary", "20261019_library_lms_sync_job", "20261109_owner_epoch", "unreviewed_future_head"],
 )
 def test_native_readiness_rejects_every_head_without_the_cited_column(monkeypatch, revision) -> None:
     """Only the exact reviewed complete schema head passes, never old/future heads."""

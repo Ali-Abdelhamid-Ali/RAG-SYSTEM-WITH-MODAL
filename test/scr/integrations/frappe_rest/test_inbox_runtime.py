@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -35,7 +35,7 @@ QUESTION = InboxQuestion(owner_user_id=STUDENT, channel_id=CHANNEL, message_id="
 def _accept(monkeypatch, outcome):
     seen: list = []
 
-    async def fake_accept(payload, request):
+    async def fake_accept(payload, request, **kwargs):
         seen.append((payload, request))
         if isinstance(outcome, BaseException):
             raise outcome
@@ -199,56 +199,32 @@ def _limited(monkeypatch, *, recent: int, exists: bool = False):
     )
 
 
-def test_a_question_at_the_limit_is_skipped_with_the_limit_notice_and_never_accepted(monkeypatch) -> None:
-    seen = _accept(monkeypatch, AssertionError("not called"))
-    acceptor = _limited(monkeypatch, recent=10)
-    result = anyio.run(acceptor.accept, QUESTION)
+def test_quota_crosses_acceptance_boundary_without_a_separate_count(monkeypatch) -> None:
+    seen = []
+    async def accept(payload, request, *, question_quota):
+        seen.append(question_quota)
+        return RavenJobAccepted(job_id=uuid4(), reply_message_id=uuid4(), status="pending")
+    monkeypatch.setattr(runtime, "accept_native_job", accept)
+    result = anyio.run(_limited(monkeypatch, recent=50).accept, QUESTION)
+    assert result.outcome == "accepted"
+    assert seen == [runtime.StudentQuestionQuota(since=NOW - timedelta(seconds=300), limit=10)]
+    assert _Repository.calls == []
+
+
+def test_atomic_quota_refusal_is_the_existing_fixed_notice(monkeypatch) -> None:
+    _accept(monkeypatch, HTTPException(429, "rate_limited", headers={"Retry-After": "60"}))
+    result = anyio.run(_limited(monkeypatch, recent=10).accept, QUESTION)
     assert (result.outcome, result.reason, result.status) == ("skipped", "rate_limited", 429)
     assert result.notice == "وصلت لحد الأسئلة: 10 أسئلة كل 5 دقايق. استنى شوية وابعت تاني."
-    assert seen == []
-    job_id = runtime.deterministic_job_id("raven.localhost", CHANNEL, "q1", 0)
-    assert _Repository.calls == [
-        ("exists", {"job_id": job_id}),
-        ("count", {"owner_user_id": STUDENT, "since": datetime(2026, 11, 5, 11, 55, tzinfo=UTC)}),
-    ]
-
-
-def test_a_question_under_the_limit_is_accepted(monkeypatch) -> None:
-    reply = uuid4()
-    seen = _accept(monkeypatch, RavenJobAccepted(job_id=uuid4(), reply_message_id=reply, status="pending"))
-    result = anyio.run(_limited(monkeypatch, recent=9).accept, QUESTION)
-    assert result.outcome == "accepted" and len(seen) == 1
-
-
-def test_a_re_read_question_whose_job_exists_is_never_refused(monkeypatch) -> None:
-    """After a restart the rescan re-reads accepted questions: they are not new questions."""
-
-    reply = uuid4()
-    seen = _accept(monkeypatch, RavenJobAccepted(job_id=uuid4(), reply_message_id=reply, status="pending"))
-    result = anyio.run(_limited(monkeypatch, recent=50, exists=True).accept, QUESTION)
-    assert result.outcome == "accepted" and len(seen) == 1
-    assert [name for name, _ in _Repository.calls] == ["exists"]
+    assert _Repository.calls == []
 
 
 def test_a_course_command_is_not_counted(monkeypatch) -> None:
-    reply = uuid4()
-    seen = _accept(monkeypatch, RavenJobAccepted(job_id=uuid4(), reply_message_id=reply, status="pending"))
+    seen = _accept(monkeypatch, RavenJobAccepted(job_id=uuid4(), reply_message_id=uuid4(), status="pending"))
     command = InboxQuestion(owner_user_id=STUDENT, channel_id=CHANNEL, message_id="q9", source_revision=0,
                             question="/مواد")
     result = anyio.run(_limited(monkeypatch, recent=50).accept, command)
     assert result.outcome == "accepted" and len(seen) == 1 and _Repository.calls == []
-
-
-def test_an_unreadable_count_retries_the_question_later(monkeypatch) -> None:
-    _accept(monkeypatch, AssertionError("not called"))
-    acceptor = _limited(monkeypatch, recent=0)
-
-    def broken(self, **kwargs):
-        raise RuntimeError("database down")
-
-    monkeypatch.setattr(_Repository, "count_student_questions_since", broken)
-    result = anyio.run(acceptor.accept, QUESTION)
-    assert (result.outcome, result.reason) == ("retry", "rate_count_unavailable")
 
 
 def test_the_inbox_reads_the_limit_once_from_the_environment(monkeypatch) -> None:
@@ -311,7 +287,7 @@ def test_a_thread_question_seeds_the_thread_from_its_dm_before_the_use_case(monk
                         lambda factory, **kwargs: order.append(("inherit", factory, kwargs)) or CourseSelectionState())
     reply = uuid4()
 
-    async def fake_accept(payload, request):
+    async def fake_accept(payload, request, **kwargs):
         order.append(("accept", payload.channel_id))
         return RavenJobAccepted(job_id=uuid4(), reply_message_id=reply, status="pending")
 

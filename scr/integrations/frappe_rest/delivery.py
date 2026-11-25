@@ -26,7 +26,7 @@ from __future__ import annotations
 import html
 import json
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
@@ -45,6 +45,8 @@ __all__ = [
     "REPLY_KEY_FIELD",
     "FrappeRestReplyPublisher",
     "PublishedReply",
+    "ReplyReservation",
+    "ReplyReservationStore",
     "RavenReplyError",
     "RavenReplyPublisher",
     "RavenReplyTerminal",
@@ -81,6 +83,22 @@ class PublishedReply:
     channel_id: str
 
 
+@dataclass(frozen=True)
+class ReplyReservation:
+    created: bool
+    message_id: str | None
+    final_started: bool
+
+
+class ReplyReservationStore(Protocol):
+    """One durable reservation and one cross-process writer per exact key."""
+
+    def hold(self, *, key: str, site: str, channel_id: str) -> AbstractContextManager[ReplyReservation]: ...
+    def record_sent(self, *, key: str, message_id: str) -> None: ...
+    def mark_final(self, *, key: str) -> None: ...
+    def discard_unsent(self, *, key: str) -> None: ...
+
+
 @runtime_checkable
 class RavenReplyPublisher(Protocol):
     """Port: put one answer under one question, in two idempotent steps."""
@@ -88,6 +106,8 @@ class RavenReplyPublisher(Protocol):
     async def post_placeholder(self, *, channel_id: str, question_message_id: str, reply_key: str) -> PublishedReply: ...
 
     async def publish_final(self, *, reply: PublishedReply, text_html: str) -> PublishedReply: ...
+
+    async def publish_notice(self, *, reply: PublishedReply, reply_key: str, text_html: str) -> bool: ...
 
     async def find_reply(self, *, channel_id: str, question_message_id: str, reply_key: str) -> PublishedReply | None: ...
 
@@ -121,10 +141,33 @@ def _as_reply_errors() -> Iterator[None]:
 
 
 class FrappeRestReplyPublisher:
-    """``RavenReplyPublisher`` with the assistant account; runs the sync client in a thread."""
+    """Two-step delivery; production injects the shared MariaDB reservation.
 
-    def __init__(self, client: FrappeRestClient) -> None:
+    The unique reply_key is committed as reserved BEFORE the one send attempt.
+    Inbox and dispatcher hold the same connection-scoped MariaDB lock through
+    each Raven write. A sent reservation retains Message.name. After a crash or
+    ambiguous response a reserved key is searched, with exact-key pagination,
+    before anything else. If absent it remains reserved and delivery is retried
+    WITHOUT another send: delayed Raven commits cannot create a second reply.
+    Explicit HTTP 429 rejection is a negative acknowledgement: its unused
+    reservation is discarded so the scheduled Retry-After attempt may send.
+    Thus participating writers make at most one potentially committing send per
+    key, including restarts; this is not guaranteed exactly-once delivery. A crash before send
+    or an unreadable/missing reply can require operator reconciliation. Raven
+    uniqueness and availability cannot both be guaranteed without changing Raven.
+    The guarantee assumes the DB lock connection survives the remote operation;
+    a partition that loses that connection while an old Raven PUT is in flight
+    cannot fence that PUT at Raven. External writers are outside this protocol.
+
+    Final intent is durable before its PUT and notices use the same lock, so a
+    late reconciler cannot replace a participating writer's final answer. The
+    optional store is only for standalone adapters/tests; production composition
+    supplies it on both paths.
+    """
+
+    def __init__(self, client: FrappeRestClient, *, reservations: ReplyReservationStore | None = None) -> None:
         self._client = client
+        self._reservations = reservations
         self._assistant = client.settings.assistant_user
         self._placeholder_html = plain_text_to_raven_html(client.settings.placeholder_text)
 
@@ -137,6 +180,11 @@ class FrappeRestReplyPublisher:
 
     async def publish_final(self, *, reply: PublishedReply, text_html: str) -> PublishedReply:
         return await anyio.to_thread.run_sync(lambda: self._publish_final(reply=reply, text_html=text_html))
+
+    async def publish_notice(self, *, reply: PublishedReply, reply_key: str, text_html: str) -> bool:
+        return await anyio.to_thread.run_sync(
+            lambda: self._publish_notice(reply=reply, reply_key=reply_key, text_html=text_html)
+        )
 
     async def find_reply(self, *, channel_id: str, question_message_id: str, reply_key: str) -> PublishedReply | None:
         return await anyio.to_thread.run_sync(
@@ -157,25 +205,75 @@ class FrappeRestReplyPublisher:
             channel = required_name(channel_id)
             question = required_name(question_message_id)
             key = required_name(reply_key)
-            existing = self._existing_reply(channel=channel, question=question, key=key)
-            if existing is not None:
-                return existing
-            message = self._client.send_message(
-                channel,
-                self._placeholder_html,
-                linked_message=_reply_link(channel=channel, question=question),
-                json_content={REPLY_KEY_FIELD: key},
-            )
-            return PublishedReply(message_id=required_name(message.get("name")), channel_id=channel)
+            with self._hold(key, channel) as reservation:
+                if reservation is not None and reservation.message_id:
+                    return PublishedReply(message_id=reservation.message_id, channel_id=channel)
+                try:
+                    existing = self._existing_reply(channel=channel, question=question, key=key)
+                except Exception:
+                    # Only reads happened on this path. A newly created
+                    # reservation is safe to discard; an old ambiguous one is not.
+                    if reservation is not None and reservation.created:
+                        self._reservations.discard_unsent(key=key)
+                    raise
+                if existing is not None:
+                    self._record_sent(key, existing.message_id)
+                    return existing
+                if reservation is not None and not reservation.created:
+                    raise RavenReplyUnavailable("an ambiguous reply reservation needs reconciliation")
+                try:
+                    message = self._client.send_message(
+                        channel, self._placeholder_html,
+                        linked_message=_reply_link(channel=channel, question=question),
+                        json_content={REPLY_KEY_FIELD: key},
+                    )
+                except FrappeUnavailable as error:
+                    if reservation is not None and reservation.created and error.status == 429:
+                        self._reservations.discard_unsent(key=key)
+                    raise
+                name = required_name(message.get("name"))
+                self._record_sent(key, name)
+                return PublishedReply(message_id=name, channel_id=channel)
+
+    def _hold(self, key: str, channel: str) -> AbstractContextManager[ReplyReservation | None]:
+        if self._reservations is None:
+            return nullcontext(None)
+        return self._reservations.hold(key=key, site=self._client.settings.base_url, channel_id=channel)
+
+    def _record_sent(self, key: str, name: str) -> None:
+        if self._reservations is not None:
+            self._reservations.record_sent(key=key, message_id=name)
+
+    def _publish_notice(self, *, reply: PublishedReply, reply_key: str, text_html: str) -> bool:
+        with _as_reply_errors(), self._hold(required_name(reply_key), reply.channel_id) as reservation:
+            if reservation is not None and reservation.final_started:
+                return False
+            document = self._client.get_message(required_name(reply.message_id))
+            if document.get("content", "").strip() != self._client.settings.placeholder_text.strip():
+                return False
+            self._edit(reply, text_html)
+            return True
 
     def _publish_final(self, *, reply: PublishedReply, text_html: str) -> PublishedReply:
         if not isinstance(text_html, str) or not text_html.strip():
             raise RavenReplyTerminal("the final reply is empty")
         with _as_reply_errors():
-            document = self._client.edit_message(required_name(reply.message_id), text_html)
-            if document.get("name") != reply.message_id or document.get("channel_id") != reply.channel_id:
-                raise RavenReplyTerminal("Frappe edited another message")
+            if self._reservations is None:
+                self._edit(reply, text_html)
+                return reply
+            document = self._client.get_message(required_name(reply.message_id))
+            key = _reply_key(document.get("json"))
+            if key is None:
+                raise RavenReplyTerminal("the reply lacks its delivery key")
+            with self._hold(key, reply.channel_id):
+                self._reservations.mark_final(key=key)
+                self._edit(reply, text_html)
             return reply
+
+    def _edit(self, reply: PublishedReply, text_html: str) -> None:
+        document = self._client.edit_message(required_name(reply.message_id), text_html)
+        if document.get("name") != reply.message_id or document.get("channel_id") != reply.channel_id:
+            raise RavenReplyTerminal("Frappe edited another message")
 
     def _existing_reply(self, *, channel: str, question: str, key: str) -> PublishedReply | None:
         link = _reply_link(channel=channel, question=question)

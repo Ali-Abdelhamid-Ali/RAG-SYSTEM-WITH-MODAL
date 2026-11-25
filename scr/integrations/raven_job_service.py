@@ -239,6 +239,8 @@ from scr.DB.crud.jobs import (
     PreDispatchRescheduleResult,
     RagChatJobNativeStore,
     RagChatJobRepository,
+    StudentQuestionQuota,
+    StudentQuestionQuotaExceeded,
 )
 from scr.DB.schemas.pending_files import (
     FILE_STAGING_FAILED_FAILURE_KIND,
@@ -591,6 +593,8 @@ class RavenJobRuntimeSettings:
     max_provider_rejections: int = 3
     max_pre_dispatch_elapsed_seconds: float = 900.0
     delivery_retry_delay_seconds: float = 2.0
+    delivery_retry_max_seconds: float = 300.0
+    delivery_retry_jitter_fraction: float = 0.2
     global_queue_limit: int = 120
     owner_queue_limit: int = 8
     #: The durable answer queue (2026-11-01): one deadline from acceptance
@@ -621,6 +625,11 @@ class RavenJobRuntimeSettings:
     #: 2026-11-09, ``raven_job_capacity``).
     capacity: DispatcherCapacitySettings = DispatcherCapacitySettings()
 
+    def __post_init__(self) -> None:
+        if (not math.isfinite(self.delivery_retry_max_seconds) or self.delivery_retry_max_seconds <= 0
+                or not 0 <= self.delivery_retry_jitter_fraction <= 1):
+            raise ValueError("invalid delivery retry bounds")
+
     @classmethod
     def from_environment(cls) -> "RavenJobRuntimeSettings":
         active = cls(
@@ -634,6 +643,8 @@ class RavenJobRuntimeSettings:
                 "RAVEN_JOB_MAX_PRE_DISPATCH_ELAPSED_SECONDS", "900"
             ),
             delivery_retry_delay_seconds=_positive_float("RAVEN_JOB_DELIVERY_RETRY_DELAY_SECONDS", "2"),
+            delivery_retry_max_seconds=_positive_float("RAVEN_JOB_DELIVERY_RETRY_MAX_SECONDS", "300"),
+            delivery_retry_jitter_fraction=float(os.getenv("RAVEN_JOB_DELIVERY_RETRY_JITTER_FRACTION", "0.2")),
             global_queue_limit=_positive_int("RAVEN_JOB_GLOBAL_QUEUE_LIMIT", "120"),
             owner_queue_limit=_positive_int("RAVEN_JOB_OWNER_QUEUE_LIMIT", "8"),
             queue_wait=AnswerQueueWaitSettings.from_environment(),
@@ -714,6 +725,7 @@ class RavenJobService:
         assistant_turn: bool = False,
         image_needs_course: bool = False,
         pending_file_keys: tuple[str, ...] = (),
+        question_quota: StudentQuestionQuota | None = None,
     ) -> RavenJobAccepted:
         """Accept only a source already proven by the native Raven adapter.
 
@@ -739,6 +751,8 @@ class RavenJobService:
         if not isinstance(image_needs_course, bool) or (image_needs_course and not assistant_turn):
             raise RavenJobServiceError("native_library_selection_invalid")
         turn_arguments: dict[str, Any] = {"assistant_turn": True} if assistant_turn else {}
+        if question_quota is not None:
+            turn_arguments["question_quota"] = question_quota
         if image_needs_course:
             turn_arguments["image_needs_course"] = True
         if pending_file_keys:
@@ -4343,6 +4357,7 @@ class NativeRavenJobGenerationHandler:
                 "complete_native_summary_if_fenced", job_id=job.id, lease_fence=job.lease_fence,
                 access=access, expected_coalesce_version=job.summary_coalesce_version,
                 expected_version=getattr(memory, "summary_version", None) or 0,
+                expected_selection_version=getattr(memory, "rag_library_selection_version", None),
                 expected_watermark_message_id=memory.summary_watermark_message_id,
                 summary=summary, summary_token_count=output_tokens, watermark_message_id=selected[-1].message_id,
             )
@@ -4851,18 +4866,22 @@ class RavenJobDispatcher:
                     _stage_timing(job.id, "delivery_callback", started, outcome="failed")
                     await self._repo_call("abandon_failure_notice", job_id=job.id, lease_fence=job.lease_fence)
                     return
-                except RavenDeliveryError:
+                except RavenDeliveryError as error:
                     _stage_timing(job.id, "delivery_callback", started, outcome="failed")
                     await self._repo_call(
                         "reschedule_failure_notice", job_id=job.id, lease_fence=job.lease_fence,
-                        delay_seconds=self._settings.failure_notice_retry_delay_seconds,
+                        delay_seconds=self._delivery_retry_seconds(
+                            job, error.retry_after_seconds, base_seconds=self._settings.failure_notice_retry_delay_seconds,
+                        ),
                     )
                     return
                 actual_name = getattr(receipt, "raven_reply_message_id", None)
                 if not _receipt_confirms_reply(self._delivery, receipt, requested_reply_id):
                     await self._repo_call(
                         "reschedule_failure_notice", job_id=job.id, lease_fence=job.lease_fence,
-                        delay_seconds=self._settings.failure_notice_retry_delay_seconds,
+                        delay_seconds=self._delivery_retry_seconds(
+                            job, base_seconds=self._settings.failure_notice_retry_delay_seconds,
+                        ),
                     )
                     return
                 await self._repo_call(
@@ -5121,6 +5140,14 @@ class RavenJobDispatcher:
             return True
         return False
 
+    def _delivery_retry_seconds(self, job: Any, retry_after_seconds: float = 0, *, base_seconds: float | None = None) -> float:
+        attempt = min(max(getattr(job, "attempts", 1) - 1, 0), 20)
+        jitter = random.uniform(0, self._settings.delivery_retry_jitter_fraction) if attempt else 0
+        base = self._settings.delivery_retry_delay_seconds if base_seconds is None else base_seconds
+        backoff = base * 2 ** attempt * (1 + jitter)
+        # An upstream minimum may exceed our local backoff cap.
+        return max(retry_after_seconds, min(self._settings.delivery_retry_max_seconds, backoff))
+
     async def _run_claimed_delivery(self, job: Any) -> None:
         """Restore the accepted native trace before one delivery attempt."""
 
@@ -5203,7 +5230,7 @@ class RavenJobDispatcher:
                     "reschedule_delivery",
                     job_id=job.id,
                     lease_fence=job.lease_fence,
-                    delay_seconds=self._settings.delivery_retry_delay_seconds,
+                    delay_seconds=self._delivery_retry_seconds(job, error.retry_after_seconds),
                     failure_kind=_safe_failure_kind(error),
                 )
             else:
@@ -5217,7 +5244,7 @@ class RavenJobDispatcher:
                         "reschedule_delivery",
                         job_id=job.id,
                         lease_fence=job.lease_fence,
-                        delay_seconds=self._settings.delivery_retry_delay_seconds,
+                        delay_seconds=self._delivery_retry_seconds(job),
                         failure_kind="invalid_delivery_receipt",
                     )
                     return
@@ -6554,6 +6581,7 @@ async def run_native_dispatcher_from_environment(
             )
             delivery = raven_integration.dispatcher_delivery_client(
                 site=chat_settings.site, service_auth_settings=service_auth_settings, mobile_images=mobile_images,
+                session_factory=session_factory,
             )
         stream_settings = RavenStreamSettings.from_environment()
         stream_store = RedisRavenStreamEventStore(stream_settings) if stream_settings.enabled else None

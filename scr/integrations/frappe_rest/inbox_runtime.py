@@ -52,7 +52,7 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
-from scr.DB.crud.jobs import RagChatJobRepository
+from scr.DB.crud.jobs import RagChatJobRepository, StudentQuestionQuota
 from scr.DB.crud.raven_inbox_cursor import SqlAlchemyInboxCursorStore
 from scr.integrations.frappe_rest.composition import RavenIntegration, raven_integration_for
 from scr.integrations.frappe_rest.inbox import (
@@ -131,9 +131,8 @@ def _application_request(app: Any) -> Request:
 class NativeJobInboxAcceptor:
     """``InboxQuestionAcceptor`` over the existing ``accept_native_job`` use case.
 
-    R5 (2026-11-05): before a new question is accepted, the student's
-    questions of the window on both channels are counted
-    (``RagChatJobRepository.count_student_questions_since``); at the limit
+    The shared acceptance coordinator checks both channels' question quota
+    under the student's MariaDB lock in the accepting transaction; at the limit
     the question is skipped with status 429 and the limit's fixed notice.  A
     course command is not a question, and a question whose job already exists
     (a re-read after a restart) is not a new one: neither is counted or refused.
@@ -172,18 +171,18 @@ class NativeJobInboxAcceptor:
             )
         except ValidationError:
             return InboxAcceptance("skipped", reason="invalid_question")
+        quota_arguments = {}
         if self._rate_limit is not None and parse_assistant_command(question.question) is None:
-            try:
-                over = await anyio.to_thread.run_sync(lambda: self._over_limit(question))
-            except Exception as error:  # noqa: BLE001 - the job store is unavailable: try this question again later
-                LOGGER.warning("raven_inbox_rate_count_failed error_type=%s", type(error).__name__)
-                return InboxAcceptance("retry", reason="rate_count_unavailable")
-            if over:
-                return InboxAcceptance("skipped", reason="rate_limited", status=429, notice=self._rate_limit.notice())
+            quota_arguments["question_quota"] = StudentQuestionQuota(
+                since=self._clock() - timedelta(seconds=self._rate_limit.window_seconds),
+                limit=self._rate_limit.limit_per_window,
+            )
         try:
-            accepted = await accept_native_job(payload, _application_request(self._app))
+            accepted = await accept_native_job(payload, _application_request(self._app), **quota_arguments)
         except HTTPException as error:
             reason = _refusal_code(error)
+            if error.status_code == 429 and self._rate_limit is not None:
+                return InboxAcceptance("skipped", reason="rate_limited", status=429, notice=self._rate_limit.notice())
             if error.status_code in _SKIP_STATUSES:
                 return InboxAcceptance("skipped", reason=reason, status=error.status_code)
             retry = (error.headers or {}).get("Retry-After", "1")
@@ -196,22 +195,7 @@ class NativeJobInboxAcceptor:
         )
 
 
-    def _over_limit(self, question: InboxQuestion) -> bool:
-        """Whether this new question would pass the student's limit (R5)."""
 
-        limit = self._rate_limit
-        assert limit is not None
-        site = self._app.state.raven_chat_settings.site
-        job_id = deterministic_job_id(site, question.channel_id, question.message_id, question.source_revision)
-        with self._app.state.raven_chat_session_factory() as session:
-            jobs = RagChatJobRepository(session)
-            if jobs.answer_job_exists(job_id=job_id):
-                return False
-            recent = jobs.count_student_questions_since(
-                owner_user_id=question.owner_user_id,
-                since=self._clock() - timedelta(seconds=limit.window_seconds),
-            )
-        return recent >= limit.limit_per_window
 
 
 async def _seed_thread_courses(app: Any, *, owner_user_id: str, channel_id: str, parent_channel_id: str) -> Any:
@@ -437,7 +421,7 @@ def build_raven_inbox(
         reader=FrappeRestRavenReader(client),
         acceptor=NativeJobInboxAcceptor(app, rate_limit=rate_limit if rate_limit is not None
                                         else QuestionRateLimitSettings.from_environment(os.environ)),
-        publisher=integration.reply_publisher(),
+        publisher=integration.reply_publisher(session_factory=session_factory),
         cursor_store=SqlAlchemyInboxCursorStore(session_factory),
         settings=settings,
         site=chat_settings.site,

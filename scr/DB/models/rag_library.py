@@ -94,6 +94,7 @@ class RagLibraryResource(Base):
     # private file (``contracts.identity_epoch_digest`` of its creation time);
     # every private read requires it to match.  NULL until backfilled.
     owner_identity_epoch: Mapped[str | None] = mapped_column(CHAR(64), nullable=True)
+    retitle_token: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_by_user_id: Mapped[str] = mapped_column(ERP_USER_NAME, nullable=False)
     created_at: Mapped[datetime] = mapped_column(UTC_DATETIME, nullable=False, default=utc_now, server_default=utc_timestamp())
     updated_at: Mapped[datetime] = mapped_column(UTC_DATETIME, nullable=False, default=utc_now, onupdate=utc_now, server_default=utc_timestamp())
@@ -124,6 +125,7 @@ class RagLibraryVersion(Base):
     text_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
     original_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
     original_relative_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    reindex_source_id: Mapped[UUID | None] = mapped_column(nullable=True)
     source_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     source_media_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
     source_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="file", server_default=text("'file'"))
@@ -151,6 +153,7 @@ class RagLibraryVersion(Base):
         UniqueConstraint("resource_id", "version_number", name="uq_rag_library_versions_resource_number"),
         UniqueConstraint("resource_id", "idempotency_key", name="uq_rag_library_versions_idempotency"),
         Index("ix_rag_library_versions_resource_digest", "resource_id", "text_digest"),
+        Index("ix_l4_library_original_path", "original_relative_path"),
         Index("ix_rag_library_versions_resource_state", "resource_id", "state", "version_number"),
         # Replaces the index MariaDB created implicitly for the dropped
         # ``tabUser`` foreign key. The identity retention sweep

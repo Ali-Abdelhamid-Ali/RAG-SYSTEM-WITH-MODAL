@@ -59,6 +59,7 @@ class MemoryCursorStore:
 
     rows: dict[str, dict] = field(default_factory=dict)
     now: datetime = NOW
+    scans: dict = field(default_factory=dict)
 
     def claim(self, *, consumer, site, owner, lease_seconds, initial):
         row = self.rows.get(consumer)
@@ -83,6 +84,18 @@ class MemoryCursorStore:
         row = self.rows.get(consumer)
         if row is not None and row["owner"] == owner:
             row["owner"] = None
+
+    def load_channel_scan(self, *, consumer, site):
+        return self.scans.get(consumer)
+
+    def pending_channel_scans(self, *, site, mode):
+        return [scan for scan in self.scans.values() if scan.mode == mode and not scan.complete]
+
+    def save_channel_scan(self, *, consumer, site, scan, owner):
+        if scan is None:
+            self.scans.pop(consumer, None)
+        else:
+            self.scans[consumer] = scan
 
     @property
     def cursor(self) -> InboxCursor:
@@ -1214,3 +1227,67 @@ def test_the_inbox_concurrency_is_a_bounded_setting() -> None:
     for value in ("0", "65", "x"):
         with pytest.raises(Exception, match="RAVEN_INBOX_CONCURRENCY"):
             RavenInboxSettings.from_environment({"RAVEN_INBOX_CONCURRENCY": value})
+
+
+def _overflow_channel(world, total=45):
+    template = dict(world.fake.documents["Raven Message"]["q1"])
+    world.fake.documents["Raven Message"].clear()
+    for index in range(total):
+        stamp = f"2026-10-29 09:01:{index:02}.000000"
+        world.fake.put("Raven Message", {**template, "name": f"backlog-{index:03}", "creation": stamp,
+                                        "modified": stamp, "content": f"Question {index}", "text": f"Question {index}"})
+
+
+def test_channel_overflow_resumes_after_restart_without_advancing_over_unread_history():
+    world = _world(page_size=2)
+    _overflow_channel(world)
+    _run(world.poller(owner="same-owner").poll_once)
+    assert world.store.cursor == InboxCursor(NOW - timedelta(seconds=3600)), "unread history pins the global cursor"
+    # New poller objects deliberately lose every process-local cache.
+    for _ in range(4):
+        _run(world.poller(owner="same-owner").poll_once)
+    assert {q.message_id for q in world.acceptor.received} == {f"backlog-{i:03}" for i in range(45)}
+
+
+def test_reconciler_overflow_resumes_its_original_window_after_restart():
+    world = _world(page_size=2)
+    _overflow_channel(world)
+    _run(world.poller().rescan, since=NOW - timedelta(hours=1))
+    for _ in range(4):
+        _run(world.poller().rescan, since=NOW - timedelta(minutes=8))
+    assert {q.message_id for q in world.acceptor.received} == {f"backlog-{i:03}" for i in range(45)}
+
+
+def test_resumed_scan_never_skips_new_arrivals_when_an_old_message_was_edited():
+    world = _world(page_size=2)
+    _overflow_channel(world)
+    _run(world.poller(owner="stable-owner").poll_once)
+    template = dict(world.fake.documents["Raven Message"]["backlog-000"])
+    world.fake.put("Raven Message", {**template, "name": "arrived-during-scan",
+                                    "creation": "2026-10-29 09:11:00.000000",
+                                    "modified": "2026-10-29 09:11:00.000000"})
+    world.fake.documents["Raven Message"]["backlog-004"].update(
+        modified="2026-10-29 09:12:00.000000", is_edited=1,
+    )
+    later = lambda: NOW + timedelta(minutes=3)
+    _run(world.poller(owner="stable-owner", clock=later).poll_once)
+    assert world.store.cursor.modified <= NOW, "the initial scan ceiling fences newer unseen arrivals"
+    for _ in range(3):
+        _run(world.poller(owner="stable-owner", clock=later).poll_once)
+    assert "arrived-during-scan" in {q.message_id for q in world.acceptor.received}
+
+
+def test_dispatcher_finishing_between_wait_check_and_notice_keeps_final_answer():
+    from scr.integrations.frappe_rest.delivery import PublishedReply
+    world = _world()
+    poller = world.poller()
+    _run(poller.poll_once)
+    jobs = MemoryJobs([], waiting=[_cold("q1", "key-q1-0")])
+    def stale_wait_check(*, job_id):
+        reply = _reply(world, "q1")
+        poller.publisher._publish_final(reply=PublishedReply(reply["name"], CHANNEL), text_html="<p>final answer</p>")
+        return True  # the check was true just before the dispatcher completed
+    jobs.is_waiting_for_model = stale_wait_check
+    reconciler = RavenInboxReconciler(poller=poller, jobs=jobs, client=world.fake.client(), settings=world.settings)
+    assert _run(reconciler.announce_model_waits).notices == 0
+    assert _reply(world, "q1")["text"] == "<p>final answer</p>"

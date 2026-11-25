@@ -43,6 +43,7 @@ from threading import Lock
 from typing import Any
 from urllib.parse import urlsplit
 
+from scr.DB.crud.raven_inbox_cursor import SqlAlchemyReplyReservationStore
 from scr.shared.job_attempt_memo import JobAttemptMemoSettings
 from scr.integrations.load_test_identity import LoadTestIdentity, LoadTestIdentitySettings
 from scr.helper import MAX_UPLOAD_BYTES
@@ -280,13 +281,16 @@ class RavenIntegration:
             client=client, cursor_store=cursor_store, sink=sink, settings=self.lms_change_settings, site=site,
         )
 
-    def reply_publisher(self) -> FrappeRestReplyPublisher:
+    def reply_publisher(self, *, session_factory: Callable[[], Any] | None = None) -> FrappeRestReplyPublisher:
         """The two-step REST delivery port ("⏳", then the final edit)."""
 
-        return FrappeRestReplyPublisher(self.rest_client())
+        return FrappeRestReplyPublisher(self.rest_client(), reservations=(
+            SqlAlchemyReplyReservationStore(session_factory) if session_factory is not None else None
+        ))
 
     def dispatcher_delivery_client(
-        self, *, site: str, service_auth_settings: Any | None = None, mobile_images: Any | None = None
+        self, *, site: str, service_auth_settings: Any | None = None, mobile_images: Any | None = None,
+        session_factory: Callable[[], Any] | None = None,
     ) -> Any:
         """WS2: revalidate the question over REST, then the placeholder and its final edit."""
 
@@ -299,7 +303,7 @@ class RavenIntegration:
         return MobileChannelDeliveryRouter(RestRavenDeliveryClient(
             source_adapter=ports.source_adapter,
             lesson_authorizer=FrappeRestStudentDirectory(self.rest_client()),
-            publisher=self.reply_publisher(),
+            publisher=self.reply_publisher(session_factory=session_factory),
             superseded_text=self.inbox_settings.superseded_text,
             present_text=self.bidi_settings.present,
         ), mobile=MobileStoredDelivery(forget_image=forget))

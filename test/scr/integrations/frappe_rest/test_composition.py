@@ -188,3 +188,14 @@ def test_the_dispatcher_entry_point_adds_no_keyword_in_the_legacy_bridge_mode(mo
         monkeypatch.setenv(key, value)
     ports = raven_job_dispatcher.raven_integration_ports()
     assert set(ports) == {"raven_integration"} and ports["raven_integration"].mode == "rest"
+
+
+def test_dispatcher_and_inbox_publishers_use_the_same_durable_reservation_adapter():
+    from scr.DB.crud.raven_inbox_cursor import SqlAlchemyReplyReservationStore
+    integration = RavenIntegration(mode="rest", rest_client=FakeFrappe().client())
+    factory = lambda: None
+    inbox = integration.reply_publisher(session_factory=factory)
+    dispatcher = integration.dispatcher_delivery_client(site="raven.localhost", session_factory=factory)
+    for publisher in (inbox, dispatcher._raven._publisher):
+        assert isinstance(publisher._reservations, SqlAlchemyReplyReservationStore)
+        assert publisher._reservations._session_factory is factory

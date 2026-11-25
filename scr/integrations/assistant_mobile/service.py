@@ -74,7 +74,7 @@ from pydantic import ValidationError
 
 from scr.integrations.assistant_commands import parse_assistant_command
 from scr.integrations.assistant_mobile.courses import CourseCatalog
-from scr.DB.crud.jobs import MODEL_COLD_START_FAILURE_KIND
+from scr.DB.crud.jobs import MODEL_COLD_START_FAILURE_KIND, StudentQuestionQuota, StudentQuestionQuotaExceeded
 from scr.integrations.assistant_mobile.contract import (
     MODEL_WAKING_MESSAGE,
     AssistantAskRequest,
@@ -213,7 +213,7 @@ class QuestionImageStager(Protocol):
 
 @runtime_checkable
 class JobAcceptor(Protocol):
-    async def accept(self, source: Any, *, library_selection: Any) -> UUID:
+    async def accept(self, source: Any, *, library_selection: Any, question_quota: StudentQuestionQuota) -> UUID:
         """Write the answer job of a verified source; its job id."""
         ...
 
@@ -294,10 +294,6 @@ class AssistantMobileService:
         existing = await self._call(self.store.find, owner_user_id=owner_user_id, request_id=request.request_id)
         if existing is not None:
             return await self._replay(existing, request, digest, selections=selections, image=images)
-        since = self.clock() - timedelta(seconds=self.settings.rate_window_seconds)
-        recent = await self._call(self.store.count_since, owner_user_id=owner_user_id, since=since)
-        if recent >= self.settings.rate_limit_per_window:
-            raise MobileRefusal(429, "Too many questions. Please wait and try again.", reason="rate_limited")
         command = parse_assistant_command(request.question)
         if command is not None and not command.bare:
             # Raven's course commands (``/مواد`` ...) choose courses in a chat;
@@ -446,7 +442,17 @@ class AssistantMobileService:
             # the acceptance's ``job_transition`` line, so the app's request
             # and the job are joined in the log.  Only a validated opaque id.
             with correlation_context(**client_request_fields(record.request_id)):
-                job_id = await self.acceptor.accept(source, library_selection=selection)
+                job_id = await self.acceptor.accept(
+                    source, library_selection=selection,
+                    question_quota=StudentQuestionQuota(
+                        since=self.clock() - timedelta(seconds=self.settings.rate_window_seconds),
+                        limit=self.settings.rate_limit_per_window,
+                    ),
+                )
+        except StudentQuestionQuotaExceeded:
+            await self._call(self.store.delete_unaccepted, record)
+            await self._forget_image(record.channel_id, mobile_message_id(record.request_id), images)
+            raise MobileRefusal(429, "Too many questions. Please wait and try again.", reason="rate_limited") from None
         except (MobileUnavailable, MobileRefusal):
             if not images:
                 await self._call(self.store.delete_unaccepted, record)

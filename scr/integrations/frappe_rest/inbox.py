@@ -115,6 +115,7 @@ from functools import partial
 from typing import Any, Literal, Protocol, runtime_checkable
 
 import anyio
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from scr.integrations.frappe_rest.client import FrappeRestClient
 from scr.integrations.frappe_rest.delivery import (
@@ -262,6 +263,22 @@ class InboxCursor:
         return (self.modified, self.message_id or "")
 
 
+class ChannelScan(BaseModel):
+    """Durable continuation of one bounded, newest-first channel scan."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    channel_id: str = Field(min_length=1, max_length=255)
+    mode: Literal["poll", "rescan"]
+    lower_modified: AwareDatetime
+    lower_message_id: str | None = Field(default=None, max_length=255)
+    upper_bound: AwareDatetime
+    before_message_id: str | None = Field(default=None, max_length=255)
+    complete: bool = False
+
+    def lower(self) -> InboxCursor:
+        return InboxCursor(self.lower_modified, self.lower_message_id)
+
+
 class InboxCursorStore(Protocol):
     """The durable cursor and its lease (``rag_raven_inbox_cursors``)."""
 
@@ -276,6 +293,10 @@ class InboxCursorStore(Protocol):
         ...
 
     def release(self, *, consumer: str, owner: str) -> None: ...
+
+    def load_channel_scan(self, *, consumer: str, site: str) -> ChannelScan | None: ...
+    def pending_channel_scans(self, *, site: str, mode: str) -> Sequence[ChannelScan]: ...
+    def save_channel_scan(self, *, consumer: str, site: str, scan: ChannelScan | None, owner: str | None) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -568,6 +589,7 @@ class RavenInboxPoller:
             ttl_seconds=client.settings.identity_cache_seconds, max_entries=client.settings.identity_cache_entries
         )
         self._holds_lease = False
+        self._scan_mode: Literal["poll", "rescan"] = "poll"
         #: The channel windows read by the current poll (a batch's images are in them).
         self._channel_rows: dict[str, list[dict[str, Any]]] = {}
         self._file_intake = file_intake if settings.file_intake_enabled else None
@@ -600,21 +622,29 @@ class RavenInboxPoller:
             self._holds_lease = False
             return PollReport(leased=False)
         self._holds_lease = True
+        self._lease_cursor = cursor
         report = PollReport()
+        self._scan_mode = "poll"
         bound = now - timedelta(seconds=self._settings.settle_seconds)
         # An ``InboxUnavailable`` leaves the loop with the cursor at its last
         # durable position; rows handled before it are in ``seen`` and are
         # skipped cheaply when the page is read again.
         for _ in range(_MAX_PAGES_PER_POLL):
             rows = await self._page(after=cursor)
-            last_key = await self._handle_rows(rows, after=cursor.key(), report=report)
+            last_key = await self._handle_rows(rows, after=self._page_after, report=report)
+            await self._commit_channel_scans()
+            if self._scan_incomplete:
+                break  # keep the global lower bound until every channel is read
             if last_key is None:
+                if self._pending_scans and self._scan_ceiling > cursor.modified:
+                    await self._advance(cursor, (self._scan_ceiling, ""), bound)
                 break
-            moved = await self._advance(cursor, last_key, bound)
+            moved = await self._advance(cursor, last_key, min(bound, self._scan_ceiling))
             if moved is None:
                 break
             reached_end = moved.key() == last_key
             cursor = moved
+            self._lease_cursor = cursor
             if len(rows) < self._settings.page_size or not reached_end:
                 break
         await self.check_pending_files(report)
@@ -624,11 +654,13 @@ class RavenInboxPoller:
         """Re-read every row modified since ``since`` without moving the cursor."""
 
         report = PollReport()
+        self._scan_mode = "rescan"
         position = InboxCursor(since)
         for _ in range(_MAX_PAGES_PER_POLL):
             rows = await self._page(after=position)
-            last_key = await self._handle_rows(rows, after=position.key(), report=report)
-            if last_key is None or len(rows) < self._settings.page_size:
+            last_key = await self._handle_rows(rows, after=self._page_after, report=report)
+            await self._commit_channel_scans()
+            if self._scan_incomplete or last_key is None or len(rows) < self._settings.page_size:
                 break
             position = InboxCursor(last_key[0], last_key[1] or None)
         return report
@@ -651,7 +683,7 @@ class RavenInboxPoller:
 
         rows = await self._list_after(after, operator=">=")
         keyed = self._keyed(rows)
-        if len(rows) == self._settings.page_size and all(key <= after.key() for _, key in keyed):
+        if len(rows) == self._settings.page_size and all(key <= self._page_after for _, key in keyed):
             LOGGER.warning("raven_inbox_page_shares_the_cursor_time page_size=%s", self._settings.page_size)
             rows = await self._list_after(after, operator=">")
             keyed = self._keyed(rows)
@@ -660,6 +692,10 @@ class RavenInboxPoller:
     async def _list_after(self, after: InboxCursor, *, operator: str) -> list[dict[str, Any]]:
         """Student rows modified after ``after`` in the DMs that moved since then (see the module docstring)."""
 
+        self._page_after = after.key()
+        self._pending_scans: dict[str, ChannelScan] = {}
+        self._scan_incomplete = False
+        self._scan_ceiling = self._clock()
         newer = (lambda value: value > after.modified) if operator == ">" else (lambda value: value >= after.modified)
         try:
             channels = list(await self._frappe(self._client.list_direct_message_channels))
@@ -674,12 +710,16 @@ class RavenInboxPoller:
                 if not self._moved_since(channel, newer):
                     continue
                 moved.append(channel_id)
+            pending_scans = await anyio.to_thread.run_sync(
+                lambda: self._store.pending_channel_scans(site=self._site, mode=self._scan_mode)
+            )
+            moved.extend(scan.channel_id for scan in pending_scans)
             # Capacity plan 2026-11-09: the moved channels are read at most
             # ``concurrency`` at once (300 new questions were 300 reads in a row).
             read: dict[str, list[dict[str, Any]]] = {}
 
             async def read_channel(channel_id: str) -> None:
-                read[channel_id] = await self._channel_since(channel_id, newer)
+                read[channel_id] = await self._channel_since(channel_id, after)
 
             await self._bounded([partial(read_channel, channel_id) for channel_id in dict.fromkeys(moved)])
             for channel_id in dict.fromkeys(moved):
@@ -692,38 +732,90 @@ class RavenInboxPoller:
                         modified = frappe_datetime(message.get("modified"), self._zone)
                     except FrappeValueError:
                         continue
-                    if newer(modified):
+                    scan = self._pending_scans[channel_id]
+                    if (modified, str(message.get("name") or "")) > scan.lower().key():
                         rows.append({**message, "channel_id": message.get("channel_id") or channel_id})
             return rows
         except RavenNativeSourceDenied:
             LOGGER.error("raven_inbox_query_rejected")
             raise InboxUnavailable("Frappe rejected the inbox query", reason="query_rejected") from None
 
-    async def _channel_since(self, channel_id: str, newer: Callable[[datetime], bool]) -> list[dict[str, Any]]:
-        """A channel's messages back to the first one not newer than the cursor, newest first.
+    def _scan_consumer(self, channel_id: str) -> str:
+        digest = sha256(channel_id.encode("utf-8")).hexdigest()[:48]
+        return f"scan:{self._scan_mode}:{digest}"
 
-        Pages of ``page_size`` (``get_messages``, then ``get_older_messages``)
-        until a page ends at a message created at or before the cursor, at
-        most ``_MAX_PAGES_PER_POLL`` pages.
+    async def _renew_scan_lease(self) -> None:
+        if not self._holds_lease:
+            return
+        kept = await anyio.to_thread.run_sync(partial(
+            self._store.advance, consumer=INBOX_CONSUMER, owner=self._owner, cursor=self._lease_cursor,
+            lease_seconds=self._settings.lease_seconds,
+        ))
+        if not kept:
+            self._holds_lease = False
+            raise InboxUnavailable("the inbox scan lease was lost")
+
+    async def _commit_channel_scans(self) -> None:
+        # Never checkpoint pages before acceptance succeeds. If the global
+        # lease is lost the DB adapter refuses the checkpoint as well.
+        for channel_id, scan in self._pending_scans.items():
+            await self._renew_scan_lease()
+            await anyio.to_thread.run_sync(partial(
+                self._store.save_channel_scan, consumer=self._scan_consumer(channel_id), site=self._site,
+                scan=scan if self._scan_incomplete else None,
+                owner=self._owner if self._holds_lease else None,
+            ))
+
+    async def _channel_since(self, channel_id: str, after: InboxCursor) -> list[dict[str, Any]]:
+        """Read bounded pages, retaining an oldest-message continuation across restarts.
+
+        Partial channels pin the global cursor. Completed channels remain marked
+        while another is partial. All continuations are cleared only after every
+        returned row has been handled and every channel reached its lower bound.
+        Rescans retain their original lower bound even as the lookback window moves.
         """
-
+        scan = await anyio.to_thread.run_sync(partial(
+            self._store.load_channel_scan, consumer=self._scan_consumer(channel_id), site=self._site,
+        ))
+        if scan is None or (scan.complete and scan.lower().key() != after.key()):
+            scan = ChannelScan(channel_id=channel_id, mode=self._scan_mode,
+                               lower_modified=after.modified, lower_message_id=after.message_id,
+                               upper_bound=self._clock())
+        self._scan_ceiling = min(self._scan_ceiling, scan.upper_bound)
+        self._page_after = min(self._page_after, scan.lower().key())
+        if scan.complete:
+            self._pending_scans[channel_id] = scan
+            return []
         limit = self._settings.page_size
-        page = await self._frappe(lambda: self._client.channel_messages(channel_id, limit=limit))
-        messages = list(page)
-        for _ in range(_MAX_PAGES_PER_POLL - 1):
-            if len(page) < limit:
+        before = scan.before_message_id
+        messages = []
+        complete = False
+        for _ in range(self._settings.channel_scan_max_pages):
+            await self._renew_scan_lease()
+            if before is None:
+                page = await self._frappe(lambda: self._client.channel_messages(channel_id, limit=limit))
+            else:
+                page = await self._frappe(partial(
+                    self._client.older_channel_messages, channel_id, from_message=before, limit=limit,
+                ))
+            messages.extend(page)
+            if not page:
+                complete = True
                 break
             oldest = page[-1]
             try:
-                if not newer(frappe_datetime(oldest.get("creation"), self._zone)):
-                    break
-                name = required_name(oldest.get("name"))
+                next_before = required_name(oldest.get("name"))
+                creation = frappe_datetime(oldest.get("creation"), self._zone)
             except FrappeValueError:
+                raise InboxUnavailable("a channel continuation is invalid") from None
+            if next_before == before:
+                raise InboxUnavailable("a channel continuation did not advance")
+            before = next_before
+            if len(page) < limit or creation <= scan.lower_modified:
+                complete = True
                 break
-            page = await self._frappe(
-                lambda name=name: self._client.older_channel_messages(channel_id, from_message=name, limit=limit)
-            )
-            messages.extend(page)
+        self._scan_incomplete |= not complete
+        self._pending_scans[channel_id] = scan.model_copy(update={"before_message_id": before, "complete": complete})
         return messages
 
     async def _dm_threads(self, newer: Callable[[datetime], bool]) -> list[dict[str, Any]]:
@@ -776,7 +868,7 @@ class RavenInboxPoller:
     async def _advance(
         self, cursor: InboxCursor, last_key: tuple[datetime, str], bound: datetime
     ) -> InboxCursor | None:
-        target = InboxCursor(last_key[0], last_key[1]) if last_key[0] <= bound else InboxCursor(bound)
+        target = InboxCursor(last_key[0], last_key[1] or None) if last_key[0] <= bound else InboxCursor(bound)
         if target.key() <= cursor.key():
             return cursor
         kept = await anyio.to_thread.run_sync(
@@ -844,6 +936,7 @@ class RavenInboxPoller:
     async def _handle(self, row: dict[str, Any], report: PollReport) -> None:
         """Handle one row on a report of its own, then write its one ``raven_inbox_message`` line."""
 
+        await self._renew_scan_lease()
         started = time.monotonic()
         row_report = PollReport()
         result = _RowResult()
@@ -1404,7 +1497,8 @@ class RavenInboxReconciler:
                     continue
                 if not await anyio.to_thread.run_sync(lambda job=job: self._jobs.is_waiting_for_model(job_id=job.job_id)):
                     continue
-                await publisher.publish_final(reply=reply, text_html=notice_html)
+                if not await publisher.publish_notice(reply=reply, reply_key=job.reply_key, text_html=notice_html):
+                    continue
             except (RavenReplyError, FrappeRestError) as error:
                 _log_stage_failure("readiness", "cold_start_notice", error, job_id=job.job_id)
                 if isinstance(error, (RavenReplyUnavailable, FrappeUnavailable)):

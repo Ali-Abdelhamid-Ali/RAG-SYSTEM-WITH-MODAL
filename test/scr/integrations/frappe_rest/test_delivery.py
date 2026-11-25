@@ -105,3 +105,133 @@ def test_find_reply_scans_beyond_first_page(fake: FakeFrappe) -> None:
         _run(publisher.post_placeholder, channel_id=CHANNEL, question_message_id="q2", reply_key=f"key-{index:02}")
     found = _run(publisher.find_reply, channel_id=CHANNEL, question_message_id="q2", reply_key="key-20")
     assert found == PublishedReply(message_id="reply-21", channel_id=CHANNEL)
+
+
+class Reservations:
+    """The reservation port over shared process memory for deterministic races."""
+    def __init__(self):
+        from threading import Lock
+        self.lock = Lock()
+        self.rows = {}
+
+    def hold(self, *, key, site, channel_id):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        @contextmanager
+        def held():
+            if not self.lock.acquire(blocking=False):
+                raise RavenReplyUnavailable("reply is busy")
+            try:
+                created = key not in self.rows
+                row = self.rows.setdefault(key, SimpleNamespace(message_id=None, final_started=False))
+                yield SimpleNamespace(created=created, message_id=row.message_id, final_started=row.final_started)
+            finally:
+                self.lock.release()
+        return held()
+
+    def record_sent(self, *, key, message_id):
+        self.rows[key].message_id = message_id
+
+    def discard_unsent(self, *, key):
+        del self.rows[key]
+
+    def mark_final(self, *, key):
+        self.rows[key].final_started = True
+
+
+def test_shared_reservation_serializes_inbox_and_dispatcher_before_send(fake):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    reservations = Reservations()
+    client = fake.client()
+    entered, release = Event(), Event()
+    send = client.send_message
+    def paused_send(*args, **kwargs):
+        entered.set()
+        assert release.wait(2)
+        return send(*args, **kwargs)
+    client.send_message = paused_send
+    first = FrappeRestReplyPublisher(client, reservations=reservations)
+    second = FrappeRestReplyPublisher(fake.client(), reservations=reservations)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(first._post_placeholder, channel_id=CHANNEL, question_message_id="q2", reply_key=_KEY)
+        try:
+            assert entered.wait(2)
+            with pytest.raises(RavenReplyUnavailable):
+                second._post_placeholder(channel_id=CHANNEL, question_message_id="q2", reply_key=_KEY)
+        finally:
+            release.set()
+        reply = pending.result(timeout=2)
+    assert second._post_placeholder(channel_id=CHANNEL, question_message_id="q2", reply_key=_KEY) == reply
+    assert fake.sent == 1
+
+
+def test_ambiguous_send_recovers_exact_key_without_sending_again(fake):
+    reservations = Reservations()
+    client = fake.client()
+    send = client.send_message
+    def lost_receipt(*args, **kwargs):
+        send(*args, **kwargs)
+        raise RuntimeError("synthetic lost response")
+    client.send_message = lost_receipt
+    first = FrappeRestReplyPublisher(client, reservations=reservations)
+    with pytest.raises(RuntimeError):
+        first._post_placeholder(channel_id=CHANNEL, question_message_id="q2", reply_key=_KEY)
+    second = FrappeRestReplyPublisher(fake.client(), reservations=reservations)
+    reply = second._post_placeholder(channel_id=CHANNEL, question_message_id="q2", reply_key=_KEY)
+    assert reply.message_id == "reply-1" and fake.sent == 1
+    assert reservations.rows[_KEY].message_id == "reply-1"
+
+
+def test_ambiguous_missing_reply_is_never_sent_twice(fake):
+    reservations = Reservations()
+    client = fake.client()
+    def interrupted(*args, **kwargs):
+        raise RuntimeError("synthetic crash before send")
+    client.send_message = interrupted
+    first = FrappeRestReplyPublisher(client, reservations=reservations)
+    with pytest.raises(RuntimeError):
+        first._post_placeholder(channel_id=CHANNEL, question_message_id="q2", reply_key=_KEY)
+    second = FrappeRestReplyPublisher(fake.client(), reservations=reservations)
+    with pytest.raises(RavenReplyUnavailable):
+        second._post_placeholder(channel_id=CHANNEL, question_message_id="q2", reply_key=_KEY)
+    assert fake.sent == 0
+
+
+def test_cold_notice_cannot_overwrite_final_answer_after_its_content_check(fake):
+    reservations = Reservations()
+    publisher = FrappeRestReplyPublisher(fake.client(), reservations=reservations)
+    reply = _run(publisher.post_placeholder, channel_id=CHANNEL, question_message_id="q2", reply_key=_KEY)
+    # The reconciler already read the placeholder; the dispatcher wins now.
+    _run(publisher.publish_final, reply=reply, text_html="<p>final answer</p>")
+    changed = _run(publisher.publish_notice, reply=reply, reply_key=_KEY, text_html="<p>waking up</p>")
+    assert changed is False
+    assert fake.documents["Raven Message"][reply.message_id]["text"] == "<p>final answer</p>"
+
+
+def test_failed_pre_send_lookup_does_not_strand_an_unused_reservation(fake):
+    reservations = Reservations()
+    fake.failures.append(503)
+    first = FrappeRestReplyPublisher(fake.client(max_retries=0), reservations=reservations)
+    with pytest.raises(RavenReplyUnavailable):
+        first._post_placeholder(channel_id=CHANNEL, question_message_id="q2", reply_key=_KEY)
+    second = FrappeRestReplyPublisher(fake.client(), reservations=reservations)
+    second._post_placeholder(channel_id=CHANNEL, question_message_id="q2", reply_key=_KEY)
+    assert fake.sent == 1
+
+
+def test_explicit_429_rejection_can_retry_without_stranding_the_reservation(fake):
+    reservations = Reservations()
+    client = fake.client(max_retries=0)
+    send = client.send_message
+    def rejected(*args, **kwargs):
+        fake.failures.append(429)
+        return send(*args, **kwargs)
+    client.send_message = rejected
+    first = FrappeRestReplyPublisher(client, reservations=reservations)
+    with pytest.raises(RavenReplyUnavailable):
+        first._post_placeholder(channel_id=CHANNEL, question_message_id="q2", reply_key=_KEY)
+    assert fake.sent == 0
+    second = FrappeRestReplyPublisher(fake.client(), reservations=reservations)
+    second._post_placeholder(channel_id=CHANNEL, question_message_id="q2", reply_key=_KEY)
+    assert fake.sent == 1

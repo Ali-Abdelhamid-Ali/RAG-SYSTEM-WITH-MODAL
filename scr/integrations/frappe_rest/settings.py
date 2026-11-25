@@ -251,6 +251,7 @@ def _check_number(value: object, bound: _Bound) -> None:
 _INBOX_NUMBERS: dict[str, _Bound] = {
     "poll_interval_seconds": _Bound("RAVEN_POLL_INTERVAL_SECONDS", 2.0, 0.0, 60.0, minimum_inclusive=False),
     "page_size": _Bound("RAVEN_POLL_PAGE_SIZE", 50, 1, 500, integer=True),
+    "channel_scan_max_pages": _Bound("RAVEN_INBOX_CHANNEL_SCAN_MAX_PAGES", 20, 1, 100, integer=True),
     "settle_seconds": _Bound("RAVEN_POLL_SETTLE_SECONDS", 5.0, 0.0, 300.0),
     "initial_lookback_seconds": _Bound("RAVEN_POLL_INITIAL_LOOKBACK_SECONDS", 300.0, 0.0, 7 * 86_400.0),
     "backoff_max_seconds": _Bound("RAVEN_POLL_BACKOFF_MAX_SECONDS", 60.0, 1.0, 3600.0),
@@ -291,6 +292,9 @@ class RavenInboxSettings:
         Time between two polls of ``Raven Message`` with the assistant account.
     ``page_size``
         Rows one poll reads; a full page is followed at once by the next.
+    ``channel_scan_max_pages``
+        Pages per channel per pass (``RAVEN_INBOX_CHANNEL_SCAN_MAX_PAGES``, 20).
+        An unfinished scan keeps a durable continuation and pins the global cursor.
     ``settle_seconds``
         The durable cursor never passes ``now - settle_seconds``.  Frappe sets
         ``modified`` before its transaction commits, so a row can become
@@ -338,6 +342,7 @@ class RavenInboxSettings:
     enabled: bool = True
     poll_interval_seconds: float = 2.0
     page_size: int = 50
+    channel_scan_max_pages: int = 20
     settle_seconds: float = 5.0
     initial_lookback_seconds: float = 300.0
     backoff_max_seconds: float = 60.0

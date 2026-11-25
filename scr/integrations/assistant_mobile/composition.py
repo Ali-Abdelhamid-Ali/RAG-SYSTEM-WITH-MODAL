@@ -466,10 +466,11 @@ class LifecycleJobAcceptor:
     def __init__(self, job_service: Any) -> None:
         self._job_service = job_service
 
-    async def accept(self, source: VerifiedRavenSource, *, library_selection: Any) -> UUID:
+    async def accept(self, source: VerifiedRavenSource, *, library_selection: Any, question_quota: Any = None) -> UUID:
         lifecycle = RavenNativeJobLifecycle(source_adapter=None, job_service=self._job_service)  # type: ignore[arg-type]
         try:
-            accepted = await lifecycle.accept_verified_source(source, library_selection=library_selection)
+            accepted = await lifecycle.accept_verified_source(source, library_selection=library_selection,
+                                                             question_quota=question_quota)
         except RavenJobQueueFull:
             raise MobileUnavailable("job queue full", reason="queue_full") from None
         except (RavenJobServiceError, RavenNativeSourceError, ValueError):

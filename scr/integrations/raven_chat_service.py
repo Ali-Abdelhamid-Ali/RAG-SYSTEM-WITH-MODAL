@@ -57,6 +57,7 @@ from scr.integrations.raven_job_contract import (
 )
 from scr.integrations.raven_job_service import (
     RavenJobQueueFull,
+    StudentQuestionQuotaExceeded,
     RavenJobServiceError,
     clear_preselected_native_course,
     inherit_native_course_selection,
@@ -2362,7 +2363,7 @@ async def mounted_raven_job(
     return await accept_native_job(payload, request)
 
 
-async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh_library_identity: bool = False, selection_cleared: bool = False) -> RavenJobAccepted:
+async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh_library_identity: bool = False, selection_cleared: bool = False, question_quota: Any = None) -> RavenJobAccepted:
     """Shared application acceptance after the caller authenticates its own boundary.
 
     The caller supplies server-derived identity and trusted native envelope only.
@@ -2560,23 +2561,26 @@ async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh
             assistant_turn or library_selection is None or len(library_selection.course_entries) != 1
         ):
             raise HTTPException(status_code=422, detail="pending_files_need_one_course")
+        quota_arguments = {"question_quota": question_quota} if question_quota is not None else {}
         if image_needs_course:
-            accepted = await lifecycle.accept_verified_source(source, assistant_turn=True, image_needs_course=True)
+            accepted = await lifecycle.accept_verified_source(source, **quota_arguments, assistant_turn=True, image_needs_course=True)
         elif assistant_turn:
-            accepted = await lifecycle.accept_verified_source(source, assistant_turn=True)
+            accepted = await lifecycle.accept_verified_source(source, **quota_arguments, assistant_turn=True)
         elif pending_file_keys:
             accepted = await lifecycle.accept_verified_source(
-                source, library_selection=library_selection, pending_file_keys=pending_file_keys,
+                source, **quota_arguments, library_selection=library_selection, pending_file_keys=pending_file_keys,
             )
         else:
             accepted = await lifecycle.accept_verified_source(
-                source, library_selection=library_selection
+                source, **quota_arguments, library_selection=library_selection
             )
         return accepted
     except (RavenNativeSourceDenied, RavenNativeSourceUnavailable) as exc:
         # Raised by the source and image resolvers.  A denied source leaves no
         # durable job and answers like an absent one; an outage is retryable.
         raise _native_source_http_error(exc) from exc
+    except StudentQuestionQuotaExceeded as exc:
+        raise HTTPException(status_code=429, detail="rate_limited", headers={"Retry-After": "60"}) from exc
     except RavenJobQueueFull as exc:
         raise HTTPException(status_code=503, detail="job_queue_full", headers={"Retry-After": "1"}) from exc
     except RavenJobServiceError as exc:

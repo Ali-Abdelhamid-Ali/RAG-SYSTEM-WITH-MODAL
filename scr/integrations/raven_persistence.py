@@ -53,6 +53,7 @@ _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
     },
     "rag_raven_inbox_cursors": {
         "consumer", "site", "cursor_modified", "cursor_message_id", "lease_owner", "lease_expires_at", "updated_at",
+        "scan_json", "reply_key", "reply_channel_id", "delivery_state", "delivery_final_started",
     },
     "rag_student_feedback_gate": {"id"},
     "rag_student_feedback_events": {
@@ -73,6 +74,7 @@ _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
         "summary_coalesce_version", "raven_reply_message_id", "answer_content", "answer_content_digest",
         "native_feedback_source_revision", "native_feedback_source_digest",
         "source_revision", "request_id", "trace_id", "traceparent", "answer_decision_json",
+        "summary_frontier_question_id", "summary_frontier_revision", "summary_frontier_question",
     },
     "message_feedback": {
         "id", "chat_id", "message_id", "feedback", "updated_at", "raven_owner_user_id",
@@ -119,7 +121,7 @@ _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
 # Release 2026-11-08 (``20261109_*``, head ``20261109_owner_epoch``): LMS sync options,
 # search-lease holder index, private content keys, PDF component, pending file keys
 # and the owner identity epoch are all read by the ORM, so the head moves with them.
-_REQUIRED_NATIVE_SCHEMA_REVISION = "20261109_owner_epoch"
+_REQUIRED_NATIVE_SCHEMA_REVISION = "20261125_int_delivery_cursor"
 _COMPATIBLE_NATIVE_SCHEMA_REVISIONS = frozenset({
     _REQUIRED_NATIVE_SCHEMA_REVISION,
 })

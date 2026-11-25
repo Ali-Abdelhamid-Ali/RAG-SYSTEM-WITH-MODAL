@@ -786,6 +786,7 @@ def test_native_summary_rebuilds_edited_context_without_superseded_reply(monkeyp
             summary="Old derived summary that no longer describes the edit.",
             summary_watermark_message_id=old_reply.message_id,
             summary_version=4,
+            rag_library_selection_version=7,
             facts=(),
         )
     }
@@ -876,6 +877,7 @@ def test_native_summary_rebuilds_edited_context_without_superseded_reply(monkeyp
         revised_reply.content,
     ]
     assert completed[0]["expected_version"] == 4
+    assert completed[0]["expected_selection_version"] == 7
     assert completed[0]["expected_watermark_message_id"] == old_reply.message_id
     assert completed[0]["watermark_message_id"] == revised_reply.message_id
 
@@ -1737,6 +1739,20 @@ def test_native_delivery_timeout_conflicting_receipt_and_duplicate_receipt_never
     ]
     assert timeout_native == [("load_native_answer_for_delivery", {"job_id": job.id, "lease_fence": 4}), ("load_native_answer_lms_provenance_for_delivery", {"job_id": job.id, "lease_fence": 4})]
     assert timeout_previews == []
+
+    _, limited_calls, _, _ = asyncio.run(run(RavenDeliveryError("rate limited", retry_after_seconds=60)))
+    assert limited_calls[0][1]["delay_seconds"] >= 60
+
+    monkeypatch.setattr(jobs.random, "uniform", lambda _low, high: high)
+    job.attempts = 3
+    _, retried_calls, _, _ = asyncio.run(run(RavenDeliveryError("callback timeout")))
+    assert retried_calls[0][1]["delay_seconds"] == pytest.approx(43.2)
+    _, invalid_calls, _, _ = asyncio.run(run(SimpleNamespace(raven_reply_message_id="wrong")))
+    assert invalid_calls[0][1]["delay_seconds"] == pytest.approx(43.2)
+    job.attempts = 100
+    _, capped_calls, _, _ = asyncio.run(run(SimpleNamespace(raven_reply_message_id="wrong")))
+    assert capped_calls[0][1]["delay_seconds"] == 300
+    del job.attempts
 
     stale_delivery, stale_calls, stale_native, stale_previews = asyncio.run(
         run(RavenDeliveryStaleSource("source revision advanced"))
@@ -6286,3 +6302,45 @@ def test_bounded_worker_failure_does_not_cancel_other_work():
         assert completed.is_set()
 
     asyncio.run(scenario())
+
+
+def test_question_quota_reaches_atomic_coordinator_and_refusal_is_not_retried(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from scr.DB.crud import StudentQuestionQuota, StudentQuestionQuotaExceeded
+    from scr.integrations.raven_native_source import RavenNativeJobLifecycle
+    seen = []
+    quota = StudentQuestionQuota(since=datetime.now(UTC) - timedelta(minutes=5), limit=10)
+    class Store:
+        def accept_native_answer(self, **kwargs):
+            seen.append(kwargs["question_quota"])
+            raise StudentQuestionQuotaExceeded("student question limit reached")
+    _, service, source, sleeps = _native_acceptance_fixture(monkeypatch, Store)
+    lifecycle = RavenNativeJobLifecycle(source_adapter=None, job_service=service)
+    with pytest.raises(StudentQuestionQuotaExceeded):
+        asyncio.run(lifecycle.accept_verified_source(source, question_quota=quota))
+    assert seen == [quota] and sleeps == []
+
+
+def test_delivery_backoff_bounds_are_typed_and_zero_jitter_is_supported(monkeypatch):
+    from dataclasses import replace
+    settings = RavenJobRuntimeSettings()
+    for changes in ({"delivery_retry_max_seconds": float("nan")},
+                    {"delivery_retry_max_seconds": 0}, {"delivery_retry_jitter_fraction": 1.1}):
+        with pytest.raises(ValueError):
+            replace(settings, **changes)
+    monkeypatch.setenv("RAVEN_JOB_DELIVERY_RETRY_JITTER_FRACTION", "0")
+    assert RavenJobRuntimeSettings.from_environment().delivery_retry_jitter_fraction == 0
+
+
+def test_failure_notice_errors_and_invalid_receipts_share_bounded_backoff(monkeypatch):
+    import scr.integrations.raven_job_service as jobs
+    monkeypatch.setattr(jobs.random, "uniform", lambda low, high: high)
+    job = _failed_job("library_context_unavailable")
+    job.attempts = 3
+    for outcome, expected in (
+        (RavenDeliveryError("upstream limit", retry_after_seconds=60), 60),
+        (lambda payload: RavenDeliveryReceipt(payload.job_id, None), 48),
+    ):
+        dispatcher, calls = _notice_dispatcher(_NoticeDelivery(outcome))
+        asyncio.run(dispatcher._run_claimed_failure_notice(job))
+        assert calls[0][1]["delay_seconds"] == pytest.approx(expected)

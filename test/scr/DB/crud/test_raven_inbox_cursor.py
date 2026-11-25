@@ -117,3 +117,169 @@ def test_two_pollers_racing_for_a_new_cursor_get_exactly_one_lease(migrated_nati
     assert sum(result is not None for result in results) == 1
     with factory() as session:
         assert session.scalar(sa.select(sa.func.count()).select_from(RavenInboxCursor)) == 1
+
+
+@pytest.mark.non_rag_mariadb
+def test_reply_reservation_is_committed_unique_and_shared_between_publishers(migrated_native_schema):
+    from threading import Event
+    from uuid import uuid4
+    from scr.DB.crud.raven_inbox_cursor import SqlAlchemyReplyReservationStore
+    from scr.integrations.frappe_rest.delivery import FrappeRestReplyPublisher, RavenReplyUnavailable
+    from test.scr.integrations.frappe_rest._fake_frappe import CHANNEL, FakeFrappe, raven_conversation
+
+    factory = sessionmaker(migrated_native_schema)
+    fake = FakeFrappe()
+    raven_conversation(fake)
+    key = str(uuid4())
+    entered, release = Event(), Event()
+    client = fake.client()
+    original = client.send_message
+    def paused_send(*args, **kwargs):
+        # A separate connection sees reserved before send starts.
+        with factory() as session:
+            row = session.scalar(sa.select(RavenInboxCursor).where(RavenInboxCursor.reply_key == key))
+            assert row.delivery_state == "reserved" and row.cursor_message_id is None
+        entered.set()
+        assert release.wait(3)
+        return original(*args, **kwargs)
+    client.send_message = paused_send
+    first = FrappeRestReplyPublisher(client, reservations=SqlAlchemyReplyReservationStore(factory))
+    second = FrappeRestReplyPublisher(fake.client(), reservations=SqlAlchemyReplyReservationStore(factory))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(first._post_placeholder, channel_id=CHANNEL, question_message_id="q2", reply_key=key)
+        try:
+            assert entered.wait(3)
+            with pytest.raises(RavenReplyUnavailable):
+                second._post_placeholder(channel_id=CHANNEL, question_message_id="q2", reply_key=key)
+        finally:
+            release.set()
+        reply = pending.result(timeout=3)
+    assert second._post_placeholder(channel_id=CHANNEL, question_message_id="q2", reply_key=key) == reply
+    second._publish_final(reply=reply, text_html="<p>final answer</p>")
+    assert first._publish_notice(reply=reply, reply_key=key, text_html="<p>late notice</p>") is False
+    assert fake.sent == 1 and fake.documents["Raven Message"][reply.message_id]["text"] == "<p>final answer</p>"
+    with factory() as session:
+        row = session.scalar(sa.select(RavenInboxCursor).where(RavenInboxCursor.reply_key == key))
+        assert row.delivery_state == "sent" and row.cursor_message_id == reply.message_id
+        assert row.delivery_final_started is True
+    with factory() as session, pytest.raises(sa.exc.IntegrityError), session.begin():
+        session.add(RavenInboxCursor(consumer="collision", site=SITE, cursor_modified=T0, reply_key=key))
+        session.flush()
+
+
+@pytest.mark.non_rag_mariadb
+def test_reserved_crash_recovers_exact_message_after_a_new_store_is_created(migrated_native_schema):
+    from uuid import uuid4
+    from scr.DB.crud.raven_inbox_cursor import SqlAlchemyReplyReservationStore
+    from scr.integrations.frappe_rest.delivery import FrappeRestReplyPublisher, RavenReplyUnavailable
+    from test.scr.integrations.frappe_rest._fake_frappe import CHANNEL, FakeFrappe, raven_conversation
+
+    factory = sessionmaker(migrated_native_schema)
+    fake = FakeFrappe()
+    raven_conversation(fake)
+    client = fake.client()
+    key = str(uuid4())
+    send = client.send_message
+    def interrupted(*args, **kwargs):
+        send(*args, **kwargs)
+        raise RuntimeError("synthetic lost response")
+    client.send_message = interrupted
+    first = FrappeRestReplyPublisher(client, reservations=SqlAlchemyReplyReservationStore(factory))
+    with pytest.raises(RuntimeError):
+        first._post_placeholder(channel_id=CHANNEL, question_message_id="q2", reply_key=key)
+    second = FrappeRestReplyPublisher(fake.client(), reservations=SqlAlchemyReplyReservationStore(factory))
+    reply = second._post_placeholder(channel_id=CHANNEL, question_message_id="q2", reply_key=key)
+    assert fake.sent == 1 and reply.message_id == "reply-1"
+    missing = str(uuid4())
+    store = SqlAlchemyReplyReservationStore(factory)
+    with store.hold(key=missing, site=client.settings.base_url, channel_id=CHANNEL):
+        pass  # process died after reservation, before the send
+    with pytest.raises(RavenReplyUnavailable):
+        second._post_placeholder(channel_id=CHANNEL, question_message_id="q2", reply_key=missing)
+    assert fake.sent == 1
+
+
+def test_channel_scan_round_trips_across_store_restart_and_checks_lease(sqlite_factory):
+    from scr.integrations.frappe_rest.inbox import ChannelScan, InboxUnavailable
+    clock = _Clock()
+    store = SqlAlchemyInboxCursorStore(sqlite_factory, now=clock)
+    _claim(store, "a")
+    scan = ChannelScan(channel_id="dm-a", mode="poll", lower_modified=T0,
+                       upper_bound=T0 + timedelta(minutes=1), before_message_id="oldest-read")
+    store.save_channel_scan(consumer="scan:poll:dm-a", site=SITE, scan=scan, owner="a")
+    fresh = SqlAlchemyInboxCursorStore(sqlite_factory, now=clock)
+    assert fresh.load_channel_scan(consumer="scan:poll:dm-a", site=SITE) == scan
+    assert fresh.pending_channel_scans(site=SITE, mode="poll") == [scan]
+    clock.now += timedelta(seconds=31)
+    with pytest.raises(InboxUnavailable):
+        fresh.save_channel_scan(consumer="scan:poll:dm-a", site=SITE, scan=None, owner="a")
+    assert fresh.load_channel_scan(consumer="scan:poll:dm-a", site=SITE) == scan
+
+
+@pytest.mark.non_rag_mariadb
+def test_channel_overflow_continuation_is_durable_in_mariadb(migrated_native_schema):
+    from test.scr.integrations.frappe_rest.test_inbox import NOW, _world, _overflow_channel, _run
+    world = _world(page_size=2)
+    world.store = SqlAlchemyInboxCursorStore(sessionmaker(migrated_native_schema), now=lambda: NOW)
+    _overflow_channel(world)
+    first = world.poller(owner="stable-owner")
+    _run(first.poll_once)
+    pending = world.store.pending_channel_scans(site=first._site, mode="poll")
+    assert len(pending) == 1 and pending[0].before_message_id == "backlog-005"
+    for _ in range(3):
+        world.store = SqlAlchemyInboxCursorStore(sessionmaker(migrated_native_schema), now=lambda: NOW)
+        _run(world.poller(owner="stable-owner").poll_once)
+    assert {q.message_id for q in world.acceptor.received} == {f"backlog-{i:03}" for i in range(45)}
+
+
+@pytest.mark.non_rag_mariadb
+def test_delivery_cursor_migration_round_trip_refuses_to_drop_durable_reservations(migrated_native_schema):
+    import importlib.util
+    from pathlib import Path
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    path = Path(__file__).resolve().parents[4] / "alembic/versions/20261125_int_delivery_cursor.py"
+    spec = importlib.util.spec_from_file_location("int_delivery_cursor_revision", path)
+    revision = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(revision)
+    assert revision.down_revision == "20261125_l4_library_lineage"
+    names = {"scan_json", "reply_key", "reply_channel_id", "delivery_state", "delivery_final_started"}
+    with migrated_native_schema.begin() as connection:
+        connection.execute(sa.text("INSERT INTO rag_raven_inbox_cursors "
+                                   "(consumer, site, cursor_modified, updated_at, reply_key, delivery_state) "
+                                   "VALUES ('guard', 'synthetic', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'reserved-key', 'reserved')"))
+    with migrated_native_schema.connect() as connection:
+        revision.op = Operations(MigrationContext.configure(connection))
+        with pytest.raises(RuntimeError, match="refuses_inflight_state_loss"):
+            revision.downgrade()
+        connection.rollback()
+        connection.execute(sa.text("DELETE FROM rag_raven_inbox_cursors"))
+        connection.commit()
+        try:
+            revision.downgrade()
+            connection.commit()
+            assert names.isdisjoint({c["name"] for c in sa.inspect(connection).get_columns("rag_raven_inbox_cursors")})
+        finally:
+            connection.rollback()
+            revision.upgrade()
+            connection.commit()
+        assert names <= {c["name"] for c in sa.inspect(connection).get_columns("rag_raven_inbox_cursors")}
+
+
+@pytest.mark.non_rag_mariadb
+def test_reply_reservation_uses_one_connection_even_with_a_single_slot_pool(migrated_native_schema):
+    from uuid import uuid4
+    from scr.DB.crud.raven_inbox_cursor import SqlAlchemyReplyReservationStore
+    from scr.integrations.frappe_rest.delivery import FrappeRestReplyPublisher
+    from test.scr.integrations.frappe_rest._fake_frappe import CHANNEL, FakeFrappe, raven_conversation
+    engine = sa.create_engine(migrated_native_schema.url, pool_size=1, max_overflow=0, pool_timeout=0.1,
+                              hide_parameters=True)
+    try:
+        fake = FakeFrappe()
+        raven_conversation(fake)
+        publisher = FrappeRestReplyPublisher(fake.client(), reservations=SqlAlchemyReplyReservationStore(sessionmaker(engine)))
+        reply = publisher._post_placeholder(channel_id=CHANNEL, question_message_id="q2", reply_key=str(uuid4()))
+        publisher._publish_final(reply=reply, text_html="<p>answer</p>")
+        assert fake.sent == 1
+    finally:
+        engine.dispose()
