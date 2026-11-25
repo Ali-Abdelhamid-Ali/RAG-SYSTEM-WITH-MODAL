@@ -263,6 +263,12 @@ Backups cover MariaDB, Qdrant, and original files consistently. Restore and roll
 
 Modal deployment uses `prepare2` only. It prepares model volumes and applies the approved scale-to-zero overrides; do not deploy the inference module directly. `python -m scr.gpu_modal.prepare2 plan` describes the plan. A run can contact Modal and incur cost, so follow the owner approval and operating rules. Run `tools/check_modal_runtime_cost.py` after Modal work. See the [GPU guide](scr/gpu_modal/README.md) for details; where it differs from this README, the newer decisions here apply.
 
+### Kubernetes and load testing (2026-11-25)
+
+Production still runs on docker compose. Kubernetes manifests are ready under [infrastructure/k8s](infrastructure/k8s): a Kustomize base, opt-in components (security with restricted Pod Security, NetworkPolicies, External Secrets and Kyverno policies; autoscaling with KEDA/HPA, VPA and PDBs; cost; observability with PrometheusRules; stateful data; llm-d GPU serving with an `InferencePool` and endpoint picker over SGLang), and overlays `dev`, `staging`, `prod*` and `gpu-llm-d`. `bash infrastructure/k8s/tools/validate.sh` renders every overlay offline and runs kubeconform, kube-linter and the manifest tests; it fails on an empty render. Nothing is applied to a cluster without the owner's decision.
+
+The k6 suite lives in [tools/load/k6](tools/load/k6) (smoke, contract, load, stress, spike, soak, burst). It targets localhost unless `RAG_K6_ALLOW_REMOTE=1`. Measured on the local load rig on 2026-11-25, with fake Frappe and fake Modal: contract 25/25 checks, load 119/119 answered, stress (3 to 12 questions per second) 810/810 answered with p95 7.3 seconds and no HTTP errors. These figures validate the API contract and the tooling, not GPU capacity. See [the results](tools/load/k6/results/2026-11-25-local-rig/RESULTS.ar.md).
+
 ## 11. Configuration
 
 Each module owns a typed settings schema with defaults, validation, and one environment variable name per value. Settings are read at the edge and passed into logic. Limits, timeouts, model identifiers, and feature flags are configuration rather than scattered literals.
