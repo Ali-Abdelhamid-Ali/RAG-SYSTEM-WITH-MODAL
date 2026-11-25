@@ -56,6 +56,7 @@ raises only ``MobileRefusal`` / ``MobileUnavailable``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -228,6 +229,8 @@ class SourceFactory(Protocol):
 
 @runtime_checkable
 class TurnCitationReader(Protocol):
+    def citations_for_jobs(self, jobs: list[TurnJob]) -> dict[TurnJob, list[TurnCitationRow]]: ...
+
     def citations(self, job: TurnJob) -> list[TurnCitationRow]:
         """The displayed (cited, still published) sources of a delivered answer, in label order."""
         ...
@@ -287,7 +290,7 @@ class AssistantMobileService:
             raise MobileRefusal(
                 417, "course is required unless material is none or the question carries images.", reason="course_required",
             )
-        digest = _turn_digest(request)
+        digest = _turn_digest(request, images)
         existing = await self._call(self.store.find, owner_user_id=owner_user_id, request_id=request.request_id)
         if existing is not None:
             return await self._replay(existing, request, digest, selections=selections, image=images)
@@ -307,9 +310,12 @@ class AssistantMobileService:
             raise MobileRefusal(403, "You are not enrolled in this course.", reason="not_enrolled")
         channel = self._channel(owner_user_id, request.course, request.conversation)
         message = mobile_message_id(request.request_id)
-        staged = await self._stage_image(channel, message, images)
-        selection = await self._selection(request, owner_user_id=owner_user_id, selections=selections, images=staged)
-        if selection is None and request.effective_material != "none":
+        # Bind the image manifest in the turn before staging under shared keys.
+        staged: tuple[Any, ...] = ()
+        selection = None if images else await self._selection(
+            request, owner_user_id=owner_user_id, selections=selections, images=()
+        )
+        if not images and selection is None and request.effective_material != "none":
             # Enrolled, but the course has no indexed source yet: nothing to
             # search and no question worth a model call.  No turn is stored.
             await self._forget_image(channel, message, staged)
@@ -328,7 +334,10 @@ class AssistantMobileService:
             winner = await self._call(self.store.find, owner_user_id=owner_user_id, request_id=request.request_id)
             if winner is None:
                 raise MobileUnavailable("turn unavailable", reason="turn_race_lost") from None
-            return await self._replay(winner, request, digest, selections=selections)
+            return await self._replay(winner, request, digest, selections=selections, image=images)
+        if images:
+            staged = await self._stage_image(channel, message, images)
+            selection = await self._selection(request, owner_user_id=owner_user_id, selections=selections, images=staged)
         await self._accept(record, request.question, selection, images=staged)
         return self._envelope(await self._wait(record))
 
@@ -398,7 +407,7 @@ class AssistantMobileService:
                     )
                 ))
             except ValueError:
-                await self._forget_image(channel, message, (True,))
+                # A concurrent replay may already be using the same staged keys.
                 raise MobileRefusal(
                     417, "Each image must be a PNG or JPEG file of at most 25 MB.",
                     reason="unsupported_image",
@@ -424,8 +433,8 @@ class AssistantMobileService:
                 message_id=mobile_message_id(record.request_id), question=question, asked_at=record.created_at,
             )
         except MobileRefusal:
-            await self._forget_image(record.channel_id, message, images)
-            await self._call(self.store.delete_unaccepted, record)
+            if not images:
+                await self._call(self.store.delete_unaccepted, record)
             raise MobileRefusal(417, "The question could not be accepted.", reason="source_refused") from None
         try:
             if selection is None and self.release_material is not None:
@@ -439,8 +448,8 @@ class AssistantMobileService:
             with correlation_context(**client_request_fields(record.request_id)):
                 job_id = await self.acceptor.accept(source, library_selection=selection)
         except (MobileUnavailable, MobileRefusal):
-            await self._forget_image(record.channel_id, message, images)
-            await self._call(self.store.delete_unaccepted, record)
+            if not images:
+                await self._call(self.store.delete_unaccepted, record)
             raise
         if job_id != record.job_id:
             raise MobileUnavailable("job identity mismatch", reason="job_identity_mismatch")
@@ -611,7 +620,10 @@ class AssistantMobileService:
             **({"general": True} if only_general else {}),
         )
         page = records[:size]
-        views = [turn_payload(await self.view(record), self.settings.zone) for record in page]
+        jobs = await self._call(self.store.jobs_for_turns, page)
+        delivered = [job for job in jobs.values() if job.state == "delivered"]
+        citations = await self._call(self.citation_reader.citations_for_jobs, delivered) if delivered else {}
+        views = [turn_payload(self._view(record, jobs.get(record.job_id), citations), self.settings.zone) for record in page]
         data = {
             "turns": views,
             "course": course,
@@ -643,23 +655,29 @@ class AssistantMobileService:
                 raise MobileRefusal(417, "course is invalid.", reason="invalid_course") from None
         size = self._limit(limit)
         default_channel = self._channel(owner_user_id, course)
-        rows = await self._call(self.store.conversations, owner_user_id=owner_user_id, course=course)
-        listed = [
-            row for row in rows
-            if row.channel_id == default_channel or (
-                row.conversation_id is not None
-                and row.channel_id == self._channel(owner_user_id, course, row.conversation_id)
-            )
-        ]
-        start = 0
+        anchor = None
         if before is not None:
             cursor = before if before == DEFAULT_CONVERSATION_CURSOR else self._conversation(before, 417)
-            keys = [_conversation_cursor(row, default_channel) for row in listed]
-            if cursor not in keys:
+            channel = default_channel if cursor == DEFAULT_CONVERSATION_CURSOR else self._channel(owner_user_id, course, cursor)
+            anchor = await self._call(self.store.conversation_anchor, owner_user_id=owner_user_id,
+                                      course=course, channel_id=channel)
+            if anchor is None or (channel != default_channel and anchor.conversation_id != cursor):
                 raise MobileRefusal(417, "before is not one of your conversations.", reason="invalid_cursor")
-            start = keys.index(cursor) + 1
-        page = listed[start:start + size]
-        more = len(listed) > start + size
+        listed: list[ConversationRow] = []
+        while len(listed) <= size:
+            rows = await self._call(self.store.conversation_page, owner_user_id=owner_user_id, course=course,
+                                    limit=size + 1, before=anchor)
+            if not rows:
+                break
+            listed.extend(row for row in rows if row.channel_id == default_channel or (
+                row.conversation_id is not None
+                and row.channel_id == self._channel(owner_user_id, course, row.conversation_id)
+            ))
+            anchor = rows[-1]
+            if len(rows) < size + 1:
+                break
+        page = listed[:size]
+        more = len(listed) > size
         data = {
             "conversations": [
                 {
@@ -706,6 +724,10 @@ class AssistantMobileService:
 
     async def view(self, record: TurnRecord) -> TurnView:
         job: TurnJob | None = await self._call(self.store.job, record)
+        rows = await self._call(self.citation_reader.citations, job) if job is not None and job.state == "delivered" else []
+        return self._view(record, job, {job: rows} if job is not None else {})
+
+    def _view(self, record: TurnRecord, job: TurnJob | None, citation_rows: dict[TurnJob, list[TurnCitationRow]]) -> TurnView:
         status = status_for_job(
             job.state if job is not None else None,
             outcome=job.outcome if job is not None else None,
@@ -714,8 +736,7 @@ class AssistantMobileService:
         answer = None
         citations: tuple[MobileCitation, ...] = ()
         if job is not None and job.state == "delivered":
-            rows = await self._call(self.citation_reader.citations, job)
-            citations = self._citations(job.answer_content, rows, course=record.course)
+            citations = self._citations(job.answer_content, citation_rows.get(job, []), course=record.course)
             if status in _ANSWER_STATUSES and record.mode == "answer" and job.answer_content:
                 answer = self.present_text(self.answer_text(job.answer_content))
         waking = status == "request_in_progress" and job is not None and job.failure_kind == MODEL_COLD_START_FAILURE_KIND
@@ -840,13 +861,16 @@ def _conversation_cursor(row: ConversationRow, default_channel: str) -> str:
     return DEFAULT_CONVERSATION_CURSOR if row.channel_id == default_channel else str(row.conversation_id)
 
 
-def _turn_digest(request: AssistantAskRequest) -> str:
+def _turn_digest(request: AssistantAskRequest, images: tuple[bytes, ...] = ()) -> str:
     """What a replayed ``request_id`` must repeat: the question, and since 2026-11-04 its selection.
 
     A request without the new fields keeps the question's own digest, so a
     turn stored before them still replays.
     """
 
+    if images:
+        manifest = [hashlib.sha256(image).hexdigest() for image in images]
+        return canonical_question_digest(json.dumps([_turn_digest(request), manifest], separators=(",", ":")))
     if not request.extends_the_first_contract:
         return canonical_question_digest(request.question)
     bound = json.dumps(

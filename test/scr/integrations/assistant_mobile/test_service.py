@@ -76,6 +76,17 @@ class Store:
         ) for channel, turns in groups.items()]
         return sorted(rows, key=lambda row: (row.last_activity_at, row.channel_id), reverse=True)
 
+    def conversation_anchor(self, *, owner_user_id, course, channel_id):
+        return next((row for row in self.conversations(owner_user_id=owner_user_id, course=course)
+                     if row.channel_id == channel_id), None)
+
+    def conversation_page(self, *, owner_user_id, course, limit, before=None):
+        rows = self.conversations(owner_user_id=owner_user_id, course=course)
+        if before is not None:
+            rows = [row for row in rows if (row.last_activity_at, row.channel_id) <
+                    (before.last_activity_at, before.channel_id)]
+        return rows[:limit]
+
     def page(self, *, owner_user_id, limit, before=None, course=None, channel_id=None, general=False):
         mine = sorted((turn for (owner, _), turn in self.turns.items()
                        if owner == owner_user_id and course in (None, turn.course)
@@ -85,6 +96,12 @@ class Store:
         if before is not None:
             mine = [turn for turn in mine if (turn.created_at, turn.job_id) < (before.created_at, before.job_id)]
         return mine[:limit]
+
+    def jobs_for_turns(self, records):
+        return {record.job_id: self.jobs[record.job_id] for record in records if record.job_id in self.jobs}
+
+    def citations_for_jobs(self, jobs):
+        return {job: self.citations(job) for job in jobs}
 
     def job(self, record):
         return self.jobs.get(record.job_id)
@@ -749,13 +766,13 @@ def test_an_image_is_staged_under_the_question_and_joins_its_selection() -> None
     assert stager.forgotten == []
 
 
-def test_an_image_whose_question_is_not_accepted_is_forgotten() -> None:
+def test_an_image_whose_question_is_not_accepted_remains_for_safe_replay() -> None:
     service, store, _ = _service()
     service.acceptor = Acceptor(store, error=MobileUnavailable("queue full"))
     service.image_stager = stager = _Stager()
     with pytest.raises(MobileUnavailable):
         anyio.run(lambda: service.ask(USER, _body(), selections=Selections(), images=(PNG,)))
-    assert len(stager.staged) == 1 and stager.forgotten == [stager.staged[0][:2]]
+    assert len(stager.staged) == 1 and stager.forgotten == []
 
 
 @pytest.mark.parametrize(("stager", "expected"), [
@@ -1423,3 +1440,46 @@ def test_client_request_fields_keep_only_an_opaque_id() -> None:
     assert client_request_fields(request_id) == {"client_request_id": str(request_id)}
     assert client_request_fields("what is the cornea?") == {}
     assert client_request_fields(None) == {}
+
+
+def test_image_replay_requires_identical_attachment_before_job_exists() -> None:
+    service, store, _ = _service()
+    service.image_stager = _Stager()
+    request_id = uuid4()
+    anyio.run(lambda: service.ask(USER, _body(request_id), selections=Selections(), images=(PNG,)))
+    record = store.turns[(USER, request_id)]
+    store.jobs.pop(record.job_id)
+    with pytest.raises(MobileRefusal) as refused:
+        anyio.run(lambda: service.ask(USER, _body(request_id), selections=Selections()))
+    assert refused.value.reason == "request_id_reused"
+    assert record.job_id not in store.jobs
+
+
+def test_turn_page_reads_jobs_and_citations_in_batches() -> None:
+    service, store, _ = _service()
+    _ask(service, _body(uuid4()))
+    _ask(service, _body(uuid4()))
+    calls = []
+    def jobs(records):
+        calls.append("jobs")
+        return {record.job_id: store.job(record) for record in records}
+    def citations(jobs):
+        calls.append("citations")
+        return {job: store.citations(job) for job in jobs}
+    store.jobs_for_turns = jobs
+    store.citations_for_jobs = citations
+    anyio.run(lambda: service.turns(USER, limit=None, before=None))
+    assert calls == ["jobs", "citations"]
+
+
+def test_losing_an_image_insert_race_replays_with_the_same_images() -> None:
+    service, store, _ = _service()
+    service.image_stager = _Stager()
+    request_id = uuid4()
+    anyio.run(lambda: service.ask(USER, _body(request_id), selections=Selections(), images=(PNG,)))
+    winner = store.turns.pop((USER, request_id))
+    store.jobs.pop(winner.job_id)
+    store.race = winner
+    selections = Selections()
+    anyio.run(lambda: service.ask(USER, _body(request_id), selections=selections, images=(PNG,)))
+    assert selections.images == (f"ref:{mobile_message_id(request_id)}:0",)

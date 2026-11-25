@@ -29,7 +29,8 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, delete, or_, select
+from sqlalchemy import LargeBinary, and_, cast, delete, func, or_, select
+from sqlalchemy.orm import aliased
 from sqlalchemy.exc import IntegrityError
 
 from scr.DB.crud.jobs import RagChatJobRepository
@@ -243,59 +244,81 @@ class MobileTurnStore:
                 and (channel_id is None or row.channel_id == channel_id)
             ]
 
-    def conversations(self, *, owner_user_id: str, course: str | None) -> list[ConversationRow]:
-        """Every conversation of the student in one course, newest activity first (M1).
+    def _conversation_query(self, owner_user_id: str, course: str | None) -> Any:
+        stored_course = _stored_course(course)
+        turn = MobileAssistantTurn
+        groups = (select(turn.channel_id.label("channel_id"),
+                         func.max(turn.conversation_id).label("conversation_id"),
+                         func.max(turn.created_at).label("last_activity_at"),
+                         func.count().label("turn_count"))
+                  .where(turn.owner_user_id == owner_user_id, turn.course == stored_course,
+                         cast(turn.owner_user_id, LargeBinary) == owner_user_id.encode("utf-8"),
+                         cast(turn.course, LargeBinary) == stored_course.encode("utf-8"))
+                  .group_by(turn.channel_id).subquery())
+        first = aliased(MobileAssistantTurn)
+        first_job = (select(first.job_id).where(
+            first.owner_user_id == owner_user_id, first.course == stored_course,
+            cast(first.owner_user_id, LargeBinary) == owner_user_id.encode("utf-8"),
+            cast(first.course, LargeBinary) == stored_course.encode("utf-8"),
+            first.channel_id == groups.c.channel_id,
+        ).order_by(first.created_at.asc(), first.job_id.asc()).limit(1).correlate(groups).scalar_subquery())
+        return select(groups, RagChatJob.question.label("first_question")).outerjoin(
+            RagChatJob, RagChatJob.id == first_job)
 
-        ``course=None`` (2026-11-10): the student's general conversations.
+    @staticmethod
+    def _conversation_row(row: Any) -> ConversationRow:
+        return ConversationRow(channel_id=row.channel_id, conversation_id=row.conversation_id,
+                               last_activity_at=_aware(row.last_activity_at), turn_count=row.turn_count,
+                               first_question=row.first_question)
 
-        One read of the student's turns of the course (``ix_rag_mobile_turn_
-        owner_created``) grouped by channel, then one read of the first
-        question of each.  Unpaged: the service pages the result.
-        """
-
-        course = _stored_course(course)
+    def conversation_anchor(self, *, owner_user_id: str, course: str | None, channel_id: str) -> ConversationRow | None:
+        query = self._conversation_query(owner_user_id, course)
+        groups = query.get_final_froms()[0].left
         with self._session_factory() as session:
-            rows = session.execute(
-                select(MobileAssistantTurn.owner_user_id, MobileAssistantTurn.course, MobileAssistantTurn.channel_id,
-                       MobileAssistantTurn.conversation_id, MobileAssistantTurn.job_id, MobileAssistantTurn.created_at)
-                .where(MobileAssistantTurn.owner_user_id == owner_user_id, MobileAssistantTurn.course == course)
-                .order_by(MobileAssistantTurn.created_at.asc(), MobileAssistantTurn.job_id.asc())
-            ).all()
-            groups: dict[str, dict[str, Any]] = {}
-            for row in rows:
-                # PAD SPACE collation (CLAUDE.md §5.6): the owner and course must match in Python too.
-                if row.owner_user_id != owner_user_id or row.course != course:
-                    continue
-                group = groups.setdefault(row.channel_id, {
-                    "conversation_id": None, "first_job": row.job_id, "count": 0, "last": row.created_at})
-                group["count"] += 1
-                group["last"] = row.created_at
-                group["conversation_id"] = group["conversation_id"] or row.conversation_id
-            first_jobs = [group["first_job"] for group in groups.values()]
-            questions = dict(session.execute(
-                select(RagChatJob.id, RagChatJob.question).where(RagChatJob.id.in_(first_jobs))
-            ).all()) if first_jobs else {}
-        listed = [
-            ConversationRow(
-                channel_id=channel, conversation_id=group["conversation_id"], last_activity_at=_aware(group["last"]),
-                turn_count=group["count"], first_question=questions.get(group["first_job"]),
-            )
-            for channel, group in groups.items()
-        ]
-        listed.sort(key=lambda item: (item.last_activity_at, item.channel_id), reverse=True)
-        return listed
+            row = session.execute(query.where(groups.c.channel_id == channel_id)).first()
+            return self._conversation_row(row) if row is not None and row.channel_id == channel_id else None
+
+    def conversation_page(
+        self, *, owner_user_id: str, course: str | None, limit: int, before: ConversationRow | None = None,
+    ) -> list[ConversationRow]:
+        query = self._conversation_query(owner_user_id, course)
+        groups = query.get_final_froms()[0].left
+        if before is not None:
+            at = normalize_utc(before.last_activity_at).replace(tzinfo=None)
+            query = query.where(or_(groups.c.last_activity_at < at,
+                                    and_(groups.c.last_activity_at == at, groups.c.channel_id < before.channel_id)))
+        query = query.order_by(groups.c.last_activity_at.desc(), groups.c.channel_id.desc()).limit(limit)
+        with self._session_factory() as session:
+            return [self._conversation_row(row) for row in session.execute(query).all()]
+
+    def conversations(self, *, owner_user_id: str, course: str | None) -> list[ConversationRow]:
+        """Compatibility read for callers that need all conversations."""
+        query = self._conversation_query(owner_user_id, course)
+        groups = query.get_final_froms()[0].left
+        with self._session_factory() as session:
+            rows = session.execute(query.order_by(groups.c.last_activity_at.desc(), groups.c.channel_id.desc())).all()
+            return [self._conversation_row(row) for row in rows]
 
     # -- the job -----------------------------------------------------------
 
-    def job(self, record: TurnRecord) -> TurnJob | None:
+    def jobs_for_turns(self, records: list[TurnRecord]) -> dict[UUID, TurnJob]:
+        if not records:
+            return {}
+        by_id = {record.job_id: record for record in records}
         with self._session_factory() as session:
-            row = session.get(RagChatJob, record.job_id)
-            if row is None or row.owner_user_id != record.owner_user_id or row.channel_id != record.channel_id:
-                return None
-            return TurnJob(
-                state=row.state, answer_content=row.answer_content, outcome=_outcome(row.answer_decision_json),
-                failure_kind=row.failure_kind, owner_user_id=row.owner_user_id, site=row.site,
-                channel_id=row.channel_id, question_message_id=row.question_message_id,
-                source_revision=row.source_revision, question_digest=row.question_digest,
-                question=row.question,
-            )
+            rows = session.scalars(select(RagChatJob).where(RagChatJob.id.in_(by_id))).all()
+            return {row.id: _turn_job(row) for row in rows
+                    if row.owner_user_id == by_id[row.id].owner_user_id
+                    and row.channel_id == by_id[row.id].channel_id and row.site == by_id[row.id].site}
+
+    def job(self, record: TurnRecord) -> TurnJob | None:
+        return self.jobs_for_turns([record]).get(record.job_id)
+
+
+def _turn_job(row: RagChatJob) -> TurnJob:
+    return TurnJob(
+        state=row.state, answer_content=row.answer_content, outcome=_outcome(row.answer_decision_json),
+        failure_kind=row.failure_kind, owner_user_id=row.owner_user_id, site=row.site,
+        channel_id=row.channel_id, question_message_id=row.question_message_id,
+        source_revision=row.source_revision, question_digest=row.question_digest, question=row.question,
+    )

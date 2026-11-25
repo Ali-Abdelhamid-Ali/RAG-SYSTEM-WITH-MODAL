@@ -39,20 +39,30 @@ class MobileTurnCitationReader:
         its own title and the turn's course (it has no LMS lesson).
         """
 
+        return self.citations_for_jobs([job]).get(job, [])
+
+    def citations_for_jobs(self, jobs: list[TurnJob]) -> dict[TurnJob, list[TurnCitationRow]]:
+        if not jobs:
+            return {}
+        job_keys = {(job.owner_user_id, job.site, job.channel_id, job.question_message_id, job.source_revision): job
+                    for job in jobs}
         with self._session_factory() as session:
             rows = session.execute(
-                select(RetrievalResult.selected_rank, RagLibraryResource.id, RagLibraryResource.scope,
-                       RagLibraryResource.title, RagLibraryResource.course_ref, RagLibraryResource.lesson_ref,
+                select(RetrievalResult.raven_owner_user_id, RetrievalResult.raven_site, RetrievalResult.raven_channel_id,
+                       RetrievalResult.raven_query_message_id, RetrievalResult.raven_source_revision,
+                       RetrievalResult.selected_rank, RagLibraryResource.id, RagLibraryResource.scope,
+                       RagLibraryResource.title, RagLibraryResource.owner_user_id.label("resource_owner"),
+                       RagLibraryResource.course_ref, RagLibraryResource.lesson_ref,
                        RagLibraryVersion.source_name)
                 .join(RagLibraryResource, RagLibraryResource.id == RetrievalResult.rag_library_resource_id)
                 .outerjoin(RagLibraryVersion, RagLibraryVersion.id == RetrievalResult.rag_library_version_id)
                 .where(
                     RetrievalResult.chat_id.is_(None),
-                    RetrievalResult.raven_owner_user_id == job.owner_user_id,
-                    RetrievalResult.raven_site == job.site,
-                    RetrievalResult.raven_channel_id == job.channel_id,
-                    RetrievalResult.raven_query_message_id == job.question_message_id,
-                    RetrievalResult.raven_source_revision == job.source_revision,
+                    or_(*(and_(RetrievalResult.raven_owner_user_id == job.owner_user_id,
+                               RetrievalResult.raven_site == job.site,
+                               RetrievalResult.raven_channel_id == job.channel_id,
+                               RetrievalResult.raven_query_message_id == job.question_message_id,
+                               RetrievalResult.raven_source_revision == job.source_revision) for job in jobs)),
                     RetrievalResult.cited.is_(True),
                     or_(
                         and_(RagLibraryResource.scope == "public",
@@ -60,7 +70,7 @@ class MobileTurnCitationReader:
                         # The asker's own file, still theirs and not withdrawn;
                         # another user's private file is never displayed.
                         and_(RagLibraryResource.scope == "private",
-                             RagLibraryResource.owner_user_id == job.owner_user_id,
+                             RagLibraryResource.owner_user_id == RetrievalResult.raven_owner_user_id,
                              RagLibraryResource.publication_state == "private"),
                     ),
                 )
@@ -87,7 +97,14 @@ class MobileTurnCitationReader:
                 RagLibraryNode.source_system == LMS_SOURCE_SYSTEM, RagLibraryNode.kind == "chapter",
                 RagLibraryNode.id.in_(chapter_ids),
             )).all()) if chapter_ids else {}
-        return [_citation_row(row, courses=courses, lessons=lessons, chapters=chapters) for row in rows]
+        result: dict[TurnJob, list[TurnCitationRow]] = {job: [] for job in jobs}
+        for row in rows:
+            key = (row.raven_owner_user_id, row.raven_site, row.raven_channel_id,
+                   row.raven_query_message_id, row.raven_source_revision)
+            job = job_keys.get(key)
+            if job is not None and (row.scope != "private" or row.resource_owner == job.owner_user_id):
+                result[job].append(_citation_row(row, courses=courses, lessons=lessons, chapters=chapters))
+        return result
 
 
 def _citation_row(row: Any, *, courses: dict, lessons: dict, chapters: dict) -> TurnCitationRow:

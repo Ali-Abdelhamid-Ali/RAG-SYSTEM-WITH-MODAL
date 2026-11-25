@@ -220,3 +220,17 @@ def test_an_image_with_no_text_is_an_image_only_source_and_only_the_current_ques
     window = history.history_through_source(access=ACCESS, channel_id=CHANNEL, message_id=current.question_message_id,
                                             limit=2, expected_final_role="user")
     assert [item.content for item in window] == ["An answer.", ""]
+
+
+def test_history_finds_source_after_five_hundred_turns(sessions) -> None:
+    for minute in range(501):
+        _job(sessions, minutes=minute, state="pending")
+    current = _job(sessions, minutes=501, state="pending")
+    history = MobileTurnHistory(sessions, site=SITE)
+    source = history.resolve_verified_message(access=ACCESS, channel_id=CHANNEL,
+                                              message_id=current.question_message_id, expected_role="user")
+    window = history.history_through_source(access=ACCESS, channel_id=CHANNEL,
+                                            message_id=current.question_message_id, limit=2)
+    assert source.content == "Question 501?"
+    assert [item.content for item in window] == ["Question 500?", "Question 501?"]
+    assert window[-1].channel_created_at == T0.replace(tzinfo=UTC)
