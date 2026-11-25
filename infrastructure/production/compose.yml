@@ -654,11 +654,10 @@ services:
       RAVEN_SERVICE_AUTH_REPLAY_RETRIES: ${RAG_AUTH_REPLAY_RETRIES:-2}
       RAVEN_SERVICE_AUTH_REPLAY_APPENDFSYNC: ${RAG_AUTH_REPLAY_APPENDFSYNC:-everysec}
       RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP: "false"
-      # One replica: the divisor of every global admission budget.
-      # Plan 2026-11-11 wave 3.4: the budgets below are divided by this, so a
-      # deploy with RAG_GATEWAY_WORKERS=N sets RAG_GATEWAY_REPLICAS=N and the
-      # GATEWAY_* totals it means globally.  1 keeps every worker at the full budget.
-      GATEWAY_REPLICAS: ${RAG_GATEWAY_REPLICAS:-1}
+      # One setting controls uvicorn and the admission divisor. Startup checks
+      # that the supervisor command actually requested that worker count.
+      GATEWAY_REPLICAS: ${RAG_GATEWAY_WORKERS:-1}
+      GATEWAY_EXPECTED_WORKERS: ${RAG_GATEWAY_WORKERS:-1}
       # A probe could wake the scale-to-zero Modal app and bill seconds.
       GATEWAY_READYZ_PROBE_UPSTREAMS: "false"
       GATEWAY_MEDMO_READINESS_PATH: /readyz

@@ -670,6 +670,9 @@ if rest[:2] == ["exec", "-T"]:
         sys.exit(0)
     if service == "qdrant" and rest[4] == "-c" and extra[:1] == ["qdrant-http"]:
         method, path = extra[1], extra[2]
+        if "qdrant-hang" in fail:
+            import time
+            time.sleep(20)
         log.write("qdrant %s %s\n" % (method, path))
         if method == "GET" and path == "/collections":
             http(200, {"result": {"collections": [{"name": "c1"}]}})
@@ -714,21 +717,20 @@ def _calls(env: dict[str, str]) -> list[str]:
     return Path(env["STUB_LOG"]).read_text(encoding="utf-8").splitlines()
 
 
-def test_a_daily_backup_pauses_the_index_writer_for_the_dump_and_the_snapshots(tmp_path: Path) -> None:
+def test_a_daily_backup_pauses_writers_until_volumes_are_copied(tmp_path: Path) -> None:
     env = _stubbed(tmp_path, running="mariadb-rag qdrant api dispatcher library-worker")
     result = _run([_BASH, str(_BACKUP), "--min-free-mb", "0", "--label", "pre-upgrade"], env=env)
     assert result.returncode == 0, result.stderr
     calls = _calls(env)
-    stop, start = calls.index("stop library-worker"), calls.index("start library-worker")
-    # Paused before the dump, started after the last snapshot is copied and
-    # deleted, and before the volumes; api and dispatcher are never stopped.
+    stop, start = calls.index("stop api dispatcher library-worker"), calls.index("start api dispatcher library-worker")
+    # All writers remain stopped through the database, snapshots, and volumes.
     assert stop < calls.index("mariadb-dump") < calls.index("read-snapshot c1") < start
     assert calls.index("qdrant DELETE /collections/c1/snapshots/c1-1.snapshot?wait=true") < start
-    assert start < calls.index("volume-inspect")
-    assert [c for c in calls if c.startswith(("stop", "start"))] == ["stop library-worker", "start library-worker"]
+    assert calls.index("volume-inspect") < start
+    assert [c for c in calls if c.startswith(("stop", "start"))] == ["stop api dispatcher library-worker", "start api dispatcher library-worker"]
     backup = Path(result.stdout.strip().splitlines()[-1])
     manifest = json.loads((backup / "manifest.json").read_text())
-    assert manifest["consistency"] == "index-writer-paused" and manifest["writers_stopped"] is False
+    assert manifest["consistency"] == "all-writers-stopped" and manifest["writers_stopped"] is True
     assert manifest["label"] == "pre-upgrade" and (backup / "KEEP").read_text() == "pre-upgrade\n"
     assert manifest["qdrant"]["collections"]["c1"]["points"] == 5
     assert _verify(backup).returncode == 0                     # KEEP is sealed with the rest
@@ -1089,3 +1091,100 @@ def test_symlinks_are_refused_even_with_a_valid_manifest_before_docker(tmp_path:
     })
     assert result.returncode != 0 and "symlink in volume archive" in result.stderr
     assert not marker.exists()
+
+
+def test_backup_includes_mobile_image_volume_and_quiesces_writers(tmp_path: Path) -> None:
+    env = _stubbed(tmp_path, running="mariadb-rag qdrant api dispatcher raven-inbox library-worker")
+    result = _run([_BASH, str(_BACKUP), "--min-free-mb", "0"], env=env)
+    assert result.returncode == 0, result.stderr
+    manifest = json.loads((Path(result.stdout.strip().splitlines()[-1]) / "manifest.json").read_text())
+    assert "mobile-images" in manifest["volumes"]
+    calls = _calls(env)
+    assert calls.index("stop api dispatcher raven-inbox library-worker") < calls.index("mariadb-dump")
+    assert calls.index("start api dispatcher raven-inbox library-worker") > calls.index("volume-inspect")
+
+
+def test_mobile_image_archive_expiry_comparison_detects_changed_mtime(tmp_path: Path) -> None:
+    def archive(path: Path, mtime: int) -> None:
+        import io
+        with tarfile.open(path, "w:gz") as tar:
+            info = tarfile.TarInfo("image")
+            info.size, info.mtime = 3, mtime
+            tar.addfile(info, io.BytesIO(b"abc"))
+    first, second = tmp_path / "first.tar.gz", tmp_path / "second.tar.gz"
+    archive(first, 1234)
+    archive(second, 5678)
+    assert _helper("compare-tar-mtimes", str(first), str(first)).returncode == 0
+    assert _helper("compare-tar-mtimes", str(first), str(second)).returncode != 0
+
+
+def test_hung_qdrant_request_times_out_and_backup_restarts_writers(tmp_path: Path) -> None:
+    env = _stubbed(tmp_path, running="mariadb-rag qdrant api dispatcher raven-inbox library-worker", fail="qdrant-hang")
+    env["RAG_QDRANT_TIMEOUT_SECONDS"] = "1"
+    result = _run([_BASH, str(_BACKUP), "--min-free-mb", "0"], env=env, timeout=8)
+    assert result.returncode != 0
+    assert "start api dispatcher raven-inbox library-worker" in _calls(env)
+    assert not list(Path(env["RAG_BACKUP_DIR"]).glob("*.partial"))
+
+
+def test_verify_backup_accepts_sealed_mobile_archive_with_expiry(tmp_path: Path) -> None:
+    backup = _fake_backup(tmp_path)
+    archive = backup / "volumes/mobile-images.tar.gz"
+    archive.write_bytes(_tar_gz({"pending/image": b"image-data"}))
+    listing = backup / "volumes/mobile-images.sha256"
+    assert _helper("tar-listing", str(archive), str(listing)).returncode == 0
+    manifest_path = backup / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["volumes"]["mobile-images"] = {
+        "present": True, "file": "volumes/mobile-images.tar.gz",
+        "listing": "volumes/mobile-images.sha256", "files": 1,
+    }
+    manifest_path.write_text(json.dumps(manifest))
+    assert _helper("write-sums", str(backup)).returncode == 0
+    assert _verify(backup).returncode == 0
+
+
+def test_qdrant_container_watchdog_terminates_reader(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    marker = tmp_path / "reader-started"
+    reader = bin_dir / "cat"
+    reader.write_text('#!/bin/bash\nprintf started > "$MARKER"\nexec sleep 20\n')
+    reader.chmod(0o755)
+    env = dict(os.environ, PATH=f"{bin_dir}:/usr/bin:/bin", MARKER=str(marker))
+    code = ('source "$1"; script=${QDRANT_HTTP_SCRIPT/exec 3<>\\/dev\\/tcp\\/127.0.0.1\\/6333/exec 3<>\\/dev\\/null}; '
+            'bash -c "$script" qdrant-http GET /collections "" 1')
+    result = subprocess.run([_BASH, "-c", code, "test", str(_LIB)], env=env, capture_output=True, timeout=5)
+    assert marker.exists()
+    assert result.returncode == 124
+
+
+def test_mobile_image_expiry_metadata_round_trips_nanoseconds(tmp_path: Path) -> None:
+    directory = tmp_path / 'images'
+    directory.mkdir()
+    image = directory / 'pending.jpg'
+    image.write_bytes(b'image')
+    wanted = 2_000_000_000_123_456_789
+    os.utime(image, ns=(wanted, wanted))
+    code = 'source "$1"; python3 -c "$MOBILE_TIMESTAMPS_SCRIPT" "$2" "$3"'
+    def run(operation: str, data: str = ''):
+        return subprocess.run([_BASH, '-c', code, 'test', str(_LIB), operation, str(directory)],
+                              input=data, capture_output=True, text=True)
+    captured = run('read')
+    assert captured.returncode == 0, captured.stderr
+    assert json.loads(captured.stdout)['pending.jpg'] == wanted
+    os.utime(image, ns=(wanted // 1_000_000_000 * 1_000_000_000,) * 2)
+    restored = run('write', captured.stdout)
+    assert restored.returncode == 0, restored.stderr
+    assert image.stat().st_mtime_ns == wanted
+
+
+def test_mobile_metadata_validation_rejects_missing_or_invalid_nanoseconds(tmp_path: Path) -> None:
+    listing = tmp_path / 'listing'
+    listing.write_text(hashlib.sha256(b'x').hexdigest() + '  pending.jpg\n')
+    metadata = tmp_path / 'times.json'
+    metadata.write_text(json.dumps({'pending.jpg': 2_000_000_000_123_456_789}))
+    assert _helper('check-mobile-timestamps', str(metadata), str(listing)).returncode == 0
+    for invalid in ({}, {'pending.jpg': -1}, {'other.jpg': 4}, {'pending.jpg': True}):
+        metadata.write_text(json.dumps(invalid))
+        assert _helper('check-mobile-timestamps', str(metadata), str(listing)).returncode != 0

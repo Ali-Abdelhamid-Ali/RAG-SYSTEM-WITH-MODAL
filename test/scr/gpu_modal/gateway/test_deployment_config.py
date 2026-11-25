@@ -91,3 +91,17 @@ def test_every_gateway_series_an_alert_names_is_one_the_gateway_exports() -> Non
     }
     assert referenced
     assert referenced <= exported, referenced - exported
+
+
+def test_production_compose_uses_one_worker_budget_setting_and_checks_argv():
+    from scr.gpu_modal.gateway.app import _validate_worker_count
+    gateway = _load(ROOT / 'infrastructure/production/compose.yml')['services']['gateway']
+    command = gateway['command']
+    workers = command[command.index('--workers') + 1]
+    assert workers == gateway['environment']['GATEWAY_REPLICAS']
+    assert workers == gateway['environment']['GATEWAY_EXPECTED_WORKERS']
+    _validate_worker_count(2, 2, ['uvicorn', 'gateway.app:app', '--workers', '2'])
+    with pytest.raises(ValueError):
+        _validate_worker_count(2, 2, ['uvicorn', 'gateway.app:app', '--workers', '3'])
+    with pytest.raises(ValueError):
+        _validate_worker_count(2, 2, ['uvicorn', 'gateway.app:app'])

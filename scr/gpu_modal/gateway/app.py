@@ -20,6 +20,7 @@ import json
 import logging
 import secrets
 import struct
+import sys
 import time
 import uuid
 import warnings
@@ -121,6 +122,20 @@ def _note_refusal(request: Request, reason: str) -> None:
 
     if getattr(request.state, "refusal_reason", None) is None:
         request.state.refusal_reason = reason
+
+
+def _validate_worker_count(expected: int | None, replicas: int, argv: list[str]) -> None:
+    """Verify the process supervisor's explicit worker count at startup."""
+    if expected is None:
+        return
+    values = []
+    for index, argument in enumerate(argv):
+        if argument == "--workers":
+            values.append(argv[index + 1] if index + 1 < len(argv) else "")
+        elif argument.startswith("--workers="):
+            values.append(argument.partition("=")[2])
+    if len(values) != 1 or values[0] != str(expected) or replicas != expected:
+        raise ValueError("gateway worker count does not match the admission divisor")
 
 
 def _error(code: int, message: str, error_type: str = "api_error", *, headers: dict[str, str] | None = None) -> HTTPException:
@@ -979,6 +994,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
         configure_safe_namespace_logging("modal_gateway")
         suppress_unsafe_transport_loggers()
         active_settings = configured or GatewaySettings.from_env()
+        _validate_worker_count(active_settings.expected_workers, active_settings.replicas, sys.argv)
         configure_observability_identity(
             service_name="model-gateway",
             environment=active_settings.environment,
@@ -991,6 +1007,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
         app.state.rate_limiter = FixedWindowRateLimiter(
             plan.rate_limit_per_minute, plan.rate_limit_interactive_reserve
         )
+        app.state.body_read_limit = asyncio.Semaphore(active_settings.max_concurrent_body_reads)
         app.state.global_limit = asyncio.Semaphore(active_settings.max_inflight_requests)
         app.state.pools = {
             pool.label: PoolAdmission(
@@ -1194,6 +1211,9 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             )
             _global_capacity_refused(request, service)
             raise _admission_error(429, "Gateway is at capacity; retry shortly", retry_after="1") from None
+        except BaseException:
+            permit.cancel()
+            raise
         semaphore: PoolSlot | None = None
         try:
             global_wait_ms = int((time.perf_counter() - global_wait_started) * 1000)
@@ -1276,6 +1296,9 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
                 error_class="TimeoutError", refusal_reason="gateway_capacity", route_label=ROUTE_CHAT,
             )
             raise _admission_error(429, "Gateway is at capacity; retry shortly", retry_after="1") from None
+        except BaseException:
+            permit.cancel()
+            raise
         semaphore: PoolSlot | None = None
         try:
             service_wait_started = time.perf_counter()

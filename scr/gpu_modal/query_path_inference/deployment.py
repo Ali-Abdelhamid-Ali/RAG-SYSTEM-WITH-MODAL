@@ -211,7 +211,7 @@ class QueryPathServer:
 # at zero.  The gateway calls it with the app's proxy token; it sets the GPU
 # server's runtime floor with ``update_autoscaler`` and records an expiry that
 # the guard below enforces, so a lost release never leaves GPUs billing.  The
-# guard runs only while a raise stands; nothing here runs when there is no load.
+# guard reconciles periodically, including after a partial failure.
 SCALE_FUNCTION = "gpu_scale"
 SCALE_STORE = "rag-gpu-scale"
 # The serving image already carries FastAPI and this package, so the control
@@ -222,13 +222,30 @@ _scale_env = {"RAG_QUERY_MAX_CONTAINERS_CEILING": str(_settings.max_containers_c
               "RAG_QUERY_MODAL_APP_NAME": DEPLOYED_APP_NAME}
 
 
+# One actor per deployed app serializes both API writes and the scheduled
+# expiry/reconciliation operation. The durable Dict holds the desired lease;
+# a failed autoscaler call is retried by the next scheduled reconciliation.
+@app.cls(image=_scale_image, cpu=0.25, memory=256, timeout=30, max_containers=1, env=_scale_env)
+@modal.concurrent(max_inputs=1)
+class ScaleController:
+    @modal.method()
+    def apply(self, wanted: int, ttl: int) -> dict:
+        server = modal.Server.from_name(DEPLOYED_APP_NAME, "QueryPathServer")
+        store = modal.Dict.from_name(f"{SCALE_STORE}-{DEPLOYED_APP_NAME}", create_if_missing=True)
+        return scale_control.apply_scale(wanted, ttl, server=server, store=store).as_dict()
+
+    @modal.method()
+    def reconcile(self) -> None:
+        server = modal.Server.from_name(DEPLOYED_APP_NAME, "QueryPathServer")
+        store = modal.Dict.from_name(f"{SCALE_STORE}-{DEPLOYED_APP_NAME}", create_if_missing=True)
+        scale_control.reconcile_scale(server=server, store=store)
+
+
 @app.function(image=_scale_image, cpu=0.25, memory=256, timeout=30, max_containers=2, env=_scale_env)
 @modal.fastapi_endpoint(method="POST", requires_proxy_auth=True)
 def gpu_scale(body: dict) -> dict:
-    """Set the query server's runtime floor: ``{"min_containers": n, "ttl_seconds": t}``."""
-
+    """Set the query server's runtime floor through its serialized controller."""
     import os
-
     from fastapi import HTTPException
 
     try:
@@ -237,27 +254,13 @@ def gpu_scale(body: dict) -> dict:
         )
     except scale_control.ScaleRequestError as error:
         raise HTTPException(status_code=422, detail=str(error)) from None
-    server = modal.Server.from_name(DEPLOYED_APP_NAME, "QueryPathServer")
-    store = modal.Dict.from_name(SCALE_STORE, create_if_missing=True)
-    decision = scale_control.apply_scale(wanted, ttl, server=server, store=store)
-    guard = decision.min_containers > 0 and scale_control.claim_guard(store=store)
-    if guard:
-        gpu_scale_guard.spawn()
-    print(json.dumps({"event": "gpu_scale", "min_containers": decision.min_containers, "ttl_seconds": ttl,
-                      "guard_started": bool(guard)}), flush=True)
-    return decision.as_dict()
+    decision = ScaleController().apply.remote(wanted, ttl)
+    print(json.dumps({"event": "gpu_scale", "min_containers": wanted, "ttl_seconds": ttl}), flush=True)
+    return decision
 
 
-@app.function(image=_scale_image, cpu=0.125, memory=128, timeout=scale_control.GUARD_BUDGET_SECONDS + 120)
+@app.function(image=_scale_image, cpu=0.125, memory=128, timeout=30,
+              schedule=modal.Period(seconds=_settings.scale_reconcile_seconds), env=_scale_env)
 def gpu_scale_guard() -> None:
-    """Put a raise back to zero once it expires; started by ``gpu_scale``, ends with the raise."""
-
-    import time
-
-    server = modal.Server.from_name(DEPLOYED_APP_NAME, "QueryPathServer")
-    store = modal.Dict.from_name(SCALE_STORE, create_if_missing=True)
-    outcome = scale_control.run_expiry_guard(server=server, store=store, sleep=time.sleep)
-    if outcome == "budget" and scale_control.claim_guard(store=store):
-        gpu_scale_guard.spawn()  # a long burst: hand over to a fresh guard
-    print(json.dumps({"event": "gpu_scale_guard", "outcome": outcome}), flush=True)
-
+    """Reconcile even after a failed or interrupted request."""
+    ScaleController().reconcile.remote()

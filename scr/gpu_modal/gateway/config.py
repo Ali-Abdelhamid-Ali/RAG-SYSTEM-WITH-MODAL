@@ -204,6 +204,8 @@ class GatewaySettings:
     gpu_scale_url: str = field(default="", repr=False)
     request_timeout_seconds: float = 660.0
     connect_timeout_seconds: float = 10.0
+    body_read_timeout_seconds: float = 30.0
+    max_concurrent_body_reads: int = 32
     max_request_bytes: int = 10 * 1024 * 1024
     max_chat_image_request_bytes: int = MAX_CHAT_IMAGE_REQUEST_BYTES
     # Per *process*: bounds this gateway's own sockets and memory.  It is not
@@ -261,6 +263,7 @@ class GatewaySettings:
     service_auth_site: str | None = None
     # --- upstream pools, priority classes and replicas ---------------------
     replicas: int = 1
+    expected_workers: int | None = None
     pool_max_inflight: int = 8
     pool_interactive_reserve: int = 4
     #: ``((label, capacity, reserve), ...)`` -- global numbers for named pools.
@@ -325,6 +328,8 @@ class GatewaySettings:
             gpu_scale_url=os.getenv("GPU_SCALE_URL", "").strip().rstrip("/"),
             request_timeout_seconds=_positive_float("GATEWAY_REQUEST_TIMEOUT_SECONDS", "660"),
             connect_timeout_seconds=_positive_float("GATEWAY_CONNECT_TIMEOUT_SECONDS", "10"),
+            body_read_timeout_seconds=_positive_float("GATEWAY_BODY_READ_TIMEOUT_SECONDS", "30"),
+            max_concurrent_body_reads=_positive_int("GATEWAY_MAX_CONCURRENT_BODY_READS", "32"),
             max_request_bytes=_positive_int("GATEWAY_MAX_REQUEST_BYTES", str(10 * 1024 * 1024)),
             max_chat_image_request_bytes=_positive_int(
                 "GATEWAY_MAX_CHAT_IMAGE_REQUEST_BYTES", str(MAX_CHAT_IMAGE_REQUEST_BYTES)
@@ -345,6 +350,7 @@ class GatewaySettings:
             environment=os.getenv("GATEWAY_ENVIRONMENT", "development").strip().lower(),
             service_auth_site=os.getenv("GATEWAY_SERVICE_AUTH_SITE", "").strip() or None,
             replicas=_positive_int("GATEWAY_REPLICAS", "1"),
+            expected_workers=_optional_positive_int("GATEWAY_EXPECTED_WORKERS"),
             pool_max_inflight=_positive_int("GATEWAY_POOL_MAX_INFLIGHT", "8"),
             pool_interactive_reserve=_positive_int("GATEWAY_POOL_INTERACTIVE_RESERVE", "4"),
             pool_overrides=parse_pool_overrides(os.getenv("GATEWAY_POOL_OVERRIDES", "")),
@@ -544,6 +550,12 @@ def plan_admission(settings: GatewaySettings) -> AdmissionPlan:
             f"GATEWAY_UPSTREAM_MAX_CONNECTIONS must be between {MIN_UPSTREAM_MAX_CONNECTIONS} "
             f"and {MAX_UPSTREAM_MAX_CONNECTIONS}"
         )
+    if not 0 < settings.body_read_timeout_seconds <= 300:
+        raise ValueError("GATEWAY_BODY_READ_TIMEOUT_SECONDS must be within (0, 300]")
+    if not 1 <= settings.max_concurrent_body_reads <= 1024:
+        raise ValueError("GATEWAY_MAX_CONCURRENT_BODY_READS must be between 1 and 1024")
+    if settings.expected_workers is not None and not 1 <= settings.expected_workers <= MAX_REPLICAS:
+        raise ValueError("GATEWAY_EXPECTED_WORKERS is out of range")
     if not 1 <= settings.pool_queue_max_waiters <= 1024:
         raise ValueError("GATEWAY_POOL_QUEUE_MAX_WAITERS must be between 1 and 1024")
     if not 1 <= settings.batch_retry_after_seconds <= 300:

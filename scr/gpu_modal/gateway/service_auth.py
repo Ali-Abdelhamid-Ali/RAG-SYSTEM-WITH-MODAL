@@ -7,6 +7,7 @@ rate limiter keys on the verified service key ID.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Mapping
 
@@ -60,7 +61,7 @@ async def verify_gateway_request(request: Request) -> str:
     limit = request.app.state.settings.request_body_limit(method=request.method, path=request.url.path)
     if request.method != "POST" or request.url.path != "/v1/chat/completions":
         limit = min(limit, service_auth.MAX_SIGNED_BODY_BYTES)
-    raw = await _bounded_raw_body(request, limit)
+    raw = await _read_authenticated_body(request, limit)
     request.state.gateway_raw_body_bytes = len(raw)
     scope = request.scope
     try:
@@ -121,6 +122,17 @@ def open_shared_replay_store(settings: service_auth.ServiceAuthSettings) -> serv
     return service_auth.RedisReplayStore.from_url(
         settings.replay_redis_url, settings=settings.replay_store, observer=_observe_replay_store,
     )
+
+
+async def _read_authenticated_body(request: Request, limit: int) -> bytes:
+    """Bound queueing and body reception before allocating authenticated capacity."""
+    state = request.app.state
+    try:
+        async with asyncio.timeout(state.settings.body_read_timeout_seconds):
+            async with state.body_read_limit:
+                return await _bounded_raw_body(request, limit)
+    except TimeoutError:
+        raise HTTPException(status_code=408, detail={"error": {"message": "Request body timed out", "type": "invalid_request_error"}}) from None
 
 
 async def _bounded_raw_body(request: Request, limit: int) -> bytes:

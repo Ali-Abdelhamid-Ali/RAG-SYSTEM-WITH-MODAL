@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 
-SERVICES = ["api", "dispatcher", "library-worker", "gateway", "mariadb-rag", "redis", "auth-replay", "qdrant"]
+SERVICES = ["api", "dispatcher", "raven-inbox", "library-worker", "gateway", "mariadb-rag", "redis", "auth-replay", "qdrant"]
 
 
 def absolute(value: str) -> str:

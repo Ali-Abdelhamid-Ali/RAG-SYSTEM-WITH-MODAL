@@ -2,6 +2,7 @@
 services:
   api: {restart: "no"}
   dispatcher: {restart: "no"}
+  raven-inbox: {restart: "no"}
   library-worker: {restart: "no"}
   gateway: {restart: "no"}
   mariadb-rag: {restart: "no"}

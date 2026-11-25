@@ -21,10 +21,9 @@
 # and §4) holds a KEEP file and is never deleted by the retention.
 # Exit status: 0 done, 1 failed (its own .partial removed), 2 usage.
 #
-# Consistency: library-worker, the only writer of Qdrant, is always paused
-# around the dump and the snapshots (no student-facing downtime; indexing
-# waits), so MariaDB and Qdrant describe the same moment.  --stop-writers also
-# stops api and dispatcher for the whole run, so the file volumes match too.
+# Consistency: all writers are stopped through the dump, snapshots and volumes
+# so pending mobile-image references and their files describe the same moment.
+# --stop-writers remains accepted for compatibility.
 #
 # Settings (environment; defaults are production): RAG_ROOT, RAG_BACKUP_DIR,
 # RAG_COMPOSE_FILE, RAG_ENV_FILE, RAG_RELEASE_ENV, RAG_HELPER_IMAGE, RAG_COMPOSE_PROJECT, RAG_ORIGINALS_VOLUME,
@@ -38,7 +37,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/backup-lib.sh"
 usage() { sed -n '4,5p' "${BASH_SOURCE[0]}" | sed 's/^# *//' >&2; exit 2; }
 
 keep=${RAG_BACKUP_KEEP:-14}
-stop_writers=false
+stop_writers=true
 prune_only=false
 min_free_mb=5120
 label=""
@@ -276,7 +275,7 @@ if ! $stop_writers; then start_services; fi
 
 # ---- volumes ----------------------------------------------------------------
 py manifest-put "$manifest" volumes '{}' json
-for spec in "library-originals:$RAG_ORIGINALS_VOLUME" "lms-sync-reports:$RAG_LMS_REPORTS_VOLUME"; do
+for spec in "library-originals:$RAG_ORIGINALS_VOLUME" "lms-sync-reports:$RAG_LMS_REPORTS_VOLUME" "mobile-images:$RAG_MOBILE_IMAGES_VOLUME"; do
   key=${spec%%:*} volume=${spec#*:}
   if ! volume_exists "$volume"; then
     log "WARNING: volume $volume does not exist; recorded as absent"
@@ -288,6 +287,11 @@ for spec in "library-originals:$RAG_ORIGINALS_VOLUME" "lms-sync-reports:$RAG_LMS
   files=$(py tar-listing "$partial/volumes/$key.tar.gz" "$partial/volumes/$key.sha256")
   py manifest-put "$manifest" "volumes.$key" \
     "{\"volume\": \"$volume\", \"present\": true, \"file\": \"volumes/$key.tar.gz\", \"listing\": \"volumes/$key.sha256\", \"files\": $files}" json
+  if [[ "$key" == mobile-images ]]; then
+    mobile_timestamps read "$volume" > "$partial/volumes/mobile-images.mtime-ns.json"
+    py check-mobile-timestamps "$partial/volumes/mobile-images.mtime-ns.json" "$partial/volumes/$key.sha256"
+    py manifest-put "$manifest" "volumes.$key.timestamps" "volumes/mobile-images.mtime-ns.json" str
+  fi
   log "volume $volume: $files files"
 done
 

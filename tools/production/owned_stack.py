@@ -14,9 +14,9 @@ import sys
 import time
 import uuid
 
-STACK_SERVICES = {"api", "dispatcher", "library-worker", "gateway", "mariadb-rag", "redis", "auth-replay", "qdrant", "keys-init", "originals-init", "qdrant-init", "migrate"}
+STACK_SERVICES = {"api", "dispatcher", "raven-inbox", "library-worker", "gateway", "mariadb-rag", "redis", "auth-replay", "qdrant", "keys-init", "originals-init", "qdrant-init", "migrate"}
 RUNNING_STACK = STACK_SERVICES - {"keys-init", "originals-init", "qdrant-init", "migrate"}
-VOLUMES = {"rag-assistant-" + v for v in ("mariadb-data", "redis-data", "auth-replay-data", "qdrant-data", "qdrant-snapshots", "library-originals", "lms-sync-reports", "app-secrets", "api-tls", "gateway-secrets")}
+VOLUMES = {"rag-assistant-" + v for v in ("mariadb-data", "redis-data", "auth-replay-data", "qdrant-data", "qdrant-snapshots", "library-originals", "lms-sync-reports", "mobile-images", "app-secrets", "api-tls", "gateway-secrets")}
 NETWORKS = {"rag-assistant-backend", "rag-assistant-egress"}
 INSPECT = '[{{json .Id}},{{json .Image}},{{json .State.Running}},{{json .State.ExitCode}},{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}},{{json (index .Config.Labels "com.docker.compose.project")}},{{json (index .Config.Labels "com.docker.compose.service")}},{{json .HostConfig.RestartPolicy.Name}},{{json .HostConfig.PortBindings}},{{json .HostConfig.NetworkMode}},{{json .HostConfig.Privileged}},{{json .NetworkSettings.Networks}},{{json .Mounts}}]'
 
@@ -228,7 +228,7 @@ def stop_owned(plan):
     # Each exact approved ID is independently validated; aggregate every failure.
     failures=[]
     for project in plan['projects']:
-        groups=[['api','dispatcher','library-worker'],['gateway'],['mariadb-rag','redis','auth-replay','qdrant']] if project['name']=='rag-assistant' else [['replay']]
+        groups=[['api','dispatcher','raven-inbox','library-worker'],['gateway'],['mariadb-rag','redis','auth-replay','qdrant']] if project['name']=='rag-assistant' else [['replay']]
         for services in groups:
             for service in services:
                 cid=project['expected_container_ids'][service]
@@ -247,7 +247,7 @@ def stop_owned(plan):
 def start_preprovisioned(plan, guard):
     def check_guard(): require(command([sys.executable,str(guard),'check']))
     for project in reversed(plan['projects']):
-        groups=[['replay']] if project['name']=='rag-bridge-replay' else [['mariadb-rag','redis','auth-replay','qdrant'],['gateway'],['api'],['dispatcher','library-worker']]
+        groups=[['replay']] if project['name']=='rag-bridge-replay' else [['mariadb-rag','redis','auth-replay','qdrant'],['gateway'],['api'],['dispatcher','raven-inbox','library-worker']]
         for services in groups:
             if 'api' in services: library_gate(project['expected_image_ids']['api'])
             check_guard()

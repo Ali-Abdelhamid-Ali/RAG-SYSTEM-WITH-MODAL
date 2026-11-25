@@ -74,7 +74,7 @@ class _RemoteFunction:
 def _modal_stub(log: list, *, local: bool = False) -> types.ModuleType:
     stub = types.ModuleType("modal")
     root = _Recorder(log, "modal")
-    for name in ("App", "Image", "Volume", "Secret", "Server", "Workspace", "enter", "exit", "concurrent", "enable_output", "fastapi_endpoint", "Period", "Dict"):
+    for name in ("App", "Image", "Volume", "Secret", "Server", "Workspace", "enter", "exit", "concurrent", "enable_output", "fastapi_endpoint", "Period", "Dict", "method"):
         setattr(stub, name, getattr(root, name))
     stub.is_local = lambda: local
     return stub
@@ -89,6 +89,13 @@ def isolated_modules(monkeypatch):
             monkeypatch.delenv(name)
     before = set(sys.modules)
     saved = {name: module for name, module in sys.modules.items() if name.startswith("scr.gpu_modal")}
+    missing = object()
+    links = []
+    for name in saved:
+        parent_name, _, child = name.rpartition(".")
+        parent = sys.modules.get(parent_name)
+        if parent is not None:
+            links.append((parent, child, getattr(parent, child, missing)))
     for name in saved:
         del sys.modules[name]
     yield
@@ -96,6 +103,12 @@ def isolated_modules(monkeypatch):
         if name.startswith("scr.gpu_modal"):
             sys.modules.pop(name, None)
     sys.modules.update(saved)
+    for parent, child, value in links:
+        if value is missing:
+            if hasattr(parent, child):
+                delattr(parent, child)
+        else:
+            setattr(parent, child, value)
 
 
 def _load(monkeypatch, log: list | None = None, *, local: bool = False):

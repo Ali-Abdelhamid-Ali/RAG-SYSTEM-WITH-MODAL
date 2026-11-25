@@ -1,7 +1,6 @@
 # A push to main deploys to production (owner, 2026-11-24), in this order:
 #   1. checks   the whole quality gate (checks.yml);
-#   2. gpu      redeploy the Modal GPU app, only when the GPU code changed;
-#   3. release  build the bundle on the server and deploy it (RUNBOOK §4);
+#   2. release  build first, then record the GPU revision and deploy;
 #   4. e2e      the production end-to-end check with the GPU; on failure the
 #               release it replaced comes back automatically.
 # The runner's guard (root-owned on the server) refuses this workflow on any
@@ -24,37 +23,33 @@ jobs:
   checks:
     uses: ./.github/workflows/checks.yml
 
-  gpu:
-    name: gpu
-    needs: checks
-    runs-on: [self-hosted, linux, rag-prod]
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          fetch-depth: 200
-      - name: Redeploy Modal when the GPU code changed
-        run: |
-          live=$(basename "$(readlink -f /opt/rag-assistant/current)")
-          bash infrastructure/ci/gpu_deploy.sh "$GITHUB_WORKSPACE" "$live"
-
   release:
     name: release
-    needs: gpu
+    needs: checks
     runs-on: [self-hosted, linux, rag-prod]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Build the release bundle
         run: |
           RAG_BUILD_NETWORK=host tools/production/build_release.sh "$GITHUB_SHA" --platform linux/amd64 2>&1 | tee "$RUNNER_TEMP/build.log"
           sums=$(grep -oE 'sha256\(SHA256SUMS\) = [0-9a-f]{64}' "$RUNNER_TEMP/build.log" | tail -1 | awk '{print $3}')
           echo "SUMS=$sums" >> "$GITHUB_ENV"
+      - name: Prepare and record the GPU revision
+        run: |
+          sudo /opt/rag-assistant/ci/deploy.sh --begin-gpu
+          live=$(cat /opt/rag-assistant/ci/state/live-gpu)
+          export GPU_REVISION_FILE="$RUNNER_TEMP/gpu-revision"
+          rm -f "$GPU_REVISION_FILE"
+          bash infrastructure/ci/gpu_deploy.sh "$GITHUB_WORKSPACE" "$live"
+          gpu=$(cat "$GPU_REVISION_FILE")
+          sudo /opt/rag-assistant/ci/deploy.sh --finish-gpu "$gpu"
+          echo "GPU_REVISION=$gpu" >> "$GITHUB_ENV"
       - name: Deploy (backup, migrate if needed, activate, services, dispatcher alone)
-        run: sudo /opt/rag-assistant/ci/deploy.sh "dist/release-$GITHUB_SHA" "$SUMS"
+        run: sudo /opt/rag-assistant/ci/deploy.sh "dist/release-$GITHUB_SHA" "$SUMS" "$GPU_REVISION"
       - name: Remove the local bundle
         if: always()
         run: rm -rf "dist/release-$GITHUB_SHA"
