@@ -73,6 +73,9 @@ class DatabaseSettings:
     pool_recycle: int = 1800
     connection_mode: str | None = None
     run_mode: str = DEFAULT_RUN_MODE
+    connect_timeout: int = 10
+    read_timeout: int = 30
+    write_timeout: int = 30
 
     def __post_init__(self) -> None:
         self.validate()
@@ -94,6 +97,10 @@ class DatabaseSettings:
         _non_negative_int(self.max_overflow, "DB_MAX_OVERFLOW")
         _positive_int(self.pool_timeout, "DB_POOL_TIMEOUT")
         _non_negative_int(self.pool_recycle, "DB_POOL_RECYCLE")
+        for name, timeout in (("DB_CONNECT_TIMEOUT", self.connect_timeout), ("DB_READ_TIMEOUT", self.read_timeout), ("DB_WRITE_TIMEOUT", self.write_timeout)):
+            _positive_int(timeout, name)
+            if timeout > 3600:
+                raise DatabaseConfigurationError(f"{name} must not exceed 3600")
 
     @classmethod
     def from_environment(
@@ -134,6 +141,9 @@ class DatabaseSettings:
             ),
             pool_timeout=_environment_int(value("DB_POOL_TIMEOUT", "30"), "DB_POOL_TIMEOUT"),
             pool_recycle=_environment_int(value("DB_POOL_RECYCLE", "1800"), "DB_POOL_RECYCLE"),
+            connect_timeout=_environment_int(value("DB_CONNECT_TIMEOUT", "10"), "DB_CONNECT_TIMEOUT"),
+            read_timeout=_environment_int(value("DB_READ_TIMEOUT", "30"), "DB_READ_TIMEOUT"),
+            write_timeout=_environment_int(value("DB_WRITE_TIMEOUT", "30"), "DB_WRITE_TIMEOUT"),
             connection_mode=normalized_mode,
             run_mode=run_mode,
         )
@@ -152,6 +162,9 @@ def _database_values_from_file(env_file: str | Path) -> dict[str, str]:
         "DB_MAX_OVERFLOW",
         "DB_POOL_TIMEOUT",
         "DB_POOL_RECYCLE",
+        "DB_CONNECT_TIMEOUT",
+        "DB_READ_TIMEOUT",
+        "DB_WRITE_TIMEOUT",
     }
     return {name: value for name, value in values.items() if name in names and isinstance(value, str)}
 

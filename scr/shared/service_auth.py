@@ -1013,14 +1013,26 @@ def _parse_keyring(raw: str) -> tuple[ServiceKey, ...]:
     return tuple(keys)
 
 
+def _keyring_fingerprint(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
 def _read_keyring_file(path: Path, *, metadata=None) -> tuple[ServiceKey, ...]:
     try:
-        file_metadata = metadata or path.stat()
-        if not stat.S_ISREG(file_metadata.st_mode) or file_metadata.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
-            raise ServiceAuthConfigurationError("service keyring file permissions are unsafe")
-        if file_metadata.st_size < 2 or file_metadata.st_size > 32_768:
-            raise ServiceAuthConfigurationError("service keyring file size is invalid")
-        raw = path.read_text(encoding="utf-8")
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as handle:
+            before = os.fstat(handle.fileno())
+            if not stat.S_ISREG(before.st_mode) or before.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+                raise ServiceAuthConfigurationError("service keyring file permissions are unsafe")
+            if before.st_size < 2 or before.st_size > 32_768:
+                raise ServiceAuthConfigurationError("service keyring file size is invalid")
+            if metadata is not None and (metadata.st_dev, metadata.st_ino) != (before.st_dev, before.st_ino):
+                raise ServiceAuthConfigurationError("service keyring file changed")
+            data = handle.read(32_769)
+            after = os.fstat(handle.fileno())
+            if len(data) > 32_768 or _keyring_fingerprint(before) != _keyring_fingerprint(after):
+                raise ServiceAuthConfigurationError("service keyring file changed")
+            raw = data.decode("utf-8")
     except (OSError, UnicodeError) as exc:
         raise ServiceAuthConfigurationError("service keyring file is unavailable") from exc
     return _parse_keyring(raw)

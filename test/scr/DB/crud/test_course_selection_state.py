@@ -110,7 +110,7 @@ def test_clearing_releases_the_binding_and_the_next_binding_opens_a_new_epoch(mi
     with Session(migrated_native_schema) as session, session.begin():
         row = _state(session, channel)
         assert (row.rag_library_course_ref, row.rag_library_selection_scope_digest) == (None, None)
-        assert (row.summary, row.summary_version, row.summary_watermark_message_id) == (None, 0, None)
+        assert (row.summary, row.summary_version, row.summary_watermark_message_id) == (None, 4, None)
         assert row.rag_library_selection_version == 1  # kept: the next binding must not reuse it
         plain = _accept(RagChatJobRepository(session), channel=channel, question="plain chat after clearing")
         assert (plain.rag_library_selection_json, plain.rag_library_selection_version) == (None, None)
@@ -242,3 +242,56 @@ def test_acceptance_stores_its_assistant_turn_decision_on_the_job(migrated_nativ
             content="choose a course first", answer_decision=_decision(), course_selection=None,
         )
         assert image.answer_reason == ASSISTANT_TURN_ANSWER_REASON and image.state == "answered"
+
+
+@pytest.mark.non_rag_mariadb
+def test_selection_change_invalidates_old_empty_summary_snapshot(migrated_native_schema):
+    channel = f'thread-{uuid4().hex}'
+    anatomy = NativeLibrarySelection.from_values(course_ref=ANATOMY, chapter_refs=['chapter:one'])
+    physiology = NativeLibrarySelection.from_values(course_ref=PHYSIOLOGY, chapter_refs=['chapter:two'])
+    with Session(migrated_native_schema) as session, session.begin():
+        jobs = RagChatJobRepository(session)
+        _accept(jobs, channel=channel, question='first', library_selection=anatomy)
+        snapshot = _state(session, channel).summary_version
+        _accept(jobs, channel=channel, question='second', library_selection=physiology)
+        assert not ChatMemoryRepository(session).compare_and_set_native_summary(
+            access=ACCESS, site=SITE, channel_id=channel, expected_version=snapshot,
+            expected_watermark_message_id=None, summary='stale', summary_token_count=1,
+            watermark_message_id='old-reply',
+        )
+
+
+@pytest.mark.non_rag_mariadb
+def test_summary_cas_checks_captured_selection_epoch(migrated_native_schema):
+    channel = f'thread-{uuid4().hex}'
+    anatomy = NativeLibrarySelection.from_values(course_ref=ANATOMY, chapter_refs=['chapter:one'])
+    physiology = NativeLibrarySelection.from_values(course_ref=PHYSIOLOGY, chapter_refs=['chapter:two'])
+    with Session(migrated_native_schema) as session, session.begin():
+        _accept(RagChatJobRepository(session), channel=channel, question='first', library_selection=anatomy)
+        memory = ChatMemoryRepository(session)
+        snapshot = memory.load_native_conversation_memory(access=ACCESS, site=SITE, channel_id=channel)
+        _accept(RagChatJobRepository(session), channel=channel, question='second', library_selection=physiology)
+        session.flush()
+        version = _state(session, channel).summary_version
+        assert not memory.compare_and_set_native_summary(
+            access=ACCESS, site=SITE, channel_id=channel, expected_version=version,
+            expected_watermark_message_id=None, expected_selection_version=snapshot.rag_library_selection_version,
+            summary='stale', summary_token_count=1, watermark_message_id='reply',
+        )
+
+
+@pytest.mark.non_rag_mariadb
+def test_first_selection_invalidates_unbound_summary_snapshot(migrated_native_schema):
+    channel = f'thread-{uuid4().hex}'
+    with Session(migrated_native_schema) as session, session.begin():
+        memory = ChatMemoryRepository(session)
+        memory.ensure_native_conversation_state(access=ACCESS, state_id=deterministic_native_conversation_state_id(SITE, channel), site=SITE, channel_id=channel, enable_default_title=True)
+        snapshot = memory.load_native_conversation_memory(access=ACCESS, site=SITE, channel_id=channel)
+        selection = NativeLibrarySelection.from_values(course_ref=ANATOMY, chapter_refs=['chapter:one'])
+        _accept(RagChatJobRepository(session), channel=channel, question='first', library_selection=selection)
+        session.flush()
+        assert not memory.compare_and_set_native_summary(
+            access=ACCESS, site=SITE, channel_id=channel, expected_version=snapshot.summary_version,
+            expected_watermark_message_id=None, summary='unbound stale', summary_token_count=1,
+            watermark_message_id='old-reply',
+        )

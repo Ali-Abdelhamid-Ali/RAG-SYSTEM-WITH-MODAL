@@ -91,6 +91,9 @@ class RagChatJob(Base):
     summary_coalesce_version: Mapped[int] = mapped_column(
         Integer(), nullable=False, default=0, server_default=text("0")
     )
+    summary_frontier_question_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    summary_frontier_revision: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    summary_frontier_question: Mapped[str | None] = mapped_column(Text(), nullable=True)
     state: Mapped[str] = mapped_column(
         String(16), nullable=False, default="pending", server_default=text("'pending'")
     )
@@ -135,6 +138,7 @@ class RagChatJob(Base):
             "accepted_at",
             "id",
         ),
+        Index("ix_rag_chat_jobs_owner_channel_reply", "owner_user_id", "site", "channel_id", "raven_reply_message_id", mysql_length={"raven_reply_message_id": 100}),
         Index("ix_rag_chat_jobs_owner_accepted", "owner_user_id", "accepted_at", "id"),
         {
             "mysql_engine": "InnoDB",

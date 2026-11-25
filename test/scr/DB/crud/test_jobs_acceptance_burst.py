@@ -58,3 +58,32 @@ def test_a_genuinely_full_queue_is_still_refused_after_the_wait(migrated_native_
         _accept(coordinator, 1, wait=1, global_limit=1)
     with pytest.raises(ValueError, match="lock_wait_seconds"):
         _accept(coordinator, 2, wait=121, global_limit=600)
+
+
+def test_question_quota_is_atomic_across_same_student_acceptances(migrated_native_schema):
+    from datetime import UTC, datetime, timedelta
+    from threading import Barrier
+    from scr.DB.crud.jobs import StudentQuestionQuota, StudentQuestionQuotaExceeded
+
+    coordinator = RagChatJobAcceptanceCoordinator(sessionmaker(bind=migrated_native_schema))
+    access = StudentAccessContext(f'quota-{uuid4().hex}@test.invalid', 'student', ())
+    gate = Barrier(2)
+    quota = StudentQuestionQuota(since=datetime.now(UTC) - timedelta(minutes=5), limit=1)
+    def submit(index):
+        gate.wait()
+        question = f'question {index}'
+        try:
+            return coordinator.accept_native_answer(
+                access=access, job_id=uuid4(), site=_SITE, channel_id=f'quota-{index}',
+                question_message_id=f'question-{index}', question=question,
+                question_digest=sha256(question.encode()).hexdigest(), raven_reply_message_id=None,
+                global_queue_limit=100, owner_queue_limit=100, lock_wait_seconds=10, question_quota=quota,
+            )
+        except StudentQuestionQuotaExceeded as error:
+            return error
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(submit, (1, 2)))
+    assert sum(isinstance(result, StudentQuestionQuotaExceeded) for result in outcomes) == 1
+    with Session(migrated_native_schema) as session:
+        count = session.scalar(select(func.count()).select_from(RagChatJob).where(RagChatJob.owner_user_id == access.user_id))
+        assert count == 1

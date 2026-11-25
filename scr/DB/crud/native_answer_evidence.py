@@ -31,6 +31,7 @@ from scr.integrations.raven_native_source import VerifiedRavenSource
 from scr.stores.library.source_spans import normalize_chunk_page_metadata
 
 from .raven_provenance import canonical_raven_provenance_key
+from .jobs import RagChatJobRepository
 
 __all__ = [
     "NativeAnswerEvidenceConflict",
@@ -190,6 +191,13 @@ class NativeAnswerEvidenceRepository:
         if not isinstance(generation_run_id, UUID):
             raise NativeAnswerEvidenceConflict("native library generation run id is invalid")
         request_id = uuid5(NAMESPACE_URL, f"native-library-retrieval-v1:{job_id}:{generation_run_id}")
+        result_ids = [
+            uuid5(NAMESPACE_URL, f"native-library-result-v2:{job_id}:{generation_run_id}:{getattr(source, 'collection_name', None)}:{getattr(source, 'point_id', None)}:{rank}")
+            for rank, source in enumerate(sources, start=1)
+        ]
+        existing = {row.id: row for row in self._session.scalars(
+            select(RetrievalResult).where(RetrievalResult.id.in_(result_ids))
+        )}
         rows: list[RetrievalResult] = []
         for rank, source in enumerate(sources, start=1):
             resource_id, version_id = getattr(source, "resource_id", None), getattr(source, "version_id", None)
@@ -224,7 +232,7 @@ class NativeAnswerEvidenceRepository:
             ):
                 raise NativeAnswerEvidenceConflict("native library source provenance is invalid")
             cited = f"S{rank}" in cited_set
-            result_id = uuid5(NAMESPACE_URL, f"native-library-result-v2:{job_id}:{generation_run_id}:{collection_name}:{point_id}:{rank}")
+            result_id = result_ids[rank - 1]
             key = canonical_raven_provenance_key(
                 record_type="native_library_retrieval",
                 values=(reference.owner_user_id, reference.site, reference.channel_id, reference.message_id,
@@ -242,7 +250,7 @@ class NativeAnswerEvidenceRepository:
                 score_provenance.score_basis,
                 score_provenance.collection_policy_version,
             )
-            row = self._session.get(RetrievalResult, result_id)
+            row = existing.get(result_id)
             if row is not None:
                 actual = (
                     row.raven_owner_user_id, row.raven_site, row.raven_channel_id, row.raven_query_message_id,
@@ -385,8 +393,13 @@ class NativeAnswerEvidenceRepository:
         """
 
         reference = self._question_reference(question)
+        job_key = RagChatJobRepository.job_key_for(
+            kind="answer", site=reference.site, channel_id=reference.channel_id,
+            question_message_id=reference.message_id, source_revision=question.source_revision,
+        )
         job = self._session.scalar(
             select(RagChatJob).where(
+                RagChatJob.job_key == job_key,
                 RagChatJob.kind == "answer",
                 RagChatJob.chat_id.is_(None),
                 RagChatJob.state == "delivered",

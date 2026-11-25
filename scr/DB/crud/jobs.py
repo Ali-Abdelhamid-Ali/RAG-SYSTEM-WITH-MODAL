@@ -110,6 +110,7 @@ class OpenNativeAnswer:
 QUEUE_CAPACITY_FREE_STATES = frozenset({"delivered", "failed", "uncertain"})
 #: A native acceptance that lost a deadlock or snapshot conflict runs again
 #: (``scr.DB.transient_errors``), with a jittered backoff from this base.
+_SUMMARY_SELECTION_UNSET = object()
 ACCEPT_CONFLICT_RETRIES = 5
 ACCEPT_CONFLICT_BACKOFF_SECONDS = 0.02
 #: Answer states the reconciler treats as open: accepted, not yet delivered
@@ -196,6 +197,23 @@ class JobLeaseLost(RuntimeError):
 
 class JobQueueFull(RuntimeError):
     """Durable acceptance was rejected before a job row was created."""
+
+
+class StudentQuestionQuotaExceeded(RuntimeError):
+    """The student's accepted questions reached the supplied window limit."""
+
+
+@dataclass(frozen=True)
+class StudentQuestionQuota:
+    """Caller-owned quota policy applied atomically during acceptance."""
+    since: datetime
+    limit: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.since, datetime) or self.since.tzinfo is None or self.since.utcoffset() is None:
+            raise ValueError("question quota since must be timezone-aware")
+        if isinstance(self.limit, bool) or not isinstance(self.limit, int) or self.limit < 1:
+            raise ValueError("question quota limit must be a positive integer")
 
 
 class PreDispatchRescheduleResult(str, Enum):
@@ -1245,6 +1263,15 @@ class RagChatJobRepository:
             .with_for_update().limit(1)
         )
         if active is not None:
+            question_message_id = validate_job_source_identifier(question_message_id, "question_message_id")
+            source_revision = _source_revision(source_revision)
+            if question is not None:
+                validate_text_content(question)
+                if len(question.encode("utf-8")) > MAX_TEXT_BYTES:
+                    raise ValueError("question exceeds the MariaDB TEXT byte limit")
+            active.summary_frontier_question_id = question_message_id
+            active.summary_frontier_revision = source_revision
+            active.summary_frontier_question = question
             active.summary_coalesce_version += 1
             # A newer delivered answer changes the summary's logical input
             # cycle. Its pre-dispatch budget must not inherit a prior cycle's
@@ -1271,9 +1298,23 @@ class RagChatJobRepository:
         summary: str,
         summary_token_count: int | None,
         watermark_message_id: str,
+        expected_selection_version: int | None | object = _SUMMARY_SELECTION_UNSET,
     ) -> bool:
         """CAS a native summary and resolve/coalesce its fenced auxiliary job."""
         current = utc_now()
+        candidate = self._session.execute(select(
+            RagChatJob.kind, RagChatJob.chat_id, RagChatJob.owner_user_id, RagChatJob.site, RagChatJob.channel_id,
+        ).where(RagChatJob.id == job_id)).one_or_none()
+        if candidate is None or candidate.kind != "summary" or candidate.chat_id is not None or candidate.owner_user_id != access.user_id:
+            raise JobLeaseLost("native summary job is no longer active")
+        state_key = canonical_raven_provenance_key(
+            record_type="conversation_state", values=(access.user_id, candidate.site, candidate.channel_id, "state")
+        )
+        state = self._session.scalar(select(UserMemoryFact).where(
+            UserMemoryFact.record_type == "conversation_state", UserMemoryFact.raven_provenance_key == state_key,
+        ).with_for_update())
+        if state is None:
+            raise ChatNotFound("native conversation state does not exist")
         job = self._active_lease(job_id=job_id, lease_fence=lease_fence, state="generating", now=current)
         if job.kind != "summary" or job.chat_id is not None or job.owner_user_id != access.user_id:
             raise JobLeaseLost("native summary job is no longer active")
@@ -1282,6 +1323,7 @@ class RagChatJobRepository:
             expected_version=expected_version, expected_watermark_message_id=expected_watermark_message_id,
             summary=summary, summary_token_count=summary_token_count,
             watermark_message_id=watermark_message_id,
+            **({} if expected_selection_version is _SUMMARY_SELECTION_UNSET else {"expected_selection_version": expected_selection_version}),
         )
         if job.summary_coalesce_version != expected_coalesce_version:
             job.state = "pending"
@@ -2601,10 +2643,12 @@ class RagChatJobRepository:
             owner_user_id=job.owner_user_id,
             site=job.site,
             channel_id=job.channel_id,
-            question_message_id=job.question_message_id,
-            source_revision=job.source_revision,
-            question=job.question,
-            question_digest=job.question_digest,
+            question_message_id=job.summary_frontier_question_id or job.question_message_id if job.kind == "summary" else job.question_message_id,
+            source_revision=job.summary_frontier_revision if job.kind == "summary" and job.summary_frontier_question_id is not None else job.source_revision,
+            question=job.summary_frontier_question if job.kind == "summary" and job.summary_frontier_question_id is not None else job.question,
+            question_digest=(hashlib.sha256(job.summary_frontier_question.encode("utf-8")).hexdigest()
+                             if job.kind == "summary" and job.summary_frontier_question_id is not None and job.summary_frontier_question is not None
+                             else job.question_digest),
             request_id=job.request_id,
             trace_id=job.trace_id,
             traceparent=job.traceparent,
@@ -2708,6 +2752,7 @@ class RagChatJobAcceptanceCoordinator:
         image_needs_course: bool = False,
         pending_file_keys: tuple[str, ...] = (),
         lock_wait_seconds: float = 0.0,
+        question_quota: StudentQuestionQuota | None = None,
     ) -> RagChatJob:
         """Run native acceptance under the student's advisory quota lock.
 
@@ -2727,6 +2772,8 @@ class RagChatJobAcceptanceCoordinator:
         thousands that exists only to bound the queue.
         """
 
+        if question_quota is not None and not isinstance(question_quota, StudentQuestionQuota):
+            raise ValueError("question_quota must be StudentQuestionQuota")
         if isinstance(lock_wait_seconds, bool) or not 0 <= float(lock_wait_seconds) <= MAX_ACCEPT_LOCK_WAIT_SECONDS:
             raise ValueError("lock_wait_seconds must be between 0 and 120")
         names = self._lock_names(access.user_id)
@@ -2750,7 +2797,14 @@ class RagChatJobAcceptanceCoordinator:
                 try:
                     with self._session_factory(bind=connection) as session:
                         with session.begin():
-                            return RagChatJobRepository(session).accept_native_answer_in_transaction(
+                            repository = RagChatJobRepository(session)
+                            if (question_quota is not None and not assistant_turn
+                                    and not repository.answer_job_exists(job_id=job_id)
+                                    and repository.count_student_questions_since(
+                                        owner_user_id=access.user_id, since=question_quota.since
+                                    ) >= question_quota.limit):
+                                raise StudentQuestionQuotaExceeded("student question limit reached")
+                            return repository.accept_native_answer_in_transaction(
                                 access=access, job_id=job_id, site=site, channel_id=channel_id,
                                 question_message_id=question_message_id, source_revision=source_revision,
                                 question=question, question_digest=question_digest,
@@ -2798,11 +2852,25 @@ class NativeAcceptedJob:
     raven_reply_message_id: str | None
 
 
+@dataclass(frozen=True)
+class SummarySaveRetrySettings:
+    """Bound retrying only the summary-save database transaction."""
+    retries: int = 5
+    backoff_seconds: float = 0.02
+
+    def __post_init__(self) -> None:
+        if isinstance(self.retries, bool) or not isinstance(self.retries, int) or not 0 <= self.retries <= 10:
+            raise ValueError("summary save retries must be 0..10")
+        if isinstance(self.backoff_seconds, bool) or not isinstance(self.backoff_seconds, (int, float)) or not 0 <= self.backoff_seconds <= 1:
+            raise ValueError("summary save backoff must be 0..1 seconds")
+
+
 class RagChatJobNativeStore:
     """Native-only job facade; it never creates or queries Chat/Message rows."""
 
-    def __init__(self, session_factory) -> None:
+    def __init__(self, session_factory, *, summary_retry: SummarySaveRetrySettings | None = None) -> None:
         self._session_factory = session_factory
+        self._summary_retry = summary_retry or SummarySaveRetrySettings()
         self._acceptance = RagChatJobAcceptanceCoordinator(session_factory)
 
     def accept_native_answer(self, **kwargs) -> NativeAcceptedJob:
@@ -2870,9 +2938,16 @@ class RagChatJobNativeStore:
                 return RagChatJobRepository(session).accept_or_coalesce_native_summary(**kwargs)
 
     def complete_native_summary_if_fenced(self, **kwargs) -> bool:
-        with self._session_factory() as session:
-            with session.begin():
-                return RagChatJobRepository(session).complete_native_summary_if_fenced(**kwargs)
+        for attempt in range(self._summary_retry.retries + 1):
+            try:
+                with self._session_factory() as session:
+                    with session.begin():
+                        return RagChatJobRepository(session).complete_native_summary_if_fenced(**kwargs)
+            except Exception as error:
+                if transient_db_errno(error) is None or attempt == self._summary_retry.retries:
+                    raise
+                time.sleep(self._summary_retry.backoff_seconds * (2 ** attempt) * (0.5 + random.random()))
+        raise AssertionError("unreachable")
 
     def invalidate_native_summary_if_fenced(self, **kwargs) -> bool:
         with self._session_factory() as session:

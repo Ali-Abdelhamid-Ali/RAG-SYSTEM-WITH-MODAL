@@ -54,3 +54,74 @@ def test_source_revision_migration_follows_native_refs() -> None:
     assert 'down_revision = "20260930_raven_native_refs"' in source
     assert '"source_revision"' in source
     assert '"raven_source_revision"' in source
+
+
+def test_reply_lookup_index_model_and_reversible_migration():
+    import importlib.util
+    from pathlib import Path
+    from types import SimpleNamespace
+    from scr.DB.models.rag_chat_job import RagChatJob
+
+    name = 'ix_rag_chat_jobs_owner_channel_reply'
+    index = next(index for index in RagChatJob.__table__.indexes if index.name == name)
+    assert [column.name for column in index.columns] == [
+        'owner_user_id', 'site', 'channel_id', 'raven_reply_message_id'
+    ]
+    spec = importlib.util.spec_from_file_location('reply_lookup_revision', Path(__file__).resolve().parents[3] / 'alembic/versions/20261125_reply_lookup_index.py')
+    revision = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(revision)
+    assert revision.down_revision == '20261109_owner_epoch'
+    calls = []
+    original = revision.op
+    try:
+        revision.op = SimpleNamespace(
+            create_index=lambda *args, **kwargs: calls.append(('create', args, kwargs)),
+            drop_index=lambda *args, **kwargs: calls.append(('drop', args, kwargs)),
+        )
+        revision.upgrade()
+        revision.downgrade()
+    finally:
+        revision.op = original
+    assert calls[0][0] == 'create' and calls[0][1][0] == name
+    assert calls[1][0] == 'drop' and calls[1][1][0] == name
+
+
+@pytest.mark.non_rag_mariadb
+def test_reply_index_upgrade_and_downgrade_on_mariadb(migrated_native_schema, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import inspect
+
+    spec = importlib.util.spec_from_file_location('reply_lookup_mariadb_revision', Path(__file__).resolve().parents[3] / 'alembic/versions/20261125_reply_lookup_index.py')
+    revision = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(revision)
+    with migrated_native_schema.connect() as connection:
+        monkeypatch.setattr(revision, 'op', Operations(MigrationContext.configure(connection)))
+        assert revision.INDEX in {item['name'] for item in inspect(connection).get_indexes('rag_chat_jobs')}
+        revision.downgrade()
+        assert revision.INDEX not in {item['name'] for item in inspect(connection).get_indexes('rag_chat_jobs')}
+        revision.upgrade()
+        assert revision.INDEX in {item['name'] for item in inspect(connection).get_indexes('rag_chat_jobs')}
+
+
+@pytest.mark.non_rag_mariadb
+def test_summary_frontier_upgrade_and_downgrade_on_mariadb(migrated_native_schema, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import inspect
+
+    spec = importlib.util.spec_from_file_location('summary_frontier_mariadb_revision', Path(__file__).resolve().parents[3] / 'alembic/versions/20261125_summary_frontier.py')
+    revision = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(revision)
+    columns = {'summary_frontier_question_id', 'summary_frontier_revision', 'summary_frontier_question'}
+    with migrated_native_schema.connect() as connection:
+        monkeypatch.setattr(revision, 'op', Operations(MigrationContext.configure(connection)))
+        assert columns <= {item['name'] for item in inspect(connection).get_columns('rag_chat_jobs')}
+        revision.downgrade()
+        assert columns.isdisjoint({item['name'] for item in inspect(connection).get_columns('rag_chat_jobs')})
+        revision.upgrade()
+        assert columns <= {item['name'] for item in inspect(connection).get_columns('rag_chat_jobs')}

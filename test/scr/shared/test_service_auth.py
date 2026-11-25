@@ -968,3 +968,13 @@ def test_signed_request_rejects_method_path_scope_digest_or_algorithm_tampering(
             )
         )
     assert replay.calls == []
+
+
+def test_keyring_rejects_symlink_even_with_safe_target(tmp_path):
+    from scr.shared.service_auth import _read_keyring_file
+
+    target = _keyring_file(tmp_path)
+    link = tmp_path / 'link.json'
+    link.symlink_to(target)
+    with pytest.raises(ServiceAuthConfigurationError):
+        _read_keyring_file(link)

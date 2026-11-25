@@ -235,6 +235,26 @@ def job_root_run_id(job_id: UUID, traceparent: str | None, accepted_at: datetime
     return _run_uuid(trace_id, span_id, accepted_at.replace(tzinfo=UTC) if accepted_at.tzinfo is None else accepted_at)
 
 
+def _install_safe_langsmith_logging() -> None:
+    """Sanitize SDK records at creation, including future descendant loggers."""
+    previous = logging.getLogRecordFactory()
+    if getattr(previous, "_rag_safe_langsmith", False):
+        return
+
+    def safe_record(*args, **kwargs):
+        record = previous(*args, **kwargs)
+        if record.name == "langsmith" or record.name.startswith("langsmith."):
+            record.msg = "LangSmith SDK event"
+            record.args = ()
+            record.exc_info = None
+            record.exc_text = None
+            record.stack_info = None
+        return record
+
+    safe_record._rag_safe_langsmith = True
+    logging.setLogRecordFactory(safe_record)
+
+
 class _StudentFeedbackSDKLogFilter(logging.Filter):
     def filter(self, record):
         if record.funcName == 'create_feedback':
@@ -788,6 +808,7 @@ class LangSmithTraceExporter:
         receipt_directory: str | None = None,
     ) -> None:
         self._settings = settings
+        _install_safe_langsmith_logging()
         sdk_logger=logging.getLogger('langsmith.client')
         if not any(isinstance(f,_StudentFeedbackSDKLogFilter) for f in sdk_logger.filters):
             sdk_logger.addFilter(_StudentFeedbackSDKLogFilter())
