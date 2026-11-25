@@ -22,7 +22,7 @@ from scr.stores.documents.semantic_chunker import (
 )
 from scr.stores.embeddings.batching import EmbeddingItem, plan_embedding_batches
 from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import ModalBGEHybridEmbeddingProvider
-from scr.stores.library.semantic_checkpoint import SemanticCheckpoint
+from scr.stores.library.semantic_checkpoint import CheckpointSettings, SemanticCheckpoint
 
 
 class _SemanticEmbeddingAdapter:
@@ -201,7 +201,7 @@ class LibrarySemanticIngestionSettings:
         )
 
 
-def build_library_ingestion_graph(*, hybrid_embedder, embedding_timeout_seconds=60, settings=None):
+def build_library_ingestion_graph(*, hybrid_embedder, embedding_timeout_seconds=60, settings=None, checkpoint_settings=None):
     """Build the ingestion graph from one frozen settings object.
 
     ``settings`` is the process-owned
@@ -259,7 +259,7 @@ def build_library_ingestion_graph(*, hybrid_embedder, embedding_timeout_seconds=
         max_units=settings.max_units,
         max_characters=settings.max_characters,
     )
-    checkpoint = SemanticCheckpoint(settings.checkpoint_root, f'{MODEL_REVISION}:{expected}:dense-window-v1')
+    checkpoint = SemanticCheckpoint(settings.checkpoint_root, f'{MODEL_REVISION}:{expected}:dense-window-v1', settings=checkpoint_settings or CheckpointSettings.from_environment())
     return build_document_ingestion_graph(
         chunker=SemanticDocumentChunker(
             embed=_SemanticEmbeddingAdapter(hybrid_embedder, embedding_timeout_seconds,

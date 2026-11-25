@@ -590,10 +590,15 @@ class LmsSyncService:
             # (a principal that lost its role) than an LMS with no course:
             # refuse before the import records every node as missing.
             raise LmsSyncRejected("the LMS catalogue is empty while LMS resources exist", code="lms_catalogue_suspicious")
-        summary = _transaction(
-            self._session_factory,
-            lambda repository: import_lms_catalog(repository=repository, actor=self._actor, pages=pages),
-        )
+        def import_and_queue(repository: LibraryRepository):
+            summary = import_lms_catalog(repository=repository, actor=self._actor, pages=pages)
+            repository.queue_lms_retitles(
+                lesson_aliases={node.local_alias for node in summary.retitled if node.kind == "lesson"},
+                course_refs={canonical_lms_course_ref(node.name) for node in summary.retitled if node.kind == "course"},
+            )
+            return summary
+
+        summary = _transaction(self._session_factory, import_and_queue)
         assert isinstance(summary, LmsImportSummary)
         counters = _Counters(force_restage=options is not None and options.force_restage)
         states = self._states()
@@ -1010,39 +1015,41 @@ class LmsSyncService:
         in ``restaged``, so it is not reindexed twice here.
         """
 
-        lesson_aliases = {node.local_alias for node in retitled if node.kind == "lesson" and node.local_alias in lesson_titles}
-        course_refs = {canonical_lms_course_ref(node.name) for node in retitled if node.kind == "course"}
-        if not lesson_aliases and not course_refs:
-            return
+        pending = _transaction(self._session_factory, lambda repository: repository.pending_lms_retitles())
         for state in states.values():
-            if state.resource_id in restaged or state.active_version_id is None or state.publication_state != "published":
-                continue
-            if state.lesson_ref not in lesson_aliases and state.course_ref not in course_refs:
+            token = pending.get(state.resource_id)
+            if token is None or state.active_version_id is None or state.publication_state != "published":
                 continue
             beat()
 
-            def reindex(repository: LibraryRepository, state: LmsResourceState = state) -> None:
-                title = lesson_titles.get(state.lesson_ref or "")
-                if state.component == "notes" and title is not None and state.source_digest is not None:
-                    repository.refresh_lms_resource(
-                        actor=self._actor, resource_id=state.resource_id, title=title,
-                        source_digest=state.source_digest, source_modified=None,
+            def reindex(repository: LibraryRepository, state: LmsResourceState = state, token: str = token) -> bool:
+                if not repository.consume_lms_retitle(resource_id=state.resource_id, token=token):
+                    return False
+                if state.resource_id not in restaged:
+                    title = lesson_titles.get(state.lesson_ref or "")
+                    if state.component == "notes" and title is not None and state.source_digest is not None:
+                        repository.refresh_lms_resource(
+                            actor=self._actor, resource_id=state.resource_id, title=title,
+                            source_digest=state.source_digest, source_modified=None,
+                        )
+                    version = repository.stage_reindex_version(
+                        actor=self._actor, resource_id=state.resource_id, source_version_id=state.active_version_id,
+                        index_profile=self._profile,
                     )
-                version = repository.stage_reindex_version(
-                    actor=self._actor, resource_id=state.resource_id, source_version_id=state.active_version_id,
-                    index_profile=self._profile,
-                )
-                repository.accept_index_job(
-                    actor=self._actor, resource_id=state.resource_id, version_id=version.id,
-                    max_attempts=self._max_attempts,
-                )
+                    repository.accept_index_job(
+                        actor=self._actor, resource_id=state.resource_id, version_id=version.id,
+                        max_attempts=self._max_attempts,
+                    )
+                repository.finish_lms_retitle(resource_id=state.resource_id, token=token)
+                return state.resource_id not in restaged
 
             try:
-                _transaction(self._session_factory, reindex)
+                staged = _transaction(self._session_factory, reindex)
             except LibraryConflict:
                 counters.fail("lms_source_conflict")
                 continue
-            counters.reindexed += 1
+            if staged:
+                counters.reindexed += 1
 
 
 def _extraction_retry_due(state: LmsResourceState) -> bool:

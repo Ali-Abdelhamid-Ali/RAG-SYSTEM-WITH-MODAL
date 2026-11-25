@@ -401,3 +401,48 @@ def test_a_claimed_upload_index_job_has_no_lms_placement(session) -> None:
     assert (context.lesson_ref, context.component, context.lesson_title, context.course_title) == (None, None, None, None)
     # A private upload's title (usually its file name) never reaches Qdrant.
     assert context.resource_title is None
+
+
+def test_lms_inventory_does_not_fetch_version_content_for_normal_state(session):
+    from sqlalchemy import event
+
+    repository = LibraryRepository(session)
+    _tree(repository, lessons=True)
+    resource = repository.create_resource(actor=MODERATOR, draft=_lms_draft())
+    repository.stage_source_version(actor=SYNC, resource_id=resource.id,
+        draft=SourceVersionDraft("public/oph/l1/notes.txt", _digest("body"), "notes.txt", "text/plain"))
+    session.flush()
+    statements = []
+    def capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            statements.append(statement.lower())
+    event.listen(session.bind, "before_cursor_execute", capture)
+    try:
+        assert len(repository.list_lms_resources(actor=MODERATOR)) == 1
+    finally:
+        event.remove(session.bind, "before_cursor_execute", capture)
+    assert not any("extracted_text" in sql or "extraction_manifest" in sql for sql in statements)
+
+
+def test_lms_inventory_counts_history_without_loading_history_rows(session):
+    from sqlalchemy import event
+
+    repository = LibraryRepository(session)
+    _tree(repository, lessons=True)
+    resource = repository.create_resource(actor=MODERATOR, draft=_lms_draft())
+    for index in range(30):
+        repository.stage_source_version(actor=SYNC, resource_id=resource.id,
+            draft=SourceVersionDraft(f"public/oph/l1/{index}.txt", _digest("body"), "notes.txt", "text/plain"))
+    session.flush()
+    statements = []
+    def capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+        sql = statement.lower()
+        if "from rag_library_versions" in sql:
+            statements.append(sql)
+    event.listen(session.bind, "before_cursor_execute", capture)
+    try:
+        states = repository.list_lms_resources(actor=MODERATOR)
+    finally:
+        event.remove(session.bind, "before_cursor_execute", capture)
+    assert states[0].latest_original_streak == 30
+    assert all("limit" in sql or "count(" in sql for sql in statements)

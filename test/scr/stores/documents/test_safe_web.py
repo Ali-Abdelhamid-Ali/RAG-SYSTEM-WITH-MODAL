@@ -204,7 +204,7 @@ def test_load_public_webpage_uses_one_decreasing_deadline_across_chunked_body_re
     monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _Connection.response = _Response(200, b"<p>" + b"x" * (safe_web._WEB_READ_CHUNK_BYTES + 4) + b"</p>")
-    times = iter((0.0, 0.0, 1.0, 3.0, 4.0))
+    times = iter((0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 3.0, 4.0))
     monkeypatch.setattr(safe_web, "monotonic", lambda: next(times))
     monkeypatch.setattr(safe_web, "validate_public_url", lambda _url: _public_target("93.184.216.34"))
     monkeypatch.setattr(safe_web, "_PinnedHTTPConnection", _Connection)
@@ -228,3 +228,61 @@ def test_load_public_webpage_rejects_a_slow_chunked_body_at_the_total_deadline(
     with pytest.raises(safe_web.SafeWebFetchError, match="total timeout"):
         safe_web.load_public_webpage("http://public.example/course")
     assert _Connection.instances[0].closed
+
+
+def test_body_reads_available_bytes_without_waiting_for_chunk_fill(monkeypatch):
+    class PartialResponse(_Response):
+        def read(self, limit):
+            raise AssertionError("buffer-filling read may exceed deadline")
+        def read1(self, limit):
+            return super().read(min(limit, 1))
+    response = PartialResponse(200, b"abc")
+    connection = _Connection()
+    assert safe_web._read_bounded_body(response=response, connection=connection, deadline=safe_web.monotonic() + 10) == b"abc"
+
+
+def test_dns_resolution_respects_independent_timeout(monkeypatch):
+    import threading
+    gate = threading.Event()
+    monkeypatch.setattr(safe_web, "validate_public_url", lambda _url: gate.wait(1) or _public_target("93.184.216.34"))
+    settings = safe_web.SafeWebSettings(dns_timeout_seconds=0.01, header_timeout_seconds=1, total_timeout_seconds=1)
+    try:
+        with pytest.raises(safe_web.SafeWebFetchError, match="DNS"):
+            safe_web.load_public_webpage("http://public.example", settings=settings)
+    finally:
+        gate.set()
+
+
+def test_headers_respect_independent_timeout(monkeypatch):
+    import threading
+    gate = threading.Event()
+    class SlowHeaders(_Connection):
+        def getresponse(self):
+            gate.wait(1)
+            return _Response(200, b"ok")
+    monkeypatch.setattr(safe_web, "validate_public_url", lambda _url: _public_target("93.184.216.34"))
+    monkeypatch.setattr(safe_web, "_PinnedHTTPConnection", SlowHeaders)
+    settings = safe_web.SafeWebSettings(dns_timeout_seconds=1, header_timeout_seconds=0.01, total_timeout_seconds=1)
+    try:
+        with pytest.raises(safe_web.SafeWebFetchError, match="headers"):
+            safe_web.load_public_webpage("http://public.example", settings=settings)
+    finally:
+        gate.set()
+
+
+def test_slow_single_body_read_cannot_outlive_total_fetch_deadline(monkeypatch):
+    import threading
+    gate = threading.Event()
+    class SlowBody(_Response):
+        def read1(self, _limit):
+            gate.wait(0.3)
+            return b''
+    _Connection.response = SlowBody(200, b'<p>content</p>')
+    monkeypatch.setattr(safe_web, 'validate_public_url', lambda _url: _public_target('93.184.216.34'))
+    monkeypatch.setattr(safe_web, '_PinnedHTTPConnection', _Connection)
+    policy = safe_web.SafeWebSettings(total_timeout_seconds=0.01, dns_timeout_seconds=0.01, header_timeout_seconds=0.01)
+    try:
+        with pytest.raises(safe_web.SafeWebFetchError, match='body'):
+            safe_web.load_public_webpage('http://public.example', settings=policy)
+    finally:
+        gate.set()

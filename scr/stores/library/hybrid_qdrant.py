@@ -11,6 +11,7 @@ from hashlib import sha256
 import json
 import math
 import os
+from time import monotonic
 from typing import Any, Iterable, Literal, Mapping, Protocol, Sequence, get_args
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -100,6 +101,16 @@ _HYBRID_INDEXES: dict[str, dict[str, PayloadSchemaType]] = {
         "extraction_manifest_digest": PayloadSchemaType.KEYWORD,
     },
 }
+
+
+def _remaining_timeout(deadline: float | None) -> int | None:
+    if deadline is None:
+        return None
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise TimeoutError("hybrid search deadline exceeded")
+    # Qdrant accepts integer seconds; round up to retain its minimum of one.
+    return math.ceil(remaining)
 
 
 class HybridQdrantError(LibraryQdrantError):
@@ -458,6 +469,7 @@ class LibraryHybridQdrantStore:
         )
         if timeout_seconds is not None and not 1 <= timeout_seconds <= 120:
             raise HybridQdrantError("hybrid search timeout is invalid")
+        deadline = None if timeout_seconds is None else monotonic() + timeout_seconds
         batches: list[list] = []
         for request in prepared.requests:
             result = self._client.query_points(
@@ -467,7 +479,7 @@ class LibraryHybridQdrantStore:
                 limit=request.limit,
                 with_payload=True,
                 with_vectors=False,
-                timeout=timeout_seconds,
+                timeout=_remaining_timeout(deadline),
                 using=request.using,
                 search_params=request.params,
             )
@@ -496,11 +508,12 @@ class LibraryHybridQdrantStore:
         by_collection: dict[str, list[int]] = {}
         for position, item in enumerate(prepared):
             by_collection.setdefault(item.collection_name, []).append(position)
+        deadline = None if timeout_seconds is None else monotonic() + timeout_seconds
         batches: list[list[list]] = [[] for _ in prepared]
         for collection, positions in by_collection.items():
             requests = [request for position in positions for request in prepared[position].requests]
             responses = self._client.query_batch_points(
-                collection_name=collection, requests=requests, timeout=timeout_seconds,
+                collection_name=collection, requests=requests, timeout=_remaining_timeout(deadline),
             )
             if not isinstance(responses, list) or len(responses) != len(requests):
                 raise HybridQdrantError("hybrid Qdrant search response is invalid")
