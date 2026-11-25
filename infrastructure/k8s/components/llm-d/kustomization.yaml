@@ -1,0 +1,38 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+- router.yaml
+- modelserver.yaml
+- network-policies.yaml
+- monitoring.yaml
+patches:
+- target:
+    kind: Deployment
+    name: gateway
+  patch: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: gateway\nspec:\n  template:\n    spec:\n   \
+    \   containers:\n      - name: gateway\n        env:\n        - name: MODAL_PROXY_TOKEN\n          $patch: delete\n\
+    \        - name: MEDMO_SERVER_URL\n          $patch: delete\n        - name: BGE_SERVER_URL\n          $patch:\
+    \ delete\n        - name: RERANKER_SERVER_URL\n          $patch: delete\n        - name: HYBRID_BGE_SERVER_URL\n\
+    \          $patch: delete\n        - name: GPU_SCALE_URL\n          $patch: delete\n        envFrom:\n     \
+    \   - configMapRef:\n            name: gateway-config\n        - secretRef:\n            name: rag-llmd-client\n"
+- target:
+    kind: ConfigMap
+    name: gateway-config
+  patch: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: gateway-config\ndata:\n  MEDMO_SERVER_URL: https://medmo-epp:8443\n\
+    \  BGE_SERVER_URL: https://medmo-epp:8443\n  RERANKER_SERVER_URL: https://medmo-epp:8443\n  HYBRID_BGE_SERVER_URL:\
+    \ https://medmo-epp:8443\n  GPU_SCALE_URL: ''\n  GATEWAY_MEDMO_READINESS_PATH: /readyz\n  GATEWAY_RETRIEVAL_READINESS_PATH:\
+    \ /readyz\n"
+- target:
+    kind: ConfigMap
+    name: dispatcher-config
+  patch: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: dispatcher-config\ndata:\n  RAVEN_GPU_SCALE_ENABLED:\
+    \ 'false'\n"
+- target:
+    kind: NetworkPolicy
+    name: allow-modal-via-egress-proxy
+  patch: "$patch: delete\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: allow-modal-via-egress-proxy\n"
+- target:
+    kind: ExternalSecret
+    name: rag-gateway-env
+  patch: "apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata:\n  name: rag-gateway-env\nspec:\n\
+    \  data:\n  - secretKey: GATEWAY_API_KEYS\n    remoteRef:\n      key: rag/rag-gateway-env\n      property: GATEWAY_API_KEYS\n"

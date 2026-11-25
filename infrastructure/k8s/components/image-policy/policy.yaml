@@ -1,0 +1,62 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: rag-image-and-pod-security
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+  - name: require-digest
+    match:
+      any:
+      - resources:
+          kinds:
+          - Pod
+          namespaces:
+          - rag-assistant
+          - rag-data
+    validate:
+      message: Every workload image must use its reviewed sha256 digest.
+      foreach:
+      - list: request.object.spec.containers
+        pattern:
+          image: '*@sha256:*'
+      - list: request.object.spec.initContainers || `[]`
+        pattern:
+          image: '*@sha256:*'
+      - list: request.object.spec.ephemeralContainers || `[]`
+        pattern:
+          image: '*@sha256:*'
+  - name: restricted
+    match:
+      any:
+      - resources:
+          kinds:
+          - Pod
+          namespaces:
+          - rag-assistant
+          - rag-data
+    validate:
+      podSecurity:
+        level: restricted
+        version: v1.32
+  - name: forbid-latest
+    match:
+      any:
+      - resources:
+          kinds:
+          - Pod
+          namespaces:
+          - rag-assistant
+          - rag-data
+    validate:
+      message: Floating latest tags are forbidden even when combined with a digest.
+      foreach:
+      - list: request.object.spec.containers
+        pattern:
+          image: '!*:latest*'
+      - list: request.object.spec.initContainers || `[]`
+        pattern:
+          image: '!*:latest*'

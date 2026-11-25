@@ -1,0 +1,68 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: medmo-epp
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: medmo-epp
+  endpoints:
+  - port: http-metrics
+    path: /metrics
+    scheme: https
+    tlsConfig:
+      insecureSkipVerify: true
+    interval: 15s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: medmo
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: medmo
+  podMetricsEndpoints:
+  - port: modelserver
+    path: /metrics
+    interval: 15s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: rag-gpu
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  groups:
+  - name: rag.gpu
+    rules:
+    - alert: GpuUnhealthy
+      expr: max(DCGM_FI_DEV_XID_ERRORS) > 0
+      for: 2m
+      labels:
+        severity: critical
+      annotations:
+        summary: GPU XID hardware errors; drain and investigate the L40S node.
+    - alert: GpuKvPressure
+      expr: max(sglang:token_usage) > 0.9
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: SGLang KV occupancy exceeds 90%; check queued work and calibrated concurrency.
+    - alert: GpuColdStartStalled
+      expr: kube_deployment_spec_replicas{namespace="rag-assistant",deployment="medmo"} > 0 and kube_deployment_status_replicas_available{namespace="rag-assistant",deployment="medmo"}
+        == 0
+      for: 20m
+      labels:
+        severity: critical
+      annotations:
+        summary: GPU was requested but has no ready model servers.

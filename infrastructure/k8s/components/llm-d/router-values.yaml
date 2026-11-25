@@ -1,0 +1,77 @@
+# Source: llm-d release-1.0 guides/recipes/router/base.values.yaml and the
+# v1.0.0 standalone chart (OCI digest recorded in README). Rendered offline.
+router:
+  modelServers:
+    type: sglang
+    protocol: http
+    matchLabels:
+      app.kubernetes.io/name: medmo
+    targetPorts:
+      - number: 8080
+  inferencePool:
+    create: true
+    failureMode: FailClose
+  extraServicePorts:
+    - name: https
+      port: 8443
+      protocol: TCP
+      targetPort: 8443
+  epp:
+    replicas: 1
+    flags:
+      v: 2
+    pluginsConfigFile: rag-plugins.yaml
+    # passthrough-parser is the chart's documented request-format-agnostic
+    # path. All four custom routes keep the same co-resident backend pool.
+    pluginsConfig:
+      apiVersion: llm-d.ai/v1
+      kind: EndpointPickerConfig
+      plugins:
+        - type: passthrough-parser
+        - type: active-request-scorer
+        - type: session-affinity-scorer
+        - type: inflight-load-producer
+        - type: metrics-data-source
+          parameters:
+            scheme: http
+            path: /metrics
+            insecureSkipVerify: false
+        - type: core-metrics-extractor
+          parameters:
+            defaultEngine: sglang
+      requestHandler:
+        parsers:
+          - pluginRef: passthrough-parser
+      schedulingProfiles:
+        - name: default
+          plugins:
+            - pluginRef: active-request-scorer
+              weight: 1
+            - pluginRef: session-affinity-scorer
+              weight: 1
+    resources:
+      requests: {cpu: '2', memory: 2Gi}
+      limits: {cpu: '2', memory: 2Gi}
+  monitoring:
+    prometheus:
+      enabled: false
+      auth:
+        enabled: false
+  proxy:
+    failOpen: false
+    args:
+      - --service-node
+      - envoy-sidecar
+      - --log-level
+      - warn
+      - --concurrency
+      - '2'
+      - --drain-strategy
+      - immediate
+      - --drain-time-s
+      - '60'
+      - -c
+      - /etc/envoy/envoy.yaml
+    resources:
+      requests: {cpu: '2', memory: 1Gi}
+      limits: {cpu: '2', memory: 1Gi}

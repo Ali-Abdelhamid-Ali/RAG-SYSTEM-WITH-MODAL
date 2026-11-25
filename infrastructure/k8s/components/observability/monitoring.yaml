@@ -1,0 +1,583 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: queue-metrics
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: queue-metrics
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+    app.kubernetes.io/name: queue-metrics
+  namespace: rag-assistant
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  progressDeadlineSeconds: 1200
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: queue-metrics
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: queue-metrics
+        app.kubernetes.io/part-of: rag-assistant
+        rag.bdc/network: backend
+    spec:
+      serviceAccountName: queue-metrics
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 60
+      containers:
+      - name: queue-metrics
+        image: registry.invalid/rag-assistant-app:release-20261125
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 10001
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: '0.25'
+            memory: 256Mi
+          limits:
+            cpu: '0.25'
+            memory: 256Mi
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: code
+          mountPath: /opt/metrics
+          readOnly: true
+        - name: metrics-token
+          mountPath: /run/metrics
+          readOnly: true
+        command:
+        - python
+        - /opt/metrics/queue_metrics.py
+        env:
+        - name: QUEUE_METRICS_DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: rag-scaler
+              key: QUEUE_METRICS_DATABASE_URL
+        ports:
+        - name: metrics
+          containerPort: 9108
+        startupProbe:
+          tcpSocket:
+            port: metrics
+          periodSeconds: 30
+          timeoutSeconds: 3
+          failureThreshold: 3
+        readinessProbe:
+          tcpSocket:
+            port: metrics
+          periodSeconds: 30
+          timeoutSeconds: 3
+          failureThreshold: 3
+        livenessProbe:
+          tcpSocket:
+            port: metrics
+          periodSeconds: 30
+          timeoutSeconds: 3
+          failureThreshold: 3
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
+      volumes:
+      - name: tmp
+        emptyDir:
+          sizeLimit: 4Gi
+      - name: code
+        configMap:
+          name: queue-metrics-code
+      - name: metrics-token
+        secret:
+          secretName: rag-app-files
+          defaultMode: 288
+          items:
+          - key: metrics-token
+            path: token
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: queue-metrics
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: queue-metrics
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: queue-metrics
+      priorityClassName: rag-critical
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: queue-metrics
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: queue-metrics
+  unhealthyPodEvictionPolicy: AlwaysAllow
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: queue-metrics
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+    app.kubernetes.io/name: queue-metrics
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: queue-metrics
+  ports:
+  - name: metrics
+    port: 9108
+    targetPort: metrics
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: api
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: api
+  namespaceSelector:
+    matchNames:
+    - rag-assistant
+  endpoints:
+  - port: metrics
+    path: /metrics
+    interval: 30s
+    scrapeTimeout: 10s
+    honorLabels: false
+    authorization:
+      type: Bearer
+      credentials:
+        name: rag-app-files
+        key: metrics-token
+  jobLabel: app.kubernetes.io/name
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: dispatcher
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dispatcher
+  namespaceSelector:
+    matchNames:
+    - rag-assistant
+  endpoints:
+  - port: metrics
+    path: /metrics
+    interval: 30s
+    scrapeTimeout: 10s
+    honorLabels: false
+    authorization:
+      type: Bearer
+      credentials:
+        name: rag-app-files
+        key: metrics-token
+  jobLabel: app.kubernetes.io/name
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: raven-inbox
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: raven-inbox
+  namespaceSelector:
+    matchNames:
+    - rag-assistant
+  endpoints:
+  - port: metrics
+    path: /metrics
+    interval: 30s
+    scrapeTimeout: 10s
+    honorLabels: false
+    authorization:
+      type: Bearer
+      credentials:
+        name: rag-app-files
+        key: metrics-token
+  jobLabel: app.kubernetes.io/name
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: library-worker
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: library-worker
+  namespaceSelector:
+    matchNames:
+    - rag-assistant
+  endpoints:
+  - port: metrics
+    path: /metrics
+    interval: 30s
+    scrapeTimeout: 10s
+    honorLabels: false
+    authorization:
+      type: Bearer
+      credentials:
+        name: rag-app-files
+        key: metrics-token
+  jobLabel: app.kubernetes.io/name
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: queue-metrics
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: queue-metrics
+  namespaceSelector:
+    matchNames:
+    - rag-assistant
+  endpoints:
+  - port: metrics
+    path: /metrics
+    interval: 30s
+    scrapeTimeout: 20s
+    honorLabels: false
+    authorization:
+      type: Bearer
+      credentials:
+        name: rag-app-files
+        key: metrics-token
+  jobLabel: app.kubernetes.io/name
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: gateway
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gateway
+  namespaceSelector:
+    matchNames:
+    - rag-assistant
+  endpoints:
+  - port: https
+    path: /metrics
+    interval: 30s
+    scrapeTimeout: 10s
+    honorLabels: false
+    scheme: https
+    tlsConfig:
+      ca:
+        secret:
+          name: rag-ingress-ca
+          key: ca.crt
+      serverName: gateway
+  jobLabel: app.kubernetes.io/name
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: mariadb-rag
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mariadb-rag
+  namespaceSelector:
+    matchNames:
+    - rag-assistant
+  endpoints:
+  - port: metrics
+    path: /metrics
+    interval: 30s
+    scrapeTimeout: 10s
+    honorLabels: false
+  jobLabel: app.kubernetes.io/name
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: redis
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: redis
+  namespaceSelector:
+    matchNames:
+    - rag-assistant
+  endpoints:
+  - port: metrics
+    path: /metrics
+    interval: 30s
+    scrapeTimeout: 10s
+    honorLabels: false
+  jobLabel: app.kubernetes.io/name
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: auth-replay
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: auth-replay
+  namespaceSelector:
+    matchNames:
+    - rag-assistant
+  endpoints:
+  - port: metrics
+    path: /metrics
+    interval: 30s
+    scrapeTimeout: 10s
+    honorLabels: false
+  jobLabel: app.kubernetes.io/name
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: qdrant
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: qdrant
+  namespaceSelector:
+    matchNames:
+    - rag-assistant
+  endpoints:
+  - port: data
+    path: /metrics
+    interval: 30s
+    scrapeTimeout: 10s
+    honorLabels: false
+    authorization:
+      type: Bearer
+      credentials:
+        name: rag-qdrant
+        key: QDRANT__SERVICE__API_KEY
+  jobLabel: app.kubernetes.io/name
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: rag-slos
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  groups:
+  - name: rag.slos
+    rules:
+    - alert: QuestionP95TooHigh
+      expr: max(rag_question_duration_p95_seconds) > 10
+      for: 10m
+      labels:
+        severity: warning
+      annotations:
+        summary: Acceptance-to-delivery question p95 exceeds the 10s objective.
+        runbook_url: https://runbooks.internal.invalid/rag/QuestionP95TooHigh
+    - alert: QuestionErrorRateHigh
+      expr: max(rag_question_error_ratio) > 0.01
+      for: 5m
+      labels:
+        severity: critical
+      annotations:
+        summary: Terminal question failure ratio exceeds 1%.
+        runbook_url: https://runbooks.internal.invalid/rag/QuestionErrorRateHigh
+    - alert: ChatQueueDeep
+      expr: max(rag_chat_queue_depth) > 96
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: Durable chat backlog exceeds one dispatcher concurrency budget.
+        runbook_url: https://runbooks.internal.invalid/rag/ChatQueueDeep
+    - alert: ChatQueueTooOld
+      expr: max(rag_chat_queue_oldest_seconds) > 420
+      for: 2m
+      labels:
+        severity: critical
+      annotations:
+        summary: Oldest chat approaches the 480s acceptance deadline.
+        runbook_url: https://runbooks.internal.invalid/rag/ChatQueueTooOld
+    - alert: LibraryQueueTooOld
+      expr: max(rag_library_queue_oldest_seconds) > 3600
+      for: 15m
+      labels:
+        severity: warning
+      annotations:
+        summary: Ingestion or LMS synchronization has waited more than an hour.
+        runbook_url: https://runbooks.internal.invalid/rag/LibraryQueueTooOld
+    - alert: GatewayCircuitOpen
+      expr: max(gateway_circuit_state) == 2
+      for: 2m
+      labels:
+        severity: critical
+      annotations:
+        summary: A model upstream circuit is open.
+        runbook_url: https://runbooks.internal.invalid/rag/GatewayCircuitOpen
+    - alert: GatewayErrorRateHigh
+      expr: sum(rate(gateway_requests_total{status=~"5.."}[5m])) / clamp_min(sum(rate(gateway_requests_total[5m])),
+        0.001) > 0.01
+      for: 5m
+      labels:
+        severity: critical
+      annotations:
+        summary: Gateway 5xx ratio exceeds 1%.
+        runbook_url: https://runbooks.internal.invalid/rag/GatewayErrorRateHigh
+    - alert: QueueExporterUnavailable
+      expr: max(rag_queue_scrape_success) == 0 or absent(rag_queue_scrape_success)
+      for: 5m
+      labels:
+        severity: critical
+      annotations:
+        summary: Queue metrics are unavailable; check read-only SQL credential and connectivity.
+        runbook_url: https://runbooks.internal.invalid/rag/QueueExporterUnavailable
+    - alert: LmsDailyEnqueueFailed
+      expr: kube_job_status_failed{namespace="rag-assistant",job_name=~"lms-sync-.*"} > 0
+      for: 5m
+      labels:
+        severity: critical
+      annotations:
+        summary: Daily LMS enqueue failed; verify CronJob and the durable queue.
+        runbook_url: https://runbooks.internal.invalid/rag/LmsDailyEnqueueFailed
+    - alert: BackupMissingOrStale
+      expr: time() - max(rag_backup_last_success_timestamp_seconds{application="rag-assistant"}) > 90000 or absent(rag_backup_last_success_timestamp_seconds{application="rag-assistant"})
+      for: 30m
+      labels:
+        severity: critical
+      annotations:
+        summary: No verified successful application backup within 25 hours.
+        runbook_url: https://runbooks.internal.invalid/rag/BackupMissingOrStale
+    - alert: ApplicationMetricsMissing
+      expr: up{namespace="rag-assistant",job=~"api|dispatcher|raven-inbox|gateway|queue-metrics"} == 0
+      for: 5m
+      labels:
+        severity: critical
+      annotations:
+        summary: A serving or queue metrics target is down.
+        runbook_url: https://runbooks.internal.invalid/rag/ApplicationMetricsMissing
+    - alert: QuestionSloWindowTruncated
+      expr: max(rag_question_duration_samples_truncated) > 0
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: More than 5000 completions in 5m; increase the reviewed bounded SLO sample capacity.
+    - alert: GatewayCapacityControllerUnavailable
+      expr: max(rag_gateway_capacity_reconcile_success) == 0 or absent(rag_gateway_capacity_reconcile_success)
+      for: 5m
+      labels:
+        severity: critical
+      annotations:
+        summary: Gateway scaling is paused; existing admitted gateway pods retain their safe allocations.
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: gateway-capacity
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gateway-capacity
+  namespaceSelector:
+    matchNames:
+    - rag-assistant
+  endpoints:
+  - port: metrics
+    path: /metrics
+    interval: 30s
+    scrapeTimeout: 20s
+    honorLabels: false
+    authorization:
+      type: Bearer
+      credentials:
+        name: rag-app-files
+        key: metrics-token
+  jobLabel: app.kubernetes.io/name

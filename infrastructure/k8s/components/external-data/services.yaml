@@ -1,0 +1,71 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: mariadb-rag
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+    app.kubernetes.io/name: mariadb-rag
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+spec:
+  type: ExternalName
+  externalName: mariadb-rag.managed.internal.invalid
+  ports:
+  - name: data
+    port: 3306
+    targetPort: 3306
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+    app.kubernetes.io/name: redis
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+spec:
+  type: ExternalName
+  externalName: redis.managed.internal.invalid
+  ports:
+  - name: data
+    port: 6379
+    targetPort: 6379
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: auth-replay
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+    app.kubernetes.io/name: auth-replay
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+spec:
+  type: ExternalName
+  externalName: auth-replay.managed.internal.invalid
+  ports:
+  - name: data
+    port: 6379
+    targetPort: 6379
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qdrant
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+    app.kubernetes.io/name: qdrant
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+spec:
+  type: ExternalName
+  externalName: qdrant.managed.internal.invalid
+  ports:
+  - name: data
+    port: 6333
+    targetPort: 6333

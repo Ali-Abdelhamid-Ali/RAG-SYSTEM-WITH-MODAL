@@ -1,0 +1,1430 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: api
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+    app.kubernetes.io/name: api
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '0'
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  progressDeadlineSeconds: 1200
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: api
+        app.kubernetes.io/part-of: rag-assistant
+        rag.bdc/network: backend
+    spec:
+      serviceAccountName: api
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 660
+      containers:
+      - name: api
+        image: registry.invalid/rag-assistant-app:release-20261125
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 10001
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: '2'
+            memory: 3Gi
+          limits:
+            cpu: '2'
+            memory: 3Gi
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: runtime-keys
+          mountPath: /run/rag-secrets
+          readOnly: true
+        - name: originals
+          mountPath: /var/lib/raven-library/originals
+        - name: mobile-images
+          mountPath: /var/lib/rag-mobile-images
+        - name: api-tls
+          mountPath: /run/api-tls
+          readOnly: true
+        command:
+        - uvicorn
+        - scr.main:app
+        - --host
+        - 0.0.0.0
+        - --port
+        - '8443'
+        - --no-proxy-headers
+        - --workers
+        - '1'
+        - --ssl-certfile
+        - /run/api-tls/tls.crt
+        - --ssl-keyfile
+        - /run/api-tls/tls.key
+        envFrom:
+        - configMapRef:
+            name: api-config
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: rag-app-env
+              key: DATABASE_URL
+        - name: RAVEN_CHAT_SERVICE_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: rag-app-env
+              key: RAVEN_CHAT_SERVICE_TOKEN
+        - name: RAVEN_CHAT_CURSOR_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: rag-app-env
+              key: RAVEN_CHAT_CURSOR_SECRET
+        - name: MODEL_GATEWAY_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: rag-app-env
+              key: MODEL_GATEWAY_API_KEY
+        - name: RAVEN_LIBRARY_QDRANT_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: rag-app-env
+              key: RAVEN_LIBRARY_QDRANT_API_KEY
+        - name: RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD
+          valueFrom:
+            secretKeyRef:
+              name: rag-app-env
+              key: RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD
+        livenessProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - import ssl, urllib.request; urllib.request.urlopen('https://127.0.0.1:8443/v1/health/chat/live', timeout=3,
+              context=ssl._create_unverified_context()).read()
+          periodSeconds: 15
+          timeoutSeconds: 5
+          failureThreshold: 6
+        readinessProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - import ssl, urllib.request; urllib.request.urlopen('https://127.0.0.1:8443/v1/health/chat/live', timeout=3,
+              context=ssl._create_unverified_context()).read()
+          periodSeconds: 15
+          timeoutSeconds: 5
+          failureThreshold: 6
+        startupProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - import ssl, urllib.request; urllib.request.urlopen('https://127.0.0.1:8443/v1/health/chat/live', timeout=3,
+              context=ssl._create_unverified_context()).read()
+          periodSeconds: 15
+          timeoutSeconds: 5
+          failureThreshold: 8
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
+        ports:
+        - name: https
+          containerPort: 8443
+        - name: metrics
+          containerPort: 9108
+      volumes:
+      - name: tmp
+        emptyDir:
+          sizeLimit: 4Gi
+      - name: source-keys
+        secret:
+          secretName: rag-app-files
+          defaultMode: 288
+      - name: runtime-keys
+        emptyDir:
+          medium: Memory
+          sizeLimit: 4Mi
+      - name: originals
+        persistentVolumeClaim:
+          claimName: rag-library-originals
+      - name: mobile-images
+        persistentVolumeClaim:
+          claimName: rag-mobile-images
+      - name: api-tls
+        secret:
+          secretName: rag-api-tls
+          defaultMode: 288
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: api
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: api
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: api
+      initContainers:
+      - name: keys-init
+        image: registry.invalid/rag-assistant-app:release-20261125
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 10001
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: '0.5'
+            memory: 64Mi
+          limits:
+            cpu: '0.5'
+            memory: 64Mi
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: source-keys
+          mountPath: /source-keys
+          readOnly: true
+        - name: runtime-keys
+          mountPath: /run/rag-secrets
+        command:
+        - python
+        - -c
+        - from pathlib import Path; import os; os.umask(0o077); src=Path('/source-keys'); dst=Path('/run/rag-secrets');
+          [(dst/p.name).write_bytes(p.read_bytes()) for p in src.iterdir() if p.is_file()]; (dst/'ca-bundle.pem').write_bytes(Path('/etc/ssl/certs/ca-certificates.crt').read_bytes()+(src/'internal-ca.crt').read_bytes())
+      - name: originals-init
+        image: registry.invalid/rag-assistant-app:release-20261125
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 10001
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: '0.5'
+            memory: 64Mi
+          limits:
+            cpu: '0.5'
+            memory: 64Mi
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: originals
+          mountPath: /var/lib/raven-library/originals
+        command:
+        - python
+        - -c
+        - from pathlib import Path; import os; os.umask(0o077); root=Path('/var/lib/raven-library/originals'); [(root/d).mkdir(exist_ok=True)
+          for d in ('private','academic','.spool')]
+      priorityClassName: rag-critical
+      hostAliases:
+      - ip: 192.0.2.20
+        hostnames:
+        - university.internal.invalid
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: api
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: api
+  unhealthyPodEvictionPolicy: AlwaysAllow
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+    app.kubernetes.io/name: api
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: api
+  ports:
+  - name: https
+    port: 8443
+    targetPort: https
+  - name: metrics
+    port: 9108
+    targetPort: metrics
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: dispatcher
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dispatcher
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+    app.kubernetes.io/name: dispatcher
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '0'
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  progressDeadlineSeconds: 1200
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dispatcher
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dispatcher
+        app.kubernetes.io/part-of: rag-assistant
+        rag.bdc/network: backend
+    spec:
+      serviceAccountName: dispatcher
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 660
+      containers:
+      - name: dispatcher
+        image: registry.invalid/rag-assistant-app:release-20261125
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 10001
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: '2'
+            memory: 2Gi
+          limits:
+            cpu: '2'
+            memory: 2Gi
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: runtime-keys
+          mountPath: /run/rag-secrets
+          readOnly: true
+        - name: mobile-images
+          mountPath: /var/lib/rag-mobile-images
+        command:
+        - python
+        - -m
+        - scr.integrations.raven_job_dispatcher
+        envFrom:
+        - configMapRef:
+            name: dispatcher-config
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: rag-app-env
+              key: DATABASE_URL
+        - name: RAVEN_CHAT_SERVICE_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: rag-app-env
+              key: RAVEN_CHAT_SERVICE_TOKEN
+        - name: RAVEN_CHAT_CURSOR_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: rag-app-env
+              key: RAVEN_CHAT_CURSOR_SECRET
+        - name: MODEL_GATEWAY_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: rag-app-env
+              key: MODEL_GATEWAY_API_KEY
+        - name: RAVEN_LIBRARY_QDRANT_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: rag-app-env
+              key: RAVEN_LIBRARY_QDRANT_API_KEY
+        - name: RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD
+          valueFrom:
+            secretKeyRef:
+              name: rag-app-env
+              key: RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD
+        livenessProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - import pathlib, sys; sys.exit(0 if b'scr.integrations.raven_job_dispatcher' in pathlib.Path('/proc/1/cmdline').read_bytes()
+              else 1)
+          periodSeconds: 30
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - import pathlib, sys; sys.exit(0 if b'scr.integrations.raven_job_dispatcher' in pathlib.Path('/proc/1/cmdline').read_bytes()
+              else 1)
+          periodSeconds: 30
+          timeoutSeconds: 5
+          failureThreshold: 3
+        startupProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - import pathlib, sys; sys.exit(0 if b'scr.integrations.raven_job_dispatcher' in pathlib.Path('/proc/1/cmdline').read_bytes()
+              else 1)
+          periodSeconds: 30
+          timeoutSeconds: 5
+          failureThreshold: 3
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
+        ports:
+        - name: metrics
+          containerPort: 9108
+      volumes:
+      - name: tmp
+        emptyDir:
+          sizeLimit: 4Gi
+      - name: source-keys
+        secret:
+          secretName: rag-app-files
+          defaultMode: 288
+      - name: runtime-keys
+        emptyDir:
+          medium: Memory
+          sizeLimit: 4Mi
+      - name: mobile-images
+        persistentVolumeClaim:
+          claimName: rag-mobile-images
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: dispatcher
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: dispatcher
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: dispatcher
+      initContainers:
+      - name: keys-init
+        image: registry.invalid/rag-assistant-app:release-20261125
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 10001
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: '0.5'
+            memory: 64Mi
+          limits:
+            cpu: '0.5'
+            memory: 64Mi
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: source-keys
+          mountPath: /source-keys
+          readOnly: true
+        - name: runtime-keys
+          mountPath: /run/rag-secrets
+        command:
+        - python
+        - -c
+        - from pathlib import Path; import os; os.umask(0o077); src=Path('/source-keys'); dst=Path('/run/rag-secrets');
+          [(dst/p.name).write_bytes(p.read_bytes()) for p in src.iterdir() if p.is_file()]; (dst/'ca-bundle.pem').write_bytes(Path('/etc/ssl/certs/ca-certificates.crt').read_bytes()+(src/'internal-ca.crt').read_bytes())
+      priorityClassName: rag-critical
+      hostAliases:
+      - ip: 192.0.2.20
+        hostnames:
+        - university.internal.invalid
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: dispatcher
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dispatcher
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  maxUnavailable: 1
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dispatcher
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+    app.kubernetes.io/name: dispatcher
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: dispatcher
+  ports:
+  - name: metrics
+    port: 9108
+    targetPort: metrics
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: raven-inbox
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: raven-inbox
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+    app.kubernetes.io/name: raven-inbox
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '0'
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  progressDeadlineSeconds: 1200
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: raven-inbox
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: raven-inbox
+        app.kubernetes.io/part-of: rag-assistant
+        rag.bdc/network: backend
+    spec:
+      serviceAccountName: raven-inbox
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 60
+      containers:
+      - name: raven-inbox
+        image: registry.invalid/rag-assistant-app:release-20261125
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 10001
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: '1'
+            memory: 1Gi
+          limits:
+            cpu: '1'
+            memory: 1Gi
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: runtime-keys
+          mountPath: /run/rag-secrets
+          readOnly: true
+        - name: originals
+          mountPath: /var/lib/raven-library/originals
+        - name: mobile-images
+          mountPath: /var/lib/rag-mobile-images
+        command:
+        - python
+        - -m
+        - scr.raven_inbox
+        envFrom:
+        - configMapRef:
+            name: raven-inbox-config
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: rag-app-env
+              key: DATABASE_URL
+        - name: RAVEN_CHAT_SERVICE_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: rag-app-env
+              key: RAVEN_CHAT_SERVICE_TOKEN
+        - name: RAVEN_CHAT_CURSOR_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: rag-app-env
+              key: RAVEN_CHAT_CURSOR_SECRET
+        - name: MODEL_GATEWAY_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: rag-app-env
+              key: MODEL_GATEWAY_API_KEY
+        - name: RAVEN_LIBRARY_QDRANT_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: rag-app-env
+              key: RAVEN_LIBRARY_QDRANT_API_KEY
+        - name: RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD
+          valueFrom:
+            secretKeyRef:
+              name: rag-app-env
+              key: RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD
+        livenessProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - import pathlib, sys; sys.exit(0 if b'scr.raven_inbox' in pathlib.Path('/proc/1/cmdline').read_bytes()
+              else 1)
+          periodSeconds: 30
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - import pathlib, sys; sys.exit(0 if b'scr.raven_inbox' in pathlib.Path('/proc/1/cmdline').read_bytes()
+              else 1)
+          periodSeconds: 30
+          timeoutSeconds: 5
+          failureThreshold: 3
+        startupProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - import pathlib, sys; sys.exit(0 if b'scr.raven_inbox' in pathlib.Path('/proc/1/cmdline').read_bytes()
+              else 1)
+          periodSeconds: 30
+          timeoutSeconds: 5
+          failureThreshold: 4
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
+        ports:
+        - name: metrics
+          containerPort: 9108
+      volumes:
+      - name: tmp
+        emptyDir:
+          sizeLimit: 4Gi
+      - name: source-keys
+        secret:
+          secretName: rag-app-files
+          defaultMode: 288
+      - name: runtime-keys
+        emptyDir:
+          medium: Memory
+          sizeLimit: 4Mi
+      - name: originals
+        persistentVolumeClaim:
+          claimName: rag-library-originals
+      - name: mobile-images
+        persistentVolumeClaim:
+          claimName: rag-mobile-images
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: raven-inbox
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: raven-inbox
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: raven-inbox
+      initContainers:
+      - name: keys-init
+        image: registry.invalid/rag-assistant-app:release-20261125
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 10001
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: '0.5'
+            memory: 64Mi
+          limits:
+            cpu: '0.5'
+            memory: 64Mi
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: source-keys
+          mountPath: /source-keys
+          readOnly: true
+        - name: runtime-keys
+          mountPath: /run/rag-secrets
+        command:
+        - python
+        - -c
+        - from pathlib import Path; import os; os.umask(0o077); src=Path('/source-keys'); dst=Path('/run/rag-secrets');
+          [(dst/p.name).write_bytes(p.read_bytes()) for p in src.iterdir() if p.is_file()]; (dst/'ca-bundle.pem').write_bytes(Path('/etc/ssl/certs/ca-certificates.crt').read_bytes()+(src/'internal-ca.crt').read_bytes())
+      - name: originals-init
+        image: registry.invalid/rag-assistant-app:release-20261125
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 10001
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: '0.5'
+            memory: 64Mi
+          limits:
+            cpu: '0.5'
+            memory: 64Mi
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: originals
+          mountPath: /var/lib/raven-library/originals
+        command:
+        - python
+        - -c
+        - from pathlib import Path; import os; os.umask(0o077); root=Path('/var/lib/raven-library/originals'); [(root/d).mkdir(exist_ok=True)
+          for d in ('private','academic','.spool')]
+      priorityClassName: rag-critical
+      hostAliases:
+      - ip: 192.0.2.20
+        hostnames:
+        - university.internal.invalid
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: raven-inbox
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+  annotations:
+    ignore-check.kube-linter.io/pdb-min-available: 'Intentional singleton: block voluntary eviction until an operator
+      plans its outage; durable stores and the cursor/EPP owner cannot provide a second ready replica. See README
+      disruption policy.'
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: raven-inbox
+  unhealthyPodEvictionPolicy: AlwaysAllow
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: raven-inbox
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+    app.kubernetes.io/name: raven-inbox
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: raven-inbox
+  ports:
+  - name: metrics
+    port: 9108
+    targetPort: metrics
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: library-worker
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: library-worker
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+    app.kubernetes.io/name: library-worker
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '0'
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  progressDeadlineSeconds: 1200
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: library-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: library-worker
+        app.kubernetes.io/part-of: rag-assistant
+        rag.bdc/network: backend
+    spec:
+      serviceAccountName: library-worker
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 60
+      containers:
+      - name: library-worker
+        image: registry.invalid/rag-assistant-app:release-20261125
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 10001
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: '2'
+            memory: 3Gi
+          limits:
+            cpu: '2'
+            memory: 3Gi
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: runtime-keys
+          mountPath: /run/rag-secrets
+          readOnly: true
+        - name: originals
+          mountPath: /var/lib/raven-library/originals
+        - name: reports
+          mountPath: /var/lib/raven-lms-sync
+        - name: tokenizer
+          mountPath: /run/rag-public
+          readOnly: true
+        command:
+        - python
+        - -m
+        - tools.production.semantic_preflight
+        - --exec-worker
+        envFrom:
+        - configMapRef:
+            name: library-worker-config
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: rag-app-env
+              key: DATABASE_URL
+        - name: RAVEN_CHAT_SERVICE_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: rag-app-env
+              key: RAVEN_CHAT_SERVICE_TOKEN
+        - name: RAVEN_CHAT_CURSOR_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: rag-app-env
+              key: RAVEN_CHAT_CURSOR_SECRET
+        - name: MODEL_GATEWAY_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: rag-app-env
+              key: MODEL_GATEWAY_API_KEY
+        - name: RAVEN_LIBRARY_QDRANT_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: rag-app-env
+              key: RAVEN_LIBRARY_QDRANT_API_KEY
+        - name: RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD
+          valueFrom:
+            secretKeyRef:
+              name: rag-app-env
+              key: RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD
+        livenessProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - import pathlib, sys; sys.exit(0 if b'scr.integrations.lms_sync_app' in pathlib.Path('/proc/1/cmdline').read_bytes()
+              else 1)
+          periodSeconds: 30
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - import pathlib, sys; sys.exit(0 if b'scr.integrations.lms_sync_app' in pathlib.Path('/proc/1/cmdline').read_bytes()
+              else 1)
+          periodSeconds: 30
+          timeoutSeconds: 5
+          failureThreshold: 3
+        startupProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - import pathlib, sys; sys.exit(0 if b'scr.integrations.lms_sync_app' in pathlib.Path('/proc/1/cmdline').read_bytes()
+              else 1)
+          periodSeconds: 30
+          timeoutSeconds: 5
+          failureThreshold: 3
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
+        ports:
+        - name: metrics
+          containerPort: 9108
+      volumes:
+      - name: tmp
+        emptyDir:
+          sizeLimit: 4Gi
+      - name: source-keys
+        secret:
+          secretName: rag-app-files
+          defaultMode: 288
+      - name: runtime-keys
+        emptyDir:
+          medium: Memory
+          sizeLimit: 4Mi
+      - name: originals
+        persistentVolumeClaim:
+          claimName: rag-library-originals
+      - name: reports
+        persistentVolumeClaim:
+          claimName: rag-lms-sync-reports
+      - name: tokenizer
+        persistentVolumeClaim:
+          claimName: rag-public-tokenizer
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: library-worker
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: library-worker
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: library-worker
+      initContainers:
+      - name: keys-init
+        image: registry.invalid/rag-assistant-app:release-20261125
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 10001
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: '0.5'
+            memory: 64Mi
+          limits:
+            cpu: '0.5'
+            memory: 64Mi
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: source-keys
+          mountPath: /source-keys
+          readOnly: true
+        - name: runtime-keys
+          mountPath: /run/rag-secrets
+        command:
+        - python
+        - -c
+        - from pathlib import Path; import os; os.umask(0o077); src=Path('/source-keys'); dst=Path('/run/rag-secrets');
+          [(dst/p.name).write_bytes(p.read_bytes()) for p in src.iterdir() if p.is_file()]; (dst/'ca-bundle.pem').write_bytes(Path('/etc/ssl/certs/ca-certificates.crt').read_bytes()+(src/'internal-ca.crt').read_bytes())
+      - name: originals-init
+        image: registry.invalid/rag-assistant-app:release-20261125
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 10001
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: '0.5'
+            memory: 64Mi
+          limits:
+            cpu: '0.5'
+            memory: 64Mi
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: originals
+          mountPath: /var/lib/raven-library/originals
+        command:
+        - python
+        - -c
+        - from pathlib import Path; import os; os.umask(0o077); root=Path('/var/lib/raven-library/originals'); [(root/d).mkdir(exist_ok=True)
+          for d in ('private','academic','.spool')]
+      priorityClassName: rag-batch
+      hostAliases:
+      - ip: 192.0.2.20
+        hostnames:
+        - university.internal.invalid
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: library-worker
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: library-worker
+  unhealthyPodEvictionPolicy: AlwaysAllow
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: library-worker
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+    app.kubernetes.io/name: library-worker
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: library-worker
+  ports:
+  - name: metrics
+    port: 9108
+    targetPort: metrics
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gateway
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+    app.kubernetes.io/name: gateway
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '0'
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  progressDeadlineSeconds: 1200
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gateway
+        app.kubernetes.io/part-of: rag-assistant
+        rag.bdc/network: backend
+    spec:
+      serviceAccountName: gateway
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 660
+      containers:
+      - name: gateway
+        image: registry.invalid/rag-assistant-gateway:release-20261125
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 10001
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: '2'
+            memory: 1Gi
+          limits:
+            cpu: '2'
+            memory: 1Gi
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: gateway-files
+          mountPath: /run/gateway-secrets
+          readOnly: true
+        command:
+        - uvicorn
+        - gateway.app:app
+        - --host
+        - 0.0.0.0
+        - --port
+        - '8443'
+        - --no-proxy-headers
+        - --workers
+        - '1'
+        - --ssl-certfile
+        - /run/gateway-secrets/tls.crt
+        - --ssl-keyfile
+        - /run/gateway-secrets/tls.key
+        envFrom:
+        - configMapRef:
+            name: gateway-config
+        env:
+        - name: GATEWAY_API_KEYS
+          valueFrom:
+            secretKeyRef:
+              name: rag-gateway-env
+              key: GATEWAY_API_KEYS
+        - name: MODAL_PROXY_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: rag-gateway-env
+              key: MODAL_PROXY_TOKEN
+        - name: MEDMO_SERVER_URL
+          valueFrom:
+            secretKeyRef:
+              name: rag-gateway-env
+              key: MEDMO_SERVER_URL
+        - name: BGE_SERVER_URL
+          valueFrom:
+            secretKeyRef:
+              name: rag-gateway-env
+              key: BGE_SERVER_URL
+        - name: RERANKER_SERVER_URL
+          valueFrom:
+            secretKeyRef:
+              name: rag-gateway-env
+              key: RERANKER_SERVER_URL
+        - name: HYBRID_BGE_SERVER_URL
+          valueFrom:
+            secretKeyRef:
+              name: rag-gateway-env
+              key: HYBRID_BGE_SERVER_URL
+        - name: GPU_SCALE_URL
+          valueFrom:
+            secretKeyRef:
+              name: rag-gateway-env
+              key: GPU_SCALE_URL
+        - name: GATEWAY_REPLICAS
+          value: '2'
+        livenessProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - import ssl, urllib.request; urllib.request.urlopen('https://127.0.0.1:8443/healthz', timeout=3, context=ssl._create_unverified_context()).read()
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 6
+        readinessProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - import ssl, urllib.request; urllib.request.urlopen('https://127.0.0.1:8443/healthz', timeout=3, context=ssl._create_unverified_context()).read()
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 6
+        startupProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - import ssl, urllib.request; urllib.request.urlopen('https://127.0.0.1:8443/healthz', timeout=3, context=ssl._create_unverified_context()).read()
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 7
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
+        ports:
+        - name: https
+          containerPort: 8443
+      volumes:
+      - name: tmp
+        emptyDir:
+          sizeLimit: 4Gi
+      - name: gateway-files
+        secret:
+          secretName: rag-gateway-files
+          defaultMode: 288
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: gateway
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: gateway
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: gateway
+      priorityClassName: rag-critical
+      readinessGates:
+      - conditionType: k8s.bdc.internal/gateway-admitted
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gateway
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gateway
+  unhealthyPodEvictionPolicy: AlwaysAllow
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+    app.kubernetes.io/name: gateway
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: gateway
+  ports:
+  - name: https
+    port: 8443
+    targetPort: https

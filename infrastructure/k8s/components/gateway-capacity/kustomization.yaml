@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+- resources.yaml
+configMapGenerator:
+- name: gateway-capacity-code
+  namespace: rag-assistant
+  files:
+  - capacity.py
+  - controller.py
+  options:
+    annotations:
+      argocd.argoproj.io/sync-wave: '-4'

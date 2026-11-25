@@ -1,0 +1,14 @@
+# Distribute the Compose connection budget across the maximum replica envelope, including draining pods.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: database-capacity
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+data:
+  api-per-pod-pool: '5'
+  dispatcher-per-pod-pool: '10'
+  overflow: '0'
+  max-connections: '200'
+  reserved-connections: '20'

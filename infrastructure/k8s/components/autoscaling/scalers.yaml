@@ -1,0 +1,144 @@
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: dispatcher
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  scaleTargetRef:
+    name: dispatcher
+  pollingInterval: 15
+  cooldownPeriod: 900
+  minReplicaCount: 1
+  maxReplicaCount: 4
+  fallback:
+    failureThreshold: 3
+    replicas: 1
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 660
+        scaleUp:
+          stabilizationWindowSeconds: 60
+          policies:
+          - type: Pods
+            value: 1
+            periodSeconds: 60
+  triggers:
+  - type: mysql
+    metadata:
+      query: SELECT COUNT(*) FROM rag_chat_jobs WHERE state IN ('pending','processing','generating','answered','delivering')
+      queryValue: '48'
+      activationQueryValue: '0'
+    authenticationRef:
+      name: rag-mysql-scaler
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: library-worker
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  scaleTargetRef:
+    name: library-worker
+  pollingInterval: 15
+  cooldownPeriod: 900
+  minReplicaCount: 0
+  maxReplicaCount: 1
+  fallback:
+    failureThreshold: 3
+    replicas: 1
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 660
+        scaleUp:
+          stabilizationWindowSeconds: 60
+          policies:
+          - type: Pods
+            value: 1
+            periodSeconds: 60
+  triggers:
+  - type: mysql
+    metadata:
+      query: SELECT COUNT(*) FROM rag_library_jobs WHERE state IN ('pending','processing')
+      queryValue: '1'
+      activationQueryValue: '0'
+    authenticationRef:
+      name: rag-mysql-scaler
+---
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: rag-mysql-scaler
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  secretTargetRef:
+  - parameter: connectionString
+    name: rag-scaler
+    key: mysql-connection
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: api
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: api
+  minReplicas: 2
+  maxReplicas: 8
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: AverageValue
+        averageValue: 700m
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 660
+    scaleUp:
+      stabilizationWindowSeconds: 60
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: gateway
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-assistant
+  annotations:
+    ignore-check.kube-linter.io/dangling-horizontalpodautoscaler: GatewayCapacity is a project-owned, validated
+      CRD with the Kubernetes scale subresource and live gateway pod selector; the controller safely sequences the
+      actual Deployment.
+spec:
+  scaleTargetRef:
+    apiVersion: k8s.bdc.internal/v1alpha1
+    kind: GatewayCapacity
+    name: gateway
+  minReplicas: 2
+  maxReplicas: 8
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: AverageValue
+        averageValue: 700m
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 660
+    scaleUp:
+      stabilizationWindowSeconds: 60
