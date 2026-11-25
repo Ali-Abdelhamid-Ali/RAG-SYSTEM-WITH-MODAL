@@ -193,3 +193,18 @@ def test_the_job_reads_its_state_outcome_and_answer(sessions) -> None:
     assert (job.state, job.outcome, job.answer_content) == ("delivered", "outside_sources", "An answer. [S1]")
     foreign = replace(record, owner_user_id="other@example.invalid")
     assert store.job(foreign) is None
+
+
+def test_conversation_page_is_bounded_and_uses_keyset(sessions) -> None:
+    store = MobileTurnStore(sessions)
+    records = []
+    for minute in range(3):
+        conversation = str(uuid4())
+        record = replace(_record(minutes=minute), conversation_id=conversation,
+                         channel_id=mobile_channel_id(SITE, USER, COURSE, conversation))
+        store.insert(record)
+        records.append(record)
+    first = store.conversation_page(owner_user_id=USER, course=COURSE, limit=2)
+    assert [row.channel_id for row in first] == [records[2].channel_id, records[1].channel_id]
+    second = store.conversation_page(owner_user_id=USER, course=COURSE, limit=2, before=first[-1])
+    assert [row.channel_id for row in second] == [records[0].channel_id]

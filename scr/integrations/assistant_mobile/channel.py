@@ -31,9 +31,8 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import LargeBinary, cast, func, or_, select
 
-from scr.shared import job_attempt_memo
 from scr.shared.job_attempt_memo import JobAttemptMemoSettings
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.integrations.assistant_mobile.delivery import MobileStoredDelivery
@@ -55,8 +54,6 @@ __all__ = [
 ]
 
 Role = Literal["user", "assistant"]
-#: More turns than any history window reads; a conversation is one course.
-_MAX_TURNS = 500
 
 
 def _aware(value: datetime) -> datetime:
@@ -103,55 +100,67 @@ class MobileTurnHistory:
 
     # The adapter's resolver port: one message by id.
     def resolve(self, *, access: StudentAccessContext, site: str, channel_id: str, message_id: str) -> RavenNativeSourceCandidate:
-        for candidate in self._candidates(owner_user_id=access.user_id, site=site, channel_id=channel_id):
-            if candidate.message_id == message_id:
-                return candidate
-        raise RavenNativeSourceDenied("mobile message is not available")
+        candidates = self._read_candidates(owner_user_id=access.user_id, site=site, channel_id=channel_id,
+                                           message_id=message_id, limit=1)
+        candidate = next((item for item in candidates if item.message_id == message_id), None)
+        if candidate is None:
+            raise RavenNativeSourceDenied("mobile message is not available")
+        return candidate
 
-    def _candidates(self, *, owner_user_id: str, site: str, channel_id: str) -> list[RavenNativeSourceCandidate]:
+    def _read_candidates(
+        self, *, owner_user_id: str, site: str, channel_id: str, message_id: str, limit: int,
+    ) -> list[RavenNativeSourceCandidate]:
         if not is_mobile_channel(channel_id):
             raise RavenNativeSourceDenied("not a mobile channel")
-        settings = getattr(self, "_attempt_memo", None) or JobAttemptMemoSettings()
-        key = (owner_user_id, site, channel_id)
-        known, candidates = job_attempt_memo.recall("mobile_turns", key, settings)
-        if known:
-            return list(candidates)
-        candidates = self._read_candidates(owner_user_id=owner_user_id, site=site, channel_id=channel_id)
-        job_attempt_memo.remember("mobile_turns", key, tuple(candidates), settings)
-        return candidates
-
-    def _read_candidates(self, *, owner_user_id: str, site: str, channel_id: str) -> list[RavenNativeSourceCandidate]:
+        conditions = (RagChatJob.kind == "answer", RagChatJob.chat_id.is_(None),
+                      RagChatJob.owner_user_id == owner_user_id, RagChatJob.site == site,
+                      RagChatJob.channel_id == channel_id,
+                      cast(RagChatJob.owner_user_id, LargeBinary) == owner_user_id.encode("utf-8"),
+                      cast(RagChatJob.site, LargeBinary) == site.encode("utf-8"),
+                      cast(RagChatJob.channel_id, LargeBinary) == channel_id.encode("utf-8"))
         with self._session_factory() as session:
-            rows = session.scalars(
-                select(RagChatJob).where(
-                    RagChatJob.kind == "answer",
-                    RagChatJob.chat_id.is_(None),
-                    RagChatJob.owner_user_id == owner_user_id,
-                    RagChatJob.site == site,
-                    RagChatJob.channel_id == channel_id,
-                ).order_by(RagChatJob.accepted_at.asc(), RagChatJob.id.asc()).limit(_MAX_TURNS)
-            ).all()
-            # An image-only question (B1 parity) has question "": still a turn.
-            rows = [row for row in rows if row.owner_user_id == owner_user_id and isinstance(row.question, str)]
-        if not rows:
-            raise RavenNativeSourceDenied("mobile conversation is not available")
-        created = _aware(rows[0].accepted_at)
-        candidates: list[RavenNativeSourceCandidate] = []
-        for row in rows:
-            asked = _aware(row.accepted_at)
-            candidates.append(self._candidate(
-                owner_user_id, channel_id, created, row.question_message_id, row.question, asked, "user",
-                row.source_revision,
-            ))
-            if row.state == "delivered" and row.raven_reply_message_id and row.answer_content:
-                answered = _aware(row.completed_at) if row.completed_at is not None else asked + timedelta(microseconds=1)
-                candidates.append(self._candidate(
-                    owner_user_id, channel_id, created, row.raven_reply_message_id, row.answer_content,
-                    max(answered, asked + timedelta(microseconds=1)), "assistant", 0,
-                ))
+            source = session.scalars(select(RagChatJob).where(
+                *conditions, or_(RagChatJob.question_message_id == message_id,
+                                 RagChatJob.raven_reply_message_id == message_id),
+            )).first()
+            first = session.scalars(select(RagChatJob).where(*conditions).order_by(
+                RagChatJob.accepted_at.asc(), RagChatJob.id.asc()).limit(1)).first()
+            if (source is None or first is None or source.owner_user_id != owner_user_id
+                    or source.site != site or source.channel_id != channel_id):
+                raise RavenNativeSourceDenied("mobile message is not available")
+            asked = _aware(source.accepted_at)
+            if source.question_message_id == message_id:
+                cutoff = asked
+            elif source.state == "delivered" and source.raven_reply_message_id == message_id and source.answer_content:
+                cutoff = max(_aware(source.completed_at) if source.completed_at else asked + timedelta(microseconds=1),
+                             asked + timedelta(microseconds=1))
+            else:
+                raise RavenNativeSourceDenied("mobile message is not available")
+            cutoff_db = cutoff.replace(tzinfo=None)
+            questions = session.scalars(select(RagChatJob).where(
+                *conditions, RagChatJob.accepted_at <= cutoff_db, func.length(RagChatJob.question) > 0,
+            ).order_by(RagChatJob.accepted_at.desc(), RagChatJob.question_message_id.desc()).limit(limit)).all()
+            answers = session.scalars(select(RagChatJob).where(
+                *conditions, RagChatJob.state == "delivered", RagChatJob.raven_reply_message_id.is_not(None),
+                RagChatJob.answer_content.is_not(None), RagChatJob.accepted_at <= cutoff_db,
+                or_(RagChatJob.completed_at <= cutoff_db, RagChatJob.completed_at.is_(None)),
+            ).order_by(func.coalesce(RagChatJob.completed_at, RagChatJob.accepted_at).desc(),
+                       RagChatJob.raven_reply_message_id.desc()).limit(limit)).all()
+            rows = {row.id: row for row in [*questions, *answers, source] if row.owner_user_id == owner_user_id
+                    and row.site == site and row.channel_id == channel_id and isinstance(row.question, str)}
+            created = _aware(first.accepted_at)
+            candidates: list[RavenNativeSourceCandidate] = []
+            for row in rows.values():
+                at = _aware(row.accepted_at)
+                candidates.append(self._candidate(owner_user_id, channel_id, created, row.question_message_id,
+                                                  row.question, at, "user", row.source_revision))
+                if row.state == "delivered" and row.raven_reply_message_id and row.answer_content:
+                    answered = max(_aware(row.completed_at) if row.completed_at else at + timedelta(microseconds=1),
+                                   at + timedelta(microseconds=1))
+                    candidates.append(self._candidate(owner_user_id, channel_id, created, row.raven_reply_message_id,
+                                                      row.answer_content, answered, "assistant", 0))
         candidates.sort(key=lambda item: (item.message_created_at, item.message_id))
-        last = candidates[-1].message_created_at
-        return [replace(item, channel_last_activity_at=last) for item in candidates]
+        return [replace(item, channel_last_activity_at=max(cutoff, item.message_created_at)) for item in candidates]
 
     @staticmethod
     def _candidate(
@@ -175,7 +184,10 @@ class MobileTurnHistory:
         self, *, access: StudentAccessContext, channel_id: str, message_id: str, limit: int,
         expected_final_role: Role = "user",
     ) -> tuple[VerifiedRavenSource, ...]:
-        candidates = self._candidates(owner_user_id=access.user_id, site=self._adapter.site, channel_id=channel_id)
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise RavenNativeSourceDenied("mobile history source is not available")
+        candidates = self._read_candidates(owner_user_id=access.user_id, site=self._adapter.site,
+                                           channel_id=channel_id, message_id=message_id, limit=limit)
         index = next(
             (position for position, item in enumerate(candidates)
              if item.message_id == message_id and item.role == expected_final_role),

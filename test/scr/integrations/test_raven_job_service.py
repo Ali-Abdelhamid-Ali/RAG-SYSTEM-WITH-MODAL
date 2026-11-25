@@ -6256,3 +6256,33 @@ def test_a_lease_store_outage_requeues_the_job_and_never_ends_the_dispatcher(mon
     reschedules = [kwargs for method, kwargs in world.calls if method == "reschedule_pre_dispatch"]
     assert [kwargs["failure_kind"] for kwargs in reschedules] == ["channel_lease_unavailable"]
     assert world.generated == [] and not any(method == "fail_pre_dispatch" for method, _ in world.calls)
+
+
+def test_bounded_worker_failure_does_not_cancel_other_work():
+    import scr.integrations.raven_job_service as jobs
+
+    async def scenario():
+        dispatcher = object.__new__(jobs.RavenJobDispatcher)
+        dispatcher._stop = asyncio.Event()
+        dispatcher._settings = SimpleNamespace(polling_seconds=0.001)
+        completed = asyncio.Event()
+        count = 0
+
+        async def claim():
+            nonlocal count
+            count += 1
+            if count == 1:
+                async def fail():
+                    raise jobs.RavenNativeSourceUnavailable("synthetic worker failure")
+                return fail
+            if count == 2:
+                async def finish():
+                    completed.set()
+                    dispatcher.stop()
+                return finish
+            return None
+
+        await dispatcher._bounded_claim_loop(2, claim)
+        assert completed.is_set()
+
+    asyncio.run(scenario())

@@ -3115,7 +3115,10 @@ class NativeRavenJobGenerationHandler:
             if delta_buffer is not None:
                 with suppress(Exception):
                     await delta_buffer.close()
-            await lease.release()
+            try:
+                await lease.release()
+            except Exception as error:  # The lease expires by TTL if Redis is unavailable.
+                log_metric("stage_failure", stage="lease_release", error_class=type(error).__name__)
 
     async def _pivot_answer(
         self, *, job: Any, access: StudentAccessContext, source: Any, draft: Any, trace_token: Any,
@@ -4387,7 +4390,10 @@ class NativeRavenJobGenerationHandler:
                     job, delay_seconds=1, failure_kind=_safe_failure_kind(error)
                 )
         finally:
-            await lease.release()
+            try:
+                await lease.release()
+            except Exception as error:  # The lease expires by TTL if Redis is unavailable.
+                log_metric("stage_failure", stage="lease_release", error_class=type(error).__name__)
 
     async def _purge_native_checkpoint(self, *, job: Any, access: StudentAccessContext, lease: Any) -> None:
         if self._native_memory is None:
@@ -4718,8 +4724,8 @@ class RavenJobDispatcher:
         ``claim`` returns the coroutine function that works one claimed task,
         or ``None`` when there is nothing to claim now (the loop then sleeps
         one polling interval).  A free slot is taken *before* claiming, so a
-        claimed lease never waits for a worker.  A worker's error ends the
-        group exactly as it ended its own loop before.
+        claimed lease never waits for a worker. Expected source outages are isolated
+        from other tasks; unexpected programming failures still stop the dispatcher.
         """
 
         free = asyncio.Semaphore(slots)
@@ -4727,6 +4733,8 @@ class RavenJobDispatcher:
         async def work(run: Callable[[], Awaitable[None]]) -> None:
             try:
                 await run()
+            except (RavenNativeSourceUnavailable, NativeRavenHistoryUnavailable) as error:
+                log_metric("stage_failure", stage="claimed_worker", error_class=type(error).__name__)
             finally:
                 free.release()
 
