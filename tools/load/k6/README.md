@@ -1,37 +1,53 @@
-# اختبارات تحميل واجهة المساعد بـ k6
+# اختبارات حمل المساعد وRaven
 
-**LANE DECISION: عدم تشغيل gateway الافتراضي — إعداد compose يحمل عناوين Modal فعلية، والتشغيل هنا محصور بـ localhost وبلا نداء مدفوع.**
+LANE DECISION: `material=course` هو المسار الافتراضي — قياس البحث الكامل بدل الاكتفاء بـnone.
+LANE DECISION: التوقيع RFC 9421 منفذ بـk6/crypto — اختبار offline يقارن headers مع `service_auth.sign_http_request`، بما فيها multipart ثنائي وclaims عربية.
+LANE DECISION: لا تشغيل مدفوع ولا سعة حقيقية مُدعاة — النتائج المحلية تخص التطبيق مع fake GPU معلن في sampler.
 
-## التجهيز
+## التشغيل
 
-يلزم API محلي مع قاعدة وRedis وdispatcher وGPU وهمي معزول بالكامل، وهويات `dev_static` مفعّلة. `tools/dev/local_backend.py init/up/migrate/seed/api/dispatcher` هو مسار المشروع المعتاد، لكنه يكتب خارج هذه المجموعة؛ لا تشغّله هنا إلا في بيئة تسمح بذلك، وبعد استبدال gateway الافتراضي صراحةً بـ fake_modal والتأكد من عدم وجود مسار لشبكة خارجية. نموذج الـGPU الوهمي المرجعي هو `.cache/loadtest-20261117/fakes/fake_modal.py` في المستودع الرئيسي، ومع `FAKE_LATENCY=prod` يحاكي أزمنة مقاسة ولا يشغّل نموذجًا.
-
-ملف الهويات المستخدم من backend يجب أن يحتوي الطلاب المفعّلين مسبقًا؛ `make_tokens.py` لا ينشئ هويات ولا يسجل الطلاب في المقررات. حد `dev_static` هو 500 هوية في الملف، بما فيها الهويات الأخرى. استخدم مقررًا مسجّلًا لكل طالب لاختبارات الملفات والدروس. بعد تجهيز الهويات وملف أسرار backend المحلي:
+اتبع [rig](../rig/README.md) و[fakes](../fakes/README.md) لإنشاء بيئة محلية معزولة وصورة الكود الحالي وفهرس مقرر فعلي.
+الـoverride يستبدل عناوين upstream كلها ويمسح ملفات env الموروثة للـgateway؛ ليس مصدره `.cache`.
 
 ```sh
-BASE_URL=http://127.0.0.1:18080 python3 tools/load/k6/make_tokens.py --count 100 --output tools/load/k6/tokens.local
-BASE_URL=http://127.0.0.1:18080 TOKENS_FILE="$PWD/tools/load/k6/tokens.local" tools/load/k6/run.sh smoke
-BASE_URL=http://127.0.0.1:18080 TOKENS_FILE="$PWD/tools/load/k6/tokens.local" COURSE=LOCAL-COURSE-ANATOMY CONTRACT_FILES_WRITE=1 tools/load/k6/run.sh contract
-BASE_URL=http://127.0.0.1:18080 TOKENS_FILE="$PWD/tools/load/k6/tokens.local" RATE=1 DURATION=2m tools/load/k6/run.sh load
+python tools/load/rig/make_tokens.py --count 20000 --output tools/load/rig/students.tokens
+BASE_URL=http://127.0.0.1:18080 TOKENS_FILE="$PWD/tools/load/rig/students.tokens" COURSE=anatomy FAKE_LATENCY=modelled bash tools/load/k6/run.sh smoke
+# جهّز SERVICE_KEYS_FILE الخاص وهويات CHAT_* كما في rig ثم:
+bash tools/load/k6/run.sh contract-all
+RATE=2 VUS=200 bash tools/load/k6/run.sh load
+VUS=4000 CAPACITY_RATES=2,4,8,16,24,32,48,64 bash tools/load/k6/run.sh capacity-steps
 ```
 
-احفظ الرموز كملف خاص ولا تضفها إلى Git. المنشئ يكتب ملفًا جديدًا بصلاحية 0600 ويرفض الاستبدال؛ يحصر المخرجات داخل `tools/load/k6`. غيّر `--identities` فقط إلى الملف نفسه الذي يقرأه backend. الرموز غير المطابقة لهويات backend تفشل المصادقة. كل تشغيل يحتاج ميزانية لا تزيد على 10 أسئلة لكل طالب في أي نافذة خمس دقائق **عبر جميع التشغيلات**؛ العداد داخل كل سيناريو يوقف الاستخدام بعد عشرة أسئلة لكل رمز لكنه لا يعرف التشغيلات السابقة. اختر عدد طلاب لا يقل عن `ceil(عدد الأسئلة/10)`، وانتظر انتهاء النافذة قبل إعادة استعمالهم. مع `burst` الافتراضي يلزم 350 طالبًا على الأقل مع التحقق من ميزانية كل طالب مسبقًا.
+متغيرات shell يجب تصديرها للتشغيلات اللاحقة. `run.sh` يمرر إعدادات config، ويربط التوكنات والمفاتيح للقراءة فقط، ويرفض ملف مفاتيح بغير 0600. لا تطبع مفاتيح/رموز المعمل ولا تضعها في git.
+كل iteration تستخدم طالبًا جديدًا؛ انتهاء ميزانية التوكنات يوقف الاختبار بدل تلويث قياس السعة بحد 10/300ث. لا تعِد استخدام المجموعة قبل انقضاء النافذة؛ `--start` يولد مجموعة مستقلة. contract-all يحتاج 32 هوية ويستعمل حوار CHAT_* مهيأ. تتوفر `make_tokens.py` القديمة لـdev_static للتوافق؛ مولد rig هو مسار 20 ألف طالب.
 
-يشغّل `run.sh` صورة `grafana/k6:0.54.0` عبر `--network host` ويرفض الهدف البعيد إلا مع `RAG_K6_ALLOW_REMOTE=1` للاستخدام اللاحق المصرّح به. التوجيهات HTTP معطلة لمنع التحويل إلى مضيف آخر. على Docker Desktop قد تحتاج لتفعيل Host Networking؛ loopback داخل الحاوية ليس بالضرورة loopback المضيف إن لم تكن الميزة مفعلة. ملف الرموز يركب للقراءة فقط ولا يُمرّر في متغيرات البيئة. النتائج الافتراضية تحت `results/<date>/<scenario>/` ويمكن تحديد `RESULTS_DIR` لمسار داخل المجموعة.
+`lib/config.js` يقرأ الإعدادات ويتحقق من النطاقات، و`MIX` هو JSON بأسماء الرحلات في `lib/mix.js` وأوزان موجبة. الافتراضي 55% بحث course/selection و25% Raven و5% none وباقي النسبة تصفح ومتابعة. `COURSE_REF` و`CHAPTER_REF` هما aliases الكتالوج المستورد؛ افتراضيا lms:course:anatomy وlms:chapter:anatomy-chapter-1. اضبطهما على الأسماء الفعلية في المعمل.
 
-## السيناريوهات والقياس
+السيناريوهات: smoke، contract-all، load، stress، capacity-steps، breakpoint، spike، burst-3500، soak، protections، raven-load، mixed-channels، ingestion-under-load، cold-start، chaos، recovery، وgateway المستقل. contract/burst اسمان قديمان محفوظان. capacity-steps يثبت كل حمل 180ث بعد انتقال ثانية واحدة؛ breakpoint يستخدم abortOnFail وdelayAbortEval. spike يقفز ×10 في ثانية؛ burst يعرض 3500 iteration/ث لثانية. الرقم المعروض لا يثبت تنفيذها جميعًا؛ dropped_iterations يلغي المرحلة.
 
-- `smoke`: سؤال واحد؛ `contract`: سؤال وفحص الأغلفة وبنية الردود، والقوائم والحالة والمقررات والدروس والملفات. يتطلب `COURSE`، و`CONTRACT_FILES_WRITE=1` لإنشاء ملف تجريبي وحذفه. دونهما يفشل الفحص عمدًا لأن التغطية ناقصة. إذا فشل الحذف قد يحتاج الملف التجريبي إلى تنظيف يدوي.
-- `load`: وصول متدرج بمعدل `RATE` لمدة `DURATION`؛ `stress`: مرحلتان حتى ضعفي المعدل ثم أربعة أمثاله؛ `spike`: ارتفاع إلى عشرة أمثال المعدل؛ `soak`: معدل ثابت لمدة ساعة افتراضيًا.
-- `burst`: افتراضيًا 3500 وصول في ثانية واحدة و3500 VU؛ راقب `dropped_iterations` لأن الوصول في الثانية يعتمد أيضًا على قدرة جهاز التوليد. `RATE` و`DURATION` و`VUS` تسمح بالتعديل.
-- الإجابة تقاس من بداية POST حتى وصول الحالة `answered` بعد polling لـ turns؛ يحترم polling ترويسة `Retry-After`. `POLL_TIMEOUT_SECONDS` افتراضيًا 60. الحالات النهائية الأخرى والمهلات تُحسب إخفاقًا في `ask_answered` وchecks؛ لا تُضم إلى p95 لأن لا إجابة ناجحة لها. `ask_answered>99%` يمنع إخفاء الفشل بالاعتماد على p95 وحده.
-- العتبات: `http_req_failed<0.1%`، و`ask_to_answer_ms p(95)<=10000`، و`checks>99%`، و`ask_answered>99%`، و`dropped_iterations=0`. وسم `endpoint` واسم طلب ثابت لكل endpoint. ينتج `handleSummary` ملفي `summary.json` و`summary.html` دون تنزيل إضافات.
+الموبايل يغطي none/course/selection/صور1–4/صورة بلا نص/رفع ثم سؤال ثم حذف/التصفح/متابعة conversation_id. Raven يغطي سؤالًا مع ⏳ ثم إجابة، والأوامر والـthread والصورة والملف والتعديل والتتابع. mixed-channels يثبت 5 أسئلة موبايل و5 Raven ثم يطلب 429 لنفس الطالب. لو فُقدت placeholder أو لم يصل الرد قبل 480ث يفشل التحقق. schemas مبنية من OpenAPI الفعلي، وتتحقق الاستجابات تلقائيًا في غلاف HTTP.
 
-## نتائج هذه البيئة: 2026-11-25
+protections يتطلب معمل حماية مستقلًا: اضبط `PROTECTION_MAX_BODY_BYTES` على حد الطلب، و`AUTH_FAILURE_ATTEMPTS` فوق حد المصادقة الفاشلة، و`OTHER_STUDENT_FILE_ID` لملف مملوك لطالب آخر فعلًا. بعد اختبارات 401/429/417/413/404، يطلب `PROTECTION_QUEUE_FULL=1` والطابور ممتلئًا بواسطة الأوركستراتور ليثبت 503 وRetry-After؛ إن لم يُسلَّح يفشل صراحةً. لا يخفّض الاختبار حدود المنصة. لا تستخدم profile الحماية لإثبات السعة.
 
-صورة k6 سُحبت وشُغلت. `local_backend.py up` و`api` أعادا `run ... init first`؛ لم تكن ملفات التهيئة ولا `.venv` موجودة في worktree. `init` يكتب خارج النطاق المسموح، وcompose الافتراضي يربط gateway بإعدادات Modal حقيقية، لذلك لم يبدأ stack أو fake GPU. محاولة smoke وcontract فعلية إلى `127.0.0.1:18080` انتهت بـ `connection refused`: فشل HTTP 100%، checks 0%، answered 0%؛ لا توجد عينة جواب لحساب p95 ولا معدل خدمة صالح. القيم الصفرية التي يعرضها k6 للـTrend الفارغ ليست قياسًا. الأرقام الكاملة في ملفات الملخص، لكنها **ليست اختبار أداء ناجحًا**. لم يُشغّل load لمدة دقيقتين لغياب API. اختبارات pytest: 10 passed؛ تتحقق من استيراد السيناريوهات ورفض الأهداف البعيدة.
+cold-start يحتاج إعادة تشغيل fake-modal مع FAKE_COLD_SECONDS قبل الحمل؛ chaos تغييرات المعمل الخارجية موثقة في rig ويجريها الأوركستراتور. recovery يراقب health دون طرح أسئلة جديدة؛ sampler يثبت أن الطابور فرغ وأن uncertain=0. ingestion-under-load يرفع الملفات مع الأسئلة؛ اضبط MIX لإدراج ingestion ضمن load إذا أردت نسبًا مستقلة. gateway يوقع /readyz وchat/hybrid/rerank مباشرةً.
 
-المحلي مع GPU الوهمي يقيس أداء بقية الـstack مع تأخيرات اصطناعية؛ لا يقيس جودة النموذج أو سلوك GPU الحقيقي ولا يثبت سعة الإنتاج أو SLO فيه.
+## القياس والتحليل
 
-## هدف HTTPS محلي بشهادة داخلية
-للمنصة المحلية فقط (`127.0.0.1`): `K6_INSECURE_SKIP_TLS_VERIFY=true` يُمرَّر إلى k6 لقبول شهادة الـCA الداخلية. لا تستعمله مع هدف بعيد. آخر نتائج مقاسة: `results/2026-11-25-local-rig/RESULTS.ar.md`.
+```sh
+# LOAD_DATABASE_URL وLOAD_REDIS_URL بيئة خاصة: loopback وقاعدة rag_local/rag_load_* فقط.
+# للشهادة المحلية: SSL_CERT_FILE="$LOAD_TLS_DIR/cert.pem"
+python tools/load/sampler.py --output tools/load/k6/results/samples.jsonl --seconds 1500
+python tools/load/analyze.py tools/load/k6/results/samples.jsonl --k6 tools/load/k6/results/RUN/k6.jsonl --output tools/load/k6/results/BREAKPOINT.ar.md
+```
+
+جهّز مجلد results أولًا، وشغّل sampler قبل الحمل وأبقِه أثناء recovery. sampler كل5ث: docker stats أو `--resources kubectl`، stats الوهميين، gateway/Qdrant metrics، Redis INFO، وMariaDB SHOW GLOBAL STATUS + طابور jobs المحلية داخل `START TRANSACTION READ ONLY`. مصادر غير متاحة تُسجّل باسم الاستثناء فقط؛ غياب البيانات لا يصبح نجاحًا. Kubernetes يرسل millicores ويقرأ CPU limits فقط عبر go-template لحساب النسبة دون قراءة env الخاصة بالحاويات؛ غياب limit للمولد يجعل النسبة غير مقاسة. Docker CPU النسبة كما يعلنها Docker.
+
+analyze يقرأ ساعة phase_clock_ms من k6 ليحاذي مراحل العينات تلقائيًا؛ `--phases` يقبل JSON `[{name,start,end}]` بطوابع UTC epoch صريحة لضم recovery أو مراحل أوركستراتور. يعزو إتمام job المتأخر إلى مرحلة قبوله، ويزيل تكرار عيناته، ويحسب p50/p95/p99 سيرفر وعميل، المعروض/المنجز، بداية الأخطاء وميل الطابور وأول تشبع مرصود. زمن السيرفر من accepted_at/completed_at فقط؛ زمن العميل يشمل polling وRetry-After.
+
+A5: انكسار عند 5xx>0.1% أو timeout أو server p95>10ث أو نمو الطابور60ث أو عمر سؤال>480ث أو uncertain/stuck أو recovery فاشل. dropped_iterations>0 أو CPU k6>80% أو تشبع fake-frappe يلغي المرحلة ويمنع عدها نقطة انكسار. أول مكوّن متشبع هو دليل زمني مرصود، لا إثبات سببية. أي غياب في server timing أو queue أو قياس مصادر أساسية يظهر unmeasured. `summary.json/html/junit.xml` نتائج k6 وthresholds؛ تقرير analyzer هو المرجع للانكسار. لا يتم تجاوز Retry-After، ولا يُستخدم زمن polling كزمن سيرفر.
+
+## حدود التغطية والإثبات
+
+`coverage.json` يسجل41 عملية HTTP في app.openapi: 37 لها رحلات و4 مستبعدة بسبب موثق (web ingestion خارج الشبكة المعزولة، وإنشاء/تعديل/حذف nodes أكاديمية محلية تحتاج catalog أكاديمي إضافي). التغطية المعلنة خطة تنفيذ وليست سجل نجاح؛ `route_exercised` يوضح العمليات المنفذة فعليًا. مسارات Raven وgateway خارج OpenAPI التطبيق موثقة منفصلًا. test_route_coverage يقارن الاتجاهين، واختبارات MockTransport تشغل FrappeRestClient والـinbox الحقيقيين.
+
+فحص Node يثبت ربط كل وحدات JS وتهيئة الخيارات وJSON/HTML/JUnit بدون شبكة؛ فحص k6 الحقيقي يحتاج الصورة المثبتة grafana/k6:0.54.0 محليًا ويُتخطى إن لم تتوفر. لا يوجد رقم انكسار حقيقي حتى تشغيل rig وتجميع عيناته، ولا رقم L40S حقيقي من هذه المحاكاة.

@@ -37,8 +37,11 @@ def is_load_test_owner(owner_user_id: object) -> bool:
 class LoadTestIdentitySettings:
     enabled: bool = False
     courses: frozenset[str] = frozenset()
+    moderators: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
+        if any(not is_load_test_owner(owner) for owner in self.moderators):
+            raise ValueError("load-test moderators must use @load-test.invalid")
         if self.enabled and not self.courses:
             raise ValueError("RAVEN_LOAD_TEST_COURSES must name the courses the synthetic students take")
 
@@ -48,7 +51,8 @@ class LoadTestIdentitySettings:
         if raw not in {"true", "false"}:
             raise ValueError("RAVEN_LOAD_TEST_ACTORS_ENABLED must be true or false")
         courses = frozenset(item.strip() for item in (environ.get("RAVEN_LOAD_TEST_COURSES") or "").split(",") if item.strip())
-        return cls(enabled=raw == "true", courses=courses)
+        moderators = frozenset(item.strip() for item in (environ.get("RAVEN_LOAD_TEST_MODERATORS") or "").split(",") if item.strip())
+        return cls(enabled=raw == "true", courses=courses, moderators=moderators)
 
 
 class LoadTestIdentity:
@@ -65,7 +69,7 @@ class LoadTestIdentity:
         return LibraryIdentityEvidence(
             owner_user_id=owner_user_id,
             enabled=True,
-            roles=frozenset({"LMS Student", "Student"}),
+            roles=frozenset({"LMS Student", "Student"} | ({"Moderator"} if owner_user_id in self._settings.moderators else set())),
             program=None,
             course_source_ids=frozenset(),
             lms_course_ids=self._settings.courses,

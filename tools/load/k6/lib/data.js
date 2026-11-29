@@ -1,3 +1,4 @@
-export function uuid() { return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random()*16|0; return (c === 'x' ? r : (r&3|8)).toString(16); }); }
-const questions = ['Explain the cardiac cycle.', 'How does the kidney regulate blood pressure?', 'Describe the immune response to infection.', 'What is the role of insulin in metabolism?', 'Compare arteries and veins.', 'Explain gas exchange in the lungs.', 'How do neurons transmit signals?', 'What causes inflammation?', 'Describe the stages of wound healing.', 'How does the liver process nutrients?'];
-export function question(i) { return `${questions[i % questions.length]} Example ${i}.`; }
+const questions=JSON.parse(open('/suite/lib/data/questions.json'));
+const rows=[...questions.ar,...questions.en,...questions.colloquial];
+export function question(i){return rows[i%rows.length];}
+export function uuid(){return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,c=>{const r=Math.random()*16|0;return(c==='x'?r:(r&3|8)).toString(16);});}

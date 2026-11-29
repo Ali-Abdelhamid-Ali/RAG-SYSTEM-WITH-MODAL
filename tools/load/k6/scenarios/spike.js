@@ -1,5 +1,6 @@
-import { askFlow, summary } from '../lib/workload.js';
-import { options as makeOptions } from '../lib/options.js';
-export const options = makeOptions('spike');
-export default function () { askFlow(); }
-export const handleSummary = summary;
+import {run} from '../lib/mix.js';
+import {options as makeOptions} from '../lib/options.js';
+import {summary} from '../lib/summary.js';
+export const options=makeOptions('spike');
+export default function () {run('spike');}
+export const handleSummary=summary;

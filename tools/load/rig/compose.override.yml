@@ -1,0 +1,74 @@
+# Merge with infrastructure/local_backend/compose.yml. Compose >=2.24.4.
+# Absolute mounts deliberately avoid dependence on the first compose file's directory.
+services:
+  fake-frappe:
+    image: ${LOAD_APP_IMAGE:-rag-assistant-app:latest}
+    working_dir: /app
+    command: [python, -m, uvicorn, tools.load.fakes.fake_frappe:app, --host, 0.0.0.0, --port, '8081', --workers, '1', --no-access-log]
+    volumes:
+      - ${LOAD_REPO_ROOT:?set absolute worktree path}/tools/load:/app/tools/load:ro
+    environment:
+      FAKE_FRAPPE_MS: ${FAKE_FRAPPE_MS:-40}
+      FAKE_FRAPPE_429_RATE: ${FAKE_FRAPPE_429_RATE:-0}
+      FAKE_FRAPPE_503_RATE: ${FAKE_FRAPPE_503_RATE:-0}
+      FAKE_FRAPPE_MAX_RUNNING: ${FAKE_FRAPPE_MAX_RUNNING:-200}
+      FAKE_FRAPPE_COURSES: ${COURSE:-anatomy}
+    ports: ['127.0.0.1:18081:8081']
+    networks: [default, load-isolated]
+  fake-modal:
+    image: ${LOAD_APP_IMAGE:-rag-assistant-app:latest}
+    working_dir: /app
+    command: [python, -m, uvicorn, tools.load.fakes.fake_modal:app, --host, 0.0.0.0, --port, '8443', --workers, '1', --no-access-log, --ssl-certfile, /load-tls/cert.pem, --ssl-keyfile, /load-tls/key.pem]
+    volumes:
+      - ${LOAD_REPO_ROOT}/tools/load:/app/tools/load:ro
+      - ${LOAD_TLS_DIR:?generate isolated TLS material}:/load-tls:ro
+    environment:
+      FAKE_LATENCY: ${FAKE_LATENCY:-modelled}
+      FAKE_MAX_RUNNING: ${FAKE_MAX_RUNNING:-45}
+      FAKE_QUEUE_LIMIT: ${FAKE_QUEUE_LIMIT:-400}
+      FAKE_PREFILL_TPS: ${FAKE_PREFILL_TPS:-10000}
+      FAKE_DECODE_TPS: ${FAKE_DECODE_TPS:-2304}
+      FAKE_SEQUENCE_DECODE_TPS: ${FAKE_SEQUENCE_DECODE_TPS:-48}
+      FAKE_OUTPUT_TOKENS: ${FAKE_OUTPUT_TOKENS:-512}
+      FAKE_INPUT_TOKENS: ${FAKE_INPUT_TOKENS:-2222}
+      FAKE_COLD_SECONDS: ${FAKE_COLD_SECONDS:-0}
+    ports: ['127.0.0.1:18443:8443']
+    networks: [load-isolated]
+  load-replay:
+    image: redis:7-alpine
+    command: [redis-server, --appendonly, 'yes', --appendfsync, everysec, --maxmemory-policy, noeviction]
+    volumes: [load-replay-data:/data]
+    networks: [load-isolated]
+  gateway:
+    env_file: !reset []
+    environment:
+      MEDMO_SERVER_URL: https://fake-modal:8443
+      BGE_SERVER_URL: https://fake-modal:8443
+      HYBRID_BGE_SERVER_URL: https://fake-modal:8443
+      RERANKER_SERVER_URL: https://fake-modal:8443
+      GPU_SCALE_URL: https://fake-modal:8443/gpu_scale
+      MODAL_PROXY_TOKEN: ${LOAD_PROXY_TOKEN:?isolated throwaway value required}
+      SSL_CERT_FILE: /load-tls/cert.pem
+      GATEWAY_SERVICE_AUTH_MODE: signed
+      GATEWAY_ENVIRONMENT: isolated
+      GATEWAY_SERVICE_AUTH_SITE: ${LOAD_SITE:-load.invalid}
+      RAVEN_SERVICE_AUTH_MODE: signed
+      RAVEN_SERVICE_AUTH_ENVIRONMENT: isolated
+      RAVEN_SERVICE_AUTH_AUTHORITY: ${LOAD_GATEWAY_AUTHORITY:-127.0.0.1:28000}
+      RAVEN_SERVICE_AUTH_KEYRING_FILE: /run/load-gateway-inbound.json
+      RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL: redis://load-replay:6379/0
+      RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP: 'true'
+      # Keep admission settings explicit; changing them is an experiment, not a hidden fake bypass.
+      GATEWAY_POOL_MAX_INFLIGHT: ${GATEWAY_POOL_MAX_INFLIGHT:-8}
+      GATEWAY_POOL_QUEUE_MAX_WAITERS: ${GATEWAY_POOL_QUEUE_MAX_WAITERS:-16}
+    volumes:
+      - ${LOAD_TLS_DIR}:/load-tls:ro
+      - ${LOAD_GATEWAY_KEYRING:?isolated inbound keyring required}:/run/load-gateway-inbound.json:ro
+    depends_on: [fake-modal, load-replay]
+    networks: [load-isolated]
+networks:
+  load-isolated:
+    internal: true
+
+volumes:
+  load-replay-data:

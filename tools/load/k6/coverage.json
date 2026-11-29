@@ -1,0 +1,329 @@
+{
+  "schema": "scr.main.create_app().openapi(); default legacy bridge disabled; mobile enabled",
+  "operations": [
+    {
+      "method": "GET",
+      "path": "/v1/health/chat/live",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/clients/health.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/health/chat/ready",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/clients/health.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/data/library/tree",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/library.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/academic-resources/tree",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/library.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/admin/academic-resources/chapters",
+      "status": "excluded",
+      "reason": "Rig seeds LMS-managed chapters; creating local academic chapters requires a separate academic catalog fixture."
+    },
+    {
+      "method": "POST",
+      "path": "/v1/admin/academic-resources",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/library.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/academic-resources",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/library.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/academic-resources/{resource_id}/versions/{version_id}/preview",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/library.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/admin/academic-resources/{resource_id}/publication",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/library.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/admin/academic-resources/{resource_id}/reindex",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/library.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/admin/academic-resources/{resource_id}",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/library.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/data/documents",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/library.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/data/my-files",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/library.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/data/my-files/{file_id}",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/library.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/processes/{job_id}",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/library.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/chats/{chat_id}",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/chats.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/chats/{chat_id}",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/chats.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/chats/{chat_id}/messages",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/chats.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/chats/{chat_id}/memory/facts",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/chats.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/chats/{chat_id}/memory/facts",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/chats.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/chats/{chat_id}/memory/facts/{fact_id}",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/chats.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/chats/{chat_id}/messages/{message_id}/feedback",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/chats.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/chats/{chat_id}/events",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/chats.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/assistant/ask",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/mobile.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/assistant/turns/{request_id}",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/mobile.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/assistant/turns",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/mobile.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/health/live",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/clients/health.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/health/ready",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/clients/health.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/admin/academic-resources/nodes/{node_id}",
+      "status": "excluded",
+      "reason": "Rig seeds LMS-managed nodes; local display-title lifecycle needs a separate academic catalog fixture."
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/admin/academic-resources/nodes/{node_id}",
+      "status": "excluded",
+      "reason": "Rig seeds LMS-managed nodes; deleting an empty local chapter needs a separate academic catalog fixture."
+    },
+    {
+      "method": "POST",
+      "path": "/v1/admin/academic-resources/web",
+      "status": "excluded",
+      "reason": "External web ingestion requires network access; CONTRACT forbids network calls in the isolated rig. File ingestion is covered."
+    },
+    {
+      "method": "GET",
+      "path": "/v1/admin/academic-resources/{resource_id}/versions",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/library.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/assistant/conversations",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/mobile.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/assistant/courses",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/mobile.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/assistant/courses/{course}/lessons",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/mobile.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/assistant/files",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/mobile.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/assistant/files",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/mobile.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/assistant/files/{file_id}",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/mobile.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/assistant/status",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/mobile.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/chats/{chat_id}/library-selection",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/chats.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/chats/{chat_id}/library-selection",
+      "status": "covered",
+      "scenario": "contract-all",
+      "journey": "lib/journeys/chats.js",
+      "evidence": "planned executable journey; not a recorded load result"
+    }
+  ],
+  "external_surfaces": {
+    "raven_control": "lib/journeys/raven.js; fake-only, outside app.openapi",
+    "gateway": "lib/clients/gateway.js; separately deployed gateway"
+  }
+}

@@ -21,6 +21,12 @@ MIGRATIONS_ROOT = PROJECT_ROOT / "alembic" / "versions"
 ARTIFACT_ROOT = PROJECT_ROOT / "infrastructure"
 
 CLASSIFICATION_BY_PREFIX = {
+    # LOAD 2026-11-29: isolated load fixtures and read-only measurements.
+    "tools/load/fakes/fake_frappe.py": "load_test_tool",
+    "tools/load/fakes/fake_modal.py": "load_test_tool",
+    "tools/load/rig/make_tokens.py": "load_test_tool",
+    "tools/load/sampler.py": "load_test_tool",
+    "tools/load/analyze.py": "load_test_tool",
     "scr/DB/config.py": "database_configuration",
     "scr/schema_revision.py": "migration_ownership",
     "scr/DB/__init__.py": "package_marker",
@@ -2018,6 +2024,11 @@ AUTHORED_BEHAVIOR_TESTS.update({
 # declaring an AST class/function. Keep that evidence separate from symbol
 # mappings instead of inventing a fake callable name.
 AUTHORED_MODULE_TESTS = {
+    "tools/load/fakes/fake_frappe.py": ("test/tools/load/test_fake_raven_contract.py::test_real_inbox_discovers_and_accepts_dm_and_thread_once",),
+    "tools/load/fakes/fake_modal.py": ("test/tools/load/test_fake_modal.py::test_bounded_fifo_cancellation_and_rejection",),
+    "tools/load/rig/make_tokens.py": ("test/tools/load/k6/test_suite.py::test_real_fixture_formats_and_fresh_tokens",),
+    "tools/load/sampler.py": ("test/tools/load/test_sampler_analyze.py::test_sampler_database_is_read_only_bounded_and_guarded",),
+    "tools/load/analyze.py": ("test/tools/load/test_sampler_analyze.py::test_breakpoint_uses_server_time_and_continuous_queue_growth",),
     "scr/schema_revision.py": (
         "test/alembic/test_current_schema_head.py::test_every_current_schema_consumer_matches_the_actual_single_revision_graph",
     ),

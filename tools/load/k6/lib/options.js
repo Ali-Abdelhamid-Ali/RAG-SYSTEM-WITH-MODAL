@@ -1,15 +1,19 @@
-import { thresholds } from './workload.js';
-const rate=Number(__ENV.RATE || 1), duration=__ENV.DURATION || '2m';
-const vus=Number(__ENV.VUS || Math.max(50,rate*65));
-const arrival=(r,d)=>({executor:'constant-arrival-rate',rate:r,timeUnit:'1s',duration:d,preAllocatedVUs:vus,maxVUs:vus,gracefulStop:'65s'});
-export function options(kind) {
+import {config} from './config.js';
+import {thresholds} from './thresholds.js';
+export function options(kind){
+ const base={timeUnit:'1s',preAllocatedVUs:config.vus,maxVUs:config.vus,gracefulStop:'500s'};
+ const constant=(rate,duration)=>({...base,executor:'constant-arrival-rate',rate,duration});
+ const steps=config.steps.flatMap(target=>[{target,duration:'1s'},{target,duration:config.stepSeconds+'s'}]);
  let s;
- if(kind==='smoke' || kind==='contract') s={executor:'shared-iterations',vus:1,iterations:1,maxDuration:'2m'};
- if(kind==='load') s={executor:'ramping-arrival-rate',startRate:rate,timeUnit:'1s',preAllocatedVUs:vus,maxVUs:vus,stages:[{target:rate,duration}],gracefulStop:'65s'};
- if(kind==='stress') s={executor:'ramping-arrival-rate',startRate:rate,timeUnit:'1s',preAllocatedVUs:vus,maxVUs:vus,stages:[{target:rate*2,duration},{target:rate*4,duration}],gracefulStop:'65s'};
- if(kind==='spike') s={executor:'ramping-arrival-rate',startRate:rate,timeUnit:'1s',preAllocatedVUs:vus,maxVUs:vus,stages:[{target:rate,duration:'30s'},{target:rate*10,duration:'1s'},{target:rate*10,duration},{target:rate,duration:'30s'}],gracefulStop:'65s'};
- if(kind==='soak') s=arrival(rate,__ENV.DURATION || '1h');
- if(kind==='burst') { s=arrival(Number(__ENV.RATE || 3500),__ENV.DURATION || '1s'); s.preAllocatedVUs=Number(__ENV.VUS || 3500); s.maxVUs=s.preAllocatedVUs; }
- if (!s) throw new Error('Unknown scenario');
- return {scenarios:{[kind]:s},thresholds};
+ if(['smoke','contract','contract-all','protections'].includes(kind))s={executor:'shared-iterations',vus:1,iterations:1,maxDuration:kind==='smoke'?'10m':'4h'};
+ else if(['capacity-steps','breakpoint','raven-load'].includes(kind))s={...base,executor:'ramping-arrival-rate',startRate:config.steps[0],stages:steps};
+ else if(kind==='stress')s={...base,executor:'ramping-arrival-rate',startRate:config.rate,stages:[{target:config.rate,duration:config.duration},{target:config.rate*2,duration:config.duration},{target:config.rate*4,duration:config.duration}]};
+ else if(kind==='spike')s={...base,executor:'ramping-arrival-rate',startRate:config.rate,stages:[{target:config.rate,duration:'30s'},{target:config.rate*10,duration:'1s'},{target:config.rate*10,duration:config.duration},{target:config.rate,duration:'30s'}]};
+ else if(['burst','burst-3500'].includes(kind))s={...constant(Number(config.explicitRate||3500),config.explicitDuration||'1s'),preAllocatedVUs:Number(config.explicitVus||3500),maxVUs:Number(config.explicitVus||3500)};
+ else if(['load','mixed-channels','ingestion-under-load','cold-start','chaos','recovery','gateway','soak'].includes(kind))s=constant(config.rate,kind==='soak'?(config.explicitDuration||'2h'):config.duration);
+ else throw new Error('Unknown scenario');
+ const limits=thresholds(kind);
+ const phaseNames=kind==='recovery'?['recovery']:Array.from({length:['capacity-steps','breakpoint','raven-load'].includes(kind)?config.steps.length:kind==='stress'?3:kind==='spike'?4:1},(_,i)=>String(i));
+ phaseNames.forEach(i=>{limits[`journey_client_ms{phase:${i}}`]=['p(95)<480000'];limits[`questions_offered{phase:${i}}`]=['count>=0'];limits[`questions_completed{phase:${i}}`]=['count>=0'];});
+ return {scenarios:{[kind]:s},thresholds:limits,summaryTrendStats:['avg','min','med','max','p(50)','p(95)','p(99)']};
 }

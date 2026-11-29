@@ -1,0 +1,5 @@
+*.local
+*.jsonl
+*.tokens
+*.pem
+__pycache__/
