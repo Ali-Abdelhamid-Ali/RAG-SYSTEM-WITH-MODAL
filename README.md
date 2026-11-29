@@ -157,7 +157,8 @@ Dates identify the decision or measurement, not an assurance that every historic
 ├── Makefile                  Local and CI quality-gate entry points
 ├── requirements-api.txt      API runtime dependencies
 ├── .github/                  Workflow definitions and pipeline documentation
-├── infrastructure/           CI, local backend, and production operations
+├── architecture/             Detailed architecture: 14 function-by-function flows, file catalogues, modular-monolith plan
+├── infrastructure/           CI, local backend, production (Compose + observability overlay), Kubernetes
 ├── scr/                      Backend application and GPU implementation
 │   ├── DB/                   Database models and operations
 │   ├── controllers/          Application controllers
@@ -169,7 +170,12 @@ Dates identify the decision or measurement, not an assurance that every historic
 │   └── stores/               Storage, retrieval, orchestration, and providers
 ├── test/                     Automated checks and tests
 └── tools/                    Development, production, and operational tools
+    ├── load/                 k6 suite, stateful Raven/Frappe and GPU fakes, question bank, sampler and analyzer
+    ├── cluster/              k3s/k3d cluster orchestration (local and server-shadow, not applied)
+    └── production/           Release build/install, backup/restore, observability overlay tools
 ```
+
+The [architecture folder](architecture/README.md) documents every tracked file and traces each flow function by function, with the `path:line` of every function it passes through.
 
 ## 7. Getting started (local)
 
@@ -269,6 +275,13 @@ Production still runs on docker compose. Kubernetes manifests are ready under [i
 
 The k6 suite lives in [tools/load/k6](tools/load/k6) (smoke, contract, load, stress, spike, soak, burst). It targets localhost unless `RAG_K6_ALLOW_REMOTE=1`. Measured on 2026-11-25 on the local load rig (fake Frappe and fake Modal), running this branch's image after migrating the rig's populated database to `20261125_int_delivery_cursor`: contract 25/25 checks, load 119/119 answered, stress (3 to 12 questions per second) 809/809 answered with p95 7.3 seconds and no HTTP errors. These figures validate the API contract and the new code under load, not GPU capacity; the rig's fake Frappe covers the mobile path only. See [the results](tools/load/k6/results/2026-11-25-local-rig/RESULTS.ar.md).
 
+### Observability, load testing and orchestration (2026-11-29)
+
+- **Observability on Compose.** `infrastructure/production/observability/compose.observability.yml` adds Prometheus, Grafana, Loki, Tempo, the OpenTelemetry Collector (tail sampling: errors and slow traces kept), Grafana Alloy (container logs, read-only, no Docker socket) and the MariaDB/Redis exporters. Limits total under 2 CPU and 4 GiB. Only `127.0.0.1` ports are published; Grafana is reached over `tailscale serve`, with no new public port and no firewall change. `tools/production/observability_up.sh prepare|up|check|rollback` runs it after a fresh backup. The application exports `rag_*` metrics (stage durations, HTTP RED per route template, job transitions, Frappe, named SQL queries, Qdrant, Redis) and OTLP traces with one span per stage. Prometheus multiprocess mode (`RAG_METRICS_MULTIPROC_DIR`) lets the API keep 4 Uvicorn workers and the gateway 3. Everything is off by default in `compose.yml`; the overlay turns it on.
+- **Load testing.** `tools/load/k6` covers 37 of the 41 OpenAPI operations (the other 4 are excluded with a recorded reason, enforced by `test_route_coverage.py`) through mobile, Raven, admin, data, chats, gateway and health journeys, and scenarios from smoke to `breakpoint`, `capacity-steps`, `burst-3500`, `soak`, `chaos` and `recovery`. Raven is driven through a stateful fake (`tools/load/fakes/fake_frappe.py`, Raven 3 shapes, site-timezone stamps) and the GPU through `fake_modal.py` with a modelled L40S (`FAKE_LATENCY=modelled`). `tools/load/question_bank` builds thousands of distinct questions from the indexed excerpts of chosen courses; a run stops rather than repeat a question. `tools/load/sampler.py` and `analyze.py` judge the breaking point on server-side timing (accepted to completed), not client timing.
+- **Kubernetes.** Overlays `local-k3s` (k3d on a laptop, fakes included) and `server-shadow` (k3s beside Compose with no students) and `components/observability-stack` are prepared and statically validated with `tools/cluster`. Running k3s on the production server is deferred by the owner; the code stays.
+- **AWS.** Branch `orchestration-on-aws` holds Terraform (VPC, EKS, Karpenter, RDS MariaDB, ElastiCache Valkey, S3/EFS/ECR/KMS, Pod Identity, Tailscale connectivity), an Argo CD platform layer and the `aws-prod` overlay with llm-d on L40S (`g6e`). Terraform validate, tflint and Checkov (351 passed, 0 failed, 24 justified skips) pass. No AWS account exists yet; nothing is planned or applied.
+
 ## 11. Configuration
 
 Each module owns a typed settings schema with defaults, validation, and one environment variable name per value. Settings are read at the edge and passed into logic. Limits, timeouts, model identifiers, and feature flags are configuration rather than scattered literals.
@@ -286,6 +299,9 @@ Examples recorded in the project decisions:
 | `RAVEN_CHAT_ANSWER_MIN_TOKENS` | `48` | Study-answer minimum, 2026-11-08. |
 | `RAVEN_CHAT_ANSWER_TEMPERATURE` | `0` | Measured greedy text setting, 2026-11-17. |
 | `RAVEN_INBOX_REPLY_IN_NEW_THREAD` | `false` | Optional new-thread behavior, locally built and off by default, 2026-11-09. |
+| `RAG_METRICS_ENABLED` / `RAG_METRICS_BIND` / `RAG_METRICS_PORT` | `false` / `127.0.0.1` / `9108` | Private Prometheus exporter; the observability overlay enables it, 2026-11-29. |
+| `RAG_METRICS_MULTIPROC_DIR` | empty | Prometheus multiprocess directory (tmpfs) so several Uvicorn workers share one exporter, 2026-11-29. |
+| `RAG_OTEL_EXPORT` / `RAG_OTEL_SAMPLE_RATIO` | `off` / `1.0` | OTLP trace export to the collector; the collector does tail sampling, 2026-11-29. |
 
 Deployment overrides can differ from code defaults. In particular, the 2026-11-08 release set the search query source to both while its code default was question only. Check the active configuration and current decisions before changing behavior.
 
