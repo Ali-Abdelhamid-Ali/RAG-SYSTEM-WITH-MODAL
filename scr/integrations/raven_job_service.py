@@ -581,6 +581,21 @@ class _PreviewDeltaBuffer:
             raise
 
 
+GENERATION_MIN_REMAINING_MAX_SECONDS = 300.0
+
+
+def _bounded_generation_reserve(value: object) -> float:
+    """``RAVEN_JOB_GENERATION_MIN_REMAINING_SECONDS``: a number from 0 to 300."""
+
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        raise ValueError("RAVEN_JOB_GENERATION_MIN_REMAINING_SECONDS must be a number from 0 to 300") from None
+    if isinstance(value, bool) or not math.isfinite(number) or not 0 <= number <= GENERATION_MIN_REMAINING_MAX_SECONDS:
+        raise ValueError("RAVEN_JOB_GENERATION_MIN_REMAINING_SECONDS must be a number from 0 to 300")
+    return number
+
+
 @dataclass(frozen=True)
 class RavenJobRuntimeSettings:
     """Bounds for the worker process, deliberately below the gateway's limits."""
@@ -592,6 +607,13 @@ class RavenJobRuntimeSettings:
     known_rejection_delay_seconds: float = 2.0
     max_provider_rejections: int = 3
     max_pre_dispatch_elapsed_seconds: float = 900.0
+    #: The least time an answer must have left of its 600 s window before its
+    #: paid generation starts (``RAVEN_JOB_GENERATION_MIN_REMAINING_SECONDS``,
+    #: 0..300).  The 2026-11-29 burst started 63 generations 0-3 s before the
+    #: deadline; each was cut off and left ``uncertain`` (the student saw ⏳
+    #: forever) instead of a clean failure notice.  Measured service p95 was
+    #: 12-23 s, so 30 s leaves a started answer time to finish.
+    generation_min_remaining_seconds: float = 30.0
     delivery_retry_delay_seconds: float = 2.0
     delivery_retry_max_seconds: float = 300.0
     delivery_retry_jitter_fraction: float = 0.2
@@ -626,6 +648,7 @@ class RavenJobRuntimeSettings:
     capacity: DispatcherCapacitySettings = DispatcherCapacitySettings()
 
     def __post_init__(self) -> None:
+        _bounded_generation_reserve(self.generation_min_remaining_seconds)
         if (not math.isfinite(self.delivery_retry_max_seconds) or self.delivery_retry_max_seconds <= 0
                 or not 0 <= self.delivery_retry_jitter_fraction <= 1):
             raise ValueError("invalid delivery retry bounds")
@@ -641,6 +664,9 @@ class RavenJobRuntimeSettings:
             max_provider_rejections=_positive_int("RAVEN_JOB_MAX_PROVIDER_REJECTIONS", "3"),
             max_pre_dispatch_elapsed_seconds=_positive_float(
                 "RAVEN_JOB_MAX_PRE_DISPATCH_ELAPSED_SECONDS", "900"
+            ),
+            generation_min_remaining_seconds=_bounded_generation_reserve(
+                os.getenv("RAVEN_JOB_GENERATION_MIN_REMAINING_SECONDS", "30")
             ),
             delivery_retry_delay_seconds=_positive_float("RAVEN_JOB_DELIVERY_RETRY_DELAY_SECONDS", "2"),
             delivery_retry_max_seconds=_positive_float("RAVEN_JOB_DELIVERY_RETRY_MAX_SECONDS", "300"),
@@ -1507,8 +1533,12 @@ class NativeRavenJobGenerationHandler:
         citation_attribution: CitationAttributionSettings | None = None,
         thread_limiters: DispatcherThreadLimiters | None = None,
         summary_precheck: bool = False,
+        generation_min_remaining_seconds: float = 0.0,
     ) -> None:
         self._session_factory = session_factory
+        # ``RAVEN_JOB_GENERATION_MIN_REMAINING_SECONDS`` (2026-11-29): no paid
+        # generation starts this close to the answer's fixed deadline.
+        self._generation_min_remaining_seconds = _bounded_generation_reserve(generation_min_remaining_seconds)
         # Plan 2026-11-23, E25 (``RAVEN_SUMMARY_PRECHECK_ENABLED``): the answer
         # decides whether its conversation may need a summary at all.
         self._summary_precheck = bool(summary_precheck)
@@ -2333,7 +2363,9 @@ class NativeRavenJobGenerationHandler:
             )
             run_id = invocation.run_id
             _trace_verification_event(getattr(self, "_trace_sink", None), job.id, "plan", token=trace_token, run_id=run_id)
-            await self._native_library_remaining_or_fail(job)
+            await self._native_library_remaining_or_fail(
+                job, minimum_seconds=getattr(self, "_generation_min_remaining_seconds", 0.0),
+            )
             await self._repo_call("mark_generation_started", job_id=job.id, lease_fence=job.lease_fence)
             generation_started = True
             if self._preview_dispatcher is not None and self._preview_dispatcher._stream_publisher is not None:
@@ -3023,6 +3055,10 @@ class NativeRavenJobGenerationHandler:
                     failure_kind="library_context_invalid",
                 )
                 self._preview(job, "uncertain", state="uncertain")
+            elif await self._failed_at_native_deadline(job):
+                # Retrieval stopped because the answer's window ended (2026-11-29:
+                # 48 such jobs were labelled ``library_context_invalid``).
+                self._preview(job, "failed", state="failed")
             else:
                 await self._repo_call(
                     "fail_pre_dispatch", job_id=job.id, lease_fence=job.lease_fence,
@@ -3047,6 +3083,8 @@ class NativeRavenJobGenerationHandler:
                 # the durable queue, within its one deadline, instead of
                 # failing (or fails there with the usual notice).
                 pass
+            elif await self._failed_at_native_deadline(job):
+                self._preview(job, "failed", state="failed")
             elif _is_transient_library_transport_failure(error):
                 exhausted = await self._reschedule_pre_dispatch(
                     job,
@@ -3637,7 +3675,7 @@ class NativeRavenJobGenerationHandler:
             return None
         return state if isinstance(state, PendingFileState) else None
 
-    async def _native_library_remaining_or_fail(self, job: Any) -> float | None:
+    async def _native_library_remaining_or_fail(self, job: Any, *, minimum_seconds: float = 0.0) -> float | None:
         """Return this attempt's remaining durable window or fence it terminal.
 
         Claimed rows always carry ``accepted_at`` in production.  The ``None``
@@ -3648,19 +3686,39 @@ class NativeRavenJobGenerationHandler:
         remaining = _native_library_remaining_seconds(job)
         if remaining is None:
             return None
-        if remaining > 0:
+        if remaining > max(0.0, minimum_seconds):
             return remaining
         deadline = _native_library_accepted_deadline(job)
         assert deadline is not None
+        # With a reserve, the job is failed while its window still holds less
+        # than ``minimum_seconds``: provably before any provider dispatch.
         expired = await self._native_call(
             "fail_native_library_pre_dispatch_if_deadline_exhausted",
-            job_id=job.id, lease_fence=job.lease_fence, accepted_deadline=deadline,
+            job_id=job.id, lease_fence=job.lease_fence,
+            accepted_deadline=deadline - timedelta(seconds=max(0.0, minimum_seconds)),
         )
         if expired:
             raise NativeLibraryDeadlineExceeded("native library end-to-end deadline elapsed")
         # A fence winner changed this row after the local wall-clock check.
         # Never continue toward a provider boundary on that ambiguity.
         raise NativeLibraryDeadlineExceeded("native library deadline state changed")
+
+    async def _failed_at_native_deadline(self, job: Any) -> bool:
+        """Fail a pre-dispatch job whose fixed window has ended, with the deadline's own kind.
+
+        Returns ``False`` while time remains (the caller keeps its own label)
+        or when a fence winner already changed the row.
+        """
+
+        remaining = _native_library_remaining_seconds(job)
+        if remaining is None or remaining > 0:
+            return False
+        deadline = _native_library_accepted_deadline(job)
+        assert deadline is not None
+        return bool(await self._native_call(
+            "fail_native_library_pre_dispatch_if_deadline_exhausted",
+            job_id=job.id, lease_fence=job.lease_fence, accepted_deadline=deadline,
+        ))
 
     async def _run_before_native_library_dispatch(
         self, job: Any, operation: Awaitable[Any]
@@ -5551,6 +5609,7 @@ def create_native_raven_dispatcher(
         answer_quality=getattr(settings, "answer_quality", None),
         turn_analysis=getattr(settings, "turn_analysis", None),
         summary_precheck=_environment_bool("RAVEN_SUMMARY_PRECHECK_ENABLED", False),
+        generation_min_remaining_seconds=settings.generation_min_remaining_seconds,
         citation_support=getattr(settings, "citation_support", None),
         citation_attribution=getattr(settings, "citation_attribution", None),
         turn_search=getattr(settings, "turn_search", None),

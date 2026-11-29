@@ -6372,3 +6372,73 @@ def test_a_qdrant_transport_error_wrapped_without_from_is_transient() -> None:
     ) is True
     assert jobs._is_transient_library_transport_failure(raised(httpx.ReadError("reset"))) is True
     assert jobs._is_transient_library_transport_failure(raised(ValueError("bad payload"))) is False
+
+
+def _deadline_handler(calls, *, result=True, reserve=0.0):
+    import scr.integrations.raven_job_service as jobs
+
+    handler = object.__new__(jobs.NativeRavenJobGenerationHandler)
+    handler._generation_min_remaining_seconds = reserve
+
+    async def native_call(method, **kwargs):
+        calls.append((method, kwargs))
+        return result
+
+    handler._native_call = native_call
+    return handler
+
+
+def _deadline_job(seconds_since_acceptance: float):
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    accepted = datetime.now(UTC) - timedelta(seconds=seconds_since_acceptance)
+    return accepted, SimpleNamespace(id=uuid4(), lease_fence=3, rag_library_selection_json="{}", accepted_at=accepted)
+
+
+def test_no_generation_starts_inside_the_reserve_before_the_deadline() -> None:
+    """2026-11-29: 63 generations began 0-3 s before 600 s and were left ``uncertain``."""
+
+    import asyncio
+    from datetime import timedelta
+
+    import scr.integrations.raven_job_service as jobs
+
+    calls: list = []
+    handler = _deadline_handler(calls, reserve=30.0)
+    accepted, job = _deadline_job(580)  # 20 s left, under the 30 s reserve
+    with pytest.raises(jobs.NativeLibraryDeadlineExceeded):
+        asyncio.run(handler._native_library_remaining_or_fail(job, minimum_seconds=30.0))
+    assert calls == [("fail_native_library_pre_dispatch_if_deadline_exhausted",
+                      {"job_id": job.id, "lease_fence": 3,
+                       "accepted_deadline": accepted + timedelta(seconds=600) - timedelta(seconds=30)})]
+    calls.clear()
+    _, roomy = _deadline_job(500)  # 100 s left
+    remaining = asyncio.run(handler._native_library_remaining_or_fail(roomy, minimum_seconds=30.0))
+    assert remaining is not None and 95 < remaining <= 100 and calls == []
+
+
+def test_a_retrieval_error_after_the_deadline_is_labelled_a_deadline_expiry() -> None:
+    import asyncio
+
+    calls: list = []
+    handler = _deadline_handler(calls)
+    _, late = _deadline_job(601)
+    assert asyncio.run(handler._failed_at_native_deadline(late)) is True
+    assert [c[0] for c in calls] == ["fail_native_library_pre_dispatch_if_deadline_exhausted"]
+    calls.clear()
+    _, early = _deadline_job(100)
+    assert asyncio.run(handler._failed_at_native_deadline(early)) is False and calls == []
+
+
+def test_the_generation_reserve_setting_is_bounded(monkeypatch) -> None:
+    import scr.integrations.raven_job_service as jobs
+
+    assert jobs.RavenJobRuntimeSettings().generation_min_remaining_seconds == 30.0
+    monkeypatch.setenv("RAVEN_JOB_GENERATION_MIN_REMAINING_SECONDS", "45")
+    assert jobs.RavenJobRuntimeSettings.from_environment().generation_min_remaining_seconds == 45.0
+    for bad in ("-1", "301", "nan", "soon"):
+        monkeypatch.setenv("RAVEN_JOB_GENERATION_MIN_REMAINING_SECONDS", bad)
+        with pytest.raises(ValueError):
+            jobs.RavenJobRuntimeSettings.from_environment()

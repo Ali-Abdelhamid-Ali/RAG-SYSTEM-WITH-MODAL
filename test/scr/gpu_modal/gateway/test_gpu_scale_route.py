@@ -71,3 +71,17 @@ def test_a_saturated_gpu_server_does_not_open_the_circuit() -> None:
     assert _upstream_failed(httpx.Response(503)) is True
     assert _upstream_failed(httpx.Response(500)) is True
     assert _upstream_failed(httpx.Response(200)) is False
+
+
+def test_a_relayed_admission_refusal_tells_the_caller_it_was_never_dispatched() -> None:
+    """2026-11-29: a GPU ``admission_full`` 503 reached the client unmarked and left an answer ``uncertain``."""
+
+    from scr.gpu_modal.gateway.app import DISPATCH_STATE_HEADER, _relayed_refusal_headers
+
+    saturated = httpx.Response(503, headers={"X-RAG-Refusal": "admission_full", "Retry-After": "2"})
+    assert _relayed_refusal_headers(saturated) == {"Retry-After": "2", DISPATCH_STATE_HEADER: "not-dispatched"}
+    assert _relayed_refusal_headers(httpx.Response(503, headers={"X-RAG-Refusal": "admission_full"}))["Retry-After"] == "1"
+    # Any other 5xx may follow real work on the GPU: it stays unmarked.
+    assert _relayed_refusal_headers(httpx.Response(503)) == {}
+    assert _relayed_refusal_headers(httpx.Response(500)) == {}
+    assert _relayed_refusal_headers(httpx.Response(200)) == {}

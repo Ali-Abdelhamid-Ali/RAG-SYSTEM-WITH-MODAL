@@ -232,6 +232,20 @@ def _upstream_failed(upstream: httpx.Response) -> bool:
     return upstream.status_code >= 500
 
 
+def _relayed_refusal_headers(upstream: httpx.Response) -> dict[str, str]:
+    """Headers a relayed GPU-server refusal keeps for the caller.
+
+    ``admission_full`` is returned before the request reaches SGLang, so it is
+    provably not dispatched.  Without the marker the client counted it as an
+    unknown upstream 5xx and left the answer ``uncertain`` (2026-11-29 burst);
+    with it the dispatcher requeues the answer inside its deadline.
+    """
+
+    if upstream.status_code == 503 and upstream.headers.get("X-RAG-Refusal") == "admission_full":
+        return {"Retry-After": upstream.headers.get("Retry-After") or "1", DISPATCH_STATE_HEADER: "not-dispatched"}
+    return {}
+
+
 def _web_function_headers(settings: GatewaySettings, request_id: str) -> dict[str, str]:
     """Proxy auth for a Modal web *function* (``Modal-Key``/``Modal-Secret``).
 
@@ -1255,7 +1269,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
                     route=SERVICE_ROUTE[service],
                     usage=telemetry.usage_from_json_body(upstream.content, upstream.headers.get("content-type")),
                 )
-            return Response(content=upstream.content, status_code=upstream.status_code, media_type=upstream.headers.get("content-type", "application/json"))
+            return Response(content=upstream.content, status_code=upstream.status_code, media_type=upstream.headers.get("content-type", "application/json"), headers=_relayed_refusal_headers(upstream))
         finally:
             # No-op when already settled; otherwise this request produced no
             # upstream outcome (refused or cancelled).
@@ -1347,7 +1361,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
                 await upstream.aclose()
                 _release(semaphore, MEDMO_MODEL)
                 request.app.state.global_limit.release()
-                return Response(content=content, status_code=upstream.status_code, media_type=upstream.headers.get("content-type", "application/json"))
+                return Response(content=content, status_code=upstream.status_code, media_type=upstream.headers.get("content-type", "application/json"), headers=_relayed_refusal_headers(upstream))
             # Response headers arrived with 2xx: the upstream is serving.  A
             # later transport error is reported to the breaker by the meter.
             permit.success()
