@@ -267,7 +267,8 @@ def test_hybrid_store_client_takes_url_key_and_bounded_timeout_from_its_settings
 ) -> None:
     monkeypatch.setattr(_qdrant_module, "QdrantClient", _RecordingClient)
     settings = LibraryQdrantSettings(url="http://qdrant.invalid:6333", api_key="env-key", timeout_seconds=37)
-    kwargs = LibraryHybridQdrantStore(settings=settings)._client.kwargs
+    kwargs = dict(LibraryHybridQdrantStore(settings=settings)._client.kwargs)
+    assert kwargs.pop("limits").keepalive_expiry == settings.keepalive_expiry_seconds
     assert kwargs == {"url": "http://qdrant.invalid:6333", "api_key": "env-key", "timeout": 37}
     explicit = LibraryHybridQdrantStore(
         settings=settings, url="  http://other.invalid:6333  ", api_key="arg-key",
@@ -277,7 +278,9 @@ def test_hybrid_store_client_takes_url_key_and_bounded_timeout_from_its_settings
     monkeypatch.setenv("RAVEN_LIBRARY_QDRANT_URL", "http://env.invalid:6333")
     monkeypatch.setenv("QDRANT_TIMEOUT_SECONDS", "9")
     monkeypatch.delenv("RAVEN_LIBRARY_QDRANT_API_KEY", raising=False)
-    assert LibraryHybridQdrantStore()._client.kwargs == {"url": "http://env.invalid:6333", "api_key": None, "timeout": 9}
+    from_env = dict(LibraryHybridQdrantStore()._client.kwargs)
+    from_env.pop("limits")
+    assert from_env == {"url": "http://env.invalid:6333", "api_key": None, "timeout": 9}
 
 
 def test_missing_url_fails_with_the_hybrid_error(monkeypatch: pytest.MonkeyPatch) -> None:

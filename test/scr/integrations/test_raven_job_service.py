@@ -6344,3 +6344,31 @@ def test_failure_notice_errors_and_invalid_receipts_share_bounded_backoff(monkey
         dispatcher, calls = _notice_dispatcher(_NoticeDelivery(outcome))
         asyncio.run(dispatcher._run_claimed_failure_notice(job))
         assert calls[0][1]["delay_seconds"] == pytest.approx(expected)
+
+
+def test_a_qdrant_transport_error_wrapped_without_from_is_transient() -> None:
+    """qdrant-client raises ``ResponseHandlingException(e)`` with no ``from``.
+
+    The 2026-11-29 burst failed a question on a keep-alive race this way: the
+    transport error sat in ``source``, so the question was failed outright
+    instead of waiting for its next attempt.  A parse error stays terminal.
+    """
+    import httpx
+    import scr.integrations.raven_job_service as jobs
+    from qdrant_client.http.exceptions import ResponseHandlingException
+    from scr.stores.library.retrieval_context import LibraryRetrievalUnavailable
+
+    def raised(source: Exception) -> LibraryRetrievalUnavailable:
+        try:
+            try:
+                raise ResponseHandlingException(source)
+            except ResponseHandlingException as error:
+                raise LibraryRetrievalUnavailable("library retrieval is unavailable") from error
+        except LibraryRetrievalUnavailable as error:
+            return error
+
+    assert jobs._is_transient_library_transport_failure(
+        raised(httpx.RemoteProtocolError("Server disconnected without sending a response."))
+    ) is True
+    assert jobs._is_transient_library_transport_failure(raised(httpx.ReadError("reset"))) is True
+    assert jobs._is_transient_library_transport_failure(raised(ValueError("bad payload"))) is False

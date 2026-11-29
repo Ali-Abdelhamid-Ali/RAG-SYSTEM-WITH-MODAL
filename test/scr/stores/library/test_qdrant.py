@@ -132,7 +132,9 @@ def test_the_client_builder_binds_the_settings_deadline_and_needs_a_url(monkeypa
     monkeypatch.setattr(qdrant_module, "QdrantClient", _Client)
     settings = LibraryQdrantSettings(url="http://qdrant.invalid:6333", api_key="k", timeout_seconds=7)
     build_library_qdrant_client(settings=settings)
+    limits = captured.pop("limits")
     assert captured == {"url": "http://qdrant.invalid:6333", "api_key": "k", "timeout": 7}
+    assert limits.keepalive_expiry == settings.keepalive_expiry_seconds
     build_library_qdrant_client(settings=settings, url="http://other:6333", api_key="")
     assert captured["url"] == "http://other:6333" and captured["api_key"] == ""
     with pytest.raises(LibraryQdrantError, match="RAVEN_LIBRARY_QDRANT_URL is required"):
@@ -143,3 +145,20 @@ def test_require_known_collection_is_a_pure_name_check() -> None:
     require_known_collection("a", known={"a": object()}, message="unknown")
     with pytest.raises(LibraryQdrantError, match="unknown"):
         require_known_collection("university_materials", known={"a": object()}, message="unknown")
+
+
+def test_the_client_keeps_idle_connections_below_the_server_window() -> None:
+    """Qdrant closes idle connections at 5 s; equal client windows raced (2026-11-29)."""
+
+    from scr.stores.library.qdrant import LibraryQdrantSettings, build_library_qdrant_client
+
+    settings = LibraryQdrantSettings.from_environment({"RAVEN_LIBRARY_QDRANT_URL": "http://qdrant:6333"})
+    assert settings.keepalive_expiry_seconds == 2.0
+    limits = build_library_qdrant_client(settings=settings)._client._rest_args["limits"]
+    assert (limits.max_connections, limits.max_keepalive_connections, limits.keepalive_expiry) == (100, 20, 2.0)
+    assert LibraryQdrantSettings.from_environment(
+        {"RAVEN_LIBRARY_QDRANT_KEEPALIVE_EXPIRY_SECONDS": "1.5"}
+    ).keepalive_expiry_seconds == 1.5
+    for bad in ("0", "-1", "61", "nan", "soon"):
+        with pytest.raises(ValueError):
+            LibraryQdrantSettings.from_environment({"RAVEN_LIBRARY_QDRANT_KEEPALIVE_EXPIRY_SECONDS": bad})

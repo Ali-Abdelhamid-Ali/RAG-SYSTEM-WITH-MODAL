@@ -231,3 +231,15 @@ async def _test_an_image_call_carries_only_the_card_sampling():
     assert (payload["temperature"], payload["top_p"], payload["top_k"]) == (0.7, 0.8, 20)
     for absent in ("repetition_penalty", "presence_penalty", "frequency_penalty", "decoding_guard", "min_tokens"):
         assert absent not in payload
+
+
+def test_gateway_connections_idle_below_the_gateway_keep_alive(monkeypatch) -> None:
+    """Equal 5 s idle windows raced; the client keeps connections 2 s by default."""
+
+    settings = _min_tokens_settings()
+    assert settings.keepalive_expiry_seconds == 2.0
+    client = rcs.MedMoHttpChatClient(settings)
+    assert client._http._transport._pool._keepalive_expiry == 2.0
+    monkeypatch.setenv("RAVEN_CHAT_KEEPALIVE_EXPIRY_SECONDS", "0")
+    with pytest.raises(rcs.ServiceConfigurationError):
+        rcs._positive_float("RAVEN_CHAT_KEEPALIVE_EXPIRY_SECONDS", "2")

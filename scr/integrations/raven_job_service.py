@@ -6088,7 +6088,11 @@ def _is_transient_library_transport_failure(error: LibraryRetrievalUnavailable) 
         seen.add(id(current))
         if isinstance(current, (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)):
             return True
-        cause = current.__cause__
+        # qdrant-client wraps its transport error as ``ResponseHandlingException(e)``
+        # without ``from``: the cause is its ``source`` (a parse error there stays
+        # terminal, because only the httpx types above are retryable).
+        source = getattr(current, "source", None)
+        cause = current.__cause__ if current.__cause__ is not None else source
         current = cause if isinstance(cause, BaseException) else None
     return False
 

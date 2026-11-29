@@ -26,10 +26,12 @@ indexes added later are created by ``provision`` on the next worker start.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 import os
 from typing import Mapping
 from uuid import UUID
 
+import httpx
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
     Distance,
@@ -126,6 +128,11 @@ def _read_integer(environ: Mapping[str, str], setting: _IntegerSetting) -> int:
     return parsed
 
 
+KEEPALIVE_EXPIRY_ENV = "RAVEN_LIBRARY_QDRANT_KEEPALIVE_EXPIRY_SECONDS"
+KEEPALIVE_EXPIRY_DEFAULT = 2.0
+KEEPALIVE_EXPIRY_MAX = 60.0
+
+
 @dataclass(frozen=True, slots=True)
 class LibraryQdrantSettings:
     """Every library Qdrant knob, typed and validated once (D3, CLAUDE.md §11).
@@ -146,6 +153,11 @@ class LibraryQdrantSettings:
     recall_hnsw_ef: int = 256
     scalar_quantization: bool = False
     sparse_on_disk: bool = False
+    #: Seconds an idle connection is kept for reuse.  Qdrant (actix) closes an
+    #: idle keep-alive connection after 5 s, httpx's default; equal windows race,
+    #: and a request on the closing connection failed a question in the
+    #: 2026-11-29 300-question burst.  Kept below the server's window.
+    keepalive_expiry_seconds: float = KEEPALIVE_EXPIRY_DEFAULT
 
     def __post_init__(self) -> None:
         if not isinstance(self.url, str):
@@ -159,6 +171,10 @@ class LibraryQdrantSettings:
         for name, (env, _default) in _BOOLEAN_SETTINGS.items():
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{env} must be true or false")
+        expiry = self.keepalive_expiry_seconds
+        if (isinstance(expiry, bool) or not isinstance(expiry, (int, float)) or not math.isfinite(expiry)
+                or not 0 < expiry <= KEEPALIVE_EXPIRY_MAX):
+            raise ValueError(f"{KEEPALIVE_EXPIRY_ENV} must be a number in (0, {KEEPALIVE_EXPIRY_MAX:g}]")
 
     @classmethod
     def from_environment(cls, environ: Mapping[str, str] | None = None) -> "LibraryQdrantSettings":
@@ -171,6 +187,7 @@ class LibraryQdrantSettings:
                 name: strict_boolean(env_name, env.get(env_name), default=default)
                 for name, (env_name, default) in _BOOLEAN_SETTINGS.items()
             },
+            keepalive_expiry_seconds=_read_keepalive_expiry(env),
         )
 
     def hnsw_config(self) -> HnswConfigDiff:
@@ -231,6 +248,16 @@ class LibraryQdrantSettings:
         )
 
 
+def _read_keepalive_expiry(env: Mapping[str, str]) -> float:
+    raw = (env.get(KEEPALIVE_EXPIRY_ENV) or "").strip()
+    if not raw:
+        return KEEPALIVE_EXPIRY_DEFAULT
+    try:
+        return float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{KEEPALIVE_EXPIRY_ENV} must be a number") from exc
+
+
 def build_library_qdrant_client(
     *,
     settings: LibraryQdrantSettings,
@@ -252,6 +279,10 @@ def build_library_qdrant_client(
         url=configured_url,
         api_key=api_key if api_key is not None else settings.api_key,
         timeout=settings.timeout_seconds,
+        # httpx's own pool sizes, with the idle window below the server's.
+        limits=httpx.Limits(
+            max_connections=100, max_keepalive_connections=20, keepalive_expiry=settings.keepalive_expiry_seconds,
+        ),
     )
 
 

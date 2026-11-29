@@ -639,6 +639,10 @@ services:
       - --port
       - "8443"
       - --no-proxy-headers
+      # Above every client's idle window (RAVEN_CHAT_KEEPALIVE_EXPIRY_SECONDS,
+      # 2 s): uvicorn's default 5 s equalled httpx's and raced (2026-11-29).
+      - --timeout-keep-alive
+      - "${RAG_GATEWAY_KEEP_ALIVE_SECONDS:-20}"
       # One process ran at 80-100% of a core in the 2026-11-10 burst.  Its
       # admission and rate limits are per worker; the GPU's own max_inputs
       # stays the real bound.

@@ -501,6 +501,11 @@ class RavenChatServiceSettings:
     medmo_model: str = DEFAULT_SERVED_MODEL_NAME
     request_timeout_seconds: float = 420.0
     connect_timeout_seconds: float = 10.0
+    #: Seconds an idle gateway connection is kept for reuse.  It must stay below
+    #: the gateway's own keep-alive (uvicorn ``--timeout-keep-alive``): equal
+    #: 5 s windows raced and failed an answer as "transport, uncertain" in the
+    #: 2026-11-29 300-question burst.
+    keepalive_expiry_seconds: float = 2.0
     max_inflight: int = 2
     history_limit: int = 20
     history_char_budget: int = 24_000
@@ -586,6 +591,7 @@ class RavenChatServiceSettings:
             medmo_model=gateway.served_model_name,
             request_timeout_seconds=_positive_float("RAVEN_CHAT_REQUEST_TIMEOUT_SECONDS", "420"),
             connect_timeout_seconds=_positive_float("RAVEN_CHAT_CONNECT_TIMEOUT_SECONDS", "10"),
+            keepalive_expiry_seconds=_positive_float("RAVEN_CHAT_KEEPALIVE_EXPIRY_SECONDS", "2"),
             max_inflight=_positive_int("RAVEN_CHAT_MAX_INFLIGHT", "2"),
             history_limit=_positive_int("RAVEN_CHAT_HISTORY_LIMIT", "20"),
             history_char_budget=_positive_int("RAVEN_CHAT_HISTORY_CHAR_BUDGET", "24000"),
@@ -977,7 +983,11 @@ class MedMoHttpChatClient:
         self._own_client = http_client is None
         self._http = http_client or httpx.AsyncClient(
             follow_redirects=False,
-            limits=httpx.Limits(max_connections=settings.max_inflight, max_keepalive_connections=settings.max_inflight),
+            limits=httpx.Limits(
+                max_connections=settings.max_inflight,
+                max_keepalive_connections=settings.max_inflight,
+                keepalive_expiry=settings.keepalive_expiry_seconds,
+            ),
         )
         self._slots = asyncio.BoundedSemaphore(settings.max_inflight)
         self._model_run_recorder = model_run_recorder or NullModelRunRecorder()
