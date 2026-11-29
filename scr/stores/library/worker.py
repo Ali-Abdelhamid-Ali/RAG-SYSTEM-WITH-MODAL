@@ -43,7 +43,7 @@ from scr.shared.env_flags import (
     library_hybrid_enabled_from_environment as _library_hybrid_enabled_from_environment,
 )
 from scr.DB.database import create_session_factory
-from scr.observability import SafeStageTimer, configure_observability_identity, log_metric, start_observability_span
+from scr.observability import SafeStageTimer, operational_stages_enabled, configure_observability_identity, log_metric, start_observability_span
 from scr.stores.documents.extraction import (
     DocumentExtractionRejected,
     DocumentExtractionUnavailable,
@@ -557,6 +557,9 @@ class LibraryWorker:
             pass
 
     def _trace_stage(self, name: str, started: datetime, ended: datetime | None = None) -> None:
+        if operational_stages_enabled():
+            log_metric("stage_end", stage=name, outcome="success",
+                       duration_ms=max(0, int(((ended or datetime.now(UTC)) - started).total_seconds() * 1000)))
         trace = self._active_trace
         if trace is None:
             return
@@ -706,9 +709,18 @@ class LibraryWorker:
         self._lms_sync_report = None
         with _LeaseHeartbeat(self, job_id=job.id, lease_fence=job.lease_fence) as lease:
             lease.renew_now()
-            self._lms_sync_report = self._lms_sync.run(
-                job.lms_sync_targets, heartbeat=lease.assert_live, options=job.lms_sync_options,
-            )
+            timer = SafeStageTimer.begin("lms_sync") if operational_stages_enabled() else None
+            try:
+                self._lms_sync_report = self._lms_sync.run(
+                    job.lms_sync_targets, heartbeat=lease.assert_live, options=job.lms_sync_options,
+                )
+            except BaseException as error:
+                if timer is not None:
+                    timer.fail(error)
+                raise
+            else:
+                if timer is not None:
+                    timer.end()
             lease.assert_live()
             self._transaction(
                 lambda repository: repository.complete_job(job_id=job.id, lease_fence=job.lease_fence)
@@ -782,7 +794,7 @@ class LibraryWorker:
                     heartbeat=lease.renew_now,
                     # Passed only while tracing, so a pipeline double without
                     # the keyword keeps working with tracing off.
-                    **({"stage_observer": self._trace_stage} if self._active_trace is not None else {}),
+                    **({"stage_observer": self._trace_stage} if self._active_trace is not None or operational_stages_enabled() else {}),
                 )
             publish_started = datetime.now(UTC)
             lease.assert_live()

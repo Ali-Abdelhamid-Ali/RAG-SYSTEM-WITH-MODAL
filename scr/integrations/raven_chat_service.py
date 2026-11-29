@@ -11,6 +11,9 @@ the composition root, ``scr/integrations/raven_chat_app.py``.
 
 from __future__ import annotations
 
+from scr.telemetry.redis import ObservedRedis
+from scr.observability import SafeStageTimer, operational_stages_enabled
+
 import asyncio
 import codecs
 from dataclasses import dataclass, replace
@@ -903,12 +906,12 @@ class RedisLeaseManager:
             import redis.asyncio as redis
         except ImportError as exc:  # pragma: no cover - deployment configuration branch
             raise ServiceConfigurationError("redis package is required for Raven chat locking") from exc
-        self._client = redis.from_url(
+        self._client = ObservedRedis(redis.from_url(
             redis_url,
             decode_responses=True,
             socket_connect_timeout=2,
             socket_timeout=2,
-        )
+        ), timer_factory=SafeStageTimer.begin, enabled=operational_stages_enabled)
 
     async def acquire(self, *, key: str, lease_seconds: float) -> Lease | None:
         token = secrets.token_urlsafe(32)

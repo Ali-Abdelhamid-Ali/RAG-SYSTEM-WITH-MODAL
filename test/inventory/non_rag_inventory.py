@@ -110,6 +110,7 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/integrations/leader_lease.py": "raven_native_chat",
     "scr/integrations/load_test_identity.py": "application_lifecycle",
     "scr/observability.py": "observability",
+    "scr/telemetry/": "observability",
     "scr/main.py": "application_lifecycle",
     # The Raven chat composition (API wiring + the standalone chat app).
     "scr/integrations/raven_chat_app.py": "application_lifecycle",
@@ -2824,6 +2825,7 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # cycle that `package_cycles()` excludes from the monolith count for
     # exactly that reason.
     "scr/operational_metrics.py": PLATFORM_MODULE,
+    "scr/telemetry/": PLATFORM_MODULE,
     "scr/prompt_budget.py": PLATFORM_MODULE,
     # WS5: shared model-gateway settings; imports nothing first-party.
     "scr/model_gateway_settings.py": PLATFORM_MODULE,

@@ -10,7 +10,9 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import QueuePool
 
 from .config import DatabaseSettings
-from scr.observability import SafeStageTimer
+from scr.observability import SafeStageTimer, current_correlation_context
+from scr.telemetry.sqlalchemy_metrics import install_job_metrics
+from scr.operational_metrics import metrics_active, observe_job_transition
 
 
 _QUERY_TIMERS = "_rag_safe_sql_query_timers"
@@ -203,8 +205,10 @@ def create_session_factory(
     """Return a factory; no network connection opens until a session is used."""
 
     active = settings or DatabaseSettings.from_environment()
-    return sessionmaker(
+    factory = sessionmaker(
         bind=create_database_engine(active),
         autoflush=False,
         expire_on_commit=False,
     )
+    install_job_metrics(factory, current_correlation_context, enabled=metrics_active, observe=observe_job_transition)
+    return factory

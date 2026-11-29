@@ -13,6 +13,8 @@ from pathlib import Path
 from threading import BoundedSemaphore, Lock, Thread
 from types import MappingProxyType
 
+from scr.telemetry.vocabulary import SQL_QUERY_NAMES, JOB_KINDS, JOB_STATES, FAILURE_KINDS, REDIS_OPERATIONS, QDRANT_OPERATIONS
+
 from prometheus_client import CollectorRegistry, Counter, Histogram, ProcessCollector, generate_latest
 
 
@@ -51,26 +53,90 @@ class PrivateMetricsServer(ThreadingHTTPServer):
         pass
 
 
+def _exemplar(payload):
+    import re
+    trace_id = payload.get("trace_id")
+    return {"trace_id": trace_id} if isinstance(trace_id, str) and re.fullmatch(r"[0-9a-f]{32}", trace_id) and trace_id != "0" * 32 else None
+
+
+def _status_class(status):
+    return f"{status // 100}xx" if isinstance(status, int) and 100 <= status < 600 else "unknown"
+
+
 class StageMetrics:
     def __init__(self):
         self.registry = CollectorRegistry()
         ProcessCollector(registry=self.registry)
         self.events = Counter('rag_stage_events', 'Existing stage events (not unique requests)', ['stage', 'event', 'outcome'], registry=self.registry)
         self.duration = Histogram('rag_stage_duration_seconds', 'Terminal stage duration', ['stage', 'outcome'], buckets=(.01,.05,.1,.5,1,2,5,10,30,60,120,300,600,900), registry=self.registry)
+        self.http_requests = Counter('rag_http_requests_total', 'API requests including errors', ['method', 'route', 'status_class'], registry=self.registry)
+        self.http_errors = Counter('rag_http_errors_total', 'API responses with error or cancellation', ['method', 'route', 'status_class'], registry=self.registry)
+        self.http_duration = Histogram('rag_http_request_duration_seconds', 'API time through final response body', ['method', 'route', 'status_class'], registry=self.registry)
+        self.transitions = Counter('rag_job_transitions_total', 'Committed durable job state changes', ['kind', 'from', 'to', 'failure_kind'], registry=self.registry)
+        self.frappe_requests = Counter('rag_frappe_requests_total', 'Frappe logical requests including retries', ['method', 'status_class'], registry=self.registry)
+        self.frappe_duration = Histogram('rag_frappe_request_duration_seconds', 'Frappe logical request duration including retries', ['method', 'status_class'], registry=self.registry)
+        self.db_duration = Histogram('rag_db_query_duration_seconds', 'DB execute duration by fixed query name', ['query'], registry=self.registry)
+        self.qdrant_duration = Histogram('rag_qdrant_request_duration_seconds', 'Qdrant operation duration', ['operation', 'outcome'], registry=self.registry)
+        self.redis_duration = Histogram('rag_redis_request_duration_seconds', 'Redis command duration', ['operation', 'outcome'], registry=self.registry)
 
     def observe(self, payload):
         from scr.observability import _STAGES
         stage = payload.get('stage')
         event = payload.get('event')
         outcome = payload.get('outcome', 'unknown')
-        if stage not in _STAGES or event not in {'stage_begin', 'stage_end', 'stage_failure'}:
-            return
         if outcome not in {'success', 'failure', 'cancelled'}:
             outcome = 'unknown'
-        self.events.labels(stage, event, outcome).inc()
+        exemplar = _exemplar(payload)
         duration = payload.get('duration_ms')
-        if event != 'stage_begin' and isinstance(duration, int) and not isinstance(duration, bool) and duration >= 0:
-            self.duration.labels(stage, outcome).observe(duration / 1000)
+        duration = duration / 1000 if isinstance(duration, int) and not isinstance(duration, bool) and duration >= 0 else None
+        if event == 'frappe_call' and duration is not None:
+            method = payload.get('http_method', 'unknown')
+            method = method if method in {'GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'} else 'unknown'
+            status = _status_class(payload.get('http_status'))
+            self.frappe_requests.labels(method, status).inc(exemplar=exemplar)
+            self.frappe_duration.labels(method, status).observe(duration, exemplar=exemplar)
+        if stage not in _STAGES or event not in {'stage_begin', 'stage_end', 'stage_failure'}:
+            return
+        self.events.labels(stage, event, outcome).inc(exemplar=exemplar)
+        if event == 'stage_begin' or duration is None:
+            return
+        self.duration.labels(stage, outcome).observe(duration, exemplar=exemplar)
+        if stage == 'sql_query':
+            query = payload.get('sql_name')
+            self.db_duration.labels(query if query in SQL_QUERY_NAMES else 'other').observe(duration, exemplar=exemplar)
+        if payload.get('provider') == 'qdrant' and stage == 'qdrant_request':
+            operation = payload.get('qdrant_operation')
+            self.qdrant_duration.labels(operation if operation in QDRANT_OPERATIONS else 'unknown', outcome).observe(duration, exemplar=exemplar)
+        if payload.get('provider') == 'redis' and stage == 'redis_request':
+            operation = payload.get('redis_operation')
+            self.redis_duration.labels(operation if operation in REDIS_OPERATIONS else 'unknown', outcome).observe(duration, exemplar=exemplar)
+
+
+def observe_http_request(*, method, route, status, duration_seconds, failed, trace_id):
+    """Route comes only from the matched framework route template, never a URL."""
+    try:
+        metrics = _metrics
+        if metrics is None:
+            return
+        labels = (method if method in {'GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'} else 'unknown', route, _status_class(status))
+        exemplar = _exemplar({'trace_id': trace_id})
+        metrics.http_requests.labels(*labels).inc(exemplar=exemplar)
+        metrics.http_duration.labels(*labels).observe(max(0, duration_seconds), exemplar=exemplar)
+        if failed:
+            metrics.http_errors.labels(*labels).inc(exemplar=exemplar)
+    except Exception:
+        pass
+
+
+def observe_job_transition(*, kind, previous, current, failure_kind, trace_id=None):
+    """Called after commit only; unknown taxonomy values collapse to one label."""
+    try:
+        if _metrics is None or previous == current:
+            return
+        labels = (kind if kind in JOB_KINDS else 'unknown', previous if previous in JOB_STATES else 'unknown', current if current in JOB_STATES else 'unknown', failure_kind if failure_kind in FAILURE_KINDS else 'unknown')
+        _metrics.transitions.labels(*labels).inc(exemplar=_exemplar({'trace_id': trace_id}))
+    except Exception:
+        pass
 
 
 def make_handler(metrics, token):
@@ -85,9 +151,15 @@ def make_handler(metrics, token):
                 self.send_response(404)
                 self.end_headers()
                 return
-            body = generate_latest(metrics.registry)
+            content_type = 'text/plain; version=0.0.4; charset=utf-8'
+            if 'application/openmetrics-text' in self.headers.get('Accept', ''):
+                from prometheus_client.openmetrics.exposition import generate_latest as generate_openmetrics
+                body = generate_openmetrics(metrics.registry)
+                content_type = 'application/openmetrics-text; version=1.0.0; charset=utf-8'
+            else:
+                body = generate_latest(metrics.registry)
             self.send_response(200)
-            self.send_header('Content-Type', 'text/plain; version=0.0.4; charset=utf-8')
+            self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -101,6 +173,10 @@ _metrics = None
 _server = None
 _thread = None
 _lock = Lock()
+
+
+def metrics_active():
+    return _metrics is not None
 
 
 def configure_private_exporter():

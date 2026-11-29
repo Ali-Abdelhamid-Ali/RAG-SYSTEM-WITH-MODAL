@@ -55,7 +55,7 @@ from scr.integrations.frappe_rest.errors import (
 )
 from scr.integrations.frappe_rest.oauth import TokenIntrospection, parse_token_introspection
 from scr.integrations.frappe_rest.settings import FrappeRestSettings
-from scr.observability import log_metric
+from scr.observability import log_metric, operational_stages_enabled
 
 __all__ = [
     "MESSAGE_FIELDS",
@@ -588,9 +588,9 @@ class FrappeRestClient:
                 json_body=json_body, form_body=form_body, raw=raw, limit=limit, idempotent=idempotent,
             )
         except Exception as error:
-            _log_call(route_label, record, started, error)
+            _log_call(route_label, record, started, error, method=method)
             raise
-        _log_call(route_label, record, started, None)
+        _log_call(route_label, record, started, None, method=method)
         return result
 
     def _request_with_retries(
@@ -756,7 +756,7 @@ def _route_label(method: str, path: str) -> str:
     return "unknown_route"
 
 
-def _log_call(route_label: str, record: _CallRecord, started: float, error: BaseException | None) -> None:
+def _log_call(route_label: str, record: _CallRecord, started: float, error: BaseException | None, *, method: str = "unknown") -> None:
     """The one ``frappe_call`` line of a call (allowlisted fields only)."""
 
     fields: dict[str, Any] = {
@@ -765,6 +765,8 @@ def _log_call(route_label: str, record: _CallRecord, started: float, error: Base
         "attempts": record.attempts,
         "outcome": "success" if error is None else "failure",
     }
+    if operational_stages_enabled():
+        fields["http_method"] = method
     if record.http_status is not None:
         fields["http_status"] = record.http_status
     if error is not None:

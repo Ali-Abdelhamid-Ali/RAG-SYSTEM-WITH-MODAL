@@ -9,6 +9,9 @@ without it).
 """
 from __future__ import annotations
 
+from scr.telemetry.redis import ObservedRedis
+from scr.observability import SafeStageTimer, operational_stages_enabled
+
 import secrets
 from typing import Any
 
@@ -33,7 +36,7 @@ class RedisLeaderLease:
     def __init__(self, *, client: Any, key: str, ttl_seconds: float) -> None:
         if not key or not 1 <= ttl_seconds <= 600:
             raise ValueError("leader lease key and ttl (1..600 s) are required")
-        self._client = client
+        self._client = ObservedRedis(client, timer_factory=SafeStageTimer.begin, enabled=operational_stages_enabled)
         self._key = key
         self._ttl_ms = int(ttl_seconds * 1000)
         self._token = secrets.token_hex(16)

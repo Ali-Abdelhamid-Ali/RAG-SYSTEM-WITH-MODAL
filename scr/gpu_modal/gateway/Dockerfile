@@ -9,5 +9,6 @@ COPY --chown=appuser:appuser scr/gpu_modal/gateway /app/gateway
 # the application runtime or its database dependencies.
 COPY --chown=appuser:appuser scr/observability.py /app/scr/observability.py
 COPY --chown=appuser:appuser scr/operational_metrics.py /app/scr/operational_metrics.py
+COPY --chown=appuser:appuser scr/telemetry /app/scr/telemetry
 USER 10001
 CMD ["uvicorn", "gateway.app:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]

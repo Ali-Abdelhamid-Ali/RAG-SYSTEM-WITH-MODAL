@@ -163,7 +163,7 @@ from scr.integrations.streaming import (
     RavenStreamSettings,
     RedisRavenStreamEventStore,
 )
-from scr.observability import sql_job_summary, current_correlation_context, log_metric, start_observability_span
+from scr.observability import SafeStageTimer, operational_stages_enabled, sql_job_summary, current_correlation_context, log_metric, start_observability_span
 from scr.prompt_budget import (
     CONSERVATIVE_TOKEN_COUNTER,
     MAX_ANSWER_TOKENS,
@@ -817,7 +817,8 @@ class RavenJobService:
             request_id=request_id,
             job_id=str(job_id),
         ) as acceptance_span:
-            accepted = await self._accept_through_contention(accept_native)
+            with SafeStageTimer.begin("job_accept", job_id=str(job_id)) if operational_stages_enabled() else nullcontext():
+                accepted = await self._accept_through_contention(accept_native)
         if getattr(accepted, "id", None) != job_id or not isinstance(getattr(accepted, "state", None), str):
             raise RavenJobServiceError("native_acceptance_invalid")
         await self._publish_preview(

@@ -1,6 +1,9 @@
 """Mountable FastAPI application factory for the RAG module."""
 
 from __future__ import annotations
+import time
+
+from scr.operational_metrics import observe_http_request
 
 import asyncio
 import logging
@@ -656,6 +659,16 @@ class RequestObservabilityMiddleware:
         response_completed = False
         disconnected = False
         terminal_recorded = False
+        metrics_started = time.monotonic()
+
+        def record_red(failed: bool) -> None:
+            route = scope.get("route")
+            # Only a matched framework route contributes its code template.
+            from fastapi.routing import APIRoute
+            template = route.path if isinstance(route, APIRoute) else "unknown"
+            observe_http_request(method=scope.get("method"), route=template, status=response_status,
+                                 duration_seconds=time.monotonic() - metrics_started,
+                                 failed=failed, trace_id=trace_id)
 
         def finish_response() -> None:
             nonlocal terminal_recorded
@@ -664,6 +677,7 @@ class RequestObservabilityMiddleware:
             terminal_recorded = True
             outcome = "success" if isinstance(response_status, int) and response_status < 400 else "failure"
             timer.end(source_id=source_id, http_status=response_status, outcome=outcome)
+            record_red(outcome == "failure")
             if outcome == "failure":
                 _safe_span_mark_error(span, RuntimeError("http_response_error"))
 
@@ -713,6 +727,8 @@ class RequestObservabilityMiddleware:
                 timer.fail(error, source_id=source_id, http_status=response_status)
                 _safe_span_mark_error(span, error)
         finally:
+            if not terminal_recorded:
+                record_red(True)
             _safe_span_end(span)
 
 
