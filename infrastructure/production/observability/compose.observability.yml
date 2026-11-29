@@ -149,6 +149,9 @@ services:
     networks: [backend, observability]
   alloy:
     <<: *hardening
+    # UID 0 only to read Docker's root-owned json logs; every capability stays dropped,
+    # the root filesystem and the log mount are read-only, no-new-privileges, no socket.
+    user: "0:0"
     image: grafana/alloy:v1.8.3
     cpus: 0.15
     mem_limit: 256m

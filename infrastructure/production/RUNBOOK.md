@@ -1565,7 +1565,7 @@ Alloy validate). كلها حاليًا TO-VERIFY تشغيليًا. انقل ال
 مراقبة LMS تكون باسم library-worker. الـk8s يبقى بعامل واحد افتراضيًا.
 
 على Linux نحتاج أدوات موجودة سلفًا: python3 وDocker Compose وfallocate وmkfs.ext4 وmount وfindmnt
-وlosetup وmountpoint وsetfacl وsha256sum؛ لا تثبيت حزم ولا إعادة تشغيل خدمات الجامعة.
+وlosetup وmountpoint وsha256sum (من غير أداة ACL: Alloy بيقرا الـlogs كـUID 0 وكل الـcapabilities مقفولة)؛ لا تثبيت حزم ولا إعادة تشغيل خدمات الجامعة.
 يحتاج التخزين 21.25 GiB مخصّصة فعليًا، وفوقها احتياطي 5 GiB على قرص المضيف.
 `prepare` يحتاج root لتركيب ext4 وتحديد ملكية UID 10001 ومنح ACL قراءة للسجلات؛ الحاويات كلها non-root.
 الأسرار تتولّد محليًا خارج checkout تحت `/opt/rag-assistant/observability/secrets`، ملفات 0600 مملوكة 10001

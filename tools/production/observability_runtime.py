@@ -70,7 +70,7 @@ def private_file(path: Path, value: str | None = None) -> str:
     return saved
 
 
-def bounded_filesystem(root: Path, name: str, mib: int) -> None:
+def bounded_filesystem(root: Path, name: str, mib: int, owner: int = UID) -> None:
     """Never format an existing image. Keep underlying mountpoints inaccessible."""
     image = root / 'disks' / f'{name}.ext4'
     target = root / 'data' / name
@@ -95,27 +95,19 @@ def bounded_filesystem(root: Path, name: str, mib: int) -> None:
     backing = run(['losetup', '-j', str(image)])
     if not any(line.startswith(source + ':') for line in backing.splitlines()):
         raise RuntimeError('mount does not belong to the expected storage image')
-    os.chown(target, UID, UID)
+    os.chown(target, owner, owner)
     target.chmod(0o700)
 
 
-def log_acl(logs: Path) -> None:
-    """Only Docker's log tree; no socket, Docker configuration or host-wide ACL."""
+#: 2026-11-29: Alloy reads Docker's root-owned json logs as UID 0 with every capability dropped,
+#: a read-only root and a read-only log mount, instead of host ACLs (the ACL tool is not on the host).
+STORAGE_OWNERS = {'alloy': 0}
+
+
+def check_log_tree(logs: Path) -> None:
+    """Only Docker's log tree; no socket, Docker configuration or host-wide permission change."""
     if logs != Path('/var/lib/docker/containers') or logs.is_symlink() or not logs.is_dir():
         raise RuntimeError('expected /var/lib/docker/containers with json-file logging')
-    # Default ACLs allow rotated logs to inherit read access. Reapply after up
-    # because Docker may restrict inherited masks when it creates a container.
-    for directory, _, files in os.walk(logs, followlinks=False):
-        path = Path(directory)
-        if path.is_symlink():
-            raise RuntimeError('log directory symlink refused')
-        run(['setfacl', '-m', f'u:{UID}:rx,d:u:{UID}:rx', str(path)])
-        for name in files:
-            if name.endswith('-json.log'):
-                file = path / name
-                if file.is_symlink():
-                    raise RuntimeError('log file symlink refused')
-                run(['setfacl', '-m', f'u:{UID}:r', str(file)])
 
 
 def require_backup(path: Path) -> None:
@@ -179,7 +171,7 @@ class Runtime:
             directory.mkdir(exist_ok=True, mode=0o700)
         storage = json.loads((self.config_dir / 'storage.json').read_text())
         for name, mib in storage['filesystems_mib'].items():
-            bounded_filesystem(self.root, name, mib)
+            bounded_filesystem(self.root, name, mib, STORAGE_OWNERS.get(name, UID))
         private_file(self.root / 'secrets/metrics.token')
         private_file(self.root / 'secrets/grafana.password')
         password = private_file(self.root / 'secrets/mysqld.password')
@@ -192,7 +184,7 @@ class Runtime:
         private_file(self.root / 'secrets/qdrant.token', qdrant)
         ca = self.internal_ca_path(config).read_text()
         private_file(self.root / 'secrets/internal-ca.crt', ca)
-        log_acl(Path('/var/lib/docker/containers'))
+        check_log_tree(Path('/var/lib/docker/containers'))
         self.compose('config', '--quiet')
         print('observability prepare: PASS')
 
@@ -230,7 +222,6 @@ class Runtime:
         self.provision_mysql()
         self.compose('up', '-d', '--no-deps', '--pull', 'never', *MONITORS)
         self.compose('up', '-d', '--no-deps', '--pull', 'never', *APPS)
-        log_acl(Path('/var/lib/docker/containers'))
         for attempt in range(30):
             try:
                 self.check()

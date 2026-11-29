@@ -35,7 +35,7 @@ def test_observability_no_public_ports_socket_or_root() -> None:
     assert set(MONITORS) == {'prometheus', 'grafana', 'loki', 'tempo', 'otel-collector',
                              'alloy', 'mysqld-exporter', 'redis-exporter', 'replay-exporter'}
     for name, service in MONITORS.items():
-        assert service['user'] == '10001:10001', name
+        assert service['user'] == ('0:0' if name == 'alloy' else '10001:10001'), name
         assert service['read_only'] is True
         assert service['cap_drop'] == ['ALL']
         assert service['security_opt'] == ['no-new-privileges:true']

@@ -150,7 +150,7 @@ def test_lifecycle_up_checks_backup_before_mutation_and_only_prints_tailscale(mo
     runtime.root = tmp_path
     calls = []
     monkeypatch.setattr(ops, 'require_backup', lambda path: calls.append('backup'))
-    monkeypatch.setattr(ops, 'log_acl', lambda path: calls.append('acl'))
+    monkeypatch.setattr(ops, 'check_log_tree', lambda path: calls.append('acl'))
     monkeypatch.setattr(runtime, 'prepare', lambda: calls.append('prepare'))
     monkeypatch.setattr(runtime, 'provision_mysql', lambda: calls.append('mysql'))
     monkeypatch.setattr(runtime, 'check', lambda: calls.append('check'))
@@ -162,7 +162,9 @@ def test_lifecycle_up_checks_backup_before_mutation_and_only_prints_tailscale(mo
     assert calls[:3] == ['backup', 'prepare', 'mysql']
     assert calls[3] == ('up', '-d', '--no-deps', '--pull', 'never', *ops.MONITORS)
     assert calls[4] == ('up', '-d', '--no-deps', '--pull', 'never', *ops.APPS)
-    assert calls[5:7] == ['acl', 'check']
+    # No host permission change after up (2026-11-29): Alloy reads the logs as UID 0 without capabilities.
+    assert calls[5] == 'check'
+    assert 'acl' not in calls
     assert 'Human step (not executed): tailscale serve' in capsys.readouterr().out
     assert not any(isinstance(call, tuple) and 'tailscale' in call for call in calls)
 
