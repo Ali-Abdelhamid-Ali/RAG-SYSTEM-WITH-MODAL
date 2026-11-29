@@ -27,6 +27,10 @@ DATA_SERVICES = {"mariadb-rag": 3306, "redis": 6379, "auth-replay": 6379, "qdran
 NAME = "app.kubernetes.io/name"
 # These settings are intentionally adapted to Kubernetes, and independently checked below.
 ENV_DIFFERENCES = {
+    "RAG_METRICS_ENABLED": "Compose observability is opt-in (it needs the metrics token from the observability overlay); Kubernetes always ships the stack.",
+    "RAG_METRICS_BIND": "Compose binds loopback until the observability overlay; Kubernetes scrapes pods over the network policy.",
+    "RAG_OTEL_EXPORT": "Compose exports traces only with the observability overlay; Kubernetes sends them to the in-cluster collector.",
+    "OTEL_EXPORTER_OTLP_ENDPOINT": "The collector is a Compose service name there and a monitoring-namespace Service here.",
     "DB_POOL_SIZE": "Kubernetes distributes the global 200-connection budget across maximum replicas.",
     "DB_MAX_OVERFLOW": "Unbounded per-pod overflow would exceed the Compose database capacity during scaling.",
     "RAG_API_THREADS": "Thread concurrency follows the smaller per-pod API pool; aggregate capacity comes from HPA replicas.",

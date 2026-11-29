@@ -8,6 +8,12 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: '-4'
 data:
+  RAG_METRICS_ENABLED: 'false'
+  RAG_METRICS_BIND: 127.0.0.1
+  RAG_METRICS_PORT: '9108'
+  RAG_OTEL_EXPORT: 'off'
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.monitoring.svc:4317
+  RAG_OTEL_SAMPLE_RATIO: '1.0'
   DATABASE_CONNECTION_MODE: direct
   DB_POOL_TIMEOUT: '30'
   DB_POOL_RECYCLE: '1800'
@@ -278,6 +284,12 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: '-4'
 data:
+  RAG_METRICS_ENABLED: 'false'
+  RAG_METRICS_BIND: 127.0.0.1
+  RAG_METRICS_PORT: '9108'
+  RAG_OTEL_EXPORT: 'off'
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.monitoring.svc:4317
+  RAG_OTEL_SAMPLE_RATIO: '1.0'
   RAG_RUN_MODE: library-worker
   RAVEN_LIBRARY_QDRANT_URL: http://qdrant:6333
   RAVEN_LIBRARY_HYBRID_ENABLED: 'true'

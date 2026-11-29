@@ -164,6 +164,10 @@ data:
   RAG_METRICS_ENABLED: 'true'
   RAG_METRICS_BIND: 0.0.0.0
   RAG_METRICS_PORT: '9108'
+  RAG_OTEL_EXPORT: otlp
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.monitoring.svc:4317
+  RAG_OTEL_SAMPLE_RATIO: '1.0'
+  OTEL_SERVICE_NAME: api
   RAG_METRICS_TOKEN_FILE: /run/rag-secrets/metrics-token
   PYTHONDONTWRITEBYTECODE: '1'
   PYTHONUNBUFFERED: '1'
@@ -330,6 +334,10 @@ data:
   RAG_METRICS_ENABLED: 'true'
   RAG_METRICS_BIND: 0.0.0.0
   RAG_METRICS_PORT: '9108'
+  RAG_OTEL_EXPORT: otlp
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.monitoring.svc:4317
+  RAG_OTEL_SAMPLE_RATIO: '1.0'
+  OTEL_SERVICE_NAME: dispatcher
   RAG_METRICS_TOKEN_FILE: /run/rag-secrets/metrics-token
   PYTHONDONTWRITEBYTECODE: '1'
   PYTHONUNBUFFERED: '1'
@@ -496,6 +504,10 @@ data:
   RAG_METRICS_ENABLED: 'true'
   RAG_METRICS_BIND: 0.0.0.0
   RAG_METRICS_PORT: '9108'
+  RAG_OTEL_EXPORT: otlp
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.monitoring.svc:4317
+  RAG_OTEL_SAMPLE_RATIO: '1.0'
+  OTEL_SERVICE_NAME: raven-inbox
   RAG_METRICS_TOKEN_FILE: /run/rag-secrets/metrics-token
   PYTHONDONTWRITEBYTECODE: '1'
   PYTHONUNBUFFERED: '1'
@@ -677,6 +689,10 @@ data:
   RAG_METRICS_ENABLED: 'true'
   RAG_METRICS_BIND: 0.0.0.0
   RAG_METRICS_PORT: '9108'
+  RAG_OTEL_EXPORT: otlp
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.monitoring.svc:4317
+  RAG_OTEL_SAMPLE_RATIO: '1.0'
+  OTEL_SERVICE_NAME: library-worker
   RAG_METRICS_TOKEN_FILE: /run/rag-secrets/metrics-token
   PYTHONDONTWRITEBYTECODE: '1'
   PYTHONUNBUFFERED: '1'
@@ -693,6 +709,13 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: '-4'
 data:
+  RAG_METRICS_ENABLED: 'true'
+  RAG_METRICS_BIND: 0.0.0.0
+  RAG_METRICS_PORT: '9108'
+  RAG_OTEL_EXPORT: otlp
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.monitoring.svc:4317
+  RAG_OTEL_SAMPLE_RATIO: '1.0'
+  OTEL_SERVICE_NAME: gateway
   GATEWAY_SERVICE_AUTH_MODE: signed
   GATEWAY_ENVIRONMENT: production
   GATEWAY_SERVICE_AUTH_SITE: university.internal.invalid
