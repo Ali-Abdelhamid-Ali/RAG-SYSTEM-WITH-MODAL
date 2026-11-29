@@ -1,11 +1,14 @@
-import {check,sleep} from 'k6';
+import {check} from 'k6';
 import {mobile} from '../clients/mobile.js';
 import {raven} from '../clients/raven.js';
 import {actor} from '../auth.js';
 import {ask} from './mobile.js';
 import {uuid} from '../data.js';
 import {request} from '../http.js';
-import {retryAfter} from '../http.js';
+import {retryAfter,isBackoff,phase} from '../http.js';
+import {Poller} from '../polling.js';
+import {parse} from '../schemas/index.js';
+import {timedOut} from '../metrics.js';
 import {config} from '../config.js';
 export function mixed(t){const {student}=actor(t);ask(t);raven.send(student,{text:'/عام'});raven.send(student,{text:'Explain cornea'});}
 export function protections(t){
@@ -21,9 +24,17 @@ export function sharedLimit(t){
  for(let i=0;i<5;i++)ask(t,{material:'none'},0,'mixed_limit');
  for(let i=0;i<5;i++)raven.send(student,{text:`Explain cornea ${i}`});
  // Inbox acceptance is asynchronous: give all five Raven questions time to arrive.
- const end=Date.now()+config.pollSeconds*1000;
+ const end=Date.now()+config.pollSeconds*1000,poll=new Poller(end);
  let noticed=false;
- while(Date.now()<end){const d=raven.read(student).json();const ids=new Set(d.messages.filter(m=>m.owner!==actor(t).owner && (m.content||'').includes('⏳')).map(m=>m.name));if(ids.size>=5){noticed=true;break;}sleep(config.pollInterval);}
+ while(true){
+  const response=poll.next(options=>raven.read(student,'',options));
+  if(!response)break;
+  if(isBackoff(response))continue;
+  const d=parse(response,'raven');
+  const ids=new Set((d?d.messages:[]).filter(m=>m.owner!==actor(t).owner && (m.content||'').includes('⏳')).map(m=>m.name));
+  if(ids.size>=5){noticed=true;break;}
+ }
+ if(!noticed)timedOut.add(1,{journey:'shared_limit',phase:phase()});
  check(null,{'five Raven questions accepted':()=>noticed});
  const r=mobile.ask(t,{request_id:uuid(),question:'Limit probe',material:'none'},[429]);
  check(r,{'shared channel limit 429':x=>x.status===429});

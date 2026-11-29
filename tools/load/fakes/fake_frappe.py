@@ -16,7 +16,7 @@ import re
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -94,6 +94,7 @@ class RavenState:
         self.files = {}
         self.channel_rows = defaultdict(list)
         self.control_events = defaultdict(list)
+        self.latest_events = {}
         self.parents = {}
         self.event_sequence = 0
         self.calls = Counter()
@@ -142,7 +143,9 @@ class RavenState:
     def record(self, doc):
         self.event_sequence += 1
         dm = self.parents.get(doc["channel_id"], doc["channel_id"])
-        self.control_events[dm].append({**doc, "load_sequence": self.event_sequence})
+        event = {**doc, "load_sequence": self.event_sequence, "edited": bool(doc.get("is_edited"))}
+        self.control_events[dm].append(event)
+        self.latest_events[doc["name"]] = event
 
     def message(self, channel, owner, body):
         if channel not in self.docs.get("Raven Channel", {}):
@@ -161,7 +164,10 @@ class RavenState:
         return doc
 
     def edit(self, doc, body):
-        doc.update(text=body["text"], content=html.unescape(re.sub(r"<[^>]+>", "", body["text"])), is_edited=1, modified=self.stamp())
+        stamp = self.stamp()
+        if stamp <= doc["modified"]:
+            stamp = (datetime.fromisoformat(doc["modified"]) + timedelta(microseconds=1)).strftime("%Y-%m-%d %H:%M:%S.%f")
+        doc.update(text=body["text"], content=html.unescape(re.sub(r"<[^>]+>", "", body["text"])), is_edited=1, modified=stamp)
         self.docs["Raven Channel"][doc["channel_id"]]["last_message_timestamp"] = doc["modified"]
         self.record(doc)
         return doc
@@ -191,7 +197,8 @@ class RavenState:
 
     def dispatch(self, req: httpx.Request):
         path, method = req.url.path, req.method
-        normalized = re.sub(r"/_load/raven/dm/[^/]+/messages(?:/[^/]+)?", "/_load/raven/dm/{student}/messages", path)
+        normalized = re.sub(r"/_load/raven/messages/[^/]+", "/_load/raven/messages/{id}", path)
+        normalized = re.sub(r"/_load/raven/dm/[^/]+/messages(?:/[^/]+)?", "/_load/raven/dm/{student}/messages", normalized)
         self.calls[f"{method} {normalized.split('/api/resource/')[-1].split('/')[0] if '/api/resource/' in path else normalized}"] += 1
         try:
             body = json.loads(req.content or b"{}") if "json" in req.headers.get("content-type", "application/json") else {}
@@ -205,11 +212,20 @@ class RavenState:
                     return httpx.Response(409, json={"error": "requests_running"})
                 self.reset()
                 return httpx.Response(200, json={"reset": True})
+            if path.startswith("/_load/raven/messages/") and method == "GET":
+                message_id = path.removeprefix("/_load/raven/messages/")
+                return httpx.Response(200, json={"message": self.latest_events[message_id]})
             if path.startswith("/_load/raven/dm/"):
                 parts = path.split("/")
                 user, dm = self.ensure(parts[4])
                 if method == "GET":
-                    after = int(params.get("after") or "0")
+                    raw_after = params.get("after") or "0"
+                    if raw_after.isdigit():
+                        after = int(raw_after)
+                    else:
+                        # Legacy message-id cursors start after creation, never after
+                        # its latest edit, so the edit of that same id is visible.
+                        after = min(r["load_sequence"] for r in self.control_events[dm] if r["name"] == raw_after)
                     rows = [r for r in self.control_events[dm] if r["load_sequence"] > after]
                     return httpx.Response(200, json={"messages": rows, "cursor": str(self.event_sequence)})
                 if method == "PUT":

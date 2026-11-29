@@ -1,4 +1,4 @@
-import {check,sleep} from 'k6';
+import {check} from 'k6';
 import {data} from '../clients/data.js';
 import {admin,adminUpload} from '../clients/admin.js';
 import {processStatus} from '../clients/processes.js';
@@ -6,9 +6,20 @@ import {actor} from '../auth.js';
 import {parse} from '../schemas/index.js';
 import {documents} from '../data/assets.js';
 import {config} from '../config.js';
+import {Poller} from '../polling.js';
+import {isBackoff,phase} from '../http.js';
+import {timedOut} from '../metrics.js';
 export function waitJob(owner,id){
- const end=Date.now()+config.pollSeconds*1000;let d;
- do{d=parse(processStatus(owner,id));if(!d)return null;if(['completed','succeeded','ready','indexed'].includes(d.status))return d;if(['failed','cancelled','uncertain'].includes(d.status)){check(d,{'ingestion succeeded':()=>false});return null;}sleep(1);}while(Date.now()<end);
+ const end=Date.now()+config.pollSeconds*1000,poll=new Poller(end);let d;
+ while(true){
+  const response=poll.next(options=>processStatus(owner,id,options));
+  if(!response)break;
+  if(isBackoff(response))continue;
+  d=parse(response);if(!d)return null;
+  if(['completed','succeeded','ready','indexed'].includes(d.status))return d;
+  if(['failed','cancelled','uncertain'].includes(d.status)){check(d,{'ingestion succeeded':()=>false});return null;}
+ }
+ timedOut.add(1,{journey:'ingestion',phase:phase()});
  check(d,{'ingestion deadline':()=>false});return null;
 }
 export function ingestion(t){

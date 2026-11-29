@@ -16,15 +16,18 @@ function duration(name, fallback) {
  if (!/^[1-9]\d*(ms|s|m|h)$/.test(value)) throw new Error(`Invalid ${name}`);
  return value;
 }
+// COURSE names the LMS document; COURSE_REF names its imported library alias.
+const course=__ENV.COURSE || ((__ENV.COURSE_REF||'').startsWith('lms:course:')?__ENV.COURSE_REF.slice('lms:course:'.length):'anatomy');
+if(__ENV.COURSE && (__ENV.COURSE_REF||'').startsWith('lms:course:') && __ENV.COURSE_REF!=='lms:course:'+course)throw new Error('COURSE and COURSE_REF name different LMS courses');
 export const config={
  base:localURL(__ENV.BASE_URL || 'http://127.0.0.1:18080'),
  raven:localURL(__ENV.FRAPPE_URL || 'http://127.0.0.1:18081'),
  gateway:localURL(__ENV.GATEWAY_URL || 'http://127.0.0.1:28000'),
- course:__ENV.COURSE || 'anatomy', lesson:__ENV.LESSON || 'anatomy-lesson-1',
- courseRef:__ENV.COURSE_REF || 'lms:course:anatomy', chapterRef:__ENV.CHAPTER_REF || 'lms:chapter:anatomy-chapter-1',
+ course, lesson:__ENV.LESSON || course+'-lesson-1',
+ courseRef:__ENV.COURSE_REF || 'lms:course:'+course, chapterRef:__ENV.CHAPTER_REF || 'lms:chapter:'+course+'-chapter-1',
  rate:number('RATE',2,0.01,100000), vus:number('VUS',200,1,100000),
  duration:duration('DURATION','2m'), timeout:duration('HTTP_TIMEOUT','60s'),
- pollSeconds:number('POLL_TIMEOUT_SECONDS',480,1,600), pollInterval:number('POLL_INTERVAL_SECONDS',0.25,0.05,30),
+ pollSeconds:number('POLL_TIMEOUT_SECONDS',480,1,600), pollInterval:Math.max(1,number('POLL_INTERVAL_SECONDS',1,0.05,30)),
  latency:__ENV.FAKE_LATENCY || 'zero',
  tokensFile:__ENV.TOKENS_FILE||'/tokens', keysFile:__ENV.SERVICE_KEYS_FILE||null,
  mix:__ENV.MIX||'{"mobile_course":40,"mobile_selection":15,"mobile_none":5,"raven_question":25,"mobile_browse":10,"mobile_followup":5}',

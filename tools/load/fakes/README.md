@@ -12,7 +12,8 @@ LANE DECISION: عامل uvicorn واحد لكل fake — الحالة والطا
   بدون base64 تُقرأ fixture باسم image.png/image.jpg/sample.txt/sample.pdf/sample.docx/sample.pptx من الريبو.
   `thread:true` يفتح thread على الرسالة، و`thread_id` يرسل داخل thread موجود.
 - `PUT /_load/raven/dm/{N}/messages/{id}`: `{text}` (طالب مالك الرسالة فقط).
-- `GET /_load/raven/dm/{N}/messages?after=CURSOR`: رسائل DM وthreads والتعديلات، مع cursor للقراءة التالية.
+- `GET /_load/raven/dm/{N}/messages?after=CURSOR`: أحداث إنشاء الرسائل وتعديلها، بما فيها تعديل نفس id؛ كل حدث يحمل `modified` و`is_edited` و`edited` و`load_sequence`. cursor تسلسلي، ويقبل after أيضًا id رسالة قديمًا فيعيد تعديلاتها بعد الإنشاء.
+- `GET /_load/raven/messages/{id}`: `{message: ...}` لآخر نسخة من الرسالة، لانتظار تعديل placeholder مباشرةً.
 - `POST /_load/reset`: يمسح الحالة؛ `GET /stats`: عدادات وrunning/saturated، لا نصوص أو tokens.
 - Raven methods وموارد Frappe ترجع أشكال Raven 3، وغير المعروف 404.
 - `FAKE_FRAPPE_MS=40`, `FAKE_FRAPPE_429_RATE=0`, `FAKE_FRAPPE_503_RATE=0` (نسب 0..1 مجموعها ≤1)، `FAKE_FRAPPE_MAX_RUNNING=200`.
