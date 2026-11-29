@@ -135,7 +135,8 @@ services:
       - ./observability/tempo.yml:/etc/tempo/tempo.yml:ro
       - type: volume
         source: obs-tempo
-        target: /tempo
+        # Not /tempo: in grafana/tempo that path is the server binary itself.
+        target: /var/tempo
         volume: {nocopy: true}
   otel-collector:
     <<: *hardening

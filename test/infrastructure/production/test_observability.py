@@ -213,3 +213,13 @@ def test_observability_tail_sampling_and_trace_links() -> None:
                     assert after['targets'][0]['expr'] == change['compose_expr']
     for old in (ROOT / 'infrastructure/monitoring/dashboards').glob('*.json'):
         assert (OBS / 'dashboards' / old.name).is_file()
+
+
+def test_tempo_data_is_not_mounted_over_its_binary() -> None:
+    """grafana/tempo runs /tempo (the binary); a volume there fails container start (2026-11-29, production)."""
+
+    tempo = MONITORS['tempo']
+    targets = [volume['target'] if isinstance(volume, dict) else volume.split(':')[1] for volume in tempo['volumes']]
+    assert '/tempo' not in targets
+    config = (OBS / 'tempo.yml').read_text()
+    assert '/var/tempo/wal' in config and '/var/tempo/blocks' in config
