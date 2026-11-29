@@ -132,6 +132,14 @@ def require_backup(path: Path) -> None:
         raise RuntimeError('backup checksum verification failed')
 
 
+def env_file_value(path: Path, name: str) -> str:
+    """One non-secret value from a KEY=VALUE env file; the file is never printed."""
+    for line in path.read_text().splitlines():
+        if line.startswith(name + '='):
+            return line[len(name) + 1:].strip().strip('"').strip("'")
+    return ''
+
+
 class Runtime:
     def __init__(self) -> None:
         self.repo = Path(__file__).resolve().parents[2]
@@ -182,11 +190,22 @@ class Runtime:
         if not qdrant or '\n' in qdrant:
             raise RuntimeError('Qdrant API key required')
         private_file(self.root / 'secrets/qdrant.token', qdrant)
-        ca = Path(config['secrets']['internal_ca']['file']).read_text()
+        ca = self.internal_ca_path(config).read_text()
         private_file(self.root / 'secrets/internal-ca.crt', ca)
         log_acl(Path('/var/lib/docker/containers'))
         self.compose('config', '--quiet')
         print('observability prepare: PASS')
+
+    def internal_ca_path(self, config: dict) -> Path:
+        # Top-level secrets appear only when a selected service uses them; internal_ca belongs to the
+        # init-profile keys service, so the default config render can omit it (2026-11-29, production).
+        secret = (config.get('secrets') or {}).get('internal_ca')
+        if secret and secret.get('file'):
+            return Path(secret['file'])
+        secrets_dir = env_file_value(Path(os.getenv('RAG_ENV_FILE', '/opt/rag-assistant/config/.env.production')), 'RAG_SECRETS_DIR')
+        if not secrets_dir or not Path(secrets_dir).is_absolute():
+            raise RuntimeError('RAG_SECRETS_DIR must be an absolute path in the env file')
+        return Path(secrets_dir) / 'files' / 'internal-ca.crt'
 
     def provision_mysql(self) -> None:
         password = private_file(self.root / 'secrets/mysqld.password')

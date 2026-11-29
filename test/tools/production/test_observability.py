@@ -242,3 +242,27 @@ def test_health_probe_checks_actual_exporter_values_and_all_scrapes(monkeypatch,
     targets[0]['health'] = 'down'
     assert probe.main() == 1
     assert capsys.readouterr().err == 'probe: FAIL\n'
+
+
+def test_internal_ca_path_falls_back_to_the_secrets_dir_when_the_render_omits_it(tmp_path, monkeypatch):
+    """`docker compose config` omits top-level secrets no rendered service uses (internal_ca is init-only)."""
+
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location(
+        "observability_runtime_ca", Path(__file__).resolve().parents[3] / "tools/production/observability_runtime.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    env = tmp_path / ".env.production"
+    env.write_text("RAG_API_PORT=8443\nRAG_SECRETS_DIR=/opt/rag-assistant/secrets\n")
+    monkeypatch.setenv("RAG_ENV_FILE", str(env))
+    runtime = object.__new__(module.Runtime)
+    assert runtime.internal_ca_path({"services": {}}) == Path("/opt/rag-assistant/secrets/files/internal-ca.crt")
+    assert runtime.internal_ca_path({"secrets": {"internal_ca": {"file": "/x/ca.crt"}}}) == Path("/x/ca.crt")
+    env.write_text("RAG_SECRETS_DIR=relative\n")
+    with __import__("pytest").raises(RuntimeError):
+        runtime.internal_ca_path({})
