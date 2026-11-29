@@ -2,6 +2,8 @@ locals {
   tailscale = var.mode == "tailscale"
 }
 resource "aws_route53_zone" "private" {
+  #checkov:skip=CKV2_AWS_38:DNSSEC signing applies only to public hosted zones; this zone has a VPC association and is private.
+  #checkov:skip=CKV2_AWS_39:Hosted-zone query logging is public-only; private VPC DNS queries are logged by aws_route53_resolver_query_log_config.private below.
   name = "rag.internal"
   vpc {
     vpc_id = var.vpc_id
@@ -172,4 +174,24 @@ resource "aws_route" "vpn" {
   route_table_id         = var.route_table_ids[count.index]
   destination_cidr_block = "100.114.37.110/32"
   gateway_id             = aws_vpn_gateway.this[0].id
+}
+
+data "aws_caller_identity" "this" {}
+resource "aws_cloudwatch_log_group" "resolver" {
+  name              = "/aws/route53resolver/${var.name}"
+  retention_in_days = var.log_retention_days
+  kms_key_id        = var.kms_key_arn
+}
+resource "aws_cloudwatch_log_resource_policy" "resolver" {
+  policy_name     = "${var.name}-resolver-query-logs"
+  policy_document = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Principal = { Service = "route53resolver.amazonaws.com" }, Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.resolver.arn}:*", Condition = { StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.this.account_id }, ArnLike = { "aws:SourceArn" = "arn:aws:route53resolver:${data.aws_region.this.region}:${data.aws_caller_identity.this.account_id}:resolver-query-log-config/*" } } }] })
+}
+resource "aws_route53_resolver_query_log_config" "private" {
+  name            = "${var.name}-private-dns"
+  destination_arn = aws_cloudwatch_log_group.resolver.arn
+  depends_on      = [aws_cloudwatch_log_resource_policy.resolver]
+}
+resource "aws_route53_resolver_query_log_config_association" "private" {
+  resolver_query_log_config_id = aws_route53_resolver_query_log_config.private.id
+  resource_id                  = var.vpc_id
 }

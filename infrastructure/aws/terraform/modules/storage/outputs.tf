@@ -5,7 +5,7 @@ output "kms_key_arn" {
 
 output "buckets" {
   description = "Private versioned buckets."
-  value       = { for k, v in aws_s3_bucket.this : k => { name = v.id, arn = v.arn } }
+  value       = { for k, v in local.buckets : k => v if k != "access_logs" }
 }
 
 output "efs_id" {
@@ -26,4 +26,9 @@ output "ecr_urls" {
 output "ecr_arns" {
   description = "ECR release policy resources."
   value       = [for r in aws_ecr_repository.this : r.arn]
+}
+
+output "access_log_bucket_arn" {
+  description = "Central private S3 server-access log destination."
+  value       = aws_s3_bucket.access_logs.arn
 }

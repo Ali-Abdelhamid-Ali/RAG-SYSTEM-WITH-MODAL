@@ -15,8 +15,9 @@ resource "aws_iam_role_policy_attachment" "cluster" {
   policy_arn = "arn:aws:iam::aws:policy/AmazonEKSClusterPolicy"
 }
 resource "aws_eks_cluster" "this" {
+  #checkov:skip=CKV_AWS_339:Checkov 3.2.0 predates EKS 1.33; EXTENDED support is explicit and the precondition below requires a future AWS-confirmed support end timestamp before plan.
   name     = var.name
-  version  = "1.33"
+  version  = var.kubernetes_version
   role_arn = aws_iam_role.cluster.arn
   vpc_config {
     subnet_ids              = var.subnet_ids
@@ -33,12 +34,21 @@ resource "aws_eks_cluster" "this" {
       key_arn = var.kms_key_arn
     }
   }
+  upgrade_policy {
+    support_type = "EXTENDED"
+  }
+  lifecycle {
+    precondition {
+      condition     = var.kubernetes_support_end_time == null ? false : timecmp(plantimestamp(), var.kubernetes_support_end_time) < 0
+      error_message = "Verify this EKS version with AWS describe-cluster-versions and provide its future endOfExtendedSupportDate before plan."
+    }
+  }
   enabled_cluster_log_types = ["api", "audit", "authenticator", "controllerManager", "scheduler"]
   depends_on                = [aws_iam_role_policy_attachment.cluster, aws_cloudwatch_log_group.cluster]
 }
 resource "aws_cloudwatch_log_group" "cluster" {
   name              = "/aws/eks/${var.name}/cluster"
-  retention_in_days = 90
+  retention_in_days = var.log_retention_days
   kms_key_id        = aws_kms_key.logs.arn
 }
 data "aws_region" "this" {}
@@ -202,4 +212,12 @@ resource "aws_iam_role_policy" "mountpoint" {
     { Effect = "Allow", Action = ["s3:GetObject"], Resource = "${var.models_bucket_arn}/*" },
     { Effect = "Allow", Action = ["kms:Decrypt"], Resource = var.kms_key_arn }
   ] })
+}
+
+# Karpenter selects the node security group by this tag (platform/configuration/nodeclasses.yaml),
+# so no account-specific security group ID is written into the manifests.
+resource "aws_ec2_tag" "cluster_security_group_karpenter_discovery" {
+  resource_id = aws_eks_cluster.this.vpc_config[0].cluster_security_group_id
+  key         = "karpenter.sh/discovery"
+  value       = var.name
 }

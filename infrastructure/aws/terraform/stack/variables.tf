@@ -106,3 +106,55 @@ variable "enable_mountpoint" {
   default     = false
 }
 
+
+variable "log_retention_days" {
+  type        = number
+  description = "Retention of all CloudWatch log groups; one year minimum."
+  default     = 365
+  validation {
+    condition     = contains([365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653], var.log_retention_days)
+    error_message = "Choose a supported CloudWatch retention period of at least 365 days."
+  }
+}
+
+variable "kubernetes_version" {
+  type        = string
+  description = "Reviewed supported EKS release."
+  default     = "1.33"
+  validation {
+    condition     = can(regex("^1\\.[0-9]{2}$", var.kubernetes_version)) && try(tonumber(split(".", var.kubernetes_version)[1]) >= 33, false)
+    error_message = "Use a verified EKS version >=1.33."
+  }
+}
+
+variable "kubernetes_support_end_time" {
+  type        = string
+  description = "Verified endOfExtendedSupportDate from live AWS; null blocks plan."
+  default     = null
+  validation {
+    condition     = var.kubernetes_support_end_time == null ? true : can(formatdate("YYYY-MM-DD", var.kubernetes_support_end_time))
+    error_message = "Supply an RFC3339 support end date verified with AWS."
+  }
+}
+
+variable "enable_eks_runtime_monitoring" {
+  type        = bool
+  description = "Enable GuardDuty Runtime Monitoring and managed EKS agent; review recurring cost before changing."
+  default     = true
+}
+
+variable "enable_cross_region_replication" {
+  type        = bool
+  description = "Cost opt-in: replicate all four buckets only after approving remote versioned KMS-encrypted destinations."
+  default     = false
+}
+
+variable "replication_destination" {
+  type        = object({ region = string, kms_key_arn = string, bucket_arns = map(string) })
+  description = "Externally approved replica region, CMK and versioned destination bucket ARNs (four purpose keys)."
+  default     = null
+  validation {
+    condition     = var.replication_destination == null ? true : (can(regex("^[a-z]{2}-[a-z]+-[0-9]+$", var.replication_destination.region)) && can(regex("^arn:aws:kms:${var.replication_destination.region}:[0-9]{12}:key/.+", var.replication_destination.kms_key_arn)) && toset(keys(var.replication_destination.bucket_arns)) == toset(["models", "backups", "artifacts", "access_logs"]) && alltrue([for arn in values(var.replication_destination.bucket_arns) : can(regex("^arn:aws:s3:::[a-z0-9.-]+$", arn))]))
+    error_message = "Provide a regional KMS key and exactly models/backups/artifacts/access_logs destination bucket ARNs."
+  }
+}

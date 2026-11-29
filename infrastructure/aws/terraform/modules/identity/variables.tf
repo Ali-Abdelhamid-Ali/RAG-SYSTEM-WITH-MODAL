@@ -53,3 +53,30 @@ variable "ecr_arns" {
   description = "ECR repositories allowed to release builder."
 }
 
+
+variable "vpc_id" {
+  type        = string
+  description = "VPC whose resources LBC may manage."
+  validation {
+    condition     = can(regex("^vpc-[a-f0-9]+$", var.vpc_id))
+    error_message = "Supply the Terraform-managed resource ID."
+  }
+}
+
+variable "cluster_security_group_id" {
+  type        = string
+  description = "Reviewed EKS node SG to which LBC may add target rules."
+  validation {
+    condition     = can(regex("^sg-[a-f0-9]+$", var.cluster_security_group_id))
+    error_message = "Supply the Terraform-managed resource ID."
+  }
+}
+
+variable "nlb_security_group_id" {
+  type        = string
+  description = "Reviewed private frontend SG."
+  validation {
+    condition     = can(regex("^sg-[a-f0-9]+$", var.nlb_security_group_id))
+    error_message = "Supply the Terraform-managed resource ID."
+  }
+}

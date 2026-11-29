@@ -15,6 +15,7 @@ locals {
   }
 }
 resource "aws_secretsmanager_secret" "containers" {
+  #checkov:skip=CKV2_AWS_57:Empty containers only; operators populate and rotate certificates and credentials outside Terraform. No SecretVersion or rotation Lambda is owned by this stack.
   for_each                = local.secrets
   name                    = "rag/${each.key}"
   description             = "Container only: populate securely after bootstrap, never via Terraform."
@@ -53,15 +54,101 @@ resource "aws_iam_role_policy" "amp" {
   role   = aws_iam_role.pod["amp"].id
   policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Action = ["aps:RemoteWrite"], Resource = var.amp_arn }] })
 }
-# Review against the selected LBC release IAM policy before application.
+# Discovery APIs have no resource-level IAM support. Every write below has scoped ARNs and conditions.
+data "aws_caller_identity" "this" {}
+data "aws_region" "this" {}
+locals {
+  lbc_ec2_prefix = "arn:aws:ec2:${data.aws_region.this.region}:${data.aws_caller_identity.this.account_id}"
+  lbc_elb_prefix = "arn:aws:elasticloadbalancing:${data.aws_region.this.region}:${data.aws_caller_identity.this.account_id}"
+  lbc_vpc_arn    = "arn:aws:ec2:${data.aws_region.this.region}:${data.aws_caller_identity.this.account_id}:vpc/${var.vpc_id}"
+}
 resource "aws_iam_role_policy" "lbc" {
   role = aws_iam_role.pod["lbc"].id
   policy = jsonencode({ Version = "2012-10-17", Statement = [
-    { Effect = "Allow", Action = ["ec2:Describe*", "elasticloadbalancing:Describe*"], Resource = "*" },
-    { Effect = "Allow", Action = ["iam:CreateServiceLinkedRole"], Resource = "*", Condition = { StringEquals = { "iam:AWSServiceName" = "elasticloadbalancing.amazonaws.com" } } },
-    { Effect = "Allow", Action = ["elasticloadbalancing:CreateLoadBalancer"], Resource = "*", Condition = { StringEquals = { "elasticloadbalancing:Scheme" = "internal" } } },
-    { Effect = "Allow", Action = ["elasticloadbalancing:CreateTargetGroup", "elasticloadbalancing:CreateListener", "elasticloadbalancing:DeleteListener", "elasticloadbalancing:ModifyListener", "elasticloadbalancing:AddTags", "elasticloadbalancing:RemoveTags", "elasticloadbalancing:SetSecurityGroups", "elasticloadbalancing:SetSubnets", "elasticloadbalancing:SetIpAddressType", "elasticloadbalancing:ModifyLoadBalancerAttributes", "elasticloadbalancing:ModifyTargetGroup", "elasticloadbalancing:ModifyTargetGroupAttributes", "elasticloadbalancing:RegisterTargets", "elasticloadbalancing:DeregisterTargets", "elasticloadbalancing:DeleteTargetGroup", "elasticloadbalancing:DeleteLoadBalancer"], Resource = "arn:aws:elasticloadbalancing:*:*:*" },
-    { Effect = "Allow", Action = ["ec2:AuthorizeSecurityGroupIngress", "ec2:RevokeSecurityGroupIngress", "ec2:CreateSecurityGroup", "ec2:CreateTags", "ec2:DeleteTags", "ec2:DeleteSecurityGroup"], Resource = "*" }
+    {
+      Sid       = "RegionalDiscovery"
+      Effect    = "Allow"
+      Action    = ["ec2:DescribeAccountAttributes", "ec2:DescribeAddresses", "ec2:DescribeAvailabilityZones", "ec2:DescribeInstances", "ec2:DescribeInstanceTypes", "ec2:DescribeInternetGateways", "ec2:DescribeNetworkInterfaces", "ec2:DescribeRouteTables", "ec2:DescribeSecurityGroups", "ec2:DescribeSubnets", "ec2:DescribeTags", "ec2:DescribeVpcs", "ec2:DescribeVpcPeeringConnections", "elasticloadbalancing:DescribeLoadBalancers", "elasticloadbalancing:DescribeLoadBalancerAttributes", "elasticloadbalancing:DescribeListeners", "elasticloadbalancing:DescribeListenerAttributes", "elasticloadbalancing:DescribeTargetGroups", "elasticloadbalancing:DescribeTargetGroupAttributes", "elasticloadbalancing:DescribeTargetHealth", "elasticloadbalancing:DescribeTags"]
+      Resource  = "*"
+      Condition = { StringEquals = { "aws:RequestedRegion" = data.aws_region.this.region } }
+    },
+    {
+      Sid       = "ServiceLinkedRole"
+      Effect    = "Allow"
+      Action    = ["iam:CreateServiceLinkedRole"]
+      Resource  = "arn:aws:iam::${data.aws_caller_identity.this.account_id}:role/aws-service-role/elasticloadbalancing.amazonaws.com/AWSServiceRoleForElasticLoadBalancing"
+      Condition = { StringEquals = { "iam:AWSServiceName" = "elasticloadbalancing.amazonaws.com" } }
+    },
+    {
+      Sid       = "CreateInternalNLB"
+      Effect    = "Allow"
+      Action    = ["elasticloadbalancing:CreateLoadBalancer"]
+      Resource  = "${local.lbc_elb_prefix}:loadbalancer/net/${var.cluster_name}-api/*"
+      Condition = { StringEquals = { "elasticloadbalancing:Scheme" = "internal", "aws:RequestTag/elbv2.k8s.aws/cluster" = var.cluster_name } }
+    },
+    {
+      Sid       = "CreateClusterTargetGroup"
+      Effect    = "Allow"
+      Action    = ["elasticloadbalancing:CreateTargetGroup"]
+      Resource  = "${local.lbc_elb_prefix}:targetgroup/*/*"
+      Condition = { StringEquals = { "aws:RequestTag/elbv2.k8s.aws/cluster" = var.cluster_name } }
+    },
+    {
+      Sid       = "ManageOwnedNLBAndTargets"
+      Effect    = "Allow"
+      Action    = ["elasticloadbalancing:DeleteLoadBalancer", "elasticloadbalancing:DeleteTargetGroup", "elasticloadbalancing:SetSecurityGroups", "elasticloadbalancing:SetSubnets", "elasticloadbalancing:SetIpAddressType", "elasticloadbalancing:ModifyLoadBalancerAttributes", "elasticloadbalancing:ModifyTargetGroup", "elasticloadbalancing:ModifyTargetGroupAttributes", "elasticloadbalancing:RegisterTargets", "elasticloadbalancing:DeregisterTargets"]
+      Resource  = ["${local.lbc_elb_prefix}:loadbalancer/net/${var.cluster_name}-api/*", "${local.lbc_elb_prefix}:targetgroup/*/*"]
+      Condition = { StringEquals = { "aws:ResourceTag/elbv2.k8s.aws/cluster" = var.cluster_name } }
+    },
+    {
+      Sid       = "NLBListeners"
+      Effect    = "Allow"
+      Action    = ["elasticloadbalancing:CreateListener", "elasticloadbalancing:DeleteListener", "elasticloadbalancing:ModifyListener", "elasticloadbalancing:ModifyListenerAttributes"]
+      Resource  = ["${local.lbc_elb_prefix}:loadbalancer/net/${var.cluster_name}-api/*", "${local.lbc_elb_prefix}:listener/net/${var.cluster_name}-api/*/*"]
+      Condition = { StringEquals = { "aws:RequestedRegion" = data.aws_region.this.region } }
+    },
+    {
+      Sid       = "TagClusterELBResources"
+      Effect    = "Allow"
+      Action    = ["elasticloadbalancing:AddTags"]
+      Resource  = ["${local.lbc_elb_prefix}:loadbalancer/net/${var.cluster_name}-api/*", "${local.lbc_elb_prefix}:targetgroup/*/*", "${local.lbc_elb_prefix}:listener/net/${var.cluster_name}-api/*/*"]
+      Condition = { StringEquals = { "aws:RequestTag/elbv2.k8s.aws/cluster" = var.cluster_name } }
+    },
+    {
+      Sid       = "UntagOwnedELBResources"
+      Effect    = "Allow"
+      Action    = ["elasticloadbalancing:RemoveTags"]
+      Resource  = ["${local.lbc_elb_prefix}:loadbalancer/net/${var.cluster_name}-api/*", "${local.lbc_elb_prefix}:targetgroup/*/*", "${local.lbc_elb_prefix}:listener/net/${var.cluster_name}-api/*/*"]
+      Condition = { StringEquals = { "aws:ResourceTag/elbv2.k8s.aws/cluster" = var.cluster_name } }
+    },
+    {
+      Sid       = "CreateBackendGroupInClusterVPC"
+      Effect    = "Allow"
+      Action    = ["ec2:CreateSecurityGroup"]
+      Resource  = [local.lbc_vpc_arn, "${local.lbc_ec2_prefix}:security-group/*"]
+      Condition = { ArnEquals = { "ec2:Vpc" = local.lbc_vpc_arn } }
+    },
+    {
+      Sid       = "TagNewBackendGroup"
+      Effect    = "Allow"
+      Action    = ["ec2:CreateTags"]
+      Resource  = "${local.lbc_ec2_prefix}:security-group/*"
+      Condition = { StringEquals = { "ec2:CreateAction" = "CreateSecurityGroup", "aws:RequestTag/elbv2.k8s.aws/cluster" = var.cluster_name } }
+    },
+    {
+      Sid       = "OwnedBackendGroups"
+      Effect    = "Allow"
+      Action    = ["ec2:AuthorizeSecurityGroupIngress", "ec2:RevokeSecurityGroupIngress", "ec2:DeleteSecurityGroup", "ec2:CreateTags", "ec2:DeleteTags"]
+      Resource  = "${local.lbc_ec2_prefix}:security-group/*"
+      Condition = { StringEquals = { "aws:ResourceTag/elbv2.k8s.aws/cluster" = var.cluster_name }, ArnEquals = { "ec2:Vpc" = local.lbc_vpc_arn } }
+    },
+    {
+      Sid       = "ReviewedNodeAndFrontendGroups"
+      Effect    = "Allow"
+      Action    = ["ec2:AuthorizeSecurityGroupIngress", "ec2:RevokeSecurityGroupIngress"]
+      Resource  = ["${local.lbc_ec2_prefix}:security-group/${var.cluster_security_group_id}", "${local.lbc_ec2_prefix}:security-group/${var.nlb_security_group_id}"]
+      Condition = { ArnEquals = { "ec2:Vpc" = local.lbc_vpc_arn } }
+    }
   ] })
 }
 resource "aws_iam_openid_connect_provider" "github" {

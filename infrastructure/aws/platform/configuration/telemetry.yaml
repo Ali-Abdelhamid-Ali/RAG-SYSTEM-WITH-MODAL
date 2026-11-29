@@ -25,6 +25,8 @@ kind: Service
 metadata:
   name: otel-collector
   namespace: monitoring
+  annotations:
+    ignore-check.kube-linter.io/dangling-service: 'The Alloy pods come from the Argo CD grafana/alloy Helm release (platform/applications), not from this kustomize render.'
 spec:
   type: ClusterIP
   selector:

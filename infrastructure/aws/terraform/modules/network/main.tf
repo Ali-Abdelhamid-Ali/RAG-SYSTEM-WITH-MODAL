@@ -69,6 +69,7 @@ resource "aws_internet_gateway" "nat" {
   vpc_id = aws_vpc.this.id
 }
 resource "aws_eip" "nat" {
+  #checkov:skip=CKV2_AWS_19:These EIPs are attached to aws_nat_gateway.this via allocation_id, not EC2 instances.
   count  = 3
   domain = "vpc"
 }
@@ -130,6 +131,7 @@ resource "aws_security_group" "endpoints" {
   }
 }
 resource "aws_security_group" "nlb" {
+  #checkov:skip=CKV2_AWS_5:Argo-managed AWS Load Balancer Controller attaches this SG using the Service annotation and nlb_security_group_id output; no Terraform LB is created.
   name        = "${var.name}-internal-nlb"
   description = "Only the university proxy may reach API TLS."
   vpc_id      = aws_vpc.this.id
@@ -175,7 +177,7 @@ resource "aws_kms_key" "logs" {
 data "aws_caller_identity" "this" {}
 resource "aws_cloudwatch_log_group" "flow" {
   name              = "/aws/vpc/${var.name}"
-  retention_in_days = 90
+  retention_in_days = var.log_retention_days
   kms_key_id        = aws_kms_key.logs.arn
 }
 resource "aws_iam_role" "flow" {
@@ -195,4 +197,11 @@ resource "aws_flow_log" "this" {
 
 data "aws_prefix_list" "s3" {
   prefix_list_id = aws_vpc_endpoint.s3.prefix_list_id
+}
+
+resource "aws_default_security_group" "deny_all" {
+  vpc_id  = aws_vpc.this.id
+  ingress = []
+  egress  = []
+  tags    = { Name = "${var.name}-default-deny-all" }
 }

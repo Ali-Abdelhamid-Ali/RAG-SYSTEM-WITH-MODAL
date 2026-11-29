@@ -192,3 +192,53 @@ GPU قد يصل لصفر، بينما system group والبيانات والشب
 - LANE DECISION: CPU6 و48Gi في AWS فقط — هذا الحجز منصوص عليه في B3 ويستبدل حجز المكوّن الحالي.
 - LANE DECISION: Valkey عبر مرجع Secrets Manager ديناميكي في CloudFormation — لمنع قراءة AUTH إلى Terraform state.
 - LANE DECISION: charts وAMI وdigests غير المتحققة تبقى TO-VERIFY، وJob معلّق وArgo يدوي — لا حساب ولا إذن تنزيل أو نشر في هذه المهمة.
+
+## Security baseline
+
+جولة 2026-11-29 تعالج نتائج المنسّق: **278 passed / 51 failed** في Checkov3.2.0.
+هذه أرقام الإدخال، وليست نتيجة إعادة فحص بعد الإصلاح؛ المنسّق يعيد Docker/Checkov.
+كل استثناء مكتوب **داخل المورد نفسه** بصيغة `#checkov:skip=ID:سبب محدد`، بلا skip عام.
+الجدول يغطي كل ID في قائمة النتائج، بما فيها تكرارات الموارد الإحدى والخمسين.
+
+| ID | المورد/القرار | التنفيذ أو سبب الاستثناء المحدد |
+|---|---|---|
+| CKV_AWS_118 | RDS | enhanced monitoring كل60 ثانية، بدور خدمة مستقل مقيّد بـSourceAccount وSourceArn وسياسة AmazonRDSEnhancedMonitoringRole؛ إنشاء RDSOSMetrics المشفّر قبل RDS. |
+| CKV_AWS_124 | CloudFormation Valkey | notification_arns إلى SNS alerts المشفّر؛ إضافة Publish لخدمة CloudFormation من stack المحدد ومنح KMS ومراعاة ترتيب topic policy. |
+| CKV_AWS_339 | EKS | استثناء محلي من allowlist أداة3.2.0 الأقدم من1.33؛ إصدار typed افتراضي1.33 كما في العقد، مع upgrade_policy EXTENDED. شرط Terraform يمنع plan عند غياب kubernetes_support_end_time أو انقضائه. يجب أخذ endOfExtendedSupportDate للنسخة والمنطقة المختارتين من AWS describe-cluster-versions؛ لا يوجد تاريخ مخترع أو ادعاء تحقق حي. |
+| CKV_AWS_338 | كل CloudWatch log groups | log_retention_days من stack إلى network/eks/observability/data/connectivity، افتراضي365، والتحقق يقبل قيم CloudWatch المحددة ≥365 فقط؛ يشمل سجلات RDS وResolver المضافة. |
+| CKV_AWS_355 | IAM LBC | إزالة Describe* واستخدام قائمة قراءة صريحة؛ Resource=* للقراءة التي لا تدعم resource-level IAM فقط، وبشرط المنطقة. كل كتابة على ARNs الحساب والمنطقة والمورد المناسب؛ NLB/listeners على الاسم المحدد ${cluster_name}-api، وService annotation يثبت rag-prod-api. |
+| CKV_AWS_290 | IAM LBC | كتابة ELB مقيدة بـcluster request/resource tags وinternal scheme؛ SG creation داخل VPC بعينها، والتعديل لمجموعات مملوكة أو SGs المراجعة المحددة بالـID. ServiceLinkedRole على ARN الدور المحدد وخدمة ELB فقط. لا استثناء للـIAM. |
+| CKV2_AWS_39 | Route53 private zone | استثناء مورد zone لأن hosted-zone query logging يخص العامة؛ تنفيذ aws_route53_resolver_query_log_config وassociation للـVPC وسجل CloudWatch KMS باحتفاظ365 بدلًا منه. |
+| CKV2_AWS_62 | models/backups/artifacts/access_logs | EventBridge notifications مفعّلة صراحة لكل bucket، دون ربط consumer غير مطلوب أو وصول عام. |
+| CKV2_AWS_38 | Route53 private zone | استثناء محلي: DNSSEC signing خدمة للـpublic hosted zones؛ المورد مربوط بـVPC وهو خاص. |
+| CKV2_AWS_64 | storage KMS key | سياسة key صريحة لإدارة الحساب، وخدمة Logs الإقليمية مع encryption-context محدد لسجلات RDS/Resolver، وGenerateDataKey لتسليم S3 access logs بقيود المصدر والحساب. |
+| CKV2_AWS_61 | buckets الأربعة | lifecycle صريح: إلغاء multipart غير المكتمل بعد7 أيام، وnoncurrent versions بافتراضي365 يومًا؛ الحالي يبقى للموديلات/backups/artifacts، وaccess logs الحالية تنتهي بعد365 يومًا. إعدادات retention typed ومتحقق منها. |
+| CKV2_AWS_6 | buckets الأربعة | public access block بكل أعلامه الأربعة true، وروابط bucket IDs مباشرة. |
+| CKV2_AWS_3 | GuardDuty | استثناء detector من شكل datasources القديم الذي تفحصه الأداة؛ تفعيل S3_DATA_EVENTS وEKS_AUDIT_LOGS وEBS_MALWARE_PROTECTION عبر detector_feature الحديثة. RUNTIME_MONITORING وEKS_ADDON_MANAGEMENT يتحكم فيهما enable_eks_runtime_monitoring، افتراضيtrue للحفاظ على الحماية السابقة. الحساب مستقل؛ إدارة AWS Organizations خارج ملكية هذا stack. |
+| CKV_AWS_144 | buckets الأربعة | استثناء تكلفة محلي: enable_cross_region_replication=false افتراضيًا. عند true تنشأ replication configuration ودور بأذونات source/destination/KMS محددة؛ يلزم replication_destination بأربعة bucket ARNs وCMK في منطقة أخرى، مع منع نسخ bucket إلى نفسه. لا موارد في منطقة ثانية دون opt-in صريح. |
+| CKV2_AWS_5 | NLB security group | استثناء محلي لأن AWS LBC الذي تديره Argo يربط SG من output وService annotation؛ لا LB داخل Terraform. قاعدة الجامعة المقيدة محفوظة. |
+| CKV2_AWS_57 | حاويات Secrets Manager الـ11 | استثناء محلي: أسماء فارغة فقط؛ لا SecretVersion ولا سر في state. المشغّل يملأ ويدوّر بيانات الاعتماد والشهادات بأداة وسجل تدقيق خارج Terraform؛ لا Lambda عامة تصلح لتدوير هذه الأنواع المختلفة. |
+| CKV_AWS_145 | buckets الأربعة | SSE-KMS صريح باستخدام key ARN وbucket keys؛ الربط مباشر، بما فيه bucket سجل الوصول. |
+| CKV2_AWS_12 | default VPC SG | aws_default_security_group يتبنى المجموعة الافتراضية ويفرغ ingress وegress؛ لا مرور مسموح في الاتجاهين. |
+| CKV_AWS_18 | مصادر S3 الثلاثة | access logging لكل مصدر إلى bucket خاص مركزي، prefixes مستقلة وسياسة PutObject لخدمة S3 مقيدة بـSourceArn وSourceAccount. استثناء وحيد على access_logs نفسه لمنع recursive logging؛ لا استثناء للمصادر. |
+| CKV2_AWS_19 | NAT EIPs الثلاثة | استثناء محلي: مرتبطة فعليًا بـNAT gateways عبر allocation_id؛ الفحص يطلب ارتباط EC2 لا ينطبق على NAT. |
+| CKV_AWS_21 | buckets الأربعة | versioning Enabled، بروابط موارد صريحة تفهمها graph checks. |
+
+LANE DECISION: توسيع موارد S3 من for_each إلى ثلاثة مصادر ووجهة سجلات صريحة —
+كانت عناصر KMS/versioning/public-block موجودة، لكن Checkov3.2.0 فقد graph edges بينها.
+لم تُستثنَ هذه الضوابط، وأضيف bucket رابع خاص للسجلات مع KMS/versioning/public block/lifecycle/events/TLS.
+لا يوجد حساب أو بيانات حيّة هنا؛ تغيّرت عناوين موارد S3 في Terraform. إذا استُخدمت النسخة السابقة
+خارج هذا السياق فلا apply قبل مراجعة state/moved/import وخطة لا تستبدل buckets القائمة.
+
+قبل أي plan: تحقق من دعم إصدار EKS واملأ support end timestamp الحقيقي؛ EXTENDED قد يزيد التكلفة.
+بعد تغيير kubernetes_version راجع نسخ add-ons وصور Bottlerocket وتوافق CRDs ونسخة schema validator معها.
+عند تمكين CRR، ينشئ المسؤول الوجهات خارج هذا stack ويثبت أنها في المنطقة المحددة، versioned،
+KMS-encrypted، خاصة وتقبل دور replication في bucket/key policies. يعتمد التفعيل على هذه الموافقة؛
+لا توجد replica buckets تلقائية ولا ادعاء بأن boolean وحده يثبت جودة وجهة خارج Terraform.
+سجل S3 مركزي واحد يمنع logging loop؛ راجع تسليم log objects وصلاحيات KMS في اختبار الحساب.
+إذا كان RDSOSMetrics موجودًا مسبقًا في الحساب، استورده وأقر أثر retention على بقية RDS قبل التطبيق.
+تكلفة baseline تضيف access-log storage/EventBridge وResolver query logs وenhanced monitoring
+وحمايات GuardDuty؛ لا أسعار تقديرية من الذاكرة. لم يُشغّل Docker أو plan/apply في جولة الإصلاح.
+
+اسم NLB مثبت بـaws-load-balancer-name ليتطابق مع نطاق IAM، بما فيه listeners. عند إنشاء
+overlay staging يجب استبدال الاسم بـrag-staging-api بالتزامن مع cluster_name؛ لا توسع ARN إلى كل NLBs.

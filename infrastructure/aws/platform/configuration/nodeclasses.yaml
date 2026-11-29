@@ -8,13 +8,14 @@ metadata:
 spec:
   amiFamily: Bottlerocket
   amiSelectorTerms:
-  - id: ami-TO-VERIFY-cpu
+  - id: ami-00000000000000000  # TO-VERIFY: reviewed Bottlerocket x86_64 AMI ID; fails closed until set
   instanceProfile: rag-prod-karpenter-node
   subnetSelectorTerms:
   - tags:
       karpenter.sh/discovery: rag-prod
   securityGroupSelectorTerms:
-  - id: sg-TO-VERIFY-cluster
+  - tags:
+      karpenter.sh/discovery: rag-prod
   metadataOptions:
     httpEndpoint: enabled
     httpTokens: required
@@ -47,14 +48,15 @@ metadata:
 spec:
   amiFamily: Bottlerocket
   amiSelectorTerms:
-  - id: ami-TO-VERIFY-nvidia
+  - id: ami-00000000000000001  # TO-VERIFY: reviewed Bottlerocket NVIDIA AMI ID; fails closed until set
   instanceProfile: rag-prod-karpenter-node
   subnetSelectorTerms:
   - tags:
       karpenter.sh/discovery: rag-prod
       rag.bdc/gpu-available: 'true'
   securityGroupSelectorTerms:
-  - id: sg-TO-VERIFY-cluster
+  - tags:
+      karpenter.sh/discovery: rag-prod
   metadataOptions:
     httpEndpoint: enabled
     httpTokens: required

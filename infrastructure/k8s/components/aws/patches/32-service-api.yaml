@@ -5,6 +5,7 @@ metadata:
   namespace: rag-assistant
   annotations:
     service.beta.kubernetes.io/aws-load-balancer-scheme: internal
+    service.beta.kubernetes.io/aws-load-balancer-name: rag-prod-api
     service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
     service.beta.kubernetes.io/aws-load-balancer-backend-protocol: tcp
     service.beta.kubernetes.io/aws-load-balancer-security-groups: sg-TO-VERIFY

@@ -26,6 +26,9 @@ resource "aws_db_parameter_group" "this" {
   }
 }
 resource "aws_db_instance" "this" {
+  monitoring_interval                   = 60
+  monitoring_role_arn                   = aws_iam_role.enhanced_monitoring.arn
+  depends_on                            = [aws_iam_role_policy_attachment.enhanced_monitoring, aws_cloudwatch_log_group.rds_os_metrics, aws_cloudwatch_log_group.rds_exports]
   identifier                            = var.name
   engine                                = "mariadb"
   engine_version                        = "10.11"
@@ -70,7 +73,8 @@ resource "aws_elasticache_parameter_group" "this" {
 # CloudFormation resolves the secret server-side; Terraform never reads its value.
 # This avoids plaintext AUTH in Terraform state (ElastiCache's direct API needs it).
 resource "aws_cloudformation_stack" "valkey" {
-  name = "${var.name}-valkey"
+  notification_arns = [var.alerts_topic_arn]
+  name              = "${var.name}-valkey"
   template_body = jsonencode({
     AWSTemplateFormatVersion = "2010-09-09"
     Resources = { ChatCache = { Type = "AWS::ElastiCache::ReplicationGroup", Properties = {
@@ -94,4 +98,26 @@ resource "aws_cloudformation_stack" "valkey" {
     }, DeletionPolicy = "Snapshot", UpdateReplacePolicy = "Snapshot" } }
     Outputs = { PrimaryEndpoint = { Value = { "Fn::GetAtt" = ["ChatCache", "PrimaryEndPoint.Address"] } } }
   })
+}
+
+resource "aws_iam_role" "enhanced_monitoring" {
+  name               = "${var.name}-rds-monitoring"
+  assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Principal = { Service = "monitoring.rds.amazonaws.com" }, Action = "sts:AssumeRole", Condition = { StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.this.account_id }, ArnLike = { "aws:SourceArn" = "arn:aws:rds:${data.aws_region.this.region}:${data.aws_caller_identity.this.account_id}:db:${var.name}" } } }] })
+}
+data "aws_caller_identity" "this" {}
+data "aws_region" "this" {}
+resource "aws_iam_role_policy_attachment" "enhanced_monitoring" {
+  role       = aws_iam_role.enhanced_monitoring.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonRDSEnhancedMonitoringRole"
+}
+resource "aws_cloudwatch_log_group" "rds_os_metrics" {
+  name              = "RDSOSMetrics"
+  retention_in_days = var.log_retention_days
+  kms_key_id        = var.kms_key_arn
+}
+resource "aws_cloudwatch_log_group" "rds_exports" {
+  for_each          = toset(["error", "slowquery"])
+  name              = "/aws/rds/instance/${var.name}/${each.key}"
+  retention_in_days = var.log_retention_days
+  kms_key_id        = var.kms_key_arn
 }

@@ -11,4 +11,5 @@ output "amp_endpoint" {
 output "alerts_topic_arn" {
   description = "Encrypted alerts topic; recipients configured by owner."
   value       = aws_sns_topic.alerts.arn
+  depends_on  = [aws_sns_topic_policy.cloudformation]
 }

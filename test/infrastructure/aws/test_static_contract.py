@@ -41,6 +41,7 @@ def test_private_tls_passthrough_and_managed_data_preserve_replay(rendered):
     _, docs = rendered
     api = one(docs, "Service", "api")
     assert api["spec"]["type"] == "LoadBalancer"
+    assert api["metadata"]["annotations"]["service.beta.kubernetes.io/aws-load-balancer-name"] == "rag-prod-api"
     assert api["metadata"]["annotations"]["service.beta.kubernetes.io/aws-load-balancer-scheme"] == "internal"
     assert api["spec"]["ports"] == [{"name": "https", "port": 443, "protocol": "TCP", "targetPort": "https"}]
     assert api["spec"]["loadBalancerSourceRanges"] == ["100.114.37.110/32"]
@@ -89,7 +90,8 @@ def test_terraform_private_encrypted_imdsv2_and_scoped_secrets():
     eks = texts["modules/eks/main.tf"]
     assert re.search(r"endpoint_public_access\s*=\s*false", eks)
     assert re.search(r'authentication_mode\s*=\s*"API"', eks)
-    assert re.search(r'version\s*=\s*"1.33"', eks)
+    assert re.search(r'version\s*=\s*var.kubernetes_version', eks)
+    assert re.search(r'default\s*=\s*"1.33"', texts['modules/eks/variables.tf'])
     for module in ["eks", "connectivity"]:
         text = texts[f"modules/{module}/main.tf"]
         assert re.search(r'http_tokens\s*=\s*"required"', text)
