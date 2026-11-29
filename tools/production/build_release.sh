@@ -353,6 +353,11 @@ SERVER_FILES = (
     "tools/production/archive_logs.sh",
     "infrastructure/production/systemd/rag-log-archive.service",
     "infrastructure/production/systemd/rag-log-archive.timer",
+    # 2026-11-29: the Compose observability overlay and its operator tools (RUNBOOK "Observability").
+    "infrastructure/production/observability",
+    "tools/production/observability_up.sh",
+    "tools/production/observability_runtime.py",
+    "tools/production/observability_probe.py",
 )
 for relative in SERVER_FILES:
     origin = os.path.join(source, relative)

@@ -136,6 +136,33 @@ _REPO_FILES = (
     "tools/production/archive_logs.sh",
     "infrastructure/production/systemd/rag-log-archive.service",
     "infrastructure/production/systemd/rag-log-archive.timer",
+    "infrastructure/production/observability/collector.yml",
+    "infrastructure/production/observability/compose.observability.yml",
+    "infrastructure/production/observability/config.alloy",
+    "infrastructure/production/observability/dashboard-adaptations.json",
+    "infrastructure/production/observability/dashboards/cluster-capacity.json",
+    "infrastructure/production/observability/dashboards/gpu-llmd.json",
+    "infrastructure/production/observability/dashboards/k6.json",
+    "infrastructure/production/observability/dashboards/library.json",
+    "infrastructure/production/observability/dashboards/mobile-waterfall.json",
+    "infrastructure/production/observability/dashboards/overview-slo.json",
+    "infrastructure/production/observability/dashboards/questions.json",
+    "infrastructure/production/observability/dashboards/queue-dispatcher.json",
+    "infrastructure/production/observability/dashboards/rag.json",
+    "infrastructure/production/observability/dashboards/raven-waterfall.json",
+    "infrastructure/production/observability/dashboards/resources.json",
+    "infrastructure/production/observability/dashboards/stores.json",
+    "infrastructure/production/observability/loki.yml",
+    "infrastructure/production/observability/prometheus.yml",
+    "infrastructure/production/observability/provisioning/dashboards/dashboards.yml",
+    "infrastructure/production/observability/provisioning/datasources/datasources.yml",
+    "infrastructure/production/observability/rules.yml",
+    "infrastructure/production/observability/storage.json",
+    "infrastructure/production/observability/tempo.yml",
+    "infrastructure/production/observability/versions.lock.md",
+    "tools/production/observability_up.sh",
+    "tools/production/observability_runtime.py",
+    "tools/production/observability_probe.py",
     "Makefile",
 )
 
@@ -219,6 +246,11 @@ def test_the_bundle_is_built_from_the_commit_with_its_manifest_and_sums(repo, fa
     assert (shipped / "tools/production/install_release.sh").exists()
     # RUNBOOK §2.3 runs the secrets tool from the installed release, which carries no source tree.
     for tool in ("prepare_secrets.py", "backup.sh", "backup-lib.sh", "restore.sh", "qdrant_rebuild.sh"):
+        assert (shipped / "tools/production" / tool).read_bytes() == (_ROOT / "tools/production" / tool).read_bytes()
+    # RUNBOOK "Observability" runs the overlay and its tools from the installed release (2026-11-29).
+    assert (shipped / "infrastructure/production/observability/compose.observability.yml").read_bytes() == (
+        _ROOT / "infrastructure/production/observability/compose.observability.yml").read_bytes()
+    for tool in ("observability_up.sh", "observability_runtime.py", "observability_probe.py"):
         assert (shipped / "tools/production" / tool).read_bytes() == (_ROOT / "tools/production" / tool).read_bytes()
     # RUNBOOK §5.0 and the systemd unit execute the two entry points directly.
     for entry in ("backup.sh", "restore.sh"):
