@@ -185,3 +185,79 @@ def test_otlp_transport_receives_typed_timeout_and_endpoint(monkeypatch, protoco
         assert provider.force_flush()
     finally:
         otel.shutdown()
+
+
+@pytest.mark.parametrize("fail_read", [False, True])
+@pytest.mark.parametrize("worker_parent", [False, True])
+def test_each_lms_service_run_emits_its_scope_and_real_steps(exported, monkeypatch, fail_read, worker_parent):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from scr import operational_metrics
+    from scr.stores.library import lms_sync
+
+    class Reader:
+        def catalog_pages(self):
+            if fail_read:
+                raise RuntimeError("PRIVATE LMS CONTENT")
+            yield SimpleNamespace(items=(), next_cursor=None)
+
+    class Repository:
+        def list_lms_nodes(self, **kwargs):
+            return []
+        def list_lms_linked_course_nodes(self, **kwargs):
+            return []
+        def list_lms_resources(self, **kwargs):
+            return []
+        def queue_lms_retitles(self, **kwargs):
+            pass
+        def pending_lms_retitles(self):
+            return {}
+
+    class Session:
+        repository = Repository()
+        def commit(self):
+            pass
+        def rollback(self):
+            pass
+        def close(self):
+            pass
+
+    # Persistence is the only fake: run the real catalogue reader, importer,
+    # scope/withdrawal decisions and reindex step, even without MariaDB.
+    monkeypatch.setattr(lms_sync, "LibraryRepository", lambda session: session.repository)
+    service = lms_sync.LmsSyncService(reader=Reader(), session_factory=Session, originals=object())
+    events = []
+    operational_metrics.add_safe_event_observer(events.append)
+    before = obs.current_correlation_context()
+    scope = obs.start_observability_span("library_worker", request_id="req-sync", job_id="job-sync") if worker_parent else nullcontext()
+    try:
+        with scope as worker:
+            for _ in range(2):
+                if fail_read:
+                    with pytest.raises(lms_sync.LmsSyncRejected):
+                        service.run(None)
+                else:
+                    report = service.run(None)
+                    assert report.catalogue_courses == report.staged == report.reindexed == 0
+    finally:
+        operational_metrics.remove_safe_event_observer(events.append)
+    assert obs.current_correlation_context() == before
+    assert otel.get_provider().force_flush()
+    spans = exported.get_finished_spans()
+    runs = [span for span in spans if span.name == "lms_sync_run"]
+    assert len(runs) == 2 and len({span.context.span_id for span in runs}) == 2
+    required = {"lms_sync", "lms_catalogue_read"} if fail_read else {"lms_sync", "lms_catalogue_read", "lms_catalogue_import", "lms_reindex"}
+    for run in runs:
+        steps = [span for span in spans if span.parent and span.parent.span_id == run.context.span_id]
+        assert {span.name for span in steps} == required
+        assert all(span.attributes["outcome"] == ("failure" if fail_read else "success") for span in steps)
+        terminal = [event for event in events if event.get("event") in {"stage_end", "stage_failure"} and event.get("trace_id") == f"{run.context.trace_id:032x}"]
+        assert {event["stage"] for event in terminal} == required
+        assert all(event.get("request_id") for event in terminal)
+        if worker_parent:
+            assert run.parent.span_id == worker.span.get_span_context().span_id
+            assert all((event["request_id"], event["job_id"]) == ("req-sync", "job-sync") for event in terminal)
+        else:
+            assert run.parent is None
+    assert "PRIVATE LMS CONTENT" not in str(events) + str([(span.attributes, span.events, span.status.description) for span in spans])

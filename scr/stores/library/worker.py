@@ -709,18 +709,9 @@ class LibraryWorker:
         self._lms_sync_report = None
         with _LeaseHeartbeat(self, job_id=job.id, lease_fence=job.lease_fence) as lease:
             lease.renew_now()
-            timer = SafeStageTimer.begin("lms_sync") if operational_stages_enabled() else None
-            try:
-                self._lms_sync_report = self._lms_sync.run(
-                    job.lms_sync_targets, heartbeat=lease.assert_live, options=job.lms_sync_options,
-                )
-            except BaseException as error:
-                if timer is not None:
-                    timer.fail(error)
-                raise
-            else:
-                if timer is not None:
-                    timer.end()
+            self._lms_sync_report = self._lms_sync.run(
+                job.lms_sync_targets, heartbeat=lease.assert_live, options=job.lms_sync_options,
+            )
             lease.assert_live()
             self._transaction(
                 lambda repository: repository.complete_job(job_id=job.id, lease_fence=job.lease_fence)
