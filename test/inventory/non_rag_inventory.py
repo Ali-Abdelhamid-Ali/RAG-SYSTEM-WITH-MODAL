@@ -347,6 +347,23 @@ RETIRED_NATIVE_HEAD_SYMBOL_PREFIXES = (
 # Explicitly mapped authored tests. Everything else remains planned or
 # structurally inapplicable; this is not a coverage approximation.
 AUTHORED_BEHAVIOR_TESTS = {
+    "scr/telemetry/metrics_settings.py:MetricsSettings.from_env": (
+        "test/scr/test_operational_metrics_multiprocess.py::test_multiprocess_environment_must_be_configured_consistently",
+        "test/scr/test_operational_metrics_multiprocess.py::test_retry_interval_is_bounded_and_typed",
+        "test/scr/test_operational_metrics_multiprocess.py::test_valid_typed_settings_reject_later_environment_changes",
+    ),
+    "scr/telemetry/metrics_settings.py:MetricsSettings.validate_environment": "test/scr/test_operational_metrics_multiprocess.py::test_valid_typed_settings_reject_later_environment_changes",
+    "scr/operational_metrics.py:scrape_registry": "test/scr/test_operational_metrics_multiprocess.py::test_two_processes_aggregate_counters_histograms_and_ignore_exemplars",
+    "scr/operational_metrics.py:StageMetrics.scrape_registry": (
+        "test/scr/test_operational_metrics_multiprocess.py::test_two_processes_aggregate_counters_histograms_and_ignore_exemplars",
+        "test/scr/test_operational_metrics_multiprocess.py::test_default_registry_and_exemplars_remain_unchanged",
+    ),
+    "scr/operational_metrics.py:_bind_server": "test/scr/test_operational_metrics_multiprocess.py::test_only_address_in_use_is_retryable_in_multiprocess",
+    "scr/operational_metrics.py:_serve_multiprocess": (
+        "test/scr/test_operational_metrics_multiprocess.py::test_retry_thread_takes_ownership_and_stops_without_network",
+        "test/scr/test_operational_metrics_multiprocess.py::test_second_worker_retries_bind_and_takes_over_scraping",
+    ),
+    "tools/production/observability_runtime.py:validate_metrics_workers": "test/tools/production/test_observability.py::test_multiple_workers_require_matching_multiprocess_configuration",
     "tools/production/observability_probe.py:main": "test/tools/production/test_observability.py::test_health_probe_checks_actual_exporter_values_and_all_scrapes",
     "tools/production/observability_probe.py:check": "test/tools/production/test_observability.py::test_health_probe_checks_actual_exporter_values_and_all_scrapes",
     "tools/production/observability_runtime.py:run": "test/tools/production/test_observability.py::test_command_failure_withholds_sensitive_output",

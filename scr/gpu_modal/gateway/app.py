@@ -40,6 +40,7 @@ from scr.observability import (
     current_correlation_context,
     log_metric,
     outbound_trace_headers,
+    scrape_registry,
     start_observability_span,
     trusted_trace_fields,
     suppress_unsafe_transport_loggers,
@@ -1169,7 +1170,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
 
     @app.get("/metrics", include_in_schema=False)
     async def metrics() -> Response:
-        return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+        return Response(generate_latest(scrape_registry()), media_type=CONTENT_TYPE_LATEST)
 
     @app.get("/health")
     async def health(_: None = Depends(throttle)) -> dict[str, object]:

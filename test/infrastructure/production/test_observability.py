@@ -40,6 +40,8 @@ def test_observability_no_public_ports_socket_or_root() -> None:
         assert service['cap_drop'] == ['ALL']
         assert service['security_opt'] == ['no-new-privileges:true']
         assert service['pids_limit'] == 128
+        # Commas in a flow-style YAML sequence must stay inside one mount.
+        assert service['tmpfs'] == ['/tmp:rw,noexec,nosuid,size=32m,uid=10001,gid=10001']
         for port in service.get('ports', []):
             assert port.startswith('127.0.0.1:${RAG_'), (name, port)
         assert not service.get('privileged')
@@ -99,6 +101,21 @@ def test_observability_base_defaults_remain_opt_out() -> None:
         assert enabled['RAG_METRICS_PORT'] == '9108'
     assert 'lms-sync' not in BASE['services']
     assert BASE['services']['library-worker']['environment']['RAVEN_LMS_SYNC_ENABLED'] == '${RAG_LMS_SYNC_ENABLED:-true}'
+
+
+def test_multiworker_services_have_private_ephemeral_metrics_storage() -> None:
+    for name in APPS:
+        service = OVERLAY['services'][name]
+        if '--workers' not in BASE['services'][name].get('command', []):
+            continue
+        environment = service['environment']
+        assert environment['RAG_METRICS_MULTIPROC_DIR'] == '/run/rag-metrics'
+        assert environment['PROMETHEUS_MULTIPROC_DIR'] == '/run/rag-metrics'
+        assert environment['RAG_METRICS_BIND_RETRY_SECONDS'] == '2'
+        mount, = [mount for mount in service['tmpfs'] if mount.startswith('/run/rag-metrics:')]
+        assert {'rw', 'noexec', 'nosuid', 'size=32m', 'mode=0700', 'uid=10001', 'gid=10001'} <= set(mount.split(':')[1].split(','))
+        assert 'command' not in service  # Preserve the production worker counts.
+        assert 'RAG_METRICS_MULTIPROC_DIR' not in BASE['services'][name]['environment']
 
 
 def test_observability_scrapes_every_replica_and_authenticates() -> None:

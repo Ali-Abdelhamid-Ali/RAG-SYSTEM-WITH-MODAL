@@ -7,7 +7,7 @@ x-observability-hardening: &hardening
   security_opt: ["no-new-privileges:true"]
   restart: unless-stopped
   pids_limit: 128
-  tmpfs: [/tmp:rw,noexec,nosuid,size=32m,uid=10001,gid=10001]
+  tmpfs: ["/tmp:rw,noexec,nosuid,size=32m,uid=10001,gid=10001"]
   logging:
     driver: json-file
     options: {max-size: "10m", max-file: "3"}
@@ -21,9 +21,17 @@ x-export: &export
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
   # Head sampling must retain every trace before tail decisions.
   RAG_OTEL_SAMPLE_RATIO: "1.0"
+x-multiprocess-export: &multiprocess-export
+  <<: *export
+  # Must be present before any prometheus_client import, in every worker.
+  RAG_METRICS_MULTIPROC_DIR: /run/rag-metrics
+  PROMETHEUS_MULTIPROC_DIR: /run/rag-metrics
+  RAG_METRICS_BIND_RETRY_SECONDS: "2"
 services:
   api:
-    environment: *export
+    environment: *multiprocess-export
+    # Container-private and empty on restart; retain files across worker exits.
+    tmpfs: ["/run/rag-metrics:rw,noexec,nosuid,size=32m,mode=0700,uid=10001,gid=10001"]
     secrets:
       - source: obs_metrics_token
         target: /run/observability/metrics.token
@@ -47,7 +55,8 @@ services:
       - source: obs_metrics_token
         target: /run/observability/metrics.token
   gateway:
-    environment: *export
+    environment: *multiprocess-export
+    tmpfs: ["/run/rag-metrics:rw,noexec,nosuid,size=32m,mode=0700,uid=10001,gid=10001"]
     secrets:
       - source: obs_metrics_token
         target: /run/observability/metrics.token

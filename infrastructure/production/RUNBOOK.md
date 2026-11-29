@@ -1546,8 +1546,22 @@ Alloy validate). كلها حاليًا TO-VERIFY تشغيليًا. انقل ال
 `infrastructure/production/observability/` والملفات الثلاثة `tools/production/observability_*`
 في حزمة release المراجعة، مع الحفاظ على هذا الترتيب النسبي؛ ثم ثبّتها مع release.env لنفس صور التطبيق.
 لا تنقل أي مجلد runtime أو أسرار. افتح نافذة صيانة قصيرة: up يعيد إنشاء خدمات التطبيق لتفعيل التصدير.
-يشترط السكربت RAG_API_WORKERS=1 وRAG_GATEWAY_WORKERS=1 لأن exporter واحدًا يستمع على 9108 داخل الحاوية؛
-توسيع dispatcher بعدد الحاويات مدعوم باكتشاف DNS لكل replica. مراقبة LMS تكون باسم library-worker.
+تبقى سعة الإنتاج `RAG_API_WORKERS=4` و`RAG_GATEWAY_WORKERS=3` كما هي؛ الـoverlay يفعّل
+`RAG_METRICS_MULTIPROC_DIR=/run/rag-metrics` و`PROMETHEUS_MULTIPROC_DIR=/run/rag-metrics`
+قبل تشغيل Python لكلا الخدمتين. يرفض السكربت تعدد العمال إن غاب الإعدادان المتطابقان عن الخدمة الفعلية.
+المسار tmpfs مستقل لكل حاوية، بحجم 32 MiB وملكية 10001:10001 ووضع 0700؛ يبدأ فارغًا عند بدء الحاوية.
+لا تحذف ملفات المقاييس عند خروج عامل: العدادات والـhistograms تشمل أعمال العمال المنتهين حتى إعادة بدء الحاوية.
+كل عامل يكتب في الملفات، وscrape ينشئ CollectorRegistry جديدًا مع MultiProcessCollector.
+يحتفظ كل endpoint بعائلات registry الأصلي: rag_* في المنفذ الخاص، ومقاييس gateway الأصلية
+في /metrics؛ كلاهما مجمّع عبر العمال بلا تكرار المقاييس بينهما. لا ProcessCollector في التجميع
+ولا exemplars وفق [توثيق prometheus-client](https://prometheus.github.io/client_python/multiprocess/)
+للإصدار المثبت 0.26.0. مقاييس process_* ليست متاحة لـapi/gateway في هذا الوضع.
+عامل واحد يحمل منفذ 9108، والبقية تعيد محاولة bind كل `RAG_METRICS_BIND_RETRY_SECONDS=2`
+ثانية (مدى 0.01–300) وتتسلمه عند موته؛ فقط EADDRINUSE قابل لإعادة المحاولة. أخطاء bind الأخرى ظاهرة.
+الإعداد typed ويُقرأ مرة؛ المسار يجب أن يكون مطلقًا وموجودًا. التعارض أو استيراد المكتبة قبل ضبط الوضع يرفض البدء؛
+لا تضبط المتغيرات داخل Python. المسار الفارغ مع غياب المتغير القياسي يبقي الوضع السابق حرفيًا.
+توسيع dispatcher بثلاث حاويات مدعوم باكتشاف DNS لكل replica ولا يحتاج ملفات مشتركة بينها.
+مراقبة LMS تكون باسم library-worker. الـk8s يبقى بعامل واحد افتراضيًا.
 
 على Linux نحتاج أدوات موجودة سلفًا: python3 وDocker Compose وfallocate وmkfs.ext4 وmount وfindmnt
 وlosetup وmountpoint وsetfacl وsha256sum؛ لا تثبيت حزم ولا إعادة تشغيل خدمات الجامعة.
@@ -1603,6 +1617,7 @@ tailscale serve --bg --https=9090 http://127.0.0.1:19090
 
 LANE DECISION: نحافظ على UIDs وتخطيط اللوحات، ونكيّف panels التي تعتمد على metrics غائبة —
 مصدر التكييف موثّق في observability/dashboard-adaptations.json؛ الموارد من process metrics،
+وتغيب process_* عن api/gateway مع multiprocess (لا نستبدلها بقياس عامل واحد مضلل)،
 والـqueue تعرض transitions وزمن job_generation بدل ادعاء قياس عمق/عمر queue غير مُصدَّر.
 لوحات GPU/host memory/VUs توضّح حدود التغطية. لوحة resources القديمة تستخدم أسماء jobs الحالية.
 

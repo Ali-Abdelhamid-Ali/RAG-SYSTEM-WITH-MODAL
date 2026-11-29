@@ -26,7 +26,7 @@ from uuid import uuid4
 from scr.telemetry import otel as operational_otel
 from scr.telemetry.settings import OtelSettings
 from scr.telemetry.vocabulary import REDIS_OPERATIONS, QDRANT_OPERATIONS
-from scr.operational_metrics import metrics_active
+from scr.operational_metrics import metrics_active, scrape_registry as scrape_registry
 
 import structlog
 

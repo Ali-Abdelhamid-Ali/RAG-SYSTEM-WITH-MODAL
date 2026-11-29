@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import shutil
 import stat
 import subprocess
@@ -22,6 +23,27 @@ APPS = ('api', 'dispatcher', 'raven-inbox', 'library-worker', 'gateway')
 MONITORS = ('prometheus', 'grafana', 'loki', 'tempo', 'otel-collector', 'alloy',
             'mysqld-exporter', 'redis-exporter', 'replay-exporter')
 UID = 10001
+
+
+def validate_metrics_workers(services: dict) -> None:
+    """Validate the effective overlay, without limiting application capacity."""
+    for name, service in services.items():
+        command = service.get('command') or []
+        if isinstance(command, str):
+            command = shlex.split(command)
+        workers = 1
+        for index, argument in enumerate(command):
+            if argument == '--workers':
+                workers = int(command[index + 1])
+            elif argument.startswith('--workers='):
+                workers = int(argument.partition('=')[2])
+        if workers <= 1:
+            continue
+        environment = service.get('environment') or {}
+        directory = environment.get('RAG_METRICS_MULTIPROC_DIR')
+        standard = environment.get('PROMETHEUS_MULTIPROC_DIR')
+        if not directory or not Path(directory).is_absolute() or directory != standard:
+            raise RuntimeError(f'{name}: multiple workers require matching RAG_METRICS_MULTIPROC_DIR and PROMETHEUS_MULTIPROC_DIR before Python starts; otherwise exporters contend on port 9108')
 
 
 def run(args: list[str], *, data: str | None = None) -> str:
@@ -136,11 +158,8 @@ class Runtime:
     def prepare(self) -> None:
         require_backup(Path(os.getenv('RAG_OBSERVABILITY_BACKUP', '/nonexistent')))
         config = json.loads(self.compose('config', '--format', 'json', overlay=False))
-        # One exporter per process: multiple Uvicorn workers contend on 9108.
-        for service in ('api', 'gateway'):
-            command = config['services'][service]['command']
-            if '--workers' in command and command[command.index('--workers') + 1] != '1':
-                raise RuntimeError('private metrics require exactly one Uvicorn worker per container')
+        effective = json.loads(self.compose('config', '--format', 'json'))
+        validate_metrics_workers(effective['services'])
         if any(config['services'][s].get('logging', {}).get('driver') != 'json-file' for s in APPS):
             raise RuntimeError('application services must use json-file logging')
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)

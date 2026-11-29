@@ -17,6 +17,41 @@ ops = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ops)
 
 
+@pytest.mark.parametrize('workers', [3, 4])
+@pytest.mark.parametrize('service', ['api', 'gateway'])
+def test_multiple_workers_require_matching_multiprocess_configuration(service, workers):
+    config = {service: {'command': ['uvicorn', 'app:app', '--workers', str(workers)]}}
+    with pytest.raises(RuntimeError, match='multiple workers require matching'):
+        ops.validate_metrics_workers(config)
+    config[service]['environment'] = {'RAG_METRICS_MULTIPROC_DIR': '/run/rag-metrics'}
+    with pytest.raises(RuntimeError, match='multiple workers require matching'):
+        ops.validate_metrics_workers(config)
+    config[service]['environment']['PROMETHEUS_MULTIPROC_DIR'] = '/run/rag-metrics'
+    ops.validate_metrics_workers(config)
+    config[service]['command'] = f'uvicorn app:app --workers={workers}'
+    ops.validate_metrics_workers(config)
+
+
+def test_single_worker_still_requires_no_multiprocess_configuration():
+    ops.validate_metrics_workers({'api': {'command': ['uvicorn', '--workers', '1']}})
+
+
+def test_prepare_validates_effective_overlay_before_any_mutation(monkeypatch, tmp_path):
+    runtime = object.__new__(ops.Runtime)
+    runtime.root = tmp_path / 'must-not-exist'
+    base = {'services': {'api': {'command': ['uvicorn', '--workers', '4']}}}
+    monkeypatch.setattr(ops, 'require_backup', lambda path: None)
+    calls = []
+    def compose(*args, overlay=True):
+        calls.append(overlay)
+        return json.dumps(base)
+    monkeypatch.setattr(runtime, 'compose', compose)
+    with pytest.raises(RuntimeError, match='multiple workers require matching'):
+        runtime.prepare()
+    assert calls == [False, True]
+    assert not runtime.root.exists()
+
+
 @pytest.fixture
 def no_chown(monkeypatch):
     monkeypatch.setattr(ops.os, 'chown', lambda *args: None)

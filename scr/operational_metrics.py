@@ -1,21 +1,33 @@
 """Opt-in private Prometheus export of existing safe stage events.
 
-One exporter per process/container; do not use with multiple Uvicorn workers.
+Optional file-backed aggregation shares one listener between container workers.
 No request identifiers, exception strings or content become metric labels.
 """
 from __future__ import annotations
 
 import hmac
 import atexit
+import errno
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
-from threading import BoundedSemaphore, Lock, Thread
+from threading import BoundedSemaphore, Event, Lock, Thread
 from types import MappingProxyType
 
 from scr.telemetry.vocabulary import SQL_QUERY_NAMES, JOB_KINDS, JOB_STATES, FAILURE_KINDS, REDIS_OPERATIONS, QDRANT_OPERATIONS
+from scr.telemetry.metrics_settings import METRICS_SETTINGS
 
-from prometheus_client import CollectorRegistry, Counter, Histogram, ProcessCollector, generate_latest
+from prometheus_client import REGISTRY, CollectorRegistry, Counter, Histogram, ProcessCollector, generate_latest
+from prometheus_client import multiprocess, values
+
+
+def _validate_storage_mode():
+    METRICS_SETTINGS.validate_environment(os.environ)
+    if values.ValueClass._multiprocess != (METRICS_SETTINGS.multiproc_dir is not None):
+        raise ValueError('prometheus_client imported before metrics storage configuration; set both directory variables before Python starts')
+
+
+_validate_storage_mode()
 
 
 class PrivateMetricsServer(ThreadingHTTPServer):
@@ -54,6 +66,10 @@ class PrivateMetricsServer(ThreadingHTTPServer):
 
 
 def _exemplar(payload):
+    # prometheus-client 0.26.0 also ignores exemplars in MmapedValue. Avoid
+    # passing them at all in this mode (including OpenMetrics scrapes).
+    if METRICS_SETTINGS.multiproc_dir is not None:
+        return None
     import re
     trace_id = payload.get("trace_id")
     return {"trace_id": trace_id} if isinstance(trace_id, str) and re.fullmatch(r"[0-9a-f]{32}", trace_id) and trace_id != "0" * 32 else None
@@ -63,10 +79,35 @@ def _status_class(status):
     return f"{status // 100}xx" if isinstance(status, int) and 100 <= status < 600 else "unknown"
 
 
+class _RegistryMultiProcessCollector(multiprocess.MultiProcessCollector):
+    """Preserve each endpoint's families, avoiding duplicate native scrapes."""
+    def __init__(self, aggregate, source):
+        self._families = frozenset(metric.name for metric in source.collect())
+        super().__init__(aggregate, path=str(METRICS_SETTINGS.multiproc_dir))
+
+    def collect(self):
+        for metric in super().collect():
+            if metric.name in self._families:
+                yield metric
+
+
+def scrape_registry(registry=REGISTRY):
+    """Use the same aggregation for the private and gateway native endpoints."""
+    if METRICS_SETTINGS.multiproc_dir is None:
+        return registry
+    # Never register this collector alongside local metric objects: doing so
+    # would expose both local values and their aggregated copies.
+    aggregate = CollectorRegistry()
+    _RegistryMultiProcessCollector(aggregate, registry)
+    return aggregate
+
+
 class StageMetrics:
     def __init__(self):
+        _validate_storage_mode()
         self.registry = CollectorRegistry()
-        ProcessCollector(registry=self.registry)
+        if METRICS_SETTINGS.multiproc_dir is None:
+            ProcessCollector(registry=self.registry)
         self.events = Counter('rag_stage_events', 'Existing stage events (not unique requests)', ['stage', 'event', 'outcome'], registry=self.registry)
         self.duration = Histogram('rag_stage_duration_seconds', 'Terminal stage duration', ['stage', 'outcome'], buckets=(.01,.05,.1,.5,1,2,5,10,30,60,120,300,600,900), registry=self.registry)
         self.http_requests = Counter('rag_http_requests_total', 'API requests including errors', ['method', 'route', 'status_class'], registry=self.registry)
@@ -78,6 +119,9 @@ class StageMetrics:
         self.db_duration = Histogram('rag_db_query_duration_seconds', 'DB execute duration by fixed query name', ['query'], registry=self.registry)
         self.qdrant_duration = Histogram('rag_qdrant_request_duration_seconds', 'Qdrant operation duration', ['operation', 'outcome'], registry=self.registry)
         self.redis_duration = Histogram('rag_redis_request_duration_seconds', 'Redis command duration', ['operation', 'outcome'], registry=self.registry)
+
+    def scrape_registry(self):
+        return scrape_registry(self.registry)
 
     def observe(self, payload):
         from scr.observability import _STAGES
@@ -152,12 +196,13 @@ def make_handler(metrics, token):
                 self.end_headers()
                 return
             content_type = 'text/plain; version=0.0.4; charset=utf-8'
+            registry = metrics.scrape_registry()
             if 'application/openmetrics-text' in self.headers.get('Accept', ''):
                 from prometheus_client.openmetrics.exposition import generate_latest as generate_openmetrics
-                body = generate_openmetrics(metrics.registry)
+                body = generate_openmetrics(registry)
                 content_type = 'application/openmetrics-text; version=1.0.0; charset=utf-8'
             else:
-                body = generate_latest(metrics.registry)
+                body = generate_latest(registry)
             self.send_response(200)
             self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(len(body)))
@@ -172,6 +217,7 @@ def make_handler(metrics, token):
 _metrics = None
 _server = None
 _thread = None
+_stop = None
 _lock = Lock()
 
 
@@ -179,33 +225,68 @@ def metrics_active():
     return _metrics is not None
 
 
+def _bind_server(address, handler):
+    try:
+        return PrivateMetricsServer(address, handler)
+    except OSError as error:
+        if METRICS_SETTINGS.multiproc_dir is None or error.errno != errno.EADDRINUSE:
+            raise
+        return None
+
+
+def _serve_multiprocess(server, address, handler, stop):
+    global _server
+    while server is None:
+        if stop.wait(METRICS_SETTINGS.bind_retry_seconds):
+            return
+        with _lock:
+            if stop.is_set():
+                return
+            # Only EADDRINUSE is recoverable; all other bind errors propagate.
+            server = _bind_server(address, handler)
+            _server = server
+    server.serve_forever()
+
+
 def configure_private_exporter():
-    global _metrics, _server, _thread
+    global _metrics, _server, _thread, _stop
     if os.getenv('RAG_METRICS_ENABLED', 'false').lower() != 'true':
         return
     with _lock:
-        if _server is not None:
+        if _metrics is not None:
             return
         token = Path(os.environ['RAG_METRICS_TOKEN_FILE']).read_text().strip()
         if len(token) < 32 or len(token) > 256 or not token.isascii() or any(c.isspace() for c in token):
             raise ValueError('Invalid metrics credential')
         metrics = StageMetrics()
-        server = PrivateMetricsServer((os.getenv('RAG_METRICS_BIND', '127.0.0.1'), int(os.getenv('RAG_METRICS_PORT', '9108'))), make_handler(metrics, token))
+        address = (os.getenv('RAG_METRICS_BIND', '127.0.0.1'), int(os.getenv('RAG_METRICS_PORT', '9108')))
+        handler = make_handler(metrics, token)
+        server = _bind_server(address, handler)
         _metrics, _server = metrics, server
-        _thread = Thread(target=server.serve_forever, name='private-metrics', daemon=True)
+        if METRICS_SETTINGS.multiproc_dir is None:
+            _thread = Thread(target=server.serve_forever, name='private-metrics', daemon=True)
+        else:
+            _stop = Event()
+            _thread = Thread(target=_serve_multiprocess, args=(server, address, handler, _stop), name='private-metrics', daemon=True)
         _thread.start()
 
 
 def shutdown_private_exporter():
-    global _metrics, _server, _thread
+    global _metrics, _server, _thread, _stop
     with _lock:
-        if _server is None:
+        if _metrics is None:
             return
-        _server.shutdown()
-        _server.server_close()
-        if _thread is not None:
-            _thread.join(timeout=4)
-        _metrics = _server = _thread = None
+        if _stop is not None:
+            _stop.set()
+        server, thread = _server, _thread
+    # Do not hold the observer lock while waiting for the listener thread.
+    if server is not None:
+        server.shutdown()
+        server.server_close()
+    if thread is not None:
+        thread.join(timeout=4)
+    with _lock:
+        _metrics = _server = _thread = _stop = None
 
 
 atexit.register(shutdown_private_exporter)
