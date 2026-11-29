@@ -39,6 +39,18 @@ def test_export_rows():
         'resource_title': 'title', 'lesson': 'lesson-1', 'page': 2, 'chunk_id': 'v:0', 'text': 'abc'}]
 
 
+def test_export_maps_hashed_course_refs_back_to_lms_names():
+    from types import SimpleNamespace
+    from tools.load.question_bank.export_chunks import course_refs
+    names = course_refs()
+    assert sorted(names.values()) == ['geometrical-optics', 'human-anatomy-and-physiology', 'microbiology']
+    assert all(ref.startswith('lms-course/') and len(ref) == len('lms-course/') + 64 for ref in names)
+    ref = next(ref for ref, name in names.items() if name == 'microbiology')
+    resource = SimpleNamespace(course_ref=ref, id='r', title='t', lesson_ref=None)
+    version = SimpleNamespace(id='v', extraction_manifest='{"chunks":[{"index":0,"text":"x"}]}')
+    assert next(rows([(resource, version)], 5, names))['course'] == 'microbiology'
+
+
 def test_harness_cases_are_streamed_and_included(tmp_path):
     import json
     from tools.load.question_bank.build import harness_cases
