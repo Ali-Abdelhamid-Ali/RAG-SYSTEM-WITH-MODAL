@@ -16,7 +16,7 @@ const input=JSON.parse(fs.readFileSync(0,'utf8')),root=input.root;
 let now=0;const requests=[],checks=[],metrics=[],logs=[];
 const context=vm.createContext({__ENV:{POLL_TIMEOUT_SECONDS:'6',POLL_INTERVAL_SECONDS:'0.1',...input.env},ArrayBuffer,Uint8Array,
  Date:class extends Date{static now(){return now;}},console:{error:s=>logs.push(JSON.parse(s))},
- open:(p,mode)=>{const b=fs.readFileSync(p.replace('/suite',root));return mode==='b'?Uint8Array.from(b).buffer:b.toString();}});
+ open:(p,mode)=>{const b=p==='/bank'?Buffer.from((input.bank||[]).map(JSON.stringify).join('\n')):fs.readFileSync(p.replace('/suite',root));return mode==='b'?Uint8Array.from(b).buffer:b.toString();}});
 const envelope=data=>({message:{data,meta:{server_time:'2026-11-29T00:00:00Z'}}});
 const turn={request_id:'req',status:'answered',message:'done',citations:[],search_truncated:false,answer:'done'};
 let postCount=0,getCount=0;
@@ -45,6 +45,7 @@ function httpRequest(method,url,body,options){
 }
 const stubs={
  'k6':{check:(v,c)=>{for(const [name,fn] of Object.entries(c))checks.push({name,ok:!!fn(v)});return true;},sleep:s=>{if(s<=0)throw Error('invalid sleep');now+=s*1000;}},
+ 'k6/data':{SharedArray:class{constructor(_,f){return f();}}},
  'k6/execution':{default:{scenario:{name:'contract-all',iterationInTest:0},instance:{currentTestRunDuration:0}}},
  'k6/http':{default:{request:httpRequest,expectedStatuses:(...v)=>v,file:()=>null}},
  'k6/metrics':Object.fromEntries(['Counter','Trend','Rate'].map(type=>[type,class{constructor(name){this.name=name;}add(value,tags){metrics.push({name:this.name,value,tags});}}])),
@@ -162,3 +163,20 @@ def test_raven_separate_terminal_notice_stops_polling_after_pinning():
 def test_mismatched_course_and_course_ref_fail_before_any_request():
     with pytest.raises(AssertionError,match='COURSE and COURSE_REF'):
         run_journey('backoff',{'COURSE':'other','COURSE_REF':'lms:course:registered'})
+
+
+def test_bank_mobile_uses_course_and_lesson():
+    bank = [{'text': 'A', 'course': 'microbiology', 'lesson': 'lesson-1'},
+            {'text': 'B', 'course': 'geometrical-optics'}]
+    result = run_journey('backoff', {'QUESTIONS_FILE': '/bank', 'QUESTIONS_OFFSET_RAVEN': '1'}, bank=bank)
+    body = next(row['body'] for row in result['requests'] if row['url'].endswith('/ask'))
+    assert (body['question'], body['course'], body['material'], body['lessons']) == (
+        'A', 'microbiology', 'selection', ['lesson-1'])
+
+
+def test_bank_mobile_falls_back_to_course():
+    bank = [{'text': 'A', 'course': 'microbiology'}, {'text': 'B', 'course': 'geometrical-optics'}]
+    result = run_journey('backoff', {'QUESTIONS_FILE': '/bank', 'QUESTIONS_OFFSET_RAVEN': '1'}, bank=bank)
+    body = next(row['body'] for row in result['requests'] if row['url'].endswith('/ask'))
+    assert (body['question'], body['course'], body['material']) == ('A', 'microbiology', 'course')
+    assert 'lessons' not in body

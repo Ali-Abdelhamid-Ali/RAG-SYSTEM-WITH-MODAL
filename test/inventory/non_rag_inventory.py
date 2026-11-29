@@ -27,6 +27,8 @@ CLASSIFICATION_BY_PREFIX = {
     "tools/load/rig/make_tokens.py": "load_test_tool",
     "tools/load/sampler.py": "load_test_tool",
     "tools/load/analyze.py": "load_test_tool",
+    "tools/load/question_bank/build.py": "load_test_tool",
+    "tools/load/question_bank/export_chunks.py": "load_test_tool",
     "scr/DB/config.py": "database_configuration",
     "scr/schema_revision.py": "migration_ownership",
     "scr/DB/__init__.py": "package_marker",
@@ -2029,6 +2031,8 @@ AUTHORED_MODULE_TESTS = {
     "tools/load/rig/make_tokens.py": ("test/tools/load/k6/test_suite.py::test_real_fixture_formats_and_fresh_tokens",),
     "tools/load/sampler.py": ("test/tools/load/test_sampler_analyze.py::test_sampler_database_is_read_only_bounded_and_guarded",),
     "tools/load/analyze.py": ("test/tools/load/test_sampler_analyze.py::test_breakpoint_uses_server_time_and_continuous_queue_growth",),
+    "tools/load/question_bank/build.py": ("test/tools/load/test_question_bank.py::test_build_is_deterministic_and_diverse",),
+    "tools/load/question_bank/export_chunks.py": ("test/tools/load/test_question_bank.py::test_export_rows",),
     "scr/schema_revision.py": (
         "test/alembic/test_current_schema_head.py::test_every_current_schema_consumer_matches_the_actual_single_revision_graph",
     ),
