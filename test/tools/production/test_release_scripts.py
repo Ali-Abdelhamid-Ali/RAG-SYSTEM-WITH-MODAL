@@ -418,6 +418,12 @@ def test_install_loads_copies_and_leaves_current_alone(repo, fake, tmp_path) -> 
     assert (release / "tools/production/install_release.sh").exists()
     assert not (release / "images.tar").exists()
     assert not stat.S_IMODE((release / "infrastructure/production/compose.yml").stat().st_mode) & 0o222
+    # The UID-10001 observability containers bind-mount these; read-only for everyone, never writable.
+    observability = release / "infrastructure/production/observability"
+    for path in [observability, *observability.rglob("*"), release / "tools/production/observability_probe.py"]:
+        mode = stat.S_IMODE(path.stat().st_mode)
+        assert mode & 0o004 and not mode & 0o222, (path, oct(mode))
+    assert not stat.S_IMODE((release / "infrastructure/production/compose.yml").stat().st_mode) & 0o004
     assert len((root / "ops" / "image-ids.txt").read_text(encoding="utf-8").splitlines()) == len(manifest["images"])
     assert not [p for p in (root / "releases").iterdir() if p.name.startswith(".incoming-")]
 

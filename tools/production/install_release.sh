@@ -404,6 +404,14 @@ with open(os.path.join(directory, "INSTALLED.sha256"), "w", encoding="utf-8") as
 
     mv "$staging" "$release"
     chmod -R a-w "$release"
+    # 2026-11-29: the observability containers run as UID 10001 and read their configuration
+    # through bind mounts; these files hold no secret (secrets come through Docker secrets).
+    if [ -d "$release/infrastructure/production/observability" ]; then
+      chmod -R a+rX "$release/infrastructure/production/observability"
+    fi
+    if [ -f "$release/tools/production/observability_probe.py" ]; then
+      chmod a+r "$release/tools/production/observability_probe.py"
+    fi
     log "installed $release"
     # The rollback record (RUNBOOK.md §6): one row per image, written only by
     # the run that installed the release, so a re-run adds nothing.
