@@ -294,9 +294,12 @@ def _watch(args: argparse.Namespace) -> int:  # pragma: no cover - needs the pro
         done = all(job.state in TERMINAL_STATES for job in jobs) and len(jobs) >= len(owners)
         print(json.dumps({"elapsed_s": round(time.time() - started), "jobs": len(jobs),
                           "ended": sum(job.state in TERMINAL_STATES for job in jobs)}), flush=True)
-        if done or time.time() - started > args.deadline + args.grace:
+        if done or time.time() - started >= args.deadline + args.grace:
             break
-        time.sleep(args.poll)
+        delay = max(1.0, args.poll)
+        if time.time() - started + delay >= args.deadline + args.grace:
+            break
+        time.sleep(delay)
     with open(args.out, "w", encoding="utf-8") as handle:
         for job in jobs:
             handle.write(json.dumps({

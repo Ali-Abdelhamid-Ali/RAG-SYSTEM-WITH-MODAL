@@ -9,7 +9,7 @@ import {health} from './clients/health.js';
 import exec from 'k6/execution';
 import {sleep} from 'k6';
 import {phaseClock,journeyTotal} from './metrics.js';
-import {phase,phaseBounds} from './http.js';
+import {phase,phaseBounds,setJourney} from './http.js';
 import {config} from './config.js';
 export const journeys={
  mobile_none:t=>ask(t,{course:null,material:'none'},0,'mobile_none'),
@@ -26,7 +26,7 @@ const entries=Object.entries(weights);
 if(!entries.length || entries.some(([name,w])=>!journeys[name]||!Number.isFinite(w)||w<=0))throw new Error('Invalid MIX');
 const total=entries.reduce((n,[_,w])=>n+w,0);
 export function mix(){let p=Math.random()*total;for(const [name,w] of entries){p-=w;if(p<=0)return execute(name,token());}}
-function execute(name,t){const start=Date.now();try{return journeys[name](t);}finally{journeyTotal.add(Date.now()-start,{journey:name,phase:phase()});}}
+function execute(name,t){const start=Date.now(),previous=setJourney(name);try{return journeys[name](t);}finally{setJourney(previous);journeyTotal.add(Date.now()-start,{journey:name,phase:phase()});}}
 export function run(profile){
  const [start,end]=phaseBounds();
  phaseClock.add(exec.instance.currentTestRunDuration,{phase:phase(),phase_start_ms:String(start),phase_end_ms:String(end)});

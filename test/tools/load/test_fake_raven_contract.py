@@ -117,3 +117,29 @@ def test_empty_inbox_and_real_lms_catalog_content_are_valid():
     assert len(content.attachments) == 1
     attachment = content.attachments[0]
     assert reader.file_bytes(attachment.file,attachment.size).startswith(b'The cornea')
+
+
+def test_placeholder_edit_is_visible_via_both_control_reads_and_message_lookup():
+    """A bot edits ⏳ in place: no second bot message is created."""
+    fake, client = world()
+    owner, dm = fake.ensure('51')
+    root = control(fake,'POST','/_load/raven/dm/51/messages',{'text':'Explain cornea'}).json()['messages'][0]
+    initial = control(fake,'GET','/_load/raven/dm/51/messages').json()
+    placeholder = client.send_message(dm,'<p>⏳</p>',linked_message=root['name'])
+    first = control(fake,'GET','/_load/raven/dm/51/messages?after='+initial['cursor']).json()
+    assert first['messages'][0]['name'] == placeholder['name']
+    assert first['messages'][0]['edited'] is False
+    client.edit_message(placeholder['name'],'<p>القرنية تكسر الضوء</p>')
+    changed = control(fake,'GET','/_load/raven/dm/51/messages?after='+first['cursor']).json()
+    row = changed['messages'][0]
+    assert row['name'] == placeholder['name'] and row['edited'] is True
+    assert row['is_edited'] == 1 and row['modified'] > placeholder['modified']
+    assert row['linked_message'] == root['name'] and row['owner'] != owner
+    # Equivalent to the journey: pin the first reply, then reread that id.
+    pinned = first['messages'][0]['name']
+    final = control(fake,'GET','/_load/raven/messages/'+pinned).json()['message']
+    assert '⏳' not in final['content'] and final['content'] == 'القرنية تكسر الضوء'
+    legacy = control(fake,'GET','/_load/raven/dm/51/messages?after='+placeholder['name']).json()
+    assert legacy['messages'][-1] == final
+    assert len(fake.channel_rows[dm]) == 2
+    assert control(fake,'GET','/_load/raven/messages/unknown').status_code == 404
