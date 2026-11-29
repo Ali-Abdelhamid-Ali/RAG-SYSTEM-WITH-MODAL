@@ -2194,6 +2194,51 @@ class Symbol:
     methods: tuple[str, ...] = ()
 
 
+
+# CLUSTER lane 2026-11-29: new synthetic-only tooling behavior evidence.
+AUTHORED_BEHAVIOR_TESTS.update({
+    "tools/cluster/cluster.py:Cluster.docs": (
+        "test/tools/cluster/test_orchestration.py::test_shadow_runtime_api_allowlist_is_exact_and_failed_render_is_not_cached",
+    ),
+    "tools/cluster/cluster.py:Cluster.platform": (
+        "test/tools/cluster/test_orchestration.py::test_platform_orders_crds_operators_ready_then_monitoring",
+    ),
+    "tools/cluster/cluster.py:Cluster.guard": (
+        "test/tools/cluster/test_orchestration.py::test_explicit_context_refuses_ambient_kubeconfig_and_prod",
+    ),
+    "tools/cluster/cluster.py:run": (
+        "test/tools/cluster/test_orchestration.py::test_commands_do_not_disclose_sensitive_output",
+    ),
+    "tools/cluster/cluster.py:Cluster.job": (
+        "test/tools/cluster/test_orchestration.py::test_job_is_idempotent_and_changed_spec_recreates_before_wait",
+    ),
+    "tools/cluster/cluster.py:Cluster.app": (
+        "test/tools/cluster/test_orchestration.py::test_migration_failure_blocks_app_before_any_apply",
+    ),
+    "tools/cluster/cluster.py:Cluster.chaos": (
+        "test/tools/cluster/test_orchestration.py::test_chaos_uncordons_when_drain_fails",
+    ),
+    "tools/cluster/cluster.py:verify_restore_receipt": (
+        "test/tools/cluster/test_orchestration.py::test_upgrade_restore_receipt_requires_real_restore_and_schema_compatibility",
+    ),
+    "tools/cluster/local_secrets.py:load_or_create": (
+        "test/tools/cluster/test_orchestration.py::test_synthetic_secret_bundle_is_private_persistent_and_namespace_bound",
+    ),
+    "tools/cluster/local_secrets.py:bundle": (
+        "test/tools/cluster/test_orchestration.py::test_synthetic_secret_bundle_is_private_persistent_and_namespace_bound",
+    ),
+    "tools/cluster/local_secrets.py:documents": (
+        "test/tools/cluster/test_orchestration.py::test_synthetic_secret_bundle_is_private_persistent_and_namespace_bound",
+    ),
+    "tools/cluster/sync_fakes.py:sync": (
+        "test/tools/cluster/test_orchestration.py::test_fake_sync_is_atomic_on_missing_source_and_preserves_load",
+    ),
+    "tools/cluster/server/preflight.py:conflicts": (
+        "test/tools/cluster/test_orchestration.py::test_preflight_detects_docker_and_tailnet_subnet_conflicts",
+    ),
+})
+
+
 def _relative(path: Path) -> str:
     return path.relative_to(PROJECT_ROOT).as_posix()
 

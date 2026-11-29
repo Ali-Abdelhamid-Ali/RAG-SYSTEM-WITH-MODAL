@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+- stack.yaml
+- dashboards.yaml
+- rules.yaml
+- network.yaml
+- certificates.yaml
+configMapGenerator:
+- name: certificate-metrics-code
+  namespace: rag-assistant
+  files:
+  - certificate_metrics.py
+  options:
+    annotations:
+      argocd.argoproj.io/sync-wave: '-4'

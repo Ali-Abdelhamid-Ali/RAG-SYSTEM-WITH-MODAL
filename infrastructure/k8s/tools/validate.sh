@@ -12,7 +12,7 @@ cd "$REPO"
 : > "$OUT/gates.log"
 for file in "$ROOT"/overlays/*/kustomization.yaml; do
     overlay="$(basename "$(dirname "$file")")"
-    kubectl kustomize "$(dirname "$file")" > "$OUT/$overlay.yaml"
+    kubectl kustomize --enable-helm "$(dirname "$file")" > "$OUT/$overlay.yaml"
     printf 'KUSTOMIZE %s: PASS\n' "$overlay" | tee -a "$OUT/gates.log"
     docker run --rm -i -v "$ROOT:/work:ro" -v "$OUT/schema-cache:/cache" \
         "$KUBECONFORM_IMAGE" -strict -summary -kubernetes-version 1.33.0 -cache /cache \
@@ -32,7 +32,7 @@ for file in "$ROOT"/overlays/*/kustomization.yaml; do
     printf 'KUBE-LINTER %s: ' "$overlay" | tee -a "$OUT/gates.log"
     tail -1 "$OUT/kube-linter-$overlay.log" | tee -a "$OUT/gates.log"
 done
-PYTHONDONTWRITEBYTECODE=1 "$PYTEST_PYTHON" -m pytest test/infrastructure/k8s -q -p no:cacheprovider \
+PYTHONDONTWRITEBYTECODE=1 "$PYTEST_PYTHON" -m pytest test/infrastructure/k8s test/tools/cluster -q -p no:cacheprovider \
     > "$OUT/pytest.log" 2>&1
 tail -1 "$OUT/pytest.log" | tee -a "$OUT/gates.log"
 printf 'ALL K8S STATIC GATES PASSED\n' | tee -a "$OUT/gates.log"

@@ -1,0 +1,993 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+- fakes.yaml
+- storage.yaml
+- backups.yaml
+configMapGenerator:
+- name: load-fakes
+  namespace: rag-assistant
+  files:
+  - fakes/fake_frappe.py
+  - fakes/fake_modal.py
+  - fake_runner.py
+- name: backup-code
+  namespace: rag-assistant
+  files:
+  - backup.py
+patches:
+- target:
+    kind: NetworkPolicy
+    name: allow-mariadb-rag
+  patch: |
+    - op: remove
+      path: /spec/egress/0/to/2
+- target:
+    kind: NetworkPolicy
+    name: allow-redis
+  patch: |
+    - op: remove
+      path: /spec/egress/0/to/2
+- target:
+    kind: NetworkPolicy
+    name: allow-auth-replay
+  patch: |
+    - op: remove
+      path: /spec/egress/0/to/2
+- target:
+    kind: NetworkPolicy
+    name: allow-qdrant
+  patch: |
+    - op: remove
+      path: /spec/egress/0/to/2
+- target:
+    kind: NetworkPolicy
+    name: allow-private-frappe
+  patch: |
+    - op: replace
+      path: /spec/egress
+      value:
+      - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: fake-frappe
+        ports:
+        - protocol: TCP
+          port: 8080
+- target:
+    kind: NetworkPolicy
+    name: allow-modal-via-egress-proxy
+  patch: |
+    - op: replace
+      path: /spec/egress
+      value:
+      - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: fake-modal
+        ports:
+        - protocol: TCP
+          port: 8080
+- target:
+    kind: NetworkPolicy
+    name: allow-private-api-proxy
+  patch: |
+    - op: replace
+      path: /spec/ingress
+      value: []
+- target:
+    kind: NetworkPolicy
+    name: allow-gateway-capacity-api
+  patch: |
+    - op: replace
+      path: /spec/egress
+      value:
+      - to:
+        - ipBlock:
+            cidr: 10.43.0.1/32
+        - ipBlock:
+            cidr: 172.30.0.0/16
+        ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 6443
+- target:
+    kind: ConfigMap
+    name: api-config
+  patch: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: api-config
+    data:
+      ASSISTANT_MOBILE_IMAGE_MIN_FREE_BYTES: '134217728'
+      RAVEN_CHAT_SITE: fake-frappe
+      FRAPPE_REST_BASE_URL: http://fake-frappe:8080
+      RAVEN_SERVICE_AUTH_ENVIRONMENT: isolated
+      RAG_OTEL_EXPORT: otlp
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.monitoring.svc:4317
+      OTEL_SERVICE_NAME: api
+      RAG_OTEL_SAMPLE_RATIO: '1.0'
+- target:
+    kind: ConfigMap
+    name: dispatcher-config
+  patch: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: dispatcher-config
+    data:
+      ASSISTANT_MOBILE_IMAGE_MIN_FREE_BYTES: '134217728'
+      RAVEN_CHAT_SITE: fake-frappe
+      FRAPPE_REST_BASE_URL: http://fake-frappe:8080
+      RAVEN_SERVICE_AUTH_ENVIRONMENT: isolated
+      RAG_OTEL_EXPORT: otlp
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.monitoring.svc:4317
+      OTEL_SERVICE_NAME: dispatcher
+      RAG_OTEL_SAMPLE_RATIO: '1.0'
+- target:
+    kind: ConfigMap
+    name: raven-inbox-config
+  patch: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: raven-inbox-config
+    data:
+      ASSISTANT_MOBILE_IMAGE_MIN_FREE_BYTES: '134217728'
+      RAVEN_CHAT_SITE: fake-frappe
+      FRAPPE_REST_BASE_URL: http://fake-frappe:8080
+      RAVEN_SERVICE_AUTH_ENVIRONMENT: isolated
+      RAG_OTEL_EXPORT: otlp
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.monitoring.svc:4317
+      OTEL_SERVICE_NAME: raven-inbox
+      RAG_OTEL_SAMPLE_RATIO: '1.0'
+- target:
+    kind: ConfigMap
+    name: library-worker-config
+  patch: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: library-worker-config
+    data:
+      ASSISTANT_MOBILE_IMAGE_MIN_FREE_BYTES: '134217728'
+      RAVEN_CHAT_SITE: fake-frappe
+      FRAPPE_REST_BASE_URL: http://fake-frappe:8080
+      RAVEN_SERVICE_AUTH_ENVIRONMENT: isolated
+      RAG_OTEL_EXPORT: otlp
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.monitoring.svc:4317
+      OTEL_SERVICE_NAME: library-worker
+      RAG_OTEL_SAMPLE_RATIO: '1.0'
+- target:
+    kind: ConfigMap
+    name: gateway-config
+  patch: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: gateway-config
+    data:
+      RAVEN_SERVICE_AUTH_ENVIRONMENT: isolated
+      RAG_OTEL_EXPORT: otlp
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.monitoring.svc:4317
+      OTEL_SERVICE_NAME: gateway
+      RAG_OTEL_SAMPLE_RATIO: '1.0'
+- target:
+    kind: ConfigMap
+    name: migrate-config
+  patch: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: migrate-config
+    data:
+      ASSISTANT_MOBILE_IMAGE_MIN_FREE_BYTES: '134217728'
+      RAVEN_CHAT_SITE: fake-frappe
+      FRAPPE_REST_BASE_URL: http://fake-frappe:8080
+      RAVEN_SERVICE_AUTH_ENVIRONMENT: isolated
+- target:
+    kind: Job
+    name: migrate
+  patch: |
+    apiVersion: batch/v1
+    kind: Job
+    metadata:
+      name: migrate
+    spec:
+      template:
+        spec:
+          containers:
+          - name: migrate
+            resources:
+              requests:
+                cpu: 25m
+                memory: 64Mi
+              limits:
+                cpu: 500m
+                memory: 512Mi
+- target:
+    kind: Job
+    name: qdrant-init
+  patch: |
+    apiVersion: batch/v1
+    kind: Job
+    metadata:
+      name: qdrant-init
+    spec:
+      template:
+        spec:
+          containers:
+          - name: qdrant-init
+            resources:
+              requests:
+                cpu: 25m
+                memory: 64Mi
+              limits:
+                cpu: 500m
+                memory: 512Mi
+- target:
+    kind: CronJob
+    name: lms-sync
+  patch: |
+    apiVersion: batch/v1
+    kind: CronJob
+    metadata:
+      name: lms-sync
+    spec:
+      jobTemplate:
+        spec:
+          template:
+            spec:
+              containers:
+              - name: lms-sync
+                resources:
+                  requests:
+                    cpu: 25m
+                    memory: 64Mi
+                  limits:
+                    cpu: 500m
+                    memory: 256Mi
+- target:
+    kind: Deployment
+    name: api
+  patch: |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: api
+    spec:
+      template:
+        spec:
+          hostAliases: null
+          containers:
+          - name: api
+            resources:
+              requests:
+                cpu: 25m
+                memory: 64Mi
+              limits:
+                cpu: 500m
+                memory: 768Mi
+      replicas: 1
+- target:
+    kind: Deployment
+    name: dispatcher
+  patch: |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: dispatcher
+    spec:
+      template:
+        spec:
+          hostAliases: null
+          containers:
+          - name: dispatcher
+            resources:
+              requests:
+                cpu: 25m
+                memory: 64Mi
+              limits:
+                cpu: 500m
+                memory: 768Mi
+- target:
+    kind: Deployment
+    name: raven-inbox
+  patch: |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: raven-inbox
+    spec:
+      template:
+        spec:
+          hostAliases: null
+          containers:
+          - name: raven-inbox
+            resources:
+              requests:
+                cpu: 25m
+                memory: 64Mi
+              limits:
+                cpu: 500m
+                memory: 256Mi
+- target:
+    kind: Deployment
+    name: library-worker
+  patch: |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: library-worker
+    spec:
+      template:
+        spec:
+          hostAliases: null
+          containers:
+          - name: library-worker
+            resources:
+              requests:
+                cpu: 25m
+                memory: 64Mi
+              limits:
+                cpu: 500m
+                memory: 1024Mi
+- target:
+    kind: Deployment
+    name: gateway
+  patch: |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: gateway
+    spec:
+      template:
+        spec:
+          containers:
+          - name: gateway
+            resources:
+              requests:
+                cpu: 25m
+                memory: 64Mi
+              limits:
+                cpu: 500m
+                memory: 384Mi
+- target: &id001
+    kind: StatefulSet
+    name: mariadb-rag
+  patch: |
+    apiVersion: apps/v1
+    kind: StatefulSet
+    metadata:
+      name: mariadb-rag
+    spec:
+      template:
+        spec:
+          containers:
+          - name: mariadb-rag
+            resources:
+              requests:
+                cpu: 25m
+                memory: 64Mi
+              limits:
+                cpu: 500m
+                memory: 512Mi
+          - name: metrics
+            resources:
+              requests:
+                cpu: 25m
+                memory: 64Mi
+              limits:
+                cpu: 500m
+                memory: 128Mi
+- target: *id001
+  patch: |
+    - op: add
+      path: /spec/volumeClaimTemplates/0/spec/storageClassName
+      value: local-path
+    - op: replace
+      path: /spec/volumeClaimTemplates/0/spec/resources/requests/storage
+      value: 1Gi
+- target: &id002
+    kind: StatefulSet
+    name: redis
+  patch: |
+    apiVersion: apps/v1
+    kind: StatefulSet
+    metadata:
+      name: redis
+    spec:
+      template:
+        spec:
+          containers:
+          - name: redis
+            resources:
+              requests:
+                cpu: 25m
+                memory: 64Mi
+              limits:
+                cpu: 500m
+                memory: 128Mi
+          - name: metrics
+            resources:
+              requests:
+                cpu: 25m
+                memory: 64Mi
+              limits:
+                cpu: 500m
+                memory: 128Mi
+- target: *id002
+  patch: |
+    - op: add
+      path: /spec/volumeClaimTemplates/0/spec/storageClassName
+      value: local-path
+    - op: replace
+      path: /spec/volumeClaimTemplates/0/spec/resources/requests/storage
+      value: 128Mi
+- target: &id003
+    kind: StatefulSet
+    name: auth-replay
+  patch: |
+    apiVersion: apps/v1
+    kind: StatefulSet
+    metadata:
+      name: auth-replay
+    spec:
+      template:
+        spec:
+          containers:
+          - name: auth-replay
+            resources:
+              requests:
+                cpu: 25m
+                memory: 64Mi
+              limits:
+                cpu: 500m
+                memory: 128Mi
+          - name: metrics
+            resources:
+              requests:
+                cpu: 25m
+                memory: 64Mi
+              limits:
+                cpu: 500m
+                memory: 128Mi
+- target: *id003
+  patch: |
+    - op: add
+      path: /spec/volumeClaimTemplates/0/spec/storageClassName
+      value: local-path
+    - op: replace
+      path: /spec/volumeClaimTemplates/0/spec/resources/requests/storage
+      value: 128Mi
+- target: &id004
+    kind: StatefulSet
+    name: qdrant
+  patch: |
+    apiVersion: apps/v1
+    kind: StatefulSet
+    metadata:
+      name: qdrant
+    spec:
+      template:
+        spec:
+          containers:
+          - name: qdrant
+            resources:
+              requests:
+                cpu: 25m
+                memory: 64Mi
+              limits:
+                cpu: 500m
+                memory: 512Mi
+- target: *id004
+  patch: |
+    - op: add
+      path: /spec/volumeClaimTemplates/0/spec/storageClassName
+      value: local-path
+    - op: replace
+      path: /spec/volumeClaimTemplates/0/spec/resources/requests/storage
+      value: 1Gi
+    - op: add
+      path: /spec/volumeClaimTemplates/1/spec/storageClassName
+      value: local-path
+    - op: replace
+      path: /spec/volumeClaimTemplates/1/spec/resources/requests/storage
+      value: 1Gi
+- target:
+    kind: Deployment
+    name: queue-metrics
+  patch: |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: queue-metrics
+    spec:
+      template:
+        spec:
+          containers:
+          - name: queue-metrics
+            resources:
+              requests:
+                cpu: 25m
+                memory: 64Mi
+              limits:
+                cpu: 500m
+                memory: 128Mi
+- target:
+    kind: Deployment
+    name: gateway-capacity
+  patch: |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: gateway-capacity
+    spec:
+      template:
+        spec:
+          containers:
+          - name: gateway-capacity
+            resources:
+              requests:
+                cpu: 25m
+                memory: 64Mi
+              limits:
+                cpu: 500m
+                memory: 128Mi
+- target:
+    kind: ConfigMap
+    name: gateway-scale
+  patch: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: gateway-scale
+    data:
+      replicas: '1'
+      min-replicas: '1'
+      max-replicas: '2'
+- target:
+    kind: ConfigMap
+    name: dispatcher-scale
+  patch: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: dispatcher-scale
+    data:
+      replicas: '1'
+      max-replicas: '2'
+- target:
+    kind: PersistentVolumeClaim
+    name: rag-library-originals
+  patch: |
+    - op: replace
+      path: /spec/resources/requests/storage
+      value: 256Mi
+- target:
+    kind: PersistentVolumeClaim
+    name: rag-mobile-images
+  patch: |
+    - op: replace
+      path: /spec/resources/requests/storage
+      value: 256Mi
+- target:
+    kind: PersistentVolumeClaim
+    name: rag-lms-sync-reports
+  patch: |
+    - op: replace
+      path: /spec/resources/requests/storage
+      value: 256Mi
+- target:
+    kind: PersistentVolumeClaim
+    name: rag-public-tokenizer
+  patch: |
+    - op: replace
+      path: /spec/resources/requests/storage
+      value: 256Mi
+- target:
+    kind: HorizontalPodAutoscaler
+    name: api
+  patch: |
+    - op: replace
+      path: /spec/minReplicas
+      value: 1
+    - op: replace
+      path: /spec/maxReplicas
+      value: 2
+- target:
+    kind: Ingress
+    name: api-internal
+  patch: |
+    $patch: delete
+    apiVersion: networking.k8s.io/v1
+    kind: Ingress
+    metadata:
+      name: api-internal
+- target:
+    kind: NetworkPolicy
+    name: allow-mariadb-rag-clients
+  patch: |
+    - op: add
+      path: /spec/ingress/0/from/-
+      value:
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: rag-backup
+- target:
+    kind: NetworkPolicy
+    name: allow-qdrant-clients
+  patch: |
+    - op: add
+      path: /spec/ingress/0/from/-
+      value:
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: rag-backup
+- target:
+    kind: StatefulSet
+    name: mariadb-rag
+  patch: |
+    - op: add
+      path: /spec/template/spec/volumes/-
+      value:
+        name: local-db-init
+        secret:
+          defaultMode: 288
+          secretName: rag-local-db-init
+    - op: add
+      path: /spec/template/spec/containers/0/volumeMounts/-
+      value:
+        mountPath: /docker-entrypoint-initdb.d
+        name: local-db-init
+        readOnly: true
+- target:
+    kind: PodDisruptionBudget
+    name: api
+  patch: |
+    - op: remove
+      path: /spec/minAvailable
+    - op: add
+      path: /spec/maxUnavailable
+      value: 1
+- target:
+    kind: PodDisruptionBudget
+    name: gateway
+  patch: |
+    - op: remove
+      path: /spec/minAvailable
+    - op: add
+      path: /spec/maxUnavailable
+      value: 1
+- target:
+    kind: PodDisruptionBudget
+    name: gateway-capacity
+  patch: |
+    - op: remove
+      path: /spec/minAvailable
+    - op: add
+      path: /spec/maxUnavailable
+      value: 1
+- target:
+    kind: PodDisruptionBudget
+    name: raven-inbox
+  patch: |
+    - op: remove
+      path: /spec/minAvailable
+    - op: add
+      path: /spec/maxUnavailable
+      value: 1
+- target:
+    kind: PodDisruptionBudget
+    name: queue-metrics
+  patch: |
+    - op: remove
+      path: /spec/minAvailable
+    - op: add
+      path: /spec/maxUnavailable
+      value: 1
+- target:
+    kind: Deployment
+    name: queue-metrics
+  patch: |
+    - op: replace
+      path: /spec/replicas
+      value: 1
+- target:
+    kind: StatefulSet
+    name: mariadb-rag
+  patch: |
+    - op: add
+      path: /spec/template/spec/nodeSelector
+      value:
+        rag.bdc/local-storage: 'true'
+- target:
+    kind: StatefulSet
+    name: redis
+  patch: |
+    - op: add
+      path: /spec/template/spec/nodeSelector
+      value:
+        rag.bdc/local-storage: 'true'
+- target:
+    kind: StatefulSet
+    name: auth-replay
+  patch: |
+    - op: add
+      path: /spec/template/spec/nodeSelector
+      value:
+        rag.bdc/local-storage: 'true'
+- target:
+    kind: StatefulSet
+    name: qdrant
+  patch: |
+    - op: add
+      path: /spec/template/spec/nodeSelector
+      value:
+        rag.bdc/local-storage: 'true'
+- target:
+    kind: Deployment
+    name: nfs-server
+  patch: |
+    - op: add
+      path: /spec/template/spec/nodeSelector
+      value:
+        rag.bdc/local-storage: 'true'
+- target:
+    kind: PrometheusRule
+    name: rag-slos
+  patch: |
+    - op: replace
+      path: /spec/groups/0/rules/9/expr
+      value: time() - kube_cronjob_status_last_successful_time{cronjob=~"rag-backup-.*"}
+        > 90000 or absent(kube_cronjob_status_last_successful_time{cronjob=~"rag-backup-.*"})
+- target:
+    kind: ConfigMap
+    name: api-config
+  patch: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: api-config
+    data:
+      FRAPPE_REST_ASSISTANT_USER: assistant@fake-frappe
+      RAVEN_LOAD_TEST_ACTORS_ENABLED: 'true'
+      RAVEN_LOAD_TEST_COURSES: load-course
+- target:
+    kind: ConfigMap
+    name: dispatcher-config
+  patch: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: dispatcher-config
+    data:
+      FRAPPE_REST_ASSISTANT_USER: assistant@fake-frappe
+      RAVEN_LOAD_TEST_ACTORS_ENABLED: 'true'
+      RAVEN_LOAD_TEST_COURSES: load-course
+- target:
+    kind: ConfigMap
+    name: raven-inbox-config
+  patch: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: raven-inbox-config
+    data:
+      FRAPPE_REST_ASSISTANT_USER: assistant@fake-frappe
+      RAVEN_LOAD_TEST_ACTORS_ENABLED: 'true'
+      RAVEN_LOAD_TEST_COURSES: load-course
+- target:
+    kind: ConfigMap
+    name: library-worker-config
+  patch: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: library-worker-config
+    data:
+      FRAPPE_REST_ASSISTANT_USER: assistant@fake-frappe
+      RAVEN_LOAD_TEST_ACTORS_ENABLED: 'true'
+      RAVEN_LOAD_TEST_COURSES: load-course
+- target:
+    kind: ConfigMap
+    name: migrate-config
+  patch: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: migrate-config
+    data:
+      FRAPPE_REST_ASSISTANT_USER: assistant@fake-frappe
+      RAVEN_LOAD_TEST_ACTORS_ENABLED: 'true'
+      RAVEN_LOAD_TEST_COURSES: load-course
+- target:
+    kind: ConfigMap
+    name: gateway-config
+  patch: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: gateway-config
+    data:
+      GATEWAY_ENVIRONMENT: isolated
+      GATEWAY_SERVICE_AUTH_SITE: fake-frappe
+      HTTPS_PROXY: ''
+      NO_PROXY: localhost,127.0.0.1,.svc,.cluster.local,gateway,auth-replay,fake-modal
+      GATEWAY_MAX_INFLIGHT_REQUESTS: '32'
+      GATEWAY_POOL_MAX_INFLIGHT: '32'
+      GATEWAY_POOL_INTERACTIVE_RESERVE: '8'
+      GATEWAY_MAX_INFLIGHT_CHAT: '16'
+      GATEWAY_MAX_INFLIGHT_EMBEDDING: '16'
+      GATEWAY_MAX_INFLIGHT_RERANK: '16'
+      GATEWAY_UPSTREAM_MAX_CONNECTIONS: '32'
+- target:
+    kind: ConfigMap
+    name: api-config
+  patch: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: api-config
+    data:
+      RAVEN_JOB_DISPATCH_CONCURRENCY: '4'
+      RAVEN_JOB_RETRIEVAL_THREADS: '8'
+      RAVEN_LIBRARY_GATEWAY_MAX_CONNECTIONS: '8'
+- target:
+    kind: ConfigMap
+    name: dispatcher-config
+  patch: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: dispatcher-config
+    data:
+      RAVEN_JOB_DISPATCH_CONCURRENCY: '4'
+      RAVEN_JOB_RETRIEVAL_THREADS: '8'
+      RAVEN_LIBRARY_GATEWAY_MAX_CONNECTIONS: '8'
+- target:
+    kind: ConfigMap
+    name: raven-inbox-config
+  patch: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: raven-inbox-config
+    data:
+      RAVEN_JOB_DISPATCH_CONCURRENCY: '4'
+      RAVEN_JOB_RETRIEVAL_THREADS: '8'
+      RAVEN_LIBRARY_GATEWAY_MAX_CONNECTIONS: '8'
+- target:
+    kind: ConfigMap
+    name: library-worker-config
+  patch: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: library-worker-config
+    data:
+      RAVEN_JOB_DISPATCH_CONCURRENCY: '4'
+      RAVEN_JOB_RETRIEVAL_THREADS: '8'
+      RAVEN_LIBRARY_GATEWAY_MAX_CONNECTIONS: '8'
+- target:
+    kind: ConfigMap
+    name: migrate-config
+  patch: |
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: migrate-config
+    data:
+      RAVEN_JOB_DISPATCH_CONCURRENCY: '4'
+      RAVEN_JOB_RETRIEVAL_THREADS: '8'
+      RAVEN_LIBRARY_GATEWAY_MAX_CONNECTIONS: '8'
+replacements:
+- source:
+    kind: ConfigMap
+    name: gateway-scale
+    fieldPath: data.replicas
+  targets:
+  - select:
+      kind: Deployment
+      name: gateway
+    fieldPaths:
+    - spec.replicas
+    - spec.template.spec.containers.[name=gateway].env.[name=GATEWAY_REPLICAS].value
+  - select:
+      kind: ConfigMap
+      name: gateway-config
+    fieldPaths:
+    - data.GATEWAY_REPLICAS
+  - select:
+      kind: GatewayCapacity
+      name: gateway
+    fieldPaths:
+    - spec.replicas
+- source:
+    kind: ConfigMap
+    name: dispatcher-scale
+    fieldPath: data.replicas
+  targets:
+  - select:
+      kind: Deployment
+      name: dispatcher
+    fieldPaths:
+    - spec.replicas
+  - select:
+      kind: ScaledObject
+      name: dispatcher
+    fieldPaths:
+    - spec.minReplicaCount
+- source:
+    kind: ConfigMap
+    name: dispatcher-scale
+    fieldPath: data.max-replicas
+  targets:
+  - select:
+      kind: ScaledObject
+      name: dispatcher
+    fieldPaths:
+    - spec.maxReplicaCount
+- source:
+    kind: ConfigMap
+    name: gateway-scale
+    fieldPath: data.min-replicas
+  targets:
+  - select:
+      kind: HorizontalPodAutoscaler
+      name: gateway
+    fieldPaths:
+    - spec.minReplicas
+- source:
+    kind: ConfigMap
+    name: gateway-scale
+    fieldPath: data.max-replicas
+  targets:
+  - select:
+      kind: HorizontalPodAutoscaler
+      name: gateway
+    fieldPaths:
+    - spec.maxReplicas
+  - select:
+      kind: Deployment
+      name: gateway-capacity
+    fieldPaths:
+    - spec.template.spec.containers.[name=gateway-capacity].env.[name=GATEWAY_MAX_REPLICAS].value
+- source:
+    kind: ConfigMap
+    name: database-capacity
+    fieldPath: data.api-per-pod-pool
+  targets:
+  - select:
+      kind: ConfigMap
+      name: api-config
+    fieldPaths:
+    - data.DB_POOL_SIZE
+    - data.RAG_API_THREADS
+- source:
+    kind: ConfigMap
+    name: database-capacity
+    fieldPath: data.dispatcher-per-pod-pool
+  targets:
+  - select:
+      kind: ConfigMap
+      name: dispatcher-config
+    fieldPaths:
+    - data.DB_POOL_SIZE
+- source:
+    kind: ConfigMap
+    name: database-capacity
+    fieldPath: data.overflow
+  targets:
+  - select:
+      kind: ConfigMap
+      name: api-config
+    fieldPaths:
+    - data.DB_MAX_OVERFLOW
+  - select:
+      kind: ConfigMap
+      name: dispatcher-config
+    fieldPaths:
+    - data.DB_MAX_OVERFLOW

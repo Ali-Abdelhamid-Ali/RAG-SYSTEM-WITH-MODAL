@@ -10,3 +10,4 @@ components:
 - ../../components/stateful-data
 - ../../components/external-secrets
 - ../../components/observability
+- ../../components/observability-stack
