@@ -61,3 +61,13 @@ def test_split_requests_shares_every_ask_once_over_the_processes() -> None:
     assert sorted(r["owner"] for part in parts for r in part) == sorted(r["owner"] for r in requests)
     with pytest.raises(ValueError):
         split_requests(requests, 0)
+
+
+def test_runs_with_different_labels_never_share_request_ids():
+    from tools.load.burst import build_requests
+    bank = [{"text": f"q{i}", "course": "microbiology"} for i in range(5)]
+    first = build_requests(bank, count=5, courses=[], label="n300")
+    second = build_requests(bank, count=5, courses=[], label="b300")
+    assert build_requests(bank, count=5, courses=[], label="n300") == first
+    assert not {r["body"]["request_id"] for r in first} & {r["body"]["request_id"] for r in second}
+    assert not {r["owner"] for r in first} & {r["owner"] for r in second}

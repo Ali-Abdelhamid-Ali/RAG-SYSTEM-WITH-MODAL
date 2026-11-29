@@ -76,7 +76,9 @@ def build_requests(
         raise ValueError("questions and courses must not be empty")
     if not 0 <= image_share <= 1:
         raise ValueError("image_share must be 0..1")
-    rng = random.Random(seed)
+    # The label is part of the seed: two runs never share a request_id (a reused
+    # request_id with another question is refused 417, 2026-11-29).
+    rng = random.Random(f"{seed}:{label}")
     requests: list[dict[str, Any]] = []
     for index in range(count):
         question = questions[index] if bank else questions[index % len(questions)]
