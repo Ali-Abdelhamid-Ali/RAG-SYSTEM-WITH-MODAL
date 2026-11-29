@@ -56,6 +56,10 @@ from typing import Any, Protocol, runtime_checkable
 from uuid import UUID
 
 from scr.shared.env_flags import strict_boolean
+from scr.telemetry.redis import ObservedRedis
+from scr.telemetry.otel import get_provider
+from scr.operational_metrics import metrics_active
+from scr.observability import SafeStageTimer
 
 __all__ = [
     "JOB_DONE_STATES",
@@ -162,8 +166,8 @@ def redis_client(redis_url: str, *, pubsub: bool = False) -> Any:
     import redis.asyncio as redis
 
     if pubsub:
-        return redis.from_url(redis_url, socket_connect_timeout=3, socket_keepalive=True, health_check_interval=30)
-    return redis.from_url(redis_url, socket_connect_timeout=3, socket_timeout=3)
+        return ObservedRedis(redis.from_url(redis_url, socket_connect_timeout=3, socket_keepalive=True, health_check_interval=30), timer_factory=SafeStageTimer.begin, enabled=lambda: metrics_active() or get_provider() is not None)
+    return ObservedRedis(redis.from_url(redis_url, socket_connect_timeout=3, socket_timeout=3), timer_factory=SafeStageTimer.begin, enabled=lambda: metrics_active() or get_provider() is not None)
 
 
 class RedisJobDonePublisher:

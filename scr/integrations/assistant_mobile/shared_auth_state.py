@@ -22,6 +22,9 @@ verdict never mix.
 
 from __future__ import annotations
 
+from scr.telemetry.redis import ObservedSyncRedis
+from scr.observability import SafeStageTimer, operational_stages_enabled
+
 import json
 import logging
 import time
@@ -66,10 +69,10 @@ class SharedAuthStateSettings:
 def _redis_client(redis_url: str) -> Any:
     import redis
 
-    return redis.Redis.from_url(
+    return ObservedSyncRedis(redis.Redis.from_url(
         redis_url, decode_responses=False,
         socket_connect_timeout=_REDIS_TIMEOUT_SECONDS, socket_timeout=_REDIS_TIMEOUT_SECONDS,
-    )
+    ), timer_factory=SafeStageTimer.begin, enabled=operational_stages_enabled)
 
 
 def _skipped(operation: str) -> None:

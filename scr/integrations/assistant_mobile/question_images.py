@@ -28,6 +28,9 @@ So a mobile image is answered by the very image path a Raven image is.
 
 from __future__ import annotations
 
+from scr.telemetry.redis import ObservedSyncRedis
+from scr.observability import SafeStageTimer, operational_stages_enabled
+
 import os
 import re
 import shutil
@@ -75,10 +78,10 @@ class RedisMobileImageStore:
     def __init__(self, redis_url: str) -> None:
         import redis
 
-        self._client = redis.Redis.from_url(
+        self._client = ObservedSyncRedis(redis.Redis.from_url(
             redis_url, decode_responses=False,
             socket_connect_timeout=_REDIS_TIMEOUT_SECONDS, socket_timeout=_REDIS_TIMEOUT_SECONDS,
-        )
+        ), timer_factory=SafeStageTimer.begin, enabled=operational_stages_enabled)
 
     def put(self, key: str, content: bytes, *, ttl_seconds: int) -> None:
         self._client.set(key, content, ex=ttl_seconds)

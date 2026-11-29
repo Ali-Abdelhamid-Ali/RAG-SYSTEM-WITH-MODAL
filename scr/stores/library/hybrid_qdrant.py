@@ -6,6 +6,10 @@ uses these physical collections.
 """
 from __future__ import annotations
 
+from scr.telemetry.client import ObservedSyncClient
+from scr.telemetry.vocabulary import QDRANT_OPERATIONS
+from scr.observability import SafeStageTimer, operational_stages_enabled
+
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -257,7 +261,10 @@ class LibraryHybridQdrantStore:
             client = build_library_qdrant_client(
                 settings=self._settings, url=url, api_key=api_key, error_type=HybridQdrantError
             )
-        self._client = client
+        self._client = ObservedSyncClient(client, timer_factory=SafeStageTimer.begin,
+                                          enabled=operational_stages_enabled, stage="qdrant_request",
+                                          provider="qdrant", operations=QDRANT_OPERATIONS,
+                                          operation_field="qdrant_operation")
 
     def close(self) -> None:
         close_library_qdrant_client(self._client)

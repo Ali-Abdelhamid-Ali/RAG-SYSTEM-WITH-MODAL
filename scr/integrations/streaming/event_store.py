@@ -12,6 +12,10 @@ from typing import Protocol
 from uuid import UUID, uuid4
 
 from .contracts import MAX_STREAM_TEXT_BYTES, RavenStreamEvent, RavenStreamSettings
+from scr.telemetry.redis import ObservedRedis
+from scr.telemetry.otel import get_provider
+from scr.operational_metrics import metrics_active
+from scr.observability import SafeStageTimer
 
 
 class RavenStreamEventStore(Protocol):
@@ -90,12 +94,12 @@ return encoded
         except ImportError as error:
             raise RuntimeError("redis package is required when Raven streaming is enabled") from error
         self._settings = settings
-        self._client = redis.from_url(
+        self._client = ObservedRedis(redis.from_url(
             settings.redis_url,
             decode_responses=True,
             socket_connect_timeout=3,
             socket_timeout=3,
-        )
+        ), timer_factory=SafeStageTimer.begin, enabled=lambda: metrics_active() or get_provider() is not None)
 
     def _prefix(self, job_id: UUID) -> str:
         return f"raven:stream:v1:{self._settings.site}:{job_id}"

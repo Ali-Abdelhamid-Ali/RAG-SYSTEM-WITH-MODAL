@@ -23,6 +23,11 @@ import time
 from typing import Any, Iterator, Literal, Mapping
 from uuid import uuid4
 
+from scr.telemetry import otel as operational_otel
+from scr.telemetry.settings import OtelSettings
+from scr.telemetry.vocabulary import REDIS_OPERATIONS, QDRANT_OPERATIONS
+from scr.operational_metrics import metrics_active
+
 import structlog
 
 logger = logging.getLogger("rag.metrics")
@@ -145,6 +150,11 @@ _EVENTS = _EVENTS | {"job_sql_summary"}
 # that found its own earlier write, or every attempt failed.  A code label, the
 # attempt count, the time and an exception class; never the nonce or the key.
 _EVENTS = _EVENTS | {"replay_store"}
+_STAGES = _STAGES | {"redis_request", "qdrant_request", "embeddings", "qdrant_upsert", "publish", "lms_sync"}
+_FINITE_VALUES["http_method"] = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "unknown"})
+_FINITE_VALUES["redis_operation"] = REDIS_OPERATIONS | {"unknown"}
+_FINITE_VALUES["qdrant_operation"] = QDRANT_OPERATIONS | {"unknown"}
+_SAFE_FIELDS = _SAFE_FIELDS | {"http_method", "redis_operation", "qdrant_operation"}
 # Plan 2026-11-23, Part 3 (أ): one pinned connection for a database-only stretch.
 _STAGES = _STAGES | {"db_connection_pin", "lease_release", "claimed_worker"}
 _CODE_LABEL_FIELDS = _CODE_LABEL_FIELDS | {"sql_name"}
@@ -190,6 +200,10 @@ def _safe_exception_location(error: BaseException) -> dict[str, str | int]:
 # nor an exception object can enter ambient log context.
 _CORRELATION_FIELDS: ContextVar[dict[str, str]] = ContextVar("rag_correlation_fields", default={})
 _TRACE_LINK: ContextVar[dict[str, str]] = ContextVar("rag_trace_link", default={})
+
+
+def operational_stages_enabled() -> bool:
+    return metrics_active() or operational_otel.get_provider() is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -341,7 +355,10 @@ def start_observability_span(name: str, *, traceparent: str | None = None, **fie
             trace.set_tracer_provider(TracerProvider())
         parent = validate_traceparent(traceparent)
         parent_context = TraceContextTextMapPropagator().extract({"traceparent": parent}) if parent else None
-        span = trace.get_tracer("raven.observability").start_span(name, context=parent_context)
+        provider = operational_otel.get_provider() or trace.get_tracer_provider()
+        if operational_otel.get_provider() is not None and safe_field_value("request_id", fields.get("request_id")) is None and not _CORRELATION_FIELDS.get().get("request_id"):
+            fields["request_id"] = uuid4().hex
+        span = provider.get_tracer("raven.observability").start_span(name, context=parent_context)
         context = span.get_span_context()
         trace_id = f"{context.trace_id:032x}"
         span_context = trace.set_span_in_context(span, parent_context)
@@ -383,7 +400,25 @@ def outbound_trace_headers() -> Mapping[str, str]:
     """
 
     traceparent = _TRACE_LINK.get().get("traceparent")
-    return {"traceparent": traceparent} if validate_traceparent(traceparent) else {}
+    headers = {"traceparent": traceparent} if validate_traceparent(traceparent) else {}
+    if headers and operational_otel.get_provider() is not None:
+        for field in ("request_id", "job_id"):
+            value = safe_field_value(field, _CORRELATION_FIELDS.get().get(field))
+            if isinstance(value, str):
+                headers[f"x-rag-{field.replace('_', '-')}"] = value
+    return headers
+
+
+def trusted_trace_fields(headers: Mapping[str, str]) -> dict[str, str]:
+    """Validate correlation metadata only AFTER existing service authentication."""
+    if operational_otel.get_provider() is None:
+        return {}
+    fields = {}
+    for field in ("request_id", "job_id"):
+        value = safe_field_value(field, headers.get(f"x-rag-{field.replace('_', '-')}"))
+        if isinstance(value, str):
+            fields[field] = value
+    return fields
 
 
 @contextmanager
@@ -548,6 +583,10 @@ def configure_observability_identity(*, service_name: str, environment: str) -> 
     configure_sql_stage_log(SqlStageLogSettings.from_env(os.environ))
     from scr.operational_metrics import configure_private_exporter
     configure_private_exporter()
+    if operational_otel.get_provider() is None:
+        operational_otel.configure(OtelSettings.from_env(os.environ, service_name=_SERVICE_NAME))
+    if operational_otel.get_provider() is not None:
+        configure_safe_namespace_logging("opentelemetry", "grpc")
 
 
 def suppress_unsafe_transport_loggers() -> None:
@@ -832,6 +871,10 @@ def log_metric(event: str, **fields: Any) -> bool:
         # web processes do not depend on a root logger configuration.
         configure_safe_namespace_logging(logger.name)
         payload = _safe_payload(event, fields)
+        try:
+            operational_otel.observe_stage(payload, traceparent=_TRACE_LINK.get().get("traceparent"))
+        except Exception:
+            pass
         from scr.operational_metrics import observe_safe_event
         observe_safe_event(payload)
         _count_sql(event, payload)
@@ -869,6 +912,10 @@ class SafeStageTimer:
     def begin(cls, stage: str, /, *, trace_id: str | None = None, **fields: Any) -> "SafeStageTimer":
         safe_stage = stage if isinstance(stage, str) and stage in _STAGES else "unknown"
         ambient_trace_id = current_correlation_context().get("trace_id")
+        if operational_otel.get_provider() is not None and ambient_trace_id and not (isinstance(trace_id, str) and _SAFE_TRACE.fullmatch(trace_id)):
+            # Older API adapters supplied a UUID request id as trace_id.
+            # In export mode keep the established API trace instead.
+            trace_id = ambient_trace_id
         payload = dict(fields)
         for reserved in ("stage", "trace_id", "outcome", "duration_ms", "timestamp_utc"):
             payload.pop(reserved, None)

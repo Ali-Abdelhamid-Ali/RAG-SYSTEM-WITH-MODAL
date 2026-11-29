@@ -13,6 +13,8 @@ httpx>=0.28,<1.0
 http-message-signatures==2.0.1  # 2.1 dropped the http_sfv re-export scr/shared/service_auth.py imports
 opentelemetry-api>=1.28,<2.0
 opentelemetry-sdk>=1.28,<2.0
+# CPU-only OTLP transports; no model runtime or auto-instrumentation.
+opentelemetry-exporter-otlp==1.45.0
 structlog>=26.1,<27.0
 requests>=2.31,<3.0
 anyio>=4,<5

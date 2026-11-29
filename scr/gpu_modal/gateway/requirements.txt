@@ -10,3 +10,4 @@ structlog>=26.1,<27.0
 pillow>=12.3.0,<13
 # 2.1 dropped the http_sfv re-export raven_service_auth imports (the shared package allows >=2.0.1).
 http-message-signatures==2.0.1
+opentelemetry-exporter-otlp==1.45.0

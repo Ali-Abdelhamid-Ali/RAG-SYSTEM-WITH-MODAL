@@ -41,6 +41,7 @@ from scr.observability import (
     log_metric,
     outbound_trace_headers,
     start_observability_span,
+    trusted_trace_fields,
     suppress_unsafe_transport_loggers,
     validate_traceparent,
 )
@@ -1097,10 +1098,14 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
         # an optional parent only after the service signature or Bearer key was
         # accepted; malformed values simply begin a fresh trace.
         try:
+            correlation = trusted_trace_fields(request.headers)
+            if correlation.get("request_id"):
+                request.state.request_id = correlation.pop("request_id")
             span = start_observability_span(
                 "gateway_request",
                 traceparent=validate_traceparent(request.headers.get("traceparent")),
                 request_id=request.state.request_id,
+                **correlation,
             )
         except Exception:
             # Telemetry must never reject a valid model request.  The lifespan
