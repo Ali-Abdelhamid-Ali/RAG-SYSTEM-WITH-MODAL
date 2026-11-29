@@ -3,14 +3,20 @@ import exec from 'k6/execution';
 import {mobile} from '../clients/mobile.js';
 import {parse} from '../schemas/index.js';
 import {config} from '../config.js';
-import {uuid,question} from '../data.js';
+import {uuid,question,usesQuestionBank,bankQuestion} from '../data.js';
 import {documents} from '../data/assets.js';
 import {phase,isBackoff,currentJourney} from '../http.js';
 import {Poller} from '../polling.js';
 import {journeyTime,offered,completed,timedOut,serverTiming} from '../metrics.js';
 export function ask(t,extra={},imageCount=0,name=null) {
  const start=Date.now(),tags={journey:name||(currentJourney()==='api'?'mobile_course':currentJourney()),phase:phase()};
- const body={request_id:uuid(),course:config.course,question:question(exec.scenario.iterationInTest),material:'course',...extra};
+ const row=usesQuestionBank && extra.question===undefined?bankQuestion('mobile'):null;
+ const body={request_id:uuid(),course:config.course,question:row?row.text:(usesQuestionBank?'':question(exec.scenario.iterationInTest)),material:'course',...extra};
+ if(row){
+  body.question=row.text;body.course=row.course;delete body.files;delete body.lesson;delete body.lessons;
+  body.material=row.lesson?'selection':'course';
+  if(row.lesson)body.lessons=[row.lesson];
+ }
  if(body.course===null)delete body.course;
  const deadline=start+config.pollSeconds*1000,settings={deadline,backoff:true,journey:tags.journey};
  offered.add(1,tags);

@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import random
 import re
 import sys
@@ -68,19 +69,24 @@ def build_requests(
     questions keep the prefix cache from flattering the numbers.
     """
 
-    if not questions or not courses:
+    bank = bool(questions and "text" in questions[0])
+    if bank and count > len(questions):
+        raise ValueError("question bank exhausted")
+    if not questions or (not courses and not bank):
         raise ValueError("questions and courses must not be empty")
     if not 0 <= image_share <= 1:
         raise ValueError("image_share must be 0..1")
     rng = random.Random(seed)
     requests: list[dict[str, Any]] = []
     for index in range(count):
-        question = questions[index % len(questions)]
-        material = question.get("material") or "course"
+        question = questions[index] if bank else questions[index % len(questions)]
+        material = ("selection" if question.get("lesson") else "course") if bank else question.get("material") or "course"
         body: dict[str, Any] = {"request_id": str(uuid.UUID(int=rng.getrandbits(128), version=4)),
-                                "question": str(question["question"]), "material": material}
+                                "question": str(question["text"] if bank else question["question"]), "material": material}
+        if bank and question.get("lesson"):
+            body["lessons"] = [question["lesson"]]
         if material != "none":
-            body["course"] = courses[index % len(courses)]
+            body["course"] = question["course"] if bank else courses[index % len(courses)]
         attach = bool(images) and rng.random() < image_share
         requests.append({"owner": synthetic_owner(index, label), "body": body, "image": attach})
     return requests
@@ -217,7 +223,8 @@ async def _send_slice(  # pragma: no cover - needs the production stack
                     # multipart: the same text fields plus one ``image`` part.
                     image = images[sum(map(ord, item["owner"])) % len(images)]
                     response = await client.post(
-                        "/v1/assistant/ask", headers=headers, data={k: str(v) for k, v in item["body"].items()},
+                        "/v1/assistant/ask", headers=headers, data={k: [str(part) for part in v] if isinstance(v, list) else str(v)
+                              for k, v in item["body"].items()},
                         files={"image": ("q.png", image, "image/png")}, timeout=120,
                     )
                 else:
@@ -239,7 +246,14 @@ def _send_slice_in_process(  # pragma: no cover - a spawned sender process
 
 
 def _send(args: argparse.Namespace) -> int:  # pragma: no cover - needs the production stack
-    questions = json.loads(Path(args.questions).read_text(encoding="utf-8"))
+    path = os.environ.get("QUESTIONS_FILE") or args.questions
+    if not path:
+        raise ValueError("QUESTIONS_FILE or --questions is required")
+    if os.environ.get("QUESTIONS_FILE"):
+        with open(path, encoding="utf-8") as source:
+            questions = [json.loads(line) for line in source if line.strip()]
+    else:
+        questions = json.loads(Path(path).read_text(encoding="utf-8"))
     images = [path.read_bytes() for path in sorted(Path(args.images).glob("*"))] if args.images else []
     requests = build_requests(
         questions, count=args.count, courses=args.courses.split(","), image_share=args.image_share, images=images,
@@ -329,8 +343,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     send = commands.add_parser("send")
     send.add_argument("--count", type=int, default=3500)
-    send.add_argument("--questions", required=True)
-    send.add_argument("--courses", required=True)
+    send.add_argument("--questions", default="")
+    send.add_argument("--courses", default="")
     send.add_argument("--images", default="")
     send.add_argument("--image-share", type=float, default=0.0)
     send.add_argument("--out", required=True)
