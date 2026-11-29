@@ -143,3 +143,23 @@ def test_placeholder_edit_is_visible_via_both_control_reads_and_message_lookup()
     assert legacy['messages'][-1] == final
     assert len(fake.channel_rows[dm]) == 2
     assert control(fake,'GET','/_load/raven/messages/unknown').status_code == 404
+
+
+def test_fake_frappe_stamps_messages_in_the_site_time_zone():
+    """Real Frappe returns naive site-local timestamps; a UTC stamp hid every new message from the inbox cursor."""
+
+    import importlib.util
+    from datetime import datetime, timedelta, timezone
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location(
+        "fake_frappe_tz", Path(__file__).resolve().parents[3] / "tools/load/fakes/fake_frappe.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    import sys
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    stamp = module.RavenState(module.Settings(timezone="Africa/Khartoum")).stamp()
+    local = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S.%f")
+    khartoum_now = datetime.now(timezone(timedelta(hours=2))).replace(tzinfo=None)
+    assert abs((local - khartoum_now).total_seconds()) < 60

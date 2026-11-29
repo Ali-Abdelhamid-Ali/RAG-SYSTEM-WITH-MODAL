@@ -17,6 +17,7 @@ import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -34,8 +35,11 @@ class Settings:
     assistant: str = "assistant@load-test.invalid"
     courses: tuple[str, ...] = ("anatomy",)
     client_id: str = "eye_college_mobile"
+    #: Real Frappe returns naive timestamps in the site's time zone (FRAPPE_REST_SITE_TIMEZONE), not UTC.
+    timezone: str = "Africa/Khartoum"
 
     def __post_init__(self):
+        ZoneInfo(self.timezone)
         if not math.isfinite(self.delay_ms) or self.delay_ms < 0 or self.max_running < 1 or not 0 <= self.rate_429 <= 1 or not 0 <= self.rate_503 <= 1 or self.rate_429 + self.rate_503 > 1:
             raise ValueError("invalid fake Frappe latency/capacity/failure settings")
         if not self.assistant.endswith(".invalid") or not self.courses:
@@ -47,7 +51,8 @@ class Settings:
                    rate_503=float(os.getenv("FAKE_FRAPPE_503_RATE", "0")), max_running=int(os.getenv("FAKE_FRAPPE_MAX_RUNNING", "200")),
                    assistant=os.getenv("FAKE_FRAPPE_ASSISTANT", "assistant@load-test.invalid"),
                    courses=tuple(filter(None, os.getenv("FAKE_FRAPPE_COURSES", "anatomy").split(","))),
-                   client_id=os.getenv("FAKE_FRAPPE_CLIENT_ID", "eye_college_mobile"))
+                   client_id=os.getenv("FAKE_FRAPPE_CLIENT_ID", "eye_college_mobile"),
+                   timezone=os.getenv("FAKE_FRAPPE_TIMEZONE", "Africa/Khartoum"))
 
 
 def student_user(student: str) -> str:
@@ -121,7 +126,7 @@ class RavenState:
         return doc
 
     def stamp(self):
-        return datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
+        return datetime.now(UTC).astimezone(ZoneInfo(self.settings.timezone)).strftime("%Y-%m-%d %H:%M:%S.%f")
 
     def ensure(self, student):
         user = student_user(student)
