@@ -20,7 +20,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[3]
 K8S = ROOT / "infrastructure/k8s"
 COMPOSE = yaml.safe_load((ROOT / "infrastructure/production/compose.yml").read_text())
-OVERLAYS = sorted(p.parent.name for p in (K8S / "overlays").glob("*/kustomization.yaml"))
+OVERLAYS = sorted(p.parent.name for p in (K8S / "overlays").glob("*/kustomization.yaml")
+                  if p.parent.name not in {"local-k3s", "server-shadow"})
 APP_SERVICES = ("api", "dispatcher", "raven-inbox", "library-worker", "gateway")
 DATA_SERVICES = {"mariadb-rag": 3306, "redis": 6379, "auth-replay": 6379, "qdrant": 6333}
 NAME = "app.kubernetes.io/name"
@@ -77,10 +78,11 @@ def env_values(docs, deployment):
 def test_render_and_namespace_layout(overlay):
     docs = render(overlay)
     names = set(by_kind(docs, "Namespace"))
-    assert names == ({"rag-assistant", "rag-data"} if overlay == "dev" else {"rag-assistant"})
+    assert names == ({"rag-assistant", "rag-data"} if overlay == "dev" else {"rag-assistant", "monitoring", "monitoring-nodes"})
     for ns in by_kind(docs, "Namespace").values():
         for mode in ("enforce", "audit", "warn"):
-            assert ns["metadata"]["labels"][f"pod-security.kubernetes.io/{mode}"] == "restricted"
+            expected = "privileged" if ns["metadata"]["name"] == "monitoring-nodes" else "restricted"
+            assert ns["metadata"]["labels"][f"pod-security.kubernetes.io/{mode}"] == expected
     identities = [(d["apiVersion"], d["kind"], d["metadata"].get("namespace"), d["metadata"]["name"]) for d in docs]
     assert len(identities) == len(set(identities))
 

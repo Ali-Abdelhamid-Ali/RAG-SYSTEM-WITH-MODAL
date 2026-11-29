@@ -1,0 +1,125 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: rag-platform-slos
+  labels:
+    app.kubernetes.io/name: rag-platform-slos
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: monitoring
+spec:
+  groups:
+  - name: rag.platform
+    rules:
+    - record: rag:slo_error_ratio:5m
+      expr: sum(rate(rag_stage_events_total{stage="generation",event=~"stage_end|stage_failure",outcome="failure"}[5m]))
+        / clamp_min(sum(rate(rag_stage_events_total{stage="generation",event=~"stage_end|stage_failure"}[5m])),
+        0.001)
+    - record: rag:slo_slow_ratio:5m
+      expr: (sum(rate(rag_stage_duration_seconds_count{stage="generation"}[5m])) -
+        sum(rate(rag_stage_duration_seconds_bucket{stage="generation",le="10.0"}[5m])))
+        / clamp_min(sum(rate(rag_stage_duration_seconds_count{stage="generation"}[5m])),
+        0.001)
+    - record: rag:slo_error_ratio:1h
+      expr: sum(rate(rag_stage_events_total{stage="generation",event=~"stage_end|stage_failure",outcome="failure"}[1h]))
+        / clamp_min(sum(rate(rag_stage_events_total{stage="generation",event=~"stage_end|stage_failure"}[1h])),
+        0.001)
+    - record: rag:slo_slow_ratio:1h
+      expr: (sum(rate(rag_stage_duration_seconds_count{stage="generation"}[1h])) -
+        sum(rate(rag_stage_duration_seconds_bucket{stage="generation",le="10.0"}[1h])))
+        / clamp_min(sum(rate(rag_stage_duration_seconds_count{stage="generation"}[1h])),
+        0.001)
+    - record: rag:slo_error_ratio:30m
+      expr: sum(rate(rag_stage_events_total{stage="generation",event=~"stage_end|stage_failure",outcome="failure"}[30m]))
+        / clamp_min(sum(rate(rag_stage_events_total{stage="generation",event=~"stage_end|stage_failure"}[30m])),
+        0.001)
+    - record: rag:slo_slow_ratio:30m
+      expr: (sum(rate(rag_stage_duration_seconds_count{stage="generation"}[30m]))
+        - sum(rate(rag_stage_duration_seconds_bucket{stage="generation",le="10.0"}[30m])))
+        / clamp_min(sum(rate(rag_stage_duration_seconds_count{stage="generation"}[30m])),
+        0.001)
+    - record: rag:slo_error_ratio:6h
+      expr: sum(rate(rag_stage_events_total{stage="generation",event=~"stage_end|stage_failure",outcome="failure"}[6h]))
+        / clamp_min(sum(rate(rag_stage_events_total{stage="generation",event=~"stage_end|stage_failure"}[6h])),
+        0.001)
+    - record: rag:slo_slow_ratio:6h
+      expr: (sum(rate(rag_stage_duration_seconds_count{stage="generation"}[6h])) -
+        sum(rate(rag_stage_duration_seconds_bucket{stage="generation",le="10.0"}[6h])))
+        / clamp_min(sum(rate(rag_stage_duration_seconds_count{stage="generation"}[6h])),
+        0.001)
+    - alert: RagAvailabilityFastBurn
+      expr: rag:slo_error_ratio:1h > 14.4 * 0.01 and rag:slo_error_ratio:5m > 14.4
+        * 0.01
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: RagAvailabilityFastBurn
+        runbook_url: https://runbooks.invalid/rag/RagAvailabilityFastBurn
+    - alert: RagAvailabilitySlowBurn
+      expr: rag:slo_error_ratio:6h > 6 * 0.01 and rag:slo_error_ratio:30m > 6 * 0.01
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: RagAvailabilitySlowBurn
+        runbook_url: https://runbooks.invalid/rag/RagAvailabilitySlowBurn
+    - alert: RagLatencyFastBurn
+      expr: rag:slo_slow_ratio:1h > 14.4 * 0.05 and rag:slo_slow_ratio:5m > 14.4 *
+        0.05
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: RagLatencyFastBurn
+        runbook_url: https://runbooks.invalid/rag/RagLatencyFastBurn
+    - alert: RagLatencySlowBurn
+      expr: rag:slo_slow_ratio:6h > 6 * 0.05 and rag:slo_slow_ratio:30m > 6 * 0.05
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: RagLatencySlowBurn
+        runbook_url: https://runbooks.invalid/rag/RagLatencySlowBurn
+    - alert: RagJobsStuck
+      expr: kube_job_status_active{namespace=~"rag-assistant|rag-shadow"} > 0 and
+        (time() - kube_job_status_start_time{namespace=~"rag-assistant|rag-shadow"})
+        > 1800
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: RagJobsStuck
+        runbook_url: https://runbooks.invalid/rag/RagJobsStuck
+    - alert: RagTimeoutBurst
+      expr: sum(rate(gateway_requests_total{status="504"}[5m])) > 0.1
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: RagTimeoutBurst
+        runbook_url: https://runbooks.invalid/rag/RagTimeoutBurst
+    - alert: RagAuthBurst
+      expr: sum(rate(gateway_requests_total{status=~"401|403"}[5m])) > 1
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: RagAuthBurst
+        runbook_url: https://runbooks.invalid/rag/RagAuthBurst
+    - alert: RagCertificateExpiry
+      expr: rag_certificate_not_after_timestamp_seconds - time() < 7 * 86400
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: RagCertificateExpiry
+        runbook_url: https://runbooks.invalid/rag/RagCertificateExpiry
+    - alert: RagBackupJobStale
+      expr: time() - kube_cronjob_status_last_successful_time{cronjob=~"rag-backup-.*"}
+        > 90000
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: RagBackupJobStale
+        runbook_url: https://runbooks.invalid/rag/RagBackupJobStale

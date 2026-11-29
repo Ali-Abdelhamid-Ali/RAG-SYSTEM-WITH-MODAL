@@ -1,0 +1,381 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- ../../base
+- quota.yaml
+components:
+- ../../components/security
+- ../../components/gateway-capacity
+- ../../components/autoscaling
+- ../../components/stateful-data
+- ../../components/observability
+- ../../components/observability-stack
+- ../../components/local
+images:
+- name: registry.invalid/rag-assistant-app
+  newName: rag-assistant-app
+  newTag: 2026.11.25-45893d4f2147
+- name: registry.invalid/rag-assistant-gateway
+  newName: rag-assistant-gateway
+  newTag: 2026.11.25-45893d4f2147
+patches:
+- target:
+    kind: Namespace
+    name: rag-assistant
+  patch: |
+    - op: replace
+      path: /metadata/name
+      value: rag-shadow
+- target:
+    kind: Deployment
+    namespace: rag-assistant
+  patch: |
+    - op: replace
+      path: /metadata/namespace
+      value: rag-shadow
+- target:
+    kind: StatefulSet
+    namespace: rag-assistant
+  patch: |
+    - op: replace
+      path: /metadata/namespace
+      value: rag-shadow
+- target:
+    kind: ConfigMap
+    namespace: rag-assistant
+  patch: |
+    - op: replace
+      path: /metadata/namespace
+      value: rag-shadow
+- target:
+    kind: Service
+    namespace: rag-assistant
+  patch: |
+    - op: replace
+      path: /metadata/namespace
+      value: rag-shadow
+- target:
+    kind: ServiceAccount
+    namespace: rag-assistant
+  patch: |
+    - op: replace
+      path: /metadata/namespace
+      value: rag-shadow
+- target:
+    kind: PersistentVolumeClaim
+    namespace: rag-assistant
+  patch: |
+    - op: replace
+      path: /metadata/namespace
+      value: rag-shadow
+- target:
+    kind: PodDisruptionBudget
+    namespace: rag-assistant
+  patch: |
+    - op: replace
+      path: /metadata/namespace
+      value: rag-shadow
+- target:
+    kind: Job
+    namespace: rag-assistant
+  patch: |
+    - op: replace
+      path: /metadata/namespace
+      value: rag-shadow
+- target:
+    kind: CronJob
+    namespace: rag-assistant
+  patch: |
+    - op: replace
+      path: /metadata/namespace
+      value: rag-shadow
+- target:
+    kind: NetworkPolicy
+    namespace: rag-assistant
+  patch: |
+    - op: replace
+      path: /metadata/namespace
+      value: rag-shadow
+- target:
+    kind: ServiceMonitor
+    namespace: rag-assistant
+  patch: |
+    - op: replace
+      path: /metadata/namespace
+      value: rag-shadow
+- target:
+    kind: PodMonitor
+    namespace: rag-assistant
+  patch: |
+    - op: replace
+      path: /metadata/namespace
+      value: rag-shadow
+- target:
+    kind: PrometheusRule
+    namespace: rag-assistant
+  patch: |
+    - op: replace
+      path: /metadata/namespace
+      value: rag-shadow
+- target:
+    kind: Role
+    namespace: rag-assistant
+  patch: |
+    - op: replace
+      path: /metadata/namespace
+      value: rag-shadow
+- target:
+    kind: RoleBinding
+    namespace: rag-assistant
+  patch: |
+    - op: replace
+      path: /metadata/namespace
+      value: rag-shadow
+- target:
+    kind: Lease
+    namespace: rag-assistant
+  patch: |
+    - op: replace
+      path: /metadata/namespace
+      value: rag-shadow
+- target:
+    kind: GatewayCapacity
+    namespace: rag-assistant
+  patch: |
+    - op: replace
+      path: /metadata/namespace
+      value: rag-shadow
+- target:
+    kind: HorizontalPodAutoscaler
+    namespace: rag-assistant
+  patch: |
+    - op: replace
+      path: /metadata/namespace
+      value: rag-shadow
+- target:
+    kind: ScaledObject
+    namespace: rag-assistant
+  patch: |
+    - op: replace
+      path: /metadata/namespace
+      value: rag-shadow
+- target:
+    kind: TriggerAuthentication
+    namespace: rag-assistant
+  patch: |
+    - op: replace
+      path: /metadata/namespace
+      value: rag-shadow
+- target:
+    kind: ServiceMonitor
+    name: api
+  patch: |
+    - op: replace
+      path: /spec/namespaceSelector/matchNames
+      value:
+      - rag-shadow
+- target:
+    kind: ServiceMonitor
+    name: dispatcher
+  patch: |
+    - op: replace
+      path: /spec/namespaceSelector/matchNames
+      value:
+      - rag-shadow
+- target:
+    kind: ServiceMonitor
+    name: raven-inbox
+  patch: |
+    - op: replace
+      path: /spec/namespaceSelector/matchNames
+      value:
+      - rag-shadow
+- target:
+    kind: ServiceMonitor
+    name: library-worker
+  patch: |
+    - op: replace
+      path: /spec/namespaceSelector/matchNames
+      value:
+      - rag-shadow
+- target:
+    kind: ServiceMonitor
+    name: gateway
+  patch: |
+    - op: replace
+      path: /spec/namespaceSelector/matchNames
+      value:
+      - rag-shadow
+- target:
+    kind: ServiceMonitor
+    name: gateway-capacity
+  patch: |
+    - op: replace
+      path: /spec/namespaceSelector/matchNames
+      value:
+      - rag-shadow
+- target:
+    kind: ServiceMonitor
+    name: mariadb-rag
+  patch: |
+    - op: replace
+      path: /spec/namespaceSelector/matchNames
+      value:
+      - rag-shadow
+- target:
+    kind: ServiceMonitor
+    name: redis
+  patch: |
+    - op: replace
+      path: /spec/namespaceSelector/matchNames
+      value:
+      - rag-shadow
+- target:
+    kind: ServiceMonitor
+    name: auth-replay
+  patch: |
+    - op: replace
+      path: /spec/namespaceSelector/matchNames
+      value:
+      - rag-shadow
+- target:
+    kind: ServiceMonitor
+    name: qdrant
+  patch: |
+    - op: replace
+      path: /spec/namespaceSelector/matchNames
+      value:
+      - rag-shadow
+- target:
+    kind: ServiceMonitor
+    name: queue-metrics
+  patch: |
+    - op: replace
+      path: /spec/namespaceSelector/matchNames
+      value:
+      - rag-shadow
+- target:
+    kind: ServiceMonitor
+    name: fake-frappe
+  patch: |
+    - op: replace
+      path: /spec/namespaceSelector/matchNames
+      value:
+      - rag-shadow
+- target:
+    kind: ServiceMonitor
+    name: fake-modal
+  patch: |
+    - op: replace
+      path: /spec/namespaceSelector/matchNames
+      value:
+      - rag-shadow
+- target:
+    kind: RoleBinding
+    name: gateway-capacity
+  patch: |
+    - op: replace
+      path: /subjects/0/namespace
+      value: rag-shadow
+- target:
+    kind: Namespace
+    name: rag-shadow
+  patch: |
+    - op: replace
+      path: /metadata/labels/rag.bdc~1plane
+      value: shadow
+- target:
+    kind: ServiceMonitor
+    name: certificate-metrics
+  patch: |
+    - op: replace
+      path: /spec/namespaceSelector/matchNames
+      value:
+      - rag-shadow
+- target:
+    kind: NetworkPolicy
+    name: allow-gateway-capacity-api
+  patch: |
+    - op: replace
+      path: /spec/egress
+      value:
+      - to:
+        - ipBlock:
+            cidr: 10.43.0.1/32
+        - ipBlock:
+            cidr: 127.0.0.1/32
+        ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 6443
+- target:
+    kind: NetworkPolicy
+    name: allow-mariadb-rag
+  patch: |
+    - op: replace
+      path: /spec/egress/0/to/0/namespaceSelector/matchLabels/rag.bdc~1plane
+      value: shadow
+- target:
+    kind: NetworkPolicy
+    name: allow-redis
+  patch: |
+    - op: replace
+      path: /spec/egress/0/to/0/namespaceSelector/matchLabels/rag.bdc~1plane
+      value: shadow
+- target:
+    kind: NetworkPolicy
+    name: allow-auth-replay
+  patch: |
+    - op: replace
+      path: /spec/egress/0/to/0/namespaceSelector/matchLabels/rag.bdc~1plane
+      value: shadow
+- target:
+    kind: NetworkPolicy
+    name: allow-qdrant
+  patch: |
+    - op: replace
+      path: /spec/egress/0/to/0/namespaceSelector/matchLabels/rag.bdc~1plane
+      value: shadow
+- target:
+    kind: NetworkPolicy
+    name: allow-gateway-callers
+  patch: |
+    - op: replace
+      path: /spec/ingress/0/from/0/namespaceSelector/matchLabels/rag.bdc~1plane
+      value: shadow
+- target:
+    kind: NetworkPolicy
+    name: allow-app-to-gateway
+  patch: |
+    - op: replace
+      path: /spec/egress/0/to/0/namespaceSelector/matchLabels/rag.bdc~1plane
+      value: shadow
+- target:
+    kind: NetworkPolicy
+    name: allow-mariadb-rag-clients
+  patch: |
+    - op: replace
+      path: /spec/ingress/0/from/0/namespaceSelector/matchLabels/rag.bdc~1plane
+      value: shadow
+- target:
+    kind: NetworkPolicy
+    name: allow-redis-clients
+  patch: |
+    - op: replace
+      path: /spec/ingress/0/from/0/namespaceSelector/matchLabels/rag.bdc~1plane
+      value: shadow
+- target:
+    kind: NetworkPolicy
+    name: allow-auth-replay-clients
+  patch: |
+    - op: replace
+      path: /spec/ingress/0/from/0/namespaceSelector/matchLabels/rag.bdc~1plane
+      value: shadow
+- target:
+    kind: NetworkPolicy
+    name: allow-qdrant-clients
+  patch: |
+    - op: replace
+      path: /spec/ingress/0/from/0/namespaceSelector/matchLabels/rag.bdc~1plane
+      value: shadow

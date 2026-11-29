@@ -1,0 +1,204 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: rag-storage
+  labels:
+    app.kubernetes.io/name: rag-storage
+    app.kubernetes.io/part-of: rag-assistant
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/warn: privileged
+    pod-security.kubernetes.io/audit: privileged
+  annotations:
+    argocd.argoproj.io/sync-wave: '-10'
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: nfs-data
+  labels:
+    app.kubernetes.io/name: nfs-data
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-storage
+spec:
+  accessModes:
+  - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nfs-server
+  labels:
+    app.kubernetes.io/name: nfs-server
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-storage
+  annotations:
+    ignore-check.kube-linter.io/privileged-container: Isolated synthetic NFS kernel server requires root/mount privileges;
+      rag-storage only, never app namespace.
+    ignore-check.kube-linter.io/privilege-escalation-container: Isolated synthetic NFS kernel server requires root/mount
+      privileges; rag-storage only, never app namespace.
+    ignore-check.kube-linter.io/run-as-non-root: Isolated synthetic NFS kernel server requires root/mount privileges;
+      rag-storage only, never app namespace.
+    ignore-check.kube-linter.io/no-read-only-root-fs: Isolated synthetic NFS kernel server requires root/mount privileges;
+      rag-storage only, never app namespace.
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: nfs-server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: nfs-server
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - name: nfs
+        image: itsthenetwork/nfs-server-alpine:12
+        securityContext:
+          privileged: true
+        env:
+        - name: SHARED_DIRECTORY
+          value: /exports
+        ports:
+        - name: nfs
+          containerPort: 2049
+        resources:
+          requests:
+            cpu: 25m
+            memory: 64Mi
+          limits:
+            cpu: 200m
+            memory: 128Mi
+        volumeMounts:
+        - name: data
+          mountPath: /exports
+        readinessProbe:
+          tcpSocket:
+            port: nfs
+        livenessProbe:
+          tcpSocket:
+            port: nfs
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: nfs-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nfs-server
+  labels:
+    app.kubernetes.io/name: nfs-server
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: rag-storage
+spec:
+  clusterIP: 10.43.0.50
+  selector:
+    app.kubernetes.io/name: nfs-server
+  ports:
+  - name: nfs
+    port: 2049
+    targetPort: nfs
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: rag-rwx
+  labels:
+    app.kubernetes.io/name: rag-rwx
+    app.kubernetes.io/part-of: rag-assistant
+provisioner: nfs.csi.k8s.io
+parameters:
+  server: 10.43.0.50
+  share: /
+  subDir: ${pvc.metadata.namespace}/${pvc.metadata.name}
+mountOptions:
+- nfsvers=4.1
+reclaimPolicy: Retain
+volumeBindingMode: Immediate
+allowVolumeExpansion: true
+---
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: csi-driver-nfs
+  labels:
+    app.kubernetes.io/name: csi-driver-nfs
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: kube-system
+spec:
+  chart: csi-driver-nfs
+  repo: https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts
+  version: v4.9.0
+  targetNamespace: kube-system
+  createNamespace: false
+  failurePolicy: abort
+  backOffLimit: 2
+  timeout: 900s
+  valuesContent: |
+    controller:
+      replicas: 1
+      resources:
+        csiProvisioner:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            cpu: 100m
+            memory: 128Mi
+        nfs:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            cpu: 100m
+            memory: 128Mi
+    externalSnapshotter:
+      enabled: false
+---
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: keda
+  labels:
+    app.kubernetes.io/name: keda
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: kube-system
+spec:
+  chart: keda
+  repo: https://kedacore.github.io/charts
+  version: 2.16.1
+  targetNamespace: kube-system
+  createNamespace: false
+  failurePolicy: abort
+  backOffLimit: 2
+  timeout: 900s
+  valuesContent: |
+    resources:
+      operator:
+        requests:
+          cpu: 25m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 192Mi
+      metricServer:
+        requests:
+          cpu: 25m
+          memory: 64Mi
+        limits:
+          cpu: 100m
+          memory: 128Mi
+      webhooks:
+        requests:
+          cpu: 25m
+          memory: 64Mi
+        limits:
+          cpu: 100m
+          memory: 128Mi

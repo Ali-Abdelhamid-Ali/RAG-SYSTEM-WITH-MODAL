@@ -1,0 +1,19 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- ../../base
+components:
+- ../../components/security
+- ../../components/gateway-capacity
+- ../../components/autoscaling
+- ../../components/stateful-data
+- ../../components/observability
+- ../../components/observability-stack
+- ../../components/local
+images:
+- name: registry.invalid/rag-assistant-app
+  newName: rag-assistant-app
+  newTag: 2026.11.25-45893d4f2147
+- name: registry.invalid/rag-assistant-gateway
+  newName: rag-assistant-gateway
+  newTag: 2026.11.25-45893d4f2147

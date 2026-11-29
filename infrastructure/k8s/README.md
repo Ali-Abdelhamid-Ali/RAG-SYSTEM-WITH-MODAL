@@ -600,3 +600,28 @@ Validators: kubeconform v0.8.0, kube-linter 0.8.3; images pinned in the script.
 The per-object singleton-PDB and custom-scale-target linter annotations are the
 only documented exceptions. Neither missing schemas nor security checks were
 globally disabled. No git command, cluster operation or live GPU call was run.
+
+## Local k3s and server shadow — prepared 2026-11-29
+
+`overlays/local-k3s` composes stateful data, security, autoscaling, the capacity
+controller, existing application observability, `observability-stack`, and `local`.
+`server-shadow` uses a separate `rag-shadow` namespace, independent synthetic
+credentials/data and quotas; it is documentation/preparation only until the owner
+explicitly authorizes server installation. Existing Compose stays in place.
+
+See [Arabic local handoff](../../tools/cluster/README.ar.md) and
+[server handoff](../../tools/cluster/server/HANDOFF.ar.md) for exact ordering,
+secrets, image imports, migration gates, smoke, chaos, backup and rollback.
+The new stack is also included in staging/prod/prod-* compositions; the old
+`observability` component remains the sole owner of existing app/data monitors.
+Chart inputs and outstanding upstream checks are in
+[versions.lock.md](observability/versions.lock.md). HelmChart CRs require the k3s
+Helm controller; other clusters must install the same pinned inputs with Helm/GitOps.
+
+Application and ordinary monitoring namespaces retain PSA restricted. Kernel NFS
+is isolated in `rag-storage` and node-exporter in `monitoring-nodes`, each with an
+explicit privileged infrastructure exception. NFS CSI in kube-system provisions
+`rag-rwx`; local-path supplies RWO. Neither is production HA/DR storage.
+Only the coordinator runs or downloads these components. Placeholder fake sources
+fail closed until copied from LOAD using `tools/cluster/sync_fakes.py`; this staging
+step preserves the default Kustomize root-only loader without editing LOAD files.

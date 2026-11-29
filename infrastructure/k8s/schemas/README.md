@@ -40,3 +40,11 @@ nullable primitive types were converted to JSON Schema unions, and strict
 additionalProperties rules were added to objects with declared properties.
 The 191 KB source was processed as a stream of individual definitions; the
 resulting referenced subset is 66 KB. No schema validation was skipped.
+
+`helm.cattle.io/helmchart_v1.json` is an explicit **project-use offline contract**
+for only the HelmChart fields authored here. It is not extracted from a verified
+upstream CRD and must not be described as upstream schema certification. The
+coordinator must compare it with the CRD shipped by the pinned k3s version
+(`TO-VERIFY` in `observability/versions.lock.md`) before installation. It rejects
+unknown authored fields and floating chart versions; strict chart rendering and
+live operator reconciliation remain required. No missing schema is silently skipped.

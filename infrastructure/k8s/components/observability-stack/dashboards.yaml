@@ -1,0 +1,198 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rag-dashboard-overview-slo
+  labels:
+    app.kubernetes.io/name: rag-dashboard-overview-slo
+    app.kubernetes.io/part-of: rag-assistant
+    grafana_dashboard: '1'
+  namespace: monitoring
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+data:
+  overview-slo.json: '{"uid": "rag-overview-slo", "title": "Overview / SLO", "schemaVersion": 39, "version": 1,
+    "tags": ["rag", "as-code"], "time": {"from": "now-1h", "to": "now"}, "refresh": "30s", "panels": [{"id": 1,
+    "type": "timeseries", "title": "Stage event rate", "datasource": {"type": "prometheus", "uid": "prometheus"},
+    "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8}, "targets": [{"refId": "A", "expr": "sum by (stage,outcome) (rate(rag_stage_events_total[5m]))"}],
+    "fieldConfig": {"defaults": {}, "overrides": []}}, {"id": 2, "type": "timeseries", "title": "Stage p95", "datasource":
+    {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8}, "targets": [{"refId":
+    "A", "expr": "histogram_quantile(0.95, sum by (le,stage) (rate(rag_stage_duration_seconds_bucket[5m])))"}],
+    "fieldConfig": {"defaults": {}, "overrides": []}}, {"id": 3, "type": "timeseries", "title": "Question error
+    ratio", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"x": 0, "y": 8, "w": 12, "h":
+    8}, "targets": [{"refId": "A", "expr": "rag_question_error_ratio"}], "fieldConfig": {"defaults": {}, "overrides":
+    []}}]}'
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rag-dashboard-mobile-waterfall
+  labels:
+    app.kubernetes.io/name: rag-dashboard-mobile-waterfall
+    app.kubernetes.io/part-of: rag-assistant
+    grafana_dashboard: '1'
+  namespace: monitoring
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+data:
+  mobile-waterfall.json: '{"uid": "rag-mobile-waterfall", "title": "Mobile journey / stage waterfall", "schemaVersion":
+    39, "version": 1, "tags": ["rag", "as-code"], "time": {"from": "now-1h", "to": "now"}, "refresh": "30s", "panels":
+    [{"id": 1, "type": "timeseries", "title": "Mobile stages", "datasource": {"type": "prometheus", "uid": "prometheus"},
+    "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8}, "targets": [{"refId": "A", "expr": "sum by (stage,outcome) (rate(rag_stage_events_total{job=\"api\"}[5m]))"}],
+    "fieldConfig": {"defaults": {}, "overrides": []}}, {"id": 2, "type": "timeseries", "title": "Mobile stage p95",
+    "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8}, "targets":
+    [{"refId": "A", "expr": "histogram_quantile(0.95,sum by (le,stage)(rate(rag_stage_duration_seconds_bucket{job=\"api\"}[5m])))"}],
+    "fieldConfig": {"defaults": {}, "overrides": []}}, {"id": 90, "type": "traces", "title": "Trace waterfall (all
+    stages; select a trace)", "datasource": {"type": "tempo", "uid": "tempo"}, "gridPos": {"x": 0, "y": 16, "w":
+    24, "h": 12}, "targets": [{"refId": "A", "queryType": "traceId", "query": "$trace_id"}]}], "templating": {"list":
+    [{"name": "trace_id", "label": "Trace ID (from exemplar/log/Tempo)", "type": "textbox", "current": {"text":
+    "", "value": ""}}]}}'
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rag-dashboard-raven-waterfall
+  labels:
+    app.kubernetes.io/name: rag-dashboard-raven-waterfall
+    app.kubernetes.io/part-of: rag-assistant
+    grafana_dashboard: '1'
+  namespace: monitoring
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+data:
+  raven-waterfall.json: '{"uid": "rag-raven-waterfall", "title": "Raven journey / stage waterfall", "schemaVersion":
+    39, "version": 1, "tags": ["rag", "as-code"], "time": {"from": "now-1h", "to": "now"}, "refresh": "30s", "panels":
+    [{"id": 1, "type": "timeseries", "title": "Raven stages", "datasource": {"type": "prometheus", "uid": "prometheus"},
+    "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8}, "targets": [{"refId": "A", "expr": "sum by (stage,outcome) (rate(rag_stage_events_total{job=~\"raven-inbox|dispatcher\"}[5m]))"}],
+    "fieldConfig": {"defaults": {}, "overrides": []}}, {"id": 2, "type": "timeseries", "title": "Raven stage p95",
+    "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8}, "targets":
+    [{"refId": "A", "expr": "histogram_quantile(0.95,sum by (le,stage)(rate(rag_stage_duration_seconds_bucket{job=~\"raven-inbox|dispatcher\"}[5m])))"}],
+    "fieldConfig": {"defaults": {}, "overrides": []}}, {"id": 90, "type": "traces", "title": "Trace waterfall (all
+    stages; select a trace)", "datasource": {"type": "tempo", "uid": "tempo"}, "gridPos": {"x": 0, "y": 16, "w":
+    24, "h": 12}, "targets": [{"refId": "A", "queryType": "traceId", "query": "$trace_id"}]}], "templating": {"list":
+    [{"name": "trace_id", "label": "Trace ID (from exemplar/log/Tempo)", "type": "textbox", "current": {"text":
+    "", "value": ""}}]}}'
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rag-dashboard-queue-dispatcher
+  labels:
+    app.kubernetes.io/name: rag-dashboard-queue-dispatcher
+    app.kubernetes.io/part-of: rag-assistant
+    grafana_dashboard: '1'
+  namespace: monitoring
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+data:
+  queue-dispatcher.json: '{"uid": "rag-queue-dispatcher", "title": "Queue / dispatcher", "schemaVersion": 39, "version":
+    1, "tags": ["rag", "as-code"], "time": {"from": "now-1h", "to": "now"}, "refresh": "30s", "panels": [{"id":
+    1, "type": "timeseries", "title": "Queue depth", "datasource": {"type": "prometheus", "uid": "prometheus"},
+    "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8}, "targets": [{"refId": "A", "expr": "rag_chat_queue_depth"}], "fieldConfig":
+    {"defaults": {}, "overrides": []}}, {"id": 2, "type": "timeseries", "title": "Oldest seconds", "datasource":
+    {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8}, "targets": [{"refId":
+    "A", "expr": "rag_chat_queue_oldest_seconds"}], "fieldConfig": {"defaults": {}, "overrides": []}}, {"id": 3,
+    "type": "timeseries", "title": "Dispatcher replicas", "datasource": {"type": "prometheus", "uid": "prometheus"},
+    "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8}, "targets": [{"refId": "A", "expr": "kube_deployment_status_replicas_available{deployment=\"dispatcher\"}"}],
+    "fieldConfig": {"defaults": {}, "overrides": []}}]}'
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rag-dashboard-gpu-llmd
+  labels:
+    app.kubernetes.io/name: rag-dashboard-gpu-llmd
+    app.kubernetes.io/part-of: rag-assistant
+    grafana_dashboard: '1'
+  namespace: monitoring
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+data:
+  gpu-llmd.json: '{"uid": "rag-gpu-llmd", "title": "GPU / llm-d", "schemaVersion": 39, "version": 1, "tags": ["rag",
+    "as-code"], "time": {"from": "now-1h", "to": "now"}, "refresh": "30s", "panels": [{"id": 1, "type": "timeseries",
+    "title": "GPU utilization", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"x": 0, "y":
+    0, "w": 12, "h": 8}, "targets": [{"refId": "A", "expr": "DCGM_FI_DEV_GPU_UTIL"}], "fieldConfig": {"defaults":
+    {}, "overrides": []}}, {"id": 2, "type": "timeseries", "title": "Router inflight", "datasource": {"type": "prometheus",
+    "uid": "prometheus"}, "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8}, "targets": [{"refId": "A", "expr": "llm_d_epp_inflight_requests"}],
+    "fieldConfig": {"defaults": {}, "overrides": []}}, {"id": 3, "type": "timeseries", "title": "Token usage", "datasource":
+    {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8}, "targets": [{"refId":
+    "A", "expr": "sglang:token_usage"}], "fieldConfig": {"defaults": {}, "overrides": []}}, {"id": 4, "type": "timeseries",
+    "title": "Gateway circuit", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"x": 12,
+    "y": 8, "w": 12, "h": 8}, "targets": [{"refId": "A", "expr": "gateway_circuit_state"}], "fieldConfig": {"defaults":
+    {}, "overrides": []}}]}'
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rag-dashboard-stores
+  labels:
+    app.kubernetes.io/name: rag-dashboard-stores
+    app.kubernetes.io/part-of: rag-assistant
+    grafana_dashboard: '1'
+  namespace: monitoring
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+data:
+  stores.json: '{"uid": "rag-stores", "title": "Data stores", "schemaVersion": 39, "version": 1, "tags": ["rag",
+    "as-code"], "time": {"from": "now-1h", "to": "now"}, "refresh": "30s", "panels": [{"id": 1, "type": "timeseries",
+    "title": "MariaDB connections", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"x":
+    0, "y": 0, "w": 12, "h": 8}, "targets": [{"refId": "A", "expr": "mysql_global_status_threads_connected"}], "fieldConfig":
+    {"defaults": {}, "overrides": []}}, {"id": 2, "type": "timeseries", "title": "Redis memory", "datasource": {"type":
+    "prometheus", "uid": "prometheus"}, "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8}, "targets": [{"refId": "A",
+    "expr": "redis_memory_used_bytes"}], "fieldConfig": {"defaults": {}, "overrides": []}}, {"id": 3, "type": "timeseries",
+    "title": "Qdrant vectors", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"x": 0, "y":
+    8, "w": 12, "h": 8}, "targets": [{"refId": "A", "expr": "collections_vector_total"}], "fieldConfig": {"defaults":
+    {}, "overrides": []}}]}'
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rag-dashboard-cluster-capacity
+  labels:
+    app.kubernetes.io/name: rag-dashboard-cluster-capacity
+    app.kubernetes.io/part-of: rag-assistant
+    grafana_dashboard: '1'
+  namespace: monitoring
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+data:
+  cluster-capacity.json: '{"uid": "rag-cluster-capacity", "title": "Cluster capacity", "schemaVersion": 39, "version":
+    1, "tags": ["rag", "as-code"], "time": {"from": "now-1h", "to": "now"}, "refresh": "30s", "panels": [{"id":
+    1, "type": "timeseries", "title": "Memory working set", "datasource": {"type": "prometheus", "uid": "prometheus"},
+    "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8}, "targets": [{"refId": "A", "expr": "sum by (namespace)(container_memory_working_set_bytes{container!=\"\"})"}],
+    "fieldConfig": {"defaults": {}, "overrides": []}}, {"id": 2, "type": "timeseries", "title": "CPU cores", "datasource":
+    {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8}, "targets": [{"refId":
+    "A", "expr": "sum by (namespace)(rate(container_cpu_usage_seconds_total{container!=\"\"}[5m]))"}], "fieldConfig":
+    {"defaults": {}, "overrides": []}}, {"id": 3, "type": "timeseries", "title": "Available node memory", "datasource":
+    {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8}, "targets": [{"refId":
+    "A", "expr": "node_memory_MemAvailable_bytes"}], "fieldConfig": {"defaults": {}, "overrides": []}}, {"id": 4,
+    "type": "timeseries", "title": "KEDA replicas", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos":
+    {"x": 12, "y": 8, "w": 12, "h": 8}, "targets": [{"refId": "A", "expr": "keda_scaler_metrics_value"}], "fieldConfig":
+    {"defaults": {}, "overrides": []}}, {"id": 5, "type": "timeseries", "title": "Karpenter capacity", "datasource":
+    {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"x": 0, "y": 16, "w": 12, "h": 8}, "targets": [{"refId":
+    "A", "expr": "karpenter_nodes_allocatable{resource_type=\"cpu\"}"}], "fieldConfig": {"defaults": {}, "overrides":
+    []}}]}'
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rag-dashboard-k6
+  labels:
+    app.kubernetes.io/name: rag-dashboard-k6
+    app.kubernetes.io/part-of: rag-assistant
+    grafana_dashboard: '1'
+  namespace: monitoring
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+data:
+  k6.json: '{"uid": "rag-k6", "title": "k6 / load timeline", "schemaVersion": 39, "version": 1, "tags": ["rag",
+    "as-code"], "time": {"from": "now-1h", "to": "now"}, "refresh": "30s", "panels": [{"id": 1, "type": "timeseries",
+    "title": "Request rate", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"x": 0, "y":
+    0, "w": 12, "h": 8}, "targets": [{"refId": "A", "expr": "sum(rate(k6_http_reqs_total[1m]))"}], "fieldConfig":
+    {"defaults": {}, "overrides": []}}, {"id": 2, "type": "timeseries", "title": "Request p95", "datasource": {"type":
+    "prometheus", "uid": "prometheus"}, "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8}, "targets": [{"refId": "A",
+    "expr": "k6_http_req_duration_p95"}], "fieldConfig": {"defaults": {}, "overrides": []}}, {"id": 3, "type": "timeseries",
+    "title": "Failed requests", "datasource": {"type": "prometheus", "uid": "prometheus"}, "gridPos": {"x": 0, "y":
+    8, "w": 12, "h": 8}, "targets": [{"refId": "A", "expr": "k6_http_req_failed_rate"}], "fieldConfig": {"defaults":
+    {}, "overrides": []}}, {"id": 4, "type": "timeseries", "title": "Active VUs", "datasource": {"type": "prometheus",
+    "uid": "prometheus"}, "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8}, "targets": [{"refId": "A", "expr": "k6_vus"}],
+    "fieldConfig": {"defaults": {}, "overrides": []}}]}'

@@ -1,0 +1,491 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+  labels:
+    app.kubernetes.io/name: monitoring
+    app.kubernetes.io/part-of: rag-assistant
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/enforce-version: v1.33
+  annotations:
+    argocd.argoproj.io/sync-wave: '-10'
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring-nodes
+  labels:
+    app.kubernetes.io/name: monitoring-nodes
+    app.kubernetes.io/part-of: rag-assistant
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/warn: privileged
+    pod-security.kubernetes.io/audit: privileged
+    pod-security.kubernetes.io/enforce-version: v1.33
+  annotations:
+    argocd.argoproj.io/sync-wave: '-10'
+---
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: rag-monitoring
+  labels:
+    app.kubernetes.io/name: rag-monitoring
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: kube-system
+  annotations:
+    argocd.argoproj.io/sync-wave: '-8'
+spec:
+  chart: kube-prometheus-stack
+  repo: https://prometheus-community.github.io/helm-charts
+  version: 69.8.2
+  targetNamespace: monitoring
+  createNamespace: false
+  failurePolicy: abort
+  backOffLimit: 2
+  timeout: 900s
+  valuesContent: |
+    fullnameOverride: rag-monitoring
+    defaultRules:
+      create: true
+    prometheus:
+      prometheusSpec:
+        replicas: 1
+        retention: 24h
+        retentionSize: 768MB
+        enableRemoteWriteReceiver: true
+        serviceMonitorSelectorNilUsesHelmValues: false
+        podMonitorSelectorNilUsesHelmValues: false
+        ruleSelectorNilUsesHelmValues: false
+        serviceMonitorNamespaceSelector: {}
+        podMonitorNamespaceSelector: {}
+        ruleNamespaceSelector: {}
+        resources:
+          requests:
+            cpu: 25m
+            memory: 64Mi
+          limits:
+            cpu: 500m
+            memory: 768Mi
+        storageSpec:
+          volumeClaimTemplate:
+            spec:
+              storageClassName: local-path
+              accessModes:
+              - ReadWriteOnce
+              resources:
+                requests:
+                  storage: 1Gi
+        enableFeatures:
+        - exemplar-storage
+      enabled: true
+    alertmanager:
+      alertmanagerSpec:
+        resources:
+          requests:
+            cpu: 25m
+            memory: 64Mi
+          limits:
+            cpu: 100m
+            memory: 128Mi
+      enabled: true
+    grafana:
+      admin:
+        existingSecret: grafana-admin
+        userKey: admin-user
+        passwordKey: admin-password
+      resources:
+        requests:
+          cpu: 25m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 256Mi
+      sidecar:
+        dashboards:
+          enabled: true
+          label: grafana_dashboard
+          labelValue: '1'
+          searchNamespace: ALL
+        datasources:
+          enabled: false
+        resources: &id001
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            cpu: 100m
+            memory: 64Mi
+      datasources:
+        datasources.yaml:
+          apiVersion: 1
+          datasources:
+          - name: Prometheus
+            uid: prometheus
+            type: prometheus
+            url: http://prometheus-operated.monitoring.svc:9090
+            access: proxy
+            isDefault: true
+            jsonData:
+              exemplarTraceIdDestinations:
+              - datasourceUid: tempo
+                name: trace_id
+          - name: Loki
+            uid: loki
+            type: loki
+            access: proxy
+            url: http://loki.monitoring.svc:3100
+            jsonData:
+              derivedFields:
+              - name: TraceID
+                matcherRegex: '"trace_id":"([a-f0-9]+)"'
+                datasourceUid: tempo
+                url: $${__value.raw}
+          - name: Tempo
+            uid: tempo
+            type: tempo
+            access: proxy
+            url: http://tempo.monitoring.svc:3100
+            jsonData:
+              tracesToLogsV2:
+                datasourceUid: loki
+                filterByTraceID: true
+              serviceMap:
+                datasourceUid: prometheus
+      enabled: true
+    prometheusOperator:
+      resources:
+        requests:
+          cpu: 25m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 192Mi
+      prometheusConfigReloader:
+        resources: *id001
+      admissionWebhooks:
+        patch:
+          resources: *id001
+      enabled: true
+    prometheus-node-exporter:
+      namespaceOverride: monitoring-nodes
+      resources:
+        requests:
+          cpu: 25m
+          memory: 64Mi
+        limits:
+          cpu: 100m
+          memory: 64Mi
+    kube-state-metrics:
+      resources:
+        requests:
+          cpu: 25m
+          memory: 64Mi
+        limits:
+          cpu: 100m
+          memory: 128Mi
+    kubeEtcd:
+      enabled: false
+    kubeControllerManager:
+      enabled: false
+    kubeScheduler:
+      enabled: false
+    kubeProxy:
+      enabled: false
+    nodeExporter:
+      enabled: true
+    kubeStateMetrics:
+      enabled: true
+---
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: loki
+  labels:
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: kube-system
+  annotations:
+    argocd.argoproj.io/sync-wave: '-8'
+spec:
+  chart: loki
+  repo: https://grafana.github.io/helm-charts
+  version: 6.29.0
+  targetNamespace: monitoring
+  createNamespace: false
+  failurePolicy: abort
+  backOffLimit: 2
+  timeout: 900s
+  valuesContent: |
+    fullnameOverride: loki
+    deploymentMode: SingleBinary
+    loki:
+      auth_enabled: false
+      commonConfig:
+        replication_factor: 1
+      schemaConfig:
+        configs:
+        - from: '2024-04-01'
+          store: tsdb
+          object_store: filesystem
+          schema: v13
+          index:
+            prefix: index_
+            period: 24h
+      storage:
+        type: filesystem
+      limits_config:
+        retention_period: 24h
+        allow_structured_metadata: true
+        ingestion_rate_mb: 2
+        ingestion_burst_size_mb: 4
+      compactor:
+        retention_enabled: true
+        delete_request_store: filesystem
+    singleBinary:
+      replicas: 1
+      resources:
+        requests:
+          cpu: 25m
+          memory: 64Mi
+        limits:
+          cpu: 300m
+          memory: 384Mi
+      persistence:
+        enabled: true
+        storageClass: local-path
+        size: 1Gi
+    read:
+      replicas: 0
+    write:
+      replicas: 0
+    backend:
+      replicas: 0
+    chunksCache:
+      enabled: false
+    resultsCache:
+      enabled: false
+    gateway:
+      enabled: false
+    lokiCanary:
+      enabled: false
+    test:
+      enabled: false
+    monitoring:
+      serviceMonitor:
+        enabled: true
+    sidecar:
+      rules:
+        enabled: false
+---
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: tempo
+  labels:
+    app.kubernetes.io/name: tempo
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: kube-system
+  annotations:
+    argocd.argoproj.io/sync-wave: '-8'
+spec:
+  chart: tempo
+  repo: https://grafana.github.io/helm-charts
+  version: 1.18.2
+  targetNamespace: monitoring
+  createNamespace: false
+  failurePolicy: abort
+  backOffLimit: 2
+  timeout: 900s
+  valuesContent: |
+    fullnameOverride: tempo
+    tempo:
+      retention: 24h
+      resources:
+        requests:
+          cpu: 25m
+          memory: 64Mi
+        limits:
+          cpu: 300m
+          memory: 384Mi
+      receivers:
+        otlp:
+          protocols:
+            grpc:
+              endpoint: 0.0.0.0:4317
+            http:
+              endpoint: 0.0.0.0:4318
+    persistence:
+      enabled: true
+      storageClassName: local-path
+      size: 1Gi
+    serviceMonitor:
+      enabled: true
+---
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: alloy
+  labels:
+    app.kubernetes.io/name: alloy
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: kube-system
+  annotations:
+    argocd.argoproj.io/sync-wave: '-8'
+spec:
+  chart: alloy
+  repo: https://grafana.github.io/helm-charts
+  version: 0.12.5
+  targetNamespace: monitoring
+  createNamespace: false
+  failurePolicy: abort
+  backOffLimit: 2
+  timeout: 900s
+  valuesContent: |
+    controller:
+      type: daemonset
+    alloy:
+      resources:
+        requests:
+          cpu: 25m
+          memory: 64Mi
+        limits:
+          cpu: 150m
+          memory: 128Mi
+      configMap:
+        content: "discovery.kubernetes \"pods\" {\n  role = \"pod\"\n}\ndiscovery.relabel\
+          \ \"pods\" {\n  targets = discovery.kubernetes.pods.targets\n  rule {\n    source_labels\
+          \ = [\"__meta_kubernetes_namespace\"]\n    target_label = \"namespace\"\n  }\n\
+          \  rule {\n    source_labels = [\"__meta_kubernetes_pod_label_app_kubernetes_io_name\"\
+          ]\n    target_label = \"app\"\n  }\n}\nloki.source.kubernetes \"pods\" {\n \
+          \ targets = discovery.relabel.pods.output\n  clustering {\n    enabled = true\n\
+          \  }\n  forward_to = [loki.process.json.receiver]\n}\nloki.process \"json\"\
+          \ {\n  stage.json {\n    expressions = {\n      event = \"event\",\n      stage\
+          \ = \"stage\",\n      outcome = \"outcome\",\n      service = \"service\",\n\
+          \      trace_id = \"trace_id\",\n      request_id = \"request_id\",\n      job_id\
+          \ = \"job_id\",\n    }\n  }\n  stage.labels {\n    values = {\n      event =\
+          \ \"\",\n      stage = \"\",\n      outcome = \"\",\n      service = \"\",\n\
+          \    }\n  }\n  stage.structured_metadata {\n    values = {\n      trace_id =\
+          \ \"\",\n      request_id = \"\",\n      job_id = \"\",\n    }\n  }\n  forward_to\
+          \ = [loki.write.local.receiver]\n}\nloki.write \"local\" {\n  endpoint {\n \
+          \   url = \"http://loki.monitoring.svc:3100/loki/api/v1/push\"\n  }\n}\n"
+      mounts:
+        varlog: false
+        dockercontainers: false
+      clustering:
+        enabled: true
+    rbac:
+      create: true
+    serviceMonitor:
+      enabled: true
+    configReloader:
+      resources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          cpu: 100m
+          memory: 64Mi
+---
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: otel-collector
+  labels:
+    app.kubernetes.io/name: otel-collector
+    app.kubernetes.io/part-of: rag-assistant
+  namespace: kube-system
+  annotations:
+    argocd.argoproj.io/sync-wave: '-8'
+spec:
+  chart: opentelemetry-collector
+  repo: https://open-telemetry.github.io/opentelemetry-helm-charts
+  version: 0.117.3
+  targetNamespace: monitoring
+  createNamespace: false
+  failurePolicy: abort
+  backOffLimit: 2
+  timeout: 900s
+  valuesContent: |
+    mode: deployment
+    replicaCount: 1
+    fullnameOverride: otel-collector
+    image:
+      repository: otel/opentelemetry-collector-contrib
+      tag: 0.120.0
+    resources:
+      requests:
+        cpu: 25m
+        memory: 64Mi
+      limits:
+        cpu: 300m
+        memory: 256Mi
+    config:
+      receivers:
+        jaeger: null
+        zipkin: null
+        prometheus: null
+        otlp:
+          protocols:
+            grpc:
+              endpoint: 0.0.0.0:4317
+            http:
+              endpoint: 0.0.0.0:4318
+      processors:
+        memory_limiter:
+          check_interval: 1s
+          limit_mib: 200
+          spike_limit_mib: 40
+        tail_sampling:
+          decision_wait: 30s
+          num_traces: 5000
+          expected_new_traces_per_sec: 100
+          policies:
+          - name: errors
+            type: status_code
+            status_code:
+              status_codes:
+              - ERROR
+          - name: slow
+            type: latency
+            latency:
+              threshold_ms: 10000
+          - name: synthetic-ten-percent
+            type: and
+            and:
+              and_sub_policy:
+              - name: synthetic-only
+                type: string_attribute
+                string_attribute:
+                  key: load.synthetic
+                  values:
+                  - 'true'
+              - name: ten-percent
+                type: probabilistic
+                probabilistic:
+                  sampling_percentage: 10
+        batch:
+          send_batch_size: 256
+          timeout: 5s
+      exporters:
+        debug: null
+        otlp/tempo:
+          endpoint: tempo.monitoring.svc:4317
+          tls:
+            insecure: true
+      service:
+        pipelines:
+          traces:
+            receivers:
+            - otlp
+            processors:
+            - memory_limiter
+            - tail_sampling
+            - batch
+            exporters:
+            - otlp/tempo
+          metrics: null
+          logs: null
+    serviceMonitor:
+      enabled: true
