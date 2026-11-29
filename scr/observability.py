@@ -151,6 +151,7 @@ _EVENTS = _EVENTS | {"job_sql_summary"}
 # attempt count, the time and an exception class; never the nonce or the key.
 _EVENTS = _EVENTS | {"replay_store"}
 _STAGES = _STAGES | {"redis_request", "qdrant_request", "embeddings", "qdrant_upsert", "publish", "lms_sync"}
+_STAGES = _STAGES | {"lms_catalogue_read", "lms_catalogue_import", "lms_withdrawal", "lms_resource_sync", "lms_reindex"}
 _FINITE_VALUES["http_method"] = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "unknown"})
 _FINITE_VALUES["redis_operation"] = REDIS_OPERATIONS | {"unknown"}
 _FINITE_VALUES["qdrant_operation"] = QDRANT_OPERATIONS | {"unknown"}

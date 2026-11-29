@@ -55,6 +55,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from hashlib import md5, sha256
+from contextlib import AbstractContextManager, nullcontext
 from io import BytesIO
 from typing import Protocol
 from uuid import UUID, uuid4
@@ -62,6 +63,7 @@ from uuid import UUID, uuid4
 from sqlalchemy.orm import Session, sessionmaker
 
 from scr.shared.env_flags import strict_boolean
+from scr.observability import SafeStageTimer, operational_stages_enabled, start_observability_span
 from scr.stores.documents.html_text import (
     LESSON_NOTES_CONTENT_TYPE,
     LESSON_NOTES_FILENAME,
@@ -383,6 +385,10 @@ class _Desired:
     lesson_title: str | None = None
 
 
+def _sync_stage(name: str) -> AbstractContextManager:
+    return SafeStageTimer.begin(name) if operational_stages_enabled() else nullcontext()
+
+
 def _transaction(session_factory, operation: Callable[[LibraryRepository], object]):
     session = session_factory()
     try:
@@ -577,13 +583,25 @@ class LmsSyncService:
         unchanged.
         """
 
+        scope = start_observability_span("lms_sync_run") if operational_stages_enabled() else nullcontext()
+        with scope, _sync_stage("lms_sync"):
+            return self._run(
+                targets, heartbeat=heartbeat, confirm_mass_withdrawal=confirm_mass_withdrawal, options=options,
+            )
+
+    def _run(
+        self, targets: LmsSyncTargets | None, *, heartbeat: Callable[[], None] | None,
+        confirm_mass_withdrawal: bool, options: LmsSyncOptions | None,
+    ) -> LmsSyncReport:
+        """The same sync implementation for observed and disabled runs."""
         if options is not None:
             confirm_mass_withdrawal = confirm_mass_withdrawal or options.confirm_mass_withdrawal
         beat = heartbeat or (lambda: None)
         local_scope = os.environ.get("RAVEN_LOCAL_LMS_COURSES")
         if local_scope and os.environ.get("RAVEN_SERVICE_AUTH_ENVIRONMENT") != "isolated":
             raise RuntimeError("Local LMS scope requires isolated runtime")
-        pages = self._read_catalogue(beat)
+        with _sync_stage("lms_catalogue_read"):
+            pages = self._read_catalogue(beat)
         courses, chapters, lessons = _catalogue_maps(pages)
         if not courses and not confirm_mass_withdrawal and any(_is_live(state) for state in self._states().values()):
             # A complete but empty catalogue is far more likely a bridge fault
@@ -598,7 +616,8 @@ class LmsSyncService:
             )
             return summary
 
-        summary = _transaction(self._session_factory, import_and_queue)
+        with _sync_stage("lms_catalogue_import"):
+            summary = _transaction(self._session_factory, import_and_queue)
         assert isinstance(summary, LmsImportSummary)
         counters = _Counters(force_restage=options is not None and options.force_restage)
         states = self._states()
@@ -612,7 +631,8 @@ class LmsSyncService:
                 "the LMS catalogue would withdraw too much of the library at once", code="lms_catalogue_suspicious",
             )
         for state in withdrawals:
-            self._withdraw(state, counters)
+            with _sync_stage("lms_withdrawal"):
+                self._withdraw(state, counters)
         blocked = {(node.kind, node.name) for node in (*summary.moved, *summary.orphaned, *summary.withdraw)}
 
         def placed(name: str) -> bool:
@@ -642,14 +662,16 @@ class LmsSyncService:
             lesson = lessons[name]
             chapter = chapters[lesson.parent or ""]
             course_name = chapter.parent or ""
-            self._sync_lesson(
-                name, title=lesson.title, chapter_name=chapter.name, course_name=course_name,
-                states=states, counters=counters, restaged=restaged, beat=beat,
+            with _sync_stage("lms_resource_sync"):
+                self._sync_lesson(
+                    name, title=lesson.title, chapter_name=chapter.name, course_name=course_name,
+                    states=states, counters=counters, restaged=restaged, beat=beat,
+                )
+        with _sync_stage("lms_reindex"):
+            self._reindex_retitled(
+                summary.retitled, lesson_titles={lms_node_alias("lesson", name): lessons[name].title for name in eligible},
+                states=self._states(), restaged=restaged, counters=counters, beat=beat,
             )
-        self._reindex_retitled(
-            summary.retitled, lesson_titles={lms_node_alias("lesson", name): lessons[name].title for name in eligible},
-            states=self._states(), restaged=restaged, counters=counters, beat=beat,
-        )
         return LmsSyncReport(
             full=targets is None,
             catalogue_courses=len(courses), catalogue_chapters=len(chapters), catalogue_lessons=len(lessons),
