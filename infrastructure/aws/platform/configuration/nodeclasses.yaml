@@ -1,0 +1,80 @@
+# Optional: add reviewed ebs.snapshotID to GPU /dev/xvdb; never use a floating AMI alias.
+apiVersion: karpenter.k8s.aws/v1
+kind: EC2NodeClass
+metadata:
+  name: cpu
+  annotations:
+    argocd.argoproj.io/sync-wave: '-5'
+spec:
+  amiFamily: Bottlerocket
+  amiSelectorTerms:
+  - id: ami-TO-VERIFY-cpu
+  instanceProfile: rag-prod-karpenter-node
+  subnetSelectorTerms:
+  - tags:
+      karpenter.sh/discovery: rag-prod
+  securityGroupSelectorTerms:
+  - id: sg-TO-VERIFY-cluster
+  metadataOptions:
+    httpEndpoint: enabled
+    httpTokens: required
+    httpPutResponseHopLimit: 1
+    httpProtocolIPv6: disabled
+  blockDeviceMappings:
+  - deviceName: /dev/xvda
+    ebs:
+      volumeSize: 4Gi
+      volumeType: gp3
+      encrypted: true
+      kmsKeyID: arn:aws:kms:eu-central-1:000000000000:key/TO-VERIFY
+      deleteOnTermination: true
+  - deviceName: /dev/xvdb
+    ebs:
+      volumeSize: 100Gi
+      volumeType: gp3
+      encrypted: true
+      kmsKeyID: arn:aws:kms:eu-central-1:000000000000:key/TO-VERIFY
+      deleteOnTermination: true
+  tags:
+    karpenter.sh/discovery: rag-prod
+---
+apiVersion: karpenter.k8s.aws/v1
+kind: EC2NodeClass
+metadata:
+  name: gpu
+  annotations:
+    argocd.argoproj.io/sync-wave: '-5'
+spec:
+  amiFamily: Bottlerocket
+  amiSelectorTerms:
+  - id: ami-TO-VERIFY-nvidia
+  instanceProfile: rag-prod-karpenter-node
+  subnetSelectorTerms:
+  - tags:
+      karpenter.sh/discovery: rag-prod
+      rag.bdc/gpu-available: 'true'
+  securityGroupSelectorTerms:
+  - id: sg-TO-VERIFY-cluster
+  metadataOptions:
+    httpEndpoint: enabled
+    httpTokens: required
+    httpPutResponseHopLimit: 1
+    httpProtocolIPv6: disabled
+  blockDeviceMappings:
+  - deviceName: /dev/xvda
+    ebs:
+      volumeSize: 4Gi
+      volumeType: gp3
+      encrypted: true
+      kmsKeyID: arn:aws:kms:eu-central-1:000000000000:key/TO-VERIFY
+      deleteOnTermination: true
+  - deviceName: /dev/xvdb
+    ebs:
+      volumeSize: 600Gi
+      volumeType: gp3
+      encrypted: true
+      kmsKeyID: arn:aws:kms:eu-central-1:000000000000:key/TO-VERIFY
+      deleteOnTermination: true
+  tags:
+    karpenter.sh/discovery: rag-prod
+  instanceStorePolicy: RAID0

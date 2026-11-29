@@ -1,0 +1,129 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: prepare-weights
+  namespace: rag-assistant
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  suspend: true
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: prepare-weights
+    spec:
+      restartPolicy: Never
+      serviceAccountName: prepare-weights
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        karpenter.k8s.aws/instance-gpu-name: l40s
+        node.kubernetes.io/instance-type: g6e.4xlarge
+      tolerations:
+      - key: nvidia.com/gpu
+        operator: Exists
+        effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+      - name: prepare
+        image: registry.invalid/rag-query-models:release-20261125
+        command:
+        - python
+        - -m
+        - scr.gpu_modal.prepare_weights
+        - --root
+        - /weights
+        env:
+        - name: HF_HOME
+          value: /tmp/huggingface
+        - name: HOME
+          value: /tmp
+        securityContext: &id001
+          runAsNonRoot: true
+          runAsUser: 10001
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: '6'
+            memory: 48Gi
+            nvidia.com/gpu: 1
+            ephemeral-storage: 420Gi
+          limits:
+            cpu: '6'
+            memory: 48Gi
+            nvidia.com/gpu: 1
+            ephemeral-storage: 420Gi
+        volumeMounts:
+        - name: weights
+          mountPath: /weights
+        - name: scratch
+          mountPath: /tmp
+        - name: dshm
+          mountPath: /dev/shm
+      containers:
+      - name: upload
+        image: registry.invalid/weights-transfer:TO-VERIFY
+        command:
+        - /bin/sh
+        - -ec
+        args:
+        - 'python -m scr.gpu_modal.prepare_weights --root /weights --verify-only
+
+          aws s3 sync /weights/ "$MODEL_S3_URI" --only-show-errors
+
+          aws s3 sync "$MODEL_S3_URI" /verify/ --only-show-errors
+
+          python -m scr.gpu_modal.prepare_weights --root /verify --verify-only
+
+          '
+        env:
+        - name: AWS_REGION
+          value: eu-central-1
+        - name: MODEL_S3_URI
+          value: s3://TO-VERIFY-models/releases/TO-VERIFY/
+        - name: HOME
+          value: /tmp
+        securityContext: *id001
+        resources:
+          requests:
+            cpu: '1'
+            memory: 1Gi
+          limits:
+            cpu: '2'
+            memory: 2Gi
+        volumeMounts:
+        - name: weights
+          mountPath: /weights
+          readOnly: true
+        - name: verify
+          mountPath: /verify
+        - name: scratch
+          mountPath: /tmp
+      volumes:
+      - name: weights
+        emptyDir:
+          sizeLimit: 150Gi
+      - name: verify
+        emptyDir:
+          sizeLimit: 150Gi
+      - name: scratch
+        emptyDir:
+          sizeLimit: 100Gi
+      - name: dshm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 8Gi

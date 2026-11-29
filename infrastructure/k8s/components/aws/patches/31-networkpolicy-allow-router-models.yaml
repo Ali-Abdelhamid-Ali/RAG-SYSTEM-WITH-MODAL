@@ -1,0 +1,32 @@
+- op: replace
+  path: /spec
+  value:
+    egress:
+    - ports:
+      - port: 8080
+        protocol: TCP
+      to:
+      - namespaceSelector:
+          matchLabels:
+            rag.bdc/plane: application
+        podSelector:
+          matchExpressions:
+          - key: app.kubernetes.io/name
+            operator: In
+            values:
+            - medmo
+    - ports:
+      - port: 443
+        protocol: TCP
+      to:
+      - ipBlock:
+          cidr: 10.40.100.0/28
+      - ipBlock:
+          cidr: 10.40.100.16/28
+      - ipBlock:
+          cidr: 10.40.100.32/28
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/name: medmo-epp
+    policyTypes:
+    - Egress

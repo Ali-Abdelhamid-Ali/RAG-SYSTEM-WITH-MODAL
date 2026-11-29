@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+set +x
+umask 077
+export AWS_DEFAULT_REGION='${region}'
+TOKEN="$(curl --fail --silent -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' http://169.254.169.254/latest/api/token)"
+INSTANCE="$(curl --fail --silent -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/instance-id)"
+# A stable secondary ENI preserves the VPC routes across single-instance ASG replacements.
+# The reviewed AMI must DHCP this ENI, disable rp_filter and allow IP forwarding.
+attached=false
+for attempt in $(seq 1 60); do
+  if aws ec2 attach-network-interface --network-interface-id '${eni}' --instance-id "$INSTANCE" --device-index 1 >/dev/null 2>&1; then attached=true; break; fi
+  sleep 5
+done
+test "$attached" = true
+aws ec2 modify-instance-attribute --instance-id "$INSTANCE" --source-dest-check Value=false >/dev/null
+sysctl -w net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 >/dev/null
+aws secretsmanager get-secret-value --secret-id '${secret}' --query SecretString --output text > /run/tailscale-auth
+trap 'rm -f /run/tailscale-auth' EXIT
+systemctl enable --now tailscaled
+tailscale up --auth-key=file:/run/tailscale-auth --hostname='${name}-router' --advertise-routes=10.40.0.0/16 --accept-routes=true --snat-subnet-routes=false --ssh=false >/dev/null 2>&1

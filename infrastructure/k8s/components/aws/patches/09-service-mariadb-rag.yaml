@@ -1,0 +1,8 @@
+- op: replace
+  path: /spec
+  value:
+    type: ExternalName
+    externalName: mariadb.rag.internal
+    ports:
+    - name: data
+      port: 3306

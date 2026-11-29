@@ -1,0 +1,10 @@
+# Optional kube-prometheus-stack values; review chart/SigV4 Pod Identity support.
+# No credentials or access keys. Add aps-workspaces VPC endpoint egress first.
+prometheus:
+  serviceAccount:
+    name: prometheus
+  prometheusSpec:
+    remoteWrite:
+      - url: https://aps-workspaces.eu-central-1.amazonaws.com/workspaces/TO-VERIFY/api/v1/remote_write
+        sigv4:
+          region: eu-central-1

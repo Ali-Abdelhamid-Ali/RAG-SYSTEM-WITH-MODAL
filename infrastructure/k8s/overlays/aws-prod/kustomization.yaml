@@ -1,0 +1,52 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- ../../base
+components:
+- ../../components/security
+- ../../components/gateway-capacity
+- ../../components/autoscaling
+- ../../components/cost
+- ../../components/stateful-data
+- ../../components/external-secrets
+- ../../components/observability
+- ../../components/llm-d
+- ../../components/image-policy
+- ../../components/aws
+images:
+- name: docker.io/envoyproxy/envoy
+  newName: 000000000000.dkr.ecr.eu-central-1.amazonaws.com/rag-prod/vendor
+  digest: sha256:TO-VERIFY
+- name: ghcr.io/llm-d/llm-d-router-endpoint-picker
+  newName: 000000000000.dkr.ecr.eu-central-1.amazonaws.com/rag-prod/vendor
+  digest: sha256:TO-VERIFY
+- name: mariadb
+  newName: 000000000000.dkr.ecr.eu-central-1.amazonaws.com/rag-prod/vendor
+  digest: sha256:TO-VERIFY
+- name: oliver006/redis_exporter
+  newName: 000000000000.dkr.ecr.eu-central-1.amazonaws.com/rag-prod/vendor
+  digest: sha256:TO-VERIFY
+- name: prom/mysqld-exporter
+  newName: 000000000000.dkr.ecr.eu-central-1.amazonaws.com/rag-prod/vendor
+  digest: sha256:TO-VERIFY
+- name: qdrant/qdrant
+  newName: 000000000000.dkr.ecr.eu-central-1.amazonaws.com/rag-prod/vendor
+  digest: sha256:TO-VERIFY
+- name: redis
+  newName: 000000000000.dkr.ecr.eu-central-1.amazonaws.com/rag-prod/vendor
+  digest: sha256:TO-VERIFY
+- name: registry.invalid/rag-assistant-app
+  newName: 000000000000.dkr.ecr.eu-central-1.amazonaws.com/rag-prod/app
+  digest: sha256:TO-VERIFY
+- name: registry.invalid/rag-assistant-gateway
+  newName: 000000000000.dkr.ecr.eu-central-1.amazonaws.com/rag-prod/gateway
+  digest: sha256:TO-VERIFY
+- name: registry.invalid/rag-query-models
+  newName: 000000000000.dkr.ecr.eu-central-1.amazonaws.com/rag-prod/query-models
+  digest: sha256:TO-VERIFY
+- name: registry.invalid/s5cmd
+  newName: 000000000000.dkr.ecr.eu-central-1.amazonaws.com/rag-prod/vendor
+  digest: sha256:TO-VERIFY
+- name: registry.invalid/weights-transfer
+  newName: 000000000000.dkr.ecr.eu-central-1.amazonaws.com/rag-prod/vendor
+  digest: sha256:TO-VERIFY

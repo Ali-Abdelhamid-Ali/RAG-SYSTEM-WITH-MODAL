@@ -1,0 +1,87 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: medmo
+  namespace: rag-assistant
+spec:
+  template:
+    spec:
+      nodeSelector:
+        $patch: replace
+        karpenter.k8s.aws/instance-gpu-name: l40s
+      tolerations:
+      - key: nvidia.com/gpu
+        operator: Exists
+        effect: NoSchedule
+      containers:
+      - name: modelserver
+        resources:
+          requests:
+            cpu: '6'
+            memory: 48Gi
+          limits:
+            cpu: '6'
+            memory: 48Gi
+      initContainers:
+      - name: fetch-weights
+        image: registry.invalid/s5cmd:TO-VERIFY
+        command:
+        - /bin/sh
+        - -ec
+        args:
+        - s5cmd cp "${MODEL_S3_URI}*" /weights/
+        env:
+        - name: AWS_REGION
+          value: eu-central-1
+        - name: MODEL_S3_URI
+          value: s3://TO-VERIFY-models/releases/TO-VERIFY/
+        resources:
+          requests:
+            cpu: '1'
+            memory: 1Gi
+          limits:
+            cpu: '2'
+            memory: 2Gi
+        securityContext: &id001
+          runAsNonRoot: true
+          runAsUser: 10001
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - name: weights
+          mountPath: /weights
+        - name: tmp
+          mountPath: /tmp
+      - name: verify-weights
+        image: registry.invalid/rag-query-models:release-20261125
+        command:
+        - python
+        - -m
+        - scr.gpu_modal.prepare_weights
+        - --root
+        - /weights
+        - --verify-only
+        resources:
+          requests:
+            cpu: '1'
+            memory: 1Gi
+          limits:
+            cpu: '2'
+            memory: 2Gi
+        securityContext: *id001
+        volumeMounts:
+        - name: weights
+          mountPath: /weights
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: weights
+        $patch: replace
+        emptyDir:
+          sizeLimit: 150Gi

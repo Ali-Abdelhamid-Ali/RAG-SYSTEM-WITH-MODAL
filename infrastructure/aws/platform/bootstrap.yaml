@@ -1,0 +1,19 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: aws-platform
+  annotations:
+    argocd.argoproj.io/sync-wave: '-40'
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://git.invalid/TO-VERIFY/rag.git
+    targetRevision: orchestration-on-aws
+    path: infrastructure/aws/platform/applications
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    syncOptions:
+    - ServerSideApply=true

@@ -1,0 +1,183 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+- services.yaml
+- identities.yaml
+- prepare-job.yaml
+- network.yaml
+patches:
+- target:
+    kind: ServiceAccount
+    name: mariadb-rag
+    namespace: rag-assistant
+  path: patches/00-serviceaccount-mariadb-rag.yaml
+- target:
+    kind: ServiceAccount
+    name: redis
+    namespace: rag-assistant
+  path: patches/01-serviceaccount-redis.yaml
+- target:
+    kind: ConfigMap
+    name: api-config
+    namespace: rag-assistant
+  path: patches/02-configmap-api-config.yaml
+- target:
+    kind: ConfigMap
+    name: dispatcher-config
+    namespace: rag-assistant
+  path: patches/03-configmap-dispatcher-config.yaml
+- target:
+    kind: ConfigMap
+    name: gateway-config
+    namespace: rag-assistant
+  path: patches/04-configmap-gateway-config.yaml
+- target:
+    kind: ConfigMap
+    name: library-worker-config
+    namespace: rag-assistant
+  path: patches/05-configmap-library-worker-config.yaml
+- target:
+    kind: ConfigMap
+    name: mariadb-rag-config
+    namespace: rag-assistant
+  path: patches/06-configmap-mariadb-rag-config.yaml
+- target:
+    kind: ConfigMap
+    name: migrate-config
+    namespace: rag-assistant
+  path: patches/07-configmap-migrate-config.yaml
+- target:
+    kind: ConfigMap
+    name: raven-inbox-config
+    namespace: rag-assistant
+  path: patches/08-configmap-raven-inbox-config.yaml
+- target:
+    kind: Service
+    name: mariadb-rag
+    namespace: rag-assistant
+  path: patches/09-service-mariadb-rag.yaml
+- target:
+    kind: Service
+    name: redis
+    namespace: rag-assistant
+  path: patches/10-service-redis.yaml
+- target:
+    kind: PersistentVolumeClaim
+    name: rag-model-weights
+    namespace: rag-assistant
+  path: patches/11-persistentvolumeclaim-rag-model-weights.yaml
+- target:
+    kind: Deployment
+    name: api
+    namespace: rag-assistant
+  path: patches/12-deployment-api.yaml
+- target:
+    kind: Deployment
+    name: dispatcher
+    namespace: rag-assistant
+  path: patches/13-deployment-dispatcher.yaml
+- target:
+    kind: Deployment
+    name: library-worker
+    namespace: rag-assistant
+  path: patches/14-deployment-library-worker.yaml
+- target:
+    kind: Deployment
+    name: raven-inbox
+    namespace: rag-assistant
+  path: patches/15-deployment-raven-inbox.yaml
+- target:
+    kind: StatefulSet
+    name: mariadb-rag
+    namespace: rag-assistant
+  path: patches/16-statefulset-mariadb-rag.yaml
+- target:
+    kind: StatefulSet
+    name: redis
+    namespace: rag-assistant
+  path: patches/17-statefulset-redis.yaml
+- target:
+    kind: PodDisruptionBudget
+    name: mariadb-rag
+    namespace: rag-assistant
+  path: patches/18-poddisruptionbudget-mariadb-rag.yaml
+- target:
+    kind: PodDisruptionBudget
+    name: redis
+    namespace: rag-assistant
+  path: patches/19-poddisruptionbudget-redis.yaml
+- target:
+    kind: Ingress
+    name: api-internal
+    namespace: rag-assistant
+  path: patches/20-ingress-api-internal.yaml
+- target:
+    kind: NetworkPolicy
+    name: allow-auth-replay
+    namespace: rag-assistant
+  path: patches/21-networkpolicy-allow-auth-replay.yaml
+- target:
+    kind: NetworkPolicy
+    name: allow-gateway-capacity-api
+    namespace: rag-assistant
+  path: patches/22-networkpolicy-allow-gateway-capacity-api.yaml
+- target:
+    kind: NetworkPolicy
+    name: allow-internal-ingress
+    namespace: rag-assistant
+  path: patches/23-networkpolicy-allow-internal-ingress.yaml
+- target:
+    kind: NetworkPolicy
+    name: allow-mariadb-rag
+    namespace: rag-assistant
+  path: patches/24-networkpolicy-allow-mariadb-rag.yaml
+- target:
+    kind: NetworkPolicy
+    name: allow-mariadb-rag-clients
+    namespace: rag-assistant
+  path: patches/25-networkpolicy-allow-mariadb-rag-clients.yaml
+- target:
+    kind: NetworkPolicy
+    name: allow-private-api-proxy
+    namespace: rag-assistant
+  path: patches/26-networkpolicy-allow-private-api-proxy.yaml
+- target:
+    kind: NetworkPolicy
+    name: allow-private-frappe
+    namespace: rag-assistant
+  path: patches/27-networkpolicy-allow-private-frappe.yaml
+- target:
+    kind: NetworkPolicy
+    name: allow-qdrant
+    namespace: rag-assistant
+  path: patches/28-networkpolicy-allow-qdrant.yaml
+- target:
+    kind: NetworkPolicy
+    name: allow-redis
+    namespace: rag-assistant
+  path: patches/29-networkpolicy-allow-redis.yaml
+- target:
+    kind: NetworkPolicy
+    name: allow-redis-clients
+    namespace: rag-assistant
+  path: patches/30-networkpolicy-allow-redis-clients.yaml
+- target:
+    kind: NetworkPolicy
+    name: allow-router-models
+    namespace: rag-assistant
+  path: patches/31-networkpolicy-allow-router-models.yaml
+- target:
+    kind: Service
+    name: api
+    namespace: rag-assistant
+  path: patches/32-service-api.yaml
+- target:
+    kind: Deployment
+    name: medmo
+    namespace: rag-assistant
+  path: patches/33-deployment-medmo.yaml
+- target:
+    kind: Deployment
+    name: medmo
+    namespace: rag-assistant
+  path: patches/34-deployment-medmo.yaml

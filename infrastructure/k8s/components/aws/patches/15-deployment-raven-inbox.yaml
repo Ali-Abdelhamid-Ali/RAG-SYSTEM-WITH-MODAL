@@ -1,0 +1,6 @@
+- op: replace
+  path: /spec/template/spec/hostAliases
+  value:
+  - ip: 100.114.37.110
+    hostnames:
+    - motc.albasarcamp.org

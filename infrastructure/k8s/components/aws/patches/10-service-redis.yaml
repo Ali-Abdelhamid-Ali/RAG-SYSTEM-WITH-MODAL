@@ -1,0 +1,8 @@
+- op: replace
+  path: /spec
+  value:
+    type: ExternalName
+    externalName: redis.rag.internal
+    ports:
+    - name: data
+      port: 6379

@@ -1,0 +1,21 @@
+# Examples only. TO-VERIFY values must be reviewed before any plan.
+environment              = "prod"
+region                   = "eu-central-1"
+admin_role_arn           = "arn:aws:iam::000000000000:role/TO-VERIFY-admin"
+github_repository        = "TO-VERIFY/TO-VERIFY"
+connection_cidr          = "100.114.37.110/32"
+connectivity_mode        = "tailscale"
+router_ami_id            = "TO-VERIFY"
+tailscale_secret_arn     = "arn:aws:secretsmanager:eu-central-1:000000000000:secret:TO-VERIFY-tailscale"
+valkey_auth_secret_arn   = "arn:aws:secretsmanager:eu-central-1:000000000000:secret:TO-VERIFY-valkey"
+# Run describe-addon-versions for Kubernetes 1.33 and verify Pod Identity support.
+addon_versions = {
+  vpc-cni                 = "TO-VERIFY"
+  coredns                 = "TO-VERIFY"
+  kube-proxy              = "TO-VERIFY"
+  aws-ebs-csi-driver      = "TO-VERIFY"
+  aws-efs-csi-driver      = "TO-VERIFY"
+  eks-pod-identity-agent  = "TO-VERIFY"
+  snapshot-controller    = "TO-VERIFY"
+}
+enable_mountpoint = false

@@ -1,0 +1,15 @@
+- op: replace
+  path: /spec
+  value:
+    ingress:
+    - from:
+      - ipBlock:
+          cidr: 100.114.37.110/32
+      ports:
+      - port: 8443
+        protocol: TCP
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/name: api
+    policyTypes:
+    - Ingress

@@ -1,0 +1,496 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: '-30'
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://argoproj.github.io/argo-helm
+    chart: argo-cd
+    targetRevision: TO-VERIFY
+    helm:
+      releaseName: argocd
+      valuesObject:
+        controller:
+          tolerations: &id001
+          - key: CriticalAddonsOnly
+            operator: Exists
+            effect: NoSchedule
+        server:
+          service:
+            type: ClusterIP
+          tolerations: *id001
+        repoServer:
+          tolerations: *id001
+        applicationSet:
+          tolerations: *id001
+        redis:
+          tolerations: *id001
+        dex:
+          tolerations: *id001
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    syncOptions:
+    - CreateNamespace=true
+    - ServerSideApply=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: karpenter
+  annotations:
+    argocd.argoproj.io/sync-wave: '-25'
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: public.ecr.aws/karpenter
+    chart: karpenter
+    targetRevision: TO-VERIFY
+    helm:
+      releaseName: karpenter
+      valuesObject:
+        settings:
+          clusterName: rag-prod
+          interruptionQueue: rag-prod-interruptions
+        serviceAccount:
+          name: karpenter
+        tolerations:
+        - key: CriticalAddonsOnly
+          operator: Exists
+          effect: NoSchedule
+        replicas: 2
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kube-system
+  syncPolicy:
+    syncOptions:
+    - CreateNamespace=true
+    - ServerSideApply=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: external-secrets
+  annotations:
+    argocd.argoproj.io/sync-wave: '-20'
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://charts.external-secrets.io
+    chart: external-secrets
+    targetRevision: TO-VERIFY
+    helm:
+      releaseName: external-secrets
+      valuesObject:
+        installCRDs: true
+        serviceAccount:
+          name: external-secrets
+        tolerations: &id001
+        - key: CriticalAddonsOnly
+          operator: Exists
+          effect: NoSchedule
+        webhook:
+          tolerations: *id001
+        certController:
+          tolerations: *id001
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: external-secrets
+  syncPolicy:
+    syncOptions:
+    - CreateNamespace=true
+    - ServerSideApply=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: keda
+  annotations:
+    argocd.argoproj.io/sync-wave: '-20'
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://kedacore.github.io/charts
+    chart: keda
+    targetRevision: TO-VERIFY
+    helm:
+      releaseName: keda
+      valuesObject:
+        tolerations:
+        - key: CriticalAddonsOnly
+          operator: Exists
+          effect: NoSchedule
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: keda
+  syncPolicy:
+    syncOptions:
+    - CreateNamespace=true
+    - ServerSideApply=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: aws-load-balancer-controller
+  annotations:
+    argocd.argoproj.io/sync-wave: '-20'
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://aws.github.io/eks-charts
+    chart: aws-load-balancer-controller
+    targetRevision: TO-VERIFY
+    helm:
+      releaseName: aws-load-balancer-controller
+      valuesObject:
+        clusterName: rag-prod
+        region: eu-central-1
+        vpcId: vpc-TO-VERIFY
+        serviceAccount:
+          name: aws-load-balancer-controller
+        tolerations:
+        - key: CriticalAddonsOnly
+          operator: Exists
+          effect: NoSchedule
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kube-system
+  syncPolicy:
+    syncOptions:
+    - CreateNamespace=true
+    - ServerSideApply=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: kyverno
+  annotations:
+    argocd.argoproj.io/sync-wave: '-20'
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://kyverno.github.io/kyverno
+    chart: kyverno
+    targetRevision: TO-VERIFY
+    helm:
+      releaseName: kyverno
+      valuesObject:
+        admissionController:
+          tolerations: &id001
+          - key: CriticalAddonsOnly
+            operator: Exists
+            effect: NoSchedule
+        backgroundController:
+          tolerations: *id001
+        cleanupController:
+          tolerations: *id001
+        reportsController:
+          tolerations: *id001
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kyverno
+  syncPolicy:
+    syncOptions:
+    - CreateNamespace=true
+    - ServerSideApply=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: prometheus
+  annotations:
+    argocd.argoproj.io/sync-wave: '-15'
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://prometheus-community.github.io/helm-charts
+    chart: kube-prometheus-stack
+    targetRevision: TO-VERIFY
+    helm:
+      releaseName: prometheus
+      valuesObject:
+        prometheus:
+          serviceAccount:
+            name: prometheus
+          prometheusSpec:
+            serviceMonitorSelectorNilUsesHelmValues: false
+            podMonitorSelectorNilUsesHelmValues: false
+            ruleSelectorNilUsesHelmValues: false
+            storageSpec:
+              volumeClaimTemplate:
+                spec:
+                  storageClassName: gp3
+                  accessModes:
+                  - ReadWriteOnce
+                  resources:
+                    requests:
+                      storage: 100Gi
+        grafana:
+          service:
+            type: ClusterIP
+          persistence:
+            enabled: true
+            storageClassName: gp3
+        alertmanager:
+          alertmanagerSpec:
+            storage:
+              volumeClaimTemplate:
+                spec:
+                  storageClassName: gp3
+                  accessModes:
+                  - ReadWriteOnce
+                  resources:
+                    requests:
+                      storage: 10Gi
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    syncOptions:
+    - CreateNamespace=true
+    - ServerSideApply=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: loki
+  annotations:
+    argocd.argoproj.io/sync-wave: '-15'
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://grafana.github.io/helm-charts
+    chart: loki
+    targetRevision: TO-VERIFY
+    helm:
+      releaseName: loki
+      valuesObject:
+        deploymentMode: SingleBinary
+        singleBinary:
+          replicas: 1
+          persistence:
+            storageClass: gp3
+            size: 100Gi
+        loki:
+          commonConfig:
+            replication_factor: 1
+          storage:
+            type: filesystem
+          schemaConfig:
+            configs:
+            - from: '2026-01-01'
+              store: tsdb
+              object_store: filesystem
+              schema: v13
+              index:
+                prefix: index_
+                period: 24h
+          auth_enabled: false
+          limits_config:
+            retention_period: 336h
+        read:
+          replicas: 0
+        write:
+          replicas: 0
+        backend:
+          replicas: 0
+        gateway:
+          service:
+            type: ClusterIP
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    syncOptions:
+    - CreateNamespace=true
+    - ServerSideApply=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: tempo
+  annotations:
+    argocd.argoproj.io/sync-wave: '-15'
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://grafana.github.io/helm-charts
+    chart: tempo
+    targetRevision: TO-VERIFY
+    helm:
+      releaseName: tempo
+      valuesObject:
+        persistence:
+          enabled: true
+          storageClassName: gp3
+          size: 100Gi
+        service:
+          type: ClusterIP
+        tempo:
+          receivers:
+            otlp:
+              protocols:
+                grpc:
+                  endpoint: 0.0.0.0:4317
+                http:
+                  endpoint: 0.0.0.0:4318
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    syncOptions:
+    - CreateNamespace=true
+    - ServerSideApply=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: alloy
+  annotations:
+    argocd.argoproj.io/sync-wave: '-10'
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://grafana.github.io/helm-charts
+    chart: alloy
+    targetRevision: TO-VERIFY
+    helm:
+      releaseName: alloy
+      valuesObject:
+        controller:
+          type: daemonset
+          tolerations:
+          - key: CriticalAddonsOnly
+            operator: Exists
+            effect: NoSchedule
+          - key: nvidia.com/gpu
+            operator: Exists
+            effect: NoSchedule
+        alloy:
+          configMap:
+            create: false
+            name: alloy-config
+          extraPorts:
+          - name: otlp-grpc
+            port: 4317
+            targetPort: 4317
+            protocol: TCP
+          - name: otlp-http
+            port: 4318
+            targetPort: 4318
+            protocol: TCP
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    syncOptions:
+    - CreateNamespace=true
+    - ServerSideApply=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: dcgm-exporter
+  annotations:
+    argocd.argoproj.io/sync-wave: '-10'
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://nvidia.github.io/dcgm-exporter/helm-charts
+    chart: dcgm-exporter
+    targetRevision: TO-VERIFY
+    helm:
+      releaseName: dcgm-exporter
+      valuesObject:
+        nodeSelector:
+          karpenter.k8s.aws/instance-gpu-name: l40s
+        tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+        serviceMonitor:
+          enabled: true
+        service:
+          type: ClusterIP
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: gpu-monitoring
+  syncPolicy:
+    syncOptions:
+    - CreateNamespace=true
+    - ServerSideApply=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: aws-configuration
+  annotations:
+    argocd.argoproj.io/sync-wave: '-5'
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://git.invalid/TO-VERIFY/rag.git
+    targetRevision: orchestration-on-aws
+    path: infrastructure/aws/platform/configuration
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kube-system
+  syncPolicy:
+    syncOptions:
+    - ServerSideApply=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: rag-aws-prod
+  annotations:
+    argocd.argoproj.io/sync-wave: '10'
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://git.invalid/TO-VERIFY/rag.git
+    targetRevision: orchestration-on-aws
+    path: infrastructure/k8s/overlays/aws-prod
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: rag-assistant
+  syncPolicy:
+    syncOptions:
+    - ServerSideApply=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: llmd-crds
+  annotations:
+    argocd.argoproj.io/sync-wave: '-30'
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://git.invalid/TO-VERIFY/rag.git
+    targetRevision: orchestration-on-aws
+    path: infrastructure/aws/platform/crds
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: rag-assistant
+  syncPolicy:
+    syncOptions:
+    - ServerSideApply=true

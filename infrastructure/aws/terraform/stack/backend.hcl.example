@@ -1,0 +1,8 @@
+# Pre-create a private, versioned, KMS-encrypted state bucket separately.
+# Do not put credentials here. Terraform >=1.11 uses S3 lockfiles.
+bucket       = "TO-VERIFY-state-bucket"
+key          = "rag/prod/terraform.tfstate"
+region       = "eu-central-1"
+encrypt      = true
+kms_key_id   = "TO-VERIFY-state-kms-arn"
+use_lockfile = true

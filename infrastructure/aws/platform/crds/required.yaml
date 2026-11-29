@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: llmd-crds-to-verify
+  namespace: argocd
+data:
+  status: 'BLOCKED: vendor reviewed InferenceObjective/InferenceModelRewrite CRDs
+    from llm-d router v1.0.0 chart before sync; pin and verify GAIE v1.6.2 release
+    checksum.'

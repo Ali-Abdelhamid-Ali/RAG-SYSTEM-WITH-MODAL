@@ -1,0 +1,38 @@
+- op: replace
+  path: /spec
+  value:
+    egress:
+    - ports:
+      - port: 6379
+        protocol: TCP
+      to:
+      - namespaceSelector:
+          matchLabels:
+            rag.bdc/plane: application
+        podSelector:
+          matchExpressions:
+          - key: app.kubernetes.io/name
+            operator: In
+            values:
+            - redis
+      - namespaceSelector:
+          matchLabels:
+            rag.bdc/plane: data
+        podSelector:
+          matchExpressions:
+          - key: app.kubernetes.io/name
+            operator: In
+            values:
+            - redis
+      - ipBlock:
+          cidr: 10.40.96.0/22
+    podSelector:
+      matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values:
+        - api
+        - dispatcher
+        - raven-inbox
+    policyTypes:
+    - Egress

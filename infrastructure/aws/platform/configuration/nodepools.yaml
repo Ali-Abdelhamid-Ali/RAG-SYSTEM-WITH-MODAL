@@ -1,0 +1,213 @@
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: cpu-ondemand
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+spec:
+  weight: 100
+  template:
+    metadata:
+      labels: {}
+    spec:
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: cpu
+      expireAfter: 720h
+      terminationGracePeriod: 15m
+      requirements:
+      - key: kubernetes.io/arch
+        operator: In
+        values:
+        - amd64
+      - key: kubernetes.io/os
+        operator: In
+        values:
+        - linux
+      - key: karpenter.sh/capacity-type
+        operator: In
+        values:
+        - on-demand
+      - key: karpenter.k8s.aws/instance-family
+        operator: In
+        values:
+        - m7i
+        - c7i
+        - m7a
+  limits:
+    cpu: '128'
+  disruption:
+    consolidationPolicy: WhenEmptyOrUnderutilized
+    consolidateAfter: 5m
+    budgets:
+    - nodes: '1'
+    - nodes: '0'
+      reasons:
+      - Drifted
+      schedule: 0 6 * * mon-fri
+      duration: 12h
+---
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: cpu-spot
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+spec:
+  weight: 10
+  template:
+    metadata:
+      labels:
+        rag.bdc/capacity-type: spot
+    spec:
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: cpu
+      expireAfter: 720h
+      terminationGracePeriod: 15m
+      requirements:
+      - key: kubernetes.io/arch
+        operator: In
+        values:
+        - amd64
+      - key: kubernetes.io/os
+        operator: In
+        values:
+        - linux
+      - key: karpenter.sh/capacity-type
+        operator: In
+        values:
+        - spot
+      - key: karpenter.k8s.aws/instance-family
+        operator: In
+        values:
+        - m7i
+        - c7i
+        - m7a
+      taints:
+      - key: rag.bdc/capacity-type
+        value: spot
+        effect: NoSchedule
+  limits:
+    cpu: '64'
+  disruption:
+    consolidationPolicy: WhenEmptyOrUnderutilized
+    consolidateAfter: 5m
+    budgets:
+    - nodes: '1'
+    - nodes: '0'
+      reasons:
+      - Drifted
+      schedule: 0 6 * * mon-fri
+      duration: 12h
+---
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: gpu-l40s
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+spec:
+  weight: 100
+  template:
+    metadata:
+      labels:
+        rag.bdc/gpu: l40s
+    spec:
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: gpu
+      expireAfter: 720h
+      terminationGracePeriod: 15m
+      requirements:
+      - key: kubernetes.io/arch
+        operator: In
+        values:
+        - amd64
+      - key: kubernetes.io/os
+        operator: In
+        values:
+        - linux
+      - key: karpenter.sh/capacity-type
+        operator: In
+        values:
+        - on-demand
+      - key: node.kubernetes.io/instance-type
+        operator: In
+        values:
+        - g6e.2xlarge
+        - g6e.4xlarge
+      taints:
+      - key: nvidia.com/gpu
+        value: 'true'
+        effect: NoSchedule
+  limits:
+    nvidia.com/gpu: '4'
+  disruption:
+    consolidationPolicy: WhenEmpty
+    consolidateAfter: 10m
+    budgets:
+    - nodes: '1'
+    - nodes: '0'
+      reasons:
+      - Drifted
+      schedule: 0 6 * * mon-fri
+      duration: 12h
+---
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: gpu-l40s-spot
+  annotations:
+    argocd.argoproj.io/sync-wave: '-4'
+spec:
+  weight: 10
+  template:
+    metadata:
+      labels:
+        rag.bdc/capacity-type: spot
+        rag.bdc/gpu: l40s
+    spec:
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: gpu
+      expireAfter: 720h
+      terminationGracePeriod: 15m
+      requirements:
+      - key: kubernetes.io/arch
+        operator: In
+        values:
+        - amd64
+      - key: kubernetes.io/os
+        operator: In
+        values:
+        - linux
+      - key: karpenter.sh/capacity-type
+        operator: In
+        values:
+        - spot
+      - key: node.kubernetes.io/instance-type
+        operator: In
+        values:
+        - g6e.2xlarge
+        - g6e.4xlarge
+      taints:
+      - key: nvidia.com/gpu
+        value: 'true'
+        effect: NoSchedule
+  limits:
+    nvidia.com/gpu: '0'
+  disruption:
+    consolidationPolicy: WhenEmpty
+    consolidateAfter: 10m
+    budgets:
+    - nodes: '1'
+    - nodes: '0'
+      reasons:
+      - Drifted
+      schedule: 0 6 * * mon-fri
+      duration: 12h

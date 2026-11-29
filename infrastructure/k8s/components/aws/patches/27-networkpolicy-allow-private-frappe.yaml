@@ -1,0 +1,21 @@
+- op: replace
+  path: /spec
+  value:
+    egress:
+    - ports:
+      - port: 443
+        protocol: TCP
+      to:
+      - ipBlock:
+          cidr: 100.114.37.110/32
+    podSelector:
+      matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values:
+        - api
+        - dispatcher
+        - raven-inbox
+        - library-worker
+    policyTypes:
+    - Egress

@@ -1,0 +1,35 @@
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3
+  annotations:
+    argocd.argoproj.io/sync-wave: '-8'
+    storageclass.kubernetes.io/is-default-class: 'true'
+provisioner: ebs.csi.aws.com
+parameters:
+  type: gp3
+  encrypted: 'true'
+  kmsKeyId: arn:aws:kms:eu-central-1:000000000000:key/TO-VERIFY
+reclaimPolicy: Retain
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: rag-rwx
+  annotations:
+    argocd.argoproj.io/sync-wave: '-8'
+provisioner: efs.csi.aws.com
+parameters:
+  provisioningMode: efs-ap
+  fileSystemId: fs-TO-VERIFY
+  directoryPerms: '0770'
+  uid: '10001'
+  gid: '10001'
+  basePath: /rag
+  ensureUniqueDirectory: 'true'
+mountOptions:
+- tls
+reclaimPolicy: Retain
+volumeBindingMode: Immediate
