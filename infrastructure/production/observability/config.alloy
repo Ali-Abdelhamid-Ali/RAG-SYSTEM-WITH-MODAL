@@ -1,0 +1,23 @@
+// Host ACLs grant UID 10001 read/traverse only; no Docker API or socket.
+local.file_match "docker" {
+  path_targets = [{__path__ = "/var/lib/docker/containers/*/*-json.log", job = "docker"}]
+  sync_period = "10s"
+}
+loki.source.file "docker" {
+  targets    = local.file_match.docker.targets
+  forward_to = [loki.process.docker.receiver]
+  tail_from_end = true
+}
+loki.process "docker" {
+  stage.docker {}
+  // Keep trace_id in the line, not as a high-cardinality indexed label.
+  stage.limit {
+    rate = 500
+    burst = 1000
+    drop = true
+  }
+  forward_to = [loki.write.local.receiver]
+}
+loki.write "local" {
+  endpoint { url = "http://loki:3100/loki/api/v1/push" }
+}

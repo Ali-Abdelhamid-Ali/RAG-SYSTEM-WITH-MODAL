@@ -1,0 +1,67 @@
+{
+  "uid": "rag-rag",
+  "title": "RAG \u2014 rag",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "15s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Stage duration p95",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, stage, service) (rate(rag_stage_duration_seconds_bucket{stage=~\"query_embedding|library_retrieval|rerank|qdrant_query\"}[5m])))"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Terminal stage events per second",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (stage, outcome, service) (rate(rag_stage_events_total{stage=~\"query_embedding|library_retrieval|rerank|qdrant_query\",event=~\"stage_end|stage_failure\"}[5m]))"
+        }
+      ]
+    },
+    {
+      "id": 99,
+      "type": "text",
+      "title": "Coverage limits",
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 24,
+        "h": 4
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "Empty series means no measured event, not zero latency. Metrics are per-process and reset on restart. No GPU, database health, durable queue depth/age, citation correctness or unique request-count claim. First-content stage duration is NOT automatically end-to-end TTFT."
+      }
+    }
+  ]
+}

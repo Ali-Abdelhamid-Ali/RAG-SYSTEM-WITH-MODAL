@@ -1518,3 +1518,144 @@ builder إعادة استخدام tag موجود. تُسجّل manifest النس
 على University حتى SELECT أو ping، وأي قراءة لـsite_config أو
 common_site_config أو show-config. لا image prune؛ احتفظ بالإصدار العامل
 وإصدار rollback واحد على الأقل.
+
+## Observability
+
+LANE DECISION: الإنتاج Compose على db-server؛ لا k3s ولا تعديل firewall — قرار المالك.
+LANE DECISION: الـoverlay آخر ملف، والافتراضي في compose.yml يظل metrics=false وOTel=off — التفعيل اختيار صريح.
+LANE DECISION: LMS sync داخل library-worker؛ لا نضيف خدمة lms-sync ثانية — هذا هو تركيب الإنتاج الحالي.
+LANE DECISION: نحتفظ بقواعد SLO وgateway من Kubernetes، ونستبعد RagJobsStuck وRagBackupJobStale
+وRagCertificateExpiry — لا kube-state-metrics ولا مصدر شهادة فعّال في Compose؛ لا ندّعي مراقبة هذه الثلاثة.
+LANE DECISION: الأخطاء والبطيء (≥10s) محفوظة بقرار tail sampling، والباقي، بما فيه load-test، 10% —
+الكود الحالي لا يضيف load.synthetic للـspans؛ أخذ العينة العامة يضمن تغطية حمل الاختبار دون الاعتماد على attribute غائب.
+
+المصادر: `observability/versions.lock.md` للصور المثبتة وروابط الإصدارات، و`observability/storage.json`
+لسقوف التخزين. أُعيد استخدام expr من `infrastructure/k8s/components/observability-stack/rules.yaml`
+وكل JSON في dashboards.yaml، واللوحات الأربع من infrastructure/monitoring مع توحيد datasource UID.
+ملفا CLAUDE.md وdesign/review/observability/README.ar.md غير موجودين في worktree التنفيذ؛ لم يتم التحقق منهما.
+
+### التشغيل
+
+المنسّق ينفّذ بعد موافقة النشر المعتادة. لا شيء في هذه الإضافة اتصل بالإنتاج.
+قبل النقل: تحقّق من manifests/RepoDigests وفحص الصور المذكورة في versions.lock.md على جهاز البناء،
+وشغّل validators الأصلية (promtool check config/rules، Loki verify-config، otelcol-contrib validate،
+Alloy validate). كلها حاليًا TO-VERIFY تشغيليًا. انقل الصور الثماني بـdocker save/load؛ السيرفر لا يسحب صورًا.
+يجب أن تحتوي صور التطبيق والـgateway شغل OBS (scr/telemetry وscr/operational_metrics واعتماديات OTel).
+
+الـrelease installer الحالي لا يضمن شحن مجلد observability والأدوات الجديدة: أدرج مجلد
+`infrastructure/production/observability/` والملفات الثلاثة `tools/production/observability_*`
+في حزمة release المراجعة، مع الحفاظ على هذا الترتيب النسبي؛ ثم ثبّتها مع release.env لنفس صور التطبيق.
+لا تنقل أي مجلد runtime أو أسرار. افتح نافذة صيانة قصيرة: up يعيد إنشاء خدمات التطبيق لتفعيل التصدير.
+يشترط السكربت RAG_API_WORKERS=1 وRAG_GATEWAY_WORKERS=1 لأن exporter واحدًا يستمع على 9108 داخل الحاوية؛
+توسيع dispatcher بعدد الحاويات مدعوم باكتشاف DNS لكل replica. مراقبة LMS تكون باسم library-worker.
+
+على Linux نحتاج أدوات موجودة سلفًا: python3 وDocker Compose وfallocate وmkfs.ext4 وmount وfindmnt
+وlosetup وmountpoint وsetfacl وsha256sum؛ لا تثبيت حزم ولا إعادة تشغيل خدمات الجامعة.
+يحتاج التخزين 21.25 GiB مخصّصة فعليًا، وفوقها احتياطي 5 GiB على قرص المضيف.
+`prepare` يحتاج root لتركيب ext4 وتحديد ملكية UID 10001 ومنح ACL قراءة للسجلات؛ الحاويات كلها non-root.
+الأسرار تتولّد محليًا خارج checkout تحت `/opt/rag-assistant/observability/secrets`، ملفات 0600 مملوكة 10001
+داخل مجلد root 0700؛ لا تُعرض ولا تُنسخ للدردشة. Grafana admin يقرأ كلمة المرور من ملف secret فقط.
+ننسخ API key الحالي لـQdrant وCA فقط داخل أسرار المراقبة، ولا ندوّرهما. mysqld exporter يتصل حصريًا
+بـmariadb-rag:3306 ويضيف rag_observer محدودًا بثلاث اتصالات وامتيازات قراءة ومراقبة، ولا يلمس MariaDB الجامعة.
+
+الترتيب على السيرفر (استبدل مسار الـbackup بالمسار الفعلي الناتج؛ لا تُطبع محتوياته):
+
+```bash
+# بعد تحميل الصور وتثبيت الحزمة المراجعة؛ backup.sh يرجع الخدمات بعد النسخ.
+/opt/rag-assistant/current/tools/production/backup.sh --stop-writers --label pre-observability
+sudo env RAG_OBSERVABILITY_BACKUP="${OBS_BACKUP:?set the completed backup directory}" \
+  /opt/rag-assistant/current/tools/production/observability_up.sh prepare
+sudo env RAG_OBSERVABILITY_BACKUP="${OBS_BACKUP:?set the completed backup directory}" \
+  /opt/rag-assistant/current/tools/production/observability_up.sh up
+sudo /opt/rag-assistant/current/tools/production/observability_up.sh check
+```
+
+up يرفض backup.partial أو عمر manifest أكبر من 24 ساعة أو checksum فاشل قبل تعديل user قاعدة البيانات
+أو إعادة إنشاء التطبيق. يعيد استخدام الأسرار والـvolumes ولا يعيد تهيئة قرص موجود. فشل تهيئة قرص جديد
+يوقف التشغيل؛ لا يحاول format مرة ثانية تلقائيًا. فشل الصحة يخرج nonzero ويترك الحالة للتشخيص/rollback.
+نتائج الصحة أسماء ثابتة وPASS/FAIL فقط؛ لا يطبع Docker config ولا env ولا أخطاء SQL التي قد تحمل سرًا.
+فحص mysqld/redis يطلب mysql_up=1/redis_up=1، ويفحص scrapes لكل replicas والقواعد وQdrant وreadiness لكل مكوّن.
+
+أي أمر إدارة لاحق يجب أن يدمج compose.observability.yml آخرًا مع نفس env files وrelease.env كما يفعل السكربت؛
+استخدام dc القديم لـup يعطّل env المراقبة على الخدمة التي يعيد إنشاءها. لا تستخدم --remove-orphans أو down -v.
+عند تغيير RAG_OBSERVABILITY_DIR حافظ على القيمة نفسها في كل تشغيل؛ أسرار الإنتاج الرئيسية من RAG_ENV_FILE
+(افتراضي /opt/rag-assistant/config/.env.production)، وبعدها RAG_RELEASE_ENV بجوار compose.yml.
+السيرفر يستخدم RAG_COMPOSE_FILE عند الحاجة؛ السكربت لا يعمل source لأي env file.
+
+### الوصول عبر Tailscale
+
+المنافذ الجديدة الوحيدة: Grafana `127.0.0.1:${RAG_GRAFANA_PORT:-13000}` وPrometheus
+`127.0.0.1:${RAG_PROMETHEUS_PORT:-19090}`. لا منفذ جديد على eth0 أو 0.0.0.0؛ منفذ API الحالي لا يتغير.
+كل OTLP وLoki وTempo والـexporters داخل الشبكات الخاصة فقط. Grafana بلا anonymous أو sign-up.
+up يطبع الأمر التالي كخطوة بشرية فقط ولا ينفّذه؛ HTTP هنا loopback، وTailscale يقدّم HTTPS داخل الـtailnet:
+
+```bash
+tailscale serve --bg --https=3000 http://127.0.0.1:13000
+tailscale serve status
+# اختياري لو احتجت UI Prometheus داخل الـtailnet أيضًا:
+tailscale serve --bg --https=9090 http://127.0.0.1:19090
+```
+
+استخدم عنوان HTTPS الذي يعرضه tailscale serve status، على المنفذ 3000، بحساب admin وكلمة المرور التي
+يدخلها المسؤول محليًا من secret عبر طريقته الآمنة. قيّد tailnet ACL بمن يحتاج الوصول؛ لا tailscale funnel.
+لو غيّرت المنافذ RAG_* خذ أمر Grafana الذي يطبعه up بدل القيم الافتراضية أعلاه.
+الـdatasources موصّلة Prometheus→exemplar→Tempo وTempo→logs وLoki→trace؛ trace_id يبقى داخل السطر ولا يصبح label.
+
+LANE DECISION: نحافظ على UIDs وتخطيط اللوحات، ونكيّف panels التي تعتمد على metrics غائبة —
+مصدر التكييف موثّق في observability/dashboard-adaptations.json؛ الموارد من process metrics،
+والـqueue تعرض transitions وزمن job_generation بدل ادعاء قياس عمق/عمر queue غير مُصدَّر.
+لوحات GPU/host memory/VUs توضّح حدود التغطية. لوحة resources القديمة تستخدم أسماء jobs الحالية.
+
+### الموارد والاحتفاظ
+
+| الخدمة | CPU | RAM MiB | PID |
+|---|---:|---:|---:|
+| Prometheus | 0.40 | 768 | 128 |
+| Grafana | 0.25 | 384 | 128 |
+| Loki | 0.30 | 640 | 128 |
+| Tempo | 0.25 | 640 | 128 |
+| OTel Collector contrib | 0.30 | 640 | 128 |
+| Alloy | 0.15 | 256 | 128 |
+| mysqld exporter | 0.05 | 64 | 128 |
+| redis exporter | 0.05 | 64 | 128 |
+| auth-replay exporter | 0.05 | 64 | 128 |
+| **المجموع الإضافي** | **1.80** | **3520** | **1152** |
+
+هذه حدود الحاويات الإضافية؛ تشمل ذاكرة tmpfs داخل cgroup، ولا تشمل كلفة التصدير الإضافية داخل التطبيق
+أو cache النواة على المضيف. قِس الاستهلاك تحت الحمل قبل زيادة head sampling أو buffers.
+Prometheus 15d أو 7GB TSDB أيهما يصل أولًا داخل قرص 8 GiB (WAL ضمن القرص أيضًا)، Loki 7d داخل 8 GiB،
+Tempo 72h داخل 4 GiB مع block/trace/ingest limits، Grafana 1 GiB وAlloy positions 256 MiB.
+سقف القرص ext4 فعلي؛ إذا امتلأ قبل انتهاء المدة يفشل الإدخال وتظهر الصحة/التنبيهات؛ لا تعني المدة ضمان حفظ
+كل البيانات عند ضغط يفوق السعة. راقب الحجم محليًا بـdf على data/*؛ Prometheus يقيّم التنبيهات ويعرضها
+داخل UI، ولا يوجد توجيه إشعارات خارجي/Alertmanager ضمن هذا النطاق.
+
+Alloy يقرأ /var/lib/docker/containers/*/*-json.log عبر bind read-only بلا docker.sock؛
+prepare/up يضبطان ACL قراءة UID 10001 على شجرة سجلات Docker، مع default ACL للدوران.
+Default ACL يورّث قراءة الملفات الجديدة في هذه الشجرة؛ mount الحاوية read-only يمنع الكتابة.
+Docker قد يضيّق ACL mask عند إعادة إنشاء container: أعد prepare بعد إعادة الإنشاء/ترقية Docker ثم check،
+وتحقّق من وصول سطر rag_metric حديث في Grafana Explore/Loki. check يثبت readiness والـscrapes؛
+لا يثبت وحده وصول log أو trace حقيقي. Alloy يبدأ من نهاية ملف جديد ويحدّ التدفق بـ500 سطر/ثانية؛
+راجع dropped/failed log counters عند الحمل. يستخدم trace sampling buffer محدود 5000 trace وdecision_wait=30s؛
+الضغط أو spans المتأخرة بعد قرار العينة قد يترك trace جزئيًا؛ سياسة 100% للأخطاء/البطيء ليست ضمانًا ضد فقد النقل/OOM.
+
+بعد reboot: أوقف حاويات المراقبة، ثم أعد prepare لتركيب الأقراص قبل up؛ لا توجد هنا تعديلات fstab أو systemd.
+المجلد تحت كل mountpoint صلاحياته 000 في غياب القرص ليمنع الكتابة عليه بالخطأ. restart تلقائي قد يفشل
+حتى تركيب الأقراص؛ لا تحذف volumes أو ملفات ext4 لمعالجة ذلك.
+
+### الإيقاف والرجوع
+
+خُذ backup حديثًا إن تجاوز السابق 24 ساعة، ثم:
+
+```bash
+sudo env RAG_OBSERVABILITY_BACKUP="${OBS_BACKUP:?set the completed backup directory}" \
+  /opt/rag-assistant/current/tools/production/observability_up.sh rollback
+# خطوات بشرية لإزالة endpoints المراقبة التي أضفتها فقط:
+tailscale serve --https=3000 off
+# نفّذ السطر التالي فقط لو أضفت منفذ Prometheus الاختياري:
+tailscale serve --https=9090 off
+```
+
+rollback يعيد إنشاء خدمات التطبيق من base Compose مع false/off، ثم stop/rm لحاويات المراقبة المحددة فقط؛
+يترك named volumes وملفات الأقراص والأسرار وrag_observer وACL كما هي ليسهل الرجوع. لا down ولا -v ولا حذف بيانات.
+للعودة شغّل up بنفس المسارات بعد التحقق من freshness الـbackup. إزالة user/ACL والأقراص نهائيًا تغيير مستقل
+يحتاج مراجعة ونسخة احتياطية؛ لا يُجرى تلقائيًا ضمن rollback.

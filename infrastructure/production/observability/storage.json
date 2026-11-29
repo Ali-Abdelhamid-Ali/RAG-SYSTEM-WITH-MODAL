@@ -1,0 +1,10 @@
+{
+  "uid": 10001,
+  "filesystems_mib": {
+    "prometheus": 8192,
+    "loki": 8192,
+    "tempo": 4096,
+    "grafana": 1024,
+    "alloy": 256
+  }
+}
