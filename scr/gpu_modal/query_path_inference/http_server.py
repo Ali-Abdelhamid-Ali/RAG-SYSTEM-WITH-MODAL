@@ -107,6 +107,8 @@ _ROUTE_LABELS = {
     "/internal/hybrid-parity": "hybrid_parity",
 }
 #: A refusal the handlers did not name gets one reason per status class.
+#: ``X-RAG-Refusal`` of a chat that never reached SGLang (connect or pool failure).
+SGLANG_NOT_REACHED = "sglang_not_reached"
 _STATUS_REASONS = {400: "invalid_request", 408: "body_timeout", 413: "too_large", 503: "unavailable", 504: "timeout"}
 #: Where the process identity's environment comes from; the Modal app serves
 #: production only (CLAUDE.md: no staging), so that is the default.
@@ -327,7 +329,11 @@ def create_app(
             application.state.sglang_client = httpx.AsyncClient(
                 base_url="http://127.0.0.1:8000",
                 timeout=httpx.Timeout(application.state.settings.llm_timeout_seconds),
-                limits=httpx.Limits(max_connections=pool, max_keepalive_connections=pool),
+                limits=httpx.Limits(
+                    max_connections=pool,
+                    max_keepalive_connections=pool,
+                    keepalive_expiry=application.state.settings.sglang_client_keepalive_seconds,
+                ),
             )
         try:
             yield
@@ -600,6 +606,12 @@ def create_app(
                     ),
                     stream=True,
                 )
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            # No byte reached SGLang: the caller may safely requeue (2026-11-29).
+            raise HTTPException(
+                status_code=503, detail="local generation is unavailable",
+                headers={"Retry-After": "1", "X-RAG-Refusal": SGLANG_NOT_REACHED},
+            ) from None
         except (TimeoutError, httpx.HTTPError):
             raise HTTPException(status_code=503, detail="local generation is unavailable") from None
         if 400 <= upstream.status_code < 500:

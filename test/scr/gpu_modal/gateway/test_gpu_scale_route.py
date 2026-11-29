@@ -81,6 +81,8 @@ def test_a_relayed_admission_refusal_tells_the_caller_it_was_never_dispatched() 
     saturated = httpx.Response(503, headers={"X-RAG-Refusal": "admission_full", "Retry-After": "2"})
     assert _relayed_refusal_headers(saturated) == {"Retry-After": "2", DISPATCH_STATE_HEADER: "not-dispatched"}
     assert _relayed_refusal_headers(httpx.Response(503, headers={"X-RAG-Refusal": "admission_full"}))["Retry-After"] == "1"
+    unreached = httpx.Response(503, headers={"X-RAG-Refusal": "sglang_not_reached"})
+    assert _relayed_refusal_headers(unreached)[DISPATCH_STATE_HEADER] == "not-dispatched"
     # Any other 5xx may follow real work on the GPU: it stays unmarked.
     assert _relayed_refusal_headers(httpx.Response(503)) == {}
     assert _relayed_refusal_headers(httpx.Response(500)) == {}

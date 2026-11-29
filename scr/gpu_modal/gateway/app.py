@@ -232,6 +232,11 @@ def _upstream_failed(upstream: httpx.Response) -> bool:
     return upstream.status_code >= 500
 
 
+#: GPU-server refusals answered before SGLang saw the request: its admission
+#: limit, or a connection to SGLang that could not be made.
+NOT_DISPATCHED_REFUSALS = frozenset({"admission_full", "sglang_not_reached"})
+
+
 def _relayed_refusal_headers(upstream: httpx.Response) -> dict[str, str]:
     """Headers a relayed GPU-server refusal keeps for the caller.
 
@@ -241,7 +246,7 @@ def _relayed_refusal_headers(upstream: httpx.Response) -> dict[str, str]:
     with it the dispatcher requeues the answer inside its deadline.
     """
 
-    if upstream.status_code == 503 and upstream.headers.get("X-RAG-Refusal") == "admission_full":
+    if upstream.status_code == 503 and upstream.headers.get("X-RAG-Refusal") in NOT_DISPATCHED_REFUSALS:
         return {"Retry-After": upstream.headers.get("Retry-After") or "1", DISPATCH_STATE_HEADER: "not-dispatched"}
     return {}
 

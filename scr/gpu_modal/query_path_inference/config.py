@@ -327,6 +327,15 @@ class QueryPathSettings(BaseModel):
         description="SGLang generation ceiling; each request remains bounded by its absolute end-to-end deadline.",
     )
     end_to_end_timeout_seconds: float = Field(600.0, gt=0, description="Whole query-request budget.")
+    sglang_client_keepalive_seconds: float = Field(
+        2.0,
+        gt=0,
+        le=60,
+        description=(
+            "Seconds an idle connection to SGLang is kept for reuse.  SGLang's uvicorn closes one after 5 s, "
+            "httpx's default; equal windows raced and failed chats in 8-18 ms (2026-11-29)."
+        ),
+    )
     lease_seconds: int = Field(720, ge=1, description="Authorized local-search lease duration in seconds.")
     qdrant_transport: Literal["local"] = Field(
         "local",

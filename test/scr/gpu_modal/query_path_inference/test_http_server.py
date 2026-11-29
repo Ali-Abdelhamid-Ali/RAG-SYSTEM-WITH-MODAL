@@ -1363,3 +1363,38 @@ def test_the_sglang_pool_admits_every_container_input() -> None:
             assert pool._max_keepalive_connections == app.state.settings.max_inputs
 
     asyncio.run(scenario())
+
+
+def test_a_chat_that_never_reaches_sglang_is_marked_not_reached() -> None:
+    """2026-11-29: a stale keep-alive connection to SGLang failed chats in 8-18 ms, unmarked."""
+
+    from scr.gpu_modal.query_path_inference.http_server import SGLANG_NOT_REACHED
+
+    async def scenario(error: Exception) -> httpx.Response:
+        async def handler(request: httpx.Request) -> httpx.Response:
+            raise error
+
+        upstream = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://127.0.0.1:8000")
+        try:
+            app = create_app(runtime=_Runtime(), sglang_client=upstream)
+            return await _request(
+                app, "POST", "/v1/chat/completions",
+                json={"model": "medmo-8b-fp8", "messages": [{"role": "user", "content": "hello"}]},
+            )
+        finally:
+            await upstream.aclose()
+
+    for error in (httpx.ConnectError("refused"), httpx.ConnectTimeout("slow"), httpx.PoolTimeout("full")):
+        response = asyncio.run(scenario(error))
+        assert response.status_code == 503 and response.headers["X-RAG-Refusal"] == SGLANG_NOT_REACHED
+    # A read error may follow work SGLang already did: it stays unmarked.
+    response = asyncio.run(scenario(httpx.ReadError("reset")))
+    assert response.status_code == 503 and "X-RAG-Refusal" not in response.headers
+
+
+def test_the_sglang_client_keeps_idle_connections_below_sglangs_window() -> None:
+    from scr.gpu_modal.query_path_inference.config import QueryPathSettings
+
+    assert QueryPathSettings.from_env({}).sglang_client_keepalive_seconds == 2.0
+    with pytest.raises(Exception):
+        QueryPathSettings.from_env({"RAG_QUERY_SGLANG_CLIENT_KEEPALIVE_SECONDS": "0"})
