@@ -11,9 +11,21 @@ import {sleep} from 'k6';
 import {phaseClock,journeyTotal} from './metrics.js';
 import {phase,phaseBounds,setJourney} from './http.js';
 import {config} from './config.js';
+import {mobile} from './clients/mobile.js';
+// A selection must name a real lesson of the course: read the course's own lesson list once per VU
+// (LESSON overrides), so the selection never depends on a naming convention.
+let selectionLesson=__ENV.LESSON||null;
+function realLesson(t){
+ if(selectionLesson)return selectionLesson;
+ try{
+  const body=JSON.parse(mobile.lessons(t).body||'{}');const data=(body.message&&body.message.data)||body.data||{};
+  for(const chapter of data.chapters||[])for(const lesson of chapter.lessons||[])if(lesson.has_material){selectionLesson=lesson.lesson;return selectionLesson;}
+ }catch(_){/* fall through to the course */}
+ return null;
+}
 export const journeys={
  mobile_none:t=>ask(t,{course:null,material:'none'},0,'mobile_none'),
- mobile_course:t=>ask(t),mobile_selection:t=>ask(t,{material:'selection',lessons:[config.lesson]},0,'mobile_selection'),
+ mobile_course:t=>ask(t),mobile_selection:t=>{const lesson=realLesson(t);return lesson?ask(t,{material:'selection',lessons:[lesson]},0,'mobile_selection'):ask(t,{},0,'mobile_selection');},
  mobile_images:t=>{for(let n=1;n<=4;n++)ask(t,{},n,'mobile_images');},
  mobile_image_only:t=>ask(t,{course:null,material:'none',question:''},1,'mobile_image_only'),
  mobile_file:fileJourney,mobile_browse:browse,mobile_followup:followup,

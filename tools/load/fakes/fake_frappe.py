@@ -192,9 +192,28 @@ class RavenState:
         self.record(root)
         return httpx.Response(200, json={"message": {"channel_id": root["channel_id"], "thread_id": root_id}})
 
+    def fixture(self, name):
+        """The k6 data fixture, or a generated one when the fakes run outside the repository (the rig mounts /fakes only)."""
+
+        root = Path(os.getenv("FAKE_FRAPPE_FIXTURES", Path(__file__).parents[1] / "k6/lib/data"))
+        path = root / name
+        if path.is_file():
+            return path.read_bytes()
+        if name.lower().endswith((".png", ".jpg", ".jpeg")):
+            from io import BytesIO
+
+            from PIL import Image, ImageDraw
+
+            image = Image.new("RGB", (256, 256), (245, 245, 245))
+            ImageDraw.Draw(image).ellipse((48, 48, 208, 208), outline=(40, 40, 40), width=6)
+            out = BytesIO()
+            image.save(out, format="PNG")
+            return out.getvalue()
+        return b"Load-test sample document: the cornea refracts light onto the retina.\n"
+
     def attachment(self, body):
         name = Path(body.get("filename", "image.png" if body.get("message_type") == "Image" else "sample.txt")).name
-        content = base64.b64decode(body["base64"], validate=True) if body.get("base64") else (Path(__file__).parents[1] / "k6/lib/data" / name).read_bytes()
+        content = base64.b64decode(body["base64"], validate=True) if body.get("base64") else self.fixture(name)
         url = f"/private/files/{self.sequence + 1}-{name}"
         self.files[url] = content
         self.put("File", {"name": url, "file_url": url, "file_name": name, "is_private": 1, "file_size": len(content)})
