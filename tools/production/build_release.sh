@@ -89,6 +89,10 @@ case "$commit" in
   *[!0-9a-f]* | "") die "unexpected commit id $commit" ;;
 esac
 [ ${#commit} -eq 40 ] || die "unexpected commit id $commit"
+# 2026-11-29: the bundle's server files are chosen by THIS script, so it must be the commit's own
+# version. A checkout on another branch once built e2c27d9's images with an older file list.
+git -C "$repo" show "$commit:tools/production/build_release.sh" | cmp -s - "$0" ||
+  die "this build_release.sh differs from the one in $commit: run the copy that commit carries (detach the working tree at it first)"
 
 [ -n "$out_root" ] || out_root="$repo/dist"
 # Resolved without creating it: a refused --out leaves nothing behind.

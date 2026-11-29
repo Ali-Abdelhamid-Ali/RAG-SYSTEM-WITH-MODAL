@@ -256,6 +256,7 @@ library_gate_ready() {
 **على جهاز البناء** (مش السيرفر؛ محتاج Docker 28 أو أحدث، وbuildx وgit وmake وpython3):
 
 ```bash
+git checkout --detach <commit>                  # السكربت لازم يكون نسخة الـcommit نفسه (بيرفض غير كده، 2026-11-29)
 tools/production/build_release.sh <commit>      # الناتج: dist/release-<commit>/ (dist متجاهَل في git)
 ```
 
