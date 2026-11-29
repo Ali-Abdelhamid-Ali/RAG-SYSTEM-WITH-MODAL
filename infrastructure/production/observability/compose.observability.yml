@@ -87,7 +87,7 @@ services:
         target: qdrant.token
       - source: obs_internal_ca
         target: internal-ca.crt
-    networks: [backend, observability]
+    networks: [backend, observability, observability-ui]
   grafana:
     <<: *hardening
     image: grafana/grafana:11.6.0
@@ -113,6 +113,7 @@ services:
     secrets:
       - source: obs_grafana_password
         target: grafana.password
+    networks: [observability, observability-ui]
   loki:
     <<: *hardening
     image: grafana/loki:3.4.2
@@ -193,6 +194,16 @@ networks:
   observability:
     name: rag-assistant-observability
     internal: true
+  # Docker publishes no port for a container attached only to internal networks. This bridge exists only so
+  # Prometheus and Grafana can publish on 127.0.0.1; without IP masquerade it gives them no outbound route.
+  observability-ui:
+    name: rag-assistant-observability-ui
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+    ipam:
+      config:
+        - subnet: ${RAG_OBSERVABILITY_UI_SUBNET:-172.30.252.0/24}
 volumes:
   obs-prometheus:
     name: rag-assistant-obs-prometheus

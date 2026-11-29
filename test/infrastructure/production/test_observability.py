@@ -223,3 +223,16 @@ def test_tempo_data_is_not_mounted_over_its_binary() -> None:
     assert '/tempo' not in targets
     config = (OBS / 'tempo.yml').read_text()
     assert '/var/tempo/wal' in config and '/var/tempo/blocks' in config
+
+
+def test_only_the_ui_services_join_the_non_internal_bridge_and_it_has_no_masquerade() -> None:
+    """Docker publishes nothing for internal-only containers (2026-11-29, production): the UI needs one bridge."""
+
+    compose = yaml.safe_load((OBS / 'compose.observability.yml').read_text())
+    ui = compose['networks']['observability-ui']
+    assert ui.get('internal') is not True
+    assert ui['driver_opts']['com.docker.network.bridge.enable_ip_masquerade'] == 'false'
+    members = {name for name, service in MONITORS.items() if 'observability-ui' in service.get('networks', [])}
+    assert members == {'prometheus', 'grafana'}
+    for name in members:
+        assert all(port.startswith('127.0.0.1:') for port in MONITORS[name]['ports'])
