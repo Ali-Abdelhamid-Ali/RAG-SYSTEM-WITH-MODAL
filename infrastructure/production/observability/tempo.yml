@@ -1,0 +1,28 @@
+server: {http_listen_port: 3200}
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc: {endpoint: '0.0.0.0:4317'}
+ingester:
+  max_block_duration: 5m
+  max_block_bytes: 104857600
+compactor:
+  compaction:
+    block_retention: 72h
+    compaction_window: 1h
+    max_block_bytes: 104857600
+storage:
+  trace:
+    backend: local
+    wal: {path: /tempo/wal}
+    local: {path: /tempo/blocks}
+    pool: {max_workers: 10, queue_depth: 100}
+overrides:
+  defaults:
+    ingestion:
+      rate_limit_bytes: 1048576
+      burst_size_bytes: 2097152
+    global:
+      max_bytes_per_trace: 10485760
+usage_report: {reporting_enabled: false}

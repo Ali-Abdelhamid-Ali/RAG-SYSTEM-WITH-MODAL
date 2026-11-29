@@ -21,6 +21,8 @@ MIGRATIONS_ROOT = PROJECT_ROOT / "alembic" / "versions"
 ARTIFACT_ROOT = PROJECT_ROOT / "infrastructure"
 
 CLASSIFICATION_BY_PREFIX = {
+    "tools/production/observability_runtime.py": "observability_operations",
+    "tools/production/observability_probe.py": "observability_operations",
     # LOAD 2026-11-29: isolated load fixtures and read-only measurements.
     "tools/load/fakes/fake_frappe.py": "load_test_tool",
     "tools/load/fakes/fake_modal.py": "load_test_tool",
@@ -343,6 +345,15 @@ RETIRED_NATIVE_HEAD_SYMBOL_PREFIXES = (
 # Explicitly mapped authored tests. Everything else remains planned or
 # structurally inapplicable; this is not a coverage approximation.
 AUTHORED_BEHAVIOR_TESTS = {
+    "tools/production/observability_probe.py:main": "test/tools/production/test_observability.py::test_health_probe_checks_actual_exporter_values_and_all_scrapes",
+    "tools/production/observability_probe.py:check": "test/tools/production/test_observability.py::test_health_probe_checks_actual_exporter_values_and_all_scrapes",
+    "tools/production/observability_runtime.py:run": "test/tools/production/test_observability.py::test_command_failure_withholds_sensitive_output",
+    "tools/production/observability_runtime.py:private_file": "test/tools/production/test_observability.py::test_secret_is_idempotent_private_and_never_printed",
+    "tools/production/observability_runtime.py:bounded_filesystem": "test/tools/production/test_observability.py::test_existing_filesystem_is_not_formatted_or_remounted",
+    "tools/production/observability_runtime.py:require_backup": "test/tools/production/test_observability.py::test_backup_requires_recent_complete_verified_directory",
+    "tools/production/observability_runtime.py:Runtime.up": "test/tools/production/test_observability.py::test_lifecycle_up_checks_backup_before_mutation_and_only_prints_tailscale",
+    "tools/production/observability_runtime.py:Runtime.rollback": "test/tools/production/test_observability.py::test_rollback_uses_base_opt_out_and_preserves_volumes",
+    "tools/production/observability_runtime.py:Runtime.provision_mysql": "test/tools/production/test_observability.py::test_mysql_provisioning_has_only_our_database_and_no_password_in_argv",
     "scr/DB/config.py:DatabaseSettings.from_environment": "test/scr/DB/test_config.py::test_from_environment_reads_only_database_keys",
     "scr/DB/database.py:create_database_engine": "test/scr/DB/test_database.py::test_engine_factory_builds_a_hidden_parameter_mariadb_engine_without_connecting",
     "scr/DB/database.py:create_session_factory": "test/scr/DB/test_database.py::test_session_factory_uses_read_committed_without_opening_a_connection",

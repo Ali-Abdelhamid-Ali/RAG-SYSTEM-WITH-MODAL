@@ -1,0 +1,72 @@
+# Errors and slow traces are retained; healthy traces (including load tests) are sampled at 10%.
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 480
+    spike_limit_mib: 80
+  tail_sampling:
+    decision_wait: 30s
+    num_traces: 5000
+    expected_new_traces_per_sec: 100
+    decision_cache:
+      sampled_cache_size: 10000
+    policies:
+    - name: errors
+      type: status_code
+      status_code:
+        status_codes:
+        - ERROR
+    - name: slow
+      type: latency
+      latency:
+        threshold_ms: 10000
+    - name: healthy-including-load-test-ten-percent
+      type: probabilistic
+      probabilistic:
+        sampling_percentage: 10
+  batch:
+    send_batch_size: 256
+    send_batch_max_size: 512
+    timeout: 5s
+exporters:
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+    sending_queue:
+      queue_size: 256
+      num_consumers: 2
+    retry_on_failure:
+      max_elapsed_time: 60s
+service:
+  extensions:
+  - health_check
+  telemetry:
+    metrics:
+      level: normal
+      readers:
+      - pull:
+          exporter:
+            prometheus:
+              host: 0.0.0.0
+              port: 8888
+  pipelines:
+    traces:
+      receivers:
+      - otlp
+      processors:
+      - memory_limiter
+      - tail_sampling
+      - batch
+      exporters:
+      - otlp/tempo

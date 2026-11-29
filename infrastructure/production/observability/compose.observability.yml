@@ -1,0 +1,214 @@
+# Merge LAST; all paths resolve relative to infrastructure/production/compose.yml.
+# prepare/up are host operations: tools/production/observability_up.sh.
+x-observability-hardening: &hardening
+  user: "10001:10001"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  pids_limit: 128
+  tmpfs: [/tmp:rw,noexec,nosuid,size=32m,uid=10001,gid=10001]
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+  networks: [observability]
+x-export: &export
+  RAG_METRICS_ENABLED: "true"
+  RAG_METRICS_BIND: 0.0.0.0
+  RAG_METRICS_PORT: "9108"
+  RAG_METRICS_TOKEN_FILE: /run/observability/metrics.token
+  RAG_OTEL_EXPORT: otlp
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+  # Head sampling must retain every trace before tail decisions.
+  RAG_OTEL_SAMPLE_RATIO: "1.0"
+services:
+  api:
+    environment: *export
+    secrets:
+      - source: obs_metrics_token
+        target: /run/observability/metrics.token
+    volumes:
+      - ../../tools/production/observability_probe.py:/run/observability/probe.py:ro
+    networks: [backend, egress, observability]
+  dispatcher:
+    environment: *export
+    secrets:
+      - source: obs_metrics_token
+        target: /run/observability/metrics.token
+  raven-inbox:
+    environment: *export
+    secrets:
+      - source: obs_metrics_token
+        target: /run/observability/metrics.token
+  library-worker:
+    # LMS sync runs inside this service (no separate lms-sync in this stack).
+    environment: *export
+    secrets:
+      - source: obs_metrics_token
+        target: /run/observability/metrics.token
+  gateway:
+    environment: *export
+    secrets:
+      - source: obs_metrics_token
+        target: /run/observability/metrics.token
+  prometheus:
+    <<: *hardening
+    image: prom/prometheus:v3.2.1
+    cpus: 0.40
+    mem_limit: 768m
+    ports: ["127.0.0.1:${RAG_PROMETHEUS_PORT:-19090}:9090"]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=7GB
+      - --enable-feature=exemplar-storage
+      - --query.max-concurrency=4
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/rules.yml:/etc/prometheus/rules.yml:ro
+      - type: volume
+        source: obs-prometheus
+        target: /prometheus
+        volume: {nocopy: true}
+    secrets:
+      - source: obs_metrics_token
+        target: metrics.token
+      - source: obs_qdrant_token
+        target: qdrant.token
+      - source: obs_internal_ca
+        target: internal-ca.crt
+    networks: [backend, observability]
+  grafana:
+    <<: *hardening
+    image: grafana/grafana:11.6.0
+    cpus: 0.25
+    mem_limit: 384m
+    ports: ["127.0.0.1:${RAG_GRAFANA_PORT:-13000}:3000"]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_DISABLE_LOGIN_FORM: "false"
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana.password
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_LOG_MODE: console
+    volumes:
+      - ./observability/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/dashboards:/etc/grafana/dashboards:ro
+      - type: volume
+        source: obs-grafana
+        target: /var/lib/grafana
+        volume: {nocopy: true}
+    secrets:
+      - source: obs_grafana_password
+        target: grafana.password
+  loki:
+    <<: *hardening
+    image: grafana/loki:3.4.2
+    cpus: 0.30
+    mem_limit: 640m
+    command: [-config.file=/etc/loki/loki.yml]
+    volumes:
+      - ./observability/loki.yml:/etc/loki/loki.yml:ro
+      - type: volume
+        source: obs-loki
+        target: /loki
+        volume: {nocopy: true}
+  tempo:
+    <<: *hardening
+    image: grafana/tempo:2.7.2
+    cpus: 0.25
+    mem_limit: 640m
+    command: [-config.file=/etc/tempo/tempo.yml]
+    volumes:
+      - ./observability/tempo.yml:/etc/tempo/tempo.yml:ro
+      - type: volume
+        source: obs-tempo
+        target: /tempo
+        volume: {nocopy: true}
+  otel-collector:
+    <<: *hardening
+    image: otel/opentelemetry-collector-contrib:0.123.0
+    cpus: 0.30
+    mem_limit: 640m
+    environment: {GOMEMLIMIT: 480MiB}
+    command: [--config=/etc/otel/collector.yml]
+    volumes:
+      - ./observability/collector.yml:/etc/otel/collector.yml:ro
+    networks: [backend, observability]
+  alloy:
+    <<: *hardening
+    image: grafana/alloy:v1.8.3
+    cpus: 0.15
+    mem_limit: 256m
+    command: [run, --server.http.listen-addr=0.0.0.0:12345, --storage.path=/var/lib/alloy, --disable-reporting, /etc/alloy/config.alloy]
+    volumes:
+      - ./observability/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - type: volume
+        source: obs-alloy
+        target: /var/lib/alloy
+        volume: {nocopy: true}
+  mysqld-exporter:
+    <<: *hardening
+    image: prom/mysqld-exporter:v0.16.0
+    cpus: 0.05
+    mem_limit: 64m
+    command: [--config.my-cnf=/run/secrets/mysqld.cnf, --mysqld.address=mariadb-rag:3306]
+    secrets:
+      - source: obs_mysqld_config
+        target: mysqld.cnf
+    networks: [backend, observability]
+  redis-exporter:
+    <<: *hardening
+    image: oliver006/redis_exporter:v1.69.0
+    cpus: 0.05
+    mem_limit: 64m
+    command: [--redis.addr=redis://redis:6379]
+    networks: [backend, observability]
+  replay-exporter:
+    <<: *hardening
+    image: oliver006/redis_exporter:v1.69.0
+    cpus: 0.05
+    mem_limit: 64m
+    command: [--redis.addr=redis://auth-replay:6379]
+    networks: [backend, observability]
+# Qdrant exposes its own authenticated /metrics; a second exporter is unnecessary.
+networks:
+  observability:
+    name: rag-assistant-observability
+    internal: true
+volumes:
+  obs-prometheus:
+    name: rag-assistant-obs-prometheus
+    driver: local
+    driver_opts: {type: none, o: bind, device: "${RAG_OBSERVABILITY_DIR:-/opt/rag-assistant/observability}/data/prometheus"}
+  obs-grafana:
+    name: rag-assistant-obs-grafana
+    driver: local
+    driver_opts: {type: none, o: bind, device: "${RAG_OBSERVABILITY_DIR:-/opt/rag-assistant/observability}/data/grafana"}
+  obs-loki:
+    name: rag-assistant-obs-loki
+    driver: local
+    driver_opts: {type: none, o: bind, device: "${RAG_OBSERVABILITY_DIR:-/opt/rag-assistant/observability}/data/loki"}
+  obs-tempo:
+    name: rag-assistant-obs-tempo
+    driver: local
+    driver_opts: {type: none, o: bind, device: "${RAG_OBSERVABILITY_DIR:-/opt/rag-assistant/observability}/data/tempo"}
+  obs-alloy:
+    name: rag-assistant-obs-alloy
+    driver: local
+    driver_opts: {type: none, o: bind, device: "${RAG_OBSERVABILITY_DIR:-/opt/rag-assistant/observability}/data/alloy"}
+secrets:
+  obs_metrics_token:
+    file: ${RAG_OBSERVABILITY_DIR:-/opt/rag-assistant/observability}/secrets/metrics.token
+  obs_grafana_password:
+    file: ${RAG_OBSERVABILITY_DIR:-/opt/rag-assistant/observability}/secrets/grafana.password
+  obs_mysqld_config:
+    file: ${RAG_OBSERVABILITY_DIR:-/opt/rag-assistant/observability}/secrets/mysqld.cnf
+  obs_qdrant_token:
+    file: ${RAG_OBSERVABILITY_DIR:-/opt/rag-assistant/observability}/secrets/qdrant.token
+  obs_internal_ca:
+    file: ${RAG_OBSERVABILITY_DIR:-/opt/rag-assistant/observability}/secrets/internal-ca.crt

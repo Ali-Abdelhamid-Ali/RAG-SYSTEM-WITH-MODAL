@@ -80,6 +80,13 @@ x-app-image: &app-image
 # Non-secret settings shared by api, dispatcher and library-worker.  Secrets
 # (DATABASE_URL, tokens, keys) come only from ${RAG_SECRETS_DIR}/app.env.
 x-app-environment: &app-environment
+  # Opt-in observability. The last overlay enables export on the private network.
+  RAG_METRICS_ENABLED: ${RAG_METRICS_ENABLED:-false}
+  RAG_METRICS_BIND: ${RAG_METRICS_BIND:-127.0.0.1}
+  RAG_METRICS_PORT: ${RAG_METRICS_PORT:-9108}
+  RAG_OTEL_EXPORT: ${RAG_OTEL_EXPORT:-off}
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4317}
+  RAG_OTEL_SAMPLE_RATIO: ${RAG_OTEL_SAMPLE_RATIO:-1.0}
   DATABASE_CONNECTION_MODE: direct
   DB_POOL_TIMEOUT: "30"
   DB_POOL_RECYCLE: "1800"
@@ -393,6 +400,7 @@ services:
       - /run/api-tls/tls.key
     environment:
       <<: *app-environment
+      OTEL_SERVICE_NAME: ${RAG_OTEL_SERVICE_API:-api}
       RAG_RUN_MODE: api
       RAVEN_LIBRARY_ORIGINAL_ROOT: /var/lib/raven-library/originals
       # Manual uploads are the fallback, CLOSED by default (2026-10-13): the
@@ -462,6 +470,7 @@ services:
     scale: ${RAG_DISPATCHER_REPLICAS:-1}
     environment:
       <<: *app-environment
+      OTEL_SERVICE_NAME: ${RAG_OTEL_SERVICE_DISPATCHER:-dispatcher}
       RAG_RUN_MODE: job-dispatcher
       # Short transactions only; its database threads default to this total.
       DB_POOL_SIZE: ${RAG_DISPATCHER_DB_POOL_SIZE:-20}
@@ -508,6 +517,7 @@ services:
     command: ["python", "-m", "scr.raven_inbox"]
     environment:
       <<: *app-environment
+      OTEL_SERVICE_NAME: ${RAG_OTEL_SERVICE_RAVEN_INBOX:-raven-inbox}
       RAG_RUN_MODE: api
       RAVEN_LIBRARY_ORIGINAL_ROOT: /var/lib/raven-library/originals
       # Capacity plan 2026-11-09: students handled (and DMs read) at once per
@@ -553,6 +563,7 @@ services:
     command: ["python", "-m", "tools.production.semantic_preflight", "--exec-worker"]
     environment:
       <<: *app-environment
+      OTEL_SERVICE_NAME: ${RAG_OTEL_SERVICE_LIBRARY_WORKER:-library-worker}
       RAVEN_LIBRARY_CHUNKING_MODE: semantic
       RAVEN_LIBRARY_SEMANTIC_TOKENIZER_REVISION: 5617a9f61b028005a4858fdac845db406aefb181
       RAVEN_LIBRARY_SEMANTIC_TOKENIZER_SHA256: 21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08
@@ -641,6 +652,14 @@ services:
       - path: ${RAG_SECRETS_DIR:?set the absolute secrets directory}/gateway.env
         required: true
     environment:
+      # Opt-in observability. The last overlay enables export on the private network.
+      RAG_METRICS_ENABLED: ${RAG_METRICS_ENABLED:-false}
+      RAG_METRICS_BIND: ${RAG_METRICS_BIND:-127.0.0.1}
+      RAG_METRICS_PORT: ${RAG_METRICS_PORT:-9108}
+      RAG_OTEL_EXPORT: ${RAG_OTEL_EXPORT:-off}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4317}
+      RAG_OTEL_SAMPLE_RATIO: ${RAG_OTEL_SAMPLE_RATIO:-1.0}
+      OTEL_SERVICE_NAME: ${RAG_OTEL_SERVICE_GATEWAY:-gateway}
       GATEWAY_SERVICE_AUTH_MODE: signed
       GATEWAY_ENVIRONMENT: production
       GATEWAY_SERVICE_AUTH_SITE: ${RAG_FRAPPE_SITE:?set the Frappe site name, e.g. motc.albasarcamp.org}

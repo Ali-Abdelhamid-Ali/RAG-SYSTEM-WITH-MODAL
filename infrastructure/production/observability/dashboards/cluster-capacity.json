@@ -1,0 +1,122 @@
+{
+  "uid": "rag-cluster-capacity",
+  "title": "Compose capacity",
+  "schemaVersion": 39,
+  "version": 1,
+  "tags": [
+    "rag",
+    "as-code"
+  ],
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "refresh": "30s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Application process RSS (not cgroup memory)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (job)(process_resident_memory_bytes{job=~\"api|dispatcher|raven-inbox|library-worker|gateway\"})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Application process CPU cores",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (job)(rate(process_cpu_seconds_total{job=~\"api|dispatcher|raven-inbox|library-worker|gateway\"}[5m]))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "text",
+      "title": "Host memory coverage",
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "Node exporter/cAdvisor are not installed. Process RSS is shown above; host MemAvailable must be checked on db-server."
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Healthy application containers",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (job)(up{job=~\"api|dispatcher|raven-inbox|library-worker|gateway\"})"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "type": "text",
+      "title": "Compose capacity policy",
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "Compose runs on db-server. No KEDA, Karpenter or Kubernetes capacity metrics apply. Monitoring limits: 1.8 CPU / 3520 MiB."
+      }
+    }
+  ]
+}

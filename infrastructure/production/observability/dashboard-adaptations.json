@@ -1,0 +1,100 @@
+{
+  "panels": [
+    {
+      "dashboard": "overview-slo.json",
+      "panel": 3,
+      "original_expr": "rag_question_error_ratio",
+      "compose_expr": "rag:slo_error_ratio:5m"
+    },
+    {
+      "dashboard": "cluster-capacity.json",
+      "panel": 1,
+      "original_expr": "sum by (namespace)(container_memory_working_set_bytes{container!=\"\"})",
+      "compose_expr": "sum by (job)(process_resident_memory_bytes{job=~\"api|dispatcher|raven-inbox|library-worker|gateway\"})"
+    },
+    {
+      "dashboard": "cluster-capacity.json",
+      "panel": 2,
+      "original_expr": "sum by (namespace)(rate(container_cpu_usage_seconds_total{container!=\"\"}[5m]))",
+      "compose_expr": "sum by (job)(rate(process_cpu_seconds_total{job=~\"api|dispatcher|raven-inbox|library-worker|gateway\"}[5m]))"
+    },
+    {
+      "dashboard": "cluster-capacity.json",
+      "panel": 3,
+      "original_expr": "node_memory_MemAvailable_bytes",
+      "compose_expr": null
+    },
+    {
+      "dashboard": "cluster-capacity.json",
+      "panel": 4,
+      "original_expr": "keda_scaler_metrics_value",
+      "compose_expr": "sum by (job)(up{job=~\"api|dispatcher|raven-inbox|library-worker|gateway\"})"
+    },
+    {
+      "dashboard": "cluster-capacity.json",
+      "panel": 5,
+      "original_expr": "karpenter_nodes_allocatable{resource_type=\"cpu\"}",
+      "compose_expr": null
+    },
+    {
+      "dashboard": "gpu-llmd.json",
+      "panel": 1,
+      "original_expr": "DCGM_FI_DEV_GPU_UTIL",
+      "compose_expr": null
+    },
+    {
+      "dashboard": "gpu-llmd.json",
+      "panel": 2,
+      "original_expr": "llm_d_epp_inflight_requests",
+      "compose_expr": "gateway_pool_inflight"
+    },
+    {
+      "dashboard": "gpu-llmd.json",
+      "panel": 3,
+      "original_expr": "sglang:token_usage",
+      "compose_expr": "sum by (kind)(rate(gateway_tokens_total[5m]))"
+    },
+    {
+      "dashboard": "queue-dispatcher.json",
+      "panel": 1,
+      "original_expr": "rag_chat_queue_depth",
+      "compose_expr": "sum by (kind,to)(rate(rag_job_transitions_total[5m]))"
+    },
+    {
+      "dashboard": "queue-dispatcher.json",
+      "panel": 2,
+      "original_expr": "rag_chat_queue_oldest_seconds",
+      "compose_expr": "histogram_quantile(0.95,sum by (le)(rate(rag_stage_duration_seconds_bucket{stage=\"job_generation\"}[5m])))"
+    },
+    {
+      "dashboard": "queue-dispatcher.json",
+      "panel": 3,
+      "original_expr": "kube_deployment_status_replicas_available{deployment=\"dispatcher\"}",
+      "compose_expr": "sum(up{job=\"dispatcher\"})"
+    },
+    {
+      "dashboard": "k6.json",
+      "panel": 1,
+      "original_expr": "sum(rate(k6_http_reqs_total[1m]))",
+      "compose_expr": "sum(rate(rag_http_requests_total[1m]))"
+    },
+    {
+      "dashboard": "k6.json",
+      "panel": 2,
+      "original_expr": "k6_http_req_duration_p95",
+      "compose_expr": "histogram_quantile(0.95,sum by (le)(rate(rag_http_request_duration_seconds_bucket[5m])))"
+    },
+    {
+      "dashboard": "k6.json",
+      "panel": 3,
+      "original_expr": "k6_http_req_failed_rate",
+      "compose_expr": "sum(rate(rag_http_errors_total[5m])) / clamp_min(sum(rate(rag_http_requests_total[5m])),0.001)"
+    },
+    {
+      "dashboard": "k6.json",
+      "panel": 4,
+      "original_expr": "k6_vus",
+      "compose_expr": null
+    }
+  ]
+}
