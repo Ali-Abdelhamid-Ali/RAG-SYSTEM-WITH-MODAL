@@ -70,10 +70,10 @@ resource "aws_elasticache_parameter_group" "this" {
 # CloudFormation resolves the secret server-side; Terraform never reads its value.
 # This avoids plaintext AUTH in Terraform state (ElastiCache's direct API needs it).
 resource "aws_cloudformation_stack" "valkey" {
-  name          = "${var.name}-valkey"
+  name = "${var.name}-valkey"
   template_body = jsonencode({
     AWSTemplateFormatVersion = "2010-09-09"
-    Resources                = { ChatCache = { Type = "AWS::ElastiCache::ReplicationGroup", Properties = {
+    Resources = { ChatCache = { Type = "AWS::ElastiCache::ReplicationGroup", Properties = {
       ReplicationGroupDescription = "Private chat Valkey; auth-replay stays on EBS"
       ReplicationGroupId          = var.name
       Engine                      = "valkey"

@@ -27,7 +27,7 @@ resource "aws_kms_key" "events" {
   description             = "EventBridge to encrypted Karpenter interruption queue"
   enable_key_rotation     = true
   deletion_window_in_days = 30
-  policy                  = jsonencode({ Version = "2012-10-17", Statement = [
+  policy = jsonencode({ Version = "2012-10-17", Statement = [
     { Effect = "Allow", Principal = { AWS = "arn:aws:iam::${data.aws_caller_identity.this.account_id}:root" }, Action = "kms:*", Resource = "*" },
     { Effect = "Allow", Principal = { Service = ["events.amazonaws.com", "sqs.amazonaws.com"] }, Action = ["kms:Decrypt", "kms:GenerateDataKey"], Resource = "*", Condition = { StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.this.account_id } } }
   ] })
@@ -59,7 +59,7 @@ resource "aws_iam_role" "controller" {
   assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Principal = { Service = "pods.eks.amazonaws.com" }, Action = ["sts:AssumeRole", "sts:TagSession"] }] })
 }
 resource "aws_iam_role_policy" "controller" {
-  role   = aws_iam_role.controller.id
+  role = aws_iam_role.controller.id
   policy = jsonencode({ Version = "2012-10-17", Statement = [
     { Effect = "Allow", Action = ["ec2:Describe*", "pricing:GetProducts", "ssm:GetParameter"], Resource = "*" },
     { Effect = "Allow", Action = ["ec2:RunInstances", "ec2:CreateFleet", "ec2:CreateLaunchTemplate", "ec2:CreateTags"], Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = data.aws_region.this.region } } },

@@ -1,5 +1,5 @@
 locals {
-  secrets    = toset(["rag-app-env", "rag-gateway-env", "rag-app-files", "rag-api-tls", "rag-gateway-files", "rag-ingress-ca", "rag-database", "rag-qdrant", "rag-scaler", "llmd-client", "router-tls"])
+  secrets = toset(["rag-app-env", "rag-gateway-env", "rag-app-files", "rag-api-tls", "rag-gateway-files", "rag-ingress-ca", "rag-database", "rag-qdrant", "rag-scaler", "llmd-client", "router-tls"])
   identities = {
     eso            = { namespace = "external-secrets", service_account = "external-secrets" }
     weights-reader = { namespace = "rag-assistant", service_account = "medmo" }
@@ -34,7 +34,7 @@ resource "aws_eks_pod_identity_association" "pod" {
   role_arn        = aws_iam_role.pod[each.key].arn
 }
 resource "aws_iam_role_policy" "eso" {
-  role   = aws_iam_role.pod["eso"].id
+  role = aws_iam_role.pod["eso"].id
   policy = jsonencode({ Version = "2012-10-17", Statement = [
     { Effect = "Allow", Action = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"], Resource = [for s in aws_secretsmanager_secret.containers : s.arn] },
     { Effect = "Allow", Action = ["kms:Decrypt"], Resource = var.kms_key_arn }
@@ -43,7 +43,7 @@ resource "aws_iam_role_policy" "eso" {
 resource "aws_iam_role_policy" "bucket" {
   for_each = local.bucket_roles
   role     = aws_iam_role.pod[each.key].id
-  policy   = jsonencode({ Version = "2012-10-17", Statement = [
+  policy = jsonencode({ Version = "2012-10-17", Statement = [
     { Effect = "Allow", Action = ["s3:ListBucket", "s3:GetBucketLocation"], Resource = var.buckets[each.value.bucket].arn },
     { Effect = "Allow", Action = each.value.actions, Resource = "${var.buckets[each.value.bucket].arn}/*" },
     { Effect = "Allow", Action = each.key == "weights-reader" ? ["kms:Decrypt"] : ["kms:Decrypt", "kms:GenerateDataKey"], Resource = var.kms_key_arn }
@@ -55,7 +55,7 @@ resource "aws_iam_role_policy" "amp" {
 }
 # Review against the selected LBC release IAM policy before application.
 resource "aws_iam_role_policy" "lbc" {
-  role   = aws_iam_role.pod["lbc"].id
+  role = aws_iam_role.pod["lbc"].id
   policy = jsonencode({ Version = "2012-10-17", Statement = [
     { Effect = "Allow", Action = ["ec2:Describe*", "elasticloadbalancing:Describe*"], Resource = "*" },
     { Effect = "Allow", Action = ["iam:CreateServiceLinkedRole"], Resource = "*", Condition = { StringEquals = { "iam:AWSServiceName" = "elasticloadbalancing.amazonaws.com" } } },
@@ -73,7 +73,7 @@ resource "aws_iam_role" "release" {
   assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Principal = { Federated = aws_iam_openid_connect_provider.github.arn }, Action = "sts:AssumeRoleWithWebIdentity", Condition = { StringEquals = { "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com", "token.actions.githubusercontent.com:sub" = "repo:${var.github_repository}:environment:${var.name}" } } }] })
 }
 resource "aws_iam_role_policy" "release" {
-  role   = aws_iam_role.release.id
+  role = aws_iam_role.release.id
   policy = jsonencode({ Version = "2012-10-17", Statement = [
     { Effect = "Allow", Action = "ecr:GetAuthorizationToken", Resource = "*" },
     { Effect = "Allow", Action = ["ecr:BatchCheckLayerAvailability", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload", "ecr:PutImage", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"], Resource = var.ecr_arns }

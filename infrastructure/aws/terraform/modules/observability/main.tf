@@ -4,7 +4,7 @@ resource "aws_kms_key" "this" {
   description             = "Telemetry and alert encryption"
   enable_key_rotation     = true
   deletion_window_in_days = 30
-  policy                  = jsonencode({ Version = "2012-10-17", Statement = [
+  policy = jsonencode({ Version = "2012-10-17", Statement = [
     { Effect = "Allow", Principal = { AWS = "arn:aws:iam::${data.aws_caller_identity.this.account_id}:root" }, Action = "kms:*", Resource = "*" },
     { Effect = "Allow", Principal = { Service = ["logs.${data.aws_region.this.region}.amazonaws.com", "sns.amazonaws.com", "aps.amazonaws.com"] }, Action = ["kms:Encrypt*", "kms:Decrypt*", "kms:GenerateDataKey*", "kms:Describe*", "kms:ReEncrypt*"], Resource = "*", Condition = { StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.this.account_id } } }
   ] })

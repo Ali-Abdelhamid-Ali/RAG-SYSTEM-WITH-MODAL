@@ -26,7 +26,7 @@ variable "kms_key_arn" {
 }
 
 variable "buckets" {
-  type        = map(object({name=string, arn=string}))
+  type        = map(object({ name = string, arn = string }))
   description = "Scoped S3 resources."
 }
 

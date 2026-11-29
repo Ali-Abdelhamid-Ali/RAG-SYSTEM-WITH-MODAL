@@ -47,7 +47,7 @@ resource "aws_kms_key" "logs" {
   description             = "EKS control plane log encryption"
   enable_key_rotation     = true
   deletion_window_in_days = 30
-  policy                  = jsonencode({ Version = "2012-10-17", Statement = [
+  policy = jsonencode({ Version = "2012-10-17", Statement = [
     { Effect = "Allow", Principal = { AWS = "arn:aws:iam::${data.aws_caller_identity.this.account_id}:root" }, Action = "kms:*", Resource = "*" },
     { Effect = "Allow", Principal = { Service = "logs.${data.aws_region.this.region}.amazonaws.com" }, Action = ["kms:Encrypt*", "kms:Decrypt*", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:Describe*"], Resource = "*", Condition = { ArnLike = { "kms:EncryptionContext:aws:logs:arn" = "arn:aws:logs:${data.aws_region.this.region}:${data.aws_caller_identity.this.account_id}:log-group:/aws/eks/${var.name}/cluster" } } }
   ] })
@@ -140,7 +140,7 @@ resource "aws_iam_role_policy_attachment" "addon" {
   policy_arn = "arn:aws:iam::aws:policy/${each.value.policy}"
 }
 resource "aws_iam_role_policy" "ebs_kms" {
-  role   = aws_iam_role.addon["aws-ebs-csi-driver"].id
+  role = aws_iam_role.addon["aws-ebs-csi-driver"].id
   policy = jsonencode({ Version = "2012-10-17", Statement = [
     { Effect = "Allow", Action = ["kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:DescribeKey"], Resource = var.kms_key_arn },
     { Effect = "Allow", Action = ["kms:CreateGrant", "kms:ListGrants", "kms:RevokeGrant"], Resource = var.kms_key_arn, Condition = { Bool = { "kms:GrantIsForAWSResource" = "true" } } }
@@ -195,8 +195,8 @@ resource "aws_eks_addon" "bootstrap" {
   depends_on = [aws_iam_role_policy_attachment.addon]
 }
 resource "aws_iam_role_policy" "mountpoint" {
-  count  = var.enable_mountpoint ? 1 : 0
-  role   = aws_iam_role.addon["aws-mountpoint-s3-csi-driver"].id
+  count = var.enable_mountpoint ? 1 : 0
+  role  = aws_iam_role.addon["aws-mountpoint-s3-csi-driver"].id
   policy = jsonencode({ Version = "2012-10-17", Statement = [
     { Effect = "Allow", Action = ["s3:ListBucket"], Resource = var.models_bucket_arn },
     { Effect = "Allow", Action = ["s3:GetObject"], Resource = "${var.models_bucket_arn}/*" },

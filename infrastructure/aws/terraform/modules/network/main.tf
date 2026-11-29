@@ -36,8 +36,8 @@ resource "aws_subnet" "app" {
   availability_zone       = local.azs[count.index]
   cidr_block              = local.app_cidrs[count.index]
   map_public_ip_on_launch = false
-  tags                    = {
-    Name = "${var.name}-app-${count.index}"
+  tags = {
+    Name                              = "${var.name}-app-${count.index}"
     "kubernetes.io/role/internal-elb" = "1"
     "karpenter.sh/discovery"          = var.name
     "rag.bdc/gpu-available"           = contains(local.gpu_azs, local.azs[count.index]) ? "true" : "false"
@@ -167,7 +167,7 @@ resource "aws_kms_key" "logs" {
   description             = "VPC flow log encryption"
   enable_key_rotation     = true
   deletion_window_in_days = 30
-  policy                  = jsonencode({ Version = "2012-10-17", Statement = [
+  policy = jsonencode({ Version = "2012-10-17", Statement = [
     { Effect = "Allow", Principal = { AWS = "arn:aws:iam::${data.aws_caller_identity.this.account_id}:root" }, Action = "kms:*", Resource = "*" },
     { Effect = "Allow", Principal = { Service = "logs.${data.aws_region.this.region}.amazonaws.com" }, Action = ["kms:Encrypt*", "kms:Decrypt*", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:Describe*"], Resource = "*", Condition = { ArnLike = { "kms:EncryptionContext:aws:logs:arn" = "arn:aws:logs:${data.aws_region.this.region}:${data.aws_caller_identity.this.account_id}:log-group:/aws/vpc/${var.name}" } } }
   ] })

@@ -59,8 +59,8 @@ resource "aws_iam_role_policy_attachment" "ssm" {
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 resource "aws_iam_role_policy" "router" {
-  count  = local.tailscale ? 1 : 0
-  role   = aws_iam_role.router[0].id
+  count = local.tailscale ? 1 : 0
+  role  = aws_iam_role.router[0].id
   policy = jsonencode({ Version = "2012-10-17", Statement = [
     { Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = var.tailscale_secret_arn },
     { Effect = "Allow", Action = ["kms:Decrypt"], Resource = var.kms_key_arn },
