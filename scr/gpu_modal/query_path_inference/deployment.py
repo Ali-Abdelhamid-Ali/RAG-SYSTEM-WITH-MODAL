@@ -225,7 +225,8 @@ _scale_env = {"RAG_QUERY_MAX_CONTAINERS_CEILING": str(_settings.max_containers_c
 # One actor per deployed app serializes both API writes and the scheduled
 # expiry/reconciliation operation. The durable Dict holds the desired lease;
 # a failed autoscaler call is retried by the next scheduled reconciliation.
-@app.cls(image=_scale_image, cpu=0.25, memory=256, timeout=30, max_containers=1, env=_scale_env)
+@app.cls(image=_scale_image, cpu=0.25, memory=256, timeout=30, max_containers=1, env=_scale_env,
+         scaledown_window=_settings.scale_control_scaledown_seconds)
 @modal.concurrent(max_inputs=1)
 class ScaleController:
     @modal.method()
@@ -241,7 +242,8 @@ class ScaleController:
         scale_control.reconcile_scale(server=server, store=store)
 
 
-@app.function(image=_scale_image, cpu=0.25, memory=256, timeout=30, max_containers=2, env=_scale_env)
+@app.function(image=_scale_image, cpu=0.25, memory=256, timeout=30, max_containers=2, env=_scale_env,
+              scaledown_window=_settings.scale_control_scaledown_seconds)
 @modal.fastapi_endpoint(method="POST", requires_proxy_auth=True)
 def gpu_scale(body: dict) -> dict:
     """Set the query server's runtime floor through its serialized controller."""
@@ -260,7 +262,8 @@ def gpu_scale(body: dict) -> dict:
 
 
 @app.function(image=_scale_image, cpu=0.125, memory=128, timeout=30,
-              schedule=modal.Period(seconds=_settings.scale_reconcile_seconds), env=_scale_env)
+              schedule=modal.Period(seconds=_settings.scale_reconcile_seconds), env=_scale_env,
+              scaledown_window=_settings.scale_control_scaledown_seconds)
 def gpu_scale_guard() -> None:
     """Reconcile even after a failed or interrupted request."""
     ScaleController().reconcile.remote()

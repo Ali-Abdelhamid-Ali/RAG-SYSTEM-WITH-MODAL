@@ -116,6 +116,13 @@ class QueryPathSettings(BaseModel):
     # serve one app.  The ceiling bounds cost; Modal Starter allows 10 GPUs.
     max_containers_ceiling: int = Field(4, ge=1, le=10, description="Hard ceiling on max_containers and on a runtime scale-out.")
     scale_reconcile_seconds: int = Field(60, ge=30, le=300, description="Interval for reconciling the durable GPU floor lease.")
+    # 2026-11-30: the CPU scale functions kept Modal's default 60 s idle window
+    # while the guard calls them every scale_reconcile_seconds (60 s), so they
+    # never went idle long enough to stop and ran all day.  Their idle window
+    # must stay below the reconcile interval.
+    scale_control_scaledown_seconds: int = Field(
+        5, ge=2, le=60, description="Idle seconds before a CPU scale-control container stops; below scale_reconcile_seconds."
+    )
     buffer_containers: int = Field(0, ge=0, description="Extra warm containers while active; disabled initially.")
     # A warm floor is a *serving* choice with a continuous price: while the app
     # is deployed, min_containers=1 holds a warm L4 and bills even with zero
@@ -426,6 +433,8 @@ class QueryPathSettings(BaseModel):
             raise ValueError("the decoding guard needs sglang_enable_custom_logit_processor")
         if self.decoding_guard_ngram_size and self.decoding_guard_window_size < self.decoding_guard_ngram_size:
             raise ValueError("decoding_guard_window_size must be at least decoding_guard_ngram_size")
+        if self.scale_control_scaledown_seconds >= self.scale_reconcile_seconds:
+            raise ValueError("scale_control_scaledown_seconds must be lower than scale_reconcile_seconds")
         if self.max_containers > self.max_containers_ceiling:
             raise ValueError("max_containers cannot exceed max_containers_ceiling")
         if self.modal_app_name == EXPERIMENT_MODAL_APP_NAME and self.max_containers != 1:

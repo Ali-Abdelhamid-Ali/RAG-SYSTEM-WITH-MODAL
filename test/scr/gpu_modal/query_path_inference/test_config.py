@@ -240,3 +240,15 @@ def test_model_lane_settings_default_to_a_cap_that_holds_full_requests() -> None
         _settings(rerank_lane_max_pairs=10, rerank_top_k_in=20)
     with pytest.raises(ValidationError):
         _settings(model_lane_window_ms=1_001)
+
+
+def test_scale_control_idles_below_the_reconcile_interval() -> None:
+    # 2026-11-30: with Modal's default 60 s idle window and a 60 s reconcile,
+    # the CPU scale functions never stopped.
+    assert _settings().scale_control_scaledown_seconds < _settings().scale_reconcile_seconds
+    assert _settings(scale_control_scaledown_seconds=2).scale_control_scaledown_seconds == 2
+    for bad in (1, 61):
+        with pytest.raises(ValidationError):
+            _settings(scale_control_scaledown_seconds=bad)
+    with pytest.raises(ValidationError, match="lower than scale_reconcile_seconds"):
+        _settings(scale_control_scaledown_seconds=30, scale_reconcile_seconds=30)

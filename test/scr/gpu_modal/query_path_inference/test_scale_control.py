@@ -181,3 +181,18 @@ def test_modal_controller_serializes_updates_and_schedules_reconciliation():
     decorators = ast.unparse(ast.Module(body=actor.decorator_list, type_ignores=[]))
     assert 'max_containers=1' in decorators and 'max_inputs=1' in decorators
     assert 'schedule=modal.Period(seconds=_settings.scale_reconcile_seconds)' in source.read_text()
+
+
+def test_every_cpu_scale_function_idles_out_below_the_reconcile_interval():
+    import ast
+    from pathlib import Path
+    source = Path(__file__).resolve().parents[4] / 'scr/gpu_modal/query_path_inference/deployment.py'
+    tree = ast.parse(source.read_text())
+    names = {'ScaleController', 'gpu_scale', 'gpu_scale_guard'}
+    found = {}
+    for node in tree.body:
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef)) and node.name in names:
+            found[node.name] = ast.unparse(ast.Module(body=node.decorator_list, type_ignores=[]))
+    assert set(found) == names
+    for name, decorators in found.items():
+        assert 'scaledown_window=_settings.scale_control_scaledown_seconds' in decorators, name
