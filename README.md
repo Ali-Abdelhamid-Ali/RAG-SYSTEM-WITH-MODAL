@@ -335,10 +335,6 @@ For each change:
 8. Keep the boundary ratchet from rising, maintain zero slice cycles, and update the inventory for new files.
 9. Run the applicable quality gates and review the resulting changes before requesting a merge.
 
-### Maintainers
-
-BDC
-
 ## 15. License
 
 This project is licensed under the MIT License. See [LICENSE](LICENSE).
